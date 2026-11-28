@@ -1189,7 +1189,7 @@ _AUG = "konfai.data.augmentation:"
 CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
     "Argmax": {"dim": 1},
     "Softmax": {"dim": 1},
-    "Canonical": {"inverse": False, "resample": False},
+    "Canonical": {"inverse": False, "resample": False, "orientation": "LPS"},
     "Crop": {
         "inverse": False,
         "source": "OTHER",
@@ -1253,7 +1253,6 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
 REFUSED_PARAMETERS: dict[str, dict[str, object]] = {
     "Clip": {"save_clip_min": True, "save_clip_max": True},
     "Standardize": {"lazy": True},
-    "Canonical": {"orientation": "LPS"},
     "Normalize": {"lazy": True, "channels": [0]},
     "Resample": {"transforms": "T"},
     "Write": {"scale_factors": [2]},
@@ -1336,8 +1335,12 @@ def _compile_stage(key: str, params: dict[str, object]) -> object:
     return steps([{"Expand": {"nb": 2}}, {name: params}, _WRITE], "G")[0]
 
 
-def test_canonical_reads_its_orientation_in_any_case() -> None:
+def test_canonical_carries_the_orientation_it_names_read_in_any_case() -> None:
     assert _compile_stage("Canonical", {"orientation": "ras"}) == _compile_stage("Canonical", {})
+    (plain,), (lps,) = _compile_stage("Canonical", {}), _compile_stage("Canonical", {"orientation": "lps"})
+    assert lps == {**plain, "orientation": "LPS"}
+    with pytest.raises(KonfAIError, match="RAL"):
+        _compile_stage("Canonical", {"orientation": "RAL"})
 
 
 def _outcome(key: str, params: dict[str, object]) -> object:
