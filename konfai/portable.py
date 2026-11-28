@@ -91,17 +91,6 @@ def _op_cast(p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _refuse_set(stage: str, p: dict[str, Any], defaults: dict[str, Any]) -> None:
-    """Refuse a parameter set off its default: konfai reads it, and the portable runtime has no form for it yet."""
-    for name, default in defaults.items():
-        value = clean(p.get(name, default))
-        if value != default:
-            raise TransformError(
-                f"'{stage}' sets {name}: {value!r}, which the portable runtime does not carry.",
-                "Run this config with konfai itself.",
-            )
-
-
 def _op_resample(
     p: dict[str, Any], datasets: list[str] | None = None, roots: list[str] | None = None
 ) -> dict[str, Any]:
@@ -250,10 +239,16 @@ def _refuse_lazy(stage: str, p: dict[str, Any]) -> None:
 
 
 def _op_canonical(p: dict[str, Any]) -> dict[str, Any]:
+    from konfai.data.transform import Canonical
+
     orientation = str(clean(p.get("orientation", "RAS"))).upper()  # konfai reads the letters in any case
-    _refuse_set("Canonical", {"orientation": orientation}, {"orientation": "RAS"})
-    # resample: false permutes and flips an oblique case onto its nearest axes rather than resample it.
-    return {"op": "canonical", **({"resample": False} if clean(p.get("resample", True)) is False else {})}
+    Canonical(orientation=orientation)  # refuses a code that names no orientation
+    return {
+        "op": "canonical",
+        # resample: false permutes and flips an oblique case onto its nearest axes rather than resample it.
+        **({"resample": False} if clean(p.get("resample", True)) is False else {}),
+        **({"orientation": orientation} if orientation != "RAS" else {}),
+    }
 
 
 def _op_crop(p: dict[str, Any]) -> dict[str, Any]:
@@ -544,8 +539,7 @@ _OPS: dict[str, Callable[..., dict[str, Any]]] = {
     "Resample": _op_resample,
     "Padding": _op_pad,
     "Dilate": lambda p: {"op": "dilate", "radius": int(p.get("dilate", _default("Dilate", "dilate")))},
-    # Canonical reorients from the volume's own direction cosines at runtime onto RAS, and refuses another
-    # orientation, which no runtime op reads yet.
+    # Canonical reorients from the volume's own direction cosines at runtime, onto RAS or the orientation it names.
     "Canonical": _op_canonical,
     # Flip and Permute move the voxels and, as konfai's do, leave the geometry untouched.
     "Flip": _op_axes("Flip"),
