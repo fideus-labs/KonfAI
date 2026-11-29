@@ -256,6 +256,8 @@ BODY_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     "softmax": ({}, []),
     "argmax": ({}, []),
     "cast": ({"dtype": _STRING, "round": _BOOLEAN}, ["dtype"]),
+    # A copy's models' average put back in its range, before the cast konfai runs on that average.
+    "unnormalize": CHAIN_OPS["unnormalize"],
     "mask": ({"value_outside": _NUMBER}, ["value_outside"]),
     "dilate": ({"radius": _INTEGER}, ["radius"]),
     # A copy's Padding undone past the reduction, its margins taken back.
