@@ -3499,14 +3499,15 @@ def averaged_per_patch(
     config: dict[str, Any], root: str, models: int, passes: list[list[dict[str, Any]]], output: str | None = None
 ) -> bool:
     """Whether a program runs the ``models`` as one, their outputs averaged patch by patch as konfai's ``combine:
-    Mean`` averages them: under an app's own ``Fold``, which no mean of each model's own output commutes with."""
+    Mean`` averages them, into the one accumulator konfai holds: the case then streams as one model's does, where
+    a model each would hold a result each. An app's own ``Fold``, which no mean of each model's own output commutes
+    with, enters that average."""
     spec = output_spec(config, root, output)
     combine = _class_name(str(clean(config.get(root, {}).get("combine")) or "Mean"))
     stack, _ = _split_stack(config, root, spec)
     # ponytail: one pass and no stack; the copies of a pass and a stack's rows need a member each, add them when an
     # app folds test-time copies.
-    folds = app_fold(config, root, output) is not None
-    return models > 1 and folds and combine == "Mean" and len(passes) == 1 and stack is None
+    return models > 1 and combine == "Mean" and len(passes) == 1 and stack is None
 
 
 def program_reduction(
@@ -3615,25 +3616,31 @@ def compile_output(
         models, lambda: _literal_group(input_groups(config, root)[0][0], ConfigError), per_copy
     )
     own = app_fold(config, root, output)
-    if own is not None and averaged_per_patch(config, root, len(checkpoints), passes, output):
+    # An average names the checkpoint of each of its models, what a run selects them by: models exported from none
+    # keep a result each, unless an app's Fold must enter their average.
+    named = own is not None or len(names) == len(checkpoints)
+    if named and averaged_per_patch(config, root, len(checkpoints), passes, output):
         # One model to the program, the mean of the exported ones: its id is theirs without the index.
         mean = ids[0].removesuffix("_0")
         manifest = models[0]["manifest"]
         members = [{"model": model["id"], "checkpoint": name} for model, name in zip(models, names, strict=True)]
-        # What the app's Fold enters a patch as, a graph run on the mean: the one model then hands its channels.
-        from konfai.export import export_folds
+        entered: dict[str, Any] = {}
+        if own is not None:
+            # What the app's Fold enters a patch as, a graph run on the mean: the one model then hands its channels.
+            from konfai.export import export_folds
 
-        enter = f"{mean}_enter"
-        channels, _ = export_folds(
-            [own.enter, lambda tensor: tensor.float()],
-            out_dir / f"{enter}.onnx",
-            int(manifest["output"]["channels"]),
-            int(manifest["patch"]["dim"]),
-            stages=False,
-        )
-        manifest = manifest | {"output": manifest["output"] | {"channels": channels}}
-        models = [*models, {"id": enter, "manifest": manifest}]
-        written = [*written, out_dir / f"{enter}.onnx"]
+            enter = f"{mean}_enter"
+            channels, _ = export_folds(
+                [own.enter, lambda tensor: tensor.float()],
+                out_dir / f"{enter}.onnx",
+                int(manifest["output"]["channels"]),
+                int(manifest["patch"]["dim"]),
+                stages=False,
+            )
+            manifest = manifest | {"output": manifest["output"] | {"channels": channels}}
+            models = [*models, {"id": enter, "manifest": manifest}]
+            written = [*written, out_dir / f"{enter}.onnx"]
+            entered = {"enter": {mean: enter}}
         program = assemble_program(
             [{"id": mean, "manifest": manifest}],
             reduce=program_reduction(config, root, 1, passes, output),
@@ -3643,7 +3650,7 @@ def compile_output(
             per_copy=per_copy,
             group_tail=group_tail,
         )
-        return models, written, program | {"averaged": {mean: members}, "enter": {mean: enter}}
+        return models, written, program | {"averaged": {mean: members}} | entered
     reduce = program_reduction(config, root, len(checkpoints), passes, output)
     fold = models_fold_first(config, root, len(checkpoints), output)
     stack, _ = _split_stack(config, root, output_spec(config, root, output))
