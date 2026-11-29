@@ -2575,9 +2575,9 @@ def hoist_ensemble_tail(
     split = per_copy if stacked else split_post(post, preprocessing, per_copy)
     # An app's own class is undone from what the models' input chain recorded on the case, what it measured
     # included, and so is every other step undone past the reduction: each lands on the grid it read, which past
-    # the class is not the caller's. A reorientation undone past a stack's reduction is replayed alike: no buffer
-    # op puts the axes back.
-    replays = ("extension", "canonical") if stacked else ("extension",)
+    # the class is not the caller's. A reorientation undone past the reduction is replayed alike: no buffer op puts
+    # the axes back.
+    replays = ("extension", "canonical")
     replayed = any(step["op"] == "inverse" and op_of.get(step.get("of")) in replays for step in post[split:])
 
     tail: list[dict[str, Any]] = []
