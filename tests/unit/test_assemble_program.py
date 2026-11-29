@@ -356,6 +356,28 @@ def test_a_stack_whose_chain_reorients_replays_each_inverse_on_the_fold():
     ]
 
 
+def test_a_fold_whose_chain_reorients_under_a_resample_replays_those_inverses():
+    # Without a stack each model drops its own padding, an index selection; the resample is undone on the fold, so
+    # the reorientation after it is too, and both are the inverses the models' input chain recorded.
+    canonical = {"op": "canonical", "resample": False, "orientation": "LPS", "id": "Canonical"}
+    before, after = MR_PADDED["postprocessing"][:2], MR_PADDED["postprocessing"][2:]
+    reoriented = {
+        **MR_PADDED,
+        "preprocessing": [MR_PADDED["preprocessing"][0], canonical, *MR_PADDED["preprocessing"][1:]],
+        "postprocessing": [*before, {"op": "inverse", "of": "Canonical"}, *after],
+    }
+    program = assemble_program(
+        [{"id": "a", "manifest": reoriented}, {"id": "b", "manifest": reoriented}], reduce="mean"
+    )
+    assert [step["manifest"]["postprocessing"] for step in program["steps"][:2]] == [before[:1]] * 2
+    assert program["steps"][2:5] == [
+        {"op": "mean", "in": ["a", "b"], "out": "r"},
+        {"op": "inverse", "of": "Resample", "interpolation": "linear", "in": ["r"], "out": "t0"},
+        {"op": "inverse", "of": "Canonical", "in": ["t0"], "out": "t1"},
+    ]
+    assert [step["op"] for step in program["steps"][5:]] == [step["op"] for step in after]
+
+
 def test_a_seg_stack_row_masks_each_copy_before_taking_its_label():
     # konfai's Mask runs on every logit before the InferenceStack takes the label, so a voxel outside the mask
     # is label 0, not the mask's value_outside.
