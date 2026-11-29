@@ -3526,9 +3526,8 @@ def compile_output(
     )
     own = app_fold(config, root, output)
     # An average names the checkpoint of each of its models, what a run selects them by: models exported from none
-    # keep a result each, unless an app's Fold must enter their average.
-    named = own is not None or len(names) == len(checkpoints)
-    if named and averaged_per_patch(config, root, len(checkpoints), passes, output):
+    # keep a result each.
+    if len(names) == len(checkpoints) and averaged_per_patch(config, root, len(checkpoints), passes, output):
         # One model to the program, the mean of the exported ones: its id is theirs without the index.
         mean = ids[0].removesuffix("_0")
         manifest = models[0]["manifest"]
