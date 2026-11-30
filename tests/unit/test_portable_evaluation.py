@@ -109,6 +109,41 @@ def test_an_evaluation_compiles_its_groups_criteria_and_maps_under_konfais_keys(
     jsonschema.validate(program, program_schema())
 
 
+def test_a_registration_s_segmentation_evaluation_compiles(tmp_path: Path) -> None:
+    # A registration's moving segmentation, pulled onto the fixed one through the transform it is scored by: the
+    # reference and the transform are looked up in the evaluation's own datasets, as the run reads them, and the
+    # overlap and surface criteria keep their labels and tolerance.
+    import jsonschema
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    config = _evaluation(
+        tmp_path,
+        "            Jaccard: {}\n            VolumeDifference: {labels: [1, 2]}\n            HD95: {}\n"
+        "            ASSD: {}\n            SurfaceDice: {tolerance: 2.0}\n",
+        chain="              Resample:\n                reference: '{case}'\n                reference_group: Reference_0\n"
+        "                transforms: {Transform_0: false}\n                interpolation: nearest\n",
+    )
+    for case in ("P000", "P001"):
+        sitk.WriteTransform(sitk.Euler3DTransform(), str(tmp_path / "Dataset" / case / "Transform_0.itk.txt"))
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    dataset = {"root": str(tmp_path / "Dataset"), "format": "mha"}
+    (resample,) = program["groups"][0]["steps"]
+    assert resample["reference"] == {"entry": "{case}", "datasets": [{**dataset, "group": "Reference_0"}]}
+    assert resample["transforms"] == {"groups": [{"group": "Transform_0", "invert": False}], "datasets": [dataset]}
+    assert resample["interpolation"] == "nearest"
+    criteria = [{k: v for k, v in c.items() if k != "key"} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [
+        {"maximize": True, "metric": "jaccard", "labels": None},
+        {"maximize": False, "metric": "volume_difference", "labels": [1, 2]},
+        {"maximize": False, "metric": "hd95", "labels": None},
+        {"maximize": False, "metric": "assd", "labels": None},
+        {"maximize": True, "metric": "surface_dice", "labels": None, "tolerance": 2.0},
+    ]
+    jsonschema.validate(program, program_schema())
+
+
 def test_a_class_of_the_app_s_is_probed_on_what_its_chain_hands_it_of_the_case(tmp_path: Path, monkeypatch) -> None:
     # A OneHot hands the class two channels, of a case of two axes: it is probed on them, not on one channel of three.
     from konfai.portable_evaluation import compile_evaluation

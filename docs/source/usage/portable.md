@@ -111,6 +111,8 @@ criterion runs its network on the whole volume, as `IMPACTReg` does).
 | `MAE`, `MAESaveMap` | `mae`, reduced by `mean` or `sum` |
 | `PSNR` | `psnr` |
 | `SSIM` | `ssim` |
+| `Jaccard`, `VolumeDifference` | `jaccard`, `volume_difference`: each label of the reference, from the counts `dice` makes |
+| `HD95`, `ASSD`, `SurfaceDice` | `hd95`, `assd`, `surface_dice` with its `tolerance`: each label's surfaces, in mm |
 | `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels |
 | `IMPACTReg` | `impact_reg`: konfai-impact's configuration of the criterion, an encoder layer of a TotalSegmentator model normalized by fixed CT statistics (`TS/M291.pt`) on the whole volume (`in_channels: 1` and `shape: [0, 0, 0]`), with an `MSELoss` or `L1Loss` mean, no `distance` and no `pca`; KonfAI Edge scores it under its `impact` feature |
 | Any other | Refused by name |
@@ -120,7 +122,8 @@ channel, with test-time copies or with config overrides, a `Crop` without `hande
 moved the grid or the values (as in a transform chain: KonfAI finds the box in the
 group as stored, the runtime in the volume it is handed), a stage of the prompts
 (`PointsOnGrid`, `DrawPrompts`, a `Crop` with `points` or `onto`: the runtime hands an
-evaluation chain the group it prepares and no other), and an output and a target
+evaluation chain the group it prepares, with only a `Resample`'s reference and stored
+transforms beside it, looked up in the evaluation's datasets), and an output and a target
 on two pixel grids (KonfAI's `Dice` puts a target of another shape on the output's
 grid; the runtime does not).
 
@@ -191,7 +194,7 @@ refused by name. The tables list every stage konfai ships.
 | `Permute` | `permute`; undone after the forward when `inverse` |
 | `PointsOnGrid` | `points_on_grid`, its `reference` group read beside the case |
 | `Reduce` | The chain's structure: the fold between the steps each case runs and the steps run once |
-| `Resample` | `resample` onto a spacing (placed by konfai or by a `grid` rule), a shape or, in a TRANSFORM, a reference image; undone after the forward when `inverse` |
+| `Resample` | `resample` onto a spacing (placed by konfai or by a `grid` rule), a shape or, in a TRANSFORM or an evaluation, a reference image; undone after the forward when `inverse` |
 | `Save` | `save`, naming its destination; in a prediction, no step (see below) |
 | `SegmentationDisagreement` | Refused by name |
 | `SelectLabel` | `relabel` |
@@ -343,7 +346,7 @@ In either workflow:
 - `Padding` with a mode other than `constant` or `constant:<value>`.
 - `Resample` with `field`, `field_group` or `transforms`, with an `align` other than `extent`,
   with both or neither of `spacing` and `shape`, with an interpolation other
-  than `nearest`, `nearest_even`, `linear`, `cubic` or `bspline`, with a `reference` outside a TRANSFORM,
+  than `nearest`, `nearest_even`, `linear`, `cubic` or `bspline`, with a `reference` outside a TRANSFORM or an evaluation,
   or with a reference whose group konfai cannot tell. The runtime reads `cubic`
   only between grids whose axes keep their own (no permuted or oblique
   direction) and refuses it otherwise.
