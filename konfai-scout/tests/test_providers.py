@@ -176,6 +176,10 @@ def test_openai_request_shape_and_parsing():
     assert request["messages"][0] == {"role": "system", "content": "system text"}
     assert request["tools"][0]["function"]["name"] == "note"
     assert request["messages"][1]["content"][-1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert "temperature" not in request  # the official API keeps its own sampling; a local server answers greedily
+    local = FakeOpenAI([second])
+    OpenAIProvider("m", base_url="http://localhost:8000/v1", client=local).user("card", [])
+    assert local.requests[0]["temperature"] == 0
     turn = provider.tool_results([ToolResult("t1", "ok", [ImageContent(PNG, "[v002]")])])
     messages = client.requests[1]["messages"]
     assert (

@@ -29,6 +29,27 @@ def test_a_hole_in_one_tissue_is_a_cavity_lead(tmp_path):
     assert any(lead.kind == "cavity" and box_intersection(box_from_dict(lead.box_mm), hole) for lead in leads)
 
 
+def test_a_label_left_out_entirely_is_a_lead(tmp_path):
+    import SimpleITK as sitk
+
+    case, _ = MAKERS["segmentation"](tmp_path / "empty", clean=True)
+    image = sitk.ReadImage(str(case.inputs["prediction"]))
+    labels = sitk.GetArrayFromImage(image)
+    labels[labels == 2] = 0  # the cube left out
+    emptied = sitk.GetImageFromArray(labels)
+    emptied.CopyInformation(image)
+    sitk.WriteImage(emptied, str(case.inputs["prediction"]))
+    del case.inputs["truth"]  # with a reference, its disagreement places the structure left out
+    box = toolbox({"empty": (case, {})}, "empty", tmp_path / "e")
+    box.leads = survey(box.renderer)
+    assert [lead.reason.split(" holds")[0] for lead in box.leads if lead.kind == "empty_label"] == ["cube"]
+    lead = next(lead for lead in box.leads if lead.kind == "empty_label")
+    view = run(box, "view", plane="axial", mode="prediction", zoom=lead.id)["view"]["id"]
+    left_out = {"defect": "missing_structure", "severity": "major", "description": "no cube", "plane": "axial"}
+    note = run(box, "note", kind="suspected_error", confidence=0.8, box_mm=lead.id, views=[view], **left_out)
+    assert "error" not in note  # the lead's box spans the image, and the note may cite it all the same
+
+
 def test_a_box_shaped_hole_is_a_cavity_lead():
     import numpy as np
     from konfai_scout.survey import _cavities
