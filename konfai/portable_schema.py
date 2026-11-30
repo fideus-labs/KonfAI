@@ -98,6 +98,12 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     "dilate": ({"radius": _INTEGER}, ["radius"]),
     # Every voxel set to `fill`, in float32.
     "fill": ({"fill": _NUMBER}, ["fill"]),
+    # An evaluation's case transform as a displacement field: a stored field as it is, any other transform sampled on
+    # the reference's grid.
+    "transform_to_field": (
+        {"transforms": _ref("stored_transforms"), "reference": _ref("reference")},
+        ["transforms", "reference"],
+    ),
     # false: permuted and flipped onto the nearest axes, an oblique case left oblique.
     "canonical": ({"resample": _BOOLEAN, **_ID}, []),
     "flip": ({"axes": _AXES, "vector_field": _BOOLEAN, **_ID}, ["axes"]),
@@ -271,6 +277,9 @@ CRITERIA: dict[str, tuple[dict[str, Any], list[str]]] = {
     "nmi": ({"bins": _INTEGER, "output_range": _array(_NUMBER), "target_range": _array(_NUMBER)}, ["bins"]),
     "ncc": ({}, []),
     "lncc": ({"kernel": _INTEGER}, ["kernel"]),
+    # A displacement field's own statistics, read with its geometry.
+    **{metric: ({}, []) for metric in ("jacobian_folding", "jacobian_min", "jacobian_log_std", "bending_energy")},
+    "displacement": ({"statistic": {"enum": ["mean", "p95", "max"]}}, ["statistic"]),
     # A criterion of the app's own, measured by its extension voxel by voxel.
     "extension": ({"class": _STRING, "params": {"type": "object"}}, ["class", "params"]),
     "ssim": ({"dynamic_range": _NUMBER}, ["dynamic_range"]),

@@ -165,6 +165,52 @@ def test_a_registration_s_image_evaluation_compiles(tmp_path: Path) -> None:
     jsonschema.validate(program, program_schema())
 
 
+def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> None:
+    # How plausible a transform is, read alone: TransformToField samples it on the fixed image's grid, the transform and
+    # that grid looked up in the evaluation's datasets as a Resample looks them up.
+    import jsonschema
+    import numpy as np
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    for case in ("P000", "P001"):
+        (tmp_path / "Dataset" / case).mkdir(parents=True)
+        sitk.WriteTransform(sitk.Euler3DTransform(), str(tmp_path / "Dataset" / case / "Volume_0.itk.txt"))
+        sitk.WriteImage(
+            sitk.GetImageFromArray(np.zeros((6, 7, 8), np.float32)),
+            str(tmp_path / "Dataset" / case / "Reference_0.mha"),
+        )
+    config = tmp_path / "Evaluation.yml"
+    config.write_text(
+        "Evaluator:\n  train_name: T\n  metrics:\n    Transform:\n      targets_criterions:\n        None:\n"
+        "          criterions_loader:\n            JacobianFolding: {}\n            JacobianMin: {}\n"
+        "            JacobianLogStd: {}\n            BendingEnergy: {}\n            Displacement: {statistic: p95}\n"
+        "  Dataset:\n    groups_src:\n      Volume_0:\n        groups_dest:\n          Transform:\n            transforms:\n"
+        "              TransformToField: {group: Volume_0, reference_group: Reference_0}\n"
+        f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    dataset = {"root": str(tmp_path / "Dataset"), "format": "mha"}
+    assert program["groups"][0]["steps"] == [
+        {
+            "op": "transform_to_field",
+            "transforms": {"groups": [{"group": "Volume_0", "invert": False}], "datasets": [dataset]},
+            "reference": {"entry": "{case}", "datasets": [{**dataset, "group": "Reference_0"}]},
+        }
+    ]
+    criteria = [{k: v for k, v in c.items() if k not in ("key", "maximize")} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [
+        {"metric": "jacobian_folding"},
+        {"metric": "jacobian_min"},
+        {"metric": "jacobian_log_std"},
+        {"metric": "bending_energy"},
+        {"metric": "displacement", "statistic": "p95"},
+    ]
+    assert program["metrics"][0]["criteria"][-1]["key"] == "Transform:None:DisplacementP95"
+    jsonschema.validate(program, program_schema())
+
+
 def test_a_class_of_the_app_s_is_probed_on_what_its_chain_hands_it_of_the_case(tmp_path: Path, monkeypatch) -> None:
     # A OneHot hands the class two channels, of a case of two axes: it is probed on them, not on one channel of three.
     from konfai.portable_evaluation import compile_evaluation
