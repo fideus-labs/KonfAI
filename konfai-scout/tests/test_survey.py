@@ -48,6 +48,8 @@ def test_a_label_left_out_entirely_is_a_lead(tmp_path):
     left_out = {"defect": "missing_structure", "severity": "major", "description": "no cube", "plane": "axial"}
     note = run(box, "note", kind="suspected_error", confidence=0.8, box_mm=lead.id, views=[view], **left_out)
     assert "error" not in note  # the lead's box spans the image, and the note may cite it all the same
+    case.labels[0] = "background"  # named or not, the background is no structure left out
+    assert [lead.reason.split(" holds")[0] for lead in survey(box.renderer) if lead.kind == "empty_label"] == ["cube"]
 
 
 def test_a_box_shaped_hole_is_a_cavity_lead():

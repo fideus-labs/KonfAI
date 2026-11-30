@@ -181,7 +181,7 @@ def _segmentation(r: Renderer) -> list[Found]:
     empty = [  # a structure asked for and absent leaves no border to survey (a reference's disagreement places it)
         ("empty_label", whole, f"{name} {reason}")
         for label, name in (case.labels or {}).items()
-        if int(label) not in extents
+        if int(label) and int(label) not in extents  # 0 is the background, named or not
     ]
     for label, (start, stop) in extents.items():
         name = case.labels.get(label, f"label {label}") if case.labels else f"label {label}"
