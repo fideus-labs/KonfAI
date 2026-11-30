@@ -87,6 +87,19 @@ def _dice(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
     )
 
 
+def _labelled(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
+    """A per-label score of a label map against the reference's (``Jaccard``, ``VolumeDifference``, ``HD95``,
+    ``ASSD``, ``SurfaceDice``): the metric, the labels it scores (``None``: every label the reference holds but
+    the background) and, for the surface Dice, its tolerance in mm."""
+
+    def compiled(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
+        labels = getattr(criterion, "_labels", getattr(criterion, "labels", None))
+        step = {"metric": metric, "labels": None if labels is None else [int(label) for label in labels]}
+        return step | ({"tolerance": float(criterion.tolerance)} if metric == "surface_dice" else {})
+
+    return compiled
+
+
 def _mae(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
     if criterion._reduction not in ("mean", "sum"):
         raise EvaluatorError(
@@ -175,6 +188,11 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "SAM_Perceptual": _sam_perceptual,
     "IMPACTReg": _impact_reg,
     "Mean": lambda _criterion, _output_group, _out: {"metric": "mean"},
+    "Jaccard": _labelled("jaccard"),
+    "VolumeDifference": _labelled("volume_difference"),
+    "HD95": _labelled("hd95"),
+    "ASSD": _labelled("assd"),
+    "SurfaceDice": _labelled("surface_dice"),
 }
 
 #: The folds over a stack's members (``konfai.data.transform.ensemble``) an uncertainty chain runs, by the op each
@@ -207,7 +225,8 @@ def _criterion(
 
 def _refuse_a_prompt_stage(name: str, group_dest: str, step: dict[str, Any]) -> None:
     """A stage of the prompts (a ``PointsOnGrid``, a ``DrawPrompts``, a ``Crop`` around ``points`` or pasted ``onto``
-    a group) reads groups beside the case, and the runtime hands an evaluation chain the group it prepares alone."""
+    a group) reads groups beside the case, and the runtime hands an evaluation chain the group it prepares, with
+    only what a ``Resample`` reads beside it: its reference's grid and its stored transforms."""
     if step["op"] != "points_on_grid" and not step.keys() & {"points_group", "onto_group"}:
         return
     keys = ("reference_group", "points_group", "previous_group", "onto_group")
@@ -227,13 +246,16 @@ def _group_steps(
     nested_exporter: Callable[[str, dict[str, Any], Path], dict[str, Any]] | None,
     extension: bool = False,
     held: tuple[int, int, int | None] = (1, 3, None),
+    datasets: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """A ``groups_dest`` chain as the steps the runtime runs on the case it reads: the chain ops, a ``statistics``
     where konfai's ``Statistics`` records the volume's on the case, a model step for a ``KonfAIInference``, the
     nested app's model exported once however many groups run it, and a ``save`` where a ``Save`` writes what
     reaches it (konfai reads that entry back on a later run in place of the stages before it; the runtime runs
     them again). A class of the app's own is probed on what the steps before it make of ``held``, the case's
-    channels, spatial rank and stacked members."""
+    channels, spatial rank and stacked members. ``datasets`` are the evaluation's ``dataset_filenames``, where a
+    ``Resample`` looks its reference image and its stored transforms up (a registration's moving image, pulled onto
+    the fixed one through the transform it is scored by)."""
     steps: list[dict[str, Any]] = []
     moved = None  # the first stage that may move the grid or the values a Crop finds its box in
     for name, params in chain_items(chain):
@@ -266,7 +288,9 @@ def _group_steps(
                     f"Portable stages are: {', '.join(sorted(_CHAIN_OPS))}. {_or_konfai('Run it', _EVALUATE)}",
                 )
             refuse_a_late_crop(name, moved, EvaluatorError, _EVALUATE, params)
-            step = _admitted(_CHAIN_OPS[stage](params))
+            step = _admitted(
+                _CHAIN_OPS[stage](params, datasets, datasets) if stage == "Resample" else _CHAIN_OPS[stage](params)
+            )
             _refuse_a_prompt_stage(name, group_dest, step)
             moved = moved or (name if moves_the_volume(step) else None)
             steps.append(step)
@@ -366,6 +390,7 @@ def compile_evaluation(
                         nested_exporter,
                         extension is not None,
                         _first_case(evaluator.dataset, group_src),
+                        [str(spec) for spec in section.get("dataset_filenames") or []],
                     )
                     groups.append({"group_src": group_src, "group_dest": group_dest, "steps": steps})
         dests = {group["group_dest"] for group in groups}

@@ -250,16 +250,21 @@ BODY_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
 }
 
 
+_LABELS = {"type": ["array", "null"], "items": _INTEGER}
+
 #: Criterion name -> (the keys an evaluation's criterion of it carries beside its ``key``, ``maximize`` and
 #: ``metric``, the ones it must): the criteria ``konfai.portable_evaluation.CRITERIA`` compiles.
 CRITERIA: dict[str, tuple[dict[str, Any], list[str]]] = {
     "dice": (
-        {"labels": {"type": ["array", "null"], "items": _INTEGER}, "map": {"$ref": "#/$defs/destination"}},
+        {"labels": _LABELS, "map": {"$ref": "#/$defs/destination"}},
         ["labels"],
     ),
     "mae": ({"reduction": {"enum": ["mean", "sum"]}, "map": {"$ref": "#/$defs/destination"}}, ["reduction"]),
     "psnr": ({"dynamic_range": _NUMBER}, ["dynamic_range"]),
     "mean": ({}, []),
+    # A label map's per-label scores against the reference's: overlap from Dice's sums, surfaces in mm.
+    **{metric: ({"labels": _LABELS}, ["labels"]) for metric in ("jaccard", "volume_difference", "hd95", "assd")},
+    "surface_dice": ({"labels": _LABELS, "tolerance": _NUMBER}, ["labels", "tolerance"]),
     # A criterion of the app's own, measured by its extension voxel by voxel.
     "extension": ({"class": _STRING, "params": {"type": "object"}}, ["class", "params"]),
     "ssim": ({"dynamic_range": _NUMBER}, ["dynamic_range"]),
