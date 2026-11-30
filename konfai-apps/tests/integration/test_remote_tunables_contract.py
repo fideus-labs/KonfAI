@@ -183,12 +183,13 @@ def test_pipeline_tunables_reach_the_local_op(
     volume = _write_volume(tmp_path / "a.nii.gz")
     reference = _write_volume(tmp_path / "ref.nii.gz")
 
-    _make_client().pipeline(inputs=[[volume]], gt=[[reference]], output=tmp_path / "out", cpu=1, **TUNABLE_VALUES)
+    tunables = TUNABLE_VALUES | {"inspect": "scout"}  # and who reads the inspection it ends with
+    _make_client().pipeline(inputs=[[volume]], gt=[[reference]], output=tmp_path / "out", cpu=1, **tunables)
 
-    assert remote_stack["posts"][0]["response"].json()["accepted_options"] == sorted(TUNABLE_VALUES)
+    assert remote_stack["posts"][0]["response"].json()["accepted_options"] == sorted(tunables)
     op, kwargs = _dispatch_cmd_to_local_op(monkeypatch, remote_stack["cmds"][0])
     assert op == "pipeline"
-    for name, value in TUNABLE_VALUES.items():
+    for name, value in tunables.items():
         assert kwargs[name] == value, name
 
 
@@ -209,6 +210,30 @@ def test_fine_tune_tunables_reach_the_local_op(
     assert op == "fine_tune"
     assert kwargs["batch_size"] == 2
     assert kwargs["config_overrides"] == overrides
+
+
+def test_an_inspection_reads_on_the_server_with_what_stays_on_it(
+    remote_stack: dict, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    image, result, reference = (_write_volume(tmp_path / f"{name}.nii.gz") for name in ("ct", "seg", "ref"))
+
+    _make_client().inspect(
+        inputs=[[image], [result]], gt=[[reference]], output=tmp_path / "out", provider="mock", labels="1=liver"
+    )
+
+    assert remote_stack["posts"][0]["response"].json()["accepted_options"] == ["depth", "labels", "provider"]
+    op, kwargs = _dispatch_cmd_to_local_op(monkeypatch, remote_stack["cmds"][0])
+    assert (op, kwargs["provider"], kwargs["depth"], kwargs["labels"]) == ("inspect", "mock", "standard", "1=liver")
+    assert (len(kwargs["inputs"]), len(kwargs["gt"])) == (2, 1)  # what the app read then what it wrote; its reference
+    # a cloud model reads from the client's machine, under its own login: a server does not lend its own
+    with TestClient(app_server.app) as test_client:
+        response = test_client.post(
+            "/apps/demo/inspect",
+            files=[("inputs", ("a.nii.gz", b"volume"))],
+            data={"options": json.dumps({"provider": "codex"})},
+        )
+    assert response.status_code == 422
+    assert "provider" in response.json()["detail"]
 
 
 def test_ops_without_tunables_send_no_options_field(remote_stack: dict, tmp_path: Path) -> None:

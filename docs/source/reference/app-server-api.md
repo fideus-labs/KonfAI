@@ -50,13 +50,14 @@ repos). See {doc}`../usage/python-api`.
 
 ### Job submission
 
-All six accept a **multipart form** and return the same job envelope:
+All seven accept a **multipart form** and return the same job envelope:
 
 | Method | Path | Runs |
 | --- | --- | --- |
 | `POST` | `/apps/{app_name}/infer` | `konfai-apps infer` |
 | `POST` | `/apps/{app_name}/evaluate` | `konfai-apps eval` |
 | `POST` | `/apps/{app_name}/uncertainty` | `konfai-apps uncertainty` |
+| `POST` | `/apps/{app_name}/inspect` | `konfai-apps inspect` |
 | `POST` | `/apps/{app_name}/pipeline` | `konfai-apps pipeline` |
 | `POST` | `/apps/{app_name}/fine_tune` | `konfai-apps fine-tune` |
 | `POST` | `/apps/{app_name}/run` | an installed runner (`python -m konfai_apps.runner`) |
@@ -86,8 +87,12 @@ size is a positive integer and they add up to the files sent, else **422**):
   `*_groups`, `evaluation_file` (`Evaluation.yml`), `gpu`/`cpu`/`quiet`.
 - **uncertainty**: `inputs`, `inputs_groups`, `uncertainty_file`
   (`Uncertainty.yml`), `gpu`/`cpu`/`quiet`.
-- **pipeline**: union of the above; here `gt` is **required** and `uncertainty`
-  defaults to **true**.
+- **inspect**: `inputs` (files, required: what the app read, then what it wrote), `gt`
+  (files: the reference), `mask` (files), the matching `*_groups`, `gpu`/`cpu`/`quiet`. Its `options`
+  carry `provider` (`scout` or `mock`, what stays on the server: a cloud model reads
+  from the client's machine), `depth` and `labels`; the result is a report for each case.
+- **pipeline**: union of infer, evaluate and uncertainty; here `gt` is **required** and
+  `uncertainty` defaults to **true**.
 - **fine_tune**: `dataset` (single zip, required: extracted with zip-slip
   protection and bounded by `KONFAI_APPS_MAX_DATASET_BYTES`, see the limits below),
   `name` (`Finetune`), `epochs` (10), `it_validation` (1000), `models` (CSV),
@@ -102,8 +107,9 @@ size is a positive integer and they add up to the files sent, else **422**):
 Every one of them also takes **`options`** (a JSON object, default `"{}"`): the
 only channel for the tunables the plain form fields cannot carry: `patch_size` on
 `infer`/`pipeline`, `batch_size` on those two and on `fine_tune` (where it writes the
-training `Trainer.Dataset.batch_size`), and `config_overrides` on all three. An
-unknown key, or a malformed value, is rejected with **422**.
+training `Trainer.Dataset.batch_size`), `config_overrides` on all three, and
+`provider`, `depth` and `labels` on `inspect`, `inspect` (who reads, as `provider`) on `pipeline`. An unknown key, or a malformed value, is rejected
+with **422**.
 
 `config_overrides` is a list of `NAME=VALUE` strings, the `--set` of `konfai-apps`.
 A bare `NAME` is a parameter of the app's model; a dotted `NAME` is a path from the

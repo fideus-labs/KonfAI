@@ -34,18 +34,13 @@ from .base import (
     Turn,
     Usage,
     b64,
+    free_port,
     without_image_data,
 )
 
 #: Codex features switched off for an inspection: the model sees the case through Scout's tools only.
 DISABLED_FEATURES = ("plugins", "shell_tool", "apps", "browser_use", "computer_use", "skill_search")
 TRANSIENT = ("429", "rate limit", "overloaded", "temporarily", "502", "503", "504", "timeout", "timed out")
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _wait_port(port: int, seconds: float = 15.0) -> None:
@@ -159,7 +154,7 @@ class CodexProvider(ToolDriver):
         server = FastMCP(SERVER)
         for spec in self.tools:
             server.add_tool(_scout_tool_class().of(spec, self._execute))
-        port = _free_port()
+        port = free_port()
         threading.Thread(
             target=lambda: server.run(
                 transport="http", host="127.0.0.1", port=port, show_banner=False, log_level="warning"

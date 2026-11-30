@@ -1339,6 +1339,27 @@ async def uncertainty(
     return cmd
 
 
+@protected.post("/apps/{app_name:path}/inspect")
+@submit_job()
+async def inspect(
+    app_name: str,
+    inputs: Annotated[list[UploadFile], File(...)],
+    gt: Annotated[list[UploadFile], File(...)] = [],
+    mask: Annotated[list[UploadFile], File(...)] = [],
+    inputs_groups: Annotated[str | None, Form()] = None,
+    gt_groups: Annotated[str | None, Form()] = None,
+    mask_groups: Annotated[str | None, Form()] = None,
+    options: Annotated[str, Form()] = "{}",  # JSON, validated against REMOTE_OPTION_FIELDS: provider, depth, labels
+    gpu: Annotated[str | None, Form()] = "",
+    cpu: Annotated[int, Form()] = 1,
+    quiet: Annotated[bool, Form()] = False,
+):
+    """Submit an inspection job: ``konfai-apps inspect`` on what the app read then what it wrote (``inputs``) and
+    its reference (``gt``, within ``mask``), read with what stays on this server (``options``' ``provider``:
+    ``scout``, KonfAI Scout's own model, or ``mock``). The job's result is a report a case."""
+    return ["konfai-apps", "inspect", app_name]
+
+
 @protected.post("/apps/{app_name:path}/pipeline")
 @submit_job()
 async def pipeline(

@@ -1522,3 +1522,10 @@ def test_a_temporary_directory_too_long_for_a_socket_is_reached_through_a_short_
     assert os.environ["TMPDIR"] == str(long_dir) and os.path.exists(short)
     with short_socket_tmpdir():
         assert os.environ["TMPDIR"] == short
+
+
+def test_minimal_log_answers_a_library_that_asks_whether_it_is_a_terminal() -> None:
+    # A server started inside an app's workflow (uvicorn, through a tool an app serves) configures its log
+    # formatter from sys.stdout.isatty(): the capture answers, where the missing method stopped the server.
+    with rt_logg.MinimalLog(rank=0):
+        assert sys.stdout.isatty() is False

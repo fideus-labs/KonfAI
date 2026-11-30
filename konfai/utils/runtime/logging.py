@@ -311,6 +311,11 @@ class MinimalLog:
         except (BrokenPipeError, ValueError):
             pass
 
+    def isatty(self) -> bool:
+        """Never a terminal to whoever writes here: what is mirrored is folded for a log. A library that asks its
+        stream (a server's log formatter choosing its colours) is answered, where the missing method raised."""
+        return False
+
     def _mirror_take_pending(self, exclude: str | None = None) -> str:
         """The withheld frames as mirror-ready lines, cleared; ``exclude`` skips the bar being emitted."""
         if not self._mirror_pending:

@@ -232,6 +232,60 @@ def test_the_privacy_gate():
     assert ScoutConfig(provider="anthropic").model == "claude-opus-5-5"
 
 
+def test_scouts_own_model_is_local_and_reads_as_measured(monkeypatch):
+    config = ScoutConfig(provider="scout", max_output_tokens=16000)
+    assert (config.model, config.max_output_tokens, config.budget.max_context_tokens) == ("VBoussot/Scout", 4096, 26000)
+    check_privacy(config)  # served on this machine: no image leaves it
+    with pytest.raises(ValueError, match="standard depth"):
+        ScoutConfig(provider="scout", depth="quick")
+    monkeypatch.setattr("konfai_scout.providers.scout.served", lambda repository: f"http://127.0.0.1:1/{repository}")
+    provider = make_provider(config, client=object())
+    assert (provider.model, provider.base_url, provider.remote) == ("scout", "http://127.0.0.1:1/VBoussot/Scout", False)
+
+
+def test_scouts_own_model_is_served_once_and_started_again_when_it_stops(tmp_path, monkeypatch):
+    """The server of Scout's own model, with a stand-in for vLLM: reused while it runs, started again once it has
+    stopped, and not waited for beyond the time a start may take."""
+    pytest.importorskip("huggingface_hub")
+    import os
+    import time
+
+    from konfai_scout.providers import scout as own
+
+    answering = (
+        "#!/usr/bin/env python3\nimport http.server, sys\n"
+        "class Models(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n"
+        "    def log_message(self, *a):\n        pass\n"
+        "http.server.HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Models).serve_forever()\n"
+    )
+    vllm = tmp_path / "bin" / "vllm"
+    vllm.parent.mkdir()
+    vllm.write_text(answering)
+    vllm.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{vllm.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda repository, **_: str(tmp_path))
+    monkeypatch.setattr(own, "_SERVERS", {})
+    pause = time.sleep
+    monkeypatch.setattr(own.time, "sleep", lambda seconds: pause(0.05))
+    try:
+        address = own.served("someone/Model")
+        first = own._SERVERS["someone/Model"][0]
+        assert own.served("someone/Model") == address and own._SERVERS["someone/Model"][0] is first
+        first.terminate()
+        first.wait(10)
+        own.served("someone/Model")
+        assert own._SERVERS["someone/Model"][0] is not first  # stopped since: another is started
+        vllm.write_text("#!/bin/sh\nsleep 60\n")  # a server that never answers
+        monkeypatch.setattr(own, "STARTUP", 0.3)
+        with pytest.raises(ProviderError, match="did not answer within"):
+            own.served("another/Model")
+    finally:
+        for server, _ in own._SERVERS.values():
+            server.terminate()
+
+
 def test_a_retried_turn_is_sent_once():
     import openai
 
