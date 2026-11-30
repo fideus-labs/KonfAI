@@ -875,6 +875,47 @@ def main_apps() -> None:
         help="Optional uncertainty config filename",
     )
 
+    inspect_p = subparsers.add_parser(
+        "inspect",
+        help="Have KonfAI Scout look at a result of a KonfAI App and report what is wrong, and where.",
+        description="KonfAI Scout looks at results of the app as a reader does at a viewer and writes a report a "
+        "case. -i takes what the app read, in its order, then what it wrote (-i image -i segmentation); --gt the "
+        "reference, when there is one (a registration's two label maps, its two landmark files), --mask the region "
+        "it is scored in. The app says the task and what its labels are called.",
+    )
+    add_common_args(inspect_p)
+    _add_gt(inspect_p, required=False)
+    _add_mask(inspect_p)
+    inspect_p.add_argument(
+        "--provider",
+        default="scout",
+        help="Who reads: scout (KonfAI Scout's own model, on this machine: a GPU of 24 GB and vLLM), codex (ChatGPT "
+        "under your login), claude-code (Claude under yours), anthropic or openai (the API, or a server of yours "
+        "with --base-url), mock (a heuristic, no model). Default: scout.",
+    )
+    inspect_p.add_argument("--model", default=None, help="The provider's model, when not its default.")
+    inspect_p.add_argument(
+        "--base-url", "--base_url", default=None, help="An OpenAI-compatible server (provider openai)."
+    )
+    inspect_p.add_argument(
+        "--depth",
+        choices=["quick", "standard", "deep"],
+        default="standard",
+        help="How far a model looks; Scout's own looks at the depth it was measured at, standard.",
+    )
+    inspect_p.add_argument(
+        "--labels",
+        default=None,
+        metavar="ID=NAME,...",
+        help="What a segmentation's labels are called, when not as the app says (1=liver,2=spleen).",
+    )
+    inspect_p.add_argument(
+        "--allow-cloud-images",
+        "--allow_cloud_images",
+        action="store_true",
+        help="Authorise sending views of the case to a cloud model.",
+    )
+
     pipe_p = subparsers.add_parser(
         "pipeline", help="Run inference and optionally evaluation and uncertainty in a single command."
     )
@@ -919,6 +960,19 @@ def main_apps() -> None:
         help="Optional uncertainty config filename",
     )
     pipe_p.add_argument("-uncertainty", action="store_true", help="Run uncertainty workflow.")
+    pipe_p.add_argument(
+        "--inspect",
+        default=None,
+        metavar="PROVIDER",
+        help="Also have KonfAI Scout inspect each result, read by PROVIDER (scout, codex, claude-code, anthropic, "
+        "openai, mock: see `konfai-apps inspect`); --gt is its reference for a segmentation or a synthesis.",
+    )
+    pipe_p.add_argument(
+        "--allow-cloud-images",
+        "--allow_cloud_images",
+        action="store_true",
+        help="Authorise sending views of the cases to the cloud model --inspect names.",
+    )
 
     ft_p = subparsers.add_parser("fine-tune", help="Fine-tune a KonfAI App on a dataset.")
     add_common_args(ft_p, True)
@@ -1136,12 +1190,21 @@ def main_apps() -> None:
     konfai_app = make_app(kwargs.pop("app"))
 
     command = kwargs.pop("command")
+    reader = kwargs.get("provider" if command == "inspect" else "inspect")  # who reads an inspection, if any
+    if remote is not None and (reader not in (None, "scout", "mock") or kwargs.get("model") or kwargs.get("base_url")):
+        raise AppRepositoryError(
+            "A server reads with what stays on it: KonfAI Scout's own model (scout) or the heuristic (mock), and "
+            "takes no --model or --base-url.",
+            "A cloud model reads from this machine, under your login: run without --host.",
+        )
     if command == "infer":
         konfai_app.infer(**kwargs)
     elif command == "eval":
         konfai_app.evaluate(**kwargs)
     elif command == "uncertainty":
         konfai_app.uncertainty(**kwargs)
+    elif command == "inspect":
+        konfai_app.inspect(**kwargs)
     elif command == "pipeline":
         konfai_app.pipeline(**kwargs)
     elif command == "fine-tune":

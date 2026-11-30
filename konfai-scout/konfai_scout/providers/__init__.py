@@ -47,6 +47,11 @@ def make_provider(config: ScoutConfig, client: object = None) -> Provider:
             max_tokens=config.max_output_tokens,
             client=client,
         )
+    if config.provider == "scout":
+        from .openai import OpenAIProvider
+        from .scout import served
+
+        return OpenAIProvider("scout", base_url=served(model), max_tokens=config.max_output_tokens, client=client)
     if config.provider == "claude-code":
         from .claude_code import ClaudeCodeProvider
 
@@ -65,7 +70,7 @@ def is_remote(config: ScoutConfig) -> bool:
     """Whether the configured provider is a service off this machine, decided from the configuration alone: a
     server named by ``base_url`` is local on a loopback address or under ``local_provider``; the official APIs,
     Claude Code and Codex are remote whatever the flag says, since it names no server."""
-    if config.provider == "mock":
+    if config.provider in ("mock", "scout"):
         return False
     if config.provider in ("openai", "anthropic") and config.base_url:
         return not (config.local_provider or is_loopback(config.base_url))

@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -57,10 +58,46 @@ TRUTH_ROLES = {
 MASK_ROLES = {"segmentation": "mask", "registration": "fixed_mask", "synthesis": "mask"}
 #: Roles read as point sets, not volumes.
 POINT_ROLES = ("fixed_landmarks", "moving_landmarks")
+#: A method's run by position: what Scout looks at of what it read, then what it wrote; and what its truth is read from.
+RUN_ROLES = {
+    "segmentation": (("image", "prediction"), ("truth",)),
+    "registration": (("fixed", "moving", "field"), ("fixed_labels", "moving_labels")),
+    "synthesis": (("source", "synthetic"), ("target",)),
+}
 
 
 class CaseError(ValueError):
     """A case Scout cannot inspect as given."""
+
+
+def label_names(text: str) -> dict[int, str]:
+    """``1=liver,2=spleen`` as ``{1: "liver", 2: "spleen"}``; a label given without a name is named by its value."""
+    pairs = (item.partition("=") for item in text.split(",") if item.strip())
+    return {int(value): name or value.strip() for value, _, name in pairs}
+
+
+def run_roles(
+    task: str, run: Sequence[Path], reference: Sequence[Path] = (), mask: Path | None = None
+) -> dict[str, Path]:
+    """The files of a method's run by role, as konfai-apps and a viewer hold them: ``run`` is what the method read,
+    in its order, then what it wrote (an input past those Scout looks at, a mask or a second channel, is left out);
+    ``reference`` what its truth is read from, in ``RUN_ROLES``' order, a registration's landmarks too (fiducial
+    files, the fixed image's then the moving one's); ``mask`` the region its scores are restricted to. A
+    registration's result is its field, or its transform when the file is one."""
+    if task not in RUN_ROLES:
+        raise CaseError(f"unknown task {task!r}; one of {', '.join(TASKS)}")
+    (*read, wrote), truth = RUN_ROLES[task]
+    points = [path for path in reference if task == "registration" and str(path).lower().endswith(".fcsv")]
+    maps = [path for path in reference if path not in points]
+    if len(run) <= len(read) or len(maps) > len(truth) or len(points) > len(POINT_ROLES):
+        raise CaseError(
+            f"a {task} is inspected from its {', '.join(read)} and its {wrote} ({len(run)} file(s) given), and "
+            f"at most {len(truth)} reference(s): {', '.join(truth)} ({len(reference)} given)"
+        )
+    if task == "registration" and entry_backend(Path(run[-1])) == "itktransform":
+        wrote = "transform"
+    roles = dict(zip(read, run, strict=False)) | {wrote: run[-1]} | dict(zip(truth, maps, strict=False))
+    return roles | dict(zip(POINT_ROLES, points, strict=False)) | ({MASK_ROLES[task]: mask} if mask else {})
 
 
 def sha256_of(path: Path, limit: int = 64 << 20) -> str:

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 
+import pytest
+from konfai_scout.case import CaseError, run_roles
 from konfai_scout.cli import main
 
 
@@ -95,3 +97,30 @@ def test_a_depth_sets_the_defaults_and_an_explicit_flag_wins():
     assert (deep.effort, deep.budget.max_tool_calls, deep.second_reading) == ("medium", 40, True)
     assert config().budget.max_tool_calls == 25 and config().effort == "high"
     assert ScoutConfig.from_dict(quick.to_dict()).budget.max_tool_calls == 20  # a saved config reads back as it was
+
+
+def test_a_run_by_position_is_a_case_by_role(tmp_path):
+    """What a method read then what it wrote, as konfai-apps and a viewer hold them, and its reference."""
+    assert run_roles("segmentation", ["ct", "mask", "seg"], ["ref"]) == {
+        "image": "ct",
+        "prediction": "seg",
+        "truth": "ref",
+    }
+    assert run_roles("registration", ["f", "m", "u.mha"], ["fl", "ml"]) == {
+        "fixed": "f",
+        "moving": "m",
+        "field": "u.mha",
+        "fixed_labels": "fl",
+        "moving_labels": "ml",
+    }
+    assert set(run_roles("registration", ["f", "m", "affine.tfm"])) == {"fixed", "moving", "transform"}
+    with_points = run_roles("registration", ["f", "m", "u.mha"], ["fl", "ml", "f.fcsv", "m.fcsv"], "region")
+    assert (with_points["fixed_landmarks"], with_points["moving_landmarks"]) == ("f.fcsv", "m.fcsv")
+    assert (with_points["fixed_labels"], with_points["fixed_mask"]) == ("fl", "region")
+    assert run_roles("segmentation", ["ct", "seg"], mask="body")["mask"] == "body"
+    assert run_roles("synthesis", ["mr", "sct"]) == {"source": "mr", "synthetic": "sct"}
+    for task, run, reference in (("synthesis", ["mr"], []), ("synthesis", ["mr", "sct"], ["ct", "ct2"])):
+        with pytest.raises(CaseError, match="is inspected from"):
+            run_roles(task, run, reference)
+    with pytest.raises(CaseError, match="unknown task"):
+        run_roles("detection", ["a", "b"])

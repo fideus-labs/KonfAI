@@ -11,6 +11,7 @@ konfai-mcp ── exposes ── Scout (run_scout_inspection, read_scout_report)
            ── exposes ── a FidOpt adapter (fidopt_catalog,
                                             fidopt_table, fidopt_run)
 konfai-studio ── drives konfai-mcp ── Scout panel: launch, follow the job, read the report, go to a region
+konfai-apps ── inspects a result of an app with ── Scout (`konfai-apps inspect`, beside eval and uncertainty)
 ```
 
 ## KonfAI Eval
@@ -35,6 +36,34 @@ voxel), `konfai.utils.dataset` (the staged layout konfai-apps uses, region reads
 `konfai.transform` with `Resample` and `TransformPoints` for the warped moving data and the carried landmarks, and
 `konfai.utils.ITK.field_jacobian_determinant` for the Jacobian view. The Python API accepts the `None` target
 KonfAI's configs use for a measure of the output alone.
+
+## konfai-apps
+
+`konfai-apps inspect APP` is the third check of an app's result, beside `eval` (its metrics against a reference)
+and `uncertainty`: `KonfAIApp.inspect` builds the case from what the app declares and hands it to Scout.
+
+- `-i` takes what the app read, in its order, then what it wrote; `--gt` its reference, when there is one (a
+  registration's two label maps and its two landmark files), `--mask` the region the scores are restricted to.
+  `konfai_scout.case.run_roles` reads them as Scout's roles: the first input and the result of a segmentation or a
+  synthesis, the first two and the field (or the transform file) of a registration; an input past those, a mask, is
+  left out. Several files to each flag are several cases, paired by position.
+- The app's `app.json` says the rest: its `task` (an app of another task is refused) and its `terminology`, the
+  names of a segmentation's labels (`--labels 1=liver,2=spleen` names them otherwise: a benchmark's own ids).
+  An app ships nothing for Scout.
+- `--provider` is who reads, any provider of Scout: `scout` by default, its own model on the machine. A cloud model
+  is sent views of the case only under `--allow-cloud-images`.
+- The output is a report a case, `<output>/P000/report.md` and `report.json`, with the views it looked at.
+- On a konfai-apps server (`--host`), the inspection reads with what stays on the server: `scout`, on its GPU, or
+  `mock`. A cloud model reads from the user's machine, under the user's login.
+
+`konfai-apps pipeline APP -i ... --gt ... --inspect PROVIDER` ends with the same inspection of what it predicted
+(`Inspections/` beside `Predictions/` and `Evaluations/`). A registration is inspected without a reference and without
+a mask there: its `--gt` is what its evaluation file reads. `konfai-apps inspect` takes its label maps, its landmarks
+and its mask.
+
+3D Slicer's *Inspect* tab runs `konfai-apps inspect` on the app's result, on the machine or on a konfai-apps server.
+It exports a segmentation through the app's terminology (a color table of its label values), so that the segments
+reach Scout under the app's values whatever their order in the scene.
 
 ## konfai-mcp
 

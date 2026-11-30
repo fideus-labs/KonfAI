@@ -108,13 +108,14 @@ Runs a packaged app ({doc}`../usage/apps`).
 | `infer` | run inference |
 | `eval` | evaluate against a ground truth |
 | `uncertainty` | estimate uncertainty |
-| `pipeline` | inference, evaluation, and optionally uncertainty; `--gt` is required |
+| `inspect` | have KonfAI Scout look at a result and report what is wrong, and where |
+| `pipeline` | inference, evaluation, and optionally uncertainty and inspection; `--gt` is required |
 | `fine-tune` | fine-tune the app on a dataset |
 | `bundle` | build an app bundle, optionally with an ONNX model |
 | `download` | download an app's files for offline use |
 | `publish` | upload a local app folder to a Hugging Face repository |
 
-Options shared by `infer`, `eval`, `uncertainty`, `pipeline` and `fine-tune`:
+Options shared by `infer`, `eval`, `uncertainty`, `inspect`, `pipeline` and `fine-tune`:
 
 | Option | Meaning |
 | --- | --- |
@@ -137,7 +138,8 @@ Per command:
 | `infer` | `--ensemble` or `--ensemble-models`, `--tta`, `-uncertainty`, `--prediction-file`, `--dense-transforms` |
 | `eval` | `--gt` (left out for a measure of the prediction alone), `--mask`, `--evaluation-file` |
 | `uncertainty` | `--uncertainty-file` |
-| `pipeline` | those of `infer`, `eval` and `uncertainty` |
+| `inspect` | `--gt` (the reference, when there is one), `--mask`, `--provider` (who reads; `scout` by default), `--model`, `--base-url`, `--depth`, `--labels` (the labels' names, when not the app's), `--allow-cloud-images` |
+| `pipeline` | those of `infer`, `eval` and `uncertainty`; `--inspect PROVIDER` to also have each result inspected, `--allow-cloud-images` |
 | `fine-tune` | `name`, `-d/--dataset`, `--models` (which checkpoints), `--epochs`, `--it-validation`, `--lr`, `--batch-size`, `--config` |
 
 `bundle NAME` takes `--out`, `--app-json`, `--config` and `--checkpoint` (none for an app without weights). `download APP [FILES…]` takes

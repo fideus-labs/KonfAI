@@ -8,12 +8,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 MODES = ("active", "fixed")
-PROVIDERS = ("anthropic", "openai", "claude-code", "codex", "mock")
+PROVIDERS = ("anthropic", "openai", "claude-code", "codex", "scout", "mock")
 DEFAULT_MODELS = {
     "anthropic": "claude-opus-5-5",
     "openai": "gpt-5",
     "claude-code": "claude-opus-5-5",  # Claude under the user's Claude Code login, through the Claude Agent SDK
     "codex": "default",  # the Codex CLI's own default model under the user's ChatGPT login; the report names it
+    "scout": "VBoussot/Scout",  # the Hugging Face repository of Scout's own model, served on this machine by vLLM
     "mock": "heuristic",
 }
 
@@ -113,6 +114,10 @@ class ScoutConfig:
             self.budget = Budget(**self.budget)
         if self.model is None:
             self.model = DEFAULT_MODELS[self.provider]
+        if self.provider == "scout":  # Scout's own model looks as it was measured, and at no other depth
+            if self.depth != "standard":
+                raise ValueError("Scout's own model (provider scout) was measured at the standard depth only")
+            self.max_output_tokens, self.budget.max_context_tokens = 4096, 26000
         standard = ScoutConfig.__dataclass_fields__
         for key, value in DEPTHS[self.depth].items():
             if key == "budget":

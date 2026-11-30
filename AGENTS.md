@@ -137,7 +137,8 @@ and `TransformPoints` for a registration's warped data, `konfai.evaluate` for ev
 `konfai.utils.ITK.field_jacobian_determinant` for the Jacobian view. Scout adds the viewer (`views.py`,
 `planes.py`), the tools and prompts the model drives, the loop, the report and the providers (Claude through the API
 or through Claude Code's Agent SDK, GPT through the API or through the Codex CLI, any OpenAI-compatible local
-server, a mock for tests). Images leave the machine only under `allow_cloud_images`. `note` enforces the epistemic
+server, Scout's own model (`provider: scout`: an adapter of Qwen3.5-9B on Hugging Face, served on the machine by
+vLLM as it was measured), a mock for tests). Images leave the machine only under `allow_cloud_images`. `note` enforces the epistemic
 rules mechanically (an error cites a view that shows its box, a figure comes from a cited measurement, a
 measurement covers the box; a confirmation needs a value past its criterion's threshold, `DEFAULT_THRESHOLDS`),
 Scout measures every flagged box itself and downgrades a confirmation nothing measured supports, the model is blind
@@ -147,6 +148,10 @@ every error from crops alone, a deterministic survey (`survey.py`) hands the mod
 for, the verdict is `defective` exactly when a major or critical error is noted at confidence 0.5 or more,
 `depth` (`quick`, `standard`, `deep`) sets the budget, the effort and the second reading in one word, and `synthetic.py` builds clean cases (negative controls) beside the planted ones so
 invented defects are counted.
+`konfai-apps inspect APP` is the third check of an app's result, beside `eval` and `uncertainty`: the app says the
+task and the label names, `-i` takes what it read then what it wrote, `--gt` the reference
+(`konfai_scout.case.run_roles`); `pipeline --inspect PROVIDER` ends with it; a konfai-apps server reads with
+`scout` or `mock` only.
 konfai-mcp exposes it (`run_scout_inspection`, §5b) and Studio shows its reports. `konfai-scout/README.md` and
 `konfai-scout/docs/` hold the user side, the report schema and the studies.
 

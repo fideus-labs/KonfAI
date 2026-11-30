@@ -84,6 +84,31 @@ Replace both paths with aligned images from the same case. To retain the copies 
 for uncertainty, pass `-uncertainty` to `infer`. The `uncertainty` command consumes that
 saved stack, not the original input image. See {doc}`../reference/cli` for the options.
 
+## Inspect a result
+
+`inspect` has [KonfAI Scout](https://github.com/fideus-labs/KonfAI/tree/main/konfai-scout) (`pip install "konfai-scout[scout]"`)
+look at a result as a reader does at a viewer. It writes, for each case, a report of what is wrong and where:
+`report.md`, `report.json` with each error's box in millimetres, and the views it looked at. The app ships nothing
+for it: its `task` (a segmentation, a registration or a synthesis) and the names of its labels are enough.
+
+```bash
+konfai-apps inspect VBoussot/ImpactSynth:MR -i ./mr.mha -i ./prediction.mha --gt ./reference_ct.mha --gpu 0
+```
+
+`-i` takes what the app read, in its order, then what it wrote; `--gt` the reference, when there is one: what the
+result gets wrong is then measured against it. `--provider` is who reads:
+
+| `--provider` | Reads with | Needs |
+| --- | --- | --- |
+| `scout` (the default) | KonfAI Scout's own model, on this machine: no image leaves it | a GPU of 24 GB (`--gpu`), `vllm` on the `PATH` |
+| `codex`, `claude-code` | ChatGPT or Claude, under your login | the Codex CLI or Claude Code, `--allow-cloud-images` |
+| `anthropic`, `openai` | the API (`--model`), or a server of yours (`--base-url`) | a key and `--allow-cloud-images`, or the server |
+| `mock` | a heuristic, no model | nothing |
+
+A finding is a place to look at, not a verdict. `pipeline --inspect PROVIDER` ends with this inspection of what it
+predicted (`Inspections/` in its output), `--gt` being its reference for a segmentation or a synthesis; a
+registration is inspected there without a reference and without a mask.
+
 ## Run on a server or from Slicer
 
 A remote run uploads the inputs, streams logs and downloads the result. Install
