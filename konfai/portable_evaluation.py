@@ -100,6 +100,13 @@ def _labelled(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
     return compiled
 
 
+def _nmi(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
+    """``NMI``: its bins and each range it states, which its image's bins span in place of the image's own."""
+    ranges = {"output_range": criterion.output_range, "target_range": criterion.target_range}
+    stated = {key: [float(bound) for bound in value] for key, value in ranges.items() if value is not None}
+    return {"metric": "nmi", "bins": criterion.bins} | stated
+
+
 def _mae(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
     if criterion._reduction not in ("mean", "sum"):
         raise EvaluatorError(
@@ -193,6 +200,9 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "HD95": _labelled("hd95"),
     "ASSD": _labelled("assd"),
     "SurfaceDice": _labelled("surface_dice"),
+    "NMI": _nmi,
+    "NCC": lambda _criterion, _output_group, _out: {"metric": "ncc"},
+    "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
 
 #: The folds over a stack's members (``konfai.data.transform.ensemble``) an uncertainty chain runs, by the op each

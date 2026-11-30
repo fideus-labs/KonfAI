@@ -143,6 +143,27 @@ def test_a_registration_s_segmentation_evaluation_compiles(tmp_path: Path) -> No
     jsonschema.validate(program, program_schema())
 
 
+def test_a_registration_s_image_evaluation_compiles(tmp_path: Path) -> None:
+    # The moving image against the fixed one (NMI, NCC, LNCC), and the share of the fixed grid the registration sends
+    # outside the moving image: an image filled with 0, resampled with 1 outside it.
+    import jsonschema
+    from konfai.portable_schema import program_schema
+
+    program = _compile(
+        tmp_path,
+        "            NMI: {bins: 32, target_range: [0, 4]}\n            NCC: {}\n            LNCC: {kernel: 5}\n",
+        chain="              Fill: {value: 0}\n              TensorCast: {dtype: float32}\n",
+    )
+    assert program["groups"][0]["steps"] == [{"op": "fill", "fill": 0.0}, {"op": "cast", "dtype": "float32"}]
+    criteria = [{k: v for k, v in c.items() if k not in ("key", "maximize")} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [
+        {"metric": "nmi", "bins": 32, "target_range": [0.0, 4.0]},
+        {"metric": "ncc"},
+        {"metric": "lncc", "kernel": 5},
+    ]
+    jsonschema.validate(program, program_schema())
+
+
 def test_a_class_of_the_app_s_is_probed_on_what_its_chain_hands_it_of_the_case(tmp_path: Path, monkeypatch) -> None:
     # A OneHot hands the class two channels, of a case of two axes: it is probed on them, not on one channel of three.
     from konfai.portable_evaluation import compile_evaluation
