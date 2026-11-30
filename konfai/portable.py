@@ -699,6 +699,7 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         "std",
         "draw_prompts",
         "fill",
+        "transform_to_field",
         *_MEMBER_FOLD_OPS,
     ):
         return "float32"
@@ -3323,6 +3324,8 @@ def _channels_after(
         return held * made if step.get("per_channel") else made
     if step["op"] in ("argmax", "magnitude", "threshold_labels", "segmentation_disagreement"):
         return 1
+    if step["op"] == "transform_to_field":  # konfai's TransformToField.output_channels
+        return 3
     if step["op"] in ("variance", "standard_deviation"):
         return held // members if members else 1
     if step["op"] == "gradient" and step["per_dim"]:

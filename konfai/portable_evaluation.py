@@ -45,6 +45,8 @@ from konfai.portable import (
     _or_konfai,
     _portable_root,
     _probe_after,
+    _reference,
+    _stored,
     _write_target,
     base_name,
     carry_extension,
@@ -105,6 +107,29 @@ def _nmi(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
     ranges = {"output_range": criterion.output_range, "target_range": criterion.target_range}
     stated = {key: [float(bound) for bound in value] for key, value in ranges.items() if value is not None}
     return {"metric": "nmi", "bins": criterion.bins} | stated
+
+
+def _field(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
+    """A statistic of a displacement field, the output read with its geometry (``JacobianFolding``, ``JacobianMin``,
+    ``JacobianLogStd``, ``BendingEnergy``): the metric alone."""
+    return lambda _criterion, _output_group, _out: {"metric": metric}
+
+
+def _transform_to_field(group_dest: str, params: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
+    """konfai's ``TransformToField``: the case's transform of ``group`` as a displacement field, a stored field as it
+    is, any other transform sampled on the grid of ``reference_group``, both looked up in the evaluation's datasets as
+    a ``Resample`` looks its stored transforms and its reference up."""
+    from konfai.data.transform import TransformToField
+
+    stage = TransformToField(**{key: clean(value) for key, value in (params or {}).items()})
+    stored = _stored({"transforms": {stage.group: False}}, datasets)
+    reference = _reference({"reference_group": stage.reference_group}, "{case}", datasets)
+    if not stored or datasets is None:
+        raise EvaluatorError(
+            f"'TransformToField' of group '{group_dest}' reads the case's transform, and this evaluation names no dataset.",
+            _or_konfai("Name the datasets the transforms lie in", _EVALUATE),
+        )
+    return {"op": "transform_to_field", **stored, "reference": reference}
 
 
 def _mae(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
@@ -202,6 +227,14 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "SurfaceDice": _labelled("surface_dice"),
     "NMI": _nmi,
     "NCC": lambda _criterion, _output_group, _out: {"metric": "ncc"},
+    "JacobianFolding": _field("jacobian_folding"),
+    "JacobianMin": _field("jacobian_min"),
+    "JacobianLogStd": _field("jacobian_log_std"),
+    "BendingEnergy": _field("bending_energy"),
+    "Displacement": lambda criterion, _output_group, _out: {
+        "metric": "displacement",
+        "statistic": criterion.statistic.removeprefix("displacement_"),
+    },
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
 
@@ -277,6 +310,9 @@ def _group_steps(
             moved = moved or name
         elif is_save(name):
             steps.append(_admitted({"op": "save", "destination": _write_target(name, params, group_dest)}))
+        elif stage == "TransformToField":
+            steps.append(_admitted(_transform_to_field(group_dest, params, datasets)))
+            moved = moved or name
         elif stage in _MEMBER_FOLDS:
             if stage == "SegmentationDisagreement" and clean((params or {}).get("ignore_background")):
                 raise EvaluatorError(
