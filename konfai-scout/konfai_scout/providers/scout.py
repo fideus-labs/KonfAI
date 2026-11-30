@@ -39,7 +39,12 @@ def served(repository: str) -> str:
     if server is not None and server.poll() is None:
         if started_on == devices:
             return address
-        server.terminate()  # asked on other GPUs: it leaves the ones it holds
+        server.terminate()  # asked on other GPUs: it leaves the ones it holds, before another starts
+        try:
+            server.wait(60)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
     if devices == "":
         raise ProviderError("Scout's own model takes a GPU of 24 GB, and this process is given none.")
     if shutil.which("vllm") is None:
