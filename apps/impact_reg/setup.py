@@ -62,6 +62,7 @@ _version = _release_version()
 # tiles of a pair too large for the card; without it every pair would be handed to the preset whole.
 # konfai[omezarr,dicom]: OME-Zarr stores and DICOM series go in and come out as they are, the README's own
 # examples; without the readers the first such input stopped on an install hint inside the preset's child.
+# filelock: the ranks of a run check and install the elastix-IMPACT cache one at a time.
 # A wheel built from the sdist (what `python -m build` does) has no git history to read the closest release
 # from, and pinned '>= <its own dev version>', which no released core satisfies. The sdist computed the pins
 # with that history: they are kept. An sdist that recorded none gets them computed, never a wheel without any.
@@ -70,5 +71,6 @@ _requirements = _recorded or [
     _sibling("konfai[monitoring,omezarr,dicom]", _version),
     _sibling("konfai-apps", _version),
     "h5py",
+    "filelock",
 ]
 setup(install_requires=_requirements)

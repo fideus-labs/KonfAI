@@ -34,11 +34,21 @@ from pathlib import Path
 import numpy as np
 import SimpleITK as sitk
 import tqdm
+from filelock import FileLock
 from konfai.utils.dataset import as_affine
 from konfai.utils.vram import device_out_of_memory
 
 from .elastix import generate_impact_parameter_map, has_impact_block, sampled_spatial_samples
-from .elastix_install import cuda_upgrade_available, get_elastix_bin, install_elastix_impact, loader_env, try_elastix
+from .elastix_install import (
+    GITHUB_TAG,
+    cuda_upgrade_available,
+    get_elastix_bin,
+    install_elastix_impact,
+    installed_flavor,
+    installed_release,
+    loader_env,
+    try_elastix,
+)
 from .impact_loss import check_models, feature_model, sorted_specs
 from .intensity import (
     EngineRegistration,
@@ -256,18 +266,28 @@ class ElastixEngine:
             try_elastix(self._elastix_root)
             return get_elastix_bin(self._elastix_root).resolve()
         ELASTIX_CACHE.mkdir(parents=True, exist_ok=True)
-        try:
-            try_elastix(ELASTIX_CACHE)
-        except RuntimeError:
-            # Staged and probed before it replaces the cache: it raises, once, when nothing runs.
-            install_elastix_impact(ELASTIX_CACHE, force_cuda=False, force_cpu=False)
-        else:
-            # A working install can be the CPU build of an environment that could use the CUDA one.
-            if cuda_upgrade_available(ELASTIX_CACHE):
-                try:
-                    install_elastix_impact(ELASTIX_CACHE, force_cuda=False, force_cpu=False)
-                except Exception as failure:
-                    print(f"[ImpactReg] note: keeping the CPU elastix-IMPACT install, the CUDA one failed: {failure}")
+        # The ranks of a run build their engines at once: one checks the cache and installs, the others find it done.
+        with FileLock(ELASTIX_CACHE.with_name(f"{ELASTIX_CACHE.name}.lock")):
+            try:
+                try_elastix(ELASTIX_CACHE)
+            except RuntimeError:
+                # Staged and probed before it replaces the cache: it raises, once, when nothing runs.
+                install_elastix_impact(ELASTIX_CACHE, force_cuda=False, force_cpu=False)
+            else:
+                # A working install can be another release's: the cache outlives an upgrade of this package, and a
+                # build before 1.1.0 drew its samples whatever RandomSeed said. Or the CPU build of an environment
+                # that could use the CUDA one.
+                held = installed_release(ELASTIX_CACHE)
+                if held != GITHUB_TAG or cuda_upgrade_available(ELASTIX_CACHE):
+                    try:
+                        install_elastix_impact(ELASTIX_CACHE, force_cuda=False, force_cpu=False)
+                    except Exception as failure:
+                        kept = f"the {held} release" if held else "a release it did not record"
+                        flavor = installed_flavor(ELASTIX_CACHE) or "unrecorded"
+                        print(
+                            f"[ImpactReg] note: keeping the elastix-IMPACT install in place ({kept}, {flavor} "
+                            f"build): {GITHUB_TAG}'s failed: {failure}"
+                        )
         return get_elastix_bin(ELASTIX_CACHE).resolve()
 
     def _parameter_map_overrides(self) -> tuple[dict[str, str], list[tuple[str, str]]]:
