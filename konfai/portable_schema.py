@@ -96,6 +96,8 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     ),
     "pad": ({"padding": _array(_INTEGER), "mode": _STRING, **_ID}, ["padding", "mode"]),
     "dilate": ({"radius": _INTEGER}, ["radius"]),
+    # Every voxel set to `fill`, in float32.
+    "fill": ({"fill": _NUMBER}, ["fill"]),
     # false: permuted and flipped onto the nearest axes, an oblique case left oblique.
     "canonical": ({"resample": _BOOLEAN, **_ID}, []),
     "flip": ({"axes": _AXES, "vector_field": _BOOLEAN, **_ID}, ["axes"]),
@@ -265,6 +267,10 @@ CRITERIA: dict[str, tuple[dict[str, Any], list[str]]] = {
     # A label map's per-label scores against the reference's: overlap from Dice's sums, surfaces in mm.
     **{metric: ({"labels": _LABELS}, ["labels"]) for metric in ("jaccard", "volume_difference", "hd95", "assd")},
     "surface_dice": ({"labels": _LABELS, "tolerance": _NUMBER}, ["labels", "tolerance"]),
+    # Two images' agreement: mutual information over a joint histogram, global and local correlation.
+    "nmi": ({"bins": _INTEGER, "output_range": _array(_NUMBER), "target_range": _array(_NUMBER)}, ["bins"]),
+    "ncc": ({}, []),
+    "lncc": ({"kernel": _INTEGER}, ["kernel"]),
     # A criterion of the app's own, measured by its extension voxel by voxel.
     "extension": ({"class": _STRING, "params": {"type": "object"}}, ["class", "params"]),
     "ssim": ({"dynamic_range": _NUMBER}, ["dynamic_range"]),

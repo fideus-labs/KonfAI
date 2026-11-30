@@ -113,6 +113,8 @@ criterion runs its network on the whole volume, as `IMPACTReg` does).
 | `SSIM` | `ssim` |
 | `Jaccard`, `VolumeDifference` | `jaccard`, `volume_difference`: each label of the reference, from the counts `dice` makes |
 | `HD95`, `ASSD`, `SurfaceDice` | `hd95`, `assd`, `surface_dice` with its `tolerance`: each label's surfaces, in mm |
+| `NMI` | `nmi`: its `bins`, each image's over its own range, or over `output_range` or `target_range` where stated |
+| `NCC`, `LNCC` | `ncc`; `lncc` with its `kernel` |
 | `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels |
 | `IMPACTReg` | `impact_reg`: konfai-impact's configuration of the criterion, an encoder layer of a TotalSegmentator model normalized by fixed CT statistics (`TS/M291.pt`) on the whole volume (`in_channels: 1` and `shape: [0, 0, 0]`), with an `MSELoss` or `L1Loss` mean, no `distance` and no `pca`; KonfAI Edge scores it under its `impact` feature |
 | Any other | Refused by name |
@@ -175,6 +177,7 @@ refused by name. The tables list every stage konfai ships.
 | `Dilate` | `dilate` in a TRANSFORM chain or on a nested model's group; refused elsewhere in a prediction |
 | `DrawPrompts` | `draw_prompts`, its `points` and `previous` groups read beside the case; the runtime computes the ball from its `radius`. In a prediction, in the chain of the first group the model reads: the graph takes every other group with the channels it is stored with |
 | `Expand` | The chain's structure: the steps each copy runs, the copies' entry names and the seed |
+| `Fill` | `fill` |
 | `FlatLabel` | `relabel` |
 | `Flatten` | Refused by name |
 | `Flip` | `flip`; undone after the forward when `inverse` |

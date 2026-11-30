@@ -544,6 +544,7 @@ _OPS: dict[str, Callable[..., dict[str, Any]]] = {
     "Resample": _op_resample,
     "Padding": _op_pad,
     "Dilate": lambda p: {"op": "dilate", "radius": int(p.get("dilate", _default("Dilate", "dilate")))},
+    "Fill": lambda p: {"op": "fill", "fill": float(p.get("value", _default("Fill", "value")))},
     # Canonical reorients from the volume's own direction cosines at runtime onto RAS, and refuses another
     # orientation, which no runtime op reads yet.
     "Canonical": _op_canonical,
@@ -689,7 +690,17 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         return "uint8"
     if op == "points_on_grid":
         return "float64"
-    if op in ("one_hot", "brightness", "norm", "magnitude", "case_statistic", "std", "draw_prompts", *_MEMBER_FOLD_OPS):
+    if op in (
+        "one_hot",
+        "brightness",
+        "norm",
+        "magnitude",
+        "case_statistic",
+        "std",
+        "draw_prompts",
+        "fill",
+        *_MEMBER_FOLD_OPS,
+    ):
         return "float32"
     if op == "standardize":
         return "float32" if step.get("nonzero") or dtype not in (None, "float64") else dtype
