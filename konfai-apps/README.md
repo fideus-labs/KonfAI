@@ -107,7 +107,7 @@ konfai-apps eval VBoussot/ImpactSynth:CBCT \
 
 ### Inspection
 
-[KonfAI Scout](../konfai-scout) (`pip install konfai-scout`) looks at a result as a reader does at a viewer and
+[KonfAI Scout](../konfai-scout) (`pip install "konfai-scout[scout]"`) looks at a result as a reader does at a viewer and
 writes a report of what is wrong, and where. `-i` takes what the app read, then what it wrote; `--gt` the reference,
 when there is one. `--provider` is who reads: `scout`, Scout's own model on this machine (the default), a model of
 yours (`codex`, `claude-code`, `anthropic`, `openai`), or `mock`, a heuristic.

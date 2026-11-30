@@ -86,7 +86,7 @@ saved stack, not the original input image. See {doc}`../reference/cli` for the o
 
 ## Inspect a result
 
-`inspect` has [KonfAI Scout](https://github.com/fideus-labs/KonfAI/tree/main/konfai-scout) (`pip install konfai-scout`)
+`inspect` has [KonfAI Scout](https://github.com/fideus-labs/KonfAI/tree/main/konfai-scout) (`pip install "konfai-scout[scout]"`)
 look at a result as a reader does at a viewer. It writes, for each case, a report of what is wrong and where:
 `report.md`, `report.json` with each error's box in millimetres, and the views it looked at. The app ships nothing
 for it: its `task` (a segmentation, a registration or a synthesis) and the names of its labels are enough.
@@ -106,7 +106,8 @@ result gets wrong is then measured against it. `--provider` is who reads:
 | `mock` | a heuristic, no model | nothing |
 
 A finding is a place to look at, not a verdict. `pipeline --inspect PROVIDER` ends with this inspection of what it
-predicted (`Inspections/` in its output), `--gt` being its reference for a segmentation or a synthesis.
+predicted (`Inspections/` in its output), `--gt` being its reference for a segmentation or a synthesis; a
+registration is inspected there without a reference and without a mask.
 
 ## Run on a server or from Slicer
 

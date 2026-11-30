@@ -26,16 +26,21 @@ FLAGS = (
     *("--limit-mm-per-prompt", '{"image":40}', "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_xml"),
 )
 STARTUP = 3600.0  # seconds a start may take: the model's download, once, on a slow line
-_SERVERS: dict[str, tuple[subprocess.Popen, str]] = {}  # a repository's server and its address, while it runs
+# a repository's server, its address and the GPUs it started on, while it runs
+_SERVERS: dict[str, tuple[subprocess.Popen, str, str | None]] = {}
 
 
 def served(repository: str) -> str:
     """The adapter of ``repository`` behind an address of this machine: started at the first call, reused while it
-    runs (one that has stopped is started again) and stopped with this process."""
-    server, address = _SERVERS.get(repository, (None, ""))
+    runs on the GPUs this process sees (one that has stopped, or runs on others, is started again) and stopped with
+    this process."""
+    devices = os.environ.get("CUDA_VISIBLE_DEVICES")
+    server, address, started_on = _SERVERS.get(repository, (None, "", None))
     if server is not None and server.poll() is None:
-        return address
-    if os.environ.get("CUDA_VISIBLE_DEVICES") == "":
+        if started_on == devices:
+            return address
+        server.terminate()  # asked on other GPUs: it leaves the ones it holds
+    if devices == "":
         raise ProviderError("Scout's own model takes a GPU of 24 GB, and this process is given none.")
     if shutil.which("vllm") is None:
         raise ProviderError(
@@ -72,7 +77,7 @@ def served(repository: str) -> str:
         while server.poll() is None and time.monotonic() < deadline:
             try:
                 urllib.request.urlopen(f"{address}/models", timeout=5).close()  # nosec B310
-                _SERVERS[repository] = (server, address)
+                _SERVERS[repository] = (server, address, devices)
                 return address
             except OSError:
                 time.sleep(5)

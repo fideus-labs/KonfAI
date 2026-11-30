@@ -1892,7 +1892,7 @@ class KonfAIApp(AbstractKonfAIApp):
             from konfai_scout.case import run_roles
         except ImportError as error:
             raise AppRepositoryError(
-                "Inspecting a result takes KonfAI Scout, which is not installed.", "pip install konfai-scout"
+                "Inspecting a result takes KonfAI Scout, which is not installed.", "pip install 'konfai-scout[scout]'"
             ) from error
         task = self.app_repository.get_task()
         if task not in konfai_scout.case.TASKS:
@@ -2053,9 +2053,10 @@ class KonfAIApp(AbstractKonfAIApp):
                 named = [volume for volume in found if volume.name.startswith(f"{produced}.")] or found
                 if len(named) != 1:
                     raise AppRepositoryError(
-                        f"Case '{case}' has {len(found)} predicted volume(s), and none is the app's output"
-                        f" '{produced}': Scout inspects one result a case.",
-                        f"The predictions are in '{predictions_dir}': inspect one with `konfai-apps inspect`.",
+                        f"Case '{case}' has {len(named)} predicted volume(s) that can be the app's output"
+                        f" '{produced}', and Scout inspects one result a case.",
+                        f"'{predictions_dir}' keeps what an earlier run wrote there: inspect the one meant with"
+                        " `konfai-apps inspect`, or predict into an empty folder.",
                     )
                 results.append(named[0])
             reference = gt if self.app_repository.get_task() != "registration" else None

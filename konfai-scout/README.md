@@ -83,9 +83,9 @@ starts it (minutes, and the download of the model once). Its model card says wha
 
 ## On a result of a KonfAI app
 
-`konfai-apps inspect APP -i image -i segmentation [--gt reference] -o out` runs the same inspection on a result of
-an app, beside `eval` and `uncertainty`, in 3D Slicer too: the app says the task and what its labels are called
-([integrations](docs/integrations.md#konfai-apps)).
+`konfai-apps inspect APP -i image -i segmentation [--gt reference] -o out --gpu 0` runs the same inspection on a
+result of an app, beside `eval` and `uncertainty`, in 3D Slicer too: the app says the task and what its labels are
+called ([integrations](docs/integrations.md#konfai-apps)).
 
 ## From Python
 

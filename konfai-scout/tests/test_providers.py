@@ -245,7 +245,7 @@ def test_scouts_own_model_is_local_and_reads_as_measured(monkeypatch):
 
 def test_scouts_own_model_is_served_once_and_started_again_when_it_stops(tmp_path, monkeypatch):
     """The server of Scout's own model, with a stand-in for vLLM: reused while it runs, started again once it has
-    stopped, and not waited for beyond the time a start may take."""
+    stopped or when another GPU is asked, and not waited for beyond the time a start may take."""
     pytest.importorskip("huggingface_hub")
     import os
     import time
@@ -276,13 +276,18 @@ def test_scouts_own_model_is_served_once_and_started_again_when_it_stops(tmp_pat
         first.terminate()
         first.wait(10)
         own.served("someone/Model")
-        assert own._SERVERS["someone/Model"][0] is not first  # stopped since: another is started
+        second = own._SERVERS["someone/Model"][0]
+        assert second is not first  # stopped since: another is started
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+        own.served("someone/Model")
+        assert own._SERVERS["someone/Model"][0] is not second  # asked on another GPU: not the one that runs
+        assert second.wait(10) is not None  # which has left its own
         vllm.write_text("#!/bin/sh\nsleep 60\n")  # a server that never answers
         monkeypatch.setattr(own, "STARTUP", 0.3)
         with pytest.raises(ProviderError, match="did not answer within"):
             own.served("another/Model")
     finally:
-        for server, _ in own._SERVERS.values():
+        for server, *_ in own._SERVERS.values():
             server.terminate()
 
 

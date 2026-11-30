@@ -57,8 +57,9 @@ and `uncertainty`: `KonfAIApp.inspect` builds the case from what the app declare
   `mock`. A cloud model reads from the user's machine, under the user's login.
 
 `konfai-apps pipeline APP -i ... --gt ... --inspect PROVIDER` ends with the same inspection of what it predicted
-(`Inspections/` beside `Predictions/` and `Evaluations/`). A registration is inspected without a reference there:
-its `--gt` is what its evaluation file reads.
+(`Inspections/` beside `Predictions/` and `Evaluations/`). A registration is inspected without a reference and without
+a mask there: its `--gt` is what its evaluation file reads. `konfai-apps inspect` takes its label maps, its landmarks
+and its mask.
 
 3D Slicer's *Inspect* tab runs `konfai-apps inspect` on the app's result, on the machine or on a konfai-apps server.
 It exports a segmentation through the app's terminology (a color table of its label values), so that the segments
