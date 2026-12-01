@@ -253,6 +253,44 @@ def test_a_registration_s_inverse_consistency_compiles(tmp_path: Path) -> None:
     jsonschema.validate(program, program_schema())
 
 
+def test_an_ensemble_s_registration_uncertainty_compiles(tmp_path: Path) -> None:
+    # An ensemble's stack of fields: its spread, its quantile, and landmarks pushed through every member.
+    import jsonschema
+    from konfai.portable_evaluation import compile_uncertainty
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    fcsv = "# Markups fiducial file version = 4.11\n# CoordinateSystem = LPS\n# columns = id,x,y,z\n"
+    case = tmp_path / "Dataset" / "P000"
+    case.mkdir(parents=True)
+    np = pytest.importorskip("numpy")
+    stack = sitk.GetImageFromArray(np.zeros((4, 5, 6, 6), np.float32), isVector=True)
+    stack.SetMetaData("konfai_members", "2")
+    sitk.WriteImage(stack, str(case / "Volume_0.mha"))
+    for group in ("Reference_0", "Reference_1"):
+        (case / f"{group}.fcsv").write_text(fcsv + "1,1.5,2.5,3.5\n2,4.0,5.0,6.0\n3,1.0,1.0,1.0\n")
+    config = tmp_path / "Uncertainty.yml"
+    config.write_text(
+        "Evaluator:\n  train_name: T\n  metrics:\n    Uncertainty:\n      targets_criterions:\n        None:\n"
+        "          criterions_loader:\n            Quantile: {q: 0.95, name: P95}\n"
+        "    MemberFid:\n      targets_criterions:\n        None:\n          criterions_loader:\n"
+        "            PointSpread: {}\n        MovingFid:\n          criterions_loader:\n            SpreadCalibration: {}\n"
+        "  Dataset:\n    groups_src:\n      Volume_0:\n        groups_dest:\n          Uncertainty:\n"
+        "            transforms:\n              StandardDeviation: {}\n              Magnitude: {}\n"
+        "      Reference_0:\n        groups_dest:\n          MemberFid:\n            transforms:\n"
+        "              TransformPoints: {transforms: {Volume_0: false}}\n      Reference_1:\n        groups_dest:\n"
+        "          MovingFid:\n            transforms: None\n"
+        f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    program = compile_uncertainty(config, tmp_path / "Uncertainties", tmp_path / "program" / "uncertainty.json")
+    assert program["groups"][0]["steps"] == [{"op": "standard_deviation"}, {"op": "magnitude"}]
+    criteria = [
+        {k: v for k, v in c.items() if k not in ("key", "maximize")} for m in program["metrics"] for c in m["criteria"]
+    ]
+    assert criteria == [{"metric": "quantile", "q": 0.95}, {"metric": "point_spread"}, {"metric": "spread_calibration"}]
+    jsonschema.validate(program, program_schema())
+
+
 def test_a_registration_s_landmark_evaluation_compiles(tmp_path: Path) -> None:
     # The fixed landmarks pushed through the registration, against the moving ones (the TRE).
     import jsonschema

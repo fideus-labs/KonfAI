@@ -286,6 +286,11 @@ CRITERIA: dict[str, tuple[dict[str, Any], list[str]]] = {
     "displacement": ({"statistic": {"enum": ["mean", "p95", "max"]}}, ["statistic"]),
     # The distance between paired landmarks: each landmark's, and their mean, or a percentile of them.
     "tre": ({"percentile": _NUMBER}, []),
+    # The q quantile of the output's finite values.
+    "quantile": ({"q": _NUMBER}, ["q"]),
+    # How far an ensemble's members put each landmark from each other, and whether that spread ranks its error.
+    "point_spread": ({}, []),
+    "spread_calibration": ({}, []),
     # The distance between the output's and the target's vectors, where both are finite.
     "point_distance": ({"statistic": {"enum": ["mean", "p95", "max"]}}, ["statistic"]),
     # A criterion of the app's own, measured by its extension voxel by voxel.

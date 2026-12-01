@@ -117,6 +117,9 @@ criterion runs its network on the whole volume, as `IMPACTReg` does).
 | `NCC`, `LNCC` | `ncc`; `lncc` with its `kernel` |
 | `JacobianFolding`, `JacobianMin`, `JacobianLogStd`, `BendingEnergy`, `Displacement` | `jacobian_folding`, `jacobian_min`, `jacobian_log_std`, `bending_energy`; `displacement` with its `statistic`: a displacement field's own, read with its geometry |
 | `TRE` | `tre`, with its `percentile` when it states one: the distance between paired landmarks |
+| `Quantile` | `quantile`, with its `q`: the quantile of the output's finite values |
+| `PointSpread` | `point_spread`: per landmark, how far the members of an ensemble put it from each other |
+| `SpreadCalibration` | `spread_calibration`: the rank correlation between that spread and the error of the members' mean point |
 | `PointDistance` | `point_distance` with its `statistic`: the distance between the output's and the target's vectors where both are finite |
 | `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels |
 | `IMPACTReg` | `impact_reg`: konfai-impact's configuration of the criterion, an encoder layer of a TotalSegmentator model normalized by fixed CT statistics (`TS/M291.pt`) on the whole volume (`in_channels: 1` and `shape: [0, 0, 0]`), with an `MSELoss` or `L1Loss` mean, no `distance` and no `pca`; KonfAI Edge scores it under its `impact` feature |
