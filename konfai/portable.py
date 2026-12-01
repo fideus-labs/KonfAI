@@ -545,6 +545,7 @@ _OPS: dict[str, Callable[..., dict[str, Any]]] = {
     "Padding": _op_pad,
     "Dilate": lambda p: {"op": "dilate", "radius": int(p.get("dilate", _default("Dilate", "dilate")))},
     "Fill": lambda p: {"op": "fill", "fill": float(p.get("value", _default("Fill", "value")))},
+    "WorldCoordinates": lambda _p: {"op": "world_coordinates"},
     # Canonical reorients from the volume's own direction cosines at runtime onto RAS, and refuses another
     # orientation, which no runtime op reads yet.
     "Canonical": _op_canonical,
@@ -700,6 +701,7 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         "draw_prompts",
         "fill",
         "transform_to_field",
+        "world_coordinates",
         *_MEMBER_FOLD_OPS,
     ):
         return "float32"
@@ -3324,8 +3326,8 @@ def _channels_after(
         return held * made if step.get("per_channel") else made
     if step["op"] in ("argmax", "magnitude", "threshold_labels", "segmentation_disagreement"):
         return 1
-    if step["op"] == "transform_to_field":  # konfai's TransformToField.output_channels
-        return 3
+    if step["op"] in ("transform_to_field", "world_coordinates"):  # one per spatial axis
+        return rank
     if step["op"] in ("variance", "standard_deviation"):
         return held // members if members else 1
     if step["op"] == "gradient" and step["per_dim"]:
