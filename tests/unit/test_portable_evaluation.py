@@ -254,6 +254,37 @@ def test_a_registration_s_inverse_consistency_compiles(tmp_path: Path) -> None:
     jsonschema.validate(program, program_schema())
 
 
+def test_a_registration_s_landmark_evaluation_compiles(tmp_path: Path) -> None:
+    # The fixed landmarks pushed through the registration, against the moving ones (the TRE).
+    import jsonschema
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    fcsv = "# Markups fiducial file version = 4.11\n# CoordinateSystem = LPS\n# columns = id,x,y,z\n"
+    for case in ("P000", "P001"):
+        (tmp_path / "Dataset" / case).mkdir(parents=True)
+        sitk.WriteTransform(sitk.Euler3DTransform(), str(tmp_path / "Dataset" / case / "Volume_0.itk.txt"))
+        for group in ("Reference_0", "Reference_1"):
+            (tmp_path / "Dataset" / case / f"{group}.fcsv").write_text(fcsv + "1,1.5,2.5,3.5\n2,4.0,5.0,6.0\n")
+    config = tmp_path / "Evaluation.yml"
+    config.write_text(
+        "Evaluator:\n  train_name: T\n  metrics:\n    FixedFid:\n      targets_criterions:\n        MovingFid:\n"
+        "          criterions_loader:\n            TRE: {}\n            TRE#2: {percentile: 95}\n"
+        "  Dataset:\n    groups_src:\n      Reference_0:\n        groups_dest:\n          FixedFid:\n            transforms:\n"
+        "              TransformPoints: {transforms: {Volume_0: false}}\n      Reference_1:\n        groups_dest:\n"
+        "          MovingFid:\n            transforms: None\n"
+        f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    dataset = {"root": str(tmp_path / "Dataset"), "format": "mha"}
+    stored = {"groups": [{"group": "Volume_0", "invert": False}], "datasets": [dataset]}
+    assert program["groups"][0]["steps"] == [{"op": "transform_points", "transforms": stored}]
+    criteria = [{k: v for k, v in c.items() if k not in ("key", "maximize")} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [{"metric": "tre"}, {"metric": "tre", "percentile": 95.0}]
+    jsonschema.validate(program, program_schema())
+
+
 def test_a_class_of_the_app_s_is_probed_on_what_its_chain_hands_it_of_the_case(tmp_path: Path, monkeypatch) -> None:
     # A OneHot hands the class two channels, of a case of two axes: it is probed on them, not on one channel of three.
     from konfai.portable_evaluation import compile_evaluation

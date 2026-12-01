@@ -100,6 +100,8 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     "fill": ({"fill": _NUMBER}, ["fill"]),
     # Every voxel's world coordinates (x, y, z), in float32.
     "world_coordinates": ({}, []),
+    # An evaluation's points (a fiducial file's) pushed through the case's stored transforms.
+    "transform_points": ({"transforms": _ref("stored_transforms")}, ["transforms"]),
     # An evaluation's case transform as a displacement field: a stored field as it is, any other transform sampled on
     # the reference's grid.
     "transform_to_field": (
@@ -282,6 +284,8 @@ CRITERIA: dict[str, tuple[dict[str, Any], list[str]]] = {
     # A displacement field's own statistics, read with its geometry.
     **{metric: ({}, []) for metric in ("jacobian_folding", "jacobian_min", "jacobian_log_std", "bending_energy")},
     "displacement": ({"statistic": {"enum": ["mean", "p95", "max"]}}, ["statistic"]),
+    # The distance between paired landmarks: each landmark's, and their mean, or a percentile of them.
+    "tre": ({"percentile": _NUMBER}, []),
     # The distance between the output's and the target's vectors, where both are finite.
     "point_distance": ({"statistic": {"enum": ["mean", "p95", "max"]}}, ["statistic"]),
     # A criterion of the app's own, measured by its extension voxel by voxel.

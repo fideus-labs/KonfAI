@@ -116,6 +116,7 @@ criterion runs its network on the whole volume, as `IMPACTReg` does).
 | `NMI` | `nmi`: its `bins`, each image's over its own range, or over `output_range` or `target_range` where stated |
 | `NCC`, `LNCC` | `ncc`; `lncc` with its `kernel` |
 | `JacobianFolding`, `JacobianMin`, `JacobianLogStd`, `BendingEnergy`, `Displacement` | `jacobian_folding`, `jacobian_min`, `jacobian_log_std`, `bending_energy`; `displacement` with its `statistic`: a displacement field's own, read with its geometry |
+| `TRE` | `tre`, with its `percentile` when it states one: the distance between paired landmarks |
 | `PointDistance` | `point_distance` with its `statistic`: the distance between the output's and the target's vectors where both are finite |
 | `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels |
 | `IMPACTReg` | `impact_reg`: konfai-impact's configuration of the criterion, an encoder layer of a TotalSegmentator model normalized by fixed CT statistics (`TS/M291.pt`) on the whole volume (`in_channels: 1` and `shape: [0, 0, 0]`), with an `MSELoss` or `L1Loss` mean, no `distance` and no `pca`; KonfAI Edge scores it under its `impact` feature |
@@ -210,6 +211,7 @@ refused by name. The tables list every stage konfai ships.
 | `Statistics` | No step: it records a fact and alters no value |
 | `Sum` | Refused by name |
 | `ThresholdLabels` | `threshold_labels`: one uint8 channel |
+| `TransformPoints` | `transform_points` in an evaluation: the case's points through its stored transforms, looked up in its datasets |
 | `TransformToField` | `transform_to_field` in an evaluation: the case's transform and the fixed image's grid looked up in its datasets |
 | `TensorCast` | `cast`; undone after the forward when `inverse`, back to the stored dtype (refused past a reduction) |
 | `UnNormalize` | `unnormalize` |
