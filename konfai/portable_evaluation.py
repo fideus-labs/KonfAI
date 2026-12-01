@@ -132,6 +132,24 @@ def _transform_to_field(group_dest: str, params: dict[str, Any], datasets: list[
     return {"op": "transform_to_field", **stored, "reference": reference}
 
 
+def _transform_points(group_dest: str, params: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
+    """konfai's ``TransformPoints``: the case's points pushed through its stored transforms, looked up in the
+    evaluation's datasets as a ``Resample`` looks them up, the last declared applied first."""
+    transforms = clean((params or {}).get("transforms"))
+    if not transforms or datasets is None:
+        raise EvaluatorError(
+            f"'TransformPoints' of group '{group_dest}' names no transform, or this evaluation names no dataset.",
+            _or_konfai("Name a group and whether to invert it: transforms: {Volume_0: false}", _EVALUATE),
+        )
+    return {"op": "transform_points", **_stored({"transforms": transforms}, datasets)}
+
+
+def _tre(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
+    """``TRE``: each landmark's distance and their mean, or the percentile it states of them."""
+    percentile = criterion._percentile
+    return {"metric": "tre"} | ({"percentile": float(percentile)} if percentile is not None else {})
+
+
 def _mae(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
     if criterion._reduction not in ("mean", "sum"):
         raise EvaluatorError(
@@ -239,6 +257,7 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
         "metric": "point_distance",
         "statistic": criterion.statistic,
     },
+    "TRE": _tre,
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
 
@@ -316,6 +335,9 @@ def _group_steps(
             steps.append(_admitted({"op": "save", "destination": _write_target(name, params, group_dest)}))
         elif stage == "TransformToField":
             steps.append(_admitted(_transform_to_field(group_dest, params, datasets)))
+            moved = moved or name
+        elif stage == "TransformPoints":
+            steps.append(_admitted(_transform_points(group_dest, params, datasets)))
             moved = moved or name
         elif stage in _MEMBER_FOLDS:
             if stage == "SegmentationDisagreement" and clean((params or {}).get("ignore_background")):
