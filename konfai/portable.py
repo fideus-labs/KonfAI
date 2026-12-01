@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import random
 import re
 import shutil
@@ -141,12 +142,12 @@ def _op_resample(
             step["align"] = align
     step.update(field)
     step.update(stored)
-    # `edge` reads the source's edge pixel past it, a number fills with it.
+    # `edge` reads the source's edge pixel past it, a number fills with it, NaN spelled "nan" (JSON has no NaN).
     fill = clean(p.get("fill"))
     if fill == "edge":
         step["fill"] = fill
     elif float(fill or 0.0):
-        step["fill"] = float(fill)
+        step["fill"] = _number(float(fill))
     if (antialias := clean(p.get("antialias"))) is not None:
         step["antialias"] = str(antialias)
     interpolation = clean(p.get("interpolation"))
@@ -154,6 +155,11 @@ def _op_resample(
         step["interpolation"] = interpolation
     # Left unset, konfai picks from the dtype the volume arrives in: resolve_interpolation decides it.
     return step
+
+
+def _number(value: float) -> float | str:
+    """A fill as the program writes it: the number, NaN spelled ``"nan"``, which JSON has no number for."""
+    return "nan" if math.isnan(value) else value
 
 
 def _fill(stated: Any, forward: Any) -> Any:
@@ -271,7 +277,7 @@ def _op_crop(p: dict[str, Any]) -> dict[str, Any]:
     if margin := float(clean(p.get("margin_mm")) or 0.0):
         step["margin_mm"] = margin
     if (fill := clean(p.get("fill"))) is not None:
-        step["fill"] = float(fill)
+        step["fill"] = _number(float(fill))
     if clean(p.get("empty")) == "fill":
         step["empty"] = "fill"
     if clean(p.get("nonzero")):
@@ -544,6 +550,8 @@ _OPS: dict[str, Callable[..., dict[str, Any]]] = {
     "Resample": _op_resample,
     "Padding": _op_pad,
     "Dilate": lambda p: {"op": "dilate", "radius": int(p.get("dilate", _default("Dilate", "dilate")))},
+    "Fill": lambda p: {"op": "fill", "fill": float(p.get("value", _default("Fill", "value")))},
+    "WorldCoordinates": lambda _p: {"op": "world_coordinates"},
     # Canonical reorients from the volume's own direction cosines at runtime onto RAS, and refuses another
     # orientation, which no runtime op reads yet.
     "Canonical": _op_canonical,
@@ -689,7 +697,19 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         return "uint8"
     if op == "points_on_grid":
         return "float64"
-    if op in ("one_hot", "brightness", "norm", "magnitude", "case_statistic", "std", "draw_prompts", *_MEMBER_FOLD_OPS):
+    if op in (
+        "one_hot",
+        "brightness",
+        "norm",
+        "magnitude",
+        "case_statistic",
+        "std",
+        "draw_prompts",
+        "fill",
+        "transform_to_field",
+        "world_coordinates",
+        *_MEMBER_FOLD_OPS,
+    ):
         return "float32"
     if op == "standardize":
         return "float32" if step.get("nonzero") or dtype not in (None, "float64") else dtype
@@ -3312,6 +3332,8 @@ def _channels_after(
         return held * made if step.get("per_channel") else made
     if step["op"] in ("argmax", "magnitude", "threshold_labels", "segmentation_disagreement"):
         return 1
+    if step["op"] in ("transform_to_field", "world_coordinates"):  # one per spatial axis
+        return rank
     if step["op"] in ("variance", "standard_deviation"):
         return held // members if members else 1
     if step["op"] == "gradient" and step["per_dim"]:

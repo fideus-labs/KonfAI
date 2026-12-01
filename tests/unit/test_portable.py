@@ -1207,6 +1207,7 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
     },
     "Padding": {"padding": [2, 2, 2, 2, 2, 2], "mode": "constant:3", "inverse": False},
     "Dilate": {"dilate": 3},
+    "Fill": {"value": 2.5},
     "Flip": {"dims": "0", "inverse": False},
     "Permute": {"dims": "2|0|1", "inverse": False},
     "Standardize": {"mean": 3.0, "std": 2.0, "mask": "MASK", "inverse": False, "nonzero": True},

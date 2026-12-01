@@ -45,6 +45,8 @@ from konfai.portable import (
     _or_konfai,
     _portable_root,
     _probe_after,
+    _reference,
+    _stored,
     _write_target,
     base_name,
     carry_extension,
@@ -85,6 +87,67 @@ def _dice(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
     return {"metric": "dice", "labels": None if labels is None else [int(label) for label in labels]} | _saved(
         criterion, output_group
     )
+
+
+def _labelled(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
+    """A per-label score of a label map against the reference's (``Jaccard``, ``VolumeDifference``, ``HD95``,
+    ``ASSD``, ``SurfaceDice``): the metric, the labels it scores (``None``: every label the reference holds but
+    the background) and, for the surface Dice, its tolerance in mm."""
+
+    def compiled(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
+        labels = getattr(criterion, "_labels", getattr(criterion, "labels", None))
+        step = {"metric": metric, "labels": None if labels is None else [int(label) for label in labels]}
+        return step | ({"tolerance": float(criterion.tolerance)} if metric == "surface_dice" else {})
+
+    return compiled
+
+
+def _nmi(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
+    """``NMI``: its bins and each range it states, which its image's bins span in place of the image's own."""
+    ranges = {"output_range": criterion.output_range, "target_range": criterion.target_range}
+    stated = {key: [float(bound) for bound in value] for key, value in ranges.items() if value is not None}
+    return {"metric": "nmi", "bins": criterion.bins} | stated
+
+
+def _field(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
+    """A statistic of a displacement field, the output read with its geometry (``JacobianFolding``, ``JacobianMin``,
+    ``JacobianLogStd``, ``BendingEnergy``): the metric alone."""
+    return lambda _criterion, _output_group, _out: {"metric": metric}
+
+
+def _transform_to_field(group_dest: str, params: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
+    """konfai's ``TransformToField``: the case's transform of ``group`` as a displacement field, a stored field as it
+    is, any other transform sampled on the grid of ``reference_group``, both looked up in the evaluation's datasets as
+    a ``Resample`` looks its stored transforms and its reference up."""
+    from konfai.data.transform import TransformToField
+
+    stage = TransformToField(**{key: clean(value) for key, value in (params or {}).items()})
+    stored = _stored({"transforms": {stage.group: False}}, datasets)
+    reference = _reference({"reference_group": stage.reference_group}, "{case}", datasets)
+    if not stored or datasets is None:
+        raise EvaluatorError(
+            f"'TransformToField' of group '{group_dest}' reads the case's transform, and this evaluation names no dataset.",
+            _or_konfai("Name the datasets the transforms lie in", _EVALUATE),
+        )
+    return {"op": "transform_to_field", **stored, "reference": reference}
+
+
+def _transform_points(group_dest: str, params: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
+    """konfai's ``TransformPoints``: the case's points pushed through its stored transforms, looked up in the
+    evaluation's datasets as a ``Resample`` looks them up, the last declared applied first."""
+    transforms = clean((params or {}).get("transforms"))
+    if not transforms or datasets is None:
+        raise EvaluatorError(
+            f"'TransformPoints' of group '{group_dest}' names no transform, or this evaluation names no dataset.",
+            _or_konfai("Name a group and whether to invert it: transforms: {Volume_0: false}", _EVALUATE),
+        )
+    return {"op": "transform_points", **_stored({"transforms": transforms}, datasets)}
+
+
+def _tre(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
+    """``TRE``: each landmark's distance and their mean, or the percentile it states of them."""
+    percentile = criterion._percentile
+    return {"metric": "tre"} | ({"percentile": float(percentile)} if percentile is not None else {})
 
 
 def _mae(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
@@ -175,10 +238,35 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "SAM_Perceptual": _sam_perceptual,
     "IMPACTReg": _impact_reg,
     "Mean": lambda _criterion, _output_group, _out: {"metric": "mean"},
+    "Jaccard": _labelled("jaccard"),
+    "VolumeDifference": _labelled("volume_difference"),
+    "HD95": _labelled("hd95"),
+    "ASSD": _labelled("assd"),
+    "SurfaceDice": _labelled("surface_dice"),
+    "NMI": _nmi,
+    "NCC": lambda _criterion, _output_group, _out: {"metric": "ncc"},
+    "JacobianFolding": _field("jacobian_folding"),
+    "JacobianMin": _field("jacobian_min"),
+    "JacobianLogStd": _field("jacobian_log_std"),
+    "BendingEnergy": _field("bending_energy"),
+    "Displacement": lambda criterion, _output_group, _out: {
+        "metric": "displacement",
+        "statistic": criterion.statistic.removeprefix("displacement_"),
+    },
+    "PointDistance": lambda criterion, _output_group, _out: {
+        "metric": "point_distance",
+        "statistic": criterion.statistic,
+    },
+    "TRE": _tre,
+    "Quantile": lambda criterion, _output_group, _out: {"metric": "quantile", "q": criterion.q},
+    "PointSpread": lambda _criterion, _output_group, _out: {"metric": "point_spread"},
+    "SpreadCalibration": lambda _criterion, _output_group, _out: {"metric": "spread_calibration"},
+    "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
 
 #: The folds over a stack's members (``konfai.data.transform.ensemble``) an uncertainty chain runs, by the op each
-#: compiles to: one channel per member in, one out.
+#: compiles to: the stack's member count read off its header at run time (``konfai_members``, one channel a member
+#: without it), one member's channels out.
 _MEMBER_FOLDS: dict[str, str] = {
     "Variance": "variance",
     "StandardDeviation": "standard_deviation",
@@ -207,7 +295,8 @@ def _criterion(
 
 def _refuse_a_prompt_stage(name: str, group_dest: str, step: dict[str, Any]) -> None:
     """A stage of the prompts (a ``PointsOnGrid``, a ``DrawPrompts``, a ``Crop`` around ``points`` or pasted ``onto``
-    a group) reads groups beside the case, and the runtime hands an evaluation chain the group it prepares alone."""
+    a group) reads groups beside the case, and the runtime hands an evaluation chain the group it prepares, with
+    only what a ``Resample`` reads beside it: its reference's grid and its stored transforms."""
     if step["op"] != "points_on_grid" and not step.keys() & {"points_group", "onto_group"}:
         return
     keys = ("reference_group", "points_group", "previous_group", "onto_group")
@@ -227,13 +316,16 @@ def _group_steps(
     nested_exporter: Callable[[str, dict[str, Any], Path], dict[str, Any]] | None,
     extension: bool = False,
     held: tuple[int, int, int | None] = (1, 3, None),
+    datasets: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """A ``groups_dest`` chain as the steps the runtime runs on the case it reads: the chain ops, a ``statistics``
     where konfai's ``Statistics`` records the volume's on the case, a model step for a ``KonfAIInference``, the
     nested app's model exported once however many groups run it, and a ``save`` where a ``Save`` writes what
     reaches it (konfai reads that entry back on a later run in place of the stages before it; the runtime runs
     them again). A class of the app's own is probed on what the steps before it make of ``held``, the case's
-    channels, spatial rank and stacked members."""
+    channels, spatial rank and stacked members. ``datasets`` are the evaluation's ``dataset_filenames``, where a
+    ``Resample`` looks its reference image and its stored transforms up (a registration's moving image, pulled onto
+    the fixed one through the transform it is scored by)."""
     steps: list[dict[str, Any]] = []
     moved = None  # the first stage that may move the grid or the values a Crop finds its box in
     for name, params in chain_items(chain):
@@ -245,6 +337,12 @@ def _group_steps(
             moved = moved or name
         elif is_save(name):
             steps.append(_admitted({"op": "save", "destination": _write_target(name, params, group_dest)}))
+        elif stage == "TransformToField":
+            steps.append(_admitted(_transform_to_field(group_dest, params, datasets)))
+            moved = moved or name
+        elif stage == "TransformPoints":
+            steps.append(_admitted(_transform_points(group_dest, params, datasets)))
+            moved = moved or name
         elif stage in _MEMBER_FOLDS:
             if stage == "SegmentationDisagreement" and clean((params or {}).get("ignore_background")):
                 raise EvaluatorError(
@@ -266,7 +364,9 @@ def _group_steps(
                     f"Portable stages are: {', '.join(sorted(_CHAIN_OPS))}. {_or_konfai('Run it', _EVALUATE)}",
                 )
             refuse_a_late_crop(name, moved, EvaluatorError, _EVALUATE, params)
-            step = _admitted(_CHAIN_OPS[stage](params))
+            step = _admitted(
+                _CHAIN_OPS[stage](params, datasets, datasets) if stage == "Resample" else _CHAIN_OPS[stage](params)
+            )
             _refuse_a_prompt_stage(name, group_dest, step)
             moved = moved or (name if moves_the_volume(step) else None)
             steps.append(step)
@@ -366,6 +466,7 @@ def compile_evaluation(
                         nested_exporter,
                         extension is not None,
                         _first_case(evaluator.dataset, group_src),
+                        [str(spec) for spec in section.get("dataset_filenames") or []],
                     )
                     groups.append({"group_src": group_src, "group_dest": group_dest, "steps": steps})
         dests = {group["group_dest"] for group in groups}
@@ -596,8 +697,11 @@ def impact_reg_activations(model_path: str | Path, weights: list[float]) -> floa
     kept = [index for index, weight in enumerate(weights) if weight]
     normalize = getattr(script, "normalize", None)
     buffers = {} if normalize is None else dict(normalize.named_buffers())
-    names = [f"DownConvBlock_{index}" for index in range(max(kept, default=0) + 1)]
-    if not kept or "mean" not in buffers or not all(hasattr(script, name) for name in names):
+    # its encoder's blocks: down.<i> in VBoussot/impact-torchscript-models since 6d9a85f, DownConvBlock_<i> before
+    down = getattr(script, "down", None)
+    names = [f"DownConvBlock_{index}" if down is None else str(index) for index in range(max(kept, default=0) + 1)]
+    down = script if down is None else down
+    if not kept or "mean" not in buffers or not all(hasattr(down, name) for name in names):
         raise EvaluatorError(
             f"IMPACTReg's portable form runs a TotalSegmentator encoder normalized by fixed CT statistics, and"
             f" '{model_path}' with the weights {weights} is not one.",
@@ -606,7 +710,7 @@ def impact_reg_activations(model_path: str | Path, weights: list[float]) -> floa
     stride = [1, 1, 1]
     widest = held = 0.0
     for index, name in enumerate(names):
-        block = getattr(script, name)
+        block = getattr(down, name)
         for convolution in (block.Conv_0, block.Conv_1):
             stride = [a * int(b) for a, b in zip(stride, convolution.stride, strict=True)]
         per_pixel = int(block.Conv_1.weight.shape[0]) / math.prod(stride)

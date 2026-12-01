@@ -42,7 +42,7 @@ _INTEGER: dict[str, Any] = {"type": "integer"}
 _NUMBER: dict[str, Any] = {"type": "number"}
 _BOOLEAN: dict[str, Any] = {"type": "boolean"}
 #: A fill or a pad value: a number, or "edge" for the volume's edge pixel.
-_FILL: dict[str, Any] = {"oneOf": [_NUMBER, {"const": "edge"}]}
+_FILL: dict[str, Any] = {"oneOf": [_NUMBER, {"enum": ["edge", "nan"]}]}
 #: A pad value: a fill, or "min" for the minimum of the window a patch reads.
 _PAD: dict[str, Any] = {"oneOf": [_NUMBER, {"enum": ["edge", "min"]}]}
 #: A clip bound: a number, or "min", "max" or "percentile:<q>", resolved against the volume in hand.
@@ -96,6 +96,18 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     ),
     "pad": ({"padding": _array(_INTEGER), "mode": _STRING, **_ID}, ["padding", "mode"]),
     "dilate": ({"radius": _INTEGER}, ["radius"]),
+    # Every voxel set to `fill`, in float32.
+    "fill": ({"fill": _NUMBER}, ["fill"]),
+    # Every voxel's world coordinates (x, y, z), in float32.
+    "world_coordinates": ({}, []),
+    # An evaluation's points (a fiducial file's) pushed through the case's stored transforms.
+    "transform_points": ({"transforms": _ref("stored_transforms")}, ["transforms"]),
+    # An evaluation's case transform as a displacement field: a stored field as it is, any other transform sampled on
+    # the reference's grid.
+    "transform_to_field": (
+        {"transforms": _ref("stored_transforms"), "reference": _ref("reference")},
+        ["transforms", "reference"],
+    ),
     # false: permuted and flipped onto the nearest axes, an oblique case left oblique.
     "canonical": ({"resample": _BOOLEAN, **_ID}, []),
     "flip": ({"axes": _AXES, "vector_field": _BOOLEAN, **_ID}, ["axes"]),
@@ -250,16 +262,37 @@ BODY_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
 }
 
 
+_LABELS = {"type": ["array", "null"], "items": _INTEGER}
+
 #: Criterion name -> (the keys an evaluation's criterion of it carries beside its ``key``, ``maximize`` and
 #: ``metric``, the ones it must): the criteria ``konfai.portable_evaluation.CRITERIA`` compiles.
 CRITERIA: dict[str, tuple[dict[str, Any], list[str]]] = {
     "dice": (
-        {"labels": {"type": ["array", "null"], "items": _INTEGER}, "map": {"$ref": "#/$defs/destination"}},
+        {"labels": _LABELS, "map": {"$ref": "#/$defs/destination"}},
         ["labels"],
     ),
     "mae": ({"reduction": {"enum": ["mean", "sum"]}, "map": {"$ref": "#/$defs/destination"}}, ["reduction"]),
     "psnr": ({"dynamic_range": _NUMBER}, ["dynamic_range"]),
     "mean": ({}, []),
+    # A label map's per-label scores against the reference's: overlap from Dice's sums, surfaces in mm.
+    **{metric: ({"labels": _LABELS}, ["labels"]) for metric in ("jaccard", "volume_difference", "hd95", "assd")},
+    "surface_dice": ({"labels": _LABELS, "tolerance": _NUMBER}, ["labels", "tolerance"]),
+    # Two images' agreement: mutual information over a joint histogram, global and local correlation.
+    "nmi": ({"bins": _INTEGER, "output_range": _array(_NUMBER), "target_range": _array(_NUMBER)}, ["bins"]),
+    "ncc": ({}, []),
+    "lncc": ({"kernel": _INTEGER}, ["kernel"]),
+    # A displacement field's own statistics, read with its geometry.
+    **{metric: ({}, []) for metric in ("jacobian_folding", "jacobian_min", "jacobian_log_std", "bending_energy")},
+    "displacement": ({"statistic": {"enum": ["mean", "p95", "max"]}}, ["statistic"]),
+    # The distance between paired landmarks: each landmark's, and their mean, or a percentile of them.
+    "tre": ({"percentile": _NUMBER}, []),
+    # The q quantile of the output's finite values.
+    "quantile": ({"q": _NUMBER}, ["q"]),
+    # How far an ensemble's members put each landmark from each other, and whether that spread ranks its error.
+    "point_spread": ({}, []),
+    "spread_calibration": ({}, []),
+    # The distance between the output's and the target's vectors, where both are finite.
+    "point_distance": ({"statistic": {"enum": ["mean", "p95", "max"]}}, ["statistic"]),
     # A criterion of the app's own, measured by its extension voxel by voxel.
     "extension": ({"class": _STRING, "params": {"type": "object"}}, ["class", "params"]),
     "ssim": ({"dynamic_range": _NUMBER}, ["dynamic_range"]),
