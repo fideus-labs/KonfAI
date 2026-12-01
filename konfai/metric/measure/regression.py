@@ -855,19 +855,19 @@ class _JacobianStatistic(_FieldStatistic):
         tensor when ``None``), the derivatives running through the voxels around it; within the masks given."""
         per_sample = output_attributes if output_attributes is not None else [None] * output.shape[0]
         spatial = tuple(core) if core is not None else ()
+        grid = (1, *output.shape[2:])
+        for target in targets:  # each on its own: combined, a mask of another shape would broadcast onto the grid
+            if tuple(target.shape[1:]) != grid:
+                raise MeasureError(
+                    f"{self.get_name()} reads its targets as masks on the field's grid {list(grid)};"
+                    f" got {list(target.shape[1:])}.",
+                    "Name the target None for the whole field, or a mask stored on the field's grid.",
+                )
         masks = MaskedLoss.get_mask(list(targets))
         sums = []
         for index, (field, attribute) in enumerate(zip(output, per_sample, strict=True)):
             values, to_index = _field_of(field, attribute, self.get_name())
-            inside = None
-            if masks is not None:
-                if tuple(masks[index].shape) != (1, *field.shape[1:]):
-                    raise MeasureError(
-                        f"{self.get_name()} reads its targets as masks on the field's grid {[1, *field.shape[1:]]};"
-                        f" got {list(masks[index].shape)}.",
-                        "Name the target None for the whole field, or a mask stored on the field's grid.",
-                    )
-                inside = masks[index].cpu().numpy().reshape(values.shape[1:])
+            inside = None if masks is None else masks[index].cpu().numpy().reshape(values.shape[1:])
             slot = (slice(None),) * (3 - len(spatial)) + spatial
             sums.append(field_jacobian_sums(values, slot, to_index, inside, self.offset, self.margin))
         return sums

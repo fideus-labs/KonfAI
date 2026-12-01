@@ -249,9 +249,10 @@ def test_a_jacobian_statistic_is_over_the_voxels_of_its_masks() -> None:
         empty = criterion()(tensor, torch.zeros_like(masks[0]), attributes=[[]], output_attributes=[attributes])
         assert np.isnan(float(empty)), name
     assert 0 < expected["folded_fraction"] < 1
-    for other in (tensor, masks[0].permute(0, 1, 4, 3, 2)):  # the field itself, a mask of as many voxels on other axes
+    # the field itself, a mask of as many voxels on other axes, and one plane that would broadcast onto a whole mask
+    for others in ([tensor], [masks[0].permute(0, 1, 4, 3, 2)], [masks[0], masks[1][:, :, :1]]):
         with pytest.raises(MeasureError, match="reads its targets as masks"):
-            JacobianMin()(tensor, other, attributes=[[]], output_attributes=[attributes])
+            JacobianMin()(tensor, *others, attributes=[[]] * len(others), output_attributes=[attributes])
 
 
 def test_sdlogj_is_learn2reg_s_with_its_offset_and_margin() -> None:
