@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import random
 import re
 import shutil
@@ -141,12 +142,12 @@ def _op_resample(
             step["align"] = align
     step.update(field)
     step.update(stored)
-    # `edge` reads the source's edge pixel past it, a number fills with it.
+    # `edge` reads the source's edge pixel past it, a number fills with it, NaN spelled "nan" (JSON has no NaN).
     fill = clean(p.get("fill"))
     if fill == "edge":
         step["fill"] = fill
     elif float(fill or 0.0):
-        step["fill"] = float(fill)
+        step["fill"] = _number(float(fill))
     if (antialias := clean(p.get("antialias"))) is not None:
         step["antialias"] = str(antialias)
     interpolation = clean(p.get("interpolation"))
@@ -154,6 +155,11 @@ def _op_resample(
         step["interpolation"] = interpolation
     # Left unset, konfai picks from the dtype the volume arrives in: resolve_interpolation decides it.
     return step
+
+
+def _number(value: float) -> float | str:
+    """A fill as the program writes it: the number, NaN spelled ``"nan"``, which JSON has no number for."""
+    return "nan" if math.isnan(value) else value
 
 
 def _fill(stated: Any, forward: Any) -> Any:
@@ -271,7 +277,7 @@ def _op_crop(p: dict[str, Any]) -> dict[str, Any]:
     if margin := float(clean(p.get("margin_mm")) or 0.0):
         step["margin_mm"] = margin
     if (fill := clean(p.get("fill"))) is not None:
-        step["fill"] = float(fill)
+        step["fill"] = _number(float(fill))
     if clean(p.get("empty")) == "fill":
         step["empty"] = "fill"
     if clean(p.get("nonzero")):

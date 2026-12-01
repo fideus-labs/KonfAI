@@ -199,7 +199,7 @@ refused by name. The tables list every stage konfai ships.
 | `Permute` | `permute`; undone after the forward when `inverse` |
 | `PointsOnGrid` | `points_on_grid`, its `reference` group read beside the case |
 | `Reduce` | The chain's structure: the fold between the steps each case runs and the steps run once |
-| `Resample` | `resample` onto a spacing (placed by konfai or by a `grid` rule), a shape or, in a TRANSFORM or an evaluation, a reference image; undone after the forward when `inverse` |
+| `Resample` | `resample` onto a spacing (placed by konfai or by a `grid` rule), a shape or, in a TRANSFORM or an evaluation, a reference image, a NaN `fill` written `"nan"`; undone after the forward when `inverse` |
 | `Save` | `save`, naming its destination; in a prediction, no step (see below) |
 | `SegmentationDisagreement` | Refused by name |
 | `SelectLabel` | `relabel` |

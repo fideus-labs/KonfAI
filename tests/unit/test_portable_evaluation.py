@@ -243,7 +243,7 @@ def test_a_registration_s_inverse_consistency_compiles(tmp_path: Path) -> None:
     start, round_trip = program["groups"]
     assert start["steps"] == [{"op": "world_coordinates"}]
     world, resample = round_trip["steps"]
-    assert world == {"op": "world_coordinates"} and resample["fill"] != resample["fill"]  # NaN
+    assert world == {"op": "world_coordinates"} and resample["fill"] == "nan"  # JSON has no NaN
     assert [g["group"] for g in resample["transforms"]["groups"]] == ["Reference_0", "Volume_0"]
     (criterion,) = program["metrics"][0]["criteria"]
     assert (criterion["key"], criterion["metric"], criterion["statistic"]) == (
