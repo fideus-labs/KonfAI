@@ -42,7 +42,7 @@ _INTEGER: dict[str, Any] = {"type": "integer"}
 _NUMBER: dict[str, Any] = {"type": "number"}
 _BOOLEAN: dict[str, Any] = {"type": "boolean"}
 #: A fill or a pad value: a number, or "edge" for the volume's edge pixel.
-_FILL: dict[str, Any] = {"oneOf": [_NUMBER, {"const": "edge"}]}
+_FILL: dict[str, Any] = {"oneOf": [_NUMBER, {"enum": ["edge", "nan"]}]}
 #: A pad value: a fill, or "min" for the minimum of the window a patch reads.
 _PAD: dict[str, Any] = {"oneOf": [_NUMBER, {"enum": ["edge", "min"]}]}
 #: A clip bound: a number, or "min", "max" or "percentile:<q>", resolved against the volume in hand.
