@@ -496,6 +496,9 @@ def program_schema() -> dict[str, Any]:
                     )
                 ),
                 "models": {"type": "object", "additionalProperties": _STRING},
+                # The checkpoint each model's weights are read from, by its id: a file beside the app's app.json, or
+                # `<repo>@<commit>:<path>`, a file of another Hugging Face repository at the commit compiled against.
+                "checkpoints": {"type": "object", "additionalProperties": _STRING},
                 # The app's extension of KonfAI Edge, a WebAssembly module beside the program.
                 "extension": _STRING,
                 "metrics": _array(
@@ -514,6 +517,7 @@ def program_schema() -> dict[str, Any]:
                 "evaluations",
                 "groups",
                 "models",
+                "checkpoints",
                 "metrics",
             ],
         ),
@@ -527,6 +531,9 @@ def program_schema() -> dict[str, Any]:
                 "cases": _array(_STRING),
                 "input_group": {"type": ["string", "array"], "items": _STRING},
                 "models": {"type": "object", "additionalProperties": _STRING},
+                # The checkpoint each model's weights are read from, by its id: a file beside the app's app.json, or
+                # `<repo>@<commit>:<path>`, a file of another Hugging Face repository at the commit compiled against.
+                "checkpoints": {"type": "object", "additionalProperties": _STRING},
                 # The app's extension of KonfAI Edge, a WebAssembly module beside the program.
                 "extension": _STRING,
                 "outputs": _array(
@@ -536,7 +543,17 @@ def program_schema() -> dict[str, Any]:
                     )
                 ),
             },
-            ["konfai_edge_prediction", "name", "memory_budget", "sources", "cases", "input_group", "models", "outputs"],
+            [
+                "konfai_edge_prediction",
+                "name",
+                "memory_budget",
+                "sources",
+                "cases",
+                "input_group",
+                "models",
+                "checkpoints",
+                "outputs",
+            ],
         ),
     }
     return {

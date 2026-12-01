@@ -2395,6 +2395,8 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert json.loads((tmp_path / "out" / "prediction.json").read_text()) == program
     assert program["models"] == {"model_0": "model_0.onnx", "model_1": "model_1.onnx"}
     assert all((tmp_path / "out" / name).is_file() for name in program["models"].values())
+    # Each model's weights, read from the checkpoint the app publishes beside its app.json: a run's .pt as .safetensors.
+    assert program["checkpoints"] == {"model_0": "fold_0.safetensors", "model_1": "fold_1.safetensors"}
     assert program["cases"] == ["CASE_000", "CASE_001"] and program["input_group"] == "MR"
     # konfai's float16 forward is the program's to carry, for a runtime that has float16.
     assert program["autocast"] is True
