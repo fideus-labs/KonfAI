@@ -282,7 +282,7 @@ def _cached_apps(repo_id: str, revision: str | None) -> list[str] | None:
 
 
 def get_available_apps_on_hf_repo(repo_id: str, force_update: bool = False) -> list[str]:
-    """List the app folders of a Hugging Face repository, and download each one's files but its checkpoints.
+    """List the app folders of a Hugging Face repository, and download each one's files but its checkpoints and web/.
 
     The Hub is asked once, for the repository's file list at the resolved revision. Offline, or when the Hub
     cannot be reached, the apps the local cache holds are listed. ``force_update`` requires the Hub.
@@ -297,7 +297,11 @@ def get_available_apps_on_hf_repo(repo_id: str, force_update: bool = False) -> l
             apps = sorted(_apps_in(files))
             if force_update or _cached_apps(base_repo_id, revision) != apps:
                 prefixes = tuple(f"{app}/" for app in apps)
-                small = [path for path in files if path.startswith(prefixes) and not path.endswith(WEIGHTS)]
+                small = [
+                    path
+                    for path in files
+                    if path.startswith(prefixes) and _fetched_with_the_app(path.partition("/")[2])
+                ]
                 snapshot_download(repo_id=base_repo_id, repo_type="model", revision=revision, allow_patterns=small)  # nosec B615
             return apps
         except Exception as exc:
@@ -428,6 +432,12 @@ INPUT_DEFAULTS = ("ones", "zeros")
 
 #: An app's weights, preferred first: 'konfai-apps bundle' writes .safetensors, an older bundle holds a .pt.
 WEIGHTS = (".safetensors", ".pt")
+
+
+def _fetched_with_the_app(name: str) -> bool:
+    """A file konfai fetches with its app, ``name`` relative to the app's folder: not its weights, which come one by
+    one as a run names them, nor its ``web/``, which only KonfAI Edge reads (its programs, engine and weights)."""
+    return not name.endswith(WEIGHTS) and PurePosixPath(name).parts[:1] != ("web",)
 
 
 def _weight_files(filenames: list[str]) -> list[str]:
@@ -869,7 +879,7 @@ class LocalAppRepository(AppRepositoryInfo):
 
         required_keys = ["description", "short_description", "tta", "mc_dropout", "display_name"]
         for filename in filenames:
-            if not filename.endswith(WEIGHTS):
+            if _fetched_with_the_app(filename):
                 self._download(filename)
         metadata_file_path = self._download("app.json")
         with open(metadata_file_path, encoding="utf-8") as file:
@@ -1532,7 +1542,7 @@ class LocalAppRepository(AppRepositoryInfo):
         filenames = self._get_filenames()
         files_path: list[Path] = []
         for filename in filenames:
-            if not filename.endswith(WEIGHTS):
+            if _fetched_with_the_app(filename):
                 files_path.append(self._download(filename))
         return files_path
 
@@ -1591,7 +1601,7 @@ class LocalAppRepository(AppRepositoryInfo):
         # the inclusive contract, since its assets' consumers are unknown.
         portable = set(self._portable_assets)
         for filename in filenames:
-            if not filename.endswith(WEIGHTS) and filename not in portable:
+            if _fetched_with_the_app(filename) and filename not in portable:
                 codes_path.append((filename, self._download(filename)))
 
         self._install_requirements(filenames)
@@ -1701,7 +1711,7 @@ class LocalAppRepository(AppRepositoryInfo):
         config_filename = self._require_repo_filename(evaluation_file, filenames)
         evaluation_file_path = self._download(config_filename)
         for filename in filenames:
-            if filename != config_filename and not filename.endswith(WEIGHTS):
+            if filename != config_filename and _fetched_with_the_app(filename):
                 codes_path.append((filename, self._download(filename)))
         self._install_requirements(filenames)
         return evaluation_file_path, codes_path
@@ -1712,7 +1722,7 @@ class LocalAppRepository(AppRepositoryInfo):
         config_filename = self._require_repo_filename(uncertainty_file, filenames)
         uncertainty_file_path = self._download(config_filename)
         for filename in filenames:
-            if filename != config_filename and not filename.endswith(WEIGHTS):
+            if filename != config_filename and _fetched_with_the_app(filename):
                 codes_path.append((filename, self._download(filename)))
         self._install_requirements(filenames)
         return uncertainty_file_path, codes_path
@@ -2005,7 +2015,7 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
             if isinstance(entry, RepoFolder):
                 continue
             entry_path = PurePosixPath(entry.path)
-            if entry_path.suffix not in WEIGHTS:
+            if _fetched_with_the_app(entry_path.relative_to(app_name).as_posix()):
                 sync_patterns.add(entry_path.as_posix())
 
         return sorted(sync_patterns)

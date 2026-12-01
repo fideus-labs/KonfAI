@@ -357,6 +357,27 @@ def test_an_hf_app_names_its_files_relative_to_its_folder(monkeypatch: pytest.Mo
     assert fetched == ["coarse/coarse.safetensors", "coarse/coarse.safetensors", "coarse/coarse/w.safetensors"]
 
 
+def test_an_hf_app_leaves_its_web_folder_to_konfai_edge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """web/ holds KonfAI Edge's programs, engine and weights: listing the repository's apps, resolving one and
+    reading its configs fetch none of it."""
+    snapshot = _hub_cache(monkeypatch, tmp_path, ["MR/app.json"])
+    _fake_hub(monkeypatch, [*_HUB_FILES, "MR/web/prediction.json", "MR/web/MR_model.bpk"])
+    fetched: list[str] = []
+
+    def download(repo_id: str, filename: str, force_update: bool) -> Path:
+        fetched.append(filename)
+        (snapshot / filename).parent.mkdir(parents=True, exist_ok=True)
+        (snapshot / filename).write_text(_DEMO_APP_JSON, encoding="utf-8")
+        return snapshot / filename
+
+    app_repository_module.get_available_apps_on_hf_repo("org/demo", force_update=True)
+    monkeypatch.setattr(app_repository_module.LocalAppRepositoryFromHF, "download", staticmethod(download))
+    app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", True).download_config_file()
+
+    assert fetched and not [name for name in fetched if "/web/" in name]
+    assert not (snapshot / "MR" / "web").exists()
+
+
 def test_local_hf_download_syncs_non_model_files_for_current_revision(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -386,6 +407,9 @@ def test_local_hf_download_syncs_non_model_files_for_current_revision(
                 DummyFolder("demo_app/assets"),
                 DummyFile("demo_app/assets/preprocess.py"),
                 DummyFile("demo_app/model.safetensors"),
+                DummyFolder("demo_app/web"),
+                DummyFile("demo_app/web/prediction.json"),
+                DummyFile("demo_app/web/demo_app_model.bpk"),
             ]
         ),
     )
