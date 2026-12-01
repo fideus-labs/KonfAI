@@ -8,7 +8,7 @@ dynamic = ["version", "dependencies"]
 description = "KonfAI Scout: an agent that inspects segmentation, registration and synthesis results visually and reports localised defects with evidence and KonfAI Eval measurements"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [{ name = "Fideus Labs" }]
 

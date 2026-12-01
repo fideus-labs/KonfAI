@@ -1,4 +1,4 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -472,6 +472,14 @@ def test_the_docker_entrypoint_runs_a_program_as_given_and_konfai_arguments_thro
     assert (result.returncode, result.stdout.strip()) == (0, runs), result.stderr
 
 
+@pytest.mark.parametrize("setup_py", _SIBLING_SETUPS)
+def test_every_package_ships_the_notice(setup_py: str) -> None:
+    package = (_REPO_ROOT / setup_py).parent
+    assert (package / "NOTICE").read_bytes() == (_REPO_ROOT / "NOTICE").read_bytes()
+    project = tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert "NOTICE" in project["license-files"]
+
+
 _SPDX_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".css", ".html", ".sh")
 
 
@@ -512,7 +520,7 @@ def test_the_sdist_carries_the_konfai_package_and_what_builds_it(tmp_path: Path)
     with tarfile.open(sdist) as archive:
         top = {Path(name).parts[1] for name in archive.getnames() if len(Path(name).parts) > 1}
         members = archive.getnames()
-    allowed = {"konfai", "konfai.egg-info", "pyproject.toml", "setup.cfg", "PKG-INFO", "README.md", "LICENSE"}
+    allowed = {"konfai", "konfai.egg-info", "pyproject.toml", "setup.cfg", "PKG-INFO", "README.md", "LICENSE", "NOTICE"}
     assert top <= allowed | {"CHANGELOG.md", "MANIFEST.in", ".gitignore"}, sorted(top - allowed)
     assert any("/konfai/models/yaml/UNet.yml" in name for name in members)
     assert any("/konfai/models/python/segmentation/" in name for name in members)

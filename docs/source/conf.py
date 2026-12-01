@@ -1,4 +1,5 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -27,7 +28,7 @@ sys.path.insert(0, os.path.abspath("../../konfai-apps"))  # standalone konfai_ap
 
 project = "KonfAI"
 author = "Valentin Boussot"
-copyright = f"{datetime.now().year}, {author}"
+copyright = f"2025-{datetime.now().year}, Valentin Boussot and Fideus Labs LLC"
 
 extensions = [
     "sphinx.ext.autodoc",
