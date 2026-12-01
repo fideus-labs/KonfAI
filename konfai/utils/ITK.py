@@ -136,49 +136,75 @@ def field_jacobian_determinant(block: np.ndarray, to_index: np.ndarray) -> np.nd
 
 
 #: The sufficient statistics of a field's Jacobian determinant over some voxels: how many, how many folded
-#: (``det <= 0``), the lowest determinant, the sum of the logs and of their squares (the determinant clipped to
-#: ``[1e-9, 1e9]`` first, so a fold counts as a vanishing volume rather than being left out).
-JacobianSums = tuple[int, int, float, float, float]
+#: (``det <= 0``), the lowest determinant, then how many logs, their sum and the sum of their squares (the
+#: determinant clipped to ``[1e-9, 1e9]`` first, so a fold counts as a vanishing volume rather than being left out).
+JacobianSums = tuple[int, int, float, int, float, float]
 
 
-def field_jacobian_sums(values: np.ndarray, core: tuple[slice, ...], to_index: np.ndarray) -> JacobianSums:
+def field_jacobian_sums(
+    values: np.ndarray,
+    core: tuple[slice, ...],
+    to_index: np.ndarray,
+    mask: np.ndarray | None = None,
+    offset: float = 0.0,
+    margin: int = 0,
+) -> JacobianSums:
     """The :data:`JacobianSums` of a displacement field ``values`` (``[c, z, y, x]``, float64) over its ``core``
-    (z, y, x slices), from the determinant of its Jacobian ``J = I + du/dx``.
+    (z, y, x slices), from the determinant of its Jacobian ``J = I + du/dx``; with a ``mask`` (``[z, y, x]``, bool),
+    over the voxels of the core inside it.
 
     ``du/dx`` is in world axes: central differences along the grid's axes (one-sided at the array's faces, as
     ``np.gradient`` takes them) mapped through ``to_index``, the inverse of the grid's direction times its spacing,
     so an oblique grid reads the same map as an axis-aligned one. The differences run through the voxels around the
     core: a patch read with one voxel of halo past its slot, clamped at the field's faces, gets the whole field's.
     Slabs of planes with one plane of halo on each side bound the working set to ``FIELD_SLAB_VOXELS``.
+
+    The logs are of the determinant plus ``offset``, over the voxels at least ``margin`` from the array's faces: a
+    patch read with ``margin`` voxels of halo, clamped at the field's faces, then leaves out the field's own border
+    and nothing inside it, so patches log the voxels the whole field does. An axis one voxel thick (a 2-D field's
+    third) has no border; a field no thicker than twice the margin along another has no log.
     """
-    first, last = core[0].indices(values.shape[1])[:2]
+    spatial = values.shape[1:]
+    bounds = [axis.indices(extent)[:2] for axis, extent in zip(core, spatial, strict=True)]
+    kept = [
+        (max(start, margin), min(stop, extent - margin)) if extent > 1 else (start, stop)
+        for (start, stop), extent in zip(bounds, spatial, strict=True)
+    ]
+    (first, last), rows, columns = bounds[0], slice(*bounds[1]), slice(*bounds[2])
     planes = _slab_planes(list(values.shape))
-    count = folded = 0
+    count = folded = logged = 0
     lowest, log_sum, log_squares = float("inf"), 0.0, 0.0
     for start in range(first, last, planes):
         stop = min(start + planes, last)
         low, high = max(start - 1, 0), min(stop + 1, values.shape[1])
-        block = values[:, low:high]
-        determinant = field_jacobian_determinant(block, to_index)[start - low : stop - low, core[1], core[2]].ravel()
-        logs = np.log(np.clip(determinant, 1e-9, 1e9))
-        count, folded = count + determinant.size, folded + int((determinant <= 0).sum())
-        lowest = min(lowest, float(determinant.min()))
+        determinant = field_jacobian_determinant(values[:, low:high], to_index)[start - low : stop - low, rows, columns]
+        inside = np.ones(determinant.shape, dtype=bool) if mask is None else mask[start:stop, rows, columns]
+        scored = determinant[inside]
+        count, folded = count + scored.size, folded + int((scored <= 0).sum())
+        lowest = min(lowest, float(scored.min(initial=np.inf)))
+        inner = (
+            slice(max(kept[0][0] - start, 0), max(min(kept[0][1], stop) - start, 0)),
+            slice(kept[1][0] - bounds[1][0], max(kept[1][1] - bounds[1][0], 0)),
+            slice(kept[2][0] - bounds[2][0], max(kept[2][1] - bounds[2][0], 0)),
+        )
+        logs = np.log(np.clip(determinant[inner][inside[inner]] + offset, 1e-9, 1e9))
+        logged += logs.size
         log_sum, log_squares = log_sum + float(logs.sum()), log_squares + float((logs**2).sum())
-    return count, folded, lowest, log_sum, log_squares
+    return count, folded, lowest, logged, log_sum, log_squares
 
 
 def jacobian_statistics(sums: Iterable[JacobianSums]) -> dict[str, float]:
     """How regular the map a displacement field stores is, from the :func:`field_jacobian_sums` of the blocks that
     cover it once: the fraction of voxels where it folds, the lowest determinant, and the standard deviation of the
-    log of the determinant."""
+    log of the determinant. NaN over no voxel (an empty mask)."""
     blocks = list(sums)
     count, folded = sum(block[0] for block in blocks), sum(block[1] for block in blocks)
-    lowest, log_sum = min(block[2] for block in blocks), sum(block[3] for block in blocks)
-    log_squares = sum(block[4] for block in blocks)
+    logged, log_sum = sum(block[3] for block in blocks), sum(block[4] for block in blocks)
+    log_squares = sum(block[5] for block in blocks)
     return {
-        "folded_fraction": folded / count,
-        "min": lowest,
-        "sd_log": float(np.sqrt(max(log_squares / count - (log_sum / count) ** 2, 0.0))),
+        "folded_fraction": folded / count if count else float("nan"),
+        "min": min(block[2] for block in blocks) if count else float("nan"),
+        "sd_log": float(np.sqrt(max(log_squares / logged - (log_sum / logged) ** 2, 0.0))) if logged else float("nan"),
     }
 
 

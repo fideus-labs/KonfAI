@@ -310,6 +310,26 @@ class TestGeometryMismatch:
         assert result["sCT:CT:MAE"] == pytest.approx((sct - ct).abs().mean().item())
         assert statistics.measures["CASE_1"] == result
 
+    def test_the_mask_of_a_field_s_statistic_is_checked_as_a_target(self):
+        """A statistic of a field reads its geometry and lays its target, a mask, on its voxels: the mask's grid is
+        checked as any target's, warned about on another geometry and refused on another shape."""
+        from konfai.metric.measure import JacobianFolding
+
+        field, mask = torch.rand(1, 3, 4, 5, 6, dtype=torch.float64), torch.ones(1, 1, 4, 5, 6)
+        batch = _headed(_batch("CASE_1", DVF=field, MASK=mask), DVF=_header(origin=(10.0, 0.0, 0.0)), MASK=_header())
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = _stored_as(_evaluator({"DVF": {"MASK": {JacobianFolding(): None}}})).update(
+                batch, Statistics(None)
+            )
+        [message] = _geometry_warnings(caught)
+        assert "'DVF'" in message and "'MASK'" in message and "JacobianFolding" in message
+        assert 0.0 <= result["DVF:MASK:JacobianFolding"] <= 1.0
+
+        other = _headed(_batch("CASE_1", DVF=field, MASK=mask[..., :5]), DVF=_header(), MASK=_header())
+        with pytest.raises(EvaluatorError, match="not on one voxel grid"):
+            _stored_as(_evaluator({"DVF": {"MASK": {JacobianFolding(): None}}})).update(other, Statistics(None))
+
     @pytest.mark.parametrize(
         ("metric", "output_header", "target_header", "output_format", "output_shape"),
         [

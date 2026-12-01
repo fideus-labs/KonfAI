@@ -809,8 +809,8 @@ def _field_of(field: torch.Tensor, attribute: Any, name: str) -> tuple[np.ndarra
 
 
 class _FieldStatistic(CriterionWithAttribute):
-    """One statistic of a displacement field, the output, read with its geometry (:func:`_field_of`). The target is
-    not read: name it ``None`` under ``targets_criterions``."""
+    """One statistic of a displacement field, the output, read with its geometry (:func:`_field_of`). It has no
+    target: name it ``None`` under ``targets_criterions``."""
 
     accepts_output_attributes = True
     any_target_grid = True
@@ -821,10 +821,18 @@ class _FieldStatistic(CriterionWithAttribute):
 class _JacobianStatistic(_FieldStatistic):
     """One statistic of the determinant of a displacement field's Jacobian ``J = I + du/dx``, as
     :func:`konfai.utils.ITK.jacobian_statistics` takes it. Reducible under a memory budget: each patch, read with one
-    voxel of halo, carries the sums of its slot, so the field is never held whole."""
+    voxel of halo, carries the sums of its slot, so the field is never held whole.
+
+    Every target named is a mask on the field's grid, read as :class:`MaskedLoss` reads its own: the statistic is over
+    the voxels inside all of them, NaN when they hold none. Under the target ``None`` it is over the whole field. An
+    evaluation checks a mask's grid as it checks a target's: refused on another shape, warned on another geometry."""
 
     reducible = True
     halo = 1
+    any_target_grid = False  # a mask is laid on the field's voxels
+    voxelwise_targets = True
+    offset = 0.0  # added to the determinant before its log
+    margin = 0  # the voxels the logs leave out at each face of the field
 
     def forward(  # type: ignore[override]
         self,
@@ -833,8 +841,8 @@ class _JacobianStatistic(_FieldStatistic):
         attributes: list[list[Any]],
         output_attributes: list[Any] | None = None,
     ) -> torch.Tensor:
-        del targets, attributes
-        return self.combine_metric([self.partial_metric(output, output_attributes=output_attributes)])
+        del attributes
+        return self.combine_metric([self.partial_metric(output, *targets, output_attributes=output_attributes)])
 
     def partial_metric(  # type: ignore[override]
         self,
@@ -844,14 +852,24 @@ class _JacobianStatistic(_FieldStatistic):
         output_attributes: list[Any] | None = None,
     ) -> list[JacobianSums]:
         """The sums of each sample's field over ``core``, its slot within a patch read with the halo (the whole
-        tensor when ``None``), the derivatives running through the voxels around it."""
-        del targets
+        tensor when ``None``), the derivatives running through the voxels around it; within the masks given."""
         per_sample = output_attributes if output_attributes is not None else [None] * output.shape[0]
         spatial = tuple(core) if core is not None else ()
+        grid = (1, *output.shape[2:])
+        for target in targets:  # each on its own: combined, a mask of another shape would broadcast onto the grid
+            if tuple(target.shape[1:]) != grid:
+                raise MeasureError(
+                    f"{self.get_name()} reads its targets as masks on the field's grid {list(grid)};"
+                    f" got {list(target.shape[1:])}.",
+                    "Name the target None for the whole field, or a mask stored on the field's grid.",
+                )
+        masks = MaskedLoss.get_mask(list(targets))
         sums = []
-        for field, attribute in zip(output, per_sample, strict=True):
+        for index, (field, attribute) in enumerate(zip(output, per_sample, strict=True)):
             values, to_index = _field_of(field, attribute, self.get_name())
-            sums.append(field_jacobian_sums(values, (slice(None),) * (3 - len(spatial)) + spatial, to_index))
+            inside = None if masks is None else masks[index].cpu().numpy().reshape(values.shape[1:])
+            slot = (slice(None),) * (3 - len(spatial)) + spatial
+            sums.append(field_jacobian_sums(values, slot, to_index, inside, self.offset, self.margin))
         return sums
 
     def combine_metric(self, states: list[list[JacobianSums]]) -> torch.Tensor:
@@ -924,9 +942,16 @@ class JacobianMin(_JacobianStatistic):
 
 class JacobianLogStd(_JacobianStatistic):
     """The standard deviation of the log of a displacement field's Jacobian determinant (clipped to ``[1e-9, 1e9]``,
-    so a fold counts as a vanishing volume): how unevenly the map stretches."""
+    so a fold counts as a vanishing volume): how unevenly the map stretches. ``offset`` is added to the determinant
+    before its log and ``margin`` voxels are left out at each face of the field: Learn2Reg's SDlogJ is
+    ``offset: 3, margin: 2``."""
 
     statistic = "sd_log"
+
+    def __init__(self, offset: float = 0.0, margin: int = 0) -> None:
+        super().__init__()
+        self.offset, self.margin = offset, margin
+        self.halo = max(1, margin)  # a patch read with it leaves out the field's border and none of its own
 
 
 class GradientImages(Criterion):
