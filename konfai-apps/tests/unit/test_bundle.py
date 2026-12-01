@@ -2083,14 +2083,14 @@ def test_the_published_mrseg_program_fixture_is_what_the_compiler_emits(tmp_path
 
 
 def _nested_app(tmp_path, monkeypatch, files: dict[str, bytes]):
-    """A nested app whose bundle holds ``files``, as ``download_app`` hands them over."""
+    """A nested app whose bundle holds ``files``, as ``export_app`` writes the whole of it."""
     from types import SimpleNamespace
 
-    source = tmp_path / "source"
-    source.mkdir()
-    for name, content in files.items():
-        (source / name).write_bytes(content)
-    repository = SimpleNamespace(download_app=lambda: [(name, source / name) for name in files])
+    def export_app(path):
+        for name, content in files.items():
+            (path / name).write_bytes(content)
+
+    repository = SimpleNamespace(export_app=export_app)
     monkeypatch.setattr(
         "konfai_apps.app.KonfAIApp", lambda ref, install, quiet: SimpleNamespace(app_repository=repository)
     )

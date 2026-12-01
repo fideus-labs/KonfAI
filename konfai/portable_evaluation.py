@@ -697,8 +697,11 @@ def impact_reg_activations(model_path: str | Path, weights: list[float]) -> floa
     kept = [index for index, weight in enumerate(weights) if weight]
     normalize = getattr(script, "normalize", None)
     buffers = {} if normalize is None else dict(normalize.named_buffers())
-    names = [f"DownConvBlock_{index}" for index in range(max(kept, default=0) + 1)]
-    if not kept or "mean" not in buffers or not all(hasattr(script, name) for name in names):
+    # its encoder's blocks: down.<i> in VBoussot/impact-torchscript-models since 6d9a85f, DownConvBlock_<i> before
+    down = getattr(script, "down", None)
+    names = [f"DownConvBlock_{index}" if down is None else str(index) for index in range(max(kept, default=0) + 1)]
+    down = script if down is None else down
+    if not kept or "mean" not in buffers or not all(hasattr(down, name) for name in names):
         raise EvaluatorError(
             f"IMPACTReg's portable form runs a TotalSegmentator encoder normalized by fixed CT statistics, and"
             f" '{model_path}' with the weights {weights} is not one.",
@@ -707,7 +710,7 @@ def impact_reg_activations(model_path: str | Path, weights: list[float]) -> floa
     stride = [1, 1, 1]
     widest = held = 0.0
     for index, name in enumerate(names):
-        block = getattr(script, name)
+        block = getattr(down, name)
         for convolution in (block.Conv_0, block.Conv_1):
             stride = [a * int(b) for a, b in zip(stride, convolution.stride, strict=True)]
         per_pixel = int(block.Conv_1.weight.shape[0]) / math.prod(stride)

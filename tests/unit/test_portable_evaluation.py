@@ -722,6 +722,57 @@ def test_sam_perceptual_names_its_graph_after_the_network_it_loads(tmp_path: Pat
     assert all(step["model"] == path.stem and path.suffix == ".onnx" for step, path in zip(steps, written, strict=True))
 
 
+def test_impact_reg_prices_the_encoder_under_either_name_of_its_blocks(tmp_path: Path) -> None:
+    # VBoussot/impact-torchscript-models renamed DownConvBlock_<i> to down.<i>, the same weights in the same order.
+    torch = pytest.importorskip("torch")
+    from konfai.portable_evaluation import impact_reg_activations
+
+    class Normalize(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.register_buffer("mean", torch.tensor([-370.0]))
+            self.register_buffer("std", torch.tensor([436.6]))
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return (x - self.mean) / self.std
+
+    class Block(torch.nn.Module):
+        def __init__(self, channels: int, stride: int) -> None:
+            super().__init__()
+            self.Conv_0 = torch.nn.Conv3d(max(channels // 2, 1), channels, 3, stride=stride, padding=1)
+            self.Conv_1 = torch.nn.Conv3d(channels, channels, 3, padding=1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.Conv_1(self.Conv_0(x))
+
+    class Before(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.normalize, self.DownConvBlock_0, self.DownConvBlock_1 = Normalize(), Block(2, 1), Block(4, 2)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.DownConvBlock_1(self.DownConvBlock_0(self.normalize(x)))
+
+    class Now(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.normalize, self.down = Normalize(), torch.nn.ModuleList([Block(2, 1), Block(4, 2)])
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            x = self.normalize(x)
+            for block in self.down:
+                x = block(x)
+            return x
+
+    priced = []
+    for network in (Before(), Now()):
+        path = tmp_path / f"{type(network).__name__}.pt"
+        torch.jit.save(torch.jit.script(network), str(path))
+        priced.append(impact_reg_activations(path, [0, 1]))
+    # four of the widest layer (2 a pixel), the kept one (4 over 8 pixels), the two inputs
+    assert priced == [4 * 2 + 0.5 + 2] * 2
+
+
 def test_a_remote_map_root_is_refused_as_konfai_refuses_it() -> None:
     # POSIX would read s3://bucket/maps as the local path s3:/bucket/maps.
     from konfai.portable import _portable_root
