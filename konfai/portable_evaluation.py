@@ -258,11 +258,15 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
         "statistic": criterion.statistic,
     },
     "TRE": _tre,
+    "Quantile": lambda criterion, _output_group, _out: {"metric": "quantile", "q": criterion.q},
+    "PointSpread": lambda _criterion, _output_group, _out: {"metric": "point_spread"},
+    "SpreadCalibration": lambda _criterion, _output_group, _out: {"metric": "spread_calibration"},
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
 
 #: The folds over a stack's members (``konfai.data.transform.ensemble``) an uncertainty chain runs, by the op each
-#: compiles to: one channel per member in, one out.
+#: compiles to: the stack's member count read off its header at run time (``konfai_members``, one channel a member
+#: without it), one member's channels out.
 _MEMBER_FOLDS: dict[str, str] = {
     "Variance": "variance",
     "StandardDeviation": "standard_deviation",
