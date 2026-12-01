@@ -235,6 +235,10 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
         "metric": "displacement",
         "statistic": criterion.statistic.removeprefix("displacement_"),
     },
+    "PointDistance": lambda criterion, _output_group, _out: {
+        "metric": "point_distance",
+        "statistic": criterion.statistic,
+    },
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
 
