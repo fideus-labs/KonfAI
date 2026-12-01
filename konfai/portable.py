@@ -56,7 +56,20 @@ if TYPE_CHECKING:
 TRANSFORM_PROGRAM_VERSION = 4
 
 #: The prediction program format the portable runtime parses. Raised when a field's meaning changes.
-PREDICTION_PROGRAM_VERSION = 2
+PREDICTION_PROGRAM_VERSION = 3
+
+
+def pinned(repo_id: str, path: str, downloaded: str | Path) -> str:
+    """``path`` of the Hugging Face repository ``repo_id`` at the commit its file ``downloaded``, read from the cache's
+    snapshot, was read at: how a program names a checkpoint another repository publishes, ``<repo>@<commit>:<path>``,
+    so a runtime reads the very weights the program was compiled with."""
+    parts = Path(downloaded).parts
+    if "snapshots" not in parts:
+        raise ConfigError(
+            f"'{downloaded}' of '{repo_id}' was not read from the Hugging Face cache: no commit names it.",
+            f"Read {repo_id} from the Hub, which a program pins it at.",
+        )
+    return f"{repo_id}@{parts[parts.index('snapshots') + 1]}:{path}"
 
 
 def clean(value: Any) -> Any:
@@ -3718,7 +3731,7 @@ def compile_prediction(
         aux = _nested_models(resolved, root, list(predictor.outputs_dataset), nested_exporter, output.parent)
         # A model without checkpoints (a parameter-free one) is exported once, as it builds.
         weights: list[Path | None] = [*checkpoints] or [None]
-        exported, written = _compile_heads(
+        exported, written, checkpoints_of = _compile_heads(
             resolved, root, predictor.outputs_dataset, weights, passes, aux, output.parent, extension is not None
         )
         predictor.dataset.prepare()
@@ -3741,6 +3754,7 @@ def compile_prediction(
             "cases": list(predictor.dataset.case_names),
             "input_group": [inputs[0], *reads] if reads else inputs[0],
             "models": {model["id"]: f"{model['id']}.onnx" for model in [*aux.values(), *exported]},
+            "checkpoints": checkpoints_of | {model["id"]: model["checkpoint"] for model in aux.values()},
             "outputs": written,
         }
 
@@ -3843,13 +3857,16 @@ def _compile_heads(
     aux: dict[str, dict[str, Any]],
     out_dir: Path,
     extension: bool = False,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
     """One program per output sink of ``heads``: each names the head it reads, its own models and its own
-    destination. Returns every model exported and every output as its program and its write target."""
+    destination. Returns every model exported, every output as its program and its write target, and the checkpoint
+    each model's weights are read from, as the app publishes it beside its app.json: its ``.safetensors`` (a run's
+    ``.pt`` is published as one)."""
     from konfai.utils.utils import owned_destination
 
     exported: list[dict[str, Any]] = []
     written: list[dict[str, Any]] = []
+    checkpoints_of: dict[str, str] = {}
     named = {
         head: [f"{prefix}model"] if len(checkpoints) == 1 else [f"{prefix}model_{at}" for at in range(len(checkpoints))]
         for head in heads
@@ -3864,9 +3881,14 @@ def _compile_heads(
             config, root, checkpoints, out_dir, ids, passes=passes, aux=aux, head=head, output=head, extension=extension
         )
         exported += models
+        checkpoints_of |= {
+            model_id: Path(checkpoint).with_suffix(".safetensors").name
+            for model_id, checkpoint in zip(ids, checkpoints, strict=True)
+            if checkpoint is not None
+        }
         destination = _destination(_portable_root(sink.filename), sink.file_format, sink.group)
         written.append({"program": program, "write": destination} | _stack_write(config, root, head, sink))
-    return exported, written
+    return exported, written, checkpoints_of
 
 
 def _stack_write(config: dict[str, Any], root: str, head: str, sink: Any) -> dict[str, Any]:

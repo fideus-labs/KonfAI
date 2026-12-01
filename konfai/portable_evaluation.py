@@ -57,6 +57,7 @@ from konfai.portable import (
     is_save,
     moves_the_volume,
     own_class,
+    pinned,
     records_only,
     refuse_a_late_crop,
     refuse_a_stage_konfai_does_not_carry,
@@ -66,7 +67,7 @@ from konfai.portable import (
 from konfai.utils.errors import ConfigError, EvaluatorError
 
 #: The evaluation program format the portable runtime parses. Raised when a field's meaning changes.
-EVALUATION_PROGRAM_VERSION = 1
+EVALUATION_PROGRAM_VERSION = 2
 
 _EVALUATE = "konfai EVALUATION"
 
@@ -186,9 +187,13 @@ def _sam_perceptual(criterion: Any, _output_group: str, out: Path) -> dict[str, 
     # The metric-tuned network and the raw extractor share a file name (`SAM2.1_Small.pt`): the repository tells.
     model = _file_stem(f"sam_perceptual_{Path(criterion.model_ref).with_suffix('')}")
     layers = export_sam_perceptual(feature.model_path, tile, out / f"{model}.onnx")
+    repo, filename = criterion.model_ref.split(":", 1)
     return {
         "metric": "sam_perceptual",
         "model": model,
+        # the weights its graph is made of, as the repository publishes them beside the TorchScript model: the
+        # program's checkpoints take it
+        "checkpoint": pinned(repo, str(Path(filename).with_suffix(".safetensors")), feature.model_path),
         "tile": tile,
         "layers": layers,
         "weights": [float(w) for w in feature.weights],
@@ -528,13 +533,16 @@ def compile_evaluation(
                         "criteria": compiled,
                     }
                 )
-        models = {model["id"]: f"{model['id']}.onnx" for model in nested.values()}
-        models |= {
-            criterion["model"]: f"{criterion['model']}.onnx"
+        networks = [
+            criterion
             for metric in metrics
             for criterion in cast(list[dict[str, Any]], metric["criteria"])
             if "model" in criterion
-        }
+        ]
+        models = {model["id"]: f"{model['id']}.onnx" for model in nested.values()}
+        models |= {criterion["model"]: f"{criterion['model']}.onnx" for criterion in networks}
+        checkpoints = {model["id"]: model["checkpoint"] for model in nested.values()}
+        checkpoints |= {criterion["model"]: criterion.pop("checkpoint") for criterion in networks}
         program = {
             "konfai_edge_evaluation": EVALUATION_PROGRAM_VERSION,
             "name": evaluator.name,
@@ -544,6 +552,7 @@ def compile_evaluation(
             "evaluations": _portable_root(evaluator.metric_path),
             "groups": groups,
             "models": models,
+            "checkpoints": checkpoints,
             "metrics": metrics,
         }
     if extension is not None:
