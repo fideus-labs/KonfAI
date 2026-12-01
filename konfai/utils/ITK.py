@@ -161,16 +161,15 @@ def field_jacobian_sums(
 
     The logs are of the determinant plus ``offset``, over the voxels at least ``margin`` from the array's faces: a
     patch read with ``margin`` voxels of halo, clamped at the field's faces, then leaves out the field's own border
-    and nothing inside it. Nothing is left out when an axis the core spans whole is too thin for it.
+    and nothing inside it, so patches log the voxels the whole field does. An axis one voxel thick (a 2-D field's
+    third) has no border; a field no thicker than twice the margin along another has no log.
     """
     spatial = values.shape[1:]
     bounds = [axis.indices(extent)[:2] for axis, extent in zip(core, spatial, strict=True)]
-    thin = any(
-        extent <= 2 * margin and (start, stop) == (0, extent)
+    kept = [
+        (max(start, margin), min(stop, extent - margin)) if extent > 1 else (start, stop)
         for (start, stop), extent in zip(bounds, spatial, strict=True)
-    )
-    crop = 0 if thin else margin
-    kept = [(max(start, crop), min(stop, extent - crop)) for (start, stop), extent in zip(bounds, spatial, strict=True)]
+    ]
     (first, last), rows, columns = bounds[0], slice(*bounds[1]), slice(*bounds[2])
     planes = _slab_planes(list(values.shape))
     count = folded = logged = 0

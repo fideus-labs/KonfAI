@@ -824,10 +824,13 @@ class _JacobianStatistic(_FieldStatistic):
     voxel of halo, carries the sums of its slot, so the field is never held whole.
 
     Every target named is a mask on the field's grid, read as :class:`MaskedLoss` reads its own: the statistic is over
-    the voxels inside all of them, NaN when they hold none. Under the target ``None`` it is over the whole field."""
+    the voxels inside all of them, NaN when they hold none. Under the target ``None`` it is over the whole field. An
+    evaluation checks a mask's grid as it checks a target's: refused on another shape, warned on another geometry."""
 
     reducible = True
     halo = 1
+    any_target_grid = False  # a mask is laid on the field's voxels
+    voxelwise_targets = True
     offset = 0.0  # added to the determinant before its log
     margin = 0  # the voxels the logs leave out at each face of the field
 
@@ -858,9 +861,9 @@ class _JacobianStatistic(_FieldStatistic):
             values, to_index = _field_of(field, attribute, self.get_name())
             inside = None
             if masks is not None:
-                if masks[index].numel() != values[0].size:
+                if tuple(masks[index].shape) != (1, *field.shape[1:]):
                     raise MeasureError(
-                        f"{self.get_name()} reads its targets as masks on the field's grid {list(values.shape[1:])};"
+                        f"{self.get_name()} reads its targets as masks on the field's grid {[1, *field.shape[1:]]};"
                         f" got {list(masks[index].shape)}.",
                         "Name the target None for the whole field, or a mask stored on the field's grid.",
                     )

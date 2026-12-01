@@ -137,6 +137,9 @@ def test_jacobian_of_a_2d_linear_map_is_its_determinant() -> None:
     field.CopyInformation(grid)
 
     assert _jacobian(field)["min"] == pytest.approx(np.linalg.det(np.eye(2) + gradient))
+    data, attributes = image_to_data(field)  # its third axis, one voxel thick, has no border for a margin to leave out
+    bordered = JacobianLogStd(margin=1)(torch.from_numpy(data)[None], attributes=[[]], output_attributes=[attributes])
+    assert float(bordered) == pytest.approx(0.0, abs=1e-6)
 
 
 def test_jacobian_of_patches_read_with_a_halo_is_the_whole_fields(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -246,8 +249,9 @@ def test_a_jacobian_statistic_is_over_the_voxels_of_its_masks() -> None:
         empty = criterion()(tensor, torch.zeros_like(masks[0]), attributes=[[]], output_attributes=[attributes])
         assert np.isnan(float(empty)), name
     assert 0 < expected["folded_fraction"] < 1
-    with pytest.raises(MeasureError, match="reads its targets as masks"):
-        JacobianMin()(tensor, tensor, attributes=[[]], output_attributes=[attributes])
+    for other in (tensor, masks[0].permute(0, 1, 4, 3, 2)):  # the field itself, a mask of as many voxels on other axes
+        with pytest.raises(MeasureError, match="reads its targets as masks"):
+            JacobianMin()(tensor, other, attributes=[[]], output_attributes=[attributes])
 
 
 def test_sdlogj_is_learn2reg_s_with_its_offset_and_margin() -> None:
@@ -279,6 +283,10 @@ def test_sdlogj_is_learn2reg_s_with_its_offset_and_margin() -> None:
     assert float(metric(tensor, attributes=[[]], output_attributes=[attributes])) == pytest.approx(expected)
     assert metric.halo == 2 and _patches(metric, tensor, attributes) == pytest.approx(expected)
     assert float(JacobianLogStd()(tensor, attributes=[[]], output_attributes=[attributes])) != pytest.approx(expected)
+    # a field no thicker than twice the margin has no log, read whole or by patches
+    thin = tensor[:, :, :4]
+    assert np.isnan(float(metric(thin, attributes=[[]], output_attributes=[attributes])))
+    assert np.isnan(_patches(metric, thin, attributes))
 
 
 def test_a_masked_jacobian_is_evaluated_under_a_budget(tmp_path: Path) -> None:
