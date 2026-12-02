@@ -85,11 +85,9 @@ presets), as on the other routes. `--seed` seeds its draws, as it seeds the engi
    `ImpactFineRegistration`): the pair is read once. Where the pooled maps fit the device's budget, the preset's
    `iterations` run on them whole, ConvexAdam's own Static mode. Where they do not, the maps, the control grid
    and the optimizer's state live in files of `--tmp-dir` and every iteration steps every cell, by bricks the
-   device holds: the same iterations, at any size. With `--samples`, the maps stay on the device where they fit
-   its budget too, and an iteration draws boxes at random, that many voxels of them, anew at each one, and steps their
-   cells alone, as elastix steps on the points it draws: what it holds and what it costs are its boxes',
-   whatever the image. A box steps as often on average as the preset has `iterations` (`--epochs`). Give
-   `--tmp-dir` a directory on a disk for a pair larger than memory.
+   device holds: the same iterations, at any size. With `--samples N`, the similarity of every iteration reads N
+   points of the control grid, drawn anew at each one, as elastix's metric reads its points, and every cell still
+   steps; the iterations stay the preset's. Give `--tmp-dir` a directory on a disk for a pair larger than memory.
    The dense field is written by regions; the field on the control grid is written beside it,
    `<preset>_ControlGrid.mha`. A preset with the coarse stage alone (`ConvexAdam#coarse`, `#impact_mrct`) writes
    that stage's field, interpolated from its grid region by region.
@@ -115,23 +113,25 @@ dense field is the transform sampled on the fixed grid band by band; the transfo
 ### FireANTs
 
 FireANTs holds both images, the warp and its Adam moments on the device and steps every voxel at every iteration.
-Here the same iteration runs on boxes, as large as the device holds; with `--samples`, an iteration draws that many
-voxels in random boxes, anew at each one, as elastix draws its points. The pyramid levels are files of the
+Here the same iteration runs on boxes, as large as the device holds; with `--samples`, the metric of an iteration
+reads that many voxels, drawn anew at each one (in the fixed mask, when masked), as elastix draws its points. The
+pyramid levels are files of the
 workspace; the warps and their Adam moments stay on the GPU when they fit three quarters of its
 free memory, else in host memory while the memory budget holds them, and in files beyond, where every step
 writes them back to the disk.
 
-1. **Rigid and affine.** An iteration scores small boxes spread over the level, about two million voxels, or
-   `--samples` of them: a noisy estimate of the whole level's gradient. A level they hold whole gets FireANTs' own
-   iteration. The step falls as elastix's gain does, `a / (A + k + 1)^0.602` with `A = 50`, and a scale
-   ends on the mean of the transforms of its second half: the transform goes to the whole level's optimum as the
-   iterations grow. A scale runs the preset's iterations.
-2. **Greedy or SyN.** An iteration steps its boxes: their smoothed gradients folded into Adam's moments (a box's
-   gradient is the whole grid's over its voxels), then their steps, normalised by the largest direction the
-   boxes last had, composed and smoothed. Without `--samples` its boxes are all of them, which is FireANTs'
-   iteration on the whole pair; with it, the ones it draws, each box stepping as often on average as the preset
-   gives its scale iterations (`--epochs` for every scale).
-3. **IMPACT.** Jacobian mode runs the networks on each box. Static mode first predicts the feature volumes as a
+1. **Rigid and affine.** Without `--samples`, an iteration scores every box of the level, FireANTs' own iteration.
+   With it, the fixed level is read at the voxels drawn and the moving one where the transform sends them: a noisy
+   estimate of the whole level's gradient. The step then falls as elastix's gain does, `a / (A + k + 1)^0.602` with
+   `A = 50`, and a scale ends on the mean of the transforms of its second half, where the noise of the draws
+   averages out as the iterations grow. A scale runs the preset's iterations.
+2. **Greedy or SyN.** An iteration steps every box: their smoothed gradients folded into Adam's moments (a box's
+   gradient is the whole grid's over its voxels), then their steps, normalised by the largest direction, composed
+   and smoothed, which is FireANTs' iteration on the whole pair. With `--samples`, the metric is read at the voxels
+   drawn and every voxel still steps, over the preset's iterations.
+3. **IMPACT.** With `--samples`, the loss reads that share of the voxels itself (its `voxel_sampling`). Jacobian
+   mode runs the networks on each box, or on the patch of their receptive field around each voxel drawn. Static
+   mode first predicts the feature volumes as a
    segmentation is predicted, block by block into files: each layer assembled on its own grid, its PCA fitted there,
    then brought onto the image's as a run on the whole pair brings it. Then it registers them.
 4. **Field.** Written block by block; for SyN the forward warp is read through the inverse of the reverse one,
@@ -153,8 +153,7 @@ along the voxel axes. The field comes back on the fixed image's own grid.
 | `--fields-only` | write the transform only, skip the moved image |
 | `--out-of-core ROUTE` | `auto`, `whole`, `tiled` or `sampled` (see *Routes*) |
 | `--region-size N` | side of a box of the sampled mode, in voxels (default 64; ConvexAdam, FireANTs). Without `--samples`, FireANTs' deformable stage takes larger ones when the GPU has room: the result does not depend on them |
-| `--samples N` | samples an iteration draws, anew at each one: the work of an iteration follows them, not the image, while the warps and what the stages keep per box (their steps, their loss) follow the image. A sample is a centre, read with what the loss or the model reads around it (its field of view). elastix draws that many points; ConvexAdam and FireANTs that many voxels in whole random boxes (one box at least, 8 voxels a side at least), whose centres share what they read. Default: what the device holds (ConvexAdam and FireANTs then step every box at every iteration, as on the whole pair), the preset's count for elastix |
-| `--epochs E` | steps a box takes on average in the deformable stages (default: the stage's own iterations; ConvexAdam, FireANTs) |
+| `--samples N` | points the similarity reads at every iteration, drawn anew at each one, over the preset's iterations, as elastix's metric does: elastix's points, ConvexAdam's control-grid cells (voxels in Jacobian mode), FireANTs' voxels |
 
 A tiled run is sized from the memory free when it starts, so a busy GPU can change its plan, and with it the result,
 slightly; so can it the blocks a sampled FireANTs run extracts its Static features by, at their faces. `register.json` records the plan every preset started with (`plans`) and, per rank, the final plan it ran on after

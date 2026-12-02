@@ -243,7 +243,7 @@ def test_voxel_sampling_reaches_the_fine_stage(tmp_path: Path, monkeypatch) -> N
     with pytest.raises(ValueError, match="cannot be sized"):
         _net(tmp_path, voxel_sampling=0.1, mode="Jacobian")
     with pytest.raises(ValueError, match="LNCC"):
-        _net(tmp_path, {"0": convexadam.ModelSpec(ref=str(tmp_path / "m.pt"), distance="LNCC")}, voxel_sampling=0.1)
+        _net(tmp_path, {"0": convexadam.ModelSpec(ref=str(tmp_path / "model.pt"), distance="LNCC")}, voxel_sampling=0.1)
 
 
 def test_each_stage_takes_its_level_s_models(tmp_path: Path, monkeypatch) -> None:
@@ -573,9 +573,11 @@ def test_the_region_route_starts_from_the_translation_between_the_centres_too(tm
         moving = sitk.Image(fixed)
         moving.SetOrigin([float(v) for v in np.add(fixed.GetOrigin(), shift)])
         twins = _twins(case, fixed, moving)
-        engine = _net(tmp_path, models=models, grid_spacing=2, displacement_half_width=2, moments_init=moments_init)
+        engine = _net(
+            tmp_path, models=models, grid_spacing=2, displacement_half_width=2, moments_init=moments_init, iterations=4
+        )
         _voxelwise(engine["Registration"]._engine)
-        result = engine["Registration"]._engine.refine_by_regions(*twins, None, None, -1, 16, 3, case / "DVF.mha")
+        result = engine["Registration"]._engine.refine_by_regions(*twins, None, None, -1, 16, case / "DVF.mha")
         return tuple(sitk.GetArrayFromImage(sitk.ReadImage(str(path))) for path in (result.field, result.control_grid))
 
     shift = np.array([18.0, -15.0, 21.0])
@@ -614,7 +616,7 @@ def test_the_coarse_stage_alone_writes_by_regions_the_field_of_the_whole_run(tmp
     twins = _twins(tmp_path, fixed, moving)
 
     # A field named as the control grid is (an output group may be ControlGrid) keeps its own file.
-    result = engine.refine_by_regions(*twins, None, None, -1, 16, 3, tmp_path / "ControlGrid.mha")
+    result = engine.refine_by_regions(*twins, None, None, -1, 16, tmp_path / "ControlGrid.mha")
 
     by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(result.field))), -1, 0)
     assert result.iterations == 0 and result.control_grid.exists() and result.control_grid != result.field
@@ -640,11 +642,35 @@ def test_every_fine_stage_runs_by_regions_as_it_runs_whole(tmp_path: Path, plane
     _voxelwise(engine)
     twins = _twins(tmp_path, fixed, moving)
 
-    result = engine.refine_by_regions(*twins, None, None, -1, 16, 3, tmp_path / "DVF.mha")
+    result = engine.refine_by_regions(*twins, None, None, -1, 16, tmp_path / "DVF.mha")
 
     by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(result.field))), -1, 0)
     assert result.iterations == 2 * 3
     assert np.allclose(by_regions, engine.register(fixed, moving, -1), atol=1e-3)
+
+
+@pytest.mark.slow  # itk-impact runs both stages by regions on the CPU
+def test_samples_are_the_points_every_iteration_reads_over_the_preset_s_iterations(tmp_path: Path) -> None:
+    # --samples N reads N points of the similarity at every iteration, drawn anew, as elastix's metric does: in Static
+    # mode N cells of the control grid. The iterations stay the preset's, whatever N.
+    import itk
+
+    if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
+        convexadam._fine_registration_type().New(), "SetRegionSize"
+    ):
+        pytest.skip("itk-impact 0.2 is not installed")
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="L1")}
+    engine = _net(tmp_path, models=models, iterations=4, stages=["fine"])["Registration"]._engine
+    _voxelwise(engine)
+    twins = _twins(tmp_path, _ct_phantom() + 1000.0, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0)
+    cells = (48 // 2) * (40 // 2) * (32 // 2)  # the phantom's voxels, one cell every grid_shrink of them
+    draws, own = [], engine._draw
+    engine._draw = lambda share: own(draws.append(share) or share)
+
+    result = engine.refine_by_regions(*twins, None, None, -1, 16, tmp_path / "DVF.mha", samples=cells // 10)
+
+    assert draws[0] == pytest.approx(0.1) and result.iterations == 3
+    assert engine._voxel_sampling == 1.0  # the preset's own draw for the next run
 
 
 @pytest.mark.gpu
@@ -677,6 +703,6 @@ def test_the_region_route_keeps_its_pooled_maps_on_a_device_that_holds_them(tmp_
     _voxelwise(engine)
     twins = _twins(tmp_path, _ct_phantom() + 1000.0, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0)
 
-    result = engine.refine_by_regions(*twins, None, None, 0, 16, 3, tmp_path / "DVF.mha")
+    result = engine.refine_by_regions(*twins, None, None, 0, 16, tmp_path / "DVF.mha")
 
     assert result.resident

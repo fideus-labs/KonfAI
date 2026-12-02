@@ -81,14 +81,16 @@ def whole_registration(cls, fixed: np.ndarray, moving: np.ndarray, **kwargs):
     return cls(fixed_images=batched[0], moving_images=batched[1], progress_bar=False, **kwargs)
 
 
-def sampled_registration(cls, fixed: np.ndarray, moving: np.ndarray, *, box, boxes, seed=0, together=10**9, **kwargs):
+def sampled_registration(
+    cls, fixed: np.ndarray, moving: np.ndarray, *, box, points=None, seed=0, together=10**9, **kwargs
+):
     headers = [HeaderImages(image_of(array), 1, "cpu") for array in (fixed, moving)]
     registration = cls(fixed_images=headers[0], moving_images=headers[1], progress_bar=False, **kwargs)
     registration.sample(
         ArraySource(fixed[None], "cpu"),
         ArraySource(moving[None], "cpu"),
         box=box,
-        boxes=boxes,
+        points=points,
         seed=seed,
         together=together,
         halo=1 if kwargs.get("loss_type") == "cc" else 0,  # the radius of the correlation's window (3 voxels)
@@ -205,7 +207,7 @@ def test_every_box_reproduces_the_whole_image_rigid(scales, iterations, blur, si
 
     whole = whole_registration(RigidRegistration, fixed, moving, **settings)
     whole.optimize()
-    sampled = sampled_registration(sampled_rigid_class(), fixed, moving, box=16, boxes=10_000, **settings)
+    sampled = sampled_registration(sampled_rigid_class(), fixed, moving, box=16, **settings)
     sampled.optimize()
     # Unsmoothed, a level is FireANTs' interpolation of the image, whose coordinates F.interpolate rounds in float32:
     # 2e-5 apart after the iterations, where another pyramid moves the matrix by 1e-2.
@@ -233,40 +235,68 @@ def test_every_box_reproduces_the_whole_image_affine(loss, size):
     whole = whole_registration(AffineRegistration, fixed, moving, **settings)
     whole.optimize()
     # Packets of two boxes: the level is never scored whole.
-    sampled = sampled_registration(
-        sampled_affine_class(), fixed, moving, box=16, boxes=10_000, together=2 * 16**dims, **settings
-    )
+    sampled = sampled_registration(sampled_affine_class(), fixed, moving, box=16, together=2 * 16**dims, **settings)
     sampled.optimize()
     assert torch.allclose(whole.get_affine_matrix(), sampled.get_affine_matrix(), atol=1e-5)
 
 
+@SHAPES
+def test_the_moving_image_at_drawn_points_is_grid_sample_s(size):
+    """A point draw reads the moving image where the matrix sends the fixed one's points, from files: the values and
+    the gradient of ``grid_sample`` over the whole image, zero past its edges."""
+    from impact_reg_konfai.models.fireants_sampled import _draw, _moved_at
+
+    fixed, moving = texture(size=size), texture((1.5, -1.0, 0.5), size)
+    mask = (fixed > 0.4).astype(np.float32)
+    level = StackedSource([ArraySource(fixed[None], "cpu"), ArraySource(mask[None], "cpu")])
+    flat = _draw(level, 500, int(mask.sum()), True, np.random.default_rng(0))
+    values = level.points(flat)
+    assert len(flat) == 500 and bool((values[0, 1] == 1).all())
+    assert torch.equal(values[0, 0], torch.from_numpy(fixed).flatten()[flat])
+    dims = len(size)
+    matrix = torch.eye(dims + 1, dtype=torch.float64)
+    matrix[:dims, :dims] += 0.08 * torch.randn((dims, dims), generator=torch.Generator().manual_seed(0))
+    matrix[:dims, dims] = 0.2  # some points leave the moving image
+    matrix.requires_grad_()
+    ours = _moved_at(flat, size, RescaledSource(ArraySource(moving[None], "cpu"), 0.0, 1.0, 1.0), matrix).flatten()
+    frame = _box_to_global([0] * dims, size, size, "cpu", torch.float64)[:-1][None]
+    grid = torch.nn.functional.affine_grid(frame, (1, 1, *size), align_corners=True).reshape(-1, dims)
+    at = grid[flat] @ matrix[:-1, :-1].T + matrix[:-1, -1]
+    image = torch.from_numpy(moving).double()[None, None]
+    expected = torch.nn.functional.grid_sample(image, at.view(1, *[1] * (dims - 1), -1, dims), align_corners=True)
+    assert torch.allclose(ours, expected.flatten(), atol=1e-6)
+    gradients = [torch.autograd.grad(values.sum(), matrix)[0] for values in (ours, expected)]
+    assert torch.allclose(*gradients, atol=1e-5)
+
+
 @pytest.mark.parametrize("loss", ["mse", "cc"])
-def test_a_drawn_box_gives_an_unbiased_gradient(loss):
-    """Over every box a draw of one may return, the mean of the gradients is the whole level's: boxes of several
-    sizes, and a loss that sums over the voxels."""
-    fixed, moving = texture(), texture((1.5, -1.0, 0.5))
+def test_a_drawn_point_gives_an_unbiased_gradient(loss):
+    """Over every voxel a draw of one point may return, the mean of the gradients is the whole level's, the window
+    of a local loss read around its point."""
+    size = (6, 7, 8)
+    fixed, moving = texture(size=size), texture((1.5, -1.0, 0.5), size)
     start = torch.eye(3, 4).unsqueeze(0)
     start[:, :, 3] = OFF_GRID
     settings = {"scales": [1], "iterations": [1], "loss_type": loss, "optimizer_lr": 0.0, "init_rigid": start}
 
     def gradient(only: int | None) -> torch.Tensor:
-        boxes = 10_000 if only is None else 1
-        registration = sampled_registration(sampled_affine_class(), fixed, moving, box=16, boxes=boxes, **settings)
+        points = None if only is None else 1
+        registration = sampled_registration(sampled_affine_class(), fixed, moving, box=4, points=points, **settings)
         if only is not None:
-            registration._draws = SimpleNamespace(sample=lambda population, count: [only])
+            registration._draws = SimpleNamespace(integers=lambda total, size: np.full(size, only))
         registration.optimize()
         return torch.cat([p.grad.flatten() for group in registration.optimizer.param_groups for p in group["params"]])
 
     whole = gradient(None)
-    draws = torch.stack([gradient(tile) for tile in range(len(tiles(SIZE, 16)))])
-    assert len({tuple(b - a for a, b in zip(*tile, strict=True)) for tile in tiles(SIZE, 16)}) > 1
+    draws = torch.stack([gradient(voxel) for voxel in range(math.prod(size))])
     assert torch.allclose(draws.mean(0), whole, rtol=1e-3, atol=1e-6 * float(whole.abs().max()))
 
 
+@pytest.mark.parametrize("points", [None, 300], ids=["boxes", "points"])
 @pytest.mark.parametrize("loss", ["mse", "cc", "mi"])
-def test_levels_on_the_device_score_their_boxes_together(loss, monkeypatch):
-    """A draw of boxes of several sizes gives the same steps scored one box at a time, from files, and every box of
-    one size together, from levels on the device."""
+def test_levels_on_the_device_score_their_draws_together(loss, points, monkeypatch):
+    """Every box, of several sizes, or a draw of points gives the same steps read from files, a box or a point at a
+    time, and from levels on the device, together."""
     import impact_reg_konfai.ooc as ooc
 
     fixed, moving = texture(), texture((1.5, -1.0, 0.5))
@@ -278,16 +308,16 @@ def test_levels_on_the_device_score_their_boxes_together(loss, monkeypatch):
         start = torch.eye(3, 4).unsqueeze(0)  # FireANTs steps the tensor it is handed
         start[:, :, 3] = OFF_GRID
         sampled = sampled_registration(
-            sampled_affine_class(), fixed, moving, box=8, boxes=40, seed=3, init_rigid=start, **settings
+            sampled_affine_class(), fixed, moving, box=8, points=points, seed=3, init_rigid=start, **settings
         )
         sampled.optimize()
         matrices.append(sampled.get_affine_matrix())
     assert torch.allclose(*matrices, atol=1e-4)  # of matrices stepped by 1e-2; the histogram sums in another order
 
 
-def test_more_iterations_bring_drawn_boxes_to_the_whole_image_run():
-    """Four boxes of the thirty drawn anew at each iteration, a noisy estimate of the whole image's gradient: under
-    the falling step and the mean of the scale's second half, the run nears the whole-image run as its iterations
+def test_more_iterations_bring_drawn_points_to_the_whole_image_run():
+    """Two thousand points drawn anew at each iteration, a noisy estimate of the whole image's gradient: under the
+    falling step and the mean of the scale's second half, the run nears the whole-image run as its iterations
     grow."""
     from fireants.registration.rigid import RigidRegistration
 
@@ -306,7 +336,7 @@ def test_more_iterations_bring_drawn_boxes_to_the_whole_image_run():
         }
         whole = whole_registration(RigidRegistration, fixed, moving, **settings)
         whole.optimize()
-        sampled = sampled_registration(sampled_rigid_class(), fixed, moving, box=16, boxes=4, **settings)
+        sampled = sampled_registration(sampled_rigid_class(), fixed, moving, box=16, points=2000, **settings)
         sampled.optimize()
         matrices = [registration.get_rigid_matrix()[0].detach() for registration in (sampled, whole)]
         moved = [matrix[:3, :3] @ centre + matrix[:3, 3] for matrix in matrices]
@@ -333,14 +363,16 @@ def test_the_information_of_every_point_is_fireants_loss():
     assert torch.allclose(*gradients, atol=1e-7, rtol=1e-4)
 
 
+@pytest.mark.parametrize("points", [None, 300], ids=["boxes", "points"])
 @pytest.mark.parametrize("loss", ["mse", "cc", "mi"])
-def test_a_draw_scored_by_packets_is_the_draw_scored_at_once(loss):
-    """Packets of one box against one packet for the whole draw: the same steps, the level never held whole."""
+def test_a_draw_scored_by_packets_is_the_draw_scored_at_once(loss, points):
+    """Packets of one box, or of 64 points, against one packet for the whole draw: the same steps, the level never
+    held whole."""
     fixed, moving = texture(), texture((1.5, -1.0, 0.5))
     settings = {"scales": [2, 1], "iterations": [4, 3], "loss_type": loss, "optimizer_lr": 0.01}
     settings["optimizer_params"] = {"eps": 1.0}  # steps that follow the gradient, not its sign where it is near zero
     matrices = []
-    for together in (8**3, 10**9):
+    for together in (64, 10**9):
         start = torch.eye(3, 4).unsqueeze(0)  # FireANTs steps the tensor it is handed
         start[:, :, 3] = OFF_GRID
         sampled = sampled_registration(
@@ -348,7 +380,7 @@ def test_a_draw_scored_by_packets_is_the_draw_scored_at_once(loss):
             fixed,
             moving,
             box=8,
-            boxes=40,
+            points=points,
             seed=3,
             together=together,
             init_rigid=start,
@@ -391,7 +423,7 @@ def test_mutual_information_runs_on_the_sampled_points():
         init_translation=torch.zeros((1, 3)),
         device="cpu",
         box=16,
-        boxes=6,
+        points=2000,
         seed=1,
         affine=False,
     )
@@ -1042,16 +1074,19 @@ def test_a_draw_the_mask_misses_keeps_the_warps_finite(tmp_path):
     sampled.close()
 
 
-def test_an_iteration_steps_the_boxes_it_draws(tmp_path):
-    """With the samples of one box an iteration, a scale draws a box at a time, each as often on average as the
-    whole-grid run iterates, and stays near that run."""
-    _, whole_warps, sampled = deformable_pair(tmp_path, True, "cc", samples=16**3)
-    boxes = [len(tiles(fireants_level_sizes(SIZE, scale), 16)) for scale in DEFORMABLE["scales"]]
-    assert sampled.boxes_per_scale == boxes
-    steps = zip(DEFORMABLE["iterations"], boxes, strict=True)
-    assert len(sampled.losses) == sum(epochs * count for epochs, count in steps)
-    assert warp_gap(sampled, whole_warps) < 0.5
-    sampled.close()
+@pytest.mark.parametrize("loss", ["cc", "mse", "mi"])
+def test_drawn_points_step_every_box_over_the_preset_s_iterations(tmp_path, loss):
+    """With samples, every box steps at every iteration on the points drawn anew in it, over the preset's
+    iterations, and the warps near the whole-grid run's as the points grow."""
+    gaps = []
+    for points in (3000, 50000):  # a twentieth of the finest grid, and most of it
+        _, whole_warps, sampled = deformable_pair(tmp_path, True, loss, samples=points)
+        boxes = [len(tiles(fireants_level_sizes(SIZE, scale), 16)) for scale in DEFORMABLE["scales"]]
+        assert sampled.boxes_per_scale == boxes
+        assert len(sampled.losses) == sum(DEFORMABLE["iterations"])
+        gaps.append(warp_gap(sampled, whole_warps))
+        sampled.close()
+    assert gaps[1] < 0.1 and gaps[1] < gaps[0] / 3
 
 
 def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypatch):

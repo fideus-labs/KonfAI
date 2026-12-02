@@ -66,6 +66,10 @@ class RegionSource:
             region = region.index_select(2 + axis, (index - low).to(region.device))
         return region
 
+    def points(self, flat: torch.Tensor) -> torch.Tensor:
+        """The voxels at the flat indices ``flat`` (C order over ``shape``) of every channel, as ``[1, C, N]``."""
+        raise NotImplementedError(f"{type(self).__name__} is read by boxes, not by points")
+
 
 def tiles(shape: Sequence[int], box: int) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
     """The boxes of ``box`` voxels a side (the last one along an axis takes what is left) tiling a grid, in C order."""
@@ -137,6 +141,12 @@ class ArraySource(RegionSource):
         self.bytes_read += region.nbytes
         return to_device(region, self.device).unsqueeze(0)
 
+    def points(self, flat: torch.Tensor) -> torch.Tensor:
+        # By spatial index: a view that is no contiguous block (a plane of a volume) would be copied by a reshape.
+        values = self.array[(slice(None), *np.unravel_index(flat.cpu().numpy(), self.shape))]
+        self.bytes_read += values.nbytes
+        return to_device(values, self.device).unsqueeze(0)
+
     def read(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor:
         region = self.array[(slice(None), *(slice(a, b) for a, b in zip(start, stop, strict=True)))]
         self.bytes_read += region.nbytes
@@ -155,6 +165,9 @@ class TensorSource(RegionSource):
     def read(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor:
         box = self.tensor[(slice(None), *(slice(a, b) for a, b in zip(start, stop, strict=True)))][None]
         return box.to(torch.float32, copy=True) if self.copies else box.float()
+
+    def points(self, flat: torch.Tensor) -> torch.Tensor:
+        return self.tensor.reshape(self.channels, -1)[:, flat.to(self.tensor.device)][None].float()
 
 
 def free_bytes(device: str) -> int:
@@ -208,6 +221,9 @@ class StackedSource(RegionSource):
     def read(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor:
         return torch.cat([source.read(start, stop) for source in self.sources], dim=1)
 
+    def points(self, flat: torch.Tensor) -> torch.Tensor:
+        return torch.cat([source.points(flat) for source in self.sources], dim=1)
+
     @property
     def bytes_read(self) -> int:  # type: ignore[override]
         return sum(source.bytes_read for source in self.sources)
@@ -222,6 +238,9 @@ class OnesSource(RegionSource):
     def read(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor:
         return torch.ones((1, 1, *(b - a for a, b in zip(start, stop, strict=True))), device=self.device)
 
+    def points(self, flat: torch.Tensor) -> torch.Tensor:
+        return torch.ones((1, 1, len(flat)), device=self.device)
+
 
 class RescaledSource(RegionSource):
     """``source`` clamped to ``[low, high]`` and rescaled to ``[0, top]``, box by box."""
@@ -230,9 +249,15 @@ class RescaledSource(RegionSource):
         self.source, self.low, self.high, self.top = source, low, high, top
         self.shape, self.channels, self.device = source.shape, source.channels, source.device
 
-    def read(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor:
-        values = self.source.read(start, stop).clamp_(self.low, self.high)
+    def _rescaled(self, values: torch.Tensor) -> torch.Tensor:
+        values = values.clamp_(self.low, self.high)
         return values.sub_(self.low).mul_(self.top / max(self.high - self.low, 1e-12))
+
+    def read(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor:
+        return self._rescaled(self.source.read(start, stop))
+
+    def points(self, flat: torch.Tensor) -> torch.Tensor:
+        return self._rescaled(self.source.points(flat))
 
     @property
     def bytes_read(self) -> int:  # type: ignore[override]

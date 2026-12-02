@@ -717,7 +717,13 @@ def draw_centres(
 ) -> torch.Tensor | None:
     """The points one sampled evaluation reads, as [N, 3] voxel indices drawn anew with ``generator``: ``fraction`` of
     the voxels a ``patch`` cube around the point keeps inside the image (elastix's SampleCheck; a patch of 1 is every
-    voxel), and of those the mask keeps. None when the mask keeps none."""
+    voxel), and of those the mask keeps, as many as that fraction holds on average: a piece of an image evaluated by
+    pieces draws its share of the whole draw, none when it falls elsewhere. None when the mask keeps none."""
+
+    def count(available: int) -> int:  # rounded up with the probability of the fraction left: exact on average
+        expected = fraction * available
+        return int(expected) + int(float(torch.rand((), generator=generator)) < expected - int(expected))
+
     low = patch // 2
     extents = [size - patch + 1 for size in shape]
     if min(extents) < 1:
@@ -726,16 +732,16 @@ def draw_centres(
             f"scale {list(shape)}: drop the coarsest 'scales' level, or use mode Static."
         )
     if mask is None:
-        count = max(1, round(fraction * math.prod(extents)))
-        axes = [torch.randint(extent, (count,), generator=generator) + low for extent in extents]
+        drawn = count(math.prod(extents))
+        axes = [torch.randint(extent, (drawn,), generator=generator) + low for extent in extents]
         return torch.stack(axes, dim=1).to(device)
     window: tuple[int | slice, ...] = (0, 0, *[slice(low, low + extent) for extent in extents])
     inner = mask[window]
     candidates = torch.nonzero(inner >= 0.5)
     if len(candidates) == 0:
         return None
-    count = max(1, round(fraction * len(candidates)))
-    return candidates[torch.randint(len(candidates), (count,), generator=generator).to(candidates.device)] + low
+    drawn = count(len(candidates))
+    return candidates[torch.randint(len(candidates), (drawn,), generator=generator).to(candidates.device)] + low
 
 
 def _patches(image: torch.Tensor, centres: torch.Tensor, patch: int) -> torch.Tensor:

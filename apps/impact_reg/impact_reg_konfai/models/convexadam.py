@@ -233,13 +233,6 @@ class ConvexAdamEngine:
             if value < low:
                 # itk-impact takes these unsigned and divides by the spacing and the shrink factor.
                 raise ValueError(f"{name} must be at least {low}, got {value}.")
-        if not 0 < voxel_sampling <= 1:
-            raise ValueError(f"voxel_sampling is a share of the voxels, in (0, 1]: got {voxel_sampling}.")
-        if voxel_sampling < 1 and "fine" in stages:
-            # itk-impact refuses it too, but only once the case has been read and the models loaded.
-            lncc = [spec.ref for spec in stage_models["fine"] if spec.distance == "LNCC"]
-            if lncc:
-                raise ValueError(f"voxel_sampling draws points, and LNCC ({lncc}) correlates windows of whole maps.")
         if mode not in ("Static", "Jacobian"):
             raise ValueError(f"mode must be 'Static' or 'Jacobian', got '{mode}'.")
         if moments_init not in ("cof", "com", "none"):
@@ -257,18 +250,6 @@ class ConvexAdamEngine:
         # The patch each model runs on: the whole image (0), or, sampled in Jacobian mode, the receptive field around
         # every drawn point, as elastix's metric does (itk-impact's PatchSize).
         self._patches = {stage: [0] * len(specs) for stage, specs in self._stage_models.items()}
-        if mode == "Jacobian" and voxel_sampling < 1 and "fine" in stages:
-            for index, (spec, model) in enumerate(
-                zip(self._stage_models["fine"], self._feature_models["fine"], strict=True)
-            ):
-                try:
-                    self._patches["fine"][index] = model.receptive_field
-                except MeasureError as error:
-                    raise ValueError(
-                        f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field "
-                        f"around each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or "
-                        "voxel_sampling 1."
-                    ) from error
         # Built lazily and cached per stage: constructing a model configuration loads the TorchScript model from disk
         # in C++, so each stage's list is built once and reused for every case.
         self._configurations: dict[tuple[str, int], list] = {}
@@ -280,7 +261,6 @@ class ConvexAdamEngine:
         self._regularization_weight = regularization_weight
         self._grid_shrink = grid_shrink
         self._control_grid_smoothing = control_grid_smoothing
-        self._voxel_sampling = voxel_sampling
         self._seed = seed
         self._mode = mode
         self._normalize = normalize
@@ -289,6 +269,41 @@ class ConvexAdamEngine:
         self._balance_coarse_layers = balance_coarse_layers
         self._deformable_masked = deformable_masked
         self._moments_init = moments_init
+        self._draw(voxel_sampling)
+
+    def _draw(self, share: float) -> None:
+        """The fine stage's similarity reads ``share`` of its points at every iteration, drawn anew at each one, and
+        every cell of the control grid steps: in Jacobian mode each model then runs on the patch of its receptive field
+        around every drawn point, as elastix's metric does."""
+        if not 0 < share <= 1:
+            raise ValueError(f"voxel_sampling is a share of the voxels, in (0, 1]: got {share}.")
+        if "fine" not in self._stages:
+            self._voxel_sampling = share
+            return
+        if share < 1:
+            # itk-impact refuses it too, but only once the case has been read and the models loaded.
+            lncc = [spec.ref for spec in self._stage_models["fine"] if spec.distance == "LNCC"]
+            if lncc:
+                raise ValueError(
+                    f"A draw of points reads no window, and LNCC ({lncc}) correlates windows of whole maps."
+                )
+        patches = [0] * len(self._stage_models["fine"])
+        if share < 1 and self._mode == "Jacobian":
+            for index, (spec, model) in enumerate(
+                zip(self._stage_models["fine"], self._feature_models["fine"], strict=True)
+            ):
+                try:
+                    patches[index] = model.receptive_field
+                except MeasureError as error:
+                    raise ValueError(
+                        f"A draw of points in Jacobian mode runs '{spec.ref}' on the patch of its receptive field "
+                        f"around each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or "
+                        "draw every point."
+                    ) from error
+        if patches != self._patches["fine"]:  # the configurations built on the former patches go
+            self._patches["fine"] = patches
+            self._configurations = {key: value for key, value in self._configurations.items() if key[0] != "fine"}
+        self._voxel_sampling = share
 
     def check_gradients(self) -> None:
         """Probe the fine stage's networks once for a gradient through every weighted layer, which Jacobian mode
@@ -403,6 +418,8 @@ class ConvexAdamEngine:
         fine.SetFeatureMapUpdateInterval(self._feature_map_update_interval)
         fine.SetLNCCKernel(self._lncc_kernel)
         fine.SetSamplingPercentage(self._voxel_sampling)
+        # ConvexAdam returns the field its last iteration evaluates, before that iteration's step.
+        fine.SetNumberOfIterations(max(self._iterations - 1, 0))
         fine.SetLearningRate(self._learning_rate)
         fine.SetRegularizationWeight(self._regularization_weight)
         fine.SetGridShrinkFactor(self._grid_shrink)
@@ -423,8 +440,6 @@ class ConvexAdamEngine:
         """Adam instance-optimisation refinement, warm-started from ``initial_field`` (zero if none)."""
         fine = self._new_fine(fixed, moving, fixed_mask, moving_mask, device)
         fine.SetInitialDisplacementField(initial_field if initial_field is not None else self._zero_field(fixed))
-        # ConvexAdam returns the field its last iteration evaluates, before that iteration's step.
-        fine.SetNumberOfIterations(max(self._iterations - 1, 0))
 
         # Optional terminal progress over the Adam iterations, driven from the metric trace. ``disable=None``
         # auto-hides it when stderr is not a TTY (e.g. under KonfAI/Slicer, where the outer "Prediction" bar
@@ -609,22 +624,20 @@ class ConvexAdamEngine:
         moving_mask: Path | None,
         device_index: int,
         region_size: int,
-        epochs: int,
         field: Path,
         samples: int | None = None,
+        inside: int | None = None,
     ) -> "RegionRefinement":
         """The engine's stages on the native pair, read by regions (itk-impact's ``RegionSize``): ``fixed`` and
         ``moving`` are files an ITK reader streams (the HDF5 twins of ``native.write_twin``), each mask on its image's
         grid. The coarse stage, when the engine has one, runs by regions first (one pass pools the native features to
         its coarse grid, its cost volume is built by boxes of that grid) and its field starts the fine stage's control
         grid. One pass over the boxes pools the native features to the control grid. The stages take what the device
-        holds: the pooled maps on it where they fit its budget, in files beside ``field`` otherwise. Unless
-        ``samples`` is given, the fine stage runs the engine's own iterations on them, every cell stepped by bricks
-        when they are in files. With ``samples``, an iteration of the fine stage draws boxes at random, that many
-        voxels of them, anew at each one, and steps their cells alone, as elastix steps on the points it draws: an
-        iteration costs its boxes, whatever the image. A box steps ``epochs`` times on average, and its gradient is
-        the whole grid's over its cells, so the field goes where the engine's own iterations take it as they grow.
-        The coarse stage is no iteration: one pass, its cost volume built by boxes of a fixed size. The field on the
+        holds: the pooled maps on it where they fit its budget, in files beside ``field`` otherwise. The fine stage runs
+        the engine's own iterations on them, every cell stepped by bricks when they are in files. With ``samples``,
+        its similarity reads that many points at every iteration, drawn anew at each one, as elastix's metric does:
+        cells of the control grid in Static mode, voxels in Jacobian mode, among the ``inside`` voxels of the fixed
+        mask when the stage reads it; every cell still steps. The coarse stage is no iteration: one pass, its cost volume built by boxes of a fixed size. The field on the
         control grid is written beside ``field`` (``ControlGrid.mha``); the dense field on the fixed grid is written
         to ``field`` by regions, by an ITK streaming writer. The models' receptive field sets the halo read around a
         box. An engine with the coarse stage alone writes that stage's field, interpolated from its grid region by
@@ -702,11 +715,7 @@ class ConvexAdamEngine:
             return control_grid
 
         size = [int(v) for v in itk.size(fixed_image)]
-        # Drawn boxes keep their side: an iteration's samples are counted in them.
-        regions = {
-            stage: region_size if samples is not None else self.fitting_region(stage, region_size, size)
-            for stage in set(self._stages)
-        }
+        regions = {stage: self.fitting_region(stage, region_size, size) for stage in set(self._stages)}
         coarse_grid, coarse_stats = None, None
         if "coarse" in self._stages:
             started = time.monotonic()
@@ -736,32 +745,36 @@ class ConvexAdamEngine:
                     coarse=coarse_stats,
                 )
         geometry = region_geometry(size, self._grid_shrink, regions["fine"])
-        drawn = geometry["regions"]
-        if samples is not None:
-            # An iteration steps the boxes it draws, anew at each one, as elastix steps on the points it draws; a box
-            # steps as often on average as the engine's own run iterates.
-            drawn = min(drawn, max(1, samples // region_size**dimension))
         if device_index >= 0:
             torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialised
             torch.cuda.reset_peak_memory_stats(device_index)
         started = time.monotonic()
         grid, values, bytes_read = coarse_grid, [], 0
-        for number in range(self._stages.count("fine")):  # each refines the field the one before left
-            scratch = field.parent / f"fine_{number}" if number else field.parent  # apart from the grid it starts from
-            scratch.mkdir(exist_ok=True)
-            fine = self._new_fine(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
-            readers.append(fine)  # its grid, which the next stage reads, may lie in its files
-            if grid is not None:
-                fine.SetInitialDisplacementField(grid)  # read as its dense field, whatever its grid
-            fine.SetRegionSize(regions["fine"])
-            fine.SetResidentFeatureBudget(int(resident))
-            fine.SetScratchDirectory(str(scratch))
-            fine.SetRegionHalo(self.region_halo("fine", regions["fine"]))
-            fine.SetRegionsPerIteration(0 if drawn == geometry["regions"] else drawn)
-            fine.SetNumberOfIterations(math.ceil(int(epochs) * geometry["regions"] / drawn))
-            grid = fine.GetControlGridTransform().GetDisplacementField()  # solves, allocating no dense field
-            values += list(fine.GetMetricValuesPerIteration())
-            bytes_read += int(fine.GetBytesRead())
+        configured = self._voxel_sampling  # the engine's own draw, back once these stages ran
+        try:
+            if samples is not None:
+                points = (inside if fixed_mask is not None else None) or math.prod(size)
+                if self._mode == "Static":  # the similarity reads the pooled maps, a point a cell
+                    points = min(math.prod(geometry["cells"]), math.ceil(points / self._grid_shrink**dimension))
+                self._draw(min(1.0, samples / points))
+            for number in range(self._stages.count("fine")):  # each refines the field the one before left
+                scratch = (
+                    field.parent / f"fine_{number}" if number else field.parent
+                )  # apart from the grid it starts from
+                scratch.mkdir(exist_ok=True)
+                fine = self._new_fine(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
+                readers.append(fine)  # its grid, which the next stage reads, may lie in its files
+                if grid is not None:
+                    fine.SetInitialDisplacementField(grid)  # read as its dense field, whatever its grid
+                fine.SetRegionSize(regions["fine"])
+                fine.SetResidentFeatureBudget(int(resident))
+                fine.SetScratchDirectory(str(scratch))
+                fine.SetRegionHalo(self.region_halo("fine", regions["fine"]))
+                grid = fine.GetControlGridTransform().GetDisplacementField()  # solves, allocating no dense field
+                values += list(fine.GetMetricValuesPerIteration())
+                bytes_read += int(fine.GetBytesRead())
+        finally:
+            self._draw(configured)
         control_grid = finish(fine.GetOutput(), grid)
         if device_index >= 0:
             torch.cuda.synchronize(device_index)
