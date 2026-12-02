@@ -39,6 +39,8 @@ from konfai.utils.dataset.statistics import _lerp_like_numpy, _order_statistics
 #: wherever it lands: a 70^3 box touches 27 chunks, 3.4 MiB for 1.3 MiB of voxels, where the raw rows of a
 #: MetaImage touch a page per row, 19 MiB (3.3 ms against 14.4 ms a box on an NVMe, cold cache).
 CHUNK = 32
+#: The rows of a plane written at once.
+_ROWS = 256
 _BAND_BYTES = 512 << 20
 #: Bytes a twin's header keeps spare, for its origin to be written again in place (``shift_origin``).
 _HEADER_ROOM = 64
@@ -140,7 +142,6 @@ def write_twin(
     *,
     dtype: str,
     clip: tuple[float, float] | None = None,
-    chunk: int = CHUNK,
     band: int | None = None,
     voxel: float = 1.0,
     positive: bool = False,
@@ -149,7 +150,7 @@ def write_twin(
     shift: Sequence[float] | None = None,
 ) -> Path:
     """The entry ``(group, name)`` written to ``target``: an HDF5 image in ITK's layout, its voxels chunked
-    ``chunk``^3, where it ends in ``.h5``, an uncompressed MetaImage otherwise; from one read of the entry by bands
+    ``CHUNK``^3, where it ends in ``.h5``, an uncompressed MetaImage otherwise; from one read of the entry by bands
     through the dataset's region reads (``band`` planes at most, rows of one plane where a plane alone is larger than
     a band). ``clip`` winsorises it, as the whole-image run winsorises the images of the engine that reads it;
     ``dtype`` "uint8" makes a mask (any non-zero voxel on, or with ``positive`` the positive ones). ``axis_map``
@@ -167,8 +168,8 @@ def write_twin(
         axis_map = AxisMap(
             axis_map.axes, tuple(f != (a in mirror) for a, f in zip(axis_map.axes, axis_map.flips, strict=True))
         )
-    with _new_twin(target, geometry, axis_map.extents(extents), dtype, chunk, voxel) as voxels:
-        for depth, rows in _slabs(extents, 4, band or chunk):  # read as float32
+    with _new_twin(target, geometry, axis_map.extents(extents), dtype, voxel) as voxels:
+        for depth, rows in _slabs(extents, 4, band or CHUNK):  # read as float32
             slices = (slice(0, 1), depth, rows, *(slice(None) for _ in extents[2:]))
             values = np.asarray(dataset.read_data_slice(group, name, slices)[0][0], dtype=np.float32)
             if dtype == "uint8":
@@ -185,9 +186,9 @@ def write_twin(
 
 
 @contextlib.contextmanager
-def _new_twin(target: Path, geometry, shape: list[int], dtype: str, chunk: int = CHUNK, voxel: float = 1.0):
+def _new_twin(target: Path, geometry, shape: list[int], dtype: str, voxel: float = 1.0):
     """The voxels of a new twin of ``shape`` (z, y, x) at ``target``, its ``geometry`` measured in ``voxel``: an HDF5
-    image in ITK's layout, chunked ``chunk``^3, where it ends in ``.h5``, an uncompressed MetaImage memory mapped for
+    image in ITK's layout, chunked ``CHUNK``^3, where it ends in ``.h5``, an uncompressed MetaImage memory mapped for
     writing otherwise; closed, or flushed, once written."""
     if target.suffix == ".h5":
         with h5py.File(target, "w") as file:
@@ -196,7 +197,7 @@ def _new_twin(target: Path, geometry, shape: list[int], dtype: str, chunk: int =
             file["ITKImage/0/Dimension"] = np.array(shape[::-1], dtype=np.uint64)
             file.create_group("ITKImage/0/MetaData")
             yield file.create_dataset(
-                "ITKImage/0/VoxelData", shape=shape, dtype=dtype, chunks=tuple(min(chunk, extent) for extent in shape)
+                "ITKImage/0/VoxelData", shape=shape, dtype=dtype, chunks=tuple(min(CHUNK, extent) for extent in shape)
             )
         return
     start = _new_metaimage(target, _one_voxel(geometry, len(shape), dtype, voxel), shape, np.dtype(dtype).itemsize)
@@ -332,6 +333,13 @@ def mapped_window(mapped: Mapped) -> tuple[float, float]:
     small bright object on a background), which ``intensity.winsorized`` leaves alone."""
     bounds = mapped_quantile(mapped, 0.005), mapped_quantile(mapped, 0.995)
     return bounds if bounds[1] > bounds[0] else (mapped_quantile(mapped, 0.0), mapped_quantile(mapped, 1.0))
+
+
+def mapped_translation(
+    fixed: Mapped, moving: Mapped, fixed_mask: Mapped | None, moving_mask: Mapped | None, kind: str
+) -> np.ndarray:
+    """The starting translation of a pair, fixed to moving, from their centres (``mapped_centre``)."""
+    return mapped_centre(moving, moving_mask, kind) - mapped_centre(fixed, fixed_mask, kind)
 
 
 def mapped_centre(mapped: Mapped, mask: Mapped | None, kind: str) -> np.ndarray:
@@ -574,9 +582,7 @@ def plane_of(mapped: Mapped, axis: int, frame: PlaneFrame | None = None) -> Mapp
     return Mapped(mapped.array[(slice(None),) * axis + (0,)], geometry_of(PlaneHeader(mapped.geometry, axis, frame)))
 
 
-def write_plane(
-    twin: Path, axis: int, target: Path, scale: float = 1.0, rows: int = 256, frame: PlaneFrame | None = None
-) -> Path:
+def write_plane(twin: Path, axis: int, target: Path, scale: float = 1.0, frame: PlaneFrame | None = None) -> Path:
     """The first slice along numpy axis ``axis`` of a twin (``write_twin``) as a 2-D twin of the same form at
     ``target``: the plane's geometry in ``frame`` (``PlaneHeader``), its spacing and origin times ``scale``, written
     by rows."""
@@ -591,13 +597,13 @@ def write_plane(
     with _new_twin(target, geometry, shape, np.dtype(source.array.dtype).name) as voxels:
         index: list = [slice(None)] * 3
         index[axis] = 0
-        for begin in range(0, shape[0], rows):
-            index[1 if axis == 0 else 0] = slice(begin, begin + rows)
-            voxels[begin : begin + rows] = source.array[tuple(index)]
+        for begin in range(0, shape[0], _ROWS):
+            index[1 if axis == 0 else 0] = slice(begin, begin + _ROWS)
+            voxels[begin : begin + _ROWS] = source.array[tuple(index)]
     return target
 
 
-def lift_plane_field(plane: Path, path: Path, fixed: Mapped, moving: Mapped, axis: int, rows: int = 256) -> Path:
+def lift_plane_field(plane: Path, path: Path, fixed: Mapped, moving: Mapped, axis: int) -> Path:
     """The field of a plane (``plane``, ``[y, x, 2]``, in the fixed plane's ``PlaneFrame``) as the field of the volume
     one voxel thick it was taken from, at ``path`` on the fixed twin's grid: lifted through the frame, along its
     normal the gap from the fixed plane to the moving one, as ``EngineRegistration`` brings back a plane it
@@ -608,8 +614,8 @@ def lift_plane_field(plane: Path, path: Path, fixed: Mapped, moving: Mapped, axi
     gap = frame.gap(fixed.geometry.GetOrigin(), moving.geometry.GetOrigin())
     target = field_map(path, fixed)
     lifted = target[(slice(None),) * axis + (0,)]
-    for start in range(0, shape[0], rows):
-        lifted[start : start + rows] = frame.lift(np.asarray(source[start : start + rows], dtype=np.float64), gap)
+    for start in range(0, shape[0], _ROWS):
+        lifted[start : start + _ROWS] = frame.lift(np.asarray(source[start : start + _ROWS], dtype=np.float64), gap)
     target.flush()
     return path
 

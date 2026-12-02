@@ -77,13 +77,8 @@ def presets(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monkey
     return repo
 
 
-def test_region_geometry_counts_cells_and_boxes_as_itk_impact_does() -> None:
-    geometry = convexadam.region_geometry([115, 157, 129], 2, 48)
-    assert geometry["cells"] == [57, 78, 64]
-    # A box of 48 voxels is 24 cells a side, the last one along an axis taking what is left: 3 x 4 x 3 boxes.
-    assert geometry["regions"] == 36
-    # A box of 29 voxels is 15 cells a side, rounded half up: 3 boxes along each axis of 45 cells.
-    assert convexadam.region_geometry([90, 90, 90], 2, 29)["regions"] == 27
+def test_control_cells_count_as_itk_impact_does() -> None:
+    assert convexadam.control_cells([115, 157, 129], 2) == 57 * 78 * 64
 
 
 def test_two_grids_are_one_where_their_voxels_are_a_thousandth_of_a_voxel_apart() -> None:
@@ -390,7 +385,7 @@ def test_sampled_convexadam_registers_a_volume_one_voxel_thick_as_its_plane(
             grid = field.with_name("grid.mha")
             grid.write_bytes(b"")
             return SimpleNamespace(
-                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 
@@ -577,7 +572,7 @@ def test_sampled_convexadam_stages_no_mask_its_stages_do_not_read(
             for path in (field, grid):
                 field_map(path, open_twin(fixed)).flush()
             return SimpleNamespace(
-                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 

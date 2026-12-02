@@ -1829,14 +1829,23 @@ class FireANTsEngine:
             PlaneHeader,
             field_map,
             lift_plane_field,
-            mapped_centre,
+            mapped_translation,
             mapped_window,
             mmap_image,
             plane_of,
             read_information,
             write_field,
         )
-        from ..ooc import ArraySource, HeaderImages, OnesSource, RegionSource, RescaledSource, StackedSource, tiles
+        from ..ooc import (
+            ArraySource,
+            HeaderImages,
+            OnesSource,
+            RegionSource,
+            RescaledSource,
+            StackedSource,
+            new_array,
+            tiles,
+        )
         from .fireants_sampled import (
             read_through,
             sampled_deformable_class,
@@ -1902,10 +1911,8 @@ class FireANTsEngine:
             if self._moments_init == "none":
                 init_translation = torch.zeros((1, mapped["fixed"].array.ndim), device=device, dtype=torch.float32)
             elif self._moments_init == "com":
-                centres = [mapped_centre(mapped[side], masks[side], "com") for side in ("moving", "fixed")]
-                init_translation = torch.tensor(np.subtract(*centres), device=device, dtype=torch.float32).reshape(
-                    1, -1
-                )
+                shift = mapped_translation(mapped["fixed"], mapped["moving"], masks["fixed"], masks["moving"], "com")
+                init_translation = torch.tensor(shift, device=device, dtype=torch.float32).reshape(1, -1)
             pair = sources(self._affine_metric, masked)
             affine_matrix = sampled_linear_alignment(
                 readers["fixed"],
@@ -2043,7 +2050,7 @@ class FireANTsEngine:
 
             def read_moved(image, field_so_far: np.ndarray, path: Path, nearest: bool = False) -> ArraySource:
                 """``image`` read through the field so far onto the fixed grid, into a float32 file at ``path``."""
-                out = np.lib.format.open_memmap(str(path), mode="w+", dtype=np.float32, shape=(1, *extents))
+                out = new_array(path, (1, *extents))
                 source = ArraySource(image.array[None], device)
                 read_through(source, image.geometry, field_so_far, fixed_geometry, out, block=box, nearest=nearest)
                 return ArraySource(out, device)

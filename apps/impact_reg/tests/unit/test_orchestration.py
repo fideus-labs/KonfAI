@@ -1530,14 +1530,14 @@ def test_a_pass_out_of_gpu_memory_ends_the_run_and_the_global_pass_runs_once(
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
         calls.append(kwargs.get("prediction_file"))
         if kwargs.get("prediction_file") == "Prediction_tile.yml":
-            raise reg._OutOfMemory("ImpactReg", "out of GPU memory")
+            raise reg.KonfAIError("ImpactReg", "ran out of GPU memory")
         out = Path(work) / kwargs.get("label", name) / "P000"
         out.mkdir(parents=True, exist_ok=True)
         return "DVF", {"P000": _write_dvf(out / "DVF.mha", (1.0, 0.0, 0.0), sitk.ReadImage(str(fixed_images[0])))}
 
     app = reg.ImpactRegKonfAIApp()
     app._infer_preset = preset  # type: ignore[method-assign]
-    with pytest.raises(reg._OutOfMemory):
+    with pytest.raises(reg.KonfAIError, match="out of GPU memory"):
         app.register(
             ["P"], [fixed], [moving], output=tmp_path / "Output", quiet=True, fields_only=True, out_of_core="tiled"
         )
@@ -1616,7 +1616,7 @@ def test_a_preset_out_of_gpu_memory_raises_its_own_error(tmp_path: Path, monkeyp
 
     monkeypatch.setattr(reg.subprocess, "run", out_of_memory)
     app, arguments = reg.ImpactRegKonfAIApp(), ([tmp_path / "f.mha"], [tmp_path / "m.mha"], [], [])
-    with pytest.raises(reg._OutOfMemory):
+    with pytest.raises(reg.KonfAIError, match="ran out of GPU memory"):
         app._infer_preset("A", *arguments, tmp_path, [], None, True)
 
 
