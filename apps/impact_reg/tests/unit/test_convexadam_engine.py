@@ -578,7 +578,9 @@ def test_the_region_route_starts_from_the_translation_between_the_centres_too(tm
         )
         _voxelwise(engine["Registration"]._engine)
         result = engine["Registration"]._engine.refine_by_regions(*twins, None, None, -1, 16, case / "DVF.mha")
-        return tuple(sitk.GetArrayFromImage(sitk.ReadImage(str(path))) for path in (result.field, result.control_grid))
+        return tuple(
+            sitk.GetArrayFromImage(sitk.ReadImage(str(path))) for path in (case / "DVF.mha", result.control_grid)
+        )
 
     shift = np.array([18.0, -15.0, 21.0])
     placed, placed_grid = fields(np.zeros(3), "none")
@@ -616,10 +618,11 @@ def test_the_coarse_stage_alone_writes_by_regions_the_field_of_the_whole_run(tmp
     twins = _twins(tmp_path, fixed, moving)
 
     # A field named as the control grid is (an output group may be ControlGrid) keeps its own file.
-    result = engine.refine_by_regions(*twins, None, None, -1, 16, tmp_path / "ControlGrid.mha")
+    field = tmp_path / "ControlGrid.mha"
+    result = engine.refine_by_regions(*twins, None, None, -1, 16, field)
 
-    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(result.field))), -1, 0)
-    assert result.iterations == 0 and result.control_grid.exists() and result.control_grid != result.field
+    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(field))), -1, 0)
+    assert result.iterations == 0 and result.control_grid.exists() and result.control_grid != field
     assert np.allclose(by_regions, engine.register(fixed, moving, -1), atol=1e-3)
 
 
@@ -644,7 +647,7 @@ def test_every_fine_stage_runs_by_regions_as_it_runs_whole(tmp_path: Path, plane
 
     result = engine.refine_by_regions(*twins, None, None, -1, 16, tmp_path / "DVF.mha")
 
-    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(result.field))), -1, 0)
+    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "DVF.mha"))), -1, 0)
     assert result.iterations == 2 * 3
     assert np.allclose(by_regions, engine.register(fixed, moving, -1), atol=1e-3)
 
