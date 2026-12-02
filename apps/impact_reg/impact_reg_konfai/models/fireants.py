@@ -681,19 +681,10 @@ class ImpactFeatureLoss(torch.nn.Module):
                     )
                 core.model.voxel_size = [float(v) for v in spec.voxel_size]
             self._cores.append(core)
-        # Sampled Jacobian: each model's patch, its receptive field, as elastix's PatchSize.
-        self._patch: list[int] = []
-        if voxel_sampling < 1 and mode == "Jacobian":
-            for spec, core in zip(self._specs, self.cores, strict=True):
-                try:
-                    self._patch.append(core.model.receptive_field)
-                except MeasureError as error:
-                    raise ValueError(
-                        f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field around "
-                        f"each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1."
-                    ) from error
-        self._sampling = float(voxel_sampling)
         self._mode = mode
+        self._patch: list[int] = []
+        self._voxel_sampling = float(voxel_sampling)  # the configured share, which every registration starts with
+        self.sample(voxel_sampling)
         self._normalize = normalize
         self._kernel = int(lncc_kernel)
         self._chunk = max(0, int(chunk))  # the LNCC's channels a pass in Static mode, 0 for all
@@ -726,6 +717,21 @@ class ImpactFeatureLoss(torch.nn.Module):
         self._level, self._factors, self._draw, self._pooled, self._place = -1, None, None, None, None
         self._statistics, self._cells, self._layer_sums, self._bases = {}, {}, {}, {}
         self._generator.manual_seed(self._seed)
+        self.sample(self._voxel_sampling)
+
+    def sample(self, share: float) -> None:
+        """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``)."""
+        if share < 1 and self._mode == "Jacobian" and not self._patch:
+            # Sampled Jacobian: each model's patch, its receptive field, as elastix's PatchSize.
+            for spec, core in zip(self._specs, self.cores, strict=True):
+                try:
+                    self._patch.append(core.model.receptive_field)
+                except MeasureError as error:
+                    raise ValueError(
+                        f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field around "
+                        f"each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1."
+                    ) from error
+        self._sampling = float(share)
 
     def draw(self) -> None:
         """An iteration evaluated by pieces of the level begins: every piece takes this draw (the channels a layer
@@ -1074,7 +1080,7 @@ class ImpactFeatureLoss(torch.nn.Module):
                     self._generator,
                     moved.device,
                 )
-                if centres is None:  # a mask that keeps no point: nothing to score
+                if centres is None or len(centres) == 0:  # a mask that keeps no point, or a draw elsewhere
                     values += [moved.sum() * 0.0] * len(terms)
                     continue
                 values += list(
@@ -1120,6 +1126,8 @@ class ImpactFeatureLoss(torch.nn.Module):
                 # The same voxels for every layer, compared as [1, C, N]: the mask is already in the draw.
                 # A mask that keeps no voxel stays on the whole maps, where the masked mean is 0.
                 centres = draw_centres(tuple(moved.shape[2:]), mask, 1, self._sampling, self._generator, moved.device)
+                if centres is not None and len(centres) == 0:  # this piece's share of the draw fell elsewhere
+                    return weights, [moved.sum() * 0.0] * len(weights)
                 if centres is not None:
                     voxels = centres[:, 0]  # each centre's index in the flattened grid, a plane's or a volume's
                     for axis, extent in enumerate(moved.shape[3:], start=1):
@@ -1798,20 +1806,18 @@ class FireANTsEngine:
         field: Path,
         box: int,
         samples: int | None = None,
-        epochs: int | None = None,
         plane: int | None = None,
     ) -> dict:
         """Register the uncompressed MetaImage ``moving`` onto ``fixed`` (float32, their masks binary, on their
         image's grid) without ever holding an image or a warp whole: the images are memory mapped and read by boxes,
         the pyramid levels and the warps live in files of ``scratch``.
 
-        ``samples`` is how many voxels an iteration draws, in random boxes drawn anew at every iteration, as elastix
-        draws its points: an iteration's memory and time follow them and not the image. Unset, every stage takes
-        every box of a level at every iteration, on boxes as large as the device holds, which is FireANTs' own
-        iteration. Drawn, the rigid and affine stages run the preset's iterations on their draws, their step falling
-        as elastix's gain does, which takes them to the whole pair's optimum as the iterations grow; the deformable
-        stage steps the boxes it draws, each box as often on average as the preset gives a scale iterations
-        (``epochs`` for every scale, when given). A level the samples hold whole is registered as FireANTs registers
+        ``samples`` is how many voxels the metric of an iteration reads, drawn anew at every one (in the fixed mask,
+        when masked) as elastix draws its points. Unset, every stage takes every box of a level at every iteration,
+        on boxes as large as the device holds, which is FireANTs' own iteration. Drawn, the rigid and affine stages
+        run the preset's iterations on their draws, their step falling as elastix's gain does, which takes them to
+        the whole pair's optimum as the iterations grow; the deformable stage steps every voxel on the gradient of
+        its draw, over the preset's iterations. A level the samples hold whole is registered as FireANTs registers
         it. The displacement field, physical, on the fixed grid, is written to ``field`` block by block. Returns what
         the run measured.
 
@@ -1832,7 +1838,6 @@ class FireANTsEngine:
         )
         from ..ooc import ArraySource, HeaderImages, OnesSource, RegionSource, RescaledSource, StackedSource, tiles
         from .fireants_sampled import (
-            _TOGETHER,
             read_through,
             sampled_deformable_class,
             sampled_linear_alignment,
@@ -1840,11 +1845,18 @@ class FireANTsEngine:
         )
 
         shape = mmap_image(fixed).array.shape
+        impact = self._deformable_metric == "impact" and self._deformable_method != "none"
+        if impact and samples is not None and samples < math.prod(shape):
+            for specs in self._impact_levels:  # drawn points: no window for an LNCC
+                check_models(specs, "FireANTs", dense=False)
+            # Jacobian mode's patches need each model's receptive field: refused before the linear stages, the
+            # deformable stage's reset taking the loss back to its configured share.
+            self._impact_loss().sample(0.5)
         self.check_sampled(shape, mmap_image(moving).array.shape)
         if plane is None and len(shape) == 3 and shape.count(1) == 1:
             flat = scratch / "plane_field.mha"
             scratch.mkdir(parents=True, exist_ok=True)
-            arguments = (fixed, moving, fixed_mask, moving_mask, device_index, scratch, flat, box, samples, epochs)
+            arguments = (fixed, moving, fixed_mask, moving_mask, device_index, scratch, flat, box, samples)
             measured = self.register_sampled(*arguments, plane=shape.index(1))
             lift_plane_field(flat, field, mmap_image(fixed), mmap_image(moving), shape.index(1))
             flat.unlink()
@@ -1907,14 +1919,9 @@ class FireANTsEngine:
                 cc_kernel_size=self._cc_kernel,
                 init_translation=init_translation,
                 device=device,
-                # Every box of a level, unless told how many voxels to draw: FireANTs' own iteration. Drawn, small
-                # boxes in many places: a global metric is estimated on them, and boxes side by side tell it less than
-                # boxes apart.
-                box=box if samples is None else max(box // 3, 8),
-                boxes=len(tiles(mapped["fixed"].array.shape, box))
-                if samples is None
-                else max(1, samples // max(box // 3, 8) ** mapped["fixed"].array.ndim),
-                together=samples or _TOGETHER,
+                # Every box of a level, unless told how many points to draw: FireANTs' own iteration.
+                box=box,
+                points=samples,
                 seed=self._seed,
                 affine=self._linear_method != "rigid",
                 scratch=scratch,
@@ -1965,7 +1972,7 @@ class FireANTsEngine:
         else:
             loss_type = f"masked_{self._deformable_metric}" if deformable_masked else self._deformable_metric
         deformable_started = time.perf_counter()
-        iterations = [int(epochs)] * len(self._scales) if epochs else list(self._deformable_iterations)
+        iterations = list(self._deformable_iterations)
 
         def stage(scales: list[int], counts: list[int], pair: list, moving_reader, init, out: Path, seed: int):
             """The deformable stage over boxes of ``pair``, its field written to ``out`` on the fixed grid, its draws
@@ -1989,9 +1996,6 @@ class FireANTsEngine:
                 box=box,
                 samples=samples,
                 seed=seed,
-                # The points of a sampled Jacobian loss read a patch of the receptive field around them, which a box
-                # at the image's edge, short and with no halo past it, would not hold.
-                least=max(getattr(custom_loss, "_patch", None) or [1]),
             )
             try:
                 registration.optimize()
