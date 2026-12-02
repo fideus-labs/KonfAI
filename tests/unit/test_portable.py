@@ -2474,6 +2474,18 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert networks["stages"] == [] and "extension" not in networks
 
 
+def test_models_under_a_label_merge_are_not_averaged_on_each_patch() -> None:
+    # A MergeLabels merges each model's labels: no average of their outputs is that, and the models keep a copy each.
+    from konfai.portable import averaged_per_patch
+
+    def config(after: dict | None) -> dict:
+        outputs = {"H": {"OutputDataset": {"after_reduction_transforms": after}}}
+        return {"Predictor": {"combine": "Mean", "outputs_dataset": outputs}}
+
+    assert averaged_per_patch(config(None), "Predictor", 2, [[]], "H")
+    assert not averaged_per_patch(config({"MergeLabels": {"mapping": [[0, 0]]}}), "Predictor", 2, [[]], "H")
+
+
 def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
