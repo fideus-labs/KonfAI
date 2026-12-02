@@ -183,17 +183,21 @@ def _sam_perceptual(criterion: Any, _output_group: str, out: Path) -> dict[str, 
             " has no portable graph.",
             _or_konfai("Use SAM_Perceptual as konfai builds it", _EVALUATE),
         )
+    if feature.tuned is None:
+        raise EvaluatorError(
+            "SAM_Perceptual with train: true scores with the raw extractor, whose repository publishes no"
+            " .safetensors for a portable program to read.",
+            _or_konfai("Score with train: false, the metric-tuned weights", _EVALUATE),
+        )
     tile = [int(size) for size in feature.shape]
-    # The metric-tuned network and the raw extractor share a file name (`SAM2.1_Small.pt`): the repository tells.
     model = _file_stem(f"sam_perceptual_{Path(criterion.model_ref).with_suffix('')}")
-    layers = export_sam_perceptual(feature.model_path, tile, out / f"{model}.onnx")
+    layers = export_sam_perceptual(feature, tile, out / f"{model}.onnx")
     repo, filename = criterion.model_ref.split(":", 1)
     return {
         "metric": "sam_perceptual",
         "model": model,
-        # the weights its graph is made of, as the repository publishes them beside the TorchScript model: the
-        # program's checkpoints take it
-        "checkpoint": pinned(repo, str(Path(filename).with_suffix(".safetensors")), feature.model_path),
+        # the weights its graph is made of, at the commit read: the program's checkpoints take it
+        "checkpoint": pinned(repo, filename, feature.tuned),
         "tile": tile,
         "layers": layers,
         "weights": [float(w) for w in feature.weights],
@@ -575,15 +579,13 @@ def compile_uncertainty(
     return compile_evaluation(uncertainty_file, uncertainties_dir, output, nested_exporter)
 
 
-def _sam_trunk(script: Any, tile: list[int]) -> Any:
-    """The Hiera trunk of a SAM2 TorchScript feature model as plain torch modules carrying its weights, each
-    stage end's features weighted by the model's channel weights where it has them: the graph the TorchScript
-    file computes, bit for bit on the CPU, without its control flow."""
+def _sam_trunk(trunk: Any, scales: list[Any], tile: list[int]) -> Any:
+    """The Hiera trunk of a SAM2 TorchScript feature extractor as plain torch modules carrying its weights, each
+    layer it outputs weighted channel by channel by ``scales`` (a metric-tuned checkpoint's, ``_MetricTuned``): the
+    graph the network computes, bit for bit on the CPU, without its control flow."""
     import torch
     import torch.nn.functional as F
     from torch import nn
-
-    trunk = script.model
 
     def linear(module: Any) -> nn.Linear:
         out_features, in_features = module.weight.shape
@@ -604,7 +606,7 @@ def _sam_trunk(script: Any, tile: list[int]) -> Any:
         x = x.view(b, (h + pad_h) // window, window, (w + pad_w) // window, window, c)
         return x.permute(0, 1, 3, 2, 4, 5).reshape(-1, window, window, c)
 
-    def unpartition(x: torch.Tensor, window: int, padded: tuple[int, int], hw: tuple[int, int]) -> torch.Tensor:
+    def unpartition(x: torch.Tensor, window: int, padded: tuple[int, ...], hw: tuple[int, ...]) -> torch.Tensor:
         (hp, wp), (h, w) = padded, hw
         x = x.view(-1, hp // window, wp // window, window, window, x.shape[-1])
         x = x.permute(0, 1, 3, 2, 4, 5).reshape(-1, hp, wp, x.shape[-1])
@@ -618,9 +620,10 @@ def _sam_trunk(script: Any, tile: list[int]) -> Any:
             first, second = (module for _, module in scripted.mlp.layers.named_children())
             self.mlp = nn.Sequential(linear(first), nn.GELU(), linear(second))
             self.heads, self.window = int(scripted.attn.num_heads), int(scripted.window_size)
-            self.pooled = scripted.attn.q_pool is not None
-            self.stride = int(scripted.q_stride[0]) if self.pooled else 1
-            self.proj = linear(scripted.proj) if scripted.dim != scripted.dim_out else None
+            # A pooled block widens the channels: its shortcut is projected, then pooled.
+            self.pooled = bool(scripted.pooled)
+            self.stride = int(scripted.q_stride) if self.pooled else 1
+            self.proj = linear(scripted.proj) if self.pooled else None
 
         def pool(self, x: torch.Tensor) -> torch.Tensor:
             # The trunk's q_pool, a max_pool2d(stride, stride), of the channels-last map.
@@ -638,7 +641,7 @@ def _sam_trunk(script: Any, tile: list[int]) -> Any:
 
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             normed = self.norm1(x)
-            shortcut = x if self.proj is None else self.pool(self.proj(normed)) if self.pooled else self.proj(normed)
+            shortcut = x if self.proj is None else self.pool(self.proj(normed))
             if self.window > 0:
                 y = self.attention(partition(normed, self.window))
                 window = self.window // self.stride
@@ -660,12 +663,11 @@ def _sam_trunk(script: Any, tile: list[int]) -> Any:
             self.embed.load_state_dict(embed.state_dict())
             grid = [side // embed.stride[0] for side in tile]
             with torch.no_grad():
-                self.register_buffer("pos", trunk._get_pos_embed(tuple(grid)).detach().clone())
+                self.register_buffer("pos", trunk._get_pos_embed(*grid).detach().clone())
             self.blocks = nn.ModuleList(Block(block) for _, block in trunk.blocks.named_children())
-            self.ends = [int(end) for end in trunk.stage_ends]
-            for i in range(len(self.ends)):
-                weights = getattr(script, f"channel_weights_{i}", None)
-                self.register_buffer(f"weights_{i}", None if weights is None else weights.detach().clone())
+            self.ends = [index for index, kept in enumerate(trunk.outputs) if kept]
+            for i, scale in enumerate(scales):
+                self.register_buffer(f"weights_{i}", scale.detach().clone())
 
         def forward(self, x: torch.Tensor) -> list[torch.Tensor]:
             y = self.embed(x).permute(0, 2, 3, 1) + self.pos
@@ -673,16 +675,16 @@ def _sam_trunk(script: Any, tile: list[int]) -> Any:
             for index, block in enumerate(self.blocks):
                 y = block(y)
                 if index in self.ends:
-                    layer = y.permute(0, 3, 1, 2)
                     weights = getattr(self, f"weights_{len(layers)}")
-                    layers.append(layer if weights is None else layer * weights.view(1, -1, 1, 1))
+                    layers.append(y.permute(0, 3, 1, 2) * weights.view(1, -1, 1, 1))
             return layers
 
     return Trunk().eval()
 
 
-def sam_perceptual_graph(model_path: str | Path, tile: list[int]) -> Any:
-    """The per-tile half of ``SAM_Perceptual`` as one torch module: the output's and the target's tiles, already
+def sam_perceptual_graph(network: Any, tile: list[int]) -> Any:
+    """The per-tile half of ``SAM_Perceptual``, whose ``network`` is the extractor under its metric-tuned weights
+    (``_MetricTuned``), as one torch module: the output's and the target's tiles, already
     min-max normalized by the target's statistics (``standardizeImageNet``'s first step, which the runtime takes
     in float32 as torch does), run through the trunk together, and each layer's L1 distance over the pixels the
     mask keeps at that layer's size (``_feature_mask``: nearest, an integer ratio). It returns, layer after layer,
@@ -692,8 +694,8 @@ def sam_perceptual_graph(model_path: str | Path, tile: list[int]) -> Any:
     import torch
     from torch import nn
 
-    script = torch.jit.load(str(model_path), map_location="cpu").eval()  # nosec B614
-    trunk = _sam_trunk(script, tile)
+    script = network.network
+    trunk = _sam_trunk(script, list(network.scales), tile)
     mean, std = (script.standardizeImageNet.mean.detach().clone(), script.standardizeImageNet.std.detach().clone())
 
     class Graph(nn.Module):
@@ -714,14 +716,14 @@ def sam_perceptual_graph(model_path: str | Path, tile: list[int]) -> Any:
     return Graph().eval()
 
 
-def export_sam_perceptual(model_path: str | Path, tile: list[int], path: Path) -> list[list[int]]:
-    """Write :func:`sam_perceptual_graph` as a self-contained ONNX file at ``path``, and return ``[channels, rows]`` of
-    each layer it sums, in order."""
+def export_sam_perceptual(feature: Any, tile: list[int], path: Path) -> list[list[int]]:
+    """Write :func:`sam_perceptual_graph` of the network ``SAM_Perceptual``'s feature model runs as a self-contained
+    ONNX file at ``path``, and return ``[channels, rows]`` of each layer it sums, in order."""
     import torch
 
     from konfai.export import _write_onnx
 
-    graph = sam_perceptual_graph(model_path, tile)
+    graph = sam_perceptual_graph(feature._on(torch.device("cpu")), tile)
     with torch.no_grad():
         layers = [[int(layer.shape[1]), int(layer.shape[2])] for layer in graph.trunk(torch.zeros(1, 3, *tile))]
     _write_onnx(graph, tuple(torch.rand(1, 1, *tile) for _ in range(3)), path, ["output", "target", "mask"], ["layers"])
