@@ -660,11 +660,14 @@ def test_draw_centres_keeps_every_patch_inside_the_image_and_the_mask() -> None:
     # elastix's SampleCheck: a patch around a drawn point stays in the image, and a mask restricts the draw.
     generator, cpu = torch.Generator().manual_seed(0), torch.device("cpu")
     centres = impact.draw_centres((10, 12, 14), None, 5, 0.5, generator, cpu)
-    assert len(centres) == round(0.5 * 6 * 8 * 10)
+    assert len(centres) == 0.5 * 6 * 8 * 10
     assert centres.min() >= 2 and bool((centres <= torch.tensor([7, 9, 11])).all())
     mask = torch.zeros(1, 1, 10, 12, 14)
     mask[0, 0, 4, 5, 6] = 1
-    assert impact.draw_centres((10, 12, 14), mask, 5, 0.5, generator, cpu).tolist() == [[4, 5, 6]]
+    assert impact.draw_centres((10, 12, 14), mask, 5, 1.0, generator, cpu).tolist() == [[4, 5, 6]]
+    # A share of a point, a piece of a larger draw's: drawn as often as the share says, on average.
+    drawn = [len(impact.draw_centres((10, 12, 14), mask, 5, 0.25, generator, cpu)) for _ in range(4000)]
+    assert abs(sum(drawn) / 4000 - 0.25) < 0.03
     mask.zero_()
     mask[0, 0, 0, 0, 0] = 1  # a patch around it would leave the image
     assert impact.draw_centres((10, 12, 14), mask, 5, 0.5, generator, cpu) is None
