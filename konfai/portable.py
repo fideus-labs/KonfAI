@@ -3506,8 +3506,9 @@ def averaged_per_patch(
     combine = _class_name(str(clean(config.get(root, {}).get("combine")) or "Mean"))
     stack, _ = _split_stack(config, root, spec)
     # ponytail: one pass and no stack; the copies of a pass and a stack's rows need a member each, add them when an
-    # app folds test-time copies.
-    return models > 1 and combine == "Mean" and len(passes) == 1 and stack is None
+    # app folds test-time copies. A derived reduction (a MergeLabels) folds each model's own output: no average is it.
+    derived = derive_reduction(config, root, output)
+    return models > 1 and combine == "Mean" and len(passes) == 1 and stack is None and derived is None
 
 
 def program_reduction(
