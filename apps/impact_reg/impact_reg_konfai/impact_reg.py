@@ -102,11 +102,6 @@ if TYPE_CHECKING:
 _EVALUATION_APP = Path(__file__).resolve().with_name("evaluation")
 
 
-class _OutOfMemory(KonfAIError):
-    """A preset pass that ran out of GPU memory (KonfAI's ``EXIT_OUT_OF_MEMORY``): KonfAI had already resampled or
-    tiled it down to its floor."""
-
-
 # The one place this layer disagrees with konfai's own reading of a suffix: an `.h5` or `.tfm` HERE
 # is a registration (what every preset writes), not konfai's monolithic HDF5 dataset. Everything
 # else (the store spellings, a DICOM series, plain extensions) is konfai's to resolve.
@@ -1159,11 +1154,7 @@ def _tta_mirrors(config: dict, copies: int, preset: str) -> list[tuple[int, ...]
     stages = list(((predictor.get("Dataset") or {}).get("augmentations") or {}).values())
     draws = (stages[0] or {}).get("data_augmentations") or {} if len(stages) == 1 else {}
     flip = draws.get("Flip") if list(draws) == ["Flip"] else None
-    reductions = {
-        str((sink.get("OutputDataset", sink) or {}).get("reduction", "Mean"))
-        for sink in (predictor.get("outputs_dataset") or {}).values()
-        if isinstance(sink, dict)
-    }
+    reductions = {str(block.get("reduction", "Mean")) for block in _sinks(config)}
     if flip is None or not (flip or {}).get("vector_field") or reductions - {"Mean"}:
         raise KonfAIError(
             "ImpactReg",
@@ -1210,9 +1201,15 @@ class _SampledRun:
         """The GPU the engine runs on, -1 for the CPU."""
         return self.gpu[0] if self.gpu else -1
 
+    def field(self, case: str) -> Path:
+        """Where a case's field is written, its folder made: the engine's work on the case goes there too."""
+        path = self.work / _workspace(f"{self.preset}_fields") / case / f"{self.output_group}.mha"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
 
-def _partial_masks(twins: dict[str, Path], case: str) -> tuple[list[Path | None], int]:
-    """The fixed and moving mask twins of ``case`` (``twins``, by group) that restrict their image, as the engines
+
+def _partial_masks(twins: dict[str, Path]) -> tuple[list[Path | None], int]:
+    """The fixed and moving mask twins of a case (``twins``, by group) that restrict their image, as the engines
     read a mask on the whole pair: None for a side that has no mask, or one that restricts nothing (all in, or for
     the moving side all out); and the voxels the fixed one keeps (0 when it is None). An empty fixed mask is kept, at
     0 voxels: it leaves nothing to register."""
@@ -1238,6 +1235,13 @@ def _viewed(header: _Header, axis_map: "AxisMap") -> _Header:
     return ([shape[0], *axis_map.extents(shape[1:])], *geometry)
 
 
+def _sinks(config: dict):
+    """The OutputDataset blocks of a preset's config (``Predictor.outputs_dataset``)."""
+    for sink in (config["Predictor"].get("outputs_dataset") or {}).values():
+        if isinstance(sink, dict):
+            yield sink.get("OutputDataset", sink) or {}
+
+
 def _config_output_form(preset: str, overrides: Sequence[str] = ()) -> tuple[str, str] | None:
     """The form a preset writes its output in (its OutputDataset's ``dataset_filename``, ``Transform:itktransform``
     an ``.h5``), as ``_asked_form`` gives it, those of the ``--set`` ``overrides`` that set its outputs applied; None
@@ -1245,8 +1249,7 @@ def _config_output_form(preset: str, overrides: Sequence[str] = ()) -> tuple[str
     config = _preset_config(preset, "Prediction.yml")
     outputs = [entry for entry in overrides if entry.partition("=")[0].strip().startswith("Predictor.outputs_dataset")]
     apply_overrides(config, outputs, lambda config: None)
-    for sink in config["Predictor"].get("outputs_dataset", {}).values():
-        block = sink.get("OutputDataset", sink) if isinstance(sink, dict) else {}
+    for block in _sinks(config):
         name, _, token = str(block.get("dataset_filename", "")).rpartition(":")
         if name and token:
             return _asked_form(token)
@@ -1255,8 +1258,7 @@ def _config_output_form(preset: str, overrides: Sequence[str] = ()) -> tuple[str
 
 def _config_output_group(config: dict) -> str:
     """The output group a preset's config names (``Predictor.outputs_dataset.*.OutputDataset.group``)."""
-    for sink in config["Predictor"].get("outputs_dataset", {}).values():
-        block = sink.get("OutputDataset", sink) if isinstance(sink, dict) else {}
+    for block in _sinks(config):
         if "group" in block:
             return str(block["group"])
     raise KonfAIError("ImpactReg", "The preset's config names no output group.", "Give its OutputDataset a group.")
@@ -1391,7 +1393,8 @@ class ImpactRegKonfAIApp:
             subprocess.run(command, check=True, env=env)  # nosec B603
         except subprocess.CalledProcessError as error:
             if error.returncode == EXIT_OUT_OF_MEMORY:
-                raise _OutOfMemory(
+                # KonfAI's EXIT_OUT_OF_MEMORY: it had already resampled or tiled the pass down to its floor.
+                raise KonfAIError(
                     "ImpactReg", f"the preset '{preset}' ran out of GPU memory.", f"Its logs are kept in {out}."
                 ) from None
             # One message, not the argv of a CalledProcessError after the traceback the preset printed itself.
@@ -1987,12 +1990,12 @@ class ImpactRegKonfAIApp:
 
         The native pair is first written as twins, from one read of each input by bands (``_native_twins``). Then:
 
-        - ConvexAdam (``_sampled_convexadam``): its coarse stage by regions, its fine stage on random boxes of the
+        - ConvexAdam (``_sampled_convexadam``): its coarse stage by regions, its fine stage on the pooled maps of its
           control grid.
         - elastix (``_sampled_elastix``): elastix as it is, which draws its samples at every iteration, with every
           image of the run mapped from files and paged by the kernel.
-        - FireANTs (``_sampled_fireants``): its rigid, affine and deformable stages on random boxes of the pair, the
-          warps on the device, in host memory or in files.
+        - FireANTs (``_sampled_fireants``): its rigid, affine and deformable stages on boxes of the pair, the warps
+          on the device, in host memory or in files.
 
         Each leaves the dense field on the native fixed grid, written by regions, and a compact transform beside it.
         With ``tta`` test-time copies, as a run of the preset whole: each copy, the pair flipped as the preset's
@@ -2209,12 +2212,11 @@ class ImpactRegKonfAIApp:
         masks = {}
         for index, case in enumerate(run.cases):
             twins = {group: twin(index, case, group) for group in run.inputs if group.endswith("Mask")}
-            masks[case] = (twins, *_partial_masks(twins, case))
+            masks[case] = (twins, *_partial_masks(twins))
         for index, case in enumerate(run.cases):
             twins, partial, kept = masks.pop(case)
             if partial[0] is not None and not kept:
-                field = run.work / _workspace(f"{run.preset}_fields") / case / f"{run.output_group}.mha"
-                field.parent.mkdir(parents=True, exist_ok=True)
+                field = run.field(case)
                 grid = open_twin(partial[0])  # the fixed mask twin, on the fixed twin's grid
                 fields[case] = write_field(field, grid, sitk.AffineTransform(grid.array.ndim))
             else:
@@ -2275,7 +2277,7 @@ class ImpactRegKonfAIApp:
         they do not they live in files of the workspace and every iteration steps every cell, by bricks the
         device holds: the same iterations. The dense field on the fixed grid is written by regions; the field on
         the control grid is kept beside it."""
-        from .models.convexadam import LevelSpec, RegistrationNet, refuse_linear_keys, region_geometry, require_regions
+        from .models.convexadam import LevelSpec, RegistrationNet, control_cells, refuse_linear_keys, require_regions
         from .models.intensity import engine_of
         from .native import open_twin
 
@@ -2292,7 +2294,6 @@ class ImpactRegKonfAIApp:
             run = dataclasses.replace(run, inputs=inputs)
         # The stage's iterations are ConvexAdam's, one step fewer: it returns the field its last iteration evaluates.
         iterations = max(engine._iterations - 1, 0)
-        fields_root = run.work / _workspace(f"{run.preset}_fields")
         fields: dict[str, Path] = {}
         compact: dict[str, list[Path]] = {}
         # The stages read the images as they are, as ConvexAdam does.
@@ -2304,7 +2305,6 @@ class ImpactRegKonfAIApp:
                 size = [int(extent) for extent in open_twin(native["Fixed"]).array.shape][::-1]
             region_size = run.region_size
             grid_shrink = engine._grid_shrink
-            geometry = region_geometry(size, grid_shrink, region_size)
             if not run.quiet and "fine" not in engine._stages:
                 print(
                     f"[ImpactReg] {run.preset} {case}: coarse stage by regions (itk-impact ImpactCoarseRegistration)"
@@ -2312,7 +2312,7 @@ class ImpactRegKonfAIApp:
                     flush=True,
                 )
             elif not run.quiet:
-                cells = math.prod(geometry["cells"])
+                cells = control_cells(size, grid_shrink)
                 schedule = (
                     f"one pass over the boxes pools the features to the control grid, then {iterations} iterations"
                     " on them, on the device where they fit and from files of the workspace otherwise"
@@ -2332,11 +2332,11 @@ class ImpactRegKonfAIApp:
                     f" {' x '.join(map(str, size))} native voxels, {start}: control grid every"
                     f" {grid_shrink} voxels ({cells:,} cells, about"
                     f" {cells * len(size) * 4 * 5 / 2**20:,.0f} MiB on the device), boxes of {region_size} voxels"
-                    f" at least read with their halo from HDF5 chunks; {schedule}.",
+                    " at least"
+                    f" read with their halo from HDF5 chunks; {schedule}.",
                     flush=True,
                 )
-            fields[case] = fields_root / case / f"{run.output_group}.mha"
-            fields[case].parent.mkdir(parents=True, exist_ok=True)
+            fields[case] = run.field(case)
             result = engine.refine_by_regions(
                 native["Fixed"],
                 native["Moving"],
@@ -2354,7 +2354,6 @@ class ImpactRegKonfAIApp:
             self._ran[f"{run.preset}_regions_{case}"] = {
                 "resident_features": result.resident,
                 "iterations": result.iterations,
-                "regions": result.regions,
                 "region_size": result.region_size,
                 "bytes_read": result.bytes_read,
                 "streamed": {"fixed": result.streamed[0], "moving": result.streamed[1]},
@@ -2402,7 +2401,7 @@ class ImpactRegKonfAIApp:
         from .models.elastix import ElastixLevelSpec, RegistrationNet
         from .models.elastix_engine import with_shift
         from .models.intensity import engine_of
-        from .native import mapped_centre, mmap_image, shift_origin, write_field
+        from .native import mapped_translation, mmap_image, shift_origin, write_field
 
         block = LocalAppRepository._model_param_block(run.config)[1]
         # The engine looks its parameter maps up beside the config a KonfAI prediction stages; here they are the
@@ -2424,7 +2423,6 @@ class ImpactRegKonfAIApp:
                 "Point KONFAI_ELASTIX_DIR at an elastix-IMPACT build that has it.",
             )
         impact = bool(engine._feature_models)
-        fields_root = run.work / _workspace(f"{run.preset}_fields")
         fields: dict[str, Path] = {}
         compact: dict[str, list[Path]] = {}
         # Grey values alone are winsorised, as the engine does; IMPACT's models read the intensities they know.
@@ -2438,16 +2436,14 @@ class ImpactRegKonfAIApp:
                 # The moving twin goes there by its origin, as the engine moves a pair registered whole, its centre
                 # taken by a pass over the twin; the shift is added back to the transform.
                 mapped = [None if path is None else mmap_image(path) for path in masks]
-                shift = mapped_centre(mmap_image(raw["Moving"]), mapped[1], "com") - mapped_centre(
-                    fixed, mapped[0], "com"
-                )
+                shift = mapped_translation(fixed, mmap_image(raw["Moving"]), *mapped, "com")
                 for path in (raw["Moving"], masks[1]):
                     if path is not None:
                         shift_origin(path, shift)
             # voxel_sampling counts the voxels the sampler draws from: the fixed mask's, when there is one.
             voxels = inside or fixed.array.size
-            out = fields_root / case
-            out.mkdir(parents=True, exist_ok=True)
+            field = run.field(case)
+            out = field.parent
             if not run.quiet:
                 print(
                     f"[ImpactReg] {run.preset} {case}: elastix on {' x '.join(map(str, fixed.array.shape[::-1]))}"
@@ -2472,11 +2468,11 @@ class ImpactRegKonfAIApp:
             if plane is None:
                 compact[case] = [out / "Transform.h5"]
                 sitk.WriteTransform(transform, str(compact[case][0]))
-                fields[case] = write_field(out / f"{run.output_group}.mha", fixed, transform)
+                fields[case] = write_field(field, fixed, transform)
             else:  # a plane's transform is written as its field, as a plane registered whole
                 compact[case] = []
-                flat = write_field(_plane_field(out / f"{run.output_group}.mha"), fixed, transform)
-                fields[case] = self._lift_plane(flat, out / f"{run.output_group}.mha", volume, plane[0], plane[1])
+                flat = write_field(_plane_field(field), fixed, transform)
+                fields[case] = self._lift_plane(flat, field, volume, plane[0], plane[1])
             shutil.rmtree(out / "elastix", ignore_errors=True)
             self._ran[f"{run.preset}_mapped_{case}"] = {"seconds": round(seconds, 1), "sampled_voxels": voxels}
             if not run.quiet:
@@ -2485,12 +2481,10 @@ class ImpactRegKonfAIApp:
         return fields
 
     def _sampled_fireants(self, run: "_SampledRun") -> dict[str, Path]:
-        """The FireANTs preset on boxes of the native pair (``FireANTsEngine.register_sampled``): its rigid
-        and affine stages start a scale on random boxes and end it on every box of the level, by packets of
-        ``samples`` voxels; its deformable stage (greedy or SyN) takes FireANTs' iteration on the whole grid box by
-        box, every box once an epoch, a box holding no more than ``samples``, the pyramid levels in files of the workspace, the warps on the GPU when they fit, in files
-        otherwise. The deformable stage is FireANTs' on the whole image, the linear ones with every box in one
-        iteration. The displacement field is written by blocks."""
+        """The FireANTs preset on boxes of the native pair (``FireANTsEngine.register_sampled``): every stage takes
+        FireANTs' iteration on the whole level box by box, or with ``samples`` reads that many voxels drawn anew at
+        every iteration; the pyramid levels in files of the workspace, the warps on the GPU when they fit, in files
+        otherwise. The displacement field is written by blocks."""
         from .models.fireants import RegistrationNet
         from .models.impact_loss import LevelSpec
         from .models.intensity import engine_of
@@ -2501,13 +2495,14 @@ class ImpactRegKonfAIApp:
         fields: dict[str, Path] = {}
         # FireANTs keeps a mask's positive voxels (``fireants.py``), the other engines its non-zero ones.
         for index, case, raw, masks, _ in self._native_twins(run, fields, chunked=False, clipped=False, positive=True):
-            out = run.work / _workspace(f"{run.preset}_fields") / case
-            out.mkdir(parents=True, exist_ok=True)
-            fields[case] = out / f"{run.output_group}.mha"
+            fields[case] = run.field(case)
+            out = fields[case].parent
             if not run.quiet:
                 shape = run.headers[index]["Fixed"][0][1:]
                 drawn = (
-                    f"{run.samples:,} voxels at once" if run.samples is not None else "what the device holds at once"
+                    f"{run.samples:,} voxels drawn anew an iteration"
+                    if run.samples is not None
+                    else "every box an iteration, as large as the device holds"
                 )
                 print(
                     f"[ImpactReg] {run.preset} {case}: FireANTs on boxes of {' x '.join(map(str, shape[::-1]))} native"
@@ -2602,34 +2597,17 @@ class ImpactRegKonfAIApp:
                 max_voxels=budget,
             )
         tiled = dict(inputs)
-        if global_fields is not None:
-            for side in ("Moving", "MovingMask"):
-                if side in inputs:
-                    warped = self._prewarp(
-                        side,
-                        dict(zip(cases, inputs[side], strict=True)),
-                        fixed,
-                        global_fields,
-                        work / _workspace(f"{preset}_prewarp"),
-                        gpu,
-                        cpu,
-                        quiet,
-                    )
-                    tiled[side] = [warped[case] for case in cases]
-        # KonfAI cuts every group of a case at the same voxels: a fixed mask on another grid than the fixed image
-        # goes onto it, through the identity, as the moving side went through the global field.
+        # The moving side through the global field. KonfAI cuts every group of a case at the same voxels: a fixed
+        # mask on another grid than the fixed image goes onto it, through the identity.
+        moving = [side for side in ("Moving", "MovingMask") if side in inputs and global_fields is not None]
+        sides = [(side, global_fields) for side in moving]
         if "FixedMask" in inputs and not all(_same_grid(case["FixedMask"], case["Fixed"]) for case in headers):
-            warped = self._prewarp(
-                "FixedMask",
-                dict(zip(cases, inputs["FixedMask"], strict=True)),
-                fixed,
-                None,
-                work / _workspace(f"{preset}_prewarp"),
-                gpu,
-                cpu,
-                quiet,
-            )
-            tiled["FixedMask"] = [warped[case] for case in cases]
+            sides.append(("FixedMask", None))
+        for side, through in sides:
+            images = dict(zip(cases, inputs[side], strict=True))
+            prewarp = work / _workspace(f"{preset}_prewarp")
+            warped = self._prewarp(side, images, fixed, through, prewarp, gpu, cpu, quiet)
+            tiled[side] = [warped[case] for case in cases]
         group, tile_fields = self._infer_preset(
             preset,
             *(tiled.get(group, []) for group in ("Fixed", "Moving", "FixedMask", "MovingMask")),

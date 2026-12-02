@@ -95,6 +95,11 @@ def resized(tensor: torch.Tensor, size: Sequence[int]) -> torch.Tensor:
     return torch.nn.functional.interpolate(tensor, size=tuple(size), mode=mode, align_corners=True)
 
 
+def new_array(path: Path, shape: Sequence[int]) -> np.memmap:
+    """A new float32 ``.npy`` file of ``shape`` at ``path``, memory mapped for writing."""
+    return np.lib.format.open_memmap(str(path), mode="w+", dtype=np.float32, shape=tuple(shape))
+
+
 def to_device(region: np.ndarray, device: str) -> torch.Tensor:
     """A float32 copy of the array ``region`` (a view of a memmap, say) on ``device``. For a GPU it goes through a
     pinned buffer, which PyTorch's parallel copy fills: a NumPy copy then a transfer from pageable memory runs five
@@ -201,9 +206,9 @@ def held(sources: Sequence[RegionSource], room: float) -> list[RegionSource]:
     return kept
 
 
-def on_device(source: RegionSource, share: float = 0.1) -> RegionSource:
-    """``source`` kept on its device (``held``) when it takes no more than ``share`` of the device's free memory."""
-    return held([source], free_bytes(source.device) * share)[0]
+def on_device(source: RegionSource) -> RegionSource:
+    """``source`` kept on its device (``held``) when it takes no more than a tenth of the device's free memory."""
+    return held([source], free_bytes(source.device) * 0.1)[0]
 
 
 class StackedSource(RegionSource):
@@ -395,7 +400,7 @@ def _level_array(
             descriptor, name = tempfile.mkstemp(suffix=".npy", prefix="impact_reg_level_", dir=directory)
             os.close(descriptor)
             path = owned = Path(name)
-        array = np.lib.format.open_memmap(str(path), mode="w+", dtype=np.float32, shape=tuple(shape))
+        array = new_array(path, shape)
     try:
         yield array, owned
     except BaseException:

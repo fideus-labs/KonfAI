@@ -680,12 +680,10 @@ class ConvexAdamEngine:
         if self._moments_init != "none":
             # The starting translation, its centres taken by a pass over the twins: the moving image and its mask
             # placed by it (their origin moved as they stream), and the field it leaves added to the written fields.
-            from ..native import hdf5_twin, mapped_centre
+            from ..native import hdf5_twin, mapped_translation
 
             twins = [None if path is None else hdf5_twin(path) for path in (fixed, moving, fixed_mask, moving_mask)]
-            shift = mapped_centre(twins[1], twins[3], self._moments_init) - mapped_centre(
-                twins[0], twins[2], self._moments_init
-            )
+            shift = mapped_translation(*twins, self._moments_init)
 
             def placed(image, image_type):
                 change = itk.ChangeInformationImageFilter[image_type].New(Input=image)
@@ -733,18 +731,15 @@ class ConvexAdamEngine:
                 return RegionRefinement(
                     control_grid=control_grid,
                     region_size=regions["coarse"],
-                    field=field,
                     metric_values=[],
                     bytes_read=coarse_stats[1],
                     streamed=(True, True),
-                    regions=0,
                     iterations=0,
                     seconds=time.monotonic() - started,
                     device_peak_bytes=None,
                     resident=False,
                     coarse=coarse_stats,
                 )
-        geometry = region_geometry(size, self._grid_shrink, regions["fine"])
         if device_index >= 0:
             torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialised
             torch.cuda.reset_peak_memory_stats(device_index)
@@ -755,7 +750,9 @@ class ConvexAdamEngine:
             if samples is not None:
                 points = (inside if fixed_mask is not None else None) or math.prod(size)
                 if self._mode == "Static":  # the similarity reads the pooled maps, a point a cell
-                    points = min(math.prod(geometry["cells"]), math.ceil(points / self._grid_shrink**dimension))
+                    points = min(
+                        control_cells(size, self._grid_shrink), math.ceil(points / self._grid_shrink**dimension)
+                    )
                 self._draw(min(1.0, samples / points))
             for number in range(self._stages.count("fine")):  # each refines the field the one before left
                 scratch = (
@@ -781,11 +778,9 @@ class ConvexAdamEngine:
         return RegionRefinement(
             control_grid,
             regions["fine"],
-            field,
             values,
             bytes_read,
             (bool(fine.GetFixedImageStreamed()), bool(fine.GetMovingImageStreamed())),
-            geometry["regions"],
             len(values),
             time.monotonic() - started,
             int(torch.cuda.max_memory_allocated(device_index)) if device_index >= 0 else None,
@@ -964,17 +959,15 @@ class RegistrationNet(network.Network):
 
 @dataclass
 class RegionRefinement:
-    """What ``ConvexAdamEngine.refine_by_regions`` hands back: the file of the field on the control grid, the
-    dense field file, and what the run measured."""
+    """What ``ConvexAdamEngine.refine_by_regions`` hands back: the file of the field on the control grid, and what
+    the run measured."""
 
     control_grid: Path
     #: The side of the fine stage's boxes (``fitting_region``).
     region_size: int
-    field: Path
     metric_values: list[float]
     bytes_read: int
     streamed: tuple[bool, bool]
-    regions: int
     iterations: int
     seconds: float
     device_peak_bytes: int | None
@@ -994,14 +987,10 @@ def require_regions() -> None:
         )
 
 
-def region_geometry(size_xyz: list[int], grid_shrink: int, region_size: int) -> dict:
-    """The control grid and the boxes the fine stage lays on a fixed grid, as itk-impact counts them, in voxels
-    along every axis: cells ``size // shrink``; a box ``region / shrink`` cells a side, rounded half up as its
-    ``llround`` does, the last one along an axis taking what is left."""
-    shrink = max(1, grid_shrink)
-    cells = [max(1, extent // shrink) for extent in size_xyz]
-    per_box = max(1, (2 * region_size + shrink) // (2 * shrink))
-    return {"cells": cells, "regions": math.prod(math.ceil(count / per_box) for count in cells)}
+def control_cells(size: Sequence[int], grid_shrink: int) -> int:
+    """The cells of the control grid the fine stage lays on a fixed grid of ``size`` voxels, as itk-impact counts
+    them: ``size // shrink`` along every axis."""
+    return math.prod(max(1, extent // max(1, grid_shrink)) for extent in size)
 
 
 def _write_streamed(output, field: Path, fixed_image) -> None:

@@ -51,7 +51,6 @@ from .elastix_install import (
 )
 from .impact_loss import check_models, feature_model, sorted_specs
 from .intensity import (
-    EngineRegistration,
     center_of_mass_translation,
     check_transform_type,
     displacement_on,
@@ -656,48 +655,3 @@ def with_shift(transform: sitk.Transform, shift: list[float] | None) -> sitk.Tra
     shifted = sitk.CompositeTransform([sitk.TranslationTransform(len(shift), list(shift)), transform])
     shifted.FlattenTransform()  # ITK writes no composite nested in another
     return shifted
-
-
-class ElastixRegistration(EngineRegistration):
-    """The elastix engine built from its settings, run as every engine is (``EngineRegistration``)."""
-
-    def __init__(
-        self,
-        engine: str,
-        parameter_maps: list[str],
-        max_iterations: int = 0,
-        final_grid_spacing: float = 0.0,
-        spatial_samples: int = 0,
-        parameter_overrides: list[str] = [],
-        models: dict = {},
-        levels: dict = {},
-        mode: str = "Static",
-        normalize: bool = True,
-        feature_map_update_interval: int = -1,
-        mixed_precision: bool = False,
-        voxel_sampling: float = 1.0,
-        seed: int = 42,
-        moments_init: str = "cof",
-        transform_type: str = "native",
-    ) -> None:
-        if engine != "elastix":
-            raise NotImplementedError(f"ElastixRegistration engine '{engine}' is not implemented yet.")
-        super().__init__(
-            ElastixEngine(
-                parameter_maps,
-                max_iterations,
-                final_grid_spacing,
-                spatial_samples,
-                parameter_overrides,
-                models,
-                levels,
-                mode,
-                normalize,
-                feature_map_update_interval,
-                mixed_precision,
-                voxel_sampling,
-                seed,
-                moments_init,
-                transform_type,
-            )
-        )

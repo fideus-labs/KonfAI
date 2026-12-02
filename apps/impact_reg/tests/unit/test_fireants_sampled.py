@@ -1110,8 +1110,10 @@ def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypa
         (None, False, np.memmap),  # the finest scale in files
     ):
         monkeypatch.setattr(module, "max_voxels", lambda vram, ram, gpu, host=host: 2**40 if host else 1)
-        if resident is None:  # three quarters of it hold the finest scale's warps of SyN, not the coarser one's
-            monkeypatch.setattr(module, "free_bytes", lambda device: 4 * 3 * 4 * math.prod(SIZE) * 2)
+        # The device's room: none, all, or three quarters of it holding the finest scale's warps of SyN, not the
+        # coarser one's.
+        room = {False: 0, True: 2**40, None: 4 * 3 * 4 * math.prod(SIZE) * 2}[resident]
+        monkeypatch.setattr(module, "free_bytes", lambda device, room=room: room)
         (tmp_path / f"{resident}{host}").mkdir()
         sampled = sampled_deformable_class()(
             fixed_images=HeaderImages(image_of(fixed), 1, "cpu"),
@@ -1123,7 +1125,6 @@ def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypa
             loss_type="cc",
             init_affine=AFFINE.clone(),
             box=16,
-            resident=resident,
             **DEFORMABLE,
         )
         sampled.optimize()
