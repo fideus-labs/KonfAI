@@ -390,7 +390,7 @@ def test_sampled_convexadam_registers_a_volume_one_voxel_thick_as_its_plane(
             grid = field.with_name("grid.mha")
             grid.write_bytes(b"")
             return SimpleNamespace(
-                control_grid=grid, resident=True, iterations=visits, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=visits, regions=1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 
@@ -577,7 +577,7 @@ def test_sampled_convexadam_stages_no_mask_its_stages_do_not_read(
             for path in (field, grid):
                 field_map(path, open_twin(fixed)).flush()
             return SimpleNamespace(
-                control_grid=grid, resident=True, iterations=visits, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=visits, regions=1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 
