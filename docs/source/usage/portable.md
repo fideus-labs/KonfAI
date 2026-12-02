@@ -115,7 +115,7 @@ criterion runs its network on the whole volume, as `IMPACTReg` does).
 | `MAE`, `MAESaveMap` | `mae`, reduced by `mean` or `sum` |
 | `PSNR` | `psnr` |
 | `SSIM` | `ssim` |
-| `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels |
+| `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels and the metric-tuned weights (`train: false`) |
 | `IMPACTReg` | `impact_reg`: konfai-impact's configuration of the criterion, an encoder layer of a TotalSegmentator model normalized by fixed CT statistics (`TS/M291.pt`) on the whole volume (`in_channels: 1` and `shape: [0, 0, 0]`), with an `MSELoss` or `L1Loss` mean, no `distance` and no `pca`; KonfAI Edge scores it under its `impact` feature |
 | Any other | Refused by name |
 
