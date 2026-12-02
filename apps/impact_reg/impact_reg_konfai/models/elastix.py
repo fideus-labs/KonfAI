@@ -355,8 +355,11 @@ class RegistrationNet(network.Network):
         # FinalGridSpacingInPhysicalUnits mm, spatial_samples -> NumberOfSpatialSamples, parameter_overrides
         # 'Key=value'). No models = an intensity-only preset (fixed maps + overrides). The elastix runtime is
         # imported here (heavy: torch/sitk/subprocess).
-        from .elastix_engine import ElastixRegistration
+        from .elastix_engine import ElastixEngine
+        from .intensity import EngineRegistration
 
+        if engine != "elastix":
+            raise NotImplementedError(f"The elastix preset's engine '{engine}' is not implemented yet.")
         super().__init__(
             in_channels=1,
             optimizer=optimizer,
@@ -366,23 +369,24 @@ class RegistrationNet(network.Network):
         )
         self.add_module(
             "Registration",
-            ElastixRegistration(
-                engine,
-                parameter_maps,
-                max_iterations,
-                final_grid_spacing,
-                spatial_samples,
-                parameter_overrides,
-                models,
-                levels,
-                mode,
-                normalize,
-                feature_map_update_interval,
-                mixed_precision,
-                voxel_sampling,
-                seed,
-                moments_init,
-                transform_type,
+            EngineRegistration(
+                ElastixEngine(
+                    parameter_maps,
+                    max_iterations,
+                    final_grid_spacing,
+                    spatial_samples,
+                    parameter_overrides,
+                    models,
+                    levels,
+                    mode,
+                    normalize,
+                    feature_map_update_interval,
+                    mixed_precision,
+                    voxel_sampling,
+                    seed,
+                    moments_init,
+                    transform_type,
+                )
             ),
             in_branch=[0, 1, 2, 3],
             out_branch=["registration"],
