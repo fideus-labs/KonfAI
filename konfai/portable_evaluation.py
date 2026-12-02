@@ -43,9 +43,12 @@ from konfai.portable import (
     _extension_step,
     _file_stem,
     _literal_group,
+    _named_class,
     _or_konfai,
     _portable_root,
     _probe_after,
+    _publish,
+    _publishing,
     _reference,
     _stored,
     _write_target,
@@ -63,6 +66,7 @@ from konfai.portable import (
     refuse_a_stage_konfai_does_not_carry,
     source_of,
     warn_unportable_keys,
+    write_networks,
 )
 from konfai.utils.errors import ConfigError, EvaluatorError
 
@@ -279,6 +283,9 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "SpreadCalibration": _plain("spread_calibration"),
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
+#: The criteria whose portable form is made by running them (a network exported, its activations counted): KonfAI
+#: Edge, which runs none, reads it from the app's networks file.
+PUBLISHED_CRITERIA = ("SAM_Perceptual", "IMPACTReg")
 
 #: The stages an evaluation chain reads a case's stored transforms through, by the compiler of each.
 _TRANSFORM_STAGES: dict[str, Callable[[str, dict[str, Any], list[str] | None], dict[str, Any]]] = {
@@ -355,7 +362,7 @@ def _group_steps(
         if stage == "Statistics":
             steps.append({"op": "statistics"})
         elif stage == "KonfAIInference":
-            steps.append(_inference(group_dest, params, out, nested, nested_exporter))
+            steps.append(_inference(group_dest, params, out, nested, nested_exporter, name))
             moved = moved or name
         elif is_save(name):
             steps.append(_admitted({"op": "save", "destination": _write_target(name, params, group_dest)}))
@@ -396,8 +403,9 @@ def _inference(
     out: Path,
     nested: dict[str, dict[str, Any]],
     nested_exporter: Callable[[str, dict[str, Any], Path], dict[str, Any]] | None,
+    name: str = "konfai_apps.transforms:KonfAIInference",
 ) -> dict[str, Any]:
-    """A ``KonfAIInference`` as one model step: its app's model, exported on its first use, run on each channel
+    """A ``KonfAIInference`` (the chain's key ``name``) as one model step: its app's model, exported on its first use, run on each channel
     as a case of its own when it runs ``per_channel``, the outputs stacked as channels."""
     if clean(params.get("number_of_tta")) or clean(params.get("config_overrides")):
         raise EvaluatorError(
@@ -417,7 +425,11 @@ def _inference(
         names = (group_dest, *(f"{group_dest}_{i}" for i in range(2, len(taken) + 2)))
         nested[key] = nested_exporter(next(name for name in names if name not in taken), params, out)
     step = {"model": nested[key]["id"], "manifest": nested[key]["manifest"]}
-    return step | ({"per_channel": True} if clean(params.get("per_channel")) else {})
+    step |= {"per_channel": True} if clean(params.get("per_channel")) else {}
+    # KonfAI Edge, which resolves no app, reads the nested model from the networks file under the stage's arguments.
+    made = {"file": f"{nested[key]['id']}.onnx", "checkpoint": nested[key].get("checkpoint")}
+    _publish("KonfAIInference", {k: clean(v) for k, v in params.items()}, step | made, _named_class(name))
+    return step
 
 
 def _first_case(dataset: Any, group: str) -> tuple[int, int, int | None]:
@@ -467,9 +479,12 @@ def compile_evaluation(
 
     output, extension = compile_destinations(output, extension)
     root = "Evaluator"
-    with _built(
-        evaluation_file, lambda file: build_evaluate(evaluations_file=file, evaluations_dir=Path(evaluations_dir))
-    ) as (built, resolved):
+    with (
+        _publishing() as (published, declared),
+        _built(
+            evaluation_file, lambda file: build_evaluate(evaluations_file=file, evaluations_dir=Path(evaluations_dir))
+        ) as (built, resolved),
+    ):
         evaluator = cast(Evaluator, built)
         warn_unportable_keys(resolved, root)
         section = (resolved.get(root) or {}).get("Dataset") or {}
@@ -530,6 +545,12 @@ def compile_evaluation(
                         " and the portable runtime counts them over the whole field.",
                         _or_konfai("Name the target None", _EVALUATE),
                     )
+                for criterion, entry, (name, params) in zip(criteria, compiled, bound.items(), strict=True):
+                    if type(criterion).__name__ in PUBLISHED_CRITERIA:
+                        step = {k: v for k, v in entry.items() if k != "key"} | {"name": criterion.get_name()}
+                        step |= {"file": f"{entry['model']}.onnx"} if "model" in entry else {}
+                        bound_params = {k: clean(v) for k, v in (params or {}).items()}
+                        _publish(base_name(name), bound_params, step, type(criterion))
                 metrics.append(
                     {
                         "output": output_group,
@@ -564,6 +585,12 @@ def compile_evaluation(
     from konfai.utils.utils import owned_destination
 
     owned_destination(output).write_text(json.dumps(program, indent=2))
+    if published:
+        write_networks(
+            output,
+            {"stages": published, "defaults": declared}
+            | ({"extension": program["extension"]} if "extension" in program else {}),
+        )
     return program
 
 
