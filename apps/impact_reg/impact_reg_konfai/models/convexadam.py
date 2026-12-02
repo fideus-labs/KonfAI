@@ -38,6 +38,7 @@ runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations b
 import math
 import os
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -579,6 +580,27 @@ class ConvexAdamEngine:
         radius = max(radii, default=0)
         return 2 * radius if stage == "fine" and self._mode == "Jacobian" else radius
 
+    def fitting_region(self, stage: str, region_size: int, size: Sequence[int]) -> int:
+        """The side of the boxes ``stage`` reads the pair by: the largest, from ``region_size`` to the image, whose
+        largest read (a box and its halo, cut at the image, as itk-impact lays the boxes) is no larger than one of
+        ``region_size``. A model with a wide receptive field makes every box read most of the image: one box then
+        reads it once, where boxes of ``region_size`` read it again each, on as much memory. The result does not
+        depend on the boxes."""
+
+        def read(side: int) -> int:
+            halo = self.region_halo(stage, side)
+            return math.prod(
+                max(min(extent, start + side + halo) - max(0, start - halo) for start in range(0, extent, side))
+                for extent in size
+            )
+
+        # ponytail: a box is also the least a step takes when the pooled maps are in files, where a grown one steps
+        # the whole grid at once; a size of its own for the steps needs itk-impact.
+        allowed = read(region_size)
+        return max(
+            side for side in [*range(region_size, max(size), 8), max(size), region_size] if read(side) <= allowed
+        )
+
     def refine_by_regions(
         self,
         fixed: Path,
@@ -612,6 +634,9 @@ class ConvexAdamEngine:
             fixed_mask = moving_mask = None
         require_regions()
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
+        # The pooled maps stay on the device within half its free memory: itk-impact's own rule, which a build without
+        # the CUDA headers cannot apply (it reads no device memory and keeps nothing there). 0 leaves it its default.
+        resident = torch.cuda.mem_get_info(device_index)[0] // 2 if device_index >= 0 else 0
         itk.MultiThreaderBase.SetGlobalDefaultNumberOfThreads(sitk.ProcessObject.GetGlobalDefaultNumberOfThreads())
         readers = []  # ITK images hold their producer weakly: the readers live as long as the filter reads them
 
@@ -676,12 +701,19 @@ class ConvexAdamEngine:
                     shift_field(path, shift)
             return control_grid
 
+        size = [int(v) for v in itk.size(fixed_image)]
+        # Drawn boxes keep their side: an iteration's samples are counted in them.
+        regions = {
+            stage: region_size if samples is not None else self.fitting_region(stage, region_size, size)
+            for stage in set(self._stages)
+        }
         coarse_grid, coarse_stats = None, None
         if "coarse" in self._stages:
             started = time.monotonic()
             coarse = self._new_coarse(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
-            coarse.SetRegionSize(int(region_size))
-            coarse.SetRegionHalo(self.region_halo("coarse", region_size))
+            coarse.SetRegionSize(regions["coarse"])
+            coarse.SetResidentFeatureBudget(int(resident))
+            coarse.SetRegionHalo(self.region_halo("coarse", regions["coarse"]))
             coarse.SetScratchDirectory(str(field.parent))
             coarse_grid = coarse.GetCoarseGridTransform().GetDisplacementField()  # solves, allocating no dense field
             coarse_stats = (time.monotonic() - started, int(coarse.GetBytesRead()))
@@ -691,6 +723,7 @@ class ConvexAdamEngine:
                 control_grid = finish(coarse.GetOutput(), coarse_grid)
                 return RegionRefinement(
                     control_grid=control_grid,
+                    region_size=regions["coarse"],
                     field=field,
                     metric_values=[],
                     bytes_read=coarse_stats[1],
@@ -702,7 +735,7 @@ class ConvexAdamEngine:
                     resident=False,
                     coarse=coarse_stats,
                 )
-        geometry = region_geometry([int(v) for v in itk.size(fixed_image)], self._grid_shrink, region_size)
+        geometry = region_geometry(size, self._grid_shrink, regions["fine"])
         drawn = geometry["regions"]
         if samples is not None:
             # An iteration steps the boxes it draws, anew at each one, as elastix steps on the points it draws; a box
@@ -720,9 +753,10 @@ class ConvexAdamEngine:
             readers.append(fine)  # its grid, which the next stage reads, may lie in its files
             if grid is not None:
                 fine.SetInitialDisplacementField(grid)  # read as its dense field, whatever its grid
-            fine.SetRegionSize(int(region_size))
+            fine.SetRegionSize(regions["fine"])
+            fine.SetResidentFeatureBudget(int(resident))
             fine.SetScratchDirectory(str(scratch))
-            fine.SetRegionHalo(self.region_halo("fine", region_size))
+            fine.SetRegionHalo(self.region_halo("fine", regions["fine"]))
             fine.SetRegionsPerIteration(0 if drawn == geometry["regions"] else drawn)
             fine.SetNumberOfIterations(math.ceil(int(epochs) * geometry["regions"] / drawn))
             grid = fine.GetControlGridTransform().GetDisplacementField()  # solves, allocating no dense field
@@ -733,6 +767,7 @@ class ConvexAdamEngine:
             torch.cuda.synchronize(device_index)
         return RegionRefinement(
             control_grid,
+            regions["fine"],
             field,
             values,
             bytes_read,
@@ -920,6 +955,8 @@ class RegionRefinement:
     dense field file, and what the run measured."""
 
     control_grid: Path
+    #: The side of the fine stage's boxes (``fitting_region``).
+    region_size: int
     field: Path
     metric_values: list[float]
     bytes_read: int

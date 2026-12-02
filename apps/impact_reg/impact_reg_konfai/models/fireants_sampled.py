@@ -81,8 +81,7 @@ from ..ooc import (
 def _box_to_global(start: Sequence[int], stop: Sequence[int], shape: Sequence[int], device, dtype) -> torch.Tensor:
     """The homogeneous map from a box's normalized coordinates to the whole image's, (x, y, z) order: along an axis
     of ``N`` voxels, voxel ``i`` sits at ``-1 + 2 i / (N - 1)``, and the box ``[i0, i1)`` spans ``b = i1 - i0``."""
-    dims = len(shape)
-    matrix = torch.eye(dims + 1, device=device, dtype=dtype)
+    matrix = np.eye(len(shape) + 1)  # filled on the host: one copy to the device, not a launch an entry
     for axis, (i0, i1, extent) in enumerate(zip(reversed(start), reversed(stop), reversed(shape), strict=True)):
         b = i1 - i0
         if extent > 1:
@@ -90,8 +89,7 @@ def _box_to_global(start: Sequence[int], stop: Sequence[int], shape: Sequence[in
             matrix[axis, -1] = -1.0 + (2 * i0 + b - 1) / (extent - 1)
         else:
             matrix[axis, axis] = 0.0
-            matrix[axis, -1] = 0.0
-    return matrix
+    return torch.as_tensor(matrix, dtype=dtype, device=device)
 
 
 def _box_coordinates(low: Sequence[int], high: Sequence[int], shape: Sequence[int], device, dtype) -> torch.Tensor:
@@ -181,17 +179,19 @@ def _joint_counts(
         from fireants.losses.maskedutils import get_tensors_and_mask
 
         moved, fixed, mask = get_tensors_and_mask(moved, fixed, loss.mask_mode)
-        mask = (mask.flatten(1) >= 0.5).to(moved.dtype)
+        mask = mask.flatten(1) >= 0.5
     if region is not None:
-        held = (region.flatten(1) >= 0.5).to(moved.dtype)
-        mask = held if mask is None else mask * held
-    largest = max(moved.max(), fixed.max())
+        held = region.flatten(1) >= 0.5
+        mask = held if mask is None else mask & held
+    largest = max(moved.max(), fixed.max())  # over the packet, whatever voxels a call counts
+    if mask is not None:  # the points counted alone, as FireANTs' masked loss takes them: the windows cost a point
+        moved, fixed = (values.transpose(0, 1)[:, mask][None] for values in (moved, fixed))
+    if moved.numel() == 0:
+        return torch.zeros((loss.num_bins, loss.num_bins), device=moved.device), 0.0
     if largest > 1:
         moved, fixed = moved / largest, fixed / largest
     moved_weight, _, fixed_weight, _ = loss.parzen_windowing(moved, fixed)
     counted = float(moved_weight.shape[0] * moved_weight.shape[1])
-    if mask is not None:
-        moved_weight, counted = moved_weight * mask[:, :, None], float(mask.sum())
     return torch.bmm(moved_weight.permute(0, 2, 1), fixed_weight.to(moved_weight)).sum(0), counted
 
 
