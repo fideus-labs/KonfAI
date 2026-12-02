@@ -1197,7 +1197,6 @@ class _SampledRun:
     quiet: bool
     region_size: int
     samples: int | None
-    epochs: int | None
     output_group: str
     cases: list[str]
     # Each case's view of its fixed and moving image (``native.AxisMap.to_lps``): the twins, and ``headers``, are the
@@ -1434,7 +1433,6 @@ class ImpactRegKonfAIApp:
         out_of_core: str = "auto",
         region_size: int = 64,
         samples: int | None = None,
-        epochs: int | None = None,
     ) -> None:
         """Register every case with the selected presets and ensemble their DVFs.
 
@@ -1459,9 +1457,8 @@ class ImpactRegKonfAIApp:
         ``out_of_core`` "sampled" is the second strategy: a pair over the budget registers at native resolution in
         one pass, never resampled and never held whole, its engine scoring a random subset of it at every iteration
         (``_register_sampled``). ``samples`` is how many an iteration draws, anew at each one, which its memory and
-        its time follow: elastix that many points, its images mapped from files; ConvexAdam and FireANTs that many
-        voxels, in random boxes of ``region_size`` voxels at most, a box of their deformable stages stepping
-        ``epochs`` times on average (the stage's iterations when unset). A pair the device holds whole runs as it
+        its time follow: elastix that many points, its images mapped from files; ConvexAdam that many cells of its control
+        grid, FireANTs that many voxels, over the preset's iterations. A pair the device holds whole runs as it
         does.
 
         ``fields_only`` writes the transforms and stops there. The moved image is derived FROM the
@@ -1607,7 +1604,6 @@ class ImpactRegKonfAIApp:
                         overrides[preset],
                         region_size,
                         samples,
-                        epochs,
                         copies.get(preset, 0),
                     )
                     if not rest:
@@ -1981,7 +1977,6 @@ class ImpactRegKonfAIApp:
         config_overrides: dict[str, list[str]],
         region_size: int,
         samples: int | None,
-        epochs: int | None,
         tta: int = 0,
     ) -> tuple[str, dict[str, Path]]:
         """One preset on pairs too large for the device by the second out-of-core strategy (``--out-of-core
@@ -2055,7 +2050,6 @@ class ImpactRegKonfAIApp:
             quiet,
             region_size,
             samples,
-            epochs,
             _config_output_group(config),
             cases,
             maps,
@@ -2103,7 +2097,6 @@ class ImpactRegKonfAIApp:
         config_overrides: dict[str, list[str]],
         region_size: int,
         samples: int | None,
-        epochs: int | None,
         tta: int = 0,
     ) -> tuple[str, dict[str, Path]]:
         """``_register_sampled`` on the konfai-apps server ``--host`` names, by its runner ``impact_reg_sampled``
@@ -2116,7 +2109,7 @@ class ImpactRegKonfAIApp:
         names = [group for group in ("Fixed", "Moving", "FixedMask", "MovingMask") if inputs.get(group)]
         args = [f"groups={','.join(names)}", f"region_size={region_size}"]
         args += [f"set={override}" for override in config_overrides["global"]]
-        args += [f"{name}={value}" for name, value in (("samples", samples), ("epochs", epochs)) if value is not None]
+        args += [f"samples={samples}"] if samples is not None else []
         args += [f"tta={tta}"] if tta else []
         args += [f"seed={self._seed}"] if self._seed is not None else []
         out = work / _workspace(f"{preset}_remote")
@@ -2290,26 +2283,26 @@ class ImpactRegKonfAIApp:
         engine = engine_of(run.config, RegistrationNet, LevelSpec)
         engine.check_gradients()
         require_regions()  # before any twin is written
+        if run.samples is not None:  # a draw's refusals too (an LNCC, a model with no receptive field)
+            configured = engine._voxel_sampling
+            engine._draw(0.5)
+            engine._draw(configured)
         if not engine._deformable_masked:  # no stage reads the masks, which ConvexAdam drops on the whole pair too
             inputs = {group: units for group, units in run.inputs.items() if not group.endswith("Mask")}
             run = dataclasses.replace(run, inputs=inputs)
         # The stage's iterations are ConvexAdam's, one step fewer: it returns the field its last iteration evaluates.
-        visits = int(run.epochs) if run.epochs else max(engine._iterations - 1, 0)
-        # With ``--samples``, an iteration draws that many voxels, in boxes that hold no more.
-        samples = run.samples
+        iterations = max(engine._iterations - 1, 0)
         fields_root = run.work / _workspace(f"{run.preset}_fields")
         fields: dict[str, Path] = {}
         compact: dict[str, list[Path]] = {}
         # The stages read the images as they are, as ConvexAdam does.
-        for index, case, native, masks, _ in self._native_twins(run, fields, chunked=True, clipped=False):
+        for index, case, native, masks, inside in self._native_twins(run, fields, chunked=True, clipped=False):
             size = [int(extent) for extent in run.headers[index]["Fixed"][0][1:]][::-1]
             volume, plane = native, self._plane_twins(native, masks)
             if plane is not None:
                 _, _, native, masks = plane
                 size = [int(extent) for extent in open_twin(native["Fixed"]).array.shape][::-1]
             region_size = run.region_size
-            if samples is not None:  # boxes that hold no more than an iteration draws, in the pair's dimension
-                region_size = min(region_size, max(8, round(samples ** (1 / len(size)))))
             grid_shrink = engine._grid_shrink
             geometry = region_geometry(size, grid_shrink, region_size)
             if not run.quiet and "fine" not in engine._stages:
@@ -2321,16 +2314,11 @@ class ImpactRegKonfAIApp:
             elif not run.quiet:
                 cells = math.prod(geometry["cells"])
                 schedule = (
-                    f"one pass over the boxes pools the features to the control grid, then {visits} iterations on"
-                    " them, on the device where they fit and from files of the workspace otherwise"
+                    f"one pass over the boxes pools the features to the control grid, then {iterations} iterations"
+                    " on them, on the device where they fit and from files of the workspace otherwise"
                 )
-                if samples is not None:
-                    schedule = (
-                        "one pass over the boxes pools the features to the control grid, on the device where they fit"
-                        " and in files of the workspace otherwise;"
-                        f" an iteration then steps the boxes it draws, {samples:,} voxels of them, each box"
-                        f" {visits} times on average"
-                    )
+                if run.samples is not None:
+                    schedule += f", each reading {run.samples:,} points drawn anew, every cell stepping"
                 start = (
                     "from the coarse stage's field, computed by regions too"
                     if "coarse" in engine._stages
@@ -2340,7 +2328,7 @@ class ImpactRegKonfAIApp:
                     centres = "of mass" if engine._moments_init == "com" else "of the frames"
                     start += f", the moving image first translated by the centres {centres}"
                 print(
-                    f"[ImpactReg] {run.preset} {case}: fine stage by random boxes (itk-impact ImpactFineRegistration) on"
+                    f"[ImpactReg] {run.preset} {case}: fine stage by regions (itk-impact ImpactFineRegistration) on"
                     f" {' x '.join(map(str, size))} native voxels, {start}: control grid every"
                     f" {grid_shrink} voxels ({cells:,} cells, about"
                     f" {cells * len(size) * 4 * 5 / 2**20:,.0f} MiB on the device), boxes of {region_size} voxels"
@@ -2355,9 +2343,9 @@ class ImpactRegKonfAIApp:
                 *masks,
                 run.device_index,
                 region_size,
-                visits,
                 fields[case] if plane is None else _plane_field(fields[case]),
-                samples=samples,
+                samples=run.samples,
+                inside=inside,
             )
             compact[case] = [result.control_grid]
             if plane is not None:  # a plane's transform is written as its field, as a plane registered whole
@@ -2537,7 +2525,6 @@ class ImpactRegKonfAIApp:
                 fields[case],
                 run.region_size,
                 run.samples,
-                run.epochs,
             )
             shutil.rmtree(out / "warps", ignore_errors=True)
             seconds = time.perf_counter() - start

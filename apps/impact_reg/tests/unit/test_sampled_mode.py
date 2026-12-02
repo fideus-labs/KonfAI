@@ -380,7 +380,7 @@ def test_sampled_convexadam_registers_a_volume_one_voxel_thick_as_its_plane(
         def check_gradients(self) -> None:
             pass
 
-        def refine_by_regions(self, fixed, moving, fixed_mask, moving_mask, device, region_size, visits, field, **_):
+        def refine_by_regions(self, fixed, moving, fixed_mask, moving_mask, device, region_size, field, **_):
             seen.update(
                 fixed=fixed.suffix, size=open_twin(fixed).array.shape, spacing=open_twin(fixed).geometry.GetSpacing()
             )
@@ -390,7 +390,7 @@ def test_sampled_convexadam_registers_a_volume_one_voxel_thick_as_its_plane(
             grid = field.with_name("grid.mha")
             grid.write_bytes(b"")
             return SimpleNamespace(
-                control_grid=grid, region_size=16, resident=True, iterations=visits, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, regions=1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 
@@ -571,13 +571,13 @@ def test_sampled_convexadam_stages_no_mask_its_stages_do_not_read(
         def check_gradients(self) -> None:
             pass
 
-        def refine_by_regions(self, fixed, moving, fixed_mask, moving_mask, device, region_size, visits, field, **_):
+        def refine_by_regions(self, fixed, moving, fixed_mask, moving_mask, device, region_size, field, **_):
             registered.append((fixed_mask, moving_mask))
             grid = field.with_name("grid.mha")
             for path in (field, grid):
                 field_map(path, open_twin(fixed)).flush()
             return SimpleNamespace(
-                control_grid=grid, region_size=16, resident=True, iterations=visits, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, regions=1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 
@@ -1010,8 +1010,8 @@ def test_sampled_mode_runs_the_region_stage_on_a_pair_over_the_budget(presets: P
     app = reg.ImpactRegKonfAIApp()
     seen = {}
 
-    def sampled(preset, inputs, headers, cases, work, gpu, cpu, quiet, overrides, region, samples, epochs, tta):
-        seen.update(preset=preset, region=region, samples=samples, epochs=epochs, gpu=gpu)
+    def sampled(preset, inputs, headers, cases, work, gpu, cpu, quiet, overrides, region, samples, tta):
+        seen.update(preset=preset, region=region, samples=samples, gpu=gpu)
         out = Path(work) / preset / "P000"
         out.mkdir(parents=True)
         reference = sitk.ReadImage(str(fixed))
@@ -1031,10 +1031,9 @@ def test_sampled_mode_runs_the_region_stage_on_a_pair_over_the_budget(presets: P
         max_voxels=100,
         region_size=32,
         samples=3,
-        epochs=5,
         fields_only=True,
     )
-    assert seen == {"preset": "Convex", "region": 32, "samples": 3, "epochs": 5, "gpu": []}
+    assert seen == {"preset": "Convex", "region": 32, "samples": 3, "gpu": []}
     assert (tmp_path / "out" / "P000" / "DVF.mha").exists()
 
 

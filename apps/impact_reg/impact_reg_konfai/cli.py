@@ -221,18 +221,10 @@ convention): resampling the moving image through it gives Moved.""",
         dest="samples",
         type=at_least(1),
         default=None,
-        help="Samples an iteration of the sampled mode draws, anew at each one: an iteration's memory and time follow "
-        "them, not the image, so that a smaller number registers a larger pair on a smaller machine. A sample is a "
-        "centre: what is read is each centre with what the loss or the model reads around it (its field of view). "
-        "elastix draws that many points; ConvexAdam and FireANTs that many voxels in whole random boxes (one box at "
-        "least, 8 voxels a side at least), whose centres share what they read. Default: what the device holds (ConvexAdam and FireANTs then step every box at every "
-        "iteration, as on the whole pair), what its preset says for elastix.",
-    )
-    reg.add_argument(
-        "--epochs",
-        type=at_least(1),
-        default=None,
-        help="Visits of every box in the sampled mode (default: the stage's iterations).",
+        help="Points the similarity of the sampled mode reads at every iteration, drawn anew at each one, over the "
+        "preset's iterations, as elastix's metric does: elastix draws that many points; ConvexAdam that many cells of "
+        "its control grid (voxels in Jacobian mode), every cell stepping; FireANTs that many voxels, every voxel "
+        "stepping. Default: every point, the whole run's iterations.",
     )
     reg.add_argument(
         "--fields-only",
@@ -485,7 +477,6 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
             out_of_core=args.out_of_core,
             region_size=args.region_size,
             samples=args.samples,
-            epochs=args.epochs,
         )
 
     elif args.command == "eval":

@@ -59,6 +59,22 @@ def _engine(**overrides) -> fireants.FireANTsEngine:
     return fireants.FireANTsEngine(**{**settings, **overrides})
 
 
+def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -> None:
+    # --samples draws points, where an LNCC has no window: refused before anything runs, the linear stages included.
+    paths = []
+    for name in ("fixed", "moving"):
+        paths.append(tmp_path / f"{name}.mha")
+        sitk.WriteImage(sitk.Cast(_volume(), sitk.sitkFloat32), str(paths[-1]))
+    engine = _engine(
+        deformable_method="greedy",
+        deformable_metric="impact",
+        impact_levels=[[fireants.ModelSpec(ref="model.pt", distance="LNCC")]],
+    )
+    with pytest.raises(ValueError, match="LNCC"):
+        engine.register_sampled(*paths, None, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
+    assert not (tmp_path / "scratch").exists()
+
+
 def test_an_affine_is_the_linear_stages_result() -> None:
     # Linear stages alone: the native form is the linear transform itself, in place of its field.
     image = _volume()
