@@ -1,4 +1,5 @@
-# Copyright (c) 2026 Valentin Boussot
+# Copyright (c) 2025-2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 # SPDX-License-Identifier: Apache-2.0
 
 """Real Gloo reductions and updates across single and nested accumulation windows."""
