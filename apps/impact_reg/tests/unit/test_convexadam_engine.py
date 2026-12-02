@@ -314,6 +314,27 @@ def _box_model(tmp_path: Path) -> str:
     return _saved(torch.jit.script(Box()), tmp_path / "box")
 
 
+def _twins(root: Path, fixed: sitk.Image, moving: sitk.Image) -> list[Path]:
+    """The pair as the region route reads it: the HDF5 twins of its staged images, under ``root``."""
+    from impact_reg_konfai import impact_reg as reg
+    from impact_reg_konfai.native import write_twin
+    from konfai.utils.dataset import Dataset
+
+    twins = []
+    for name, image in (("Fixed", fixed), ("Moving", moving)):
+        sitk.WriteImage(image, str(root / f"{name}.mha"))
+        path, _, backend = reg._stage_group(root / "stage", name, {"P000": root / f"{name}.mha"}).rpartition(":")
+        twins.append(write_twin(Dataset(path, backend), name, "P000", root / f"{name}.h5", dtype="float32"))
+    return twins
+
+
+def _voxelwise(engine) -> None:
+    """Every model of ``engine`` read voxel by voxel: no halo around a box."""
+    for stage_models in engine._feature_models.values():
+        for model in stage_models:
+            model.fov = [1]
+
+
 def _body(image: sitk.Image) -> sitk.Image:
     """The phantom's body (over 500 once 1000 is added, air at 0), as the label 3: a label map, not a 0/1 mask."""
     return sitk.Cast(image > 500, sitk.sitkUInt8) * 3
@@ -538,9 +559,6 @@ def test_the_region_route_starts_from_the_translation_between_the_centres_too(tm
     # By regions the moving twin streams from its file: its origin moves on the way, and the translation goes into
     # the dense field and the control grid written to files. A shifted pair is then the pair placed, plus the shift.
     import itk
-    from impact_reg_konfai import impact_reg as reg
-    from impact_reg_konfai.native import write_twin
-    from konfai.utils.dataset import Dataset
 
     if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
         convexadam._fine_registration_type().New(), "SetRegionSize"
@@ -554,15 +572,9 @@ def test_the_region_route_starts_from_the_translation_between_the_centres_too(tm
         case.mkdir()
         moving = sitk.Image(fixed)
         moving.SetOrigin([float(v) for v in np.add(fixed.GetOrigin(), shift)])
-        twins = []
-        for name, image in (("Fixed", fixed), ("Moving", moving)):
-            sitk.WriteImage(image, str(case / f"{name}.mha"))
-            root, _, backend = reg._stage_group(case / "stage", name, {"P000": case / f"{name}.mha"}).rpartition(":")
-            twins.append(write_twin(Dataset(root, backend), name, "P000", case / f"{name}.h5", dtype="float32"))
+        twins = _twins(case, fixed, moving)
         engine = _net(tmp_path, models=models, grid_spacing=2, displacement_half_width=2, moments_init=moments_init)
-        for stage_models in engine["Registration"]._engine._feature_models.values():
-            for model in stage_models:
-                model.fov = [1]  # voxel by voxel: no halo around a box
+        _voxelwise(engine["Registration"]._engine)
         result = engine["Registration"]._engine.refine_by_regions(*twins, None, None, -1, 16, 3, case / "DVF.mha")
         return tuple(sitk.GetArrayFromImage(sitk.ReadImage(str(path))) for path in (result.field, result.control_grid))
 
@@ -585,9 +597,6 @@ def test_the_coarse_stage_alone_writes_by_regions_the_field_of_the_whole_run(tmp
     # interpolated from its grid for each region the writer asks, is the whole run's, a model's regions read with
     # half its receptive field around them, a quarter of a region for a model said to see whole images.
     import itk
-    from impact_reg_konfai import impact_reg as reg
-    from impact_reg_konfai.native import write_twin
-    from konfai.utils.dataset import Dataset
 
     if not hasattr(itk, "ImpactCoarseRegistration") or not hasattr(
         convexadam._coarse_registration_type().New(), "SetRegionSize"
@@ -602,13 +611,7 @@ def test_the_coarse_stage_alone_writes_by_regions_the_field_of_the_whole_run(tmp
     for stage_models in engine._feature_models.values():
         for model in stage_models:
             model.fov = None if fov is None else [fov]
-    twins = []
-    for name, image in (("Fixed", fixed), ("Moving", moving)):
-        sitk.WriteImage(image, str(tmp_path / f"{name}.mha"))
-        root, _, backend = reg._stage_group(tmp_path / "stage", name, {"P000": tmp_path / f"{name}.mha"}).rpartition(
-            ":"
-        )
-        twins.append(write_twin(Dataset(root, backend), name, "P000", tmp_path / f"{name}.h5", dtype="float32"))
+    twins = _twins(tmp_path, fixed, moving)
 
     # A field named as the control grid is (an output group may be ControlGrid) keeps its own file.
     result = engine.refine_by_regions(*twins, None, None, -1, 16, 3, tmp_path / "ControlGrid.mha")
@@ -624,9 +627,6 @@ def test_every_fine_stage_runs_by_regions_as_it_runs_whole(tmp_path: Path, plane
     # A chain of two fine stages refines twice by regions, the second from the first's grid, as it does whole, on a
     # volume and on a plane.
     import itk
-    from impact_reg_konfai import impact_reg as reg
-    from impact_reg_konfai.native import write_twin
-    from konfai.utils.dataset import Dataset
 
     if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
         convexadam._fine_registration_type().New(), "SetRegionSize"
@@ -637,19 +637,46 @@ def test_every_fine_stage_runs_by_regions_as_it_runs_whole(tmp_path: Path, plane
         fixed, moving = fixed[:, :, 16], (_ct_phantom((4.0, -3.0, 0.0)) + 1000.0)[:, :, 16]
     models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="L1")}
     engine = _net(tmp_path, models=models, iterations=4, stages=["fine", "fine"])["Registration"]._engine
-    for stage_models in engine._feature_models.values():
-        for model in stage_models:
-            model.fov = [1]  # voxel by voxel: no halo around a box
-    twins = []
-    for name, image in (("Fixed", fixed), ("Moving", moving)):
-        sitk.WriteImage(image, str(tmp_path / f"{name}.mha"))
-        root, _, backend = reg._stage_group(tmp_path / "stage", name, {"P000": tmp_path / f"{name}.mha"}).rpartition(
-            ":"
-        )
-        twins.append(write_twin(Dataset(root, backend), name, "P000", tmp_path / f"{name}.h5", dtype="float32"))
+    _voxelwise(engine)
+    twins = _twins(tmp_path, fixed, moving)
 
     result = engine.refine_by_regions(*twins, None, None, -1, 16, 3, tmp_path / "DVF.mha")
 
     by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(result.field))), -1, 0)
     assert result.iterations == 2 * 3
     assert np.allclose(by_regions, engine.register(fixed, moving, -1), atol=1e-3)
+
+
+@pytest.mark.gpu
+@pytest.mark.slow  # the engine loads ITK's modules
+def test_boxes_whose_halo_spans_the_image_grow_to_it(tmp_path: Path) -> None:
+    # A receptive field of 61 voxels: a box of 16 already reads a 40^3 image whole, which one box then reads once; on
+    # a large image a larger box would read more, and the boxes keep their side.
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="L1")}
+    engine = _net(tmp_path, models=models, iterations=4, stages=["fine"])["Registration"]._engine
+    for model in engine._feature_models["fine"]:
+        model.fov = [61]
+    assert engine.fitting_region("fine", 16, [40, 36, 44]) == 44
+    assert engine.fitting_region("fine", 16, [400, 400, 400]) == 16
+    # Boxes of 16 read 62 voxels an axis at most, as boxes of 32 do, cut at the image; a box of 64 reads all 64.
+    assert engine.fitting_region("fine", 16, [64, 64, 64]) == 32
+
+
+def test_the_region_route_keeps_its_pooled_maps_on_a_device_that_holds_them(tmp_path: Path) -> None:
+    # Maps of a few kilobytes stay on the device, whatever the installed itk-impact reads of the device's memory.
+    import itk
+
+    if not torch.cuda.is_available():
+        pytest.skip("no CUDA device")
+    if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
+        convexadam._fine_registration_type().New(), "SetRegionSize"
+    ):
+        pytest.skip("itk-impact 0.2 is not installed")
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="L1")}
+    engine = _net(tmp_path, models=models, iterations=4, stages=["fine"])["Registration"]._engine
+    _voxelwise(engine)
+    twins = _twins(tmp_path, _ct_phantom() + 1000.0, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0)
+
+    result = engine.refine_by_regions(*twins, None, None, 0, 16, 3, tmp_path / "DVF.mha")
+
+    assert result.resident
