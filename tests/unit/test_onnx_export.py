@@ -294,6 +294,45 @@ def test_a_window_is_left_free_in_the_multiples_its_network_takes(tmp_path):
     assert "free" not in fixed and fixed["patch"]["size"] == [8, 8, 8]
 
 
+class _TwoHeads(torch.nn.Module):  # two heads of the window's extent, and one of half of it
+    def __init__(self) -> None:
+        super().__init__()
+        self.a = torch.nn.Conv3d(1, 2, 3, padding=1)
+        self.b = torch.nn.Conv3d(1, 3, 1)
+
+    def named_forward(self, x):
+        yield "a", self.a(x)
+        yield "b", self.b(x).tanh()
+        yield "low", torch.nn.functional.avg_pool3d(x, 2)
+
+
+def test_several_heads_export_as_one_graph_that_gives_each(tmp_path):
+    # One forward gives every head, each an output of its own, as konfai's prediction takes each of its outputs from one
+    # forward; a head off the window's extent is assembled on no window and is refused by name.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import export_to_onnx
+    from konfai.utils.errors import PredictorError
+
+    model, example = _TwoHeads().eval(), torch.randn(1, 1, 8, 8, 8)
+    path, manifest = export_to_onnx(model, tmp_path / "two", example, ["a", "b"], free_window=True)
+    assert [(o["name"], o["module"], o["channels"]) for o in manifest["outputs"]] == [
+        ("output_0", "a", 2),
+        ("output_1", "b", 3),
+    ]
+    assert manifest["output"]["channels"] == 2 and manifest["output_module"] == ["a", "b"]
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = torch.randn(1, 1, 6, 10, 12)  # another window: each head as torch gives it
+    got = session.run(None, {"input": x.numpy()})
+    with torch.no_grad():
+        want = dict(model.named_forward(x))
+    for value, head in zip(got, ["a", "b"], strict=True):
+        np.testing.assert_allclose(value, want[head].numpy(), atol=1e-5)
+    with pytest.raises(PredictorError, match="extent"):
+        export_to_onnx(model, tmp_path / "low", example, ["a", "low"])
+
+
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):
     # A graph that fails its check is never written over the bundle's: the manifest beside it still names a graph
     # that passed.
