@@ -855,7 +855,7 @@ def _check_space(work: Path, headers: list[dict[str, _Header]], presets: list[st
     tiles' field, the global field on the native grid and their sum at once. With ``sampled``, the twins too
     (``_native_twins``): a byte a voxel of every case's masks, on their image's grid, and four a voxel of the
     largest case's images; and for FireANTs the warps of its deformable stage, where they live in files: forward and
-    reverse, each with its two Adam moments (72 bytes a fixed voxel), and an eighth more while a
+    reverse, each with its two Adam moments and the bands its steps copy (96 bytes a fixed voxel at most), and an eighth more while a
     scale's generation stands beside the next one's."""
     count = len(presets)
     need = sum(math.prod(case["Fixed"][0][1:]) for case in headers) * (24 * (count + (count > 1)) + 40)
@@ -864,7 +864,7 @@ def _check_space(work: Path, headers: list[dict[str, _Header]], presets: list[st
         need += sum(size for case in sizes for group, size in case.items() if group.endswith("Mask"))
         need += max(4 * (case["Fixed"] + case["Moving"]) for case in sizes)
         if any(split_preset(preset)[0] == "FireANTs" for preset in presets):
-            need += max(81 * case["Fixed"] for case in sizes)
+            need += max(108 * case["Fixed"] for case in sizes)
     free = shutil.disk_usage(work).free
     if free < need:
         print(

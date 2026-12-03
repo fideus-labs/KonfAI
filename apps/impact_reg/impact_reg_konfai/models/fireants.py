@@ -255,13 +255,20 @@ def _fused_cc(device: str, kernel: int) -> bool:
             for loss in (LocalNormalizedCrossCorrelationLoss, FusedLocalNormalizedCrossCorrelationLoss):
                 values = moved.clone().requires_grad_()
                 exact = {"use_ants_gradient": False} if loss is FusedLocalNormalizedCrossCorrelationLoss else {}
-                loss(spatial_dims=3, kernel_size=kernel, **exact)(values, fixed).backward()
+                try:
+                    loss(spatial_dims=3, kernel_size=kernel, **exact)(values, fixed).backward()
+                except RuntimeError as error:  # fused operations built for another device, say
+                    if loss is LocalNormalizedCrossCorrelationLoss:
+                        raise
+                    reason = f"its fused operations fail ({error})"
+                    break
                 gradients.append(values.grad)
             # Their windows' sums differ by rounding (a few thousandths); FireANTs' scaled gradient by a factor of 125
             # or more, ANTs' approximation of it by half.
-            if (gradients[1] - gradients[0]).abs().max() <= 0.05 * gradients[0].abs().max():
-                return True
-            reason = "this FireANTs scales its gradient (rohitrango/FireANTs#117)"
+            if len(gradients) == 2:
+                if (gradients[1] - gradients[0]).abs().max() <= 0.05 * gradients[0].abs().max():
+                    return True
+                reason = "this FireANTs scales its gradient (rohitrango/FireANTs#117)"
     print(f"[FireANTs] deformable_metric 'fusedcc' runs as 'cc': {reason}.", flush=True)
     return False
 
@@ -1740,9 +1747,7 @@ class FireANTsEngine:
                         feature_loss._masked = deformable_masked  # this registration's masks, not the last one's
                         custom_loss = feature_loss
                     else:
-                        loss_type = (
-                            f"masked_{self._loss_metric(device)}" if deformable_masked else self._loss_metric(device)
-                        )
+                        loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(device)
                 restarts = 0
 
                 def run() -> sitk.Image:
@@ -2016,7 +2021,7 @@ class FireANTsEngine:
                     except MeasureError:
                         loss_halo = max(loss_halo, box // 2)
         else:
-            loss_type = f"masked_{self._loss_metric(device)}" if deformable_masked else self._loss_metric(device)
+            loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(device)
         deformable_started = time.perf_counter()
         iterations = list(self._deformable_iterations)
 
