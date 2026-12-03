@@ -466,6 +466,13 @@ def execute_distributed_object(
     cpu_workers = 1 if cpu is None else int(cpu)
     if cpu_workers < 1:
         raise ConfigError(f"cpu={cpu!r} is not a rank count.", "Pass cpu=1 or more (the CLI refuses it the same way).")
+    if gpu_ids and torch.version.cuda is None and torch.version.hip is None:
+        raise ConfigError(
+            f"GPU {gpu_ids} was asked for, and this torch ({torch.__version__}) is built without CUDA.",
+            "Replace it with a CUDA build (PyPI's Windows wheel has none:"
+            " pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128),"
+            " or run on CPU without --gpu.",
+        )
     if tensorboard and shutil.which("tensorboard") is None:
         raise ConfigError(
             "TensorBoard was asked for (-tb), and no 'tensorboard' executable is on PATH.",

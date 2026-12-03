@@ -29,7 +29,7 @@ leaves the file as you wrote it ({doc}`../config_guide/index`).
 | --- | --- |
 | `-c`, `--config` | The YAML file. |
 | `-y`, `--overwrite` | Overwrite existing outputs without asking. Under `TRANSFORM` and `PREDICTION`, recompute cases that are already written. Without it, `PREDICTION` skips them, and refuses a `Prediction.yml` or checkpoints other than the ones they were written with. |
-| `--gpu` | GPU ids (`--gpu 0 1`). Without it, the run is on the CPU. |
+| `--gpu` | GPU ids (`--gpu 0 1`), which need a torch built for the GPU (CUDA or ROCm). Without it, the run is on the CPU. |
 | `--cpu` | Number of CPU processes when no `--gpu` is given. Under `TRANSFORM`, the number of processes sharing the cases. |
 | `-q`, `--quiet` | Less console output. |
 | `-tb`, `--tensorboard` | Start TensorBoard on `127.0.0.1` (needs the `tensorboard` extra). Not for `EVALUATION` or `TRANSFORM`. |
