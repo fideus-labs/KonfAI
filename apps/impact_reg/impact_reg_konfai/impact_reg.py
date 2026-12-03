@@ -2344,7 +2344,7 @@ class ImpactRegKonfAIApp:
                     f" {' x '.join(map(str, size))} native voxels, {start}: control grid every"
                     f" {grid_shrink} voxels ({cells:,} cells, about"
                     f" {cells * len(size) * 4 * 5 / 2**20:,.0f} MiB on the device), boxes of {region_size} voxels"
-                    f" ({geometry['regions']} boxes) read with their halo from HDF5 chunks; {schedule}.",
+                    f" at least read with their halo from HDF5 chunks; {schedule}.",
                     flush=True,
                 )
             fields[case] = fields_root / case / f"{run.output_group}.mha"
@@ -2367,6 +2367,7 @@ class ImpactRegKonfAIApp:
                 "resident_features": result.resident,
                 "iterations": result.iterations,
                 "regions": result.regions,
+                "region_size": result.region_size,
                 "bytes_read": result.bytes_read,
                 "streamed": {"fixed": result.streamed[0], "moving": result.streamed[1]},
                 "seconds": round(result.seconds, 1),
@@ -2394,7 +2395,8 @@ class ImpactRegKonfAIApp:
                         else ""
                     )
                     print(
-                        f"[ImpactReg] {run.preset} {case}: {route}, {result.iterations:,} iterations in"
+                        f"[ImpactReg] {run.preset} {case}: {route}, boxes of {result.region_size} voxels,"
+                        f" {result.iterations:,} iterations in"
                         f" {_duration(result.seconds)},"
                         f" {result.bytes_read / 2**30:.2f} GiB read {streamed}, device peak"
                         f" {(result.device_peak_bytes or 0) / 2**20:,.0f} MiB{loss}.",
