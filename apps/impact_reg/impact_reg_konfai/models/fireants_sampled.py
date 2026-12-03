@@ -669,7 +669,7 @@ class _Warp:
         paths: dict[str, Path] = {}  # the new generation's files: the old ones stay owned until it is whole
         self.generation += 1
         try:
-            for kind in self.KINDS:
+            for kind in [kind for kind in self.KINDS if kind in self.arrays]:
                 array = self.arrays[kind]
                 if self.resident and resident:
                     self.arrays[kind] = resized(array[None], grid)[0]
@@ -688,9 +688,19 @@ class _Warp:
         previous, self.paths = self.paths, paths
         self.resident, self.host = resident, host
         try:
-            self._new("next", grid)
+            if "mean" in self.arrays:  # still optimised
+                self._new("next", grid)
         finally:  # the old generation is no longer in ``paths``: close() would not find it
             for path in previous.values():
+                path.unlink(missing_ok=True)
+
+    def settle(self) -> None:
+        """The warp alone from now on: its moments and the warp it stepped to let go, their files deleted, once the
+        optimisation is over (a warp read through, or resized, holds them no more)."""
+        for kind in ("mean", "square", "next"):
+            self.arrays.pop(kind, None)
+            path = self.paths.pop(kind, None)
+            if path is not None:
                 path.unlink(missing_ok=True)
 
     def swap(self) -> None:
@@ -1687,6 +1697,7 @@ def sampled_deformable_class():
                         reference.close()
             finally:
                 self._warps, self._lr, self._warp_gaussians, self._step_halo = saved
+            inverse.settle()
             inverse.resize(full, *self._placement(full, 1, measured=False))  # a last scale coarser than the image
             return inverse
 
@@ -1702,6 +1713,8 @@ def sampled_deformable_class():
             fixed_t2p = self.fixed_images.get_torch2phy().to(self.dtype)[0]
             moving_t2p = self.moving_images.get_torch2phy().to(self.dtype)[0]
             linear = moving_t2p @ self._matrix() - fixed_t2p
+            for warp in self._warps.values():  # the optimisation is over: the warps alone from now on
+                warp.settle()
             with torch.enable_grad():  # the reverse warp on its own grid, before the forward one goes to the fixed grid
                 inverse = self._inverse(block) if self._symmetric else None
             self._set_grid(grid)
