@@ -44,6 +44,7 @@ import contextlib
 import functools
 import itertools
 import math
+import tempfile
 from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
@@ -632,8 +633,7 @@ class _Warp:
     """A warp of the deformable stage on a level's grid with its Adam moments, channel-first ``[d, *grid]`` (a component
     an axis), read and written by boxes (channel-last, as FireANTs holds a warp): tensors on the device when
     ``resident``, float32 arrays in host memory when ``host``, float32 memmaps in files of ``directory`` otherwise.
-    ``next`` is the warp an iteration steps to, box by box, while every box still reads the iteration's own: ``swap``
-    makes it the warp, ``keep`` the boxes of it a draw stepped."""
+    An iteration steps the warp in place, box by box (``SampledDeformableRegistration._steps``)."""
 
     KINDS = ("warp", "mean", "square")
 
@@ -644,7 +644,7 @@ class _Warp:
         self.host = host
         self.arrays: dict = {}
         self.paths: dict[str, Path] = {}
-        for kind in (*self.KINDS, "next"):
+        for kind in self.KINDS:
             self._new(kind, grid)
 
     def _new(self, kind: str, grid: Sequence[int]) -> None:
@@ -687,27 +687,30 @@ class _Warp:
             raise
         previous, self.paths = self.paths, paths
         self.resident, self.host = resident, host
-        try:
-            if "mean" in self.arrays:  # still optimised
-                self._new("next", grid)
-        finally:  # the old generation is no longer in ``paths``: close() would not find it
-            for path in previous.values():
-                path.unlink(missing_ok=True)
+        for path in previous.values():  # the old generation, no longer in ``paths``: close() would not find it
+            path.unlink(missing_ok=True)
 
     def settle(self) -> None:
-        """The warp alone from now on: its moments and the warp it stepped to let go, their files deleted, once the
-        optimisation is over (a warp read through, or resized, holds them no more)."""
-        for kind in ("mean", "square", "next"):
+        """The warp alone from now on: its moments let go, their files deleted, once the optimisation is over (a warp
+        read through, or resized, holds them no more)."""
+        for kind in ("mean", "square"):
             self.arrays.pop(kind, None)
             path = self.paths.pop(kind, None)
             if path is not None:
                 path.unlink(missing_ok=True)
 
-    def swap(self) -> None:
-        """The stepped warp becomes the warp."""
-        self.arrays["warp"], self.arrays["next"] = self.arrays["next"], self.arrays["warp"]
-        if self.paths:
-            self.paths["warp"], self.paths["next"] = self.paths["next"], self.paths["warp"]
+    def band(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor | np.ndarray:
+        """A copy of the warp over a box, channel-first, where the warp lives: on the device, in host memory, or in
+        a file of ``directory`` that no name holds, gone with the copy."""
+        region = self.arrays["warp"][(slice(None), *(slice(a, b) for a, b in zip(start, stop, strict=True)))]
+        if self.resident:
+            return region.clone()
+        if self.host:
+            return np.array(region)
+        with tempfile.TemporaryFile(dir=self.directory) as handle:
+            copy = np.memmap(handle, dtype=region.dtype, mode="w+", shape=region.shape)
+        copy[...] = region
+        return copy
 
     def read(self, kind: str, start: Sequence[int], stop: Sequence[int], copy: bool = True) -> torch.Tensor:
         """A box of ``kind``, channel-last: a copy, which the caller's in-place steps leave the store without; on the
@@ -1167,12 +1170,12 @@ def sampled_deformable_class():
             self._voxelwise = loss_type in ("mse", "cc")
             if self._voxelwise:
                 self.loss_fn.reduction = "none"
-            # Three quarters of the device's free memory hold what every box reads: the warps, their moments and
-            # directions at the finest scale first, which a step also writes, then the two sources; the rest is the
+            # Three quarters of the device's free memory hold what every box reads: the warps and their moments
+            # at the finest scale first, which a step also writes, then the two sources; the rest is the
             # boxes' work (``_fitting_box``). What does not fit stays in files, where each step moves it through the
             # host.
             room = free_bytes(fixed.device) * 3 / 4
-            needed = 4 * len(fixed.shape) * 4 * math.prod(fixed.shape) * (2 if symmetric else 1)
+            needed = 3 * len(fixed.shape) * 4 * math.prod(fixed.shape) * (2 if symmetric else 1)
             resident = needed <= room
             self._sources = tuple(held((fixed, moving), room - needed if resident else room))
             self.resident = bool(resident)
@@ -1255,7 +1258,7 @@ def sampled_deformable_class():
             scale than one the device cannot hold may fit it), off it in host memory while this rank's budget holds
             them, in files beyond, where every step's writes go to the disk. Warps the device's room was not
             ``measured`` for at the start (SyN's inverse, beside the two it holds) fit what it has free now."""
-            voxels, a_voxel = math.prod(grid), 4 * len(grid) * 4 * count  # 4 arrays of a float32 channel an axis
+            voxels, a_voxel = math.prod(grid), 3 * len(grid) * 4 * count  # 3 arrays of a float32 channel an axis
             fits = voxels * a_voxel <= free_bytes(self.device) * 3 / 4
             resident = (self.resident and measured) or fits
             return resident, not resident and voxels <= (max_voxels(None, a_voxel, None) or 0)
@@ -1460,11 +1463,32 @@ def sampled_deformable_class():
             side = int((free_bytes(self.device) / 2 / a_voxel) ** (1 / len(grid))) - 2 * self._halo
             return max(self._box, min(side - side % 8, max(grid)))
 
-        def _step(self, tile, grid, largest: dict[str, float], steps: np.ndarray, side: int) -> None:
+        def _steps(self, boxes, grid, largest: dict[str, float], steps: np.ndarray, side: int) -> None:
+            """Every box's step, written into its warp in place. FireANTs steps every voxel from the iteration's warp,
+            which a box's region reads around the box. Boxes run in C order (``tiles``): a box reads an earlier one
+            near that one's faces towards the later boxes alone, no further than a region reaches before its box.
+            Those bands keep the iteration's values, which a region reads in place of the stepped ones."""
+            # How far a region reaches before its box, along any axis.
+            lows = [self._region(box, grid, self._step_halo, aligned=False)[0] for box in boxes]
+            pairs = (zip(start, low, strict=True) for (start, _), low in zip(boxes, lows, strict=True))
+            reach = max((a - b for pair in pairs for a, b in pair), default=0)
+            bands = {name: [] for name in self._warps}
+            if reach > 0:
+                for axis, extent in enumerate(grid):
+                    for face in sorted({stop[axis] for _, stop in boxes} - {extent}):
+                        start = [0] * len(grid)
+                        stop = list(grid)
+                        start[axis], stop[axis] = max(face - reach, 0), face
+                        for name, store in self._warps.items():
+                            bands[name].append((start, stop, store.band(start, stop)))
+            for box in boxes:
+                self._step(box, grid, largest, steps, side, bands)
+
+        def _step(self, tile, grid, largest: dict[str, float], steps: np.ndarray, side: int, bands) -> None:
             """The second half: FireANTs' compositive update of each warp from Adam's direction, normalised by the
-            largest of the grid, then smoothed. The box is written to the warp the iteration steps to. The smoothing
-            reads the update around the box: each voxel's direction is its box's, after the steps that box has taken
-            (``steps``, one count per box of ``side`` voxels)."""
+            largest of the grid, then smoothed, read from the iteration's warp (``bands``: see ``_steps``) and written
+            into the warp over the box. The smoothing reads the update around the box: each voxel's direction is its
+            box's, after the steps that box has taken (``steps``, one count per box of ``side`` voxels)."""
             half_resolution = 1.0 / (max(grid) - 1)
             low, high, core = self._region(tile, grid, self._step_halo, aligned=False)
             identity = _box_coordinates(low, high, grid, self.device, self.dtype)
@@ -1478,10 +1502,24 @@ def sampled_deformable_class():
             for name, store in self._warps.items():
                 update = self._direction(store.read("mean", low, high), store.read("square", low, high), counts)
                 update = update / max(largest[name] + self._eps, 1.0) * half_resolution * (-self._lr)
-                # The warp read where the update sends each voxel.
-                warp = store.read("warp", low, high).movedim(-1, 1)
+                # The warp read where the update sends each voxel, as the iteration left it.
+                warp = store.read("warp", low, high)
+                for start, stop, values in bands[name]:
+                    lows = [max(a, b) for a, b in zip(low, start, strict=True)]
+                    highs = [min(a, b) for a, b in zip(high, stop, strict=True)]
+                    if any(b <= a for a, b in zip(lows, highs, strict=True)):
+                        continue
+                    held = torch.as_tensor(
+                        values[
+                            (slice(None), *(slice(a - c, b - c) for a, b, c in zip(lows, highs, start, strict=True)))
+                        ]
+                    ).to(warp.device)
+                    warp[(0, *(slice(a - c, b - c) for a, b, c in zip(lows, highs, low, strict=True)))] = held.movedim(
+                        0, -1
+                    )
+                warp = warp.movedim(-1, 1)
                 composed = _interpolate(warp, low, high, grid, identity + update).movedim(1, -1)
-                store.write("next", tile[0], _smooth(update + composed, self._warp_gaussians)[(slice(None), *core)])
+                store.write("warp", tile[0], _smooth(update + composed, self._warp_gaussians)[(slice(None), *core)])
 
         def optimize(self) -> None:
             from fireants.losses.mi import GlobalMutualInformationLoss
@@ -1561,12 +1599,8 @@ def sampled_deformable_class():
                         for name, peak in seen.items():
                             peaks[name][index] = peak
                     largest = {name: float(values.max()) for name, values in peaks.items()}
-                    # Every box steps from the warps of the iteration into the warp it steps to, which then takes
-                    # their place.
-                    for box in boxes:
-                        self._step(box, grid, largest, steps, side)
-                    for warp in self._warps.values():
-                        warp.swap()
+                    # Every box steps from the warps of the iteration.
+                    self._steps(boxes, grid, largest, steps, side)
                     # The level's loss: a masked metric's mean over the level where the pass gave it, the boxes'
                     # shares otherwise.
                     if isinstance(totals, _Information):
@@ -1688,9 +1722,7 @@ def sampled_deformable_class():
                             loss += own
                             largest = max(largest, self._moments(tile, [gradient], iteration + 1)["inv"])
                         steps = np.full([math.ceil(extent / side) for extent in grid], iteration + 1)
-                        for tile in boxes:
-                            self._step(tile, grid, {"inv": largest}, steps, side)
-                        inverse.swap()
+                        self._steps(boxes, grid, {"inv": largest}, steps, side)
                         if self.convergence_monitor.converged(loss):
                             break
                     if ratio > 1 and isinstance(reference, ArraySource):

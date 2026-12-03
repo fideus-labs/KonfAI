@@ -1116,7 +1116,7 @@ def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypa
         monkeypatch.setattr(module, "max_voxels", lambda vram, ram, gpu, host=host: 2**40 if host else 1)
         # The device's room: none, all, or three quarters of it holding the finest scale's warps of SyN, not the
         # coarser one's.
-        room = {False: 0, True: 2**40, None: 4 * 3 * 4 * math.prod(SIZE) * 2}[resident]
+        room = {False: 0, True: 2**40, None: 3 * 3 * 4 * math.prod(SIZE) * 2}[resident]
         monkeypatch.setattr(module, "free_bytes", lambda device, room=room: room)
         (tmp_path / f"{resident}{host}").mkdir()
         sampled = sampled_deformable_class()(
@@ -1143,6 +1143,40 @@ def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypa
     assert all(np.abs(warps[0][0] - stage).max() < 1e-4 for stage, _ in warps[1:])
     # FireANTs' inverse, an optimisation, takes the rounding of the homes' resizes to thousandths of a voxel.
     assert all(np.abs(warps[0][1] - field).max() < 5e-3 for _, field in warps[1:])
+
+
+def test_boxes_stepped_in_place_read_the_iteration_s_warp(tmp_path):
+    """Boxes step the warp in place, reading the iteration's values through bands: to the bit, a stage that reads a
+    whole copy of the iteration's warp instead."""
+    fixed, moving = texture(), texture((1.3, -0.8, 0.6))
+    registration = sampled_deformable_class()
+
+    class WholeCopy(registration):
+        def _steps(self, boxes, grid, largest, steps, side):
+            whole = ([0] * len(grid), list(grid))
+            bands = {name: [(*whole, store.band(*whole))] for name, store in self._warps.items()}
+            for box in boxes:
+                self._step(box, grid, largest, steps, side, bands)
+
+    stages = []
+    for cls in (registration, WholeCopy):
+        (tmp_path / cls.__name__).mkdir()
+        sampled = cls(
+            fixed_images=HeaderImages(image_of(fixed), 1, "cpu"),
+            moving_images=HeaderImages(image_of(moving), 1, "cpu"),
+            fixed=ArraySource(fixed[None], "cpu"),
+            moving=ArraySource(moving[None], "cpu"),
+            scratch=tmp_path / cls.__name__,
+            symmetric=True,
+            loss_type="cc",
+            init_affine=AFFINE.clone(),
+            box=16,
+            **DEFORMABLE,
+        )
+        sampled.optimize()
+        stages.append([np.asarray(sampled._warps[name].arrays["warp"]).copy() for name in ("fwd", "rev")])
+        sampled.close()
+    assert all(np.array_equal(a, b) for a, b in zip(*stages, strict=True))
 
 
 def test_the_syn_inverse_goes_on_the_device_only_where_it_fits_beside_the_warps(tmp_path, monkeypatch):
