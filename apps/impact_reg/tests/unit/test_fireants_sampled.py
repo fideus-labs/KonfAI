@@ -349,18 +349,22 @@ def test_more_iterations_bring_drawn_points_to_the_whole_image_run():
 
 def test_the_information_of_every_point_is_fireants_loss():
     from fireants.losses.mi import GlobalMutualInformationLoss
-    from impact_reg_konfai.models.fireants_sampled import _information, _joint_counts
+    from impact_reg_konfai.models.fireants_sampled import _information, _information_term, _joint_counts
 
     generator = torch.Generator().manual_seed(0)
-    fixed = torch.rand((1, 1, 500, 1, 1), generator=generator)
-    moved = (0.7 * fixed + 0.3 * torch.rand(fixed.shape, generator=generator)).requires_grad_()
+    fixed = torch.rand((1, 1, 500, 1, 1), generator=generator).requires_grad_()  # SyN warps the fixed image too
+    # A few intensities past [0, 1], where FireANTs clamps them and they hold no gradient.
+    moved = (0.75 * fixed.detach() + 0.3 * torch.rand(fixed.shape, generator=generator) - 0.02).requires_grad_()
     loss = GlobalMutualInformationLoss()
     expected = loss(moved, fixed)
     counts, points = _joint_counts(loss, moved, fixed)
-    ours = _information(loss, counts / points)
+    histogram = (counts / points).requires_grad_()
+    ours = _information(loss, histogram)
     assert points == 500 and torch.allclose(ours, expected, atol=1e-6)
-    gradients = [torch.autograd.grad(value, moved)[0] for value in (ours, expected)]
-    assert torch.allclose(*gradients, atol=1e-7, rtol=1e-4)
+    (weight,) = torch.autograd.grad(ours, histogram)
+    term = _information_term(loss, moved, fixed, None, weight) / points
+    for gradients in zip(*(torch.autograd.grad(value, (moved, fixed)) for value in (term, expected)), strict=True):
+        assert torch.allclose(*gradients, atol=1e-7, rtol=1e-4)
 
 
 @pytest.mark.parametrize("points", [None, 300], ids=["boxes", "points"])

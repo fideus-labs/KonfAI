@@ -227,12 +227,12 @@ def _moved_and_fixed(tiles, halo: int, fixed_level: RegionSource, moving_level: 
             yield moved.reshape(moved.shape[1], len(chunk), *size).transpose(0, 1), fixed.float(), cores
 
 
-def _joint_counts(
-    loss, moved: torch.Tensor, fixed: torch.Tensor, region: torch.Tensor | None = None
-) -> tuple[torch.Tensor, float]:
-    """The joint histogram ``[bins, bins]`` of a packet of boxes ``[K, C, *size]`` as FireANTs' mutual information
-    builds it, before its division by the points it counts, and how many they are; over the voxels ``region``
-    (``[K, 1, *size]``) holds, when given (a box's own, its halo being another box's)."""
+def _counted(
+    loss, moved: torch.Tensor, fixed: torch.Tensor, region: torch.Tensor | None
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The intensities FireANTs' mutual information counts in a packet of boxes ``[K, C, *size]``, every element a
+    point: over the voxels ``region`` (``[K, 1, *size]``) holds, when given (a box's own, its halo being another
+    box's), and the voxels both masks keep, when masked; divided by the packet's largest when it passes 1."""
     moved, fixed = moved.flatten(2), fixed.flatten(2)
     mask = None
     if loss.masked:
@@ -245,26 +245,97 @@ def _joint_counts(
         mask = held if mask is None else mask & held
     largest = max(moved.max(), fixed.max())  # over the packet, whatever voxels a call counts
     if mask is not None:  # the points counted alone, as FireANTs' masked loss takes them: the windows cost a point
-        moved, fixed = (values.transpose(0, 1)[:, mask][None] for values in (moved, fixed))
-    if moved.numel() == 0:
-        return torch.zeros((loss.num_bins, loss.num_bins), device=moved.device), 0.0
+        moved, fixed = (values.transpose(0, 1)[:, mask] for values in (moved, fixed))
     if largest > 1:
         moved, fixed = moved / largest, fixed / largest
-    moved_weight, _, fixed_weight, _ = loss.parzen_windowing(moved, fixed)
-    counted = float(moved_weight.shape[0] * moved_weight.shape[1])
-    return torch.bmm(moved_weight.permute(0, 2, 1), fixed_weight.to(moved_weight)).sum(0), counted
+    return moved.reshape(-1), fixed.reshape(-1)
 
 
-def _level_counts(loss, pieces, keep: bool = False) -> tuple[torch.Tensor | None, float, list[torch.Tensor]]:
+def _windows(values: torch.Tensor, centers: torch.Tensor, preterm: torch.Tensor) -> torch.Tensor:
+    """FireANTs' Gaussian Parzen windows of the points ``values`` (``parzen_windowing_gaussian``), bins first:
+    ``[bins, N]``, contiguous along the points."""
+    values = values.clamp(0, 1)
+    windows = torch.exp(-preterm * (values - centers) ** 2)
+    return windows / windows.sum(0, keepdim=True)
+
+
+def _counts(moved: torch.Tensor, fixed: torch.Tensor, centers: torch.Tensor, preterm: torch.Tensor) -> torch.Tensor:
+    return _windows(moved, centers, preterm) @ _windows(fixed, centers, preterm).T
+
+
+def _slopes(values, other, side, centers, preterm) -> torch.Tensor:
+    """d/dv of sum_ab w_a(v) side[a, b] w_b(o) at each point (v, o) of ``values`` and ``other``, ``w`` the windows
+    (``_windows``): zero where FireANTs clamps the intensity."""
+    weights = side @ _windows(other, centers, preterm)
+    offsets = values.clamp(0, 1) - centers
+    windows = torch.exp(-preterm * offsets**2)
+    total = windows.sum(0)
+    slopes = -2 * preterm * offsets * windows  # of the unnormalised windows
+    derivative = ((slopes - windows / total * slopes.sum(0)) / total * weights).sum(0)
+    return torch.where((values >= 0) & (values <= 1), derivative, 0)
+
+
+@functools.cache
+def _compiled(function):
+    return torch.compile(function, dynamic=True)
+
+
+def _fused(function, values: torch.Tensor):
+    """``function`` compiled on a CUDA device with Triton, where inductor fuses its passes over the ``[bins, N]``
+    windows, each of which reads and writes them all otherwise (3 to 4 times faster on a packet of 2M points)."""
+    from torch.utils._triton import has_triton
+
+    return _compiled(function) if values.is_cuda and has_triton() else function
+
+
+def _parzen(loss, values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The bin centres ``[bins, 1]`` and the Gaussian's ``preterm`` of FireANTs' mutual information ``loss``."""
+    if loss.kernel_type != "gaussian":
+        raise ValueError(f"the sampled routes count FireANTs' Gaussian windows, not '{loss.kernel_type}' ones.")
+    return loss.bin_centers.to(values).reshape(-1, 1), loss.preterm.to(values)
+
+
+def _joint_counts(
+    loss, moved: torch.Tensor, fixed: torch.Tensor, region: torch.Tensor | None = None
+) -> tuple[torch.Tensor, float]:
+    """The joint histogram ``[bins, bins]`` (moving bins first) of a packet of boxes as FireANTs' mutual information
+    builds it, before its division by the points it counts, and how many they are (``_counted``)."""
+    with torch.no_grad():
+        moved, fixed = _counted(loss, moved, fixed, region)
+        if moved.numel() == 0:
+            return moved.new_zeros((loss.num_bins, loss.num_bins)), 0.0
+        return _fused(_counts, moved)(moved, fixed, *_parzen(loss, moved)), float(moved.numel())
+
+
+def _information_term(
+    loss, moved: torch.Tensor, fixed: torch.Tensor, region: torch.Tensor | None, weight: torch.Tensor
+) -> torch.Tensor:
+    """A scalar whose gradient through ``moved`` and ``fixed`` is that of the packet's joint counts weighed by
+    ``weight`` (``[bins, bins]``): each point's windows differentiated in closed form, which spares the graph of the
+    windows of every point."""
+    moved, fixed = _counted(loss, moved, fixed, region)
+    term = moved.new_zeros(())
+    if moved.numel() == 0:
+        return term
+    parzen = _parzen(loss, moved)
+    for values, other, side in ((moved, fixed, weight), (fixed, moved, weight.T)):
+        if values.requires_grad:
+            with torch.no_grad():
+                slope = _fused(_slopes, values)(values.detach(), other.detach(), side.to(values), *parzen)
+            term = term + (values * slope).sum()
+    return term
+
+
+def _level_counts(loss, pieces, keep: bool = False) -> tuple[torch.Tensor | None, float, list]:
     """The joint counts of ``pieces`` (moved, fixed, the voxels counted) summed, the points they hold, and with
-    ``keep`` each piece's own counts, their graph kept for a gradient."""
+    ``keep`` the pieces themselves, their graph kept for a gradient."""
     joint, points, kept = None, 0.0, []
     with torch.set_grad_enabled(keep):
-        for moved, fixed, region in pieces:
-            counts, counted = _joint_counts(loss, moved, fixed, region)
-            joint = counts.detach().double() if joint is None else joint + counts.detach().double()
+        for piece in pieces:
+            counts, counted = _joint_counts(loss, *piece)
+            joint = counts.double() if joint is None else joint + counts.double()
             points += counted
-            kept += [counts] if keep else []
+            kept += [piece] if keep else []
     return joint, points, kept
 
 
@@ -384,8 +455,8 @@ class SampledLinearMixin:
             return 0.0
         if points == 0:
             return information.value
-        for counts in kept or (_joint_counts(self.loss_fn, *packet)[0] for packet in packets()):
-            piece = (counts * information.weight).sum() / points
+        for packet in kept or packets():
+            piece = _information_term(self.loss_fn, *packet, information.weight) / points
             if piece.requires_grad:  # not when the boxes fall outside the moving image
                 piece.backward()
         return information.value
@@ -1297,8 +1368,7 @@ def sampled_deformable_class():
                 # Mutual information is a function of the level's joint histogram: a voxel's counts weighed by the
                 # information's derivative there have its gradient, every voxel of the box, its halo included (which
                 # the gradient's smoothing reads); the box reports its own voxels' share of the information.
-                counts, _ = _joint_counts(self.loss_fn, moved, target, drawn)
-                loss = (counts * totals.weight).sum() / totals.points
+                loss = _information_term(self.loss_fn, moved, target, drawn, totals.weight) / totals.points
                 region = torch.zeros_like(moved[:, :1])
                 region[owned] = 1
                 with torch.no_grad():
@@ -1384,7 +1454,11 @@ def sampled_deformable_class():
             half_resolution = 1.0 / (max(grid) - 1)
             low, high, core = self._region(tile, grid, self._step_halo, aligned=False)
             identity = _box_coordinates(low, high, grid, self.device, self.dtype)
-            counts = steps[np.ix_(*[np.arange(a, b) // side for a, b in zip(low, high, strict=True)])]
+            read = steps[tuple(slice(a // side, (b - 1) // side + 1) for a, b in zip(low, high, strict=True))]
+            if read.min() == read.max():  # the boxes the region reads have stepped as often: one count, broadcast
+                counts = read.reshape(-1)[:1].reshape([1] * len(grid))
+            else:
+                counts = steps[np.ix_(*[np.arange(a, b) // side for a, b in zip(low, high, strict=True)])]
             # A box that has not stepped holds no moment: one step's correction leaves its direction at zero.
             counts = torch.from_numpy(np.maximum(counts, 1)).to(self.device, self.dtype)[None, ..., None]
             for name, store in self._warps.items():
