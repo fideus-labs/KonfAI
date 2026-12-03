@@ -185,9 +185,14 @@ def memory_forecast(memory_init: float, i: int, size: int) -> str:
     return f"Memory forecast ({forecast:.2f}G ({forecast / (psutil.virtual_memory().total / 2**30) * 100:.2f} %))"
 
 
+def nvml_ready() -> bool:
+    """Whether NVML answers: a rank initialises it only when torch sees CUDA."""
+    return _PYNVML_AVAILABLE and torch.cuda.is_available()
+
+
 def gpu_info() -> str:
     """Return a compact status line describing visible GPU usage."""
-    if not _PYNVML_AVAILABLE or len(cuda_visible_devices()) == 0:
+    if not nvml_ready() or len(cuda_visible_devices()) == 0:
         return ""
 
     devices = [int(i) for i in cuda_visible_devices()]
@@ -204,7 +209,7 @@ def gpu_info() -> str:
 
 def get_gpu_memory(device: int | torch.device) -> float:
     """Return current VRAM usage in GB for one device, or ``0`` on CPU."""
-    if not _PYNVML_AVAILABLE:
+    if not nvml_ready():
         return 0
     if isinstance(device, torch.device):
         if str(device).startswith("cuda:"):
