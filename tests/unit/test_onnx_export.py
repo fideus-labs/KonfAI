@@ -261,6 +261,39 @@ def test_a_model_exported_whole_keeps_its_axes_free_and_one_that_fixes_them_is_r
     export_to_onnx(Decided().eval(), tmp_path / "decided", example, "head", dynamic=True)
 
 
+class _Down(_Head):  # an encoder-decoder whose skip connection holds where each axis divides by 2
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = torch.nn.Conv3d(1, 2, 3, stride=2, padding=1)
+        self.up = torch.nn.ConvTranspose3d(2, 1, 2, stride=2)
+
+    def forward(self, x):
+        return torch.cat([x, self.up(self.down(x))], 1)
+
+    def downsampling_factor(self):
+        return [2, 2, 2]
+
+
+def test_a_window_is_left_free_in_the_multiples_its_network_takes(tmp_path):
+    # The graph runs at any window whose axes are multiples of the network's downsampling factor, which the returned
+    # manifest states beside the window it was traced on; one that fixes an axis keeps the window's size.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import export_to_onnx
+
+    example, model = torch.randn(1, 1, 8, 8, 8), _Down().eval()
+    path, manifest = export_to_onnx(model, tmp_path / "free", example, "head", free_window=True)
+    assert manifest["patch"]["size"] == [8, 8, 8] and manifest["free"] == [2, 2, 2]
+    assert "free" not in json.loads((tmp_path / "free" / "manifest.json").read_text())
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = torch.randn(1, 1, 6, 10, 12)
+    with torch.no_grad():
+        np.testing.assert_allclose(session.run(None, {"input": x.numpy()})[0], model(x).numpy(), atol=1e-5)
+    _, fixed = export_to_onnx(_Fixed().eval(), tmp_path / "fixed", example, "head", free_window=True)
+    assert "free" not in fixed and fixed["patch"]["size"] == [8, 8, 8]
+
+
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):
     # A graph that fails its check is never written over the bundle's: the manifest beside it still names a graph
     # that passed.
