@@ -954,3 +954,37 @@ def test_a_nested_model_patch_is_refused_only_when_the_head_sees_one_patch(tmp_p
         with torch.no_grad():
             expected = dict(model.named_forward(example))["Post"].numpy()
         np.testing.assert_allclose(produced, expected, atol=1e-5)
+
+
+def test_a_free_graph_is_checked_with_its_normalizations_summed_in_float64():
+    # ONNX Runtime's CPU InstanceNormalization sums a channel in float32: on an offset activation of a million voxels it
+    # lands far from torch, the rewrite the free-axes check runs lands within torch's own rounding.
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import _stable_instance_norms
+    from onnx import TensorProto, helper, numpy_helper
+
+    channels = 2
+    graph = helper.make_graph(
+        [helper.make_node("InstanceNormalization", ["x", "scale", "bias"], ["y"], epsilon=1e-5)],
+        "norm",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, channels, None, None, None])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, channels, None, None, None])],
+        [
+            numpy_helper.from_array(np.array([1.5, 0.5], dtype=np.float32), "scale"),
+            numpy_helper.from_array(np.array([0.1, -0.2], dtype=np.float32), "bias"),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    x = (np.random.default_rng(0).standard_normal((1, channels, 100, 100, 100)) * 0.01 + 100).astype(np.float32)
+    want = torch.nn.functional.instance_norm(
+        torch.from_numpy(x).double(), weight=torch.tensor([1.5, 0.5]).double(), bias=torch.tensor([0.1, -0.2]).double()
+    ).numpy()
+
+    def off(proto):
+        session = ort.InferenceSession(proto.SerializeToString(), providers=["CPUExecutionProvider"])
+        return float(np.abs(session.run(None, {"x": x})[0] - want).max())
+
+    stable = _stable_instance_norms(model)
+    onnx.checker.check_model(stable)
+    assert off(stable) < 1e-3 < off(model)

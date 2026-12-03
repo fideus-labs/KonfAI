@@ -412,6 +412,71 @@ def _within(shapes: list[list[int]], bounds: list[list[int]]) -> bool:
     )
 
 
+def _stable_instance_norms(model: Any) -> Any:
+    """``model``, an ONNX ``ModelProto``, with each ``InstanceNormalization`` written as the same normalization whose mean
+    and variance are summed in float64, the rest in float32, as KonfAI Edge loads a graph into ONNX Runtime. ONNX
+    Runtime's CPU kernel sums a channel in float32: on a smooth input of the example's shape it lands a 3-D nnU-Net 0.57
+    off torch, where the float64 sums land it 0.01 off, so the free graph would be refused for the kernel, not for the
+    graph. A graph of an opset before 13 (``Unsqueeze`` taking its axes as an attribute) is left as it is."""
+    onnx = _require("onnx")
+    from onnx import TensorProto, helper, numpy_helper
+
+    opset = next((o.version for o in model.opset_import if o.domain in ("", "ai.onnx")), 0)
+    graph = model.graph
+    if opset < 13 or not any(node.op_type == "InstanceNormalization" for node in graph.node):
+        return model
+    model = onnx.ModelProto.FromString(model.SerializeToString())
+    graph = model.graph
+    graph.initializer.extend(
+        [
+            numpy_helper.from_array(np.array([0, 0, -1], dtype=np.int64), "stable_flat"),
+            numpy_helper.from_array(np.array([2], dtype=np.int64), "stable_lane"),
+            numpy_helper.from_array(np.array([1], dtype=np.int64), "stable_channel"),
+        ]
+    )
+
+    def mean(source: str, target: str) -> Any:
+        if opset >= 18:
+            return helper.make_node("ReduceMean", [source, "stable_lane"], [target], keepdims=1)
+        return helper.make_node("ReduceMean", [source], [target], keepdims=1, axes=[2])
+
+    nodes = []
+    for at, node in enumerate(graph.node):
+        if node.op_type != "InstanceNormalization" or node.domain not in ("", "ai.onnx") or len(node.input) != 3:
+            nodes.append(node)
+            continue
+        epsilon = next((a.f for a in node.attribute if a.name == "epsilon"), 1e-5)
+        x, scale, bias = node.input
+
+        def v(what: str, at: int = at) -> str:
+            return f"stable_{at}_{what}"
+
+        graph.initializer.append(numpy_helper.from_array(np.array(epsilon, dtype=np.float64), v("epsilon")))
+        nodes += [
+            helper.make_node("Shape", [x], [v("shape")]),
+            helper.make_node("Reshape", [x, "stable_flat"], [v("flat")]),
+            helper.make_node("Cast", [v("flat")], [v("flat64")], to=TensorProto.DOUBLE),
+            mean(v("flat64"), v("mean64")),
+            helper.make_node("Cast", [v("mean64")], [v("mean")], to=TensorProto.FLOAT),
+            helper.make_node("Sub", [v("flat"), v("mean")], [v("centred")]),
+            helper.make_node("Mul", [v("centred"), v("centred")], [v("squared")]),
+            helper.make_node("Cast", [v("squared")], [v("squared64")], to=TensorProto.DOUBLE),
+            mean(v("squared64"), v("variance64")),
+            helper.make_node("Add", [v("variance64"), v("epsilon")], [v("held64")]),
+            helper.make_node("Sqrt", [v("held64")], [v("deviation64")]),
+            helper.make_node("Cast", [v("deviation64")], [v("deviation")], to=TensorProto.FLOAT),
+            helper.make_node("Div", [v("centred"), v("deviation")], [v("normal")]),
+            helper.make_node("Unsqueeze", [scale, "stable_channel"], [v("scale")]),
+            helper.make_node("Unsqueeze", [bias, "stable_channel"], [v("bias")]),
+            helper.make_node("Mul", [v("normal"), v("scale")], [v("scaled")]),
+            helper.make_node("Add", [v("scaled"), v("bias")], [v("shifted")]),
+            helper.make_node("Reshape", [v("shifted"), v("shape")], list(node.output), name=node.name),
+        ]
+    del graph.node[:]
+    graph.node.extend(nodes)
+    return model
+
+
 def _check_free_axes(
     module: torch.nn.Module,
     examples: tuple[torch.Tensor, ...],
@@ -438,7 +503,10 @@ def _check_free_axes(
     import sympy
 
     ort = _require("onnxruntime")
-    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    onnx = _require("onnx")
+    # Run as KonfAI Edge runs it, its normalizations summed in float64 (:func:`_stable_instance_norms`).
+    graph = _stable_instance_norms(onnx.load(str(onnx_path))).SerializeToString()
+    session = ort.InferenceSession(graph, providers=["CPUExecutionProvider"])
     hint = (
         "Compute what depends on the input's shape with symbolic sizes (torch.sym_max, no int()), or give the model a"
         " fixed patch_size."
