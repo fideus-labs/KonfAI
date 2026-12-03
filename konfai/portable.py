@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Any, cast, get_args
 
 from ruamel.yaml import YAML
 
-from konfai.utils.errors import ConfigError, KonfAIError, KonfAIWarning, TransformError
+from konfai.utils.errors import ConfigError, KonfAIError, KonfAIWarning, PredictorError, TransformError
 
 #: The interpolations a program's own ``resample_<interpolation>`` op, which puts one buffer on another's grid, carries.
 BODY_INTERPOLATIONS = ("linear", "nearest", "cubic")
@@ -73,7 +73,16 @@ TRAINING_ARGUMENTS = (
     "allow_head_resize",
 )
 #: What the export says of a model's graph, the keys of its manifest KonfAI Edge takes from the networks file.
-GRAPH_KEYS = ("konfai_edge_manifest", "model", "opset", "output_module", "input", "output", "accumulation_dtype")
+GRAPH_KEYS = (
+    "konfai_edge_manifest",
+    "model",
+    "opset",
+    "output_module",
+    "input",
+    "output",
+    "outputs",
+    "accumulation_dtype",
+)
 # The steps a compile makes by running the app's code, as it makes them (`_publish`), and the arguments each published
 # stage's class declares a default for, by class: open while one compiles.
 _published: ContextVar[tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None] = ContextVar(
@@ -3210,7 +3219,7 @@ def export_checkpoints(
     out_dir: Path,
     ids: list[str],
     *,
-    head: str | None = None,
+    head: str | list[str] | None = None,
     patch_size: list[int] | None = None,
     in_channels: int | list[int] | None = None,
     write_manifest: bool = False,
@@ -3258,7 +3267,8 @@ def export_checkpoints(
         model = _loaded_model(classpath, checkpoints[0])
         count = channels or getattr(model, "in_channels", None) or 1
         examples = tuple(torch.randn(1, n, *traced) for n in [count, *others])
-        name = head or select_inference_head(model, *examples)
+        first = head if isinstance(head, str) else (head[0] if head else None)
+        name = first or select_inference_head(model, *examples)
         return int(dict(list_output_modules(model, *examples))[name][1])
 
     if fold is not None and not extension:
@@ -3865,14 +3875,17 @@ def networks_of(
         described["input"] = {key: value for key, value in described["input"].items() if key != "group"}
         if len(inputs) > 1:  # the channels of each group the graph takes past the first
             described["inputs"] = [read["channels"] for read in (manifest.get("reads") or [])[: len(inputs) - 1]]
-        checkpoint = program["checkpoints"].get(graph["id"])
+        # a graph of several heads, which no program of a head runs, names its file and its checkpoint itself
+        checkpoint = graph.get("checkpoint") or program["checkpoints"].get(graph["id"])
+        if "outputs" in described:
+            described["outputs"] = [{k: v for k, v in o.items() if k != "group"} for o in described["outputs"]]
         # a graph whose window is free takes any size of the multiples it states, which the export does not freeze
         if graph.get("free"):
             described["free"] = graph["free"]
         window = {} if graph.get("free") else {"patch_size": manifest["patch"]["size"]}
         networks.append(
             {
-                "file": program["models"][graph["id"]],
+                "file": graph.get("file") or program["models"][graph["id"]],
                 **({"checkpoint": checkpoint} if len(graphs) > 1 and checkpoint else {}),
                 "frozen": {
                     "model": {"classpath": classpath, "block": block},
@@ -3981,7 +3994,12 @@ def compile_prediction(
             "sources": [source_of(entry) for entry in dataset_section.get("dataset_filenames") or []],
             "cases": list(predictor.dataset.case_names),
             "input_group": [inputs[0], *reads] if reads else inputs[0],
-            "models": {model["id"]: f"{model['id']}.onnx" for model in [*aux.values(), *exported]},
+            # the graph of several heads, which no program runs, is the networks file's alone
+            "models": {
+                model["id"]: f"{model['id']}.onnx"
+                for model in [*aux.values(), *exported]
+                if not isinstance(model["manifest"].get("output_module"), list)
+            },
             "checkpoints": checkpoints_of | {model["id"]: model["checkpoint"] for model in aux.values()},
             "outputs": written,
         }
@@ -4231,8 +4249,17 @@ def _compile_heads(
     written: list[dict[str, Any]] = []
     checkpoints_of: dict[str, str] = {}
     named = _head_models(heads, len(checkpoints))
+    # Several heads of one network: besides each head's graph, which its program runs, one graph gives them all from
+    # one forward, as konfai's prediction does, which KonfAI Edge runs where its config writes them (networks.json).
+    # ponytail: none where a head's patch_combine is the app's own Fold, which its graph enters; add it with a reader
+    # that runs such a Fold on one head of several.
+    shared = (
+        (["model-heads"] if len(checkpoints) == 1 else [f"model-heads_{at}" for at in range(len(checkpoints))])
+        if len(heads) > 1 and all(app_fold(config, root, head) is None for head in heads)
+        else []
+    )
     # Every model's graph is checked before the first is written over the one a previous compile left.
-    for model_id in (model_id for ids in named.values() for model_id in ids):
+    for model_id in [*(model_id for ids in named.values() for model_id in ids), *shared]:
         owned_destination(out_dir / f"{model_id}.onnx")
     for head, sink in heads.items():
         ids = named[head]
@@ -4247,6 +4274,24 @@ def _compile_heads(
         }
         destination = _destination(_portable_root(sink.filename), sink.file_format, sink.group)
         written.append({"program": program, "write": destination} | _stack_write(config, root, head, sink))
+    if shared:
+        try:
+            models, _files, _ = export_checkpoints(
+                config,
+                root,
+                checkpoints,
+                out_dir,
+                shared,
+                head=list(heads),
+                output=next(iter(heads)),
+                masked=bool(aux),
+                extension=extension,
+            )
+        except PredictorError:  # a head off the window's extent: each head runs its own graph alone
+            models = []
+        for model, checkpoint in zip(models, checkpoints, strict=False):
+            served = Path(checkpoint).with_suffix(".safetensors").name if checkpoint is not None else None
+            exported.append(model | {"file": f"{model['id']}.onnx", "checkpoint": served})
     return exported, written, checkpoints_of
 
 

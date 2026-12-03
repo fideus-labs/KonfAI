@@ -2551,6 +2551,42 @@ def test_models_under_a_label_merge_are_not_averaged_on_each_patch() -> None:
     assert not averaged_per_patch(config({"MergeLabels": {"mapping": [[0, 0]]}}), "Predictor", 2, [[]], "H")
 
 
+def test_several_heads_of_one_network_compile_one_graph_that_gives_each(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Beside each head's graph, which its program runs, networks.json holds one graph that gives every head from one
+    # forward, as konfai's prediction takes its outputs, each output with its head's channels.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    import torch
+    from konfai.portable import compile_prediction
+
+    config = _tiny_prediction(tmp_path, monkeypatch, "TinySeg:TinySegNet", "Head:Softmax")
+    spec = json.loads(config.read_text())
+    outputs = spec["Predictor"]["outputs_dataset"]
+    seg = outputs["Head:Softmax"]["OutputDataset"]
+    outputs["Logits"] = {"OutputDataset": seg | {"final_transforms": "None", "group": "LOGITS"}}
+    config.write_text(json.dumps(spec))
+    from TinySeg import TinySegNet
+
+    torch.save({"Model": TinySegNet().network_states()}, tmp_path / "fold_0.pt")
+    out = tmp_path / "out"
+    program = compile_prediction(config, [tmp_path / "fold_0.pt"], tmp_path / "Predictions", out / "prediction.json")
+    assert len(program["outputs"]) == 2 and "model-heads" not in program["models"]
+    networks = json.loads((out / "networks.json").read_text())
+    alone = {
+        n["frozen"]["output_module"]: n for n in networks["networks"] if isinstance(n["frozen"]["output_module"], str)
+    }
+    (both,) = [n for n in networks["networks"] if isinstance(n["frozen"]["output_module"], list)]
+    assert both["file"] == "model-heads.onnx" and both["checkpoint"] == "fold_0.safetensors"
+    heads = both["frozen"]["output_module"]
+    assert sorted(heads) == sorted(alone) and both["frozen"]["model"] == next(iter(alone.values()))["frozen"]["model"]
+    assert [o["channels"] for o in both["graph"]["outputs"]] == [alone[h]["graph"]["output"]["channels"] for h in heads]
+    session = ort.InferenceSession(str(out / "model-heads.onnx"), providers=["CPUExecutionProvider"])
+    assert [o.name for o in session.get_outputs()] == [o["name"] for o in both["graph"]["outputs"]]
+
+
 def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
