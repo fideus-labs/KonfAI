@@ -699,10 +699,11 @@ class _Warp:
         if self.paths:
             self.paths["warp"], self.paths["next"] = self.paths["next"], self.paths["warp"]
 
-    def read(self, kind: str, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor:
+    def read(self, kind: str, start: Sequence[int], stop: Sequence[int], copy: bool = True) -> torch.Tensor:
+        """A box of ``kind``, channel-last: a copy, which the caller's in-place steps leave the store without; on the
+        device, without ``copy``, a view of the store, which they step."""
         region = self.arrays[kind][(slice(None), *(slice(a, b) for a, b in zip(start, stop, strict=True)))]
-        # A copy: the caller's in-place steps must not write the store.
-        tensor = region.clone() if self.resident else to_device(region, self.device)
+        tensor = (region.clone() if copy else region) if self.resident else to_device(region, self.device)
         return tensor.movedim(0, -1).unsqueeze(0)
 
     def write(self, kind: str, start: Sequence[int], values: torch.Tensor) -> None:
@@ -1424,10 +1425,13 @@ def sampled_deformable_class():
             beta1, beta2 = self._betas
             peaks = {}
             for (name, store), gradient in zip(self._warps.items(), gradients, strict=True):
-                mean = store.read("mean", *tile).mul_(beta1).add_(gradient, alpha=1 - beta1)
-                square = store.read("square", *tile).mul_(beta2).addcmul_(gradient, gradient, value=1 - beta2)
-                store.write("mean", tile[0], mean)
-                store.write("square", tile[0], square)
+                # On the device the moments step in place; elsewhere a copy steps and goes back.
+                mean = store.read("mean", *tile, copy=not store.resident).mul_(beta1).add_(gradient, alpha=1 - beta1)
+                square = store.read("square", *tile, copy=not store.resident)
+                square.mul_(beta2).addcmul_(gradient, gradient, value=1 - beta2)
+                if not store.resident:
+                    store.write("mean", tile[0], mean)
+                    store.write("square", tile[0], square)
                 peaks[name] = float(self._direction(mean, square, steps).norm(p=2, dim=-1).max())
             return peaks
 
@@ -1613,6 +1617,19 @@ def sampled_deformable_class():
                     own = own + (first[(slice(None), *owned)] ** 2).sum() / (dims * math.prod(shape))
             return float(own), gradient[(slice(None), *core)]
 
+        def _consistency_box(self, grid, reference: RegionSource, halo, margins, block: int) -> int:
+            """The side of the inverse's boxes at a scale, as ``_fitting_box`` sizes the stage's: ``block`` at least,
+            and as large as half the device's free memory holds, measured on a small one. Their halos reach as far as
+            the reverse warp sends a voxel: the larger the boxes, the less of their work goes to them."""
+            if torch.device(self.device).type != "cuda" or block >= max(grid):
+                return block
+            tile = ([0] * len(grid), [min(32, extent) for extent in grid])
+            low, high, _ = box_region(tile, halo, grid)
+            taken = peak_bytes(lambda: self._consistency(tile, grid, reference, halo, margins), self.device)[1]
+            a_voxel = max(taken / math.prod(b - a for a, b in zip(low, high, strict=True)), 1.0)
+            side = int((free_bytes(self.device) / 2 / a_voxel) ** (1 / len(grid))) - 2 * max(halo)
+            return max(block, min(side - side % 8, max(grid)))
+
         def _inverse(self, block: int) -> _Warp:
             """The reverse warp's inverse as FireANTs computes it (``compositive_warp_inverse``), through which its SyN
             field reads the forward warp: a greedy registration of a warp alone from minus the reverse one, at the
@@ -1650,7 +1667,9 @@ def sampled_deformable_class():
                     halo = [
                         math.ceil(peaks[dims - 1 - axis] * 0.5 * (extent - 1)) + 2 for axis, extent in enumerate(grid)
                     ]
-                    boxes = tiles(grid, block)
+                    margins = [inverse.peak(dims - 1 - axis) for axis in range(dims)]
+                    side = self._consistency_box(grid, reference, halo, margins, block)
+                    boxes = tiles(grid, side)
                     for iteration in range(iterations):
                         margins = [inverse.peak(dims - 1 - axis) for axis in range(dims)]
                         loss, largest = 0.0, 0.0
@@ -1658,9 +1677,9 @@ def sampled_deformable_class():
                             own, gradient = self._consistency(tile, grid, reference, halo, margins)
                             loss += own
                             largest = max(largest, self._moments(tile, [gradient], iteration + 1)["inv"])
-                        steps = np.full([math.ceil(extent / block) for extent in grid], iteration + 1)
+                        steps = np.full([math.ceil(extent / side) for extent in grid], iteration + 1)
                         for tile in boxes:
-                            self._step(tile, grid, {"inv": largest}, steps, block)
+                            self._step(tile, grid, {"inv": largest}, steps, side)
                         inverse.swap()
                         if self.convergence_monitor.converged(loss):
                             break
