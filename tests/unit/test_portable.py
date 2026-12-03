@@ -2515,8 +2515,9 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert [stage["op"] for stage in step["manifest"]["postprocessing"]] == ["argmax", "cast"]
     assert step["manifest"]["patch"]["placement"] == "end" and step["manifest"]["patch"]["stride"] == [16, 16]
     # Beside it, what KonfAI Edge reads the config with in place of the program: each network with the values its
-    # export froze (its model's block, nothing training alone reads; its window; its module), what the export says of
-    # its graph, and the checkpoint it serves when each checkpoint has a graph of its own.
+    # export froze (its model's block, nothing training alone reads; its module; its window, here left free in the
+    # multiples the graph states), what the export says of its graph, and the checkpoint it serves when each
+    # checkpoint has a graph of its own.
     networks = json.loads((tmp_path / "out" / "networks.json").read_text())
     assert networks["konfai_edge_networks"] == 1
     assert [(n["file"], n["checkpoint"]) for n in networks["networks"]] == [
@@ -2528,10 +2529,12 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert networks["defaults"] == {"TinySeg:TinySegNet": first["frozen"]["model"]["block"]}
     assert not {"optimizer", "schedulers", "outputs_criterions"} & first["frozen"]["model"]["block"].keys()
     manifest = step["manifest"]
-    assert (first["frozen"]["patch_size"], first["frozen"]["output_module"]) == (
-        manifest["patch"]["size"],
-        manifest["output_module"],
+    assert first["frozen"]["output_module"] == manifest["output_module"] and "patch_size" not in first["frozen"]
+    free = first["graph"]["free"]
+    assert len(free) == len(manifest["patch"]["size"]) and all(
+        size % k == 0 for size, k in zip(manifest["patch"]["size"], free, strict=True)
     )
+    assert "free" not in manifest
     assert first["graph"]["model"] == manifest["model"] and "group" not in first["graph"]["input"]
     assert networks["stages"] == [] and "extension" not in networks
 

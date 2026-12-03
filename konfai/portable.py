@@ -3389,9 +3389,12 @@ def export_checkpoints(
             model_filename=f"{model_id}.onnx",
             write_manifest=write_manifest,
             dynamic=whole,
+            free_window=not whole,
         )
         manifest["patch"]["batch"] = batch
-        models.append({"id": model_id, "manifest": manifest})
+        # the multiples a free window's axes take: the networks file says them, the program runs its window
+        free = manifest.pop("free", None)
+        models.append({"id": model_id, "manifest": manifest, **({"free": free} if free else {})})
         written.append(path)
     return models, written, per_copy
 
@@ -3835,8 +3838,9 @@ def networks_of(
 ) -> dict[str, Any]:
     """The networks file of a compiled ``program``, which KonfAI Edge reads its config with in place of the program:
     each network ``exported`` for it, with the values its export froze in its graph (its model's class and block, the
-    block with every default, as ``config`` binds it, and without what training alone reads; the window's size; the
-    module it ends on) and what the export says of the graph; the checkpoint it serves where the graphs are each
+    block with every default, as ``config`` binds it, and without what training alone reads; the window's size,
+    unless the graph takes a free window, whose axes' multiples it states (``free``); the module it ends on) and what
+    the export says of the graph; the checkpoint it serves where the graphs are each
     checkpoint's own; the arguments the model's class defaults to, and those each published stage's class does
     (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's model among
     them)."""
@@ -3862,13 +3866,17 @@ def networks_of(
         if len(inputs) > 1:  # the channels of each group the graph takes past the first
             described["inputs"] = [read["channels"] for read in (manifest.get("reads") or [])[: len(inputs) - 1]]
         checkpoint = program["checkpoints"].get(graph["id"])
+        # a graph whose window is free takes any size of the multiples it states, which the export does not freeze
+        if graph.get("free"):
+            described["free"] = graph["free"]
+        window = {} if graph.get("free") else {"patch_size": manifest["patch"]["size"]}
         networks.append(
             {
                 "file": program["models"][graph["id"]],
                 **({"checkpoint": checkpoint} if len(graphs) > 1 and checkpoint else {}),
                 "frozen": {
                     "model": {"classpath": classpath, "block": block},
-                    "patch_size": manifest["patch"]["size"],
+                    **window,
                     "output_module": manifest["output_module"],
                 },
                 "graph": described,

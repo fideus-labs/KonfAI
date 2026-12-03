@@ -25,11 +25,12 @@ external weight data so the ``.onnx`` is a single self-contained file.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -40,6 +41,8 @@ import torch
 
 from konfai.utils.errors import ConfigError, PredictorError
 from konfai.utils.utils import Placement, owned_destination
+
+_log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from konfai.network.network.network import ModuleArgsDict
@@ -229,6 +232,7 @@ def _write_onnx(
     dynamic: bool = False,
     free_from: int = 2,
     folded: str | None = None,
+    multiples: Sequence[int] | None = None,
 ) -> None:
     """Write ``module``, traced on ``examples``, as one self-contained ONNX file at ``onnx_path``: the weights go
     inline, also past the 1.5 GiB torch moves to a file beside the graph, up to :data:`ONE_FILE`, past which the
@@ -236,15 +240,24 @@ def _write_onnx(
     exported, which a model handed to others does not carry. ``dynamic``: every axis of every input from
     ``free_from`` on (the spatial axes of ``[N, C, ...]``) is left free, and the graph is checked on other sizes of
     those axes (:func:`_check_free_axes`) before it replaces what ``onnx_path`` held: a graph refused leaves it as it
-    was. ``folded``: the dtype konfai hands the stages the compiler folds there, refused where they cast floats to
-    integers (:func:`floats_cast_to_integers`)."""
+    was. ``multiples``: each of those axes, aligned on the last ones, takes the sizes its multiple of them alone (a
+    network's :meth:`downsampling_factor`), one size per axis for every input. ``folded``: the dtype konfai hands the
+    stages the compiler folds there, refused where they cast floats to integers (:func:`floats_cast_to_integers`)."""
     onnx = _require("onnx")
     _require("onnxscript")  # required by the torch dynamo ONNX exporter
     from onnx_ir import serde  # shipped with the dynamo exporter
     from onnx_ir.passes.common import ClearMetadataAndDocStringPass
 
     # ``module`` takes its inputs as ``*inputs``: one free shape per example, under that one argument.
-    free = (tuple(dict.fromkeys(range(free_from, example.dim()), torch.export.Dim.AUTO) for example in examples),)
+    window = {axis: torch.export.Dim(f"window{axis}", min=1) for axis in range(free_from, examples[0].dim())}
+
+    def free_axis(example: torch.Tensor, axis: int) -> Any:
+        if multiples is None:
+            return torch.export.Dim.AUTO
+        at = axis - example.dim() + len(multiples)
+        return (int(multiples[at]) if at >= 0 else 1) * window[axis]
+
+    free = (tuple({axis: free_axis(x, axis) for axis in range(free_from, x.dim())} for x in examples),)
     with torch.no_grad():
         program = cast(
             "torch.onnx.ONNXProgram",
@@ -281,7 +294,7 @@ def _write_onnx(
         if dynamic:
             # A dynamo export always carries the program it traced, guards and all.
             traced = cast("torch.export.ExportedProgram", program.exported_program)
-            _check_free_axes(module, examples, staged, input_names, free_from, traced)
+            _check_free_axes(module, examples, staged, input_names, free_from, traced, multiples is not None)
         staged.replace(owned_destination(onnx_path))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -356,6 +369,15 @@ def _traced_sizes(
     return sizes, values
 
 
+def _within(shapes: list[list[int]], bounds: list[list[int]]) -> bool:
+    """Whether each of ``shapes`` holds no more than ``bounds`` along each of its axes."""
+    return all(
+        size <= bound
+        for shape, held in zip(shapes, bounds, strict=True)
+        for size, bound in zip(shape, held, strict=True)
+    )
+
+
 def _check_free_axes(
     module: torch.nn.Module,
     examples: tuple[torch.Tensor, ...],
@@ -363,6 +385,7 @@ def _check_free_axes(
     names: list[str],
     free_from: int,
     traced: torch.export.ExportedProgram,
+    bounded: bool = False,
 ) -> None:
     """Refuse a graph exported with the axes from ``free_from`` on free that answers for the example's shape alone.
 
@@ -373,7 +396,11 @@ def _check_free_axes(
     each shorter by the largest power of two up to 32 they hold, on one whose sizes are each longer by another
     multiple of it (a model of 32-voxel blocks takes both), and on two that reverse the order of every two sizes (a
     branch on which is the taller), the graph must give torch's shape, and torch's values as closely as on a smooth
-    input of the example's own shape. An input torch refuses checks nothing, and torch must take one of them. The inputs are on the examples' device, the graph's on the host."""
+    input of the example's own shape. An input torch refuses checks nothing, and torch must take one of them. The inputs are on the examples' device, the graph's on the host.
+    ``bounded``: each size is a multiple of a free window's (:func:`_write_onnx`'s ``multiples``), each symbol one
+    multiple, and the graph is checked on windows no larger than the example's along any axis (one multiple shorter,
+    then shorter by each axis's place, then mirrored where that fits), which a window as large as the network's
+    holds."""
     import sympy
 
     ort = _require("onnxruntime")
@@ -487,14 +514,23 @@ def _check_free_axes(
     for row in sizes:
         for axis, expr in enumerate(row[free_from:]):
             place.update({symbol: axis for symbol in sorted(expr.free_symbols, key=str) if symbol not in place})
-    shorter = {symbol: max(1, value - math.gcd(value, 32)) for symbol, value in values.items()}
-    longer = {symbol: value + math.gcd(value, 32) * (spread - place[symbol]) for symbol, value in values.items()}
-    # The order of every two sizes reversed: those of one size at the example lengthened the other way round, the
-    # others mirrored between the example's least and greatest.
-    ascending = {symbol: value + math.gcd(value, 32) * (place[symbol] + 1) for symbol, value in values.items()}
     least, greatest = min(values.values(), default=0), max(values.values(), default=0)
     mirrored = {symbol: least + greatest - value for symbol, value in values.items()}
-    probes = (at(shorter), at(longer), at(ascending), at(mirrored))
+    if bounded:
+        # A window free in its network's multiples, each symbol one multiple: checked on windows no larger than the
+        # example's, one multiple shorter, then shorter by each axis's place, so no probe holds more than the window.
+        # ponytail: a branch on a size past the window is caught by torch's guards alone (the bounds above).
+        shorter = {symbol: max(1, value - 1) for symbol, value in values.items()}
+        descending = {symbol: max(1, value - place[symbol] - 1) for symbol, value in values.items()}
+        within = [p for p in (at(shorter), at(descending), at(mirrored)) if _within(p, shapes)]
+        probes: tuple[list[list[int]], ...] = tuple(within)
+    else:
+        shorter = {symbol: max(1, value - math.gcd(value, 32)) for symbol, value in values.items()}
+        longer = {symbol: value + math.gcd(value, 32) * (spread - place[symbol]) for symbol, value in values.items()}
+        # The order of every two sizes reversed: those of one size at the example lengthened the other way round,
+        # the others mirrored between the example's least and greatest.
+        ascending = {symbol: value + math.gcd(value, 32) * (place[symbol] + 1) for symbol, value in values.items()}
+        probes = (at(shorter), at(longer), at(ascending), at(mirrored))
     # An axis of one voxel is no shorter: the example's own shape checks nothing of another.
     for other in (shape for shape in probes if shape != shapes):
         inputs = smooth(other)
@@ -612,6 +648,7 @@ def export_to_onnx(
     model_filename: str = "model.onnx",
     write_manifest: bool = True,
     dynamic: bool = False,
+    free_window: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
     """Export ``model`` to ``output_dir/model.onnx`` (+ ``manifest.json``).
 
@@ -650,6 +687,11 @@ def export_to_onnx(
     dynamic:
         Leave every spatial axis free: the graph takes the whole case as one window, which the manifest's
         ``patch.size`` of zeros says. The graph is checked on inputs of another shape before it is kept.
+    free_window:
+        Leave each spatial axis of the window free, each a multiple of the network's
+        :meth:`downsampling_factor`, where the graph takes them (checked on inputs of another shape): the
+        returned manifest's ``free`` states those multiples, absent where the graph keeps the window's size,
+        exported as it is otherwise. ``manifest.json`` does not hold it.
 
     Returns
     -------
@@ -693,11 +735,20 @@ def export_to_onnx(
 
     wrapper = _NamedHead(model, output_module, fold_pre=fold_pre, fold_post=fold_post).eval()
     names = [input_name] + [f"{input_name}_{at}" for at in range(1, len(examples))]
-    _write_onnx(wrapper, examples, onnx_path, names, [output_name], opset, dynamic)
-
     input_shape = tuple(int(s) for s in examples[0].shape)
     spatial = list(input_shape[2:])
     dim = len(spatial)
+    free: list[int] | None = None
+    if free_window and not dynamic:
+        factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
+        free = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
+        try:
+            _write_onnx(wrapper, examples, onnx_path, names, [output_name], opset, True, multiples=free)
+        except Exception as error:  # a graph that fixes its window is exported at its size
+            _log.info(f"{onnx_path.name} keeps the window's size: {type(error).__name__}: {error}")
+            free = None
+    if free is None:
+        _write_onnx(wrapper, examples, onnx_path, names, [output_name], opset, dynamic)
     manifest: dict[str, Any] = {
         "konfai_edge_manifest": MANIFEST_VERSION,
         "model": onnx_path.name,
@@ -737,4 +788,6 @@ def export_to_onnx(
         manifest["konfai_edge_manifest"] = FLOAT16_BLEND_VERSION
     if write_manifest:
         owned_destination(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    if free is not None:
+        manifest["free"] = free
     return onnx_path, manifest
