@@ -235,6 +235,37 @@ def _box_on_model_grid(
     return sample(moved), sample(fixed), None if mask is None else pick(mask.float())
 
 
+@functools.cache
+def _fused_cc(device: str, kernel: int) -> bool:
+    """Whether FireANTs' fused local cross-correlation runs on ``device`` with the gradient of its plain one: it
+    needs fireants_fused_ops, and a FireANTs whose fused backward is not scaled (rohitrango/FireANTs#117). Checked
+    once on a small random pair; where it fails, the plain one, with a warning."""
+    reason = "it runs on CUDA devices only"
+    if device.startswith("cuda"):
+        try:
+            from fireants.losses.cc import LocalNormalizedCrossCorrelationLoss
+            from fireants.losses.fusedcc import FusedLocalNormalizedCrossCorrelationLoss
+        except ImportError:
+            reason = "fireants_fused_ops is not installed"
+        else:
+            generator = torch.Generator(device=device).manual_seed(0)
+            fixed = torch.rand((1, 1, 24, 24, 24), generator=generator, device=device)
+            moved = 0.6 * fixed + 0.4 * torch.rand(fixed.shape, generator=generator, device=device)
+            gradients = []
+            for loss in (LocalNormalizedCrossCorrelationLoss, FusedLocalNormalizedCrossCorrelationLoss):
+                values = moved.clone().requires_grad_()
+                exact = {"use_ants_gradient": False} if loss is FusedLocalNormalizedCrossCorrelationLoss else {}
+                loss(spatial_dims=3, kernel_size=kernel, **exact)(values, fixed).backward()
+                gradients.append(values.grad)
+            # Their windows' sums differ by rounding (a few thousandths); FireANTs' scaled gradient by a factor of 125
+            # or more, ANTs' approximation of it by half.
+            if (gradients[1] - gradients[0]).abs().max() <= 0.05 * gradients[0].abs().max():
+                return True
+            reason = "this FireANTs scales its gradient (rohitrango/FireANTs#117)"
+    print(f"[FireANTs] deformable_metric 'fusedcc' runs as 'cc': {reason}.", flush=True)
+    return False
+
+
 def _require_fireants() -> None:
     """Fail before any compute when FireANTs' deformable registrations do not import. ``import fireants`` proves
     nothing (the package is empty): scipy, and ``fcntl``, which Windows lacks, are reached by the SyN and greedy
@@ -1482,6 +1513,12 @@ class FireANTsEngine:
                 reg.save_as_ants_transforms(warp_path)
             return sitk.ReadImage(warp_path, sitk.sitkVectorFloat32)
 
+    def _loss_metric(self, device: str) -> str:
+        """The deformable metric as FireANTs names its loss: 'fusedcc' only where it gives 'cc''s gradient."""
+        if self._deformable_metric == "fusedcc" and not _fused_cc(device, self._cc_kernel):
+            return "cc"
+        return self._deformable_metric
+
     def register(
         self,
         fixed: sitk.Image,
@@ -1704,7 +1741,7 @@ class FireANTsEngine:
                         custom_loss = feature_loss
                     else:
                         loss_type = (
-                            f"masked_{self._deformable_metric}" if deformable_masked else self._deformable_metric
+                            f"masked_{self._loss_metric(device)}" if deformable_masked else self._loss_metric(device)
                         )
                 restarts = 0
 
@@ -1719,6 +1756,8 @@ class FireANTsEngine:
                         loss_type=loss_type,
                         custom_loss=custom_loss,
                         cc_kernel_size=self._cc_kernel,
+                        # The fused cross-correlation's own gradient, not ANTs' approximation of it.
+                        loss_params={"use_ants_gradient": False} if loss_type.endswith("fusedcc") else {},
                         deformation_type="compositive",
                         smooth_warp_sigma=self._smooth_warp_sigma,
                         smooth_grad_sigma=self._smooth_grad_sigma,
@@ -1977,7 +2016,7 @@ class FireANTsEngine:
                     except MeasureError:
                         loss_halo = max(loss_halo, box // 2)
         else:
-            loss_type = f"masked_{self._deformable_metric}" if deformable_masked else self._deformable_metric
+            loss_type = f"masked_{self._loss_metric(device)}" if deformable_masked else self._loss_metric(device)
         deformable_started = time.perf_counter()
         iterations = list(self._deformable_iterations)
 
@@ -2187,8 +2226,10 @@ class RegistrationNet(network.Network):
             "A mean (TTA, an ensemble) or a tiled run writes the field whatever the form.",
         ] = "native",
         deformable_metric: Annotated[
-            Literal["cc", "mi", "mse", "impact"],
-            "Similarity metric for the deformable stage; 'impact' uses the IMPACT feature models under 'models'.",
+            Literal["cc", "fusedcc", "mi", "mse", "impact"],
+            "Similarity metric for the deformable stage; 'fusedcc' is 'cc' computed by fireants_fused_ops, faster and "
+            "lighter on the device ('cc' where they are missing or give another gradient); 'impact' uses the IMPACT "
+            "feature models under 'models'.",
         ] = "cc",
         deformable_lr: Annotated[float, Range(0.0, 10.0), "Gradient step size of the deformable optimisation."] = 0.25,
         smooth_warp_sigma: Annotated[

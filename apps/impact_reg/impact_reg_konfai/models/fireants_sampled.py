@@ -1162,12 +1162,13 @@ def sampled_deformable_class():
                 loss_type=loss_type,
                 custom_loss=custom_loss,
                 cc_kernel_size=cc_kernel_size,
-                loss_params={},
+                # The fused cross-correlation's own gradient, not ANTs' approximation of it.
+                loss_params={"use_ants_gradient": False} if loss_type.endswith("fusedcc") else {},
                 progress_bar=False,
             )
             self._scratch, self._symmetric = Path(scratch), symmetric
             # An unmasked FireANTs metric at each voxel: a box's share of the level's mean is its own voxels' sum.
-            self._voxelwise = loss_type in ("mse", "cc")
+            self._voxelwise = loss_type in ("mse", "cc", "fusedcc")
             if self._voxelwise:
                 self.loss_fn.reduction = "none"
             # Three quarters of the device's free memory hold what every box reads: the warps and their moments

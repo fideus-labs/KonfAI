@@ -1670,3 +1670,12 @@ def test_a_2d_jacobian_model_scores_a_plane_by_boxes_as_it_scores_it_whole(tmp_p
         # The box's own voxels' share, as the stage's normalisation latches it.
         value += float(loss._values(box_moved, box_fixed, region)[1][0]) * float(region.sum()) / math.prod(shape)
     assert math.isclose(value, expected, rel_tol=1e-4)
+
+
+def test_the_fused_cross_correlation_runs_as_the_plain_one_off_cuda(capsys):
+    """'fusedcc' needs fireants_fused_ops on a CUDA device: elsewhere the preset runs FireANTs' plain 'cc', and says so."""
+    from impact_reg_konfai.models.fireants import _fused_cc
+
+    _fused_cc.cache_clear()
+    assert not _fused_cc("cpu", 5)
+    assert "runs as 'cc'" in capsys.readouterr().out
