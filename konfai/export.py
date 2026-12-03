@@ -413,31 +413,40 @@ def _within(shapes: list[list[int]], bounds: list[list[int]]) -> bool:
 
 
 def _stable_instance_norms(model: Any) -> Any:
-    """``model``, an ONNX ``ModelProto``, with each ``InstanceNormalization`` written as the same normalization whose mean
-    and variance are summed in float64, the rest in float32, as KonfAI Edge loads a graph into ONNX Runtime. ONNX
+    """``model``, an ONNX ``ModelProto``, rewritten in place: each ``InstanceNormalization`` as the same normalization
+    whose mean and variance are summed in float64, the rest in float32, as KonfAI Edge loads a graph into ONNX Runtime. ONNX
     Runtime's CPU kernel sums a channel in float32: on a smooth input of the example's shape it lands a 3-D nnU-Net 0.57
     off torch, where the float64 sums land it 0.01 off, so the free graph would be refused for the kernel, not for the
-    graph. A graph of an opset before 13 (``Unsqueeze`` taking its axes as an attribute) is left as it is."""
-    onnx = _require("onnx")
+    graph. A graph of an opset before 13 (``Unsqueeze`` taking its axes as an attribute), or holding float16 values, which
+    the float32 statistics would mix types with, is left as it is."""
+    _require("onnx")
     from onnx import TensorProto, helper, numpy_helper
 
     opset = next((o.version for o in model.opset_import if o.domain in ("", "ai.onnx")), 0)
     graph = model.graph
-    if opset < 13 or not any(node.op_type == "InstanceNormalization" for node in graph.node):
+    values = [*graph.input, *graph.output, *graph.value_info]
+    half = any(t.data_type == TensorProto.FLOAT16 for t in graph.initializer) or any(
+        v.type.tensor_type.elem_type == TensorProto.FLOAT16 for v in values
+    )
+    if opset < 13 or half or not any(node.op_type == "InstanceNormalization" for node in graph.node):
         return model
-    model = onnx.ModelProto.FromString(model.SerializeToString())
-    graph = model.graph
+    # A prefix no value of the graph starts with.
+    names = {v.name for v in values} | {t.name for t in graph.initializer}
+    names |= {name for node in graph.node for name in [*node.input, *node.output]}
+    prefix = "stable"
+    while any(name.startswith(prefix) for name in names):
+        prefix += "_"
     graph.initializer.extend(
         [
-            numpy_helper.from_array(np.array([0, 0, -1], dtype=np.int64), "stable_flat"),
-            numpy_helper.from_array(np.array([2], dtype=np.int64), "stable_lane"),
-            numpy_helper.from_array(np.array([1], dtype=np.int64), "stable_channel"),
+            numpy_helper.from_array(np.array([0, 0, -1], dtype=np.int64), f"{prefix}flat"),
+            numpy_helper.from_array(np.array([2], dtype=np.int64), f"{prefix}lane"),
+            numpy_helper.from_array(np.array([1], dtype=np.int64), f"{prefix}channel"),
         ]
     )
 
     def mean(source: str, target: str) -> Any:
         if opset >= 18:
-            return helper.make_node("ReduceMean", [source, "stable_lane"], [target], keepdims=1)
+            return helper.make_node("ReduceMean", [source, f"{prefix}lane"], [target], keepdims=1)
         return helper.make_node("ReduceMean", [source], [target], keepdims=1, axes=[2])
 
     nodes = []
@@ -449,12 +458,12 @@ def _stable_instance_norms(model: Any) -> Any:
         x, scale, bias = node.input
 
         def v(what: str, at: int = at) -> str:
-            return f"stable_{at}_{what}"
+            return f"{prefix}{at}_{what}"
 
         graph.initializer.append(numpy_helper.from_array(np.array(epsilon, dtype=np.float64), v("epsilon")))
         nodes += [
             helper.make_node("Shape", [x], [v("shape")]),
-            helper.make_node("Reshape", [x, "stable_flat"], [v("flat")]),
+            helper.make_node("Reshape", [x, f"{prefix}flat"], [v("flat")]),
             helper.make_node("Cast", [v("flat")], [v("flat64")], to=TensorProto.DOUBLE),
             mean(v("flat64"), v("mean64")),
             helper.make_node("Cast", [v("mean64")], [v("mean")], to=TensorProto.FLOAT),
@@ -466,8 +475,8 @@ def _stable_instance_norms(model: Any) -> Any:
             helper.make_node("Sqrt", [v("held64")], [v("deviation64")]),
             helper.make_node("Cast", [v("deviation64")], [v("deviation")], to=TensorProto.FLOAT),
             helper.make_node("Div", [v("centred"), v("deviation")], [v("normal")]),
-            helper.make_node("Unsqueeze", [scale, "stable_channel"], [v("scale")]),
-            helper.make_node("Unsqueeze", [bias, "stable_channel"], [v("bias")]),
+            helper.make_node("Unsqueeze", [scale, f"{prefix}channel"], [v("scale")]),
+            helper.make_node("Unsqueeze", [bias, f"{prefix}channel"], [v("bias")]),
             helper.make_node("Mul", [v("normal"), v("scale")], [v("scaled")]),
             helper.make_node("Add", [v("scaled"), v("bias")], [v("shifted")]),
             helper.make_node("Reshape", [v("shifted"), v("shape")], list(node.output), name=node.name),
