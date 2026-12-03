@@ -278,7 +278,18 @@ def _slopes(values, other, side, centers, preterm) -> torch.Tensor:
 
 @functools.cache
 def _compiled(function):
-    return torch.compile(function, dynamic=True)
+    """``function`` compiled, or ``function`` itself from the first call the compiler fails on."""
+    compiled, eager = torch.compile(function, dynamic=True), []
+
+    def run(*args):
+        if not eager:
+            try:
+                return compiled(*args)
+            except Exception:  # a Triton that cannot build these kernels: the same arithmetic, unfused
+                eager.append(True)
+        return function(*args)
+
+    return run
 
 
 def _fused(function, values: torch.Tensor):
@@ -1171,12 +1182,12 @@ def sampled_deformable_class():
             self._voxelwise = loss_type in ("mse", "cc", "fusedcc")
             if self._voxelwise:
                 self.loss_fn.reduction = "none"
-            # Three quarters of the device's free memory hold what every box reads: the warps and their moments
-            # at the finest scale first, which a step also writes, then the two sources; the rest is the
-            # boxes' work (``_fitting_box``). What does not fit stays in files, where each step moves it through the
-            # host.
+            # Three quarters of the device's free memory hold what every box reads: the warps, their moments and the
+            # bands of their steps (``_steps``, a fourth array at most) at the finest scale first, which a step also
+            # writes, then the two sources; the rest is the boxes' work (``_fitting_box``). What does not fit stays in
+            # files, where each step moves it through the host.
             room = free_bytes(fixed.device) * 3 / 4
-            needed = 3 * len(fixed.shape) * 4 * math.prod(fixed.shape) * (2 if symmetric else 1)
+            needed = 4 * len(fixed.shape) * 4 * math.prod(fixed.shape) * (2 if symmetric else 1)
             resident = needed <= room
             self._sources = tuple(held((fixed, moving), room - needed if resident else room))
             self.resident = bool(resident)
@@ -1259,7 +1270,9 @@ def sampled_deformable_class():
             scale than one the device cannot hold may fit it), off it in host memory while this rank's budget holds
             them, in files beyond, where every step's writes go to the disk. Warps the device's room was not
             ``measured`` for at the start (SyN's inverse, beside the two it holds) fit what it has free now."""
-            voxels, a_voxel = math.prod(grid), 3 * len(grid) * 4 * count  # 3 arrays of a float32 channel an axis
+            # A warp, its two moments and the bands of its steps (``_steps``): at most 4 arrays of a float32 channel an
+            # axis, while the boxes are three times the bands' width.
+            voxels, a_voxel = math.prod(grid), 4 * len(grid) * 4 * count
             fits = voxels * a_voxel <= free_bytes(self.device) * 3 / 4
             resident = (self.resident and measured) or fits
             return resident, not resident and voxels <= (max_voxels(None, a_voxel, None) or 0)
@@ -1473,15 +1486,16 @@ def sampled_deformable_class():
             lows = [self._region(box, grid, self._step_halo, aligned=False)[0] for box in boxes]
             pairs = (zip(start, low, strict=True) for (start, _), low in zip(boxes, lows, strict=True))
             reach = max((a - b for pair in pairs for a, b in pair), default=0)
-            bands = {name: [] for name in self._warps}
-            if reach > 0:
-                for axis, extent in enumerate(grid):
-                    for face in sorted({stop[axis] for _, stop in boxes} - {extent}):
-                        start = [0] * len(grid)
-                        stop = list(grid)
-                        start[axis], stop[axis] = max(face - reach, 0), face
-                        for name, store in self._warps.items():
-                            bands[name].append((start, stop, store.band(start, stop)))
+            spans = []
+            for axis, extent in enumerate(grid):
+                for face in sorted({stop[axis] for _, stop in boxes} - {extent}) if reach > 0 else []:
+                    start, stop = [0] * len(grid), list(grid)
+                    start[axis], stop[axis] = max(face - reach, 0), face
+                    spans.append((start, stop))
+            # Small boxes under a wide reach: one copy of the whole warp holds less.
+            if sum(math.prod(b - a for a, b in zip(*span, strict=True)) for span in spans) > math.prod(grid):
+                spans = [([0] * len(grid), list(grid))]
+            bands = {name: [(*span, store.band(*span)) for span in spans] for name, store in self._warps.items()}
             for box in boxes:
                 self._step(box, grid, largest, steps, side, bands)
 
@@ -1713,7 +1727,8 @@ def sampled_deformable_class():
                         math.ceil(peaks[dims - 1 - axis] * 0.5 * (extent - 1)) + 2 for axis, extent in enumerate(grid)
                     ]
                     margins = [inverse.peak(dims - 1 - axis) for axis in range(dims)]
-                    side = self._consistency_box(grid, reference, halo, margins, block)
+                    # Sized for twice the margins it starts from: the reference a box reads grows with the inverse.
+                    side = self._consistency_box(grid, reference, halo, [2 * m for m in margins], block)
                     boxes = tiles(grid, side)
                     for iteration in range(iterations):
                         margins = [inverse.peak(dims - 1 - axis) for axis in range(dims)]
