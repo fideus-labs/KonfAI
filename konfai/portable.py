@@ -3879,10 +3879,12 @@ def networks_of(
         checkpoint = graph.get("checkpoint") or program["checkpoints"].get(graph["id"])
         if "outputs" in described:
             described["outputs"] = [{k: v for k, v in o.items() if k != "group"} for o in described["outputs"]]
-        # a graph whose window is free takes any size of the multiples it states, which the export does not freeze
+        # a graph whose window is free takes any size of the multiples it states, which the export does not freeze;
+        # a graph of the whole case keeps it frozen, a smaller window asked of it apart
         if graph.get("free"):
             described["free"] = graph["free"]
-        window = {} if graph.get("free") else {"patch_size": manifest["patch"]["size"]}
+        size = manifest["patch"]["size"]
+        window = {} if graph.get("free") and any(size) else {"patch_size": size}
         networks.append(
             {
                 "file": graph.get("file") or program["models"][graph["id"]],

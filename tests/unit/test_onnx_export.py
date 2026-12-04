@@ -249,7 +249,7 @@ def test_a_model_exported_whole_keeps_its_axes_free_and_one_that_fixes_them_is_r
 
     example = torch.randn(1, 1, 8, 10, 12)
     path, manifest = export_to_onnx(_Conv().eval(), tmp_path / "free", example, "head", dynamic=True)
-    assert manifest["patch"]["size"] == [0, 0, 0]
+    assert manifest["patch"]["size"] == [0, 0, 0] and manifest["free"] == [1, 1, 1]
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     assert session.run(None, {"input": np.zeros((1, 1, 5, 7, 9), np.float32)})[0].shape == (1, 2, 5, 7, 9)
     with pytest.raises(PredictorError, match="answers for the example's shape alone"):
