@@ -1722,15 +1722,18 @@ RUNTIME_BLENDS = ("Cosinus", "Mean", "Gaussian", "GaussianFloat16", "Overwrite",
 
 
 def check_blend(overlap: list[int] | None, blend: str | None) -> str | None:
-    """The blend the output's windows are assembled by: ``blend``, or ``Trim`` where an overlap has no
-    ``patch_combine`` to own it, as konfai assembles it (each voxel from the patch holding it most centrally),
-    where the runtime would blend a manifest naming none by ``Cosinus``. A ``patch_combine`` the runtime has no
-    blend for is refused."""
+    """The blend the output's windows are assembled by, as ``OutputDataset.set_patch_config`` sets it: where the
+    config states no ``overlap`` (the case spreads one), none, each window written over the ones before
+    (``Overwrite``); otherwise ``blend``, or ``Trim`` where an overlap has no ``patch_combine`` to own it (each voxel
+    from the patch holding it most centrally), where the runtime would blend a manifest naming none by ``Cosinus``.
+    A ``patch_combine`` the runtime has no blend for is refused."""
     if blend is not None and blend not in RUNTIME_BLENDS:
         raise ConfigError(
             f"the output's patch_combine '{blend}' is no blend the portable runtime runs.",
             _or_konfai(f"Use one of {', '.join(RUNTIME_BLENDS)}", _PREDICT),
         )
+    if overlap is None:
+        return "Overwrite"
     if overlap and any(int(o) > 0 for o in overlap) and blend in (None, "Overwrite"):
         return "Trim"
     return blend
