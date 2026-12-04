@@ -1154,7 +1154,7 @@ def test_boxes_stepped_in_place_read_the_iteration_s_warp(tmp_path):
     class WholeCopy(registration):
         def _steps(self, boxes, grid, largest, steps, side):
             whole = ([0] * len(grid), list(grid))
-            bands = {name: [(*whole, store.band(*whole))] for name, store in self._warps.items()}
+            bands = {name: [(*whole, store.bands([whole])[0])] for name, store in self._warps.items()}
             for box in boxes:
                 self._step(box, grid, largest, steps, side, bands)
 
@@ -1677,5 +1677,5 @@ def test_the_fused_cross_correlation_runs_as_the_plain_one_off_cuda(capsys):
     from impact_reg_konfai.models.fireants import _fused_cc
 
     _fused_cc.cache_clear()
-    assert not _fused_cc("cpu", 5)
+    assert not _fused_cc("cpu", 5, 3)
     assert "runs as 'cc'" in capsys.readouterr().out
