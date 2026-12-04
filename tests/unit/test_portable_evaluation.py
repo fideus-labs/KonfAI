@@ -497,16 +497,17 @@ def test_sam_perceptual_names_its_graph_after_the_network_it_loads(tmp_path: Pat
     import konfai.portable_evaluation as portable_evaluation
     from konfai.metric.measure import impact
 
-    monkeypatch.setattr(impact, "_download_model", lambda _criterion, repo_id, filename: f"/cache/{repo_id}/{filename}")
+    snapshot = "/cache/models--x/snapshots/abc123"
+    monkeypatch.setattr(impact, "_download_model", lambda _criterion, _repo_id, filename: f"{snapshot}/{filename}")
     written: list[Path] = []
     monkeypatch.setattr(portable_evaluation, "export_sam_perceptual", lambda _model, _tile, path: written.append(path))
-    steps = [
-        portable_evaluation._sam_perceptual(impact.SAM_Perceptual(train=train), "Output", tmp_path)
-        for train in (False, True)
-    ]
-    # The metric-tuned network and the raw extractor are two networks under one file name, `SAM2.1_Small.pt`.
-    assert steps[0]["model"] != steps[1]["model"] and len(set(written)) == 2
-    assert all(step["model"] == path.stem and path.suffix == ".onnx" for step, path in zip(steps, written, strict=True))
+    step = portable_evaluation._sam_perceptual(impact.SAM_Perceptual(), "Output", tmp_path)
+    assert [step["model"]] == [path.stem for path in written] and written[0].suffix == ".onnx"
+    # The graph's weights, the metric-tuned checkpoint, at the commit read.
+    assert step["checkpoint"] == "VBoussot/ImpactSynth@abc123:SAM2.1_Small.safetensors"
+    # The raw extractor's repository publishes its weights as TorchScript only.
+    with pytest.raises(EvaluatorError, match="train: true"):
+        portable_evaluation._sam_perceptual(impact.SAM_Perceptual(train=True), "Output", tmp_path)
 
 
 def test_a_remote_map_root_is_refused_as_konfai_refuses_it() -> None:

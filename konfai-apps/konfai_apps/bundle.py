@@ -34,7 +34,14 @@ from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from konfai.portable import aux_mask_groups, compile_output, config_environment, tta_passes, warn_unportable_keys
+from konfai.portable import (
+    aux_mask_groups,
+    compile_output,
+    config_environment,
+    pinned,
+    tta_passes,
+    warn_unportable_keys,
+)
 from konfai.utils.utils import owned_destination
 
 from .errors import AppMetadataError
@@ -554,8 +561,10 @@ def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
 
 def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Path) -> dict[str, Any]:
     """Resolve the app a ``KonfAIInference`` references (``repo_id:model_name``), export its single-model
-    onnx + manifest, copy the onnx into the main bundle as ``<group>.onnx``, and return ``{id, manifest}``
-    for the program. The nested model's own transforms (resample / argmax / inverse) live in its manifest."""
+    onnx + manifest, copy the onnx into the main bundle as ``<group>.onnx``, and return ``{id, manifest,
+    checkpoint}`` for the program, the checkpoint as the app publishes it, pinned to the commit it was read at
+    (``konfai.portable.pinned``). The nested model's own transforms (resample / argmax / inverse) live in its
+    manifest."""
 
     from konfai_apps.app import KonfAIApp
 
@@ -574,14 +583,22 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
         )
 
     app = KonfAIApp(f"{inference['repo_id']}:{inference['model_name']}", True, False)
+    # each file of the app in the cache's snapshot of the commit it was read at, which pins its checkpoint
+    downloaded = dict(app.app_repository.download_app())
     with tempfile.TemporaryDirectory() as tmp:
         # Materialise the bundle under its real filenames (the HF cache stores blobs under content hashes,
         # but the config's bundle-relative classpaths need the real names).
         nested_dir = Path(tmp)
-        for name, path in app.app_repository.download_app():
+        for name, path in downloaded.items():
             dest = nested_dir / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(path, dest)
+        weights = f"{Path(nested_checkpoints[0]).stem}.safetensors"
+        if not (nested_dir / weights).is_file():
+            raise AppMetadataError(
+                f"nested model '{group_name}': {inference['repo_id']}:{inference['model_name']} publishes no"
+                f" '{weights}', the weights a portable program reads.",
+            )
         artifact = export_portable_into_bundle(nested_dir, checkpoints=nested_checkpoints)
         # Test-time copies or a mask of its own make the nested export a program, which this step cannot nest.
         # The export's result says so: the app may publish a program.json of its own.
@@ -592,7 +609,12 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
             )
         shutil.copy(artifact, owned_destination(out_dir / f"{group_name}.onnx"))
         manifest = json.loads((nested_dir / "manifest.json").read_text(encoding="utf-8"))
-    return {"id": group_name, "manifest": manifest}
+    repo = inference["repo_id"].partition("@")[0]
+    return {
+        "id": group_name,
+        "manifest": manifest,
+        "checkpoint": pinned(repo, f"{inference['model_name']}/{weights}", downloaded[weights]),
+    }
 
 
 def export_portable_into_bundle(

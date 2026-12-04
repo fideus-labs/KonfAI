@@ -18,8 +18,8 @@ runtime that reads these programs, KonfAI Edge, and carry their version.
 | Program | Key | Version | Read by |
 | --- | --- | --- | --- |
 | TRANSFORM | `konfai_edge_transform` | 4 | KonfAI Edge at 2026-09-26 (unreleased) |
-| PREDICTION | `konfai_edge_prediction` | 2 | the same |
-| EVALUATION | `konfai_edge_evaluation` | 1 | KonfAI Edge at 2026-10-22 (unreleased) |
+| PREDICTION | `konfai_edge_prediction` | 3 (`checkpoints`) | the same |
+| EVALUATION | `konfai_edge_evaluation` | 2 (`checkpoints`) | KonfAI Edge at 2026-10-22 (unreleased) |
 | one model's manifest | `konfai_edge_manifest` | 5 (`patch.stride`), 6 with a `GaussianFloat16` blend or a patch combine of the app's extension | KonfAI Edge with `patch.stride` (unreleased) |
 
 A bump on one side is a line in this table and in the runtime's README.
@@ -46,7 +46,11 @@ overrides the budget the program carries.
 
 A prediction also needs the checkpoints to export; a model with no parameters
 needs none. The compiler writes their ONNX files beside the JSON program. Keep
-them together when moving the program. A model whose module reads the case's
+them together when moving the program. The program's `checkpoints` names, for each
+model, the file its weights are read from: the checkpoint as the app publishes it
+beside its `app.json` (`best.pt` as `best.safetensors`), or, for a nested app's
+model or a criterion's network, `<repo>@<commit>:<path>`, the file of that Hugging
+Face repository at the commit the compiler read it at. A model whose module reads the case's
 attributes (`accepts_attributes`) runs Python on the case and is refused. So is an
 output written by another `name_class` than `OutputDataset`: the runtime assembles
 the patches and writes them as `OutputDataset` does.
@@ -111,7 +115,7 @@ criterion runs its network on the whole volume, as `IMPACTReg` does).
 | `MAE`, `MAESaveMap` | `mae`, reduced by `mean` or `sum` |
 | `PSNR` | `psnr` |
 | `SSIM` | `ssim` |
-| `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels |
+| `SAM_Perceptual` | `sam_perceptual`: its network as ONNX, with `L1Loss` on an input of three channels and the metric-tuned weights (`train: false`) |
 | `IMPACTReg` | `impact_reg`: konfai-impact's configuration of the criterion, an encoder layer of a TotalSegmentator model normalized by fixed CT statistics (`TS/M291.pt`) on the whole volume (`in_channels: 1` and `shape: [0, 0, 0]`), with an `MSELoss` or `L1Loss` mean, no `distance` and no `pca`; KonfAI Edge scores it under its `impact` feature |
 | Any other | Refused by name |
 

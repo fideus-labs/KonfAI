@@ -107,6 +107,31 @@ def _load_frozen(model_path: str, device: torch.device) -> torch.nn.Module:
     return model
 
 
+class _MetricTuned(torch.nn.Module):
+    """A SAM2 extractor with the weights of a checkpoint tuned for a metric (``VBoussot/ImpactSynth``'s
+    ``.safetensors``): the trunk's, which it holds under ``model.``, and ``channel_weights_<i>``, which scale the
+    channels of the network's ``i``-th layer. The position embeddings are plain attributes of the TorchScript trunk,
+    which ``load_state_dict`` leaves alone."""
+
+    def __init__(self, network: torch.nn.Module, checkpoint: str, device: torch.device) -> None:
+        super().__init__()
+        from safetensors.torch import load_file
+
+        state = load_file(checkpoint, device=str(device))
+        count = sum(name.startswith("channel_weights_") for name in state)
+        self.scales = torch.nn.ParameterList(
+            torch.nn.Parameter(state.pop(f"channel_weights_{index}"), requires_grad=False) for index in range(count)
+        )
+        for name in ("pos_embed", "pos_embed_window"):
+            setattr(network, name, state.pop(f"model.{name}"))
+        network.load_state_dict({name.removeprefix("model."): tensor for name, tensor in state.items()})
+        self.network = network
+
+    def forward(self, image: torch.Tensor, *rest) -> list[torch.Tensor]:
+        layers = self.network(image, *rest)
+        return [layer * scale.view(1, -1, 1, 1) for layer, scale in zip(layers, self.scales, strict=False)]
+
+
 def _check_feature_model(
     model_path: str, in_channels: int, shape: list[int], weights: list[float], gradient: bool = False
 ) -> None:
@@ -1007,7 +1032,7 @@ class ImpactFeatureModel:
     """An IMPACT TorchScript feature extractor and what its inputs need: the channel count it expects
     (a narrower input is repeated to it), the per-layer weights, the tile it is fed (``None`` = the
     whole tensor) and whether a standardized input is mapped back to intensities first. The model is
-    loaded on first use."""
+    loaded on first use, with the weights of ``tuned`` when one is named (``_MetricTuned``)."""
 
     def __init__(
         self,
@@ -1017,8 +1042,10 @@ class ImpactFeatureModel:
         shape: list[int] | None,
         dim: int,
         denormalize: bool = False,
+        tuned: str | None = None,
     ) -> None:
         self.model_path = model_path
+        self.tuned = tuned
         self.in_channels = in_channels
         self.weights = weights
         self.shape = shape
@@ -1182,7 +1209,9 @@ class ImpactFeatureModel:
         """The network on ``device``, its file mapped there: loaded at its first use, and again when the device
         changes, since what the trace baked in does not follow ``.to()``. A network handed in is only moved."""
         if self.model is None or self._mapped not in (None, device):
-            self.model, self._mapped = _load_frozen(self.model_path, device), device
+            model = _load_frozen(self.model_path, device)
+            self.model = model if self.tuned is None else _MetricTuned(model, self.tuned, device)
+            self._mapped = device
         return self.model.to(device)
 
     def network(self, device: torch.device) -> torch.nn.Module:
@@ -1528,10 +1557,11 @@ class IMPACTSynth(CriterionWithAttribute):
 class SAM_Perceptual(CriterionWithAttribute):
     """SAM-feature perceptual criterion usable both as a metric and as a training loss.
 
-    With ``train=False`` (a **metric**) it uses the metric-tuned model
-    ``VBoussot/ImpactSynth/<model_name>`` over all feature layers. With ``train=True`` (a **loss**) it
-    uses the raw feature extractor ``VBoussot/impact-torchscript-models`` / ``SAM2.1/<model_name>`` and
-    applies per-layer ``weights`` (e.g. ``[0, 1, 1, 0]``); a weight of ``0`` skips that layer.
+    Both run the feature extractor ``VBoussot/impact-torchscript-models`` / ``SAM2.1/<model_name>``. With
+    ``train=False`` (a **metric**) it takes the weights of the metric-tuned checkpoint
+    ``VBoussot/ImpactSynth/<model_name>`` as ``.safetensors``, over all feature layers. With ``train=True`` (a
+    **loss**) it keeps the extractor's own and applies per-layer ``weights`` (e.g. ``[0, 1, 1, 0]``); a weight of
+    ``0`` skips that layer.
     """
 
     batch_mean = True
@@ -1544,13 +1574,12 @@ class SAM_Perceptual(CriterionWithAttribute):
     ) -> None:
         super().__init__()
         self.loss = torch.nn.L1Loss()
-        if train:
-            repo_id, filename = "VBoussot/impact-torchscript-models", f"SAM2.1/{model_name}"
-        else:
-            repo_id, filename = "VBoussot/ImpactSynth", model_name
-        self.model_ref = f"{repo_id}:{filename}"
-        model_path = _download_model("SAM_Perceptual", repo_id, filename)
-        self.model = ImpactFeatureModel(model_path, 3, [1.0] * 4 if weights is None else weights, [512, 512], 2)
+        model_path = _download_model("SAM_Perceptual", MODELS_REPO, f"SAM2.1/{model_name}")
+        name = str(Path(model_name).with_suffix(".safetensors"))
+        self.model_ref = f"{MODELS_REPO}:SAM2.1/{model_name}" if train else f"VBoussot/ImpactSynth:{name}"
+        tuned = None if train else _download_model("SAM_Perceptual", "VBoussot/ImpactSynth", name)
+        layer_weights = [1.0] * 4 if weights is None else weights
+        self.model = ImpactFeatureModel(model_path, 3, layer_weights, [512, 512], 2, tuned=tuned)
 
     def forward(  # type: ignore[override]  # the added keyword is CriterionWithAttribute's contract
         self, output: torch.Tensor, *targets: torch.Tensor, attributes: list[list[Attribute]]
