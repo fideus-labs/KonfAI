@@ -2190,27 +2190,29 @@ def test_models_folded_first_into_one_copy_keep_their_members() -> None:
 
 
 def test_a_per_copy_chain_folded_on_the_models_average_runs_as_body_ops_or_is_refused_by_name() -> None:
-    # konfai runs the before-reduction chain on the models' average; a program runs a cast, a softmax or an argmax
-    # on a buffer and nothing else, so each such step takes its body form (a softmax names no axis there) and any
-    # other stage is refused before export, rather than copied into a program the schema rejects.
+    # konfai runs the before-reduction chain on the models' average; a program runs a cast, an unnormalize, a softmax
+    # or an argmax on a buffer and nothing else, so each such step takes its body form (a softmax names no axis
+    # there) and any other stage is refused before export, rather than copied into a program the schema rejects.
     from konfai.portable_schema import program_schema
 
     lenient = _without_required(program_schema())
+    unnormalize = {"op": "unnormalize", "min_value": -1024.0, "max_value": 3071.0}
     manifest = {
         **_one_model()[0]["manifest"],
-        "postprocessing": [{"op": "softmax", "dim": 0}, {"op": "cast", "dtype": "uint8"}],
+        "postprocessing": [{"op": "softmax", "dim": 0}, unnormalize, {"op": "cast", "dtype": "int16"}],
     }
     models = [{"id": name, "manifest": manifest} for name in ("a", "b")]
-    program = assemble_program(models, reduce="mean", per_copy=2, fold_models=True)
+    program = assemble_program(models, reduce="mean", per_copy=3, fold_models=True)
     _meets(program, "program", lenient)
-    assert [step for step in program["steps"] if "op" in step][:3] == [
+    assert [step for step in program["steps"] if "op" in step] == [
         {"op": "mean", "in": ["a", "b"], "out": "mean__p0"},
         {"op": "softmax", "in": ["mean__p0"], "out": "mean__p0__0"},
-        {"op": "cast", "dtype": "uint8", "in": ["mean__p0__0"], "out": "output"},
+        {**unnormalize, "in": ["mean__p0__0"], "out": "mean__p0__1"},
+        {"op": "cast", "dtype": "int16", "in": ["mean__p0__1"], "out": "output"},
     ]
-    unnormalize = {**manifest, "postprocessing": [{"op": "unnormalize", "min_value": -1.0, "max_value": 1.0}]}
-    with pytest.raises(ConfigError, match="'unnormalize'"):
-        assemble_program([{**m, "manifest": unnormalize} for m in models], reduce="mean", per_copy=1, fold_models=True)
+    clip = {**manifest, "postprocessing": [{"op": "clip", "min_value": -1.0, "max_value": 1.0}]}
+    with pytest.raises(ConfigError, match="'clip'"):
+        assemble_program([{**m, "manifest": clip} for m in models], reduce="mean", per_copy=1, fold_models=True)
 
 
 def test_a_cubic_resample_runs_through_a_whole_program_the_schema_admits() -> None:

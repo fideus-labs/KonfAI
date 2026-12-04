@@ -2788,17 +2788,20 @@ def _model_steps(
 
 
 def _fold_op(step: dict[str, Any]) -> dict[str, Any]:
-    """A per-copy chain op as the program step running it on the models' average: a cast keeps its dtype, a
-    softmax or an argmax runs on the channel axis the body op implies. No other chain op has a body form, and
-    konfai runs the stage on the average, so the models cannot each run it in their own manifest."""
+    """A per-copy chain op as the program step running it on the models' average: a cast keeps its dtype, an
+    unnormalize its bounds, a softmax or an argmax runs on the channel axis the body op implies. No other chain op
+    has a body form, and konfai runs the stage on the average, so the models cannot each run it in their own
+    manifest."""
     op = step["op"]
     if op == "cast":
         return {k: step[k] for k in ("op", "dtype", "round") if k in step}
+    if op == "unnormalize":
+        return dict(step)
     if op in ("softmax", "argmax") and int(step.get("dim", 0)) == 0:
         return {"op": op}
     raise ConfigError(
         f"assemble_program: '{op}' runs on the models' average before the copies fold, and a program runs a cast,"
-        " a softmax or an argmax alone on a buffer.",
+        " an unnormalize, a softmax or an argmax alone on a buffer.",
         _or_konfai("Combine the models by Concat", _PREDICT),
     )
 
