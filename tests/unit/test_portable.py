@@ -2400,14 +2400,17 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert program["autocast"] is True
     (output,) = program["outputs"]
     assert (output["write"]["group"], output["write"]["format"]) == ("SEG", "mha")
-    # Both folds run on the input, fold by the models' Mean, then decide the class once.
-    steps = output["program"]["steps"]
-    assert [step.get("model") for step in steps[:2]] == ["model_0", "model_1"]
+    # Both folds run on each patch and their outputs are averaged there, as konfai's combine: Mean averages them: one
+    # model to the program, which blends the average once and decides the class on it.
+    (step,) = output["program"]["steps"]
+    assert step["model"] == "model" and "enter" not in output["program"]
+    assert output["program"]["averaged"] == {
+        "model": [{"model": f"model_{index}", "checkpoint": f"fold_{index}.pt"} for index in range(2)]
+    }
     # konfai blends the folds' float32 outputs in float16, which the runtime is told to do alike.
-    assert {step["manifest"]["accumulation_dtype"] for step in steps[:2]} == {"float16"}
-    assert [step["op"] for step in steps[2:]] == ["mean", "argmax", "cast"]
-    assert [step["manifest"]["patch"]["placement"] for step in steps[:2]] == ["end"] * 2
-    assert [step["manifest"]["patch"]["stride"] for step in steps[:2]] == [[16, 16]] * 2
+    assert step["manifest"]["accumulation_dtype"] == "float16"
+    assert [stage["op"] for stage in step["manifest"]["postprocessing"]] == ["argmax", "cast"]
+    assert step["manifest"]["patch"]["placement"] == "end" and step["manifest"]["patch"]["stride"] == [16, 16]
 
 
 def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
