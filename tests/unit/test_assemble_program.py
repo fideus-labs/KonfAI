@@ -336,6 +336,48 @@ def test_a_stack_takes_each_copy_before_its_padding_is_undone_and_records_its_me
     }
 
 
+def test_a_stack_whose_chain_reorients_replays_each_inverse_on_the_fold():
+    # MRSegmentator: the copies are stacked on the reoriented grid, and no buffer op puts the axes back, so past
+    # the fold each inverse is the one the models' input chain recorded, in the chain's order.
+    canonical = {"op": "canonical", "resample": False, "orientation": "LPS", "id": "Canonical"}
+    before, after = MR_PADDED["postprocessing"][:2], MR_PADDED["postprocessing"][2:]
+    reoriented = {
+        **MR_PADDED,
+        "preprocessing": [MR_PADDED["preprocessing"][0], canonical, *MR_PADDED["preprocessing"][1:]],
+        "postprocessing": [*before, {"op": "inverse", "of": "Canonical"}, *after],
+    }
+    models = [{"id": "a", "manifest": reoriented}, {"id": "b", "manifest": reoriented}]
+    program = assemble_program(models, reduce="mean", stack="Seg", checkpoints=["fold_0.pt", "fold_1.pt"])
+    tail = [{key: step[key] for key in step if key not in ("in", "out")} for step in program["steps"][7:10]]
+    assert tail == [
+        {"op": "inverse", "of": "Padding"},
+        {"op": "inverse", "of": "Resample", "interpolation": "linear"},
+        {"op": "inverse", "of": "Canonical"},
+    ]
+
+
+def test_a_fold_whose_chain_reorients_under_a_resample_replays_those_inverses():
+    # Without a stack each model drops its own padding, an index selection; the resample is undone on the fold, so
+    # the reorientation after it is too, and both are the inverses the models' input chain recorded.
+    canonical = {"op": "canonical", "resample": False, "orientation": "LPS", "id": "Canonical"}
+    before, after = MR_PADDED["postprocessing"][:2], MR_PADDED["postprocessing"][2:]
+    reoriented = {
+        **MR_PADDED,
+        "preprocessing": [MR_PADDED["preprocessing"][0], canonical, *MR_PADDED["preprocessing"][1:]],
+        "postprocessing": [*before, {"op": "inverse", "of": "Canonical"}, *after],
+    }
+    program = assemble_program(
+        [{"id": "a", "manifest": reoriented}, {"id": "b", "manifest": reoriented}], reduce="mean"
+    )
+    assert [step["manifest"]["postprocessing"] for step in program["steps"][:2]] == [before[:1]] * 2
+    assert program["steps"][2:5] == [
+        {"op": "mean", "in": ["a", "b"], "out": "r"},
+        {"op": "inverse", "of": "Resample", "interpolation": "linear", "in": ["r"], "out": "t0"},
+        {"op": "inverse", "of": "Canonical", "in": ["t0"], "out": "t1"},
+    ]
+    assert [step["op"] for step in program["steps"][5:]] == [step["op"] for step in after]
+
+
 def test_a_seg_stack_row_masks_each_copy_before_taking_its_label():
     # konfai's Mask runs on every logit before the InferenceStack takes the label, so a voxel outside the mask
     # is label 0, not the mask's value_outside.

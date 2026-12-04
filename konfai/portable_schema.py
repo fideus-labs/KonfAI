@@ -33,6 +33,7 @@ from typing import Any
 
 from konfai.data.transform.prompts import KINDS, MAX_RADIUS, ROUNDINGS
 from konfai.data.transform.resample import GRID_RULES, INTERPOLATIONS
+from konfai.data.transform.shape import ORIENTATIONS
 from konfai.export import FLOAT16_BLEND_VERSION, MANIFEST_VERSION
 from konfai.portable import PREDICTION_PROGRAM_VERSION, TRANSFORM_PROGRAM_VERSION
 from konfai.portable_evaluation import EVALUATION_PROGRAM_VERSION
@@ -96,8 +97,9 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     ),
     "pad": ({"padding": _array(_INTEGER), "mode": _STRING, **_ID}, ["padding", "mode"]),
     "dilate": ({"radius": _INTEGER}, ["radius"]),
-    # false: permuted and flipped onto the nearest axes, an oblique case left oblique.
-    "canonical": ({"resample": _BOOLEAN, **_ID}, []),
+    # resample false: permuted and flipped onto the nearest axes, an oblique case left oblique. orientation: where
+    # each array axis points, in x, y, z order; RAS when absent.
+    "canonical": ({"resample": _BOOLEAN, "orientation": {"enum": list(ORIENTATIONS)}, **_ID}, []),
     "flip": ({"axes": _AXES, "vector_field": _BOOLEAN, **_ID}, ["axes"]),
     "permute": ({"axes": _AXES, **_ID}, ["axes"]),
     "standardize": ({"mean": _NUMBER, "std": _NUMBER, "mask_group": _STRING, "nonzero": _BOOLEAN, **_ID}, []),
