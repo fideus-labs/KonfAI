@@ -647,9 +647,13 @@ class ConvexAdamEngine:
             fixed_mask = moving_mask = None
         require_regions()
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
-        # The pooled maps stay on the device within half its free memory: itk-impact's own rule, which a build without
-        # the CUDA headers cannot apply (it reads no device memory and keeps nothing there). 0 leaves it its default.
-        resident = torch.cuda.mem_get_info(device_index)[0] // 2 if device_index >= 0 else 0
+
+        def budget() -> int:
+            """Half the device's free memory as a stage starts, which its pooled maps stay on the device within:
+            itk-impact's own rule, which a build without the CUDA headers cannot apply (it reads no device memory and
+            keeps nothing there). 0 leaves it its default."""
+            return torch.cuda.mem_get_info(device_index)[0] // 2 if device_index >= 0 else 0
+
         itk.MultiThreaderBase.SetGlobalDefaultNumberOfThreads(sitk.ProcessObject.GetGlobalDefaultNumberOfThreads())
         readers = []  # ITK images hold their producer weakly: the readers live as long as the filter reads them
 
@@ -719,7 +723,7 @@ class ConvexAdamEngine:
             started = time.monotonic()
             coarse = self._new_coarse(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
             coarse.SetRegionSize(regions["coarse"])
-            coarse.SetResidentFeatureBudget(int(resident))
+            coarse.SetResidentFeatureBudget(budget())
             coarse.SetRegionHalo(self.region_halo("coarse", regions["coarse"]))
             coarse.SetScratchDirectory(str(field.parent))
             coarse_grid = coarse.GetCoarseGridTransform().GetDisplacementField()  # solves, allocating no dense field
@@ -764,10 +768,11 @@ class ConvexAdamEngine:
                 if grid is not None:
                     fine.SetInitialDisplacementField(grid)  # read as its dense field, whatever its grid
                 fine.SetRegionSize(regions["fine"])
-                fine.SetResidentFeatureBudget(int(resident))
+                room = budget()
+                fine.SetResidentFeatureBudget(room)
                 # A brick of the steps takes what the budget leaves beside the resident maps, not an eighth of it: the
                 # iterations pay a launch per brick, which small bricks leave the device waiting on.
-                fine.SetBrickBytes(int(resident))
+                fine.SetBrickBytes(room)
                 fine.SetScratchDirectory(str(scratch))
                 fine.SetRegionHalo(self.region_halo("fine", regions["fine"]))
                 grid = fine.GetControlGridTransform().GetDisplacementField()  # solves, allocating no dense field

@@ -236,7 +236,7 @@ def _box_on_model_grid(
 
 
 @functools.cache
-def _fused_cc(device: str, kernel: int) -> bool:
+def _fused_cc(device: str, kernel: int, dims: int) -> bool:
     """Whether FireANTs' fused local cross-correlation runs on ``device`` with the gradient of its plain one: it
     needs fireants_fused_ops, and a FireANTs whose fused backward is not scaled (rohitrango/FireANTs#117). Checked
     once on a small random pair; where it fails, the plain one, with a warning."""
@@ -249,15 +249,15 @@ def _fused_cc(device: str, kernel: int) -> bool:
             reason = "fireants_fused_ops is not installed"
         else:
             generator = torch.Generator(device=device).manual_seed(0)
-            fixed = torch.rand((1, 1, 24, 24, 24), generator=generator, device=device)
+            fixed = torch.rand((1, 1, *[24] * dims), generator=generator, device=device)
             moved = 0.6 * fixed + 0.4 * torch.rand(fixed.shape, generator=generator, device=device)
             gradients = []
             for loss in (LocalNormalizedCrossCorrelationLoss, FusedLocalNormalizedCrossCorrelationLoss):
                 values = moved.clone().requires_grad_()
                 exact = {"use_ants_gradient": False} if loss is FusedLocalNormalizedCrossCorrelationLoss else {}
                 try:
-                    loss(spatial_dims=3, kernel_size=kernel, **exact)(values, fixed).backward()
-                except RuntimeError as error:  # fused operations built for another device, say
+                    loss(spatial_dims=dims, kernel_size=kernel, **exact)(values, fixed).backward()
+                except (RuntimeError, ValueError) as error:  # built for another device, or no kernel in 2-D
                     if loss is LocalNormalizedCrossCorrelationLoss:
                         raise
                     reason = f"its fused operations fail ({error})"
@@ -1520,9 +1520,10 @@ class FireANTsEngine:
                 reg.save_as_ants_transforms(warp_path)
             return sitk.ReadImage(warp_path, sitk.sitkVectorFloat32)
 
-    def _loss_metric(self, device: str) -> str:
-        """The deformable metric as FireANTs names its loss: 'fusedcc' only where it gives 'cc''s gradient."""
-        if self._deformable_metric == "fusedcc" and not _fused_cc(device, self._cc_kernel):
+    def _loss_metric(self, device: str, dims: int) -> str:
+        """The deformable metric as FireANTs names its loss: 'fusedcc' only where it gives 'cc''s gradient on images
+        of ``dims`` dimensions."""
+        if self._deformable_metric == "fusedcc" and not _fused_cc(device, self._cc_kernel, dims):
             return "cc"
         return self._deformable_metric
 
@@ -1747,7 +1748,9 @@ class FireANTsEngine:
                         feature_loss._masked = deformable_masked  # this registration's masks, not the last one's
                         custom_loss = feature_loss
                     else:
-                        loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(device)
+                        loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(
+                            device, fixed.GetDimension()
+                        )
                 restarts = 0
 
                 def run() -> sitk.Image:
@@ -2021,7 +2024,7 @@ class FireANTsEngine:
                     except MeasureError:
                         loss_halo = max(loss_halo, box // 2)
         else:
-            loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(device)
+            loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(device, mapped["fixed"].array.ndim)
         deformable_started = time.perf_counter()
         iterations = list(self._deformable_iterations)
 

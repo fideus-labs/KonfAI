@@ -710,18 +710,25 @@ class _Warp:
             if path is not None:
                 path.unlink(missing_ok=True)
 
-    def band(self, start: Sequence[int], stop: Sequence[int]) -> torch.Tensor | np.ndarray:
-        """A copy of the warp over a box, channel-first, where the warp lives: on the device, in host memory, or in
-        a file of ``directory`` that no name holds, gone with the copy."""
-        region = self.arrays["warp"][(slice(None), *(slice(a, b) for a, b in zip(start, stop, strict=True)))]
+    def bands(self, spans) -> list:
+        """Copies of the warp over boxes ``(start, stop)``, channel-first, where the warp lives: on the device, in host
+        memory, or in one file of ``directory`` that no name holds (one descriptor for them all), gone with them."""
+        regions = [
+            self.arrays["warp"][(slice(None), *(slice(a, b) for a, b in zip(*span, strict=True)))] for span in spans
+        ]
         if self.resident:
-            return region.clone()
+            return [region.clone() for region in regions]
         if self.host:
-            return np.array(region)
+            return [np.array(region) for region in regions]
         with tempfile.TemporaryFile(dir=self.directory) as handle:
-            copy = np.memmap(handle, dtype=region.dtype, mode="w+", shape=region.shape)
-        copy[...] = region
-        return copy
+            held = np.memmap(handle, dtype=np.float32, mode="w+", shape=(max(sum(r.size for r in regions), 1),))
+        copies, offset = [], 0
+        for region in regions:
+            copy = held[offset : offset + region.size].reshape(region.shape)
+            copy[...] = region
+            copies.append(copy)
+            offset += region.size
+        return copies
 
     def read(self, kind: str, start: Sequence[int], stop: Sequence[int], copy: bool = True) -> torch.Tensor:
         """A box of ``kind``, channel-last: a copy, which the caller's in-place steps leave the store without; on the
@@ -1495,7 +1502,10 @@ def sampled_deformable_class():
             # Small boxes under a wide reach: one copy of the whole warp holds less.
             if sum(math.prod(b - a for a, b in zip(*span, strict=True)) for span in spans) > math.prod(grid):
                 spans = [([0] * len(grid), list(grid))]
-            bands = {name: [(*span, store.band(*span)) for span in spans] for name, store in self._warps.items()}
+            bands = {
+                name: [(*span, copy) for span, copy in zip(spans, store.bands(spans), strict=True)]
+                for name, store in self._warps.items()
+            }
             for box in boxes:
                 self._step(box, grid, largest, steps, side, bands)
 
@@ -1702,52 +1712,60 @@ def sampled_deformable_class():
             reverse = self._warps["rev"]
             last = list(reverse.grid)
             inverse = _Warp(self._scratch, "inv", last, self.device, *self._placement(last, 1, measured=False))
-            for start, stop in tiles(last, block):
-                inverse.write("warp", start, -reverse.read("warp", start, stop))
-            peaks = [reverse.peak(channel) for channel in range(dims)]  # r at a scale, interpolated, is no larger
-            saved = (self._warps, self._lr, self._warp_gaussians, self._step_halo)
-            self._warps, self._lr, self._warp_gaussians, self._step_halo = {"inv": inverse}, 0.5, None, 1
-            try:
-                for scale, iterations in zip(self.scales, self.iterations, strict=True):
-                    self.convergence_monitor.reset()
-                    grid = fireants_level_sizes(full, scale)
-                    inverse.resize(grid, *self._placement(grid, 1, measured=False))
-                    # The reference as the operator reads it: its own grid scaled down by the largest ratio of the
-                    # image to u's grid.
-                    ratio = max(n / g for n, g in zip(full, grid, strict=True))
-                    reference = reverse.source()
-                    if ratio > 1:  # resampled linearly (``align_corners``), as ``F.interpolate`` does
-                        size = [math.floor(float(n) * (1.0 / ratio)) for n in last]
-                        reference = (
-                            TensorSource(resized(reverse.arrays["warp"][None], size)[0])
-                            if reverse.resident
-                            else build_level(reference, size, None, directory=self._scratch, memory=reverse.host)
-                        )
-                    halo = [
-                        math.ceil(peaks[dims - 1 - axis] * 0.5 * (extent - 1)) + 2 for axis, extent in enumerate(grid)
-                    ]
-                    margins = [inverse.peak(dims - 1 - axis) for axis in range(dims)]
-                    # Sized for twice the margins it starts from: the reference a box reads grows with the inverse.
-                    side = self._consistency_box(grid, reference, halo, [2 * m for m in margins], block)
-                    boxes = tiles(grid, side)
-                    for iteration in range(iterations):
-                        margins = [inverse.peak(dims - 1 - axis) for axis in range(dims)]
-                        loss, largest = 0.0, 0.0
-                        for tile in boxes:
-                            own, gradient = self._consistency(tile, grid, reference, halo, margins)
-                            loss += own
-                            largest = max(largest, self._moments(tile, [gradient], iteration + 1)["inv"])
-                        steps = np.full([math.ceil(extent / side) for extent in grid], iteration + 1)
-                        self._steps(boxes, grid, {"inv": largest}, steps, side)
-                        if self.convergence_monitor.converged(loss):
-                            break
-                    if ratio > 1 and isinstance(reference, ArraySource):
-                        reference.close()
-            finally:
-                self._warps, self._lr, self._warp_gaussians, self._step_halo = saved
-            inverse.settle()
-            inverse.resize(full, *self._placement(full, 1, measured=False))  # a last scale coarser than the image
-            return inverse
+            try:  # its files go with it if it never reaches the caller
+                for start, stop in tiles(last, block):
+                    inverse.write("warp", start, -reverse.read("warp", start, stop))
+                peaks = [reverse.peak(channel) for channel in range(dims)]  # r at a scale, interpolated, is no larger
+                saved = (self._warps, self._lr, self._warp_gaussians, self._step_halo)
+                self._warps, self._lr, self._warp_gaussians, self._step_halo = {"inv": inverse}, 0.5, None, 1
+                try:
+                    for scale, iterations in zip(self.scales, self.iterations, strict=True):
+                        self.convergence_monitor.reset()
+                        grid = fireants_level_sizes(full, scale)
+                        inverse.resize(grid, *self._placement(grid, 1, measured=False))
+                        # The reference as the operator reads it: its own grid scaled down by the largest ratio of the
+                        # image to u's grid.
+                        ratio = max(n / g for n, g in zip(full, grid, strict=True))
+                        reference = reverse.source()
+                        if ratio > 1:  # resampled linearly (``align_corners``), as ``F.interpolate`` does
+                            size = [math.floor(float(n) * (1.0 / ratio)) for n in last]
+                            reference = (
+                                TensorSource(resized(reverse.arrays["warp"][None], size)[0])
+                                if reverse.resident
+                                else build_level(reference, size, None, directory=self._scratch, memory=reverse.host)
+                            )
+                        halo = [
+                            math.ceil(peaks[dims - 1 - axis] * 0.5 * (extent - 1)) + 2
+                            for axis, extent in enumerate(grid)
+                        ]
+                        sized = None  # the margins the boxes are sized for
+                        for iteration in range(iterations):
+                            margins = [inverse.peak(dims - 1 - axis) for axis in range(dims)]
+                            # The reference a box reads grows with the inverse: the boxes are sized for twice its
+                            # margins, again once they pass them.
+                            if sized is None or any(m > n for m, n in zip(margins, sized, strict=True)):
+                                sized = [2 * m for m in margins]
+                                side = self._consistency_box(grid, reference, halo, sized, block)
+                                boxes = tiles(grid, side)
+                            loss, largest = 0.0, 0.0
+                            for tile in boxes:
+                                own, gradient = self._consistency(tile, grid, reference, halo, margins)
+                                loss += own
+                                largest = max(largest, self._moments(tile, [gradient], iteration + 1)["inv"])
+                            steps = np.full([math.ceil(extent / side) for extent in grid], iteration + 1)
+                            self._steps(boxes, grid, {"inv": largest}, steps, side)
+                            if self.convergence_monitor.converged(loss):
+                                break
+                        if ratio > 1 and isinstance(reference, ArraySource):
+                            reference.close()
+                finally:
+                    self._warps, self._lr, self._warp_gaussians, self._step_halo = saved
+                inverse.settle()
+                inverse.resize(full, *self._placement(full, 1, measured=False))  # a last scale coarser than the image
+                return inverse
+            except BaseException:
+                inverse.close()
+                raise
 
         @torch.no_grad()
         def write_field(self, field: np.ndarray, block: int = 96) -> None:
