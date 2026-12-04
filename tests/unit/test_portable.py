@@ -3766,8 +3766,10 @@ def test_an_overlap_without_a_patch_combine_is_assembled_by_trim() -> None:
     for blend in (None, "Overwrite"):
         assert check_blend([16, 16, 16], blend) == "Trim"
     assert check_blend([0, 0, 0], None) is None
-    assert check_blend(None, "Overwrite") == "Overwrite"
     assert check_blend([16, 16, 16], "Gaussian") == "Gaussian"
+    # an overlap no config states owns no combine: each window is written over the ones before
+    for blend in (None, "Overwrite", "Gaussian"):
+        assert check_blend(None, blend) == "Overwrite"
     with pytest.raises(KonfAIError, match="patch_combine 'mypkg:MyBlend' is no blend the portable runtime runs"):
         check_blend([16, 16, 16], "mypkg:MyBlend")
 
