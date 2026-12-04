@@ -813,7 +813,8 @@ def export_to_onnx(
         per-fold manifests are embedded in a single ``program.json`` instead.
     dynamic:
         Leave every spatial axis free: the graph takes the whole case as one window, which the manifest's
-        ``patch.size`` of zeros says. The graph is checked on inputs of another shape before it is kept.
+        ``patch.size`` of zeros says, or a smaller one of the network's :meth:`downsampling_factor` multiples, which
+        the returned manifest's ``free`` states. The graph is checked on inputs of another shape before it is kept.
     free_window:
         Leave each spatial axis of the window free, each a multiple of the network's
         :meth:`downsampling_factor`, where the graph takes them (checked on inputs of another shape): the
@@ -882,17 +883,19 @@ def export_to_onnx(
     input_shape = tuple(int(s) for s in examples[0].shape)
     spatial = list(input_shape[2:])
     dim = len(spatial)
+    factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
+    multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
     free: list[int] | None = None
     if free_window and not dynamic:
-        factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
-        free = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
         try:
-            _write_onnx(wrapper, examples, onnx_path, names, outputs, opset, True, multiples=free)
+            _write_onnx(wrapper, examples, onnx_path, names, outputs, opset, True, multiples=multiples)
+            free = multiples
         except Exception as error:  # a graph that fixes its window is exported at its size
             _log.info(f"{onnx_path.name} keeps the window's size: {type(error).__name__}: {error}")
-            free = None
     if free is None:
         _write_onnx(wrapper, examples, onnx_path, names, outputs, opset, dynamic)
+        # a graph of the whole case takes a smaller window too, of the network's multiples
+        free = multiples if dynamic else None
     manifest: dict[str, Any] = {
         "konfai_edge_manifest": MANIFEST_VERSION,
         "model": onnx_path.name,
