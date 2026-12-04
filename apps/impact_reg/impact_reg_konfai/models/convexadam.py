@@ -765,6 +765,9 @@ class ConvexAdamEngine:
                     fine.SetInitialDisplacementField(grid)  # read as its dense field, whatever its grid
                 fine.SetRegionSize(regions["fine"])
                 fine.SetResidentFeatureBudget(int(resident))
+                # A brick of the steps takes what the budget leaves beside the resident maps, not an eighth of it: the
+                # iterations pay a launch per brick, which small bricks leave the device waiting on.
+                fine.SetBrickBytes(int(resident))
                 fine.SetScratchDirectory(str(scratch))
                 fine.SetRegionHalo(self.region_halo("fine", regions["fine"]))
                 grid = fine.GetControlGridTransform().GetDisplacementField()  # solves, allocating no dense field
