@@ -22,6 +22,7 @@ that write by regions. Both write paths must be the same file to ITK's reader (s
 parameters and parameters, exactly), and an entry must read back through ``Dataset.read_transform``
 as the transform it stores."""
 
+import itertools
 from pathlib import Path
 
 import numpy as np
@@ -68,22 +69,36 @@ def test_the_whole_write_is_the_file_sitk_would_have_written(tmp_path: Path) -> 
     assert got.GetParameters() == want.GetParameters()
 
 
-def test_the_streamed_write_is_the_same_file(tmp_path: Path) -> None:
-    """Region by region, without the field ever whole in RAM, and the same bytes of parameters."""
-    field = _field(1)
+@pytest.mark.parametrize(("shape", "tile"), [((4, 5, 6), (2, 5, 6)), ((4, 5, 6), (3, 2, 4)), ((7, 9), (3, 4))])
+def test_the_streamed_write_is_the_same_file(tmp_path: Path, shape: tuple[int, ...], tile: tuple[int, ...]) -> None:
+    """Region by region, slabs or boxes in any order, and the same bytes of parameters as the whole field."""
+    rank = len(shape)
+    field = (np.random.default_rng(1).normal(size=(rank, *shape)) * 8).astype(np.float32)
+    attributes = _attributes() if rank == 3 else geometry((4.0, -2.0), (0.9, 1.3), (0.0, -1.0, 1.0, 0.0))
+    stream = Dataset(tmp_path / "out", "itktransform").open_data_stream(
+        "Transform", "P000", [rank, *shape], np.dtype("float32"), attributes
+    )
+    assert stream is not None
+    axes = [
+        [slice(start, min(start + step, extent)) for start in range(0, extent, step)]
+        for extent, step in zip(shape, tile, strict=True)
+    ]
+    with stream:
+        for box in reversed(list(itertools.product(*axes))):
+            stream.write_slice((slice(0, rank), *box), field[(slice(None), *box)])
+
+    got = sitk.ReadTransform(str(tmp_path / "out" / "P000" / "Transform.h5"))
+    want = _oracle(field, attributes)
+    assert got.GetFixedParameters() == want.GetFixedParameters()
+    assert got.GetParameters() == want.GetParameters()
+
+
+def test_a_streamed_region_without_every_component_is_refused(tmp_path: Path) -> None:
     dataset = Dataset(tmp_path / "out", "itktransform")
     stream = dataset.open_data_stream("Transform", "P000", [3, 4, 5, 6], np.dtype("float32"), _attributes())
     assert stream is not None
-    with stream:
-        for start in range(0, 4, 2):
-            stream.write_slice(
-                (slice(0, 3), slice(start, start + 2), slice(0, 5), slice(0, 6)), field[:, start : start + 2]
-            )
-
-    got = sitk.ReadTransform(str(tmp_path / "out" / "P000" / "Transform.h5"))
-    want = _oracle(field)
-    assert got.GetFixedParameters() == want.GetFixedParameters()
-    assert got.GetParameters() == want.GetParameters()
+    with pytest.raises(DatasetManagerError, match="interleaves the components"), stream:
+        stream.write_slice((slice(0, 1), slice(0, 4), slice(0, 5), slice(0, 6)), _field()[:1])
 
 
 def test_an_aborted_stream_leaves_no_entry(tmp_path: Path) -> None:
