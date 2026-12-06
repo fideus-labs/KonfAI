@@ -48,6 +48,7 @@ from konfai.utils.budget import budget_share
 from konfai.utils.dataset import Attribute, Dataset, DataStream
 from konfai.utils.dataset.statistics import _finalize_running_statistics, _update_running_statistics
 from konfai.utils.errors import ReductionError
+from konfai.utils.vram import out_of_memory_as_torch
 
 #: Geometry keys compared between cases under ``grid: strict``. Direction is in: a flipped axis
 #: shows in neither extent nor spacing.
@@ -559,7 +560,8 @@ class CaseReduction:
             stop = min(start + growth.rows, int(spatial[0]))
             region = (slice(start, stop), *(slice(0, extent) for extent in spatial[1:]))
             try:
-                folded = self._fold(region)
+                with out_of_memory_as_torch(device is not None and device.type == "cuda"):
+                    folded = self._fold(region)
             except torch.cuda.OutOfMemoryError:
                 # A region the device could not hold: this region again, at half the height.
                 if not growth.halve_after_device_oom(device, f"[KonfAI] Reduce '{self.reduce.output}'", stop - start):

@@ -1363,6 +1363,110 @@ def test_a_rank_bounds_the_chunk_cache_by_its_own_share_of_the_budget(monkeypatc
     assert ome_zarr._chunk_cache().capacity == ome_zarr.chunk_cache_capacity()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
+def test_a_rank_on_the_host_past_its_budget_is_refused_by_name_not_killed(monkeypatch) -> None:
+    """On the host the kernel kills a process that outgrows the machine, without a word. A rank on the host holds
+    itself to its budget instead: past it an allocation fails, a sweep halves its regions as on a device, and what
+    nothing can shrink is refused by name. A nested app it starts does not inherit the limit, and the limit is given
+    back when the rank ends."""
+    import resource
+    import subprocess  # nosec B404
+
+    import torch
+    from konfai.data.patching.budget import device_signals_oom
+    from konfai.utils.budget import host_limit_lifted
+    from konfai.utils.vram import out_of_memory_as_torch
+
+    child = [sys.executable, "-c", "import resource; print(resource.getrlimit(resource.RLIMIT_DATA)[0])"]
+
+    seen: dict[str, object] = {}
+
+    class FakeBudget:
+        def per_rank_bytes(self, world_size: int) -> float:
+            return 256 << 20
+
+        work_bytes = per_rank_bytes
+
+    class FakeDataset:
+        def resolved_budget(self) -> FakeBudget:
+            return FakeBudget()
+
+    class FakeObject(rt_dist.DistributedObject):
+        uses_collectives = False
+
+        def __init__(self) -> None:
+            super().__init__("fake-host-limit")
+            self.dataset = FakeDataset()
+
+        def setup(self, world_size: int) -> None:
+            self.dataloader = [[]]
+
+        def run_process(self, world_size, global_rank, local_rank, dataloaders) -> None:
+            seen["signals"] = device_signals_oom(None)
+            with host_limit_lifted():
+                seen["child"] = int(subprocess.run(child, capture_output=True, text=True, check=True).stdout)  # nosec B603
+            seen["limit"] = limit = resource.getrlimit(resource.RLIMIT_DATA)[0]
+            # The limit's size, past what it leaves free whatever the room it keeps for thread stacks.
+            with pytest.raises(torch.cuda.OutOfMemoryError), out_of_memory_as_torch(False):
+                torch.empty(limit, dtype=torch.uint8)
+            torch.empty(limit, dtype=torch.uint8)
+
+    monkeypatch.setattr(rt_dist, "Log", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(rt_dist, "TensorBoard", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(rt_dist.torch.cuda, "is_available", lambda: False)
+    monkeypatch.setenv("KONFAI_INLINE_SINGLE_RANK", "1")
+    before = resource.getrlimit(resource.RLIMIT_DATA)
+    with pytest.raises(KonfAIError, match="Rank 0 needed more memory than its budget leaves it on the host"):
+        rt_dist.execute_distributed_object(FakeObject(), gpu=None, cpu=1)
+    assert seen["signals"] is True
+    assert seen["child"] == before[0]
+    assert seen["limit"] != resource.RLIM_INFINITY
+    assert resource.getrlimit(resource.RLIMIT_DATA) == before
+    assert not device_signals_oom(None)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
+def test_a_checkpoint_mapped_under_the_host_limit_is_not_charged_to_it(tmp_path) -> None:
+    """A checkpoint mapped on demand (an optimizer's state beside the weights) is the file's, not the budget's: it
+    loads past a rank's allowance, one mapped again in its place leaves the limit where it was, and one released is
+    no longer counted once the limit is held again (every entry read does)."""
+    import torch
+    from konfai.utils.budget import host_limited, host_memory_limit, rebase_host_limit
+    from konfai.utils.runtime.environment import safe_torch_load
+
+    path = tmp_path / "state.pt"
+    torch.save({"weights": torch.zeros(75 << 20)}, path)  # 300 MiB, past an allowance of 256 MiB
+    with host_memory_limit(256 << 20):
+        state = safe_torch_load(path, torch.device("cpu"), mmap=True)
+        assert state["weights"].numel() == 75 << 20
+        held = host_limited()
+        del state
+        state = safe_torch_load(path, torch.device("cpu"), mmap=True)
+        assert host_limited() == held
+        del state
+        rebase_host_limit()
+        assert host_limited() <= held - (300 << 20)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
+def test_itk_starts_its_threads_under_the_host_limit() -> None:
+    """ITK starts its threads at every filter, and hangs where one cannot start: a rank's limit keeps room for their
+    stacks."""
+    import subprocess  # nosec B404
+
+    pytest.importorskip("SimpleITK")
+    code = (
+        "import SimpleITK as sitk\n"
+        "from konfai.utils.budget import host_memory_limit\n"
+        "from konfai.utils.runtime.distributed import itk_threads\n"
+        "sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(64)\n"
+        "with host_memory_limit(256 << 20, itk_threads()):\n"
+        "    image = sitk.Image([32, 32, 32], sitk.sitkFloat32)\n"
+        "    sitk.Resample(image, image)\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)  # nosec B603
+
+
 def test_run_distributed_app_refuses_a_kwarg_the_entrypoint_does_not_declare() -> None:
     """A kwarg outside the signature and the cluster set must refuse, not vanish: the silent drop
     is what forced main.py's --plan short-circuit."""

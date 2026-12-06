@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 import torch
 
-from konfai.utils.budget import peak_resident_bytes, reset_resident_peak, resident_bytes, resident_floor
+from konfai.utils.budget import host_limited, peak_resident_bytes, reset_resident_peak, resident_bytes, resident_floor
 
 #: The whole-volume statistics every store can serve (``Dataset.read_data_statistics``), by the key a
 #: GLOBAL_STAT stage declares.
@@ -130,10 +130,7 @@ class RegionGrowth:
             return False
         rows = self.halve_below_first()
         torch.cuda.empty_cache()
-        print(
-            f"{who}: out of device memory on a {failed_rows}-row region; the rest are cut to {rows} row(s).",
-            flush=True,
-        )
+        print(f"{who}: out of memory on a {failed_rows}-row region; the rest are cut to {rows} row(s).", flush=True)
         return True
 
     def after(self, held: int | None, rows: int | None = None) -> int:
@@ -157,8 +154,11 @@ class RegionGrowth:
 
 def device_signals_oom(device: "torch.device | None") -> bool:
     """Whether a region ``device`` cannot hold raises a catchable ``OutOfMemoryError``: a CUDA device
-    does, the host gets no signal (the kernel kills)."""
-    return device is not None and device.type == "cuda"
+    does, the host (``None``) inside :func:`~konfai.utils.budget.host_memory_limit`, and elsewhere its
+    kernel kills without a word."""
+    if device is None or device.type == "cpu":
+        return host_limited() is not None
+    return device.type == "cuda"
 
 
 def device_capped_budget(budget_bytes: float | None, device: "torch.device | None") -> float | None:

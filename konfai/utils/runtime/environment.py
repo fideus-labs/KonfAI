@@ -20,6 +20,7 @@
 
 import atexit
 import builtins
+import contextlib
 import os
 import pickle  # nosec B403 - only its error class is named
 import shutil
@@ -42,6 +43,7 @@ from konfai import (
     cuda_visible_devices,
 )
 from konfai.utils import State
+from konfai.utils.budget import host_limit_beside_files
 from konfai.utils.errors import ConfigError, KonfAIError
 
 
@@ -357,11 +359,18 @@ def safe_torch_load(path_or_url: str | Path, map_location: Any, *, mmap: bool = 
         return _load_weights(source, map_location)
     # Windows refuses to replace or delete a mapped file.
     load_options = {"mmap": True} if mmap and sys.platform != "win32" and is_zipfile(source) else {}
+
+    def beside() -> contextlib.AbstractContextManager[None]:
+        # A mapped checkpoint is the file's, read on demand: beside a rank's host limit, not charged to its budget.
+        return host_limit_beside_files(os.path.getsize(source)) if load_options else contextlib.nullcontext()
+
     try:
-        return torch.load(source, map_location=map_location, weights_only=True, **load_options)
+        with beside():
+            return torch.load(source, map_location=map_location, weights_only=True, **load_options)
     except Exception:
         try:
-            return torch.load(source, map_location=map_location, weights_only=False, **load_options)  # nosec B614
+            with beside():
+                return torch.load(source, map_location=map_location, weights_only=False, **load_options)  # nosec B614
         except Exception as exc:
             # Only what says the bytes are no checkpoint, a pickle that will not load or an archive cut short:
             # anything else, the memory running out included, is raised as it is.

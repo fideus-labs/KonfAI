@@ -37,6 +37,7 @@ except ImportError:
 from typing import TYPE_CHECKING
 
 from konfai.utils import uri
+from konfai.utils.budget import host_limit_lifted, host_limited, rebase_host_limit
 from konfai.utils.dataset.abstract import AbstractFile as _AbstractFile
 from konfai.utils.dataset.attribute import (
     AFFINE_ATTRIBUTE,
@@ -534,6 +535,22 @@ class Dataset:
             return file.is_exist(group)
 
     def _resolve_entry(self, groups: str, name: str, action: Callable[[_AbstractFile, str, str], _T]) -> _T:
+        """Run ``action`` on the open file holding ``(groups, name)`` (:meth:`_read_entry`). Under the host's limit
+        (:func:`~konfai.utils.budget.host_memory_limit`) a failed allocation can read as a corrupt entry (an HDF5
+        filter's failure): an entry that fails there is read again with the limit raised to what the machine has
+        free, and one that reads there is the budget's failure, a ``MemoryError``, not the case's. Every entry read holds
+        the limit where files map now (:func:`~konfai.utils.budget.rebase_host_limit`)."""
+        rebase_host_limit()
+        try:
+            return self._read_entry(groups, name, action)
+        except CaseReadError as error:
+            if host_limited() is None:
+                raise
+            with host_limit_lifted(to_free=True):
+                self._read_entry(groups, name, action)
+            raise MemoryError(f"The '{groups}' entry of case '{name}' reads only past the host's budget") from error
+
+    def _read_entry(self, groups: str, name: str, action: Callable[[_AbstractFile, str, str], _T]) -> _T:
         """Run ``action`` on the open file holding ``(groups, name)``.
 
         ``action`` receives the backend and the entry's coordinates inside that file: ``("", group)``
