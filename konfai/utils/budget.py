@@ -25,6 +25,8 @@ from __future__ import annotations
 import math
 import os
 import re
+import sys
+import threading
 import warnings
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -243,6 +245,149 @@ def clear_resident_floor() -> None:
     """Forget the recorded floor, so the next workflow in the same process measures above its own."""
     global _resident_floor
     _resident_floor = None
+
+
+#: The data limit :func:`host_memory_limit` holds on this process, the one it replaced, and the limit less what files
+#: mapped when it was set (:func:`host_limit_beside_files`); ``None`` outside one. Moved under ``_host_lock``.
+_host_limits: tuple[int, int, int] | None = None
+_host_lock = threading.Lock()
+
+
+@contextmanager
+def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[int | None]:
+    """Make the host say when this process outgrows ``work_bytes``, as a CUDA device says it: the process's data limit
+    (``RLIMIT_DATA``) at what it maps now plus ``work_bytes``. An allocation past it fails (torch's CPU allocator
+    raises, NumPy raises ``MemoryError``) where the kernel would grant it and its out-of-memory killer end the process
+    without a word. The limit counts what the process maps, of which what it holds resident is a part, so it errs on
+    the side of refusing. Linux only, where the limit binds the heap and the anonymous mappings; never above a limit
+    already set, which is given back on exit. ``threads`` the process may start under it (ITK starts its pool at every
+    filter) keep room for their stacks, mapped whole though barely touched. Yields the limit, ``None`` where none
+    was set."""
+    global _host_limits
+    mapped = _status_bytes("VmData")
+    if not work_bytes or work_bytes <= 0 or mapped is None or not sys.platform.startswith("linux"):
+        yield None
+        return
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    # Never below the smallest budget the stack can honor: a smaller one sizes the work, it cannot hold the process.
+    # A thread the limit cannot start hangs ITK where it does not fail.
+    stack = resource.getrlimit(resource.RLIMIT_STACK)[0]
+    stacks = threads * (stack if stack != resource.RLIM_INFINITY else 8 << 20)
+    limit = min(
+        [mapped + max(int(work_bytes), MINIMUM_DECLARED_BUDGET_BYTES) + stacks]
+        + [bound for bound in (soft, hard) if bound != resource.RLIM_INFINITY]
+    )
+    files = _file_mapped_bytes()
+    resource.setrlimit(resource.RLIMIT_DATA, (limit, hard))
+    _host_limits = (limit, soft, limit - files)
+    try:
+        yield limit
+    finally:
+        resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
+        _host_limits = None
+
+
+def host_limited() -> int | None:
+    """The data limit :func:`host_memory_limit` holds on this process, ``None`` outside one."""
+    return None if _host_limits is None else _host_limits[0]
+
+
+def host_out_of_memory(error: BaseException) -> bool:
+    """Whether ``error`` is a host allocation that failed: Python's and NumPy's ``MemoryError``, or a native library's
+    error saying so (torch's CPU allocator, ITK's, a ``std::bad_alloc``)."""
+    lower = str(error).lower()
+    return isinstance(error, MemoryError) or (
+        isinstance(error, RuntimeError)
+        and any(sign in lower for sign in ("can't allocate memory", "failed to allocate memory", "std::bad_alloc"))
+    )
+
+
+@contextmanager
+def host_limit_lifted(to_free: bool = False) -> Iterator[None]:
+    """The limit :func:`host_memory_limit` holds, given back while an independent run starts: a child process
+    inherits it, and a nested app sizes itself on what the machine has free, not on this rank's budget. With
+    ``to_free``, raised only to what the machine has free (:func:`available_memory_bytes`): what runs then fails
+    past it where the kernel would kill the process."""
+    if _host_limits is None:
+        yield
+        return
+    with _host_lock:
+        limit, soft, _ = _host_limits
+        raised = soft
+        if to_free:
+            raised = max(limit, _under(soft, (_status_bytes("VmData") or 0) + available_memory_bytes()[0]))
+        _set_data_limit(raised)
+        try:
+            yield
+        finally:
+            _set_data_limit(limit)
+
+
+@contextmanager
+def host_limit_beside_files(file_bytes: int) -> Iterator[None]:
+    """Files the block maps privately (``torch.load(mmap=True)``'s checkpoint, ``file_bytes`` long) held beside the
+    limit :func:`host_memory_limit` holds, not in it: their pages are the file's, read on demand. The limit makes room
+    for them while the block maps them, then stands at the budget plus what files map then
+    (:func:`rebase_host_limit`)."""
+    global _host_limits
+    if _host_limits is None:
+        yield
+        return
+    with _host_lock:
+        limit, soft, base = _host_limits
+        _set_data_limit(_under(soft, limit + file_bytes))
+        try:
+            yield
+        finally:
+            with suppress(OSError, MemoryError):  # Unread, the limit held before.
+                limit = _under(soft, base + _file_mapped_bytes())
+            _set_data_limit(limit)
+            _host_limits = (limit, soft, base)
+
+
+def rebase_host_limit() -> None:
+    """Hold the limit :func:`host_memory_limit` sets at the budget plus what files map now, so that a checkpoint
+    unmapped since :func:`host_limit_beside_files` mapped it is no longer counted. Skipped while another thread
+    moves the limit."""
+    global _host_limits
+    if _host_limits is None or not _host_lock.acquire(blocking=False):
+        return
+    try:
+        _, soft, base = _host_limits
+        limit = _under(soft, base + _file_mapped_bytes())
+        _set_data_limit(limit)
+        _host_limits = (limit, soft, base)
+    finally:
+        _host_lock.release()
+
+
+def _under(soft: int, limit: int) -> int:
+    """``limit``, never above a finite ``soft`` limit."""
+    import resource
+
+    return limit if soft == resource.RLIM_INFINITY else min(limit, soft)
+
+
+def _set_data_limit(soft: int) -> None:
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_DATA, (soft, resource.getrlimit(resource.RLIMIT_DATA)[1]))
+
+
+def _file_mapped_bytes() -> int:
+    """What this process maps privately and writably from files, counted in ``VmData`` though its pages are the
+    file's until written (Linux)."""
+    total = 0
+    with open("/proc/self/maps") as maps:
+        for line in maps:
+            fields = line.split()
+            # address perms offset device inode [path]: an anonymous mapping has inode 0.
+            if len(fields) >= 6 and fields[1][1] == "w" and fields[1][3] == "p" and fields[4] != "0":
+                start, end = (int(bound, 16) for bound in fields[0].split("-"))
+                total += end - start
+    return total
 
 
 def _status_bytes(field: str) -> int | None:

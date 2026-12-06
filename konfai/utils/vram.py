@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import torch
 
+from konfai.utils.budget import host_limited, host_out_of_memory
 from konfai.utils.errors import ConfigError
 from konfai.utils.utils import (
     OverlapSpec,
@@ -70,13 +71,17 @@ def device_out_of_memory(line: str) -> bool:
 @contextlib.contextmanager
 def out_of_memory_as_torch(on_cuda: bool) -> Iterator[None]:
     """Re-raise a CUDA out-of-memory reported as a plain ``RuntimeError`` (a TorchScript model, libtorch outside
-    PyTorch, a subprocess) as ``torch.cuda.OutOfMemoryError``, the class KonfAI shrinks its work on. Only on CUDA, and
-    only a line naming both the device and the failed allocation: a host allocation that fails is no reason to shrink."""
+    PyTorch, a subprocess) as ``torch.cuda.OutOfMemoryError``, the class KonfAI shrinks its work on: on CUDA, a line
+    naming both the device and the failed allocation. A host allocation that fails is one too inside
+    :func:`~konfai.utils.budget.host_memory_limit`, which turns the host's out-of-memory kill into that error;
+    elsewhere it is no reason to shrink."""
     try:
         yield
     except torch.cuda.OutOfMemoryError:
         raise
-    except RuntimeError as error:
+    except (RuntimeError, MemoryError) as error:
+        if host_limited() is not None and host_out_of_memory(error):
+            raise torch.cuda.OutOfMemoryError(f"out of the host's memory budget: {error}") from error
         lines = (line.strip() for line in str(error).splitlines())
         line = next((line for line in lines if device_out_of_memory(line)), None)
         if not on_cuda or line is None:

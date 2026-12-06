@@ -27,6 +27,7 @@ import SimpleITK as sitk
 import torch
 from konfai import cuda_visible_devices
 from konfai.data.transform import LocalityKind, PatchLocality, Transform
+from konfai.utils.budget import host_limit_lifted
 from konfai.utils.dataset import Attribute, data_to_image, image_to_data
 
 from .cli import _exit_on_refusal
@@ -144,7 +145,8 @@ class KonfAIInference(Transform):
                 if ordinal is not None and 0 <= ordinal < len(visible):
                     devices = [visible[ordinal]]
             p = ctx.Process(target=self.infer_entry, args=(dataset_path, Path(tmpdir) / "Output", devices))
-            p.start()
+            with host_limit_lifted():
+                p.start()
             p.join()
 
             if p.exitcode != 0:

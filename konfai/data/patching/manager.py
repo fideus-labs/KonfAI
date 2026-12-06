@@ -85,11 +85,13 @@ from konfai.data.transform import (
 )
 from konfai.data.transform.base import MEASURING_STATISTICS
 from konfai.data.transform.resample import _host_array
+from konfai.utils.budget import host_out_of_memory
 from konfai.utils.dataset import Attribute, Dataset, decompressed, is_an_image
 from konfai.utils.dataset.statistics import data_statistics, needs_moments
 from konfai.utils.errors import DatasetManagerError, KonfAIWarning, PatchError
 from konfai.utils.runtime import return_freed_heap
 from konfai.utils.utils import env_flag
+from konfai.utils.vram import out_of_memory_as_torch
 
 #: The most a sequential reader's landed slab holds, whatever its rows.
 _SLAB_BYTES = 256 << 20
@@ -1557,12 +1559,16 @@ class DatasetManager:
         write, landing = _WriteBehind(writer, depth), _HostLanding()
         current: tuple[slice, ...] | None = None
 
+        # A host allocation that fails in a region's chain is an OutOfMemoryError as a device's is
+        # (`host_memory_limit`); one in a write is not: it belongs to a region before `current`.
+        on_cuda = self._chain_device is not None and self._chain_device.type == "cuda"
+
         def consume() -> set[Any]:
             nonlocal current
             with SWEEP_CLOCK.phase("sweep"), _ReadAhead(regions(), ahead) as blocks:
                 for index, (target, spans, tensor, attributes) in enumerate(SWEEP_CLOCK.waiting("wait(read)", blocks)):
                     current = target
-                    with SWEEP_CLOCK.phase("chain"):
+                    with SWEEP_CLOCK.phase("chain"), out_of_memory_as_torch(on_cuda):
                         tensor, region_attribute, keys_before = self._apply_streamed_region(
                             source,
                             spans,
@@ -1572,7 +1578,7 @@ class DatasetManager:
                             Attribute(evolved) if index == 0 else None,
                         )
                     for position, member in enumerate(members):
-                        with SWEEP_CLOCK.phase("chain"):
+                        with SWEEP_CLOCK.phase("chain"), out_of_memory_as_torch(on_cuda):
                             # The clone protects the shared block from a member's in-place tail; the
                             # LAST member is the last reader, so its clone would protect nothing.
                             member_tensor = tensor if position == len(members) - 1 else tensor.clone()
@@ -1641,7 +1647,7 @@ class DatasetManager:
             write.abort(exception)
             if not isinstance(exception, Exception):
                 raise  # an interrupt is not a sweep failure: no fallback, and no .tmp left behind
-            if isinstance(exception, MemoryError | torch.cuda.OutOfMemoryError):
+            if isinstance(exception, torch.cuda.OutOfMemoryError) or host_out_of_memory(exception):
                 # The fallback answers a failed region with the WHOLE case: a larger allocation than
                 # the one that just failed, on the same device. Running out of memory is the one
                 # failure it cannot repair, so it propagates instead.
