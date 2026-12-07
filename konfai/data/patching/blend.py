@@ -181,8 +181,13 @@ class Fold(PathCombine):
     the output takes its channels and its dtype from :meth:`leave` whatever the grid, a lone patch included.
 
     An app writes its own in a module of its bundle and names it by classpath. KonfAI Edge runs the patch combine
-    of that name in the app's extension, :meth:`enter` being part of the model's graph.
+    of that name in the app's extension, :meth:`enter` exported as a graph.
     """
+
+    #: Whether the patches of several models, side by side along the channels (``combine: Concat``), fold as each
+    #: model's own do, as many channels left of each: the output chain then runs on each model's, and KonfAI Edge, which
+    #: folds one model at a time, runs such an ensemble.
+    per_model = False
 
     def enter(self, patch: torch.Tensor) -> torch.Tensor:
         """What a patch ``[C, ...]`` of the model's output is folded as."""

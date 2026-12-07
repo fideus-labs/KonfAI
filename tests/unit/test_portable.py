@@ -2590,8 +2590,8 @@ def test_several_heads_of_one_network_compile_one_graph_that_gives_each(
 def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The app's Fold is named by classpath: the program names the extension's patch combine by it, what it enters a
-    # patch as is part of the model's graph, and the manifest states what it leaves.
+    # The app's Fold is named by classpath: the program names the extension's patch combine by it, a graph enters each
+    # patch into it, and the manifest states what it leaves.
     pytest.importorskip("onnx")
     pytest.importorskip("onnxscript")
     onnxruntime = pytest.importorskip("onnxruntime")
@@ -2606,13 +2606,27 @@ def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
         "import torch\n"
         "from konfai.data.patching import Fold\n\n\n"
         "class Surest(Fold):\n"
+        "    def __init__(self, scale: float = 255.0):\n"
+        "        super().__init__()\n"
+        "        self.scale = scale\n\n"
         "    def enter(self, patch):\n"
         "        score, label = patch.max(0, keepdim=True)\n"
-        "        return torch.cat((label.to(torch.uint8), (score * 255).round().to(torch.uint8)))\n\n"
+        "        return torch.cat((label.to(torch.uint8), (score * self.scale).round().to(torch.uint8)))\n\n"
         "    def fold(self, held, patch):\n"
         "        return torch.where(patch[1:] >= held[1:], patch, held)\n\n"
         "    def leave(self, held):\n"
         "        return held[:1]\n"
+    )
+    (tmp_path / "Bare.py").write_text(
+        "import torch\n"
+        "from konfai.network import network\n\n\n"
+        "class Pair(torch.nn.Module):\n"
+        "    def forward(self, x):\n"
+        "        return torch.cat((1 - x, x), 1)\n\n\n"
+        "class PairNet(network.Network):\n"
+        "    def __init__(self, outputs_criterions: dict[str, network.TargetCriterionsLoader] | None = None) -> None:\n"
+        "        super().__init__(in_channels=1, outputs_criterions=outputs_criterions, dim=2)\n"
+        "        self.add_module('Pair', Pair())\n"
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     resolved = json.loads(config.read_text())
@@ -2627,7 +2641,8 @@ def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
         compile_prediction(config, [checkpoint], tmp_path / "Predictions", out)
     extension = tmp_path / "fusion.wasm"
     extension.write_bytes(b"\0asm")
-    # Two models: each graph ends on the head, and their mean is entered by a graph of its own.
+    extension.chmod(0o444)  # as a cache may hold it: compiled again, its copy is still written over
+    # Each graph ends on the head, and the mean of two models is entered by a graph of its own.
     folds = [tmp_path / "fold_0.pt", tmp_path / "fold_1.pt"]
     torch.save({"Model": TinySegNet().network_states()}, folds[1])
     both = compile_prediction(
@@ -2641,7 +2656,27 @@ def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
     mean = np.stack([np.full((16, 16), 0.25, np.float32), np.full((16, 16), 0.75, np.float32)])[None]
     (entered,) = enter.run(None, {"input": mean})
     assert (entered[0, 0] == 1).all() and (entered[0, 1] == 191).all()
+
+    def published(folder: str) -> tuple[list[dict], dict, dict]:
+        networks = json.loads((tmp_path / folder / "networks.json").read_text())
+        (stage,) = networks["stages"]
+        assert stage["frozen"] == {"class": "Fusion:Surest", "params": {"scale": 255.0}}
+        assert networks["defaults"]["Fusion:Surest"] == {"scale": 255.0}
+        return [network["frozen"] for network in networks["networks"]], stage["step"], stage["frozen"]
+
+    # KonfAI Edge reads the Fold from the networks file, with the graph that enters it.
+    frozen, left, _ = published("two")
+    assert len(frozen) == 2 and all("patch_combine" not in of for of in frozen)
+    # This Fold declares nothing of several models' channels: none is folded apart.
+    enter = {"file": "model_enter.onnx", "channels": 2}
+    assert left == {"channels": 1, "dtype": "uint8", "enter": enter, "apart": False}
     program = compile_prediction(config, [checkpoint], tmp_path / "Predictions", out, extension=extension)
+    # A model alone is its own average: the runtime rounds it as konfai does before the Fold enters it.
+    (alone,), entering, _ = published("out")
+    assert "patch_combine" not in alone and entering == left
+    assert program["models"] == {"model": "model.onnx", "model_enter": "model_enter.onnx"}
+    assert program["outputs"][0]["program"]["enter"] == {"model": "model_enter"}
+    assert program["outputs"][0]["program"]["averaged"] == {"model": [{"model": "model", "checkpoint": "fold_0.pt"}]}
 
     assert program["extension"] == "fusion.wasm" and (out.parent / "fusion.wasm").read_bytes() == b"\0asm"
     # An extension already beside the program is the one it names: compiled again, nothing is copied over itself.
@@ -2652,11 +2687,50 @@ def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
     (step,) = program["outputs"][0]["program"]["steps"]
     manifest = step["manifest"]
     assert (manifest["blend"], manifest["output"]["channels"]) == ("Fusion:Surest", 2)
-    assert manifest["blended"] == {"channels": 1, "dtype": "uint8", "params": {}}
-    session = onnxruntime.InferenceSession(str(out.parent / "model.onnx"), providers=["CPUExecutionProvider"])
-    (entered,) = session.run(None, {"input": np.ones((1, 1, 16, 16), np.float32)})
-    assert entered.dtype == np.float32 and entered.shape[1] == 2
-    assert set(np.unique(entered[:, 0])) <= {0.0, 1.0} and entered[:, 1].max() <= 255
+    assert manifest["blended"] == {"channels": 1, "dtype": "uint8", "params": {"scale": 255.0}}
+
+    # A model of no checkpoint, which no average names, enters the Fold in its own graph.
+    weightless = json.loads(config.read_text())
+    weightless["Predictor"]["Model"] = {"classpath": "Bare:PairNet", "PairNet": {"outputs_criterions": "None"}}
+    weightless["Predictor"]["outputs_dataset"] = {"Pair": {"OutputDataset": output}}
+    (tmp_path / "Bare.yml").write_text(json.dumps(weightless))
+    beside = tmp_path / "bare" / "p.json"
+    bare = compile_prediction(tmp_path / "Bare.yml", None, tmp_path / "Predictions", beside, extension=extension)
+    (held,), left, fold = published("bare")
+    assert held["patch_combine"] == fold and left == {"channels": 1, "dtype": "uint8"}
+    assert bare["models"] == {"model": "model.onnx"} and "averaged" not in bare["outputs"][0]["program"]
+    session = onnxruntime.InferenceSession(str(tmp_path / "bare" / "model.onnx"), providers=["CPUExecutionProvider"])
+    (entered,) = session.run(None, {"input": np.full((1, 1, 16, 16), 0.75, np.float32)})
+    assert (entered[0, 0] == 1).all() and (entered[0, 1] == 191).all()
+
+    # The label maps of two test-time copies, as konfai's Seg stack takes them: kept as they are, and voted.
+    flip = {"data_augmentations": {"Flip": {"f_prob": [1, 0, 0], "prob": 1}}, "nb": 1}
+    resolved["Predictor"]["combine"] = "Concat"
+    resolved["Predictor"]["Dataset"]["augmentations"] = {"DataAugmentation_0": flip}
+    output |= {"reduction": "Concat", "after_reduction_transforms": {"InferenceStack": {"mode": "Seg"}}}
+    config.write_text(json.dumps(resolved))
+    copied = compile_prediction(config, [checkpoint], tmp_path / "Predictions", out, extension=extension)
+    steps = copied["outputs"][0]["program"]["steps"]
+    folds = [(step["op"], step["in"]) for step in steps if step.get("op") in ("mean", "vote", "argmax", "concat")]
+    assert folds == [("vote", ["model__p0", "model__p1"]), ("concat", ["model__p0", "model__p1"])]
+
+    # Two models konfai concatenates before the Fold: refused, but for a Fold that says it folds each apart.
+    resolved["Predictor"]["Dataset"]["augmentations"] = "None"
+    config.write_text(json.dumps(resolved))
+    pair = [tmp_path / "fold_0.pt", tmp_path / "fold_1.pt"]
+    with pytest.raises(KonfAIError, match="2 models combine by 'Concat' before 'Fusion:Surest' folds"):
+        compile_prediction(config, pair, tmp_path / "Predictions", out, extension=extension)
+    from Fusion import Surest
+
+    monkeypatch.setattr(Surest, "per_model", True)
+    apart = compile_prediction(config, pair, tmp_path / "Predictions", out, extension=extension)
+    made = apart["outputs"][0]["program"]
+    assert made["enter"] == {"model_0": "model_enter", "model_1": "model_enter"}
+    assert made["averaged"]["model_1"] == [{"model": "model_1", "checkpoint": "fold_1.pt"}]
+    folds = [
+        (step["op"], step["in"]) for step in made["steps"] if step.get("op") in ("mean", "vote", "argmax", "concat")
+    ]
+    assert folds == [("vote", ["model_0", "model_1"]), ("concat", ["model_0", "model_1"])]
 
 
 def test_an_apps_own_classes_compile_to_the_steps_its_extension_runs(
@@ -3859,6 +3933,11 @@ def test_the_networks_file_keeps_what_each_compile_of_the_app_published(tmp_path
     assert held["defaults"] == {"a": {"k": 1}, "b": {"k": 2}}
     # The app's extension, which the program it is written beside carries.
     assert held["extension"] == "e.wasm"
+    # A stage whose graph is written again, the one that enters an app's own Fold included, is replaced.
+    for k in (1, 2):
+        fold = {"frozen": {"class": "c", "params": {"k": k}}, "step": {"channels": 1, "enter": {"file": "enter.onnx"}}}
+        write_networks(tmp_path / "prediction.json", {}, {"stages": [fold]})
+    assert json.loads((tmp_path / "networks.json").read_text())["stages"] == [stage("a"), stage("b"), fold]
 
 
 @pytest.mark.parametrize("held", ["", "{", "[]", "\udcff", '{"stages": null}', '{"stages": [1]}', '{"defaults": []}'])

@@ -2831,8 +2831,8 @@ def _stack_rows(
     """Reorder ``steps`` (the ``nested`` models, the copies, then the ops building the masks' buffers on the first
     copy's grid) so each copy's stack row follows the copy, the masks' buffers built after the first, and name the
     rows: the copy, each mask (konfai's ``Mask`` runs on every logit before the stack), then its label for ``Seg`` in
-    uint8, as konfai's stack keeps a label map, or the copy in float32. A copy is then held until its row is taken,
-    not until the stack is."""
+    uint8, as konfai's stack keeps a label map, nothing for ``labels`` (copies that are label maps already), or the copy
+    in float32. A copy is then held until its row is taken, not until the stack is."""
     models, built = steps[nested : nested + len(copies)], steps[nested + len(copies) :]
     del steps[nested:]
     rows = []
@@ -2842,7 +2842,7 @@ def _stack_rows(
             steps.extend(built)
         ops: list[dict[str, Any]] = [{"mask": spec} for spec in masks]
         ops += [{"op": "argmax"}] if mode == "Seg" else []
-        ops.append({"op": "cast", "dtype": "uint8" if mode == "Seg" else "float32"})
+        ops += [{"op": "cast", "dtype": "uint8" if mode == "Seg" else "float32"}] if mode != "labels" else []
         rows.append(_append_tail(steps, ops, step["out"], mask_buffers, f"{step['out']}__s", None))
     return rows
 
@@ -3348,16 +3348,15 @@ def export_checkpoints(
     if blend is not None:
         extra["blend"] = blend
     if blended_dtype is not None:
-        # The keys konfai binds the Fold with are what the extension builds its own from.
+        # The arguments konfai binds the Fold with are what the extension builds its own from.
         bound = inspect.signature(type(fold)).parameters
         spec = output_spec(config, root, output)
-        params = {key: clean(value) for key, value in spec.items() if key in bound}
+        params = declared_defaults(type(fold)) | {key: clean(value) for key, value in spec.items() if key in bound}
         extra["blended"] = {"channels": blended_channels, "dtype": blended_dtype, "params": params}
     fold_post = []
-    if fold is not None and len(checkpoints) == 1:
+    if fold is not None and list(checkpoints) == [None]:
         # The app's Fold enters each patch in the graph: voxel by voxel, so the batch is one more axis to it. The
-        # runtime's buffers are float32. Several models are averaged first: their mean is entered by a graph of
-        # its own (`compile_output`).
+        # runtime's buffers are float32. What checkpoints name is entered by a graph of its own (`compile_output`).
         fold_post = [lambda tensor: fold.enter(tensor.transpose(0, 1)).transpose(0, 1).float()]
     # The stages the compiler folds into the model's graph before the network are traced alone first: a cast of
     # floats to integers is no fold of a graph (`export_folds`). The app's Fold enters each patch as it states.
@@ -3569,13 +3568,17 @@ def program_reduction(
     combine = _class_name(str(clean(config.get(root, {}).get("combine")) or "Mean"))
     derived = derive_reduction(config, root, output)
     blend = clean(spec.get("patch_combine"))
-    if models > 1 and app_fold(config, root, output) is not None:
-        # konfai combines the models before a Fold enters each patch: no fold of each model's own output is that.
-        # `averaged_per_patch` hands them to the runtime as one model.
+    own = app_fold(config, root, output)
+    if models > 1 and own is not None and not (own.per_model and combine == "Concat"):
+        # konfai combines the models before a Fold enters each patch: no fold of each model's own output is that, but for
+        # a Fold that says it folds concatenated models apart. `averaged_per_patch` hands them to the runtime as one.
         raise ConfigError(
             f"{models} models combine by '{combine}' before '{blend}' folds, and the runtime averages such"
             " models patch by patch under combine: Mean alone, on one pass, with no InferenceStack.",
-            _or_konfai("Combine by Mean, with no test-time copy and no stack", _PREDICT),
+            _or_konfai(
+                "Combine by Mean, with no test-time copy and no stack, or by Concat under a Fold that declares per_model",
+                _PREDICT,
+            ),
         )
     if models > 1 and combine != "Concat":
         # konfai combines the models inside the forward, on each batch of patches: before the overlap
@@ -3667,54 +3670,63 @@ def compile_output(
     own = app_fold(config, root, output)
     # An average names the checkpoint of each of its models, what a run selects them by: models exported from none
     # keep a result each.
-    if len(names) == len(checkpoints) and averaged_per_patch(config, root, len(checkpoints), passes, output):
-        # One model to the program, the mean of the exported ones: its id is theirs without the index.
-        mean = ids[0].removesuffix("_0")
-        manifest = models[0]["manifest"]
+    named = len(names) == len(checkpoints)
+    several = named and averaged_per_patch(config, root, len(checkpoints), passes, output)
+    run: list[dict[str, Any]] = models
+    averaged: dict[str, Any] = {}
+    if named and (several or own is not None):
+        # One model to the program, the mean of the exported ones, its id theirs without the index; or each, under an
+        # app's own Fold, the mean of itself: konfai rounds an output before the Fold enters it, as the runtime a mean.
         members = [{"model": model["id"], "checkpoint": name} for model, name in zip(models, names, strict=True)]
-        entered: dict[str, Any] = {}
+        mean = ids[0].removesuffix("_0")
+        averaged["averaged"] = {mean: members} if several else {member["model"]: [member] for member in members}
+        run = [
+            {"id": name, "manifest": model["manifest"]}
+            for name, model in zip(averaged["averaged"], models, strict=False)
+        ]
         if own is not None:
-            # What the app's Fold enters a patch as, a graph run on the mean: the one model then hands its channels.
+            # What the app's Fold enters a patch as, a graph run on each mean, which then hands its channels.
             from konfai.export import export_folds
 
-            enter = f"{mean}_enter"
-            channels, _ = export_folds(
-                [own.enter, lambda tensor: tensor.float()],
-                out_dir / f"{enter}.onnx",
-                int(manifest["output"]["channels"]),
-                int(manifest["patch"]["dim"]),
-                stages=False,
-            )
-            manifest = manifest | {"output": manifest["output"] | {"channels": channels}}
-            models = [*models, {"id": enter, "manifest": manifest}]
+            enter, manifest = f"{mean}_enter", models[0]["manifest"]
+            classes, rank = int(manifest["output"]["channels"]), int(manifest["patch"]["dim"])
+            entry = [own.enter, lambda tensor: tensor.float()]
+            channels, _ = export_folds(entry, out_dir / f"{enter}.onnx", classes, rank, stages=False)
+            for model in run:
+                model["manifest"] = model["manifest"] | {"output": model["manifest"]["output"] | {"channels": channels}}
+            models = [*models, {"id": enter, "manifest": run[0]["manifest"]}]
             written = [*written, out_dir / f"{enter}.onnx"]
-            entered = {"enter": {mean: enter}}
-        program = assemble_program(
-            [{"id": mean, "manifest": manifest}],
-            reduce=program_reduction(config, root, 1, passes, output),
-            passes=passes,
-            aux=aux,
-            masks=masks,
-            per_copy=per_copy,
-            group_tail=group_tail,
-        )
-        return models, written, program | {"averaged": {mean: members}} | entered
-    reduce = program_reduction(config, root, len(checkpoints), passes, output)
-    fold = models_fold_first(config, root, len(checkpoints), output)
-    stack, _ = _split_stack(config, root, output_spec(config, root, output))
+            averaged["enter"] = dict.fromkeys(averaged["averaged"], enter)
+            stated = {"enter": {"file": f"{enter}.onnx", "channels": channels}, "apart": own.per_model}
+            _publish_fold(own, manifest, stated)
+    elif own is not None:
+        _publish_fold(own, models[0]["manifest"], {})
+    reduce = program_reduction(config, root, len(run), passes, output)
+    fold = models_fold_first(config, root, len(run), output)
+    spec = output_spec(config, root, output)
+    stack, _ = _split_stack(config, root, spec)
+    mode = None if stack is None else str(stack.get("mode", "mean"))
+    if mode == "Seg":
+        manifest = run[0]["manifest"]
+        (held, left), chain = _blended(manifest), manifest.get("postprocessing", [])[:per_copy]
+        for step, handed in _handed(chain, left):
+            held = _channels_after(step, held, int(manifest["patch"]["dim"]), handed)
+        left = _dtype_after(chain, left) or left
+        if held == 1 and not _floating(_reduced_dtype(left, str(clean(spec.get("reduction")) or "Mean"))):
+            reduce, mode = "vote", "labels"  # label maps already: konfai's stack keeps them as they are and votes
     program = assemble_program(
-        models,
+        run,
         reduce=reduce,
         passes=passes,
         aux=aux,
         masks=masks,
         per_copy=per_copy,
         fold_models=fold,
-        stack=None if stack is None else str(stack.get("mode", "mean")),
-        checkpoints=names if len(names) == len(checkpoints) else None,
+        stack=mode,
+        checkpoints=names if named and not several else None,
         group_tail=group_tail,
     )
-    return models, written, program
+    return models, written, program | averaged
 
 
 def _split_group_tail(
@@ -3814,6 +3826,14 @@ def _publish_nested(params: Any, made: dict[str, Any], step: dict[str, Any]) -> 
     _publish("KonfAIInference", params, published, made["defaults"])
 
 
+def _publish_fold(fold: Any, manifest: dict[str, Any], entered: dict[str, Any]) -> None:
+    """Record the app's own ``fold``, which the output of ``manifest`` blends by: what it leaves of a voxel, and, where
+    no model's own graph enters it (``entered``), the graph that does and whether it folds several models apart."""
+    blended = manifest["blended"]
+    left = {key: blended[key] for key in ("channels", "dtype")}
+    _publish(manifest["blend"], blended["params"], left | entered, declared_defaults(type(fold)))
+
+
 def declared_defaults(cls: type[Any]) -> dict[str, Any]:
     """The arguments ``cls`` declares a default for, each a value a JSON file holds, as konfai binds the ones a config
     leaves out."""
@@ -3852,11 +3872,11 @@ def networks_of(
     """The networks file of a compiled ``program``, which KonfAI Edge reads its config with in place of the program:
     each network ``exported`` for it, with the values its export froze in its graph (its model's class and block, the
     block with every default, as ``config`` binds it, and without what training alone reads; the window's size,
-    unless the graph takes a free window, whose axes' multiples it states (``free``); the module it ends on) and what
-    the export says of the graph; the checkpoint it serves where the graphs are each
-    checkpoint's own; the arguments the model's class defaults to, and those each published stage's class does
-    (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's model among
-    them)."""
+    unless the graph takes a free window, whose axes' multiples it states (``free``); the module it ends on; the app's
+    own ``Fold`` it enters its patches by) and what the export says of the graph; the checkpoint it serves where the
+    graphs are each checkpoint's own; the arguments the model's class defaults to, and those each published stage's
+    class does (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's
+    model among them)."""
     from konfai.network.network import ModelLoader
     from konfai.utils.config import _unescape_key_component
 
@@ -3867,9 +3887,11 @@ def networks_of(
         block = _mapping(block.get(_unescape_key_component(key)))
     block = {key: clean(value) for key, value in block.items() if key not in TRAINING_ARGUMENTS}
     inputs = input_groups(config, root)
-    # ponytail: the graph an app's own Fold enters a mean of models by is no network of the model's class; it waits
-    # for a reader that runs such a Fold.
-    entered = {enter for output in program["outputs"] for enter in (output["program"].get("enter") or {}).values()}
+    # The graph an app's own Fold enters a mean of models by is published with the Fold (`compile_output`), and those
+    # models end on their head; a model of no checkpoint enters the Fold itself, which its export froze.
+    entering = [output["program"] for output in program["outputs"] if output["program"].get("enter")]
+    entered = {enter for made in entering for enter in made["enter"].values()}
+    bare = {member["model"] for made in entering for members in made["averaged"].values() for member in members}
     graphs = [graph for graph in exported if graph["id"] not in entered]
     networks: list[dict[str, Any]] = []
     for graph in graphs:
@@ -3888,6 +3910,8 @@ def networks_of(
             described["free"] = graph["free"]
         size = manifest["patch"]["size"]
         window = {} if graph.get("free") and any(size) else {"patch_size": size}
+        blended = manifest.get("blended") if graph["id"] not in bare else None
+        fold = {"patch_combine": {"class": manifest["blend"], "params": blended["params"]}} if blended else {}
         networks.append(
             {
                 "file": graph.get("file") or program["models"][graph["id"]],
@@ -3896,6 +3920,7 @@ def networks_of(
                     "model": {"classpath": classpath, "block": block},
                     **window,
                     "output_module": manifest["output_module"],
+                    **fold,
                 },
                 "graph": described,
             }
@@ -4068,8 +4093,9 @@ def _same_graph(held: dict[str, Any], made: dict[str, Any]) -> bool:
 
 
 def _artifacts(stage: dict[str, Any]) -> set[str]:
-    """The files a published step names: a graph, a statistic's graphs."""
-    return {value for key, value in stage["step"].items() if key in ("model", "file", "partial", "finish")}
+    """The files a published step names: a graph, a statistic's graphs, the graph that enters an app's own ``Fold``."""
+    named = stage["step"] | (stage["step"].get("enter") or {})
+    return {value for key, value in named.items() if key in ("model", "file", "partial", "finish")}
 
 
 def compile_destinations(output: str | Path, extension: str | Path | None) -> tuple[Path, Path | None]:
@@ -4145,7 +4171,7 @@ def carry_extension(extension: Path, program: dict[str, Any], output: Path) -> N
     if extension.parent != output.parent:
         from konfai.utils.utils import owned_destination
 
-        shutil.copy(extension, owned_destination(output.parent / extension.name))
+        shutil.copyfile(extension, owned_destination(output.parent / extension.name))
     program["extension"] = extension.name
 
 

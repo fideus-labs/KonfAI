@@ -298,6 +298,8 @@ class OutputDataset(Dataset, NeedDevice):
         self.after_reduction_transforms: list[Transform] = []
         self.final_transforms: list[Transform] = []
         self.patch_combine: PathCombine | None = None
+        #: The models the app's own ``Fold`` folds apart (``Fold.per_model``), side by side in what it leaves.
+        self._models_apart = 1
         #: The declared window, kept while a single patch needs none: a re-plan may tile the axes later.
         self._window: PathCombine | None = None
 
@@ -541,6 +543,9 @@ class OutputDataset(Dataset, NeedDevice):
             for transform in self._inverses(dataset, patch=True):  # the model's output, undone before the fold
                 layer = transform.inverse(self.names[index_dataset], layer, attributes[index_patch])
             if fold is not None:
+                models = number_of_channels_per_model or []
+                # Several models side by side, not their mean: the Fold leaves as many channels of each.
+                self._models_apart = len(models) if fold.per_model and layer.shape[0] == sum(models) else 1
                 layer = fold.enter(layer)
             accumulator = self.output_layer_accumulator[index_dataset][index_augmentation]
             slabs = self._blend_patch(index_dataset, index_patch, layer, accumulator)
@@ -1360,12 +1365,13 @@ class OutputDataset(Dataset, NeedDevice):
                 f"Destination group '{self.group_dest}' not found. Available groups: {groups[self.group_src]}."
             )
 
-    @staticmethod
     def _split_model_chunks(
-        layer: torch.Tensor, number_of_channels_per_model: list[int] | None, attribute: Attribute
+        self, layer: torch.Tensor, number_of_channels_per_model: list[int] | None, attribute: Attribute
     ) -> list[torch.Tensor]:
         """Split an ensemble layer into per-model chunk views and tag the attribute with the layout; a
         layer whose channels do not match the ensemble layout stays whole."""
+        if self._models_apart > 1:
+            number_of_channels_per_model = [layer.shape[0] // self._models_apart] * self._models_apart
         if number_of_channels_per_model and layer.shape[0] == sum(number_of_channels_per_model):
             attribute["number_of_channels_per_model_0"] = torch.tensor(number_of_channels_per_model)
             return list(torch.split(layer, number_of_channels_per_model, dim=0))

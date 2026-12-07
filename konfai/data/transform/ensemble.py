@@ -20,11 +20,13 @@
 
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from itertools import chain
 from typing import Any, cast
 
 import numpy as np
 import torch
 
+from konfai.data.reduction import Vote
 from konfai.data.transform.base import _RANK_CHANGE, LocalityKind, PatchLocality, Transform
 from konfai.utils.dataset import (
     AFFINE_ATTRIBUTE,
@@ -327,14 +329,23 @@ class InferenceStack(Transform):
         output = self.datasets[-1]
         return output if holds_stack(output.file_format) else Dataset(output.filename, "mha")
 
+    def _votes(self, tensors: torch.Tensor) -> bool:
+        """Whether the members ``[M, C, *spatial]`` of a ``Seg`` stack are label maps already, which vote: one channel of
+        integers each, as an app's own ``Fold`` leaves that picks the label while it blends the patches."""
+        return self.mode == "Seg" and tensors.shape[1] == 1 and not tensors.is_floating_point()
+
     def _stack(self, tensors: torch.Tensor) -> np.ndarray:
         """The members ``[M, C, *spatial]`` as a stack: member-major channels ``[M x C, *spatial]``; a label map per
         member in ``Seg`` mode, kept integer: a reader tells a stack of labels from one of probabilities by its type."""
+        if self._votes(tensors):
+            return tensors[:, 0].cpu().numpy()
         if self.mode == "Seg":  # a softmax keeps the order it is taken of
             return torch.argmax(tensors, dim=1).to(torch.uint8).cpu().numpy()
         return tensors.reshape(tensors.shape[0] * tensors.shape[1], *tensors.shape[2:]).float().cpu().numpy()
 
     def _reduce(self, tensors: torch.Tensor) -> torch.Tensor:
+        if self._votes(tensors):  # labels have no mean: the one most members hold
+            return Vote()(list(tensors.unbind(0)))
         if self.mode != "median":
             return tensors.mean(0, dtype=torch.float32).to(tensors.dtype)
         # A median selects, so the stack is widened only where torch has no median kernel.
@@ -364,7 +375,22 @@ class InferenceStack(Transform):
     ) -> torch.Tensor:
         """The call over the concatenation of ``count`` copies (``[members, C, ...]`` each), one copy at a time:
         each copy's stack rows are written as they come, where the destination serves region writes, and its
-        members are added to a running total."""
+        members are added to a running total. Label maps vote all at once, several copies' on the host: the device
+        is budgeted for one copy."""
+        copies = iter(copies)
+        first = next(copies)
+        if self._votes(first):
+            if count == 1:
+                return self(name, first, cache_attribute)
+            # One stack, filled as the copies come: each one's accumulator is freed behind it, never smaller.
+            labels = torch.empty((count, *first.shape), dtype=first.dtype)
+            labels[0].copy_(first)
+            del first
+            for held, copy in zip(labels[1:], copies, strict=True):
+                held.copy_(copy)
+            return self(name, labels.flatten(0, 1), cache_attribute)
+        copies = chain([first], copies)
+        del first
         dataset = self._destination()
         total, dtype, sink = torch.empty(0), torch.float32, None
         rows: list[np.ndarray] = []

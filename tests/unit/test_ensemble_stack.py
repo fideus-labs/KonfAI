@@ -114,6 +114,35 @@ def test_copies_folded_one_at_a_time_average_their_members(tmp_path: Path) -> No
     assert list(data.shape) == [12, 4, 5, 6] and int(float(header[MEMBERS_ATTRIBUTE])) == 4
 
 
+def test_members_that_are_label_maps_vote(tmp_path: Path) -> None:
+    """A Seg stack keeps members of one integer channel as they are and votes, the smallest label at a tie, whole, copy by
+    copy or slab by slab; several integer channels are classes, whose highest is the label."""
+    models = torch.tensor([[3, 1, 2], [3, 2, 0], [7, 2, 1]], dtype=torch.uint8).reshape(3, 1, 3, 1, 1)
+    voted = torch.tensor([3, 2, 0], dtype=torch.uint8).reshape(1, 3, 1, 1)
+
+    def stacked(name: str, fold) -> None:
+        stage = InferenceStack(dataset=f"{tmp_path / name}:mha", mode="Seg")
+        assert torch.equal(fold(stage), voted)
+        data, header = Dataset(str(tmp_path / name), "mha").read_data("InferenceStack", "P000")
+        assert data.dtype == "uint8" and (data == models[:, 0].numpy()).all()
+        assert int(float(header[MEMBERS_ATTRIBUTE])) == 3
+
+    def slabs(stage: InferenceStack) -> torch.Tensor:
+        rows = [slice(z, z + 1) for z in range(3)]
+        return torch.cat([stage.stream_slab("P000", models[:, :, z], z, [3, 1, 1], _attributes()) for z in rows], dim=1)
+
+    stacked("whole", lambda stage: stage("P000", models, _attributes()))
+    stacked("copies", lambda stage: stage.fold_copies("P000", models.split(1), 3, _attributes()))
+    stacked("one copy", lambda stage: stage.fold_copies("P000", [models], 1, _attributes()))
+    stacked("slabs", slabs)
+
+    quantized = torch.tensor([[10, 200], [30, 100]], dtype=torch.uint8).reshape(2, 2, 1, 1, 1)
+    stage = InferenceStack(dataset=f"{tmp_path / 'classes'}:mha", mode="Seg")
+    assert stage("P000", quantized, _attributes()).flatten().tolist() == [20, 150]
+    data, _ = Dataset(str(tmp_path / "classes"), "mha").read_data("InferenceStack", "P000")
+    assert data.flatten().tolist() == [1, 1]
+
+
 def test_a_stack_of_fields_is_refused_where_its_count_is_lost(tmp_path: Path) -> None:
     """NIfTI keeps no free header: nine channels would read as nine members, so a stack of fields is refused there."""
     from konfai.utils.errors import TransformError
