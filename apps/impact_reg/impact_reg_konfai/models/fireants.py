@@ -293,6 +293,10 @@ def _require_fireants() -> None:
             "requirements_no_deps); with KONFAI_APPS_INSTALL_REQUIREMENTS=0, install 'fireants' with pip --no-deps and "
             "the preset's requirements.txt yourself."
         ) from error
+    # With fireants_fused_ops installed, FireANTs downsamples a level through the FFT, whose samples lie at j * N / n and
+    # not at the j * (N - 1) / (n - 1) its warps assume: SyN's fixed image, alone resampled, sits up to a level voxel off.
+    abstract = importlib.import_module("fireants.registration.abstract")
+    abstract.downsample = functools.partial(abstract.downsample, use_fft=False)
 
 
 def _patch_distances(
