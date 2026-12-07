@@ -28,6 +28,13 @@ def test_an_installed_runtime_passes() -> None:
     fireants._require_fireants()
 
 
+def test_the_levels_are_downsampled_on_the_grid_of_the_warps() -> None:
+    """FireANTs' FFT downsampling, its default once fireants_fused_ops is installed, puts the samples elsewhere."""
+    abstract = pytest.importorskip("fireants.registration.abstract")
+    fireants._require_fireants()
+    assert abstract.downsample.keywords == {"use_fft": False}
+
+
 @pytest.mark.parametrize(
     ("missing", "message"), [("fcntl", "only Linux and macOS"), ("fireants", "requirements_no_deps")]
 )
