@@ -1,0 +1,61 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080b12">
+<title>FidLab</title>
+<meta name="description" content="FidLab: an agent that improves a medical-imaging method, judged by FidOpt. Under construction.">
+<link rel="stylesheet" href="design/fonts.css">
+<link rel="stylesheet" href="design/tokens.css">
+<link rel="stylesheet" href="design/components.css">
+<link rel="stylesheet" href="landing.css">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/konfai-logo.png">
+</head>
+<body class="landing inner hue-mcp">
+<header class="bar">
+  <div class="bar-in">
+    <a class="brand" href="index.html"><img src="assets/konfai-logo.png" alt="KonfAI" width="170" height="51"></a>
+    <nav aria-label="The KonfAI family"><a href="apps.html">Apps</a><a href="edge.html">Edge</a><a href="studio.html">Studio</a><a href="scout.html">Scout</a><a href="fidlab.html" aria-current="page">FidLab</a><a href="https://fidopt.io/">FidOpt</a><a href="https://konfai.readthedocs.io/en/latest/">Docs</a></nav>
+    <div class="search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" type="search" aria-expanded="false" placeholder="Search a page, a tool, an app" aria-label="Search a page, a docs page, an MCP tool or an app" autocomplete="off" aria-controls="results">
+      <div id="results" class="results" role="listbox" aria-label="Results"></div>
+    </div>
+    <a class="gh" href="https://github.com/fideus-labs/KonfAI"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
+  </div>
+</header>
+<main>
+
+<section class="hero small">
+  <img src="assets/fidlab-logo.png" alt="" width="300" height="111">
+  <p class="k-kicker">Under construction</p>
+  <h1>FidLab</h1>
+  <p>An agent that improves a medical-imaging method. You give it a method to beat and a question in plain words. It tries candidates round after round, and <a href="https://fidopt.io/">FidOpt</a> scores every one.</p>
+</section>
+
+<section class="sec wrap" aria-labelledby="rules-t">
+  <div class="head"><h2 id="rules-t">What keeps it honest</h2></div>
+  <div class="cards">
+    <div class="k-card"><span class="k-kicker">Noise first</span><h3>A gain has to beat a rerun</h3><p>The method is scored several times before the first candidate. A candidate takes over only if it is credibly better and loses nothing elsewhere.</p></div>
+    <div class="k-card"><span class="k-kicker">Hidden test</span><h3>The agent never sees it</h3><p>Rounds are scored on development cases. The result goes to the test once, when you approve it, and only the verdict comes back.</p></div>
+    <div class="k-card"><span class="k-kicker">Open record</span><h3>Every round is kept</h3><p>An experiment is a folder: the protocol written before the first score, each candidate, and the report.</p></div>
+  </div>
+</section>
+
+</main>
+<footer class="foot">
+  <div class="term"><i></i><i></i><i></i> konfai · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
+  <div class="cols">
+    <div><img src="assets/konfai-logo.png" alt="KonfAI"><p>A declarative medical-imaging execution engine, its apps, its agents and its browser runtime.</p></div>
+    <div><h2>Engine</h2><a href="https://konfai.readthedocs.io/en/latest/quickstart.html">Get started</a><a href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">Configuration</a><a href="https://konfai.readthedocs.io/en/latest/overview.html#one-file-per-workflow">Workflows</a><a href="https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html">Datasets</a></div>
+    <div><h2>Apps</h2><a href="apps.html">Published apps</a><a href="edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
+    <div><h2>Agents</h2><a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a><a href="fidlab.html">FidLab</a></div>
+    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
+  </div>
+</footer>
+<script src="landing.js" defer></script>
+</body>
+</html>

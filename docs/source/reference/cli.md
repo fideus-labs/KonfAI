@@ -1,5 +1,7 @@
 # CLI reference
 
+Every command KonfAI installs, with its options, exit codes and environment variables.
+
 | Command | Package | Purpose |
 | --- | --- | --- |
 | `konfai` | `konfai` | run a YAML workflow: train, predict, evaluate, transform |
@@ -76,9 +78,11 @@ Trainer.Dataset.groups_src.CT.groups_dest.CT.transforms: unknown 'Standardise' (
 
 `--check` lists every mistake of the file at once: misspelled keys, wrong types, unknown transforms or losses,
 missing arguments. It builds nothing, reads no data and leaves the file as written. It exits 1 when the run
-would refuse the config, so it fits a CI job. A key KonfAI does not read is only a warning, except for
-`TRANSFORM`, which refuses it, and a misspelling of a key the file leaves out, whose value the default would
-replace. Files, channels and a model's own arguments are checked when the workflow runs.
+would refuse the config, so it fits a CI job.
+
+A key KonfAI does not read is a warning, with two exceptions that are errors: any such key under `TRANSFORM`,
+and a misspelling of a key the file leaves out, because the default would replace your value. Files, channels
+and a model's own arguments are checked when the workflow runs.
 
 ### Listing components
 
@@ -105,6 +109,8 @@ Runs a packaged app ({doc}`../usage/apps`).
 
 | Command | Purpose |
 | --- | --- |
+| `list` | list the apps of a repository |
+| `show` | say what an app runs, what it needs and what `--set` tunes |
 | `infer` | run inference |
 | `eval` | evaluate against a ground truth |
 | `uncertainty` | estimate uncertainty |
@@ -114,6 +120,7 @@ Runs a packaged app ({doc}`../usage/apps`).
 | `bundle` | build an app bundle, optionally with an ONNX model |
 | `download` | download an app's files for offline use |
 | `publish` | upload a local app folder to a Hugging Face repository |
+| `preset save` | keep a list of `--set` values as a preset of your own |
 
 Options shared by `infer`, `eval`, `uncertainty`, `inspect`, `pipeline` and `fine-tune`:
 
@@ -122,7 +129,7 @@ Options shared by `infer`, `eval`, `uncertainty`, `inspect`, `pipeline` and `fin
 | `app` | The app: a Hugging Face `repo:app`, a local folder, or a server's app. |
 | `--host`, `--port`, `--token` | Run on a `konfai-apps-server` instead of locally. |
 | `--https` | Reach that server over HTTPS. |
-| `--ca-cert` | The certificate the server's is checked against, for a self-signed one; implies `--https`. With `--https` alone, `KONFAI_API_CA_CERT` is that certificate. |
+| `--ca-cert` | The certificate to check a self-signed server against; implies `--https`. With `--https` alone, the certificate is `KONFAI_API_CA_CERT`. |
 | `-i`, `--inputs` | Input files; repeat the flag for each input group. An OME-Zarr store named by a URI (`s3://bucket/scan.ome.zarr`, `https://host/scan.ome.zarr`) is read in place, chunk by chunk, with `konfai[s3]` and the credentials of {doc}`components/storage-backends`. |
 | `-o`, `--output` | Output directory. |
 | `--gpu` / `--cpu` | The device (one or the other). |
@@ -187,25 +194,30 @@ aside). `replay` takes it too, each case on its own: one that fails there ends n
 
 ### Tuning an app without editing it
 
-`infer` and `pipeline` take the options below; `fine-tune` takes `--set`, `--batch-size` and `--seed`. An app
-reference may end in `#PRESET` to run one of the app's presets (`konfai-apps show APP` lists them): a named list of
-`--set`, applied before the run's own.
+`infer` and `pipeline` take the options below. `fine-tune` takes `--set`, `--batch-size` and `--seed`.
 
-`konfai-apps preset save APP#PRESET NAME --set ...` keeps the `--set` of PRESET, then the ones given, as a new preset
-NAME of the app: in your presets file for an app of the Hugging Face cache, in `app.json` for a local app folder.
-Without `#PRESET` it starts from the app's base config.
+A preset is a named list of `--set`. End the app reference with `#PRESET` to run one (`konfai-apps show APP`
+lists them); the run's own `--set` apply after it.
 
-`konfai-apps infer APP#a APP#b ... -i ...` runs an ensemble of app references: one run each (its own `--ensemble`,
-`--ensemble-models` and `--tta` members inside it), then every member reduced into `<output>/<output>/<case>/` by the
-operator the apps declare for their checkpoints (`Mean` by default, `Median`, `Vote`). With `-uncertainty` the stack
-of every member is kept beside it as `InferenceStack.<ext>` (the output's form where it keeps the member count:
-MetaImage, NRRD, OME-Zarr; MetaImage otherwise), and the journal's Session event names the members in its order. The references
-may be presets of one app or apps of matching outputs, on the same grid. Every member
-writes its field, never a registration's native form (an affine, a B-spline), since it is averaged; a run that
-another averages or composes is told so with `--dense-transforms`, which a remote server's job receives too.
+`konfai-apps preset save APP#PRESET NAME --set ...` saves the `--set` of PRESET, then the ones you give, as a
+new preset NAME of the app. It goes in your presets file for an app of the Hugging Face cache, and in `app.json`
+for a local app folder. Without `#PRESET`, it starts from the app's base config.
 
-`konfai-apps uncertainty APP -i STACK [--gt ...]` evaluates such a stack against the app's `Uncertainty*.yml`, the
-references (an ensemble's landmarks, a segmentation it propagates) staged as `eval` stages them.
+`konfai-apps infer APP#a APP#b ... -i ...` runs an ensemble of app references. Each reference is one run, with
+its own `--ensemble`, `--ensemble-models` and `--tta` members. Every member is then reduced into
+`<output>/<output>/<case>/` by the operator the apps declare for their checkpoints (`Mean` by default, `Median`,
+`Vote`). The references may be presets of one app, or apps of matching outputs on the same grid.
+
+With `-uncertainty`, the stack of every member is kept beside the result as `InferenceStack.<ext>`, and
+the journal's Session event names the members in order. The stack takes the output's format when that format keeps the
+member count (MetaImage, NRRD, OME-Zarr), and MetaImage otherwise.
+
+Every member of an ensemble writes a registration's transform as its field, never in a native form (an affine,
+a B-spline), because the members are averaged. `--dense-transforms` asks the same of a run whose result another
+run averages or composes; a remote server's job receives it too.
+
+`konfai-apps uncertainty APP -i STACK [--gt ...]` evaluates such a stack against the app's `Uncertainty*.yml`.
+The references (an ensemble's landmarks, a segmentation it propagates) are staged as `eval` stages them.
 
 | Option | Meaning |
 | --- | --- |
@@ -215,7 +227,7 @@ references (an ensemble's landmarks, a segmentation it propagates) staged as `ev
 | `--output-format [OUTPUT=]FORMAT` | Write every output in FORMAT (`mha`, `nii.gz`, `omezarr`, ...), or one output with `OUTPUT=FORMAT` (repeatable). It writes the outputs' `dataset_filename` for you. |
 | `--seed N` | The run's random seed (`manual_seed`). |
 
-They also work on a remote server; a server that does not support one refuses the job.
+These options also work on a remote server; a server that does not support one refuses the job.
 
 ## `konfai-apps-server`
 
@@ -268,10 +280,8 @@ environment variable ([below](#konfai-mcp-variables)).
 | `--json-response` | Answer in plain JSON instead of an event stream, for buffering proxies. |
 | `--i-know-this-is-insecure` | Allow a network address without a token. |
 
-```{warning}
-Over SSE or HTTP, a network address without a bearer token is refused: anyone on the network could run jobs
-and read files. On loopback without a token, the server only answers `127.0.0.1`, `localhost` and `::1`.
-```
+Over SSE or HTTP, the server refuses a network address without a bearer token, because anyone on the network
+could run jobs and read files. On loopback without a token, it only answers `127.0.0.1`, `localhost` and `::1`.
 
 ## `konfai-studio`
 
@@ -314,10 +324,12 @@ ONNX export has no subcommand: it is a Python function ({doc}`../usage/python-ap
 | Variable | Effect |
 | --- | --- |
 | `CUDA_VISIBLE_DEVICES` | Which GPUs are visible. KonfAI sets it from `--gpu`; GPUs named by UUID are refused. |
+| `KONFAI_API_CA_CERT` | The certificate `konfai-apps --https` checks a self-signed server against. |
 | `KONFAI_API_TOKEN` | Bearer token of `konfai-apps` in remote mode and of `konfai-apps-server`. |
 | `KONFAI_APPS_INSTALL_REQUIREMENTS` | `0` stops `konfai-apps` from installing an app's `requirements.txt` ({doc}`../usage/apps`). |
 | `KONFAI_APPS_MAX_DATASET_BYTES` | Largest fine-tune dataset `konfai-apps-server` accepts (default 64 GiB; above, HTTP 413). |
 | `KONFAI_APPS_MAX_SESSIONS` | Interactive sessions `konfai-apps-server` holds at once (default 4; above, HTTP 429). |
+| `KONFAI_APPS_RESULT_RETENTION` | Seconds `konfai-apps-server` keeps a finished job's results (default 600). |
 | `KONFAI_APPS_SESSION_IDLE_SECONDS` | Seconds without a request after which `konfai-apps-server` closes an interactive session (default 900). |
 | `KONFAI_DECOMPRESSED_DIRECTORY` | Where compressed images are decompressed for region reads (default `~/.cache/konfai/decompressed`). |
 | `KONFAI_TENSORBOARD_HOST` | The address TensorBoard binds (default `127.0.0.1`). TensorBoard has no authentication: from another machine, forward the port with `ssh -N -L <port>:127.0.0.1:<port> user@server`. |
@@ -378,4 +390,5 @@ The option wins over the variable.
 | `KONFAI_STUDIO_MAX_TOKENS`, `KONFAI_STUDIO_MAX_TURNS` | Limits per answer and per tool loop. |
 | `KONFAI_STUDIO_TERMINAL` | Turn on the in-app terminal. |
 | `KONFAI_STUDIO_SLICER` | The 3D Slicer executable to launch (default: `Slicer` on `PATH`). |
+| `KONFAI_STUDIO_FIDLAB` | A FidLab checkout. Set, the FidLab button of the top bar opens its experiments. Unset, it says how to connect one. |
 | `KONFAI_STUDIO_PROXY_HEADERS`, `KONFAI_STUDIO_LOOPBACK` | Set by `konfai-studio` itself from its options. |

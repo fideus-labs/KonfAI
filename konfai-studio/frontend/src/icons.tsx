@@ -52,6 +52,32 @@ export function ExpandIcon() {
   );
 }
 
+export function FolderIcon() {
+  return (
+    <svg {...base(18)}>
+      <path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.2h8a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  );
+}
+
+export function FileIcon() {
+  return (
+    <svg {...base(18)}>
+      <path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5z" />
+      <path d="M13.5 3v5.5H19" />
+    </svg>
+  );
+}
+
+export function LinkIcon() {
+  return (
+    <svg {...base(16)}>
+      <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.2 1.2" />
+      <path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2" />
+    </svg>
+  );
+}
+
 export function SlidersIcon() {
   return (
     <svg {...base(16)}>
@@ -63,12 +89,29 @@ export function SlidersIcon() {
   );
 }
 
+export function FlaskIcon() {
+  return (
+    <svg {...base(16)}>
+      <path d="M9 3h6M10 3v6.2L4.8 18.4A1.8 1.8 0 0 0 6.4 21h11.2a1.8 1.8 0 0 0 1.6-2.6L14 9.2V3" />
+      <line x1="7.6" y1="14" x2="16.4" y2="14" />
+    </svg>
+  );
+}
+
 export function TerminalIcon() {
   return (
     <svg {...base(16)}>
       <rect x="3" y="5" width="18" height="14" rx="2" />
       <polyline points="7 9 10 12 7 15" />
       <line x1="12" y1="15" x2="17" y2="15" />
+    </svg>
+  );
+}
+
+export function ArrowIcon({ className }: { className?: string }) {
+  return (
+    <svg {...base(16)} className={className}>
+      <path d="M5 12h14M13 6l6 6-6 6" />
     </svg>
   );
 }

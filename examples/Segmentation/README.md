@@ -5,9 +5,9 @@ own data: a 2D slice-wise UNet, patch-based training, 41 classes.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fideus-labs/KonfAI/blob/main/examples/Segmentation/Segmentation_demo.ipynb)
 
-**To just run it**, open `Segmentation_demo.ipynb` and run every cell: it fetches
-the data, trains, predicts, evaluates and plots the result, about 7 minutes on a
-GPU. For a first CPU run without downloading a dataset, use the
+**To run it**, open `Segmentation_demo.ipynb` and run every cell. It fetches
+the data, trains, predicts, evaluates and plots the result in about 7 minutes on
+a GPU. For a first CPU run without downloading a dataset, use the
 two-class recipe under `TwoClasses/`, walked through in the
 [quickstart](https://konfai.readthedocs.io/en/latest/quickstart.html). It verifies
 the written labels, physical geometry and per-case Dice. This page explains how

@@ -143,6 +143,8 @@ def test_fine_tune_app_end_to_end_produces_a_bundle_with_changed_weights(
 
     asyncio.run(scenario())
     output_dir = written["bundle"]
+    # The bundle is the accepted app trained further: it joined the catalogue, so running it asks nothing.
+    assert mcp_server.APP_SERVICE._trusted(str(output_dir))
 
     # The produced bundle is a resolvable app: manifest + train config + code + fine-tuned checkpoint.
     metadata = json.loads((output_dir / "app.json").read_text(encoding="utf-8"))

@@ -94,15 +94,16 @@ A third package exposing a **FastMCP** server. It depends on KonfAI's public API
   then exercise the loop through a `fastmcp.Client` exactly as `test_mcp_server_segmentation_pipeline.py`
   does. A new tool is not "done" because it returns without an exception.
 - **Verify outputs, not return codes.** After `run_*` + `get_job_status(wait=True)`, assert the job `status=="done"`
-  (never trust a green `validate_*` alone: its default level `instantiate` runs no train step; only
-  `level='train_step'` runs one forward+backward), then open the
+  (never trust a green `check_config` alone: its default level `review` builds nothing and `instantiate` runs no
+  train step; only `level='train_step'` runs one forward+backward), then open the
   produced files: `read_file` the config, check `Predictions/<name>/Dataset` exists, and read the
   `Metric_*.json` via `get_run_metrics`. Confirm the numbers correspond to the requested task.
 - **Validating a new tool:** (1) its `next_actions` must be registered tool names; the anti-drift test in
   `test_mcp_server_tool_index.py` enforces this for job payloads only, so if the tool emits `next_actions`
   in its own payload, assert it in the tool's pytest; (2) if it takes a workspace path, route it through
   `resolve_workspace_relative_path` (jail); (3) if it imports/executes app or workspace code, run it in the
-  spawn subprocess (`run_api_in_subprocess`) and gate it behind `allow_untrusted_code` where applicable;
+  spawn subprocess (`run_api_in_subprocess`) and put it behind the trust gate (`AppService._require_trust`) where
+  applicable;
   (4) document per-parameter meaning via `Annotated[..., Field(description=...)]`, not only prose; (5) add a
   pytest that inspects the output.
 - **Adding a workflow kind is one `WorkflowSpec` entry** in `konfai-mcp/konfai_mcp/workflows.py` plus the
@@ -119,6 +120,10 @@ A third package exposing a **FastMCP** server. It depends on KonfAI's public API
   with the middle process (regression test: `test_cancel_reaps_the_whole_process_group_including_grandchildren`).
 - **Regenerate derived docs:** after changing a tool's description run
   `python konfai-mcp/scripts/generate_tool_reference.py` (the committed skill reference is generated).
+- **Skills:** one folder per skill under `konfai-mcp/konfai_mcp/skills/`, served over the MCP Skills extension and as
+  `skill://<name>/SKILL.md` resources, shipped in the wheel, and linked from `.claude/skills/`. A new folder is
+  served with no other change. A skill states only what the server does: follow it on the fixtures before
+  committing it, and `test_the_served_skills_name_tools_parameters_files_and_skills_that_exist` pins the names.
 - **KonfAI Scout and FidOpt (`konfai_mcp/server_scout.py`):** `run_scout_inspection` runs a visual inspection
   (the separate `konfai-scout` package) as a tracked job and `read_scout_report` read it
   back without images; images reach a cloud model only with `allow_cloud_images`. The `fidopt_*` tools reach
@@ -261,15 +266,19 @@ Three, and only three, places decide trust. Keep them honest:
    tools may *read* arbitrary host paths by design, but **writes must never widen** (any tool that composes
    a write target must reject path separators). Two tools take a free host destination, by design:
    `fetch_app(path=...)` (`path`, which refuses to replace an existing file without `overwrite=True`) and
-   `package_app_from_session` (`output`). `cancel_job` reaps the whole process group. Over SSE/HTTP
+   `package_app_from_session` (`output`). App code runs unasked only for an app of a catalogue source (shipped
+   file, workspace file, `KONFAI_MCP_APP_CATALOG`), matched exactly, never by prefix or by where a folder sits; a
+   new local or HuggingFace source is accepted once, at `app_sources(action='add', allow_untrusted_code=True)`,
+   any other app needs the flag for its call, and a bundle the workspace produces (`fine_tune_app`,
+   `package_app_from_session`) joins the catalogue. `cancel_job` reaps the whole process group. Over SSE/HTTP
    with no bearer token, the CLI refuses a non-loopback bind (`--i-know-this-is-insecure` overrides) and
    the server answers only loopback `Host` names (DNS rebinding).
 
 ## 7d. Traps that have bitten before
 
 - An **editable install hides packaging breakage** (`models/python` is PEP 420; catalog `.yml` is package-data).
-- **A green `validate_*` proves little**: its default level `instantiate` runs no train step; only
-  `level='train_step'` does a real forward+backward.
+- **A green `check_config` proves little**: its default level `review` builds nothing and `instantiate` runs no
+  train step; only `level='train_step'` does a real forward+backward.
 - **`transform_shape()` must be exact**: patch planning trusts it, a wrong prediction corrupts reassembly.
 - **Reading a config mutates it**, so build from a scratch copy beside it (what konfai-mcp's validation does), never from the author's file.
 - **The mirrors-mypy pre-commit hook cannot type-check this code**: it runs in an environment of its own, without torch, and reads every torch attribute as `Any | None` (199 errors on a tree mypy passes). The hook is a `local` one running the dev environment's mypy, the same command as `pixi run typecheck` and the CI job; keep it that way.

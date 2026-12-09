@@ -507,7 +507,6 @@ _SHOWN_KEYS = {
     "inputs",
     "outputs",
     "terminology",
-    "icon",
     "model_files",
     "presets",
 }

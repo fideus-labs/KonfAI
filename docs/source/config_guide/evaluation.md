@@ -52,9 +52,11 @@ with `;`, here a CT and a mask); `criterions_loader` lists the metrics
 
 **Same grid.** A prediction and a reference compared voxel by voxel must have the same shape: otherwise the
 case is refused with both shapes. `Dice` and `FocalLoss` resample the reference themselves, and metrics that
-do not compare voxels (`Mean`, `KLDivergence`, `TRE` on landmarks) are not checked. When the shapes match but
-the origin, spacing or direction differ, each voxel is compared with one at another place: the case is scored
-and a warning names the differences. Put both on one grid first, with a `Resample` onto the reference.
+do not compare voxels (`Mean`, `KLDivergence`, `TRE` on landmarks) are not checked.
+
+When the shapes match but the origin, spacing or direction differ, each voxel is compared with one at another
+place. The case is still scored, and a warning names the differences. Put both on one grid first, with a
+`Resample` onto the reference.
 
 ## Fields
 
@@ -83,8 +85,9 @@ custom metric without `reducible`) makes the whole run read cases whole.
 
 - `Metric_TRAIN.json`, and `Metric_VALIDATION.json` when `validation` is set.
 - `case`: the value of each metric for each case.
-- `aggregates`: mean, standard deviation, percentiles, minimum, maximum and count, and `worst30` for a metric with a
-  direction: the mean of its worst 30 % of cases (the lowest Dice, the highest TRE), Learn2Reg's robustness.
+- `aggregates`: mean, standard deviation, percentiles, minimum, maximum and count. A metric with a direction
+  also gets `worst30`, the mean of its worst 30 % of cases (the lowest Dice, the highest TRE), which is
+  Learn2Reg's robustness.
 - `directions`: for each metric, whether higher (`max`) or lower (`min`) is better.
 - `set_aside`: the cases that could not be read, with the error, when there are some.
 

@@ -42,12 +42,14 @@ class _HubFolder(SimpleNamespace):
 
 class FakeHub:
     """The Hugging Face Hub serving ``root/<repo_id>/<path>``, a download landing in ``cache`` as huggingface_hub lays
-    it out: a snapshot per commit, ``refs/main`` naming :attr:`COMMIT`."""
+    it out: a snapshot per commit, ``refs/main`` naming :attr:`COMMIT`. :attr:`sha256` names the files LFS holds, by
+    their content's hash; git holds the others."""
 
     COMMIT = "0123abcd"
 
     def __init__(self, root: Path, cache: Path) -> None:
         self.root, self.cache = root, cache
+        self.sha256: dict[str, str] = {}
 
     def snapshot(self, repo_id: str, revision: str | None = None) -> Path:
         return self.cache / f"models--{repo_id.replace('/', '--')}" / "snapshots" / (revision or self.COMMIT)
@@ -78,10 +80,19 @@ def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHub:
             (_HubFolder if e.is_dir() else SimpleNamespace)(path=e.relative_to(base).as_posix()) for e in entries
         )
 
-    def model_info(repo_id, revision=None):
+    def model_info(repo_id, revision=None, files_metadata=False):
         base = fake.root / repo_id
+        names = [f.relative_to(base).as_posix() for f in base.rglob("*") if f.is_file()]
         return SimpleNamespace(
-            siblings=[SimpleNamespace(rfilename=f.relative_to(base).as_posix()) for f in base.rglob("*") if f.is_file()]
+            sha=fake.COMMIT,
+            siblings=[
+                SimpleNamespace(
+                    rfilename=name,
+                    lfs=SimpleNamespace(sha256=fake.sha256[name]) if name in fake.sha256 else None,
+                    blob_id=name.replace("/", "-"),
+                )
+                for name in names
+            ],
         )
 
     def snapshot(repo_id, revision=None, allow_patterns=(), local_files_only=False, **kwargs):

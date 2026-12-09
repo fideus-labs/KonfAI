@@ -4,30 +4,30 @@
 
 ## Pages
 
-- [KonfAI](index.html): the engine, its four workflows (TRAIN, PREDICTION, EVALUATION, TRANSFORM), how to install it
-- [KonfAI Apps](apps.html): the five published bundles with their measured figures, the konfai-apps runtime, Slicer
-- [KonfAI MCP](mcp.html): the fifty tools of the MCP server, grouped by stage, one sentence each
-- [KonfAI Scout](scout.html): what the inspector does, how it measures, how it keeps its statements apart, how to install it
-- [KonfAI Studio](studio.html): the chat UI over the MCP server, its three ways in, the sessions it keeps
+- [KonfAI](index.html): the hub. The life of a method in six stages (data, build, train, inspect, score, ship) with the tool of each, real screens, the published results, IMPACT, registration of pairs larger than memory, and where to start
+- [KonfAI Apps](apps.html): the gallery of published apps: a result of each method, what each app reads and gives, the command that runs it
+- [KonfAI Scout](scout.html): the visual inspector, and a recorded report to read
+- [KonfAI Studio](studio.html): the chat UI over the MCP server, a recorded experiment to open, five films
+- [KonfAI Edge](edge.html): the apps in a browser tab with no server, under construction: choose an app, its images and a preset, and read the command of that run
+- [FidLab](fidlab.html): the agent that improves a method under FidOpt's judgement, under construction: what it does, what keeps it honest
 
-## Documentation (short pages for a newcomer; the exhaustive reference is https://konfai.readthedocs.io/en/latest/)
+## Documentation (on Read the Docs: https://konfai.readthedocs.io/en/latest/)
 
-- [Documentation](docs/index.html): what the docs cover and which page to read first
-- [Get started](docs/get-started.html): install, the Segmentation quickstart (TRAIN, PREDICTION, EVALUATION), what appears on disk
-- [Configuration](docs/configuration.html): the four roots, dataset_filenames and the path:flag:format token, groups_src and groups_dest, transforms, patches, models by classpath
-- [Workflows](docs/workflows.html): TRAIN and RESUME, PREDICTION with test-time augmentation and ensembles, EVALUATION, TRANSFORM, the options --gpu, --cpu, --overwrite, --quiet
-- [Datasets](docs/datasets.html): the one-folder-per-case layout, the formats (ITK, HDF5, DICOM, OME-Zarr, ITK transforms), regional reads
-- [Apps](docs/apps.html): what an app is, how to run one, the published catalogue, 3D Slicer
-- [Agents and MCP](docs/agents-mcp.html): what the MCP server lets an agent do, the tools by stage, the entry tools
-- [Scout](docs/scout.html): the visual inspector, its three kinds of statement, how to install it
-- [Studio](docs/studio.html): the chat web UI, how to install it, the model brains
-- [Edge](docs/edge.html): KonfAI Edge, the Rust runtime that runs the apps in a browser tab, and where its demo will live
+- [The big picture](https://konfai.readthedocs.io/en/latest/overview.html): the life of a method, the engine in four ideas, what is built on it
+- [Quickstart](https://konfai.readthedocs.io/en/latest/quickstart.html): install, train, predict and evaluate a first segmentation, what the run leaves on disk
+- [Configuration](https://konfai.readthedocs.io/en/latest/config_guide/index.html): the four roots, dataset_filenames and the path:flag:format token, groups_src and groups_dest, transforms, patches, models by classpath
+- [CLI reference](https://konfai.readthedocs.io/en/latest/reference/cli.html): TRAIN and RESUME, PREDICTION, EVALUATION, TRANSFORM and every option
+- [Storage formats](https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html): the one-folder-per-case layout, the formats (ITK, HDF5, DICOM, OME-Zarr, ITK transforms), regional reads
+- [Run a published app](https://konfai.readthedocs.io/en/latest/usage/apps.html): what an app is, how to run one, 3D Slicer
+- [MCP server](https://konfai.readthedocs.io/en/latest/usage/mcp.html): what the MCP server lets an agent do, the tools by stage
+- [Inspect a result with Scout](https://konfai.readthedocs.io/en/latest/usage/scout.html): the visual inspector, its three kinds of statement, how to install it
+- [Use KonfAI Studio](https://konfai.readthedocs.io/en/latest/usage/studio.html): the chat web UI, how to install it, the language models
 
 ## Source documents
 
 - [KonfAI README](https://github.com/fideus-labs/KonfAI/blob/main/README.md)
 - [konfai-apps README](https://github.com/fideus-labs/KonfAI/blob/main/konfai-apps/README.md) and the bundles under [apps/](https://github.com/fideus-labs/KonfAI/tree/main/apps)
-- [konfai-mcp README](https://github.com/fideus-labs/KonfAI/blob/main/konfai-mcp/README.md) and the [generated tool reference](https://github.com/fideus-labs/KonfAI/blob/main/.claude/skills/konfai-experiments/references/tool-reference.md)
+- [konfai-mcp README](https://github.com/fideus-labs/KonfAI/blob/main/konfai-mcp/README.md) and the [generated tool reference](https://github.com/fideus-labs/KonfAI/blob/main/konfai-mcp/konfai_mcp/skills/konfai-experiments/references/tool-reference.md)
 - [konfai-scout README](https://github.com/fideus-labs/KonfAI/blob/main/konfai-scout/README.md)
 - [konfai-studio README](https://github.com/fideus-labs/KonfAI/blob/main/konfai-studio/README.md) and its [specification](https://github.com/fideus-labs/KonfAI/blob/main/konfai-studio/docs/STUDIO_SPEC.md)
 - [AGENTS.md](https://github.com/fideus-labs/KonfAI/blob/main/AGENTS.md): the contributor's guide

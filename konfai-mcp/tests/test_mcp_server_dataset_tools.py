@@ -779,11 +779,47 @@ def test_mcp_server_read_dataset_file_previews_text_and_refuses_binary(
 
             with pytest.raises(Exception, match="binary"):
                 await client.call_tool("read_file", {"path": str(binary)})
+            with pytest.raises(Exception, match="inspect_dataset"):
+                await client.call_tool("read_file", {"path": str(tmp_path)})
 
     asyncio.run(scenario())
 
 
 @pytest.mark.usefixtures("workspace_root")
+def test_mcp_server_read_file_answers_a_volume_with_its_header(
+    tmp_path: Path,
+    load_mcp_server: Callable[[], ModuleType],
+) -> None:
+    """Seen live: handed one image, an agent asks read_file for its header before anything else. The geometry
+    is what it wants, and what preview_volume reports for the same file."""
+    sitk = pytest.importorskip("SimpleITK")
+
+    image = sitk.Image([8, 6, 4], sitk.sitkInt16)
+    image.SetSpacing([1.0, 2.0, 3.0])
+    image.SetOrigin([10.0, -5.0, 0.5])
+    volume = tmp_path / "CT.mha"
+    sitk.WriteImage(image, str(volume))
+
+    mcp_server = load_mcp_server()
+    client_cls = fastmcp.Client
+
+    async def scenario() -> None:
+        async with client_cls(mcp_server.mcp) as client:
+            header = (await client.call_tool("read_file", {"path": str(volume)})).structured_content
+            preview = (await client.call_tool("preview_volume", {"path": str(volume)})).structured_content
+            registered = set((await mcp_server.read_tool_index())["tools"])
+
+        assert header["kind"] == "volume_header"
+        assert header["volume"]["size_xyz"] == [8, 6, 4]
+        assert header["volume"]["spacing_xyz"] == [1.0, 2.0, 3.0]
+        assert header["volume"]["origin_xyz"] == [10.0, -5.0, 0.5]
+        assert (header["volume"]["components"], header["volume"]["pixel_type"]) == (1, "16-bit signed integer")
+        assert preview["volume"].items() <= header["volume"].items()
+        assert set(header["next_actions"]) <= registered
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.usefixtures("workspace_root")
 def test_mcp_server_read_dataset_file_summarises_an_itk_transform_h5(
     tmp_path: Path,

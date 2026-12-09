@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import Field from "./Field";
 import FolderBrowser from "./FolderBrowser";
-import { SlidersIcon } from "./icons";
+import { ArrowIcon, FileIcon, FolderIcon, LinkIcon, SlidersIcon } from "./icons";
+import { StepPath, plural } from "./page";
+import { VOLUME_FILE_RE } from "./RightPanel";
 import { failure, getJson, postJson } from "./api";
 import { readSSE } from "./sse";
+import { jobState } from "./status";
 
 type Part =
   | { kind: "text"; text: string }
@@ -25,6 +29,21 @@ const storeKey = (session: string) => `konfai-studio:chat:${session}`;
 
 // Experiment ids are reused (a deleted experiment-1 frees the id), and the draft always reuses "__new__",
 // so a fresh experiment must drop any stale chat left in localStorage under that key.
+// A volume the assistant names by its absolute path, in inline code, opens in the viewer. One object for every
+// render: a component made per render would remount each inline code at every token of a streamed answer.
+const PATH_LINKS: Components = {
+  code: ({ node: _node, children, ...rest }) => {
+    const code = <code {...rest}>{children}</code>;
+    return typeof children === "string" && children.startsWith("/") && VOLUME_FILE_RE.test(children) ? (
+      <button className="path-link" title="Open in the viewer" data-path={children}>
+        {code}
+      </button>
+    ) : (
+      code
+    );
+  },
+};
+
 export function clearChat(session: string): void {
   try {
     localStorage.removeItem(storeKey(session));
@@ -44,26 +63,128 @@ function loadMessages(session: string): Msg[] {
 }
 
 // The next moves come from the server's workflow state machine (label + the full prompt the click sends).
-// These starters only cover the very first turn, before any experiment state exists.
 type Move = { label: string; prompt: string };
-const STARTERS: Move[] = [
-  { label: "Inspect a dataset", prompt: "Inspect my dataset and tell me what it contains and what I can do with it." },
-  { label: "Browse the apps", prompt: "List the published KonfAI apps and what each one does." },
-];
+type Choice = { id: string; label: string };
+export type Brain = { id: string; label: string; detail?: string; available: boolean; models?: Choice[]; efforts?: Choice[] };
+type Job = { run: string; kind: string; status: string };
 
-// The workflow stage, shown beside the next moves so the user can see where the experiment stands.
+// What the server knows of an experiment: its stage, and what its workspace already holds.
+type Flow = {
+  stage?: string;
+  dataset?: string;
+  groups?: string[];
+  app?: string;
+  checkpoints?: number;
+  predictions?: number;
+  metrics?: number;
+  inspections?: number; // KonfAI Scout reports
+  diagnosis?: { kind?: string }; // of the job that put the experiment in the failed stage
+};
+
+// A run stopped on purpose lands in the failed stage too: the diagnosis tells it from a failure.
+const stopped = (flow: Flow) => flow.stage === "failed" && flow.diagnosis?.kind === "cancelled";
+
+// An experiment's path, in the order the work is done. Each step is a fact about the workspace, not a
+// stage of the conversation: an app run has predictions and no checkpoint, and says so.
+const STEPS = ["data", "model", "predictions", "scores"] as const;
+type Step = (typeof STEPS)[number];
+const STEP_LABEL: Record<Step, string> = { data: "Data", model: "Model", predictions: "Predictions", scores: "Scores" };
+// The step a job of each kind writes.
+const JOB_STEP: Record<string, Step> = {
+  train: "model",
+  resume: "model",
+  finetune: "model",
+  prediction: "predictions",
+  infer: "predictions",
+  pipeline: "predictions",
+  uncertainty: "predictions",
+  evaluation: "scores",
+  evaluate: "scores",
+  scout: "scores",
+  fidopt: "scores",
+};
+
+// The first few names: a folder of loose files has one group per file, hundreds of them.
+const some = (names: string[], keep = 4) => names.slice(0, keep).join(", ") + (names.length > keep ? ` +${names.length - keep}` : "");
+
+function pathOf(flow: Flow, jobKind: string): { key: Step; name: string; state: "done" | "at" | "live" | "failed" | "todo"; detail: string }[] {
+  const have: Record<Step, boolean> = {
+    data: !!flow.dataset,
+    model: (flow.checkpoints ?? 0) > 0 || !!flow.app,
+    predictions: (flow.predictions ?? 0) > 0,
+    scores: (flow.metrics ?? 0) + (flow.inspections ?? 0) > 0,
+  };
+  const detail: Record<Step, string> = {
+    data: flow.dataset ? [datasetLabel(flow.dataset), some(flow.groups ?? [])].filter(Boolean).join(" · ") : "no dataset yet",
+    // An app of this machine is named by its folder; a published one keeps its whole reference.
+    model: flow.app ? (flow.app.startsWith("/") ? datasetLabel(flow.app) : flow.app) : flow.checkpoints ? plural(flow.checkpoints, "checkpoint") : "not trained yet",
+    predictions: flow.predictions ? plural(flow.predictions, "run") : "none yet",
+    scores:
+      [flow.metrics && plural(flow.metrics, "evaluation"), flow.inspections && plural(flow.inspections, "inspection")]
+        .filter(Boolean)
+        .join(" · ") || "none yet",
+  };
+  const working = flow.stage === "running" || flow.stage === "failed";
+  // Where the experiment is at: the step its job writes, else the first one missing past what it holds.
+  // An experiment that only inspected a result holds scores and nothing before them, and is at no step.
+  const reached = STEPS.reduce((last, s, i) => (have[s] ? i : last), -1);
+  const at = working ? JOB_STEP[jobKind] : STEPS[reached + 1];
+  return STEPS.map((step) => ({
+    key: step,
+    name: STEP_LABEL[step],
+    state: step === at ? (flow.stage === "running" ? "live" : flow.stage === "failed" && !stopped(flow) ? "failed" : "at") : have[step] ? "done" : "todo",
+    detail: detail[step],
+  }));
+}
+
+function Path({ flow, jobKind, big }: { flow: Flow; jobKind: string; big?: boolean }) {
+  return <StepPath big={big} label="Where this experiment stands" steps={pathOf(flow, jobKind)} />;
+}
+
+// The three ways to a result, by what each asks of the user first: a published model as it is, one refined
+// on their own cases, a model trained on their dataset.
+const WAYS = [
+  ["No training", "Use a published model", "Segment, synthesise or register with a model that is already trained."],
+  ["A few cases", "Refine one on your data", "Fine-tune a published model on your cases, or tune a registration preset on your pairs."],
+  ["A dataset", "Train your own", "Point to the folder. Studio reads it, writes the config, checks it and trains."],
+] as const;
+
+// What the assistant is asked once it has read the dataset, for the two ways that start from one.
+const AGREE = "Run nothing before I agree.";
+const REFINE_GOAL = `Then list the published apps that fit it and propose the one to refine on it: a fine-tuning, or for a registration the preset and what to tune in it, scored on the same cases before and after. ${AGREE}`;
+const TRAIN_GOAL = `Then propose a training on it from scratch: the model, the losses and the validation split. ${AGREE}`;
+const PREPARE_GOAL = `Then ask me what the prepared dataset should hold (spacing, crop, intensity range, format) and propose the TRANSFORM workflow that writes it. ${AGREE}`;
+const INSPECT_PROMPT = "I have a result to check with KonfAI Scout. Ask me for the files you need.";
+const SCORE_PROMPT = "I have predictions and their references to compare. Ask me for the two folders, then propose the evaluation.";
+
+// The languages offered for dictation, by the tag the browser's recognition takes; each is named in itself.
+const MIC_LANGS = ["en-US", "fr-FR", "de-DE", "es-ES", "it-IT", "pt-PT", "nl-NL", "zh-CN", "ja-JP"];
+const langName = (tag: string) => new Intl.DisplayNames([tag], { type: "language" }).of(tag.split("-")[0]) ?? tag;
+const MIC_LANG_KEY = "konfai-studio:dictation-language";
+
+// Why the browser's speech recognition stopped, in the user's terms. A dictation the user stops is no error.
+const MIC_ERRORS: Record<string, string> = {
+  aborted: "",
+  "no-speech": "Nothing was heard. Check the microphone the browser uses, then try again.",
+  "audio-capture": "No microphone was found.",
+  "not-allowed": "The microphone is blocked for this page: allow it in the address bar, then try again.",
+  "service-not-allowed": "The microphone is blocked for this page: allow it in the address bar, then try again.",
+  network: "The browser's speech service did not answer. It needs a connection, and Chromium ships without one: use Chrome or Edge.",
+};
+
+// The workflow stage, said in the conversation's head so the user can see where the experiment stands.
 const STAGE_LABEL: Record<string, string> = {
-  dataset_inspection: "Dataset",
-  action_selection: "Choose a route",
-  app_selection: "App",
-  configuration: "Config",
+  dataset_inspection: "Reading the dataset",
+  action_selection: "Choosing a route",
+  app_selection: "Choosing an app",
+  configuration: "Writing the config",
   running: "Running",
   failed: "Failed",
   completed: "Done",
-  checkpoint_selection: "Checkpoint",
-  prediction: "Predictions",
-  evaluation: "Evaluation",
-  result_review: "Results",
+  checkpoint_selection: "Choosing a checkpoint",
+  prediction: "Predictions ready",
+  evaluation: "Scores ready",
+  result_review: "Reviewing the result",
 };
 
 function deviceLabel(device: string): string {
@@ -97,8 +218,10 @@ function DevicePicker({ device, gpus, onDevice }: { device: string; gpus: number
         type="button"
         className="cbar-sel"
         title="Which device(s) this experiment's jobs run on"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
       >
+        <span className="cbar-k">Device</span>
         {deviceLabel(device)}
       </button>
       {open && (
@@ -205,12 +328,15 @@ const attachPrompt = (ref: string) =>
 
 export default function Chat({
   session,
+  title,
   active,
   inject,
   recentFiles = [],
   onVolume,
+  onOpenPath,
   onTitle,
   onAttach,
+  draft = "",
   onSubmit,
   onBusy,
   onPickDataset,
@@ -224,25 +350,30 @@ export default function Chat({
   onDevice,
 }: {
   session: string;
+  title?: string; // the experiment's name; a draft has none yet
   active: boolean;
   inject?: { text: string; nonce: number };
   recentFiles?: string[];
   onVolume?: (path: string, compare?: string | null) => void;
+  onOpenPath?: (path: string) => void; // the user clicked a volume's path in the conversation
   onTitle?: (title: string) => void;
   onAttach?: (ref: string) => void;
+  draft?: string; // what the composer holds when it opens
   onSubmit?: (text: string) => boolean; // intercept the send (a draft materialises into a task)
   onBusy?: (busy: boolean) => void; // report "the agent is working" up to the rail
-  onPickDataset?: () => void; // open the dataset browser
+  onPickDataset?: (goal?: string) => void; // open the dataset browser, on what the user wants from the dataset
   datasetRecent?: string[];
   onChooseDataset?: (path: string) => void; // pick a recent dataset directly
   onOpenZoo?: () => void; // open the App Zoo window
   llm?: {
-    brains: { id: string; label: string; detail?: string; available: boolean; models?: { id: string; label: string }[] }[];
+    brains: Brain[];
     brain: string;
     model: string;
     modelText: string;
+    effort: string;
     onBrain: (id: string) => void;
     onModel: (id: string) => void;
+    onEffort: (id: string) => void;
     onModelText: (s: string) => void;
     onConnect: (fields: Record<string, string>) => Promise<boolean>;
   };
@@ -252,15 +383,20 @@ export default function Chat({
   onDevice?: (val: string) => void;
 }) {
   const [messages, setMessages] = useState<Msg[]>(() => loadMessages(session));
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(draft);
   const [busy, setBusy] = useState(false);
-  const [stage, setStage] = useState("");
+  const [flow, setFlow] = useState<Flow>({});
+  const [jobs, setJobs] = useState<Job[]>([]); // newest first; the first one's kind is the step a running job writes
   const [nextPrompts, setNextPrompts] = useState<Move[]>([]); // the workflow's next moves: button + full prompt
   const [attaching, setAttaching] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false); // phone: the brain, model and device in one popover
+  const [settingsOpen, setSettingsOpen] = useState(false); // a narrow composer: the assistant, its model, its effort and the device in one popover
   const [attachText, setAttachText] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const [listening, setListening] = useState(false);
+  const [micNote, setMicNote] = useState(""); // why dictation did not start, or stopped
+  // The language dictation listens for. The browser's own is only a first guess: a French speaker with an
+  // English browser was transcribed as English.
+  const [micLang, setMicLang] = useState(() => localStorage.getItem(MIC_LANG_KEY) || navigator.language || "en-US");
   const [dragOver, setDragOver] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -320,10 +456,11 @@ export default function Chat({
   // moving stage without a turn, and the bar would otherwise offer the previous stage's actions.
   useEffect(() => {
     let cancelled = false;
-    getJson<{ workflow?: { stage?: string }; moves?: Move[] }>(`/api/experiment?session=${encodeURIComponent(session)}`)
+    getJson<{ workflow?: Flow; moves?: Move[]; jobs?: Job[] }>(`/api/experiment?session=${encodeURIComponent(session)}`)
       .then((d) => {
         if (cancelled) return;
-        setStage(d.workflow?.stage ?? "");
+        setFlow(d.workflow ?? {});
+        setJobs(d.jobs ?? []);
         if (d.moves?.length) setNextPrompts(d.moves);
       })
       .catch(() => {
@@ -444,7 +581,7 @@ export default function Chat({
       busyRef.current = false;
       setBusy(false);
     } else if (type === "state") {
-      setStage((ev.stage as string) ?? "");
+      setFlow(ev as Flow);
     } else if (type === "next_prompts") {
       setNextPrompts((ev.prompts as Move[]) ?? []);
     } else if (type === "title") {
@@ -495,22 +632,28 @@ export default function Chat({
     setInput((v) => (v ? `${v}\n${raw}` : raw));
   }
 
-  // Voice dictation via the browser's Web Speech API: no dependency, nothing leaves the device
-  // beyond the browser's own speech service. Absent on unsupported browsers, so the mic is hidden.
+  // Voice dictation via the browser's Web Speech API: no dependency, nothing leaves the device beyond the
+  // browser's own speech service. Where it cannot work the microphone stays clickable and says why: a
+  // greyed button explains nothing.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const SpeechRecognition = (typeof window !== "undefined" && ((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)) || null;
-  // Browsers grant the microphone only on secure origins (https or localhost). Over plain http on a
-  // LAN IP the API is present and the permission auto-denied: a clickable mic that silently fails.
-  const micUsable = Boolean(SpeechRecognition) && typeof window !== "undefined" && window.isSecureContext;
+  const micBlocked = !SpeechRecognition
+    ? "Dictation uses the browser's speech recognition, which this browser does not have. Open Studio in Chrome or Edge to dictate."
+    : !window.isSecureContext
+      ? // Over plain http on a LAN address the API is present and the permission denied without a prompt.
+        "The browser allows the microphone on https or localhost only. Open Studio as localhost (an SSH tunnel does) to dictate."
+      : "";
 
   function toggleDictation() {
     if (listening) {
       recRef.current?.stop();
       return;
     }
+    setMicNote(micBlocked);
+    if (micBlocked) return;
     try {
       const rec = new SpeechRecognition();
-      rec.lang = navigator.language || "en-US";
+      rec.lang = micLang;
       rec.interimResults = true;
       rec.continuous = true;
       const base = input ? input.trim() + " " : "";
@@ -523,8 +666,7 @@ export default function Chat({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       rec.onerror = (e: any) => {
         setListening(false);
-        if (e?.error === "not-allowed" || e?.error === "service-not-allowed")
-          setInput((v) => v || "(microphone blocked: allow mic access for this page)");
+        setMicNote(MIC_ERRORS[e?.error] ?? `Dictation stopped: ${e?.error ?? "unknown error"}.`);
       };
       rec.onend = () => setListening(false);
       recRef.current = rec;
@@ -532,40 +674,140 @@ export default function Chat({
       rec.start();
     } catch {
       setListening(false);
+      setMicNote("Dictation could not start in this browser.");
     }
   }
 
   const lastId = messages[messages.length - 1]?.id;
 
+  const stage = flow.stage ?? "";
+  // An experiment has started once its workspace holds anything: a dataset, a model, a result, a job.
+  const jobKind = jobs[0]?.kind ?? "";
+  const started = !!(flow.dataset || flow.app || flow.checkpoints || flow.predictions || flow.metrics || jobKind);
+  // The path is the road from data to scores. An experiment that only inspected a result is not on it.
+  const onPath = !!(flow.dataset || flow.app || flow.checkpoints || flow.predictions);
+  // What is chosen in the composer, said on the one pill a narrow composer keeps: the assistant, then only
+  // what departs from its defaults.
+  const brainNow = llm?.brains.find((b) => b.id === llm.brain);
+  const chosen = [
+    brainNow?.label,
+    brainNow?.models?.find((m) => m.id && m.id === llm?.model)?.label ?? llm?.model,
+    brainNow?.efforts?.find((e) => e.id && e.id === llm?.effort)?.label,
+    device && device !== "auto" && deviceLabel(device),
+  ].filter(Boolean);
+
   return (
     <section className={active ? "pane chat" : "pane chat hidden"}>
+      {title && (
+        <header className="chat-head">
+          <span className="chat-title" title={title}>
+            {title}
+          </span>
+          {stage && STAGE_LABEL[stage] && (
+            <span className={stage === "running" ? "chat-stage live" : stage === "failed" && !stopped(flow) ? "chat-stage failed" : "chat-stage"}>
+              {stopped(flow) ? "Stopped" : STAGE_LABEL[stage]}
+            </span>
+          )}
+          {onPath && messages.length > 0 && <Path flow={flow} jobKind={jobKind} />}
+        </header>
+      )}
       <div className="log" ref={logRef}>
-        {messages.length === 0 && (
+        {messages.length === 0 && !started && (
           <div className="welcome">
-            <img className="welcome-logo" src="/konfai-logo.png" alt="KonfAI" />
-            <div className="welcome-title">Start a new experiment</div>
-            <div className="welcome-sub">Point Studio at your data, then describe the task in plain words.</div>
-            {onPickDataset && (
-              <button className="welcome-cta" onClick={onPickDataset}>
-                Choose a dataset…
-              </button>
-            )}
-            {datasetRecent && datasetRecent.length > 0 && (
-              <div className="welcome-recent">
-                <span className="welcome-recent-lead">Recent</span>
-                {datasetRecent.slice(0, 4).map((d) => (
-                  <button key={d} className="welcome-recent-item" onClick={() => onChooseDataset?.(d)} title={d}>
-                    {datasetLabel(d)}
+            <Field />
+            <div className="welcome-in">
+              <h1 className="welcome-title" style={{ "--i": 0 } as CSSProperties}>
+                Imaging models, in plain words
+              </h1>
+              <p className="welcome-sub" style={{ "--i": 1 } as CSSProperties}>
+                Say what you want. Studio writes the config, runs it on this machine and shows you the result.
+              </p>
+              <div className="routes" style={{ "--i": 2 } as CSSProperties}>
+                {WAYS.map(([need, title, text], way) => (
+                  <button
+                    key={title}
+                    className="route"
+                    onClick={() => (way === 0 ? onOpenZoo?.() : onPickDataset?.(way === 1 ? REFINE_GOAL : TRAIN_GOAL))}
+                  >
+                    <span className="route-from">{need}</span>
+                    <b>{title}</b>
+                    <span className="route-text">{text}</span>
+                    <ArrowIcon className="route-go" />
                   </button>
                 ))}
               </div>
+              <div className="welcome-recent" style={{ "--i": 3 } as CSSProperties}>
+                <span className="welcome-recent-lead">Also</span>
+                <button className="chip-prompt" onClick={() => send(INSPECT_PROMPT)}>
+                  Inspect a result
+                </button>
+                <button className="chip-prompt" onClick={() => onPickDataset?.(PREPARE_GOAL)}>
+                  Prepare a dataset
+                </button>
+                <button className="chip-prompt" onClick={() => send(SCORE_PROMPT)}>
+                  Score predictions
+                </button>
+              </div>
+              {datasetRecent && datasetRecent.length > 0 && (
+                <div className="welcome-recent" style={{ "--i": 4 } as CSSProperties}>
+                  <span className="welcome-recent-lead">Recent datasets</span>
+                  {datasetRecent.slice(0, 4).map((d) => (
+                    <button key={d} className="welcome-recent-item" onClick={() => onChooseDataset?.(d)} title={d}>
+                      {datasetLabel(d)}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="welcome-or" style={{ "--i": 5 } as CSSProperties}>
+                or describe the task below
+              </div>
+            </div>
+          </div>
+        )}
+        {messages.length === 0 && started && (
+          // An experiment driven from elsewhere (the MCP server, a terminal) holds work and no conversation:
+          // it opens on what it holds and what can come next, not on the invitation to start one.
+          <div className="overview welcome-in">
+            {onPath && (
+              <>
+                <div className="eyebrow" style={{ "--i": 0 } as CSSProperties}>
+                  Where this experiment stands
+                </div>
+                <Path flow={flow} jobKind={jobKind} big />
+              </>
             )}
-            {onOpenZoo && (
-              <button className="welcome-zoo" onClick={onOpenZoo}>
-                Browse KonfAI Apps →
-              </button>
+            {jobs.length > 0 && (
+              <>
+                <div className="eyebrow" style={{ "--i": 1 } as CSSProperties}>
+                  Latest jobs
+                </div>
+                <ul className="jobs" style={{ "--i": 1 } as CSSProperties}>
+                  {jobs.slice(0, 4).map((j) => (
+                    <li key={`${j.kind}:${j.run}`}>
+                      <i className={`st-${jobState(j.status)}`} />
+                      <b title={j.run}>{j.run}</b>
+                      <span>{j.kind}</span>
+                      <span className="jobs-status">{j.status}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
-            <div className="welcome-or">or just describe a task below</div>
+            {nextPrompts.length > 0 && (
+              <>
+                <div className="eyebrow" style={{ "--i": 2 } as CSSProperties}>
+                  What can come next
+                </div>
+                <div className="routes moves" style={{ "--i": 3 } as CSSProperties}>
+                  {nextPrompts.map((m) => (
+                    <button key={m.label} className="route" disabled={busy} title={m.prompt} onClick={() => send(m.prompt)}>
+                      <b>{m.label}</b>
+                      <ArrowIcon className="route-go" />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         )}
         {messages.map((m) =>
@@ -585,8 +827,17 @@ export default function Chat({
               ) : (
                 m.parts.map((p, i) =>
                   p.kind === "text" ? (
-                    <div key={i} className="text md">
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{p.text}</ReactMarkdown>
+                    <div
+                      key={i}
+                      className="text md"
+                      onClick={(e) => {
+                        const path = (e.target as HTMLElement).closest<HTMLElement>(".path-link")?.dataset.path;
+                        if (path) onOpenPath?.(path);
+                      }}
+                    >
+                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={PATH_LINKS}>
+                        {p.text}
+                      </ReactMarkdown>
                     </div>
                   ) : p.kind === "error" ? (
                     <div key={i} className="err">
@@ -610,25 +861,20 @@ export default function Chat({
         )}
       </div>
       {!busy &&
-        (() => {
-          // The assistant writes these at the end of its own reply, so they arrive with it. The starters
-          // only stand in before an experiment has any state. The button shows the label, the click sends
-          // the prompt (hover shows it).
-          // `done` releases the composer before the server has finished the turn and sent the moves, so
-          // for that moment there are none. On an experiment that has already answered, the starters are
-          // not what comes next: an empty bar for an instant beats two wrong buttons.
-          const shown = nextPrompts.length ? nextPrompts : messages.length ? [] : STARTERS;
-          return (
-            <div className="suggest">
-              {stage && <span className="suggest-lead">{STAGE_LABEL[stage] ?? stage}</span>}
-              {shown.map((c) => (
-                <button key={c.label} className="chip-prompt" title={c.prompt} onClick={() => send(c.prompt)}>
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
+        // The assistant writes these at the end of its own reply, so they arrive with it: the button shows the label,
+        // the click sends the prompt. `done` releases the composer before the server has sent them, and an empty bar
+        // for that instant beats wrong buttons. Before the first message the start page already offers the ways in.
+        messages.length > 0 &&
+        nextPrompts.length > 0 && (
+          <div className="suggest">
+            <span className="suggest-lead">Next</span>
+            {nextPrompts.map((c) => (
+              <button key={c.label} className="chip-prompt" title={c.prompt} onClick={() => send(c.prompt)}>
+                {c.label}
+              </button>
+            ))}
+          </div>
+        )}
       <div
         className={dragOver ? "composer drag" : "composer"}
         onDragOver={(e) => {
@@ -649,15 +895,22 @@ export default function Chat({
               send();
             }
           }}
-          placeholder="Describe a task…  (Enter to send, Shift+Enter for newline)"
+          aria-label="Message to the assistant"
+          placeholder="Describe a task…"
         />
         {dragOver && <div className="drag-hint">Drop anything: a dataset, a paper, a link or notes</div>}
+        {micNote && (
+          <div className="llm-note" role="status">
+            {micNote}
+          </div>
+        )}
         <div className="composer-bar">
           <button
             className="cbtn"
             onClick={() => setAttaching((a) => !a)}
-            title="Add files: paper, config, notes"
-            aria-label="Add files"
+            title="Attach a dataset, a file or a link"
+            aria-label="Attach"
+            aria-expanded={attaching}
           >
             +
           </button>
@@ -669,6 +922,7 @@ export default function Chat({
                 value={llm.brain}
                 onChange={(e) => llm.onBrain(e.target.value)}
                 title="Which model runs the assistant"
+                aria-label="Assistant"
               >
                 {/* An unavailable backend stays selectable: selecting it is how its Connect…
                     control is reached to add the missing credentials. */}
@@ -679,9 +933,9 @@ export default function Chat({
                   </option>
                 ))}
               </select>
-              {(llm.brains.find((b) => b.id === llm.brain)?.models ?? []).length > 0 ? (
-                <select className="cbar-sel" value={llm.model} onChange={(e) => llm.onModel(e.target.value)} title="Model">
-                  {(llm.brains.find((b) => b.id === llm.brain)?.models ?? []).map((m) => (
+              {(brainNow?.models ?? []).length > 0 ? (
+                <select className="cbar-sel" value={llm.model} onChange={(e) => llm.onModel(e.target.value)} title="Model" aria-label="Model">
+                  {(brainNow?.models ?? []).map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}
                     </option>
@@ -692,47 +946,75 @@ export default function Chat({
                   className="cbar-sel cbar-model-free"
                   value={llm.modelText}
                   placeholder="model…"
+                  aria-label="Model"
                   onChange={(e) => llm.onModelText(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && llm.onModel(llm.modelText.trim())}
                   onBlur={() => llm.modelText.trim() !== llm.model && llm.onModel(llm.modelText.trim())}
                 />
               )}
+              <select
+                className="cbar-sel"
+                value={llm.effort}
+                onChange={(e) => llm.onEffort(e.target.value)}
+                title="How hard the model works on a turn: more effort checks more and takes longer"
+                aria-label="Effort"
+              >
+                {(brainNow?.efforts ?? []).map((e) => (
+                  <option key={e.id} value={e.id}>
+                    {e.label}
+                  </option>
+                ))}
+              </select>
               <LlmConnect
                 brain={llm.brain}
-                available={llm.brains.find((b) => b.id === llm.brain)?.available ?? false}
-                detail={llm.brains.find((b) => b.id === llm.brain)?.detail ?? ""}
+                available={brainNow?.available ?? false}
+                detail={brainNow?.detail ?? ""}
                 onConnect={llm.onConnect}
               />
             </div>
           )}
           {onDevice && <DevicePicker device={device ?? "auto"} gpus={gpus ?? []} onDevice={onDevice} />}
+          {SpeechRecognition && (
+            <select
+              className="cbar-sel"
+              value={micLang}
+              onChange={(e) => {
+                setMicLang(e.target.value);
+                localStorage.setItem(MIC_LANG_KEY, e.target.value);
+              }}
+              title="The language dictation listens for"
+              aria-label="Dictation language"
+            >
+              {(MIC_LANGS.includes(micLang) ? [] : [micLang]).concat(MIC_LANGS).map((tag) => (
+                <option key={tag} value={tag}>
+                  Dictation: {langName(tag)}
+                </option>
+              ))}
+            </select>
+          )}
           </div>
           {settingsOpen && <div className="cbar-settings-back" onClick={() => setSettingsOpen(false)} />}
           <button
-            className={settingsOpen ? "cbtn cbar-gear on" : "cbtn cbar-gear"}
+            className={settingsOpen ? "cbar-sel cbar-gear on" : "cbar-sel cbar-gear"}
             onClick={() => setSettingsOpen((o) => !o)}
-            aria-label="Assistant settings: model and device"
+            aria-label="Assistant settings: model, effort and device"
             aria-expanded={settingsOpen}
-            title="Model and device"
+            title="Model, effort and device"
           >
             <SlidersIcon />
+            <span>{chosen.join(" · ")}</span>
           </button>
           <span className="cbar-spacer" />
+          <span className="cbar-hint" aria-hidden="true">
+            <kbd>↵</kbd> send <kbd>⇧↵</kbd> new line
+          </span>
           {
             <button
               className={listening ? "cbtn mic on" : "cbtn mic"}
-              disabled={!micUsable}
               onClick={toggleDictation}
-              title={
-                micUsable
-                  ? listening
-                    ? "Stop dictation"
-                    : "Dictate"
-                  : SpeechRecognition
-                    ? "The browser only allows the microphone on https or localhost: open Studio as localhost (an SSH tunnel does) to dictate"
-                    : "Dictation needs the Web Speech API: use Chrome, Chromium or Edge"
-              }
+              title={micBlocked || (listening ? "Stop dictation" : "Dictate")}
               aria-label="Dictate"
+              aria-pressed={listening}
             >
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="9" y="3" width="6" height="11" rx="3" />
@@ -769,41 +1051,50 @@ export default function Chat({
         </div>
         {attaching && <div className="attach-back" onClick={() => setAttaching(false)} />}
         {attaching && (
-          <div className="attach-pop">
+          <div className="attach-pop" role="menu" aria-label="Attach">
             {onPickDataset && (
               <button
-                className="attach-browse"
+                className="attach-item"
+                role="menuitem"
                 onClick={() => {
                   setAttaching(false);
                   onPickDataset();
                 }}
               >
-                Choose a dataset folder…
+                <FolderIcon />
+                <b>Dataset folder</b>
+                <small>The cases to train, run or score on</small>
               </button>
             )}
             <button
-              className="attach-browse"
+              className="attach-item"
+              role="menuitem"
               onClick={() => {
                 setAttaching(false);
                 setBrowsing(true);
               }}
             >
-              Browse files…
+              <FileIcon />
+              <b>File</b>
+              <small>A paper, a config or notes to read</small>
             </button>
-            <input
-              className="paper-input"
-              autoFocus
-              value={attachText}
-              onChange={(e) => setAttachText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") attach(attachText);
-                if (e.key === "Escape") setAttaching(false);
-              }}
-              placeholder="…or paste a path / URL (arXiv, PDF, config)"
-            />
-            {recentFiles.length > 0 && <div className="dsmenu-head">Recent</div>}
+            <label className="attach-paste">
+              <LinkIcon />
+              <input
+                autoFocus
+                value={attachText}
+                onChange={(e) => setAttachText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") attach(attachText);
+                  if (e.key === "Escape") setAttaching(false);
+                }}
+                placeholder="Paste a path or a link, then Enter"
+                aria-label="Path or link to attach"
+              />
+            </label>
+            {recentFiles.length > 0 && <div className="attach-head">Recent</div>}
             {recentFiles.map((r) => (
-              <button key={r} className="dsitem" onClick={() => attach(r)} title={r}>
+              <button key={r} className="attach-recent" role="menuitem" onClick={() => attach(r)} title={r}>
                 {r}
               </button>
             ))}

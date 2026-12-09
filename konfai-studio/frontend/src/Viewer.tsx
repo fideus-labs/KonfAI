@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { Niivue } from "@niivue/niivue";
 import { postJson } from "./api";
 import { ExpandIcon } from "./icons";
+import { labelColours } from "./labels";
+import type { MenuItem } from "./Menu";
 
 // The 3D Slicer mark, inlined so the button needs no asset and no network. 3D Slicer is a trademark
 // of its project; shown here to name the application this hands the volume over to.
@@ -85,8 +87,15 @@ function Canvas({
           .then(() => {
             // NiiVue reports a file it cannot read through its error handler and resolves all the
             // same: a load that landed no volume under the requested name failed.
-            if (!nv.volumes.some((v) => v.name === name)) throw new Error(`no volume loaded from ${name}`);
+            const volume = nv.volumes.find((v) => v.name === name);
+            if (!volume) throw new Error(`no volume loaded from ${name}`);
             if (seq === loadSeqRef.current) {
+              const d = volume.hdr?.dims;
+              // One value per voxel: a colour image holds three and is never a label map.
+              const colours = d && volume.img?.length === d[1] * d[2] * d[3] ? labelColours(volume.img) : null;
+              if (colours) volume.setColormapLabel(colours);
+              nv.setInterpolation(!!colours); // a label is a name: never blended with its neighbour's
+              nv.updateGLVolume();
               onDims?.(dimsLabel(nv));
               onLoaded?.(nv);
             }
@@ -122,6 +131,7 @@ export default function Viewer({
   compareTarget = "b",
   onCompareTargetChange,
   focus,
+  scout,
 }: {
   path: string | null;
   focus?: Focus | null;
@@ -132,6 +142,7 @@ export default function Viewer({
   onCompareModeChange?: (on: boolean) => void;
   compareTarget?: PaneId; // the pane a tree click fills while comparing
   onCompareTargetChange?: (pane: PaneId) => void;
+  scout?: MenuItem; // have Scout inspect what is loaded: a request to the assistant, shown as a button
 }) {
   const [field, setField] = useState("");
   const [field2, setField2] = useState("");
@@ -237,6 +248,11 @@ export default function Viewer({
             <img className="v-mark" src={SLICER_MARK} alt="" />
             3D Slicer
           </button>
+          {scout && (
+            <button className="v-btn" onClick={scout.run} disabled={!path || !!scout.disabled} title={scout.disabled || scout.title}>
+              {scout.label}
+            </button>
+          )}
           <button
             className={compare ? "v-btn on" : "v-btn"}
             onClick={() => onCompareModeChange?.(!compare)}

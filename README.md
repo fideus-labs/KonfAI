@@ -30,10 +30,10 @@ inspect it, score it and ship it. The whole family on one page:
 | --- | --- | --- |
 | **KonfAI** | Trains, predicts and evaluates, one YAML per workflow, on images of any size | `pip install "konfai[imaging]"` |
 | **KonfAI Scout** | Inspects a result like a person at a viewer and shows where it is wrong | [`konfai-scout/`](konfai-scout) |
-| **FidOpt** | The open benchmark: 311 datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
+| **FidOpt** | The open benchmark: 415 datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
 | **KonfAI Apps** | Five published models behind one contract: local, on Hugging Face or over HTTP | `pip install konfai-apps` |
 | **3D Slicer** | The apps and the registration presets inside Slicer | [SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) · [SlicerImpactReg](https://github.com/vboussot/SlicerImpactReg) |
-| **KonfAI Edge** | The same apps in a browser tab, with no server (coming) | [what it is](https://fideus-labs.github.io/KonfAI/docs/edge.html) |
+| **KonfAI Edge** | The same apps in a browser tab, with no server (coming) | [what it is](https://fideus-labs.github.io/KonfAI/edge.html) |
 | **KonfAI Studio** | A chat over your dataset, with your own model endpoint | `pip install konfai-studio` |
 | **KonfAI MCP** | Fifty tools for Claude Code, Codex or any MCP client | `pip install konfai-mcp` |
 
@@ -88,12 +88,13 @@ The five published apps are full systems, not demonstration networks:
 | **TotalSegmentator-KonfAI** | CT: 117 labels / 5 models · MRI: 50 labels / 2 models | **CT `total`: 17.7 s / 5.2 GB RAM / 15.4 GB VRAM**: 1.8–3.9× faster, 2.7–4.8× less host RAM than the original |
 | **MRSegmentator-KonfAI** | MRI: 40 labels, 5-fold ensemble | **21 s / 5.3 GB RAM / 16.3 GB VRAM**: 1.1–1.7× faster, 1.4–5.4× less host RAM than the original |
 | **ImpactSynth** | three MR/CBCT→sCT variants, 2.5D UNet++, 5 models each | `MR`: 24.6 s / 2.7 GB RAM / 12.8 GB VRAM |
-| **ImpactSeg** | one model segments 11 structures from CT, MRI, or CBCT | 3.3 s / 1.7 GB RAM / 3.9 GB VRAM |
+| **ImpactSeg** | CT, MRI or CBCT: 126 labels, 5-fold ensemble | `fine-3d`, whole-body CT (512 × 512 × 531): 212 s / 4.0 GB RAM / 8.6 GB VRAM |
 | **IMPACT-Reg** | 12 multimodal presets of three engines: elastix+IMPACT, ConvexAdam and FireANTs | `FireANTs#syn`: 108 s / 6.3 GB RAM / 16.0 GB VRAM |
 
-Each figure is the medium case of the app's own table (see [`apps/`](https://github.com/fideus-labs/KonfAI/tree/main/apps)),
-measured with `benchmarks/perf/bench_apps.py` on 2026-09-09; the ratios span its three cases. Running an app needs no
-YAML:
+Each figure but ImpactSeg's is the medium case of the app's own table (see [`apps/`](https://github.com/fideus-labs/KonfAI/tree/main/apps)),
+measured with `benchmarks/perf/bench_apps.py` on 2026-09-09; the ratios span its three cases.
+
+Running an app needs no YAML:
 
 ```bash
 pip install impact_synth_konfai
@@ -121,7 +122,7 @@ pip install konfai                # core only (bring your own data reader)
 
 ## Four workflows, four configs
 
-KonfAI is command-driven; each CLI state maps to one YAML file:
+Each command reads one YAML file:
 
 | Command | Config | Does |
 | --- | --- | --- |
@@ -135,8 +136,8 @@ Full CLI reference (flags, `konfai-cluster`, `konfai-apps`):
 two meanings (group, fold, worker, workspace, bundle):
 [docs/reference/glossary](https://konfai.readthedocs.io/en/latest/reference/glossary.html).
 
-The same four workflows are Python callables, with structured results and the
-config tree as a dict, which is the idiom for a sweep or a notebook:
+The same four workflows are Python callables that return structured results,
+which suits a sweep or a notebook:
 
 ```python
 import konfai
@@ -176,19 +177,19 @@ konfai EVALUATION -y --cpu 1 --config Evaluation.yml
 python quickstart.py verify
 ```
 
-> After a run, `Config.yml` will contain the resolved defaults KonfAI
-> materialised. That's expected, and it's what makes runs reproducible.
+> After a run, `Config.yml` contains the defaults KonfAI resolved. That is
+> what makes the run reproducible.
 
 `verify` fails unless the four predictions carry the geometry of their CT and
 the Dice values in `Metric_TRAIN.json` match the written files. The
 [**Quickstart**](https://konfai.readthedocs.io/en/latest/quickstart.html) says
 what each file is and how to adapt the three configs to your own CT.
 
-The next step trains 41 classes on real pelvis CT, a GPU recommended: run every
-cell of
-[`examples/Segmentation/Segmentation_demo.ipynb`](https://github.com/fideus-labs/KonfAI/blob/main/examples/Segmentation/Segmentation_demo.ipynb),
-which downloads the demo data, trains, predicts, evaluates and plots the result.
-Its `epochs: 5` walks the whole path without producing a useful model; raise it
+The next step trains 41 classes on real pelvis CT (a GPU is recommended). Run
+every cell of
+[`examples/Segmentation/Segmentation_demo.ipynb`](https://github.com/fideus-labs/KonfAI/blob/main/examples/Segmentation/Segmentation_demo.ipynb):
+it downloads the demo data, trains, predicts, evaluates and plots the result.
+Its `epochs: 5` walks the whole path without producing a useful model. Raise it
 to 100+ for a real run.
 
 ### Bring your model (no YAML)
@@ -224,11 +225,11 @@ runs it on the demo data; a MONAI Bundle imports the same way
 
 ## How volumes are read
 
-Volumes are read as patches. Whether the volume is *also* held in RAM depends on
-the workflow's loading regime (training caches, and `memory_budget` makes that
-adaptive; prediction, evaluation and transform read each case once and never
-cache) and on whether your preprocessing chain can be streamed. KonfAI derives
-streamability from the transforms you declared:
+Volumes are read as patches. Whether a volume is *also* held in RAM depends on
+two things. The first is the workflow: training caches its cases, and
+`memory_budget` makes that adaptive, while prediction, evaluation and transform
+read each case once and never cache. The second is whether your preprocessing
+chain can stream, which KonfAI works out from the transforms you declared:
 
 | Regime | When | Memory held |
 | --- | --- | --- |
@@ -239,18 +240,19 @@ streamability from the transforms you declared:
 
 A chain streams when every step declares the region it needs: the exact patch
 (`OneHot`), a halo (`Dilate`), a remap (`Flip`), a resample (`Resample`),
-or a whole-volume statistic read once from disk (`Normalize`). Under
-`TRANSFORM`, peak host memory follows the declared `memory_budget`, not the
-volume: `python benchmarks/bench_streaming.py --gib 16 --budget 1` runs a
-TRANSFORM chain over a 16 GiB volume under a 1 GiB budget and reports the peak
-resident set of the whole process tree (protocol:
+or a whole-volume statistic read once from disk (`Normalize`).
+
+Under `TRANSFORM`, peak host memory follows the declared `memory_budget`, not
+the volume. To measure it, `python benchmarks/bench_streaming.py --gib 16 --budget 1`
+runs a TRANSFORM chain over a 16 GiB volume under a 1 GiB budget and reports the
+peak resident set of the whole process tree (protocol:
 [**Reproducing the numbers**](https://konfai.readthedocs.io/en/latest/usage/large-images.html#reproducing-the-numbers)).
 
-`konfai TRANSFORM` decides that per case *before* it writes a byte: STREAM or
-LOAD, WHOLE-VOLUME naming the stage that refused to stream, REDUCE or REFUSED
-for a reduction, SKIP when the output already exists. The console gets a
-one-line summary; the run's log opens with the plan in full.
-`--plan` prints that full report and stops without transforming.
+`konfai TRANSFORM` decides the route of each case *before* it writes a byte:
+STREAM or LOAD, WHOLE-VOLUME naming the stage that refused to stream, REDUCE or
+REFUSED for a reduction, SKIP when the output already exists. The console shows
+a one-line summary and the run's log opens with the full plan. `--plan` prints
+the full plan and stops without transforming.
 
 → [**Patch streaming**](https://konfai.readthedocs.io/en/latest/usage/large-images.html#patch-streaming): what streams, what does not, and why.
 
@@ -271,8 +273,8 @@ for classpaths and constructor arguments.
 | **Schedulers** | weight (`Constant`, `CosineAnnealing`) + LR (`PolyLRScheduler`, `Warmup`, any torch) | [schedulers](https://konfai.readthedocs.io/en/latest/reference/components/losses-metrics.html#schedulers) |
 | **Storage backends** | ITK, HDF5, DICOM series, OME-Zarr | [storage-backends](https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html) |
 
-Not limited to these: any importable class (`monai.losses:DiceLoss`,
-`torch:nn:L1Loss`, or a local `Model:MyNet`) works via the `module:Class` form.
+Any other importable class works too, in the `module:Class` form:
+`monai.losses:DiceLoss`, `torch:nn:L1Loss`, or a local `Model:MyNet`.
 
 ---
 

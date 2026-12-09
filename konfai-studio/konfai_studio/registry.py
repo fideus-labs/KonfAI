@@ -55,6 +55,7 @@ class _Registry:
         self._create = asyncio.Lock()
         self._brain = os.environ.get("KONFAI_STUDIO_LLM", "claude-code").lower()
         self._model = os.environ.get("KONFAI_STUDIO_MODEL", "")
+        self._effort = ""  # how hard the model works on a turn; "" leaves it to the model
         self._device = "auto"  # default compute device for a fresh experiment
 
     def adopt_workspaces(self) -> None:
@@ -124,28 +125,34 @@ class _Registry:
     def brain(self) -> str:
         return self._brain
 
-    def set_brain(self, brain: str) -> None:
-        """Change the LLM for future turns. Existing agents are marked stale and rebuilt on their
-        next turn (under the session lock, so a streaming turn is never torn down mid-flight)."""
-        if brain != self._brain:
-            self._brain = brain
+    def _choose(self, attribute: str, value: str) -> None:
+        """Change the LLM, its model or its effort for future turns. Existing agents are marked stale and
+        rebuilt on their next turn (under the session lock, so a streaming turn is never torn down
+        mid-flight). A conversation survives a change of model or effort: the backend that holds the
+        transcript stays."""
+        if value != getattr(self, attribute):
+            setattr(self, attribute, value)
             for state in self._sessions.values():
                 if state.agent is not None:
                     state.stale = True
             self._save()
+
+    def set_brain(self, brain: str) -> None:
+        self._choose("_brain", brain)
 
     def model(self) -> str:
         return self._model
 
     def set_model(self, model: str) -> None:
-        """Pin the LLM model ('' = the backend's default). Same lazy-rebuild as a brain switch, and the
-        conversation survives it: the model changes, the backend that holds the transcript does not."""
-        if model != self._model:
-            self._model = model
-            for state in self._sessions.values():
-                if state.agent is not None:
-                    state.stale = True
-            self._save()
+        """Pin the LLM model ('' = the backend's default)."""
+        self._choose("_model", model)
+
+    def effort(self) -> str:
+        return self._effort
+
+    def set_effort(self, effort: str) -> None:
+        """Set how hard the model works on a turn ('' = the model's own default)."""
+        self._choose("_effort", effort)
 
     def device(self, name: str) -> str:
         """The task's compute device, falling back to the default used for a fresh experiment."""
@@ -225,6 +232,7 @@ class _Registry:
                     name,
                     brain=self._brain,
                     model=self._model or None,
+                    effort=self._effort or None,
                     resume=state.sdk_id,
                     on_session_id=partial(self._set_sdk_id, name),
                     history_file=_studio_session_dir(name) / "history.json",
@@ -317,6 +325,9 @@ class _Registry:
         model = data.get("model")
         if isinstance(model, str):
             self._model = model
+        effort = data.get("effort")
+        if isinstance(effort, str):
+            self._effort = effort
         self.adopt_workspaces()
         order = data.get("order")
         if isinstance(order, list):
@@ -341,6 +352,7 @@ class _Registry:
                 "devices": {n: s.device for n, s in self._sessions.items() if s.device},
                 "brain": self._brain,
                 "model": self._model,
+                "effort": self._effort,
             }
             target.write_text(json.dumps(payload), encoding="utf-8")
         except OSError:

@@ -1,0 +1,1 @@
+{"root":"/home/demo/KonfAI_Workspaces/sessions/experiment-2","dirs":["Checkpoints","Evaluations","Predictions","Scout","Statistics"],"files":[{"name":"Config.yml","size":4096},{"name":"Config_HIGH_LR.yml","size":4081},{"name":"Evaluation.yml","size":892},{"name":"PlainConvUNet5.yml","size":5758},{"name":"Prediction.yml","size":2307},{"name":"UNet.yml","size":5779}]}

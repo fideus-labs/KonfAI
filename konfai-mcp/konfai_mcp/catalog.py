@@ -112,12 +112,11 @@ def _entry(kind: str, component: catalog.Component, module_types: set[str]) -> d
         entry["kind_detail"] = "yaml_catalog"
     elif kind == "model":
         entry["inspect_classpath"] = model_config_reference_to_inspect_classpath(component.config_reference)
-        entry["module"] = component.module
     else:
         module = public_module(getattr(importlib.import_module(component.module), component.name))
         entry["inspect_classpath"] = f"{module}:{component.name}"
-        entry["module"] = module
-    entry["doc"] = component.doc
+    if component.doc:
+        entry["doc"] = component.doc
     return entry
 
 

@@ -7,7 +7,7 @@ those docs from drifting the way hand-written copies did.
 
 Usage:
     python konfai-mcp/scripts/generate_tool_reference.py \
-        > .claude/skills/konfai-experiments/references/tool-reference.md
+        > konfai-mcp/konfai_mcp/skills/konfai-experiments/references/tool-reference.md
 """
 
 from __future__ import annotations
@@ -40,11 +40,10 @@ async def render() -> str:
         lines += ["", f"### `{prompt.name}`", "", (prompt.description or "").strip()]
     if resources or templates:
         lines += ["", "## Resources", ""]
-        for resource in resources:
-            lines.append(f"- `{resource.uri}`: {(resource.description or '').strip()}")
-        for template in templates:
-            uri = getattr(template, "uriTemplate", None) or getattr(template, "uri_template", "")
-            lines.append(f"- `{uri}`: {(template.description or '').strip()}")
+        for uri, description in [(r.uri, r.description) for r in resources] + [
+            (t.uri_template, t.description) for t in templates
+        ]:
+            lines.append(f"- `{uri}`" + (f": {description.strip()}" if description else ""))
     return "\n".join(lines) + "\n"
 
 

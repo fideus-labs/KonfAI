@@ -1,6 +1,7 @@
 # Training configuration
 
-Training is configured under the `Trainer` root, in `Config.yml`.
+Training is configured under the `Trainer` root, in `Config.yml`. This page shows how to start and resume
+training, then lists every key.
 
 ```yaml
 Trainer:
@@ -20,10 +21,12 @@ Trainer:
 konfai TRAIN -y --gpu 0 --config Config.yml
 ```
 
-Use `--cpu 1` instead of `--gpu 0` without a GPU. Add `-tb` to start TensorBoard; KonfAI prints the address
-to open. TensorBoard listens on `127.0.0.1` only, because it has no authentication: from a remote machine,
-forward the port with `ssh -N -L <port>:127.0.0.1:<port> user@server`, or set `KONFAI_TENSORBOARD_HOST`.
-Without the `tensorboard` extra, training runs normally and only the curves are lost.
+Without a GPU, use `--cpu 1` instead of `--gpu 0`.
+
+Add `-tb` to start TensorBoard; KonfAI prints the address to open. TensorBoard has no authentication, so it
+listens on `127.0.0.1` only. From a remote machine, forward the port with
+`ssh -N -L <port>:127.0.0.1:<port> user@server`, or set `KONFAI_TENSORBOARD_HOST`. Without the `tensorboard`
+extra, training still runs, without the curves.
 
 Checkpoints go to `Checkpoints/<train_name>/`, curves and the resolved config to `Statistics/<train_name>/`
 (`--checkpoints-dir` and `--statistics-dir` move them).
@@ -38,8 +41,8 @@ konfai RESUME -y --config Config.yml --model Checkpoints/SEG_BASELINE/resume_lat
   exactly where training stopped: optimizer, schedulers, EMA, early stopping and random generators included.
 - A checkpoint saved in the middle of an epoch holds weights for prediction and cannot be resumed.
 - `epochs` counts from the start of training: to train longer, raise it.
-- An early stop is decided again with the configured `patience`, so a larger one trains on.
-- A save after a crash is named `crash_<date>.pt`; it is never pruned, and yours to delete.
+- An early stop is decided again with the configured `patience`: raise it to train on.
+- A save after a crash is named `crash_<date>.pt`. KonfAI never deletes it.
 
 The resumed run is bit for bit the same on the CPU with `num_workers: 0` and no augmentation; otherwise it
 continues at the next epoch and says the replay is not exact.
@@ -167,10 +170,11 @@ An output can carry several criteria: `examples/Segmentation` puts a cross entro
 | `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis. |
 | `overlap` | `null` | Overlap between patches: voxels, a fraction, `"20%"`, or one per axis. `null`: 20%. |
 | `pad_value` | `null` | What pads a patch past the volume (after it under `placement: pad`, half before and half after otherwise). `null`: the data's minimum; `edge`: the volume's edge voxel. |
-| `placement` | `pad` | Where the patches of an axis sit. `pad`: every `patch - overlap` voxels, the last one cut at the volume's end and padded. `end`: every `patch - overlap` voxels, a fraction's `patch × (1 - overlap)` truncated to a whole voxel (at least one), the last one moved back to end on the last voxel (a `Gaussian` blend's weight is then floored at `0.001`). `spread`: the fewest patches that step, unrounded, covers the axis with, spread evenly from its first voxel to its last, each start rounded to a voxel and one that rounds onto the previous start placed once. Under `end` and `spread` only an axis shorter than the patch is padded. |
+| `placement` | `pad` | Where the patches of an axis sit. `pad`: every `patch - overlap` voxels, the last one cut at the volume's end and padded. `end`: the same step, the last one moved back to end on the last voxel. `spread`: the fewest patches that cover the axis at that step, spread evenly from its first voxel to its last. Under `end` and `spread` only an axis shorter than the patch is padded. |
 | `extend_slice` | `0` | 2.5-D: neighbouring slices added as channels (with `patch_size[0] == 1`). |
+| `mode` | `tile` | What a prediction does with a case over `max_voxels`: `tile` cuts it into patches, `resample` runs it whole on a coarser grid. See {doc}`prediction`. |
 | `max_voxels` | `null` | The voxels a patch (`tile`) or a case's coarse grid (`resample`) holds. `null`: sized from the two costs below. |
-| `vram_bytes_per_voxel`, `ram_bytes_per_voxel` | `null` | What a voxel costs the pass on the GPU and in RAM. With `max_voxels` unset, KonfAI holds the tighter of the free GPU memory and the rank's RAM budget. |
+| `vram_bytes_per_voxel`, `ram_bytes_per_voxel` | `null` | What a voxel costs on the GPU and in RAM. With `max_voxels` unset, KonfAI sizes the pass to the tighter of the free GPU memory and the process's RAM budget. |
 
 With a `0` in `patch_size`, KonfAI starts from the whole axis and, on a GPU out-of-memory at the first step,
 restarts with the fewest equal patches that fit. A size without `0` is never changed.
@@ -198,8 +202,8 @@ streaming.
 The budget is per process. The estimate counts 4 bytes per voxel and one copy per augmentation: leave some
 headroom.
 
-`shuffle_window` helps a streamed dataset whose cases must be loaded whole: instead of shuffling all patches
-(which reloads a case for almost every patch), it keeps `shuffle_window` cases in play and shuffles their
+`shuffle_window` helps a streamed dataset whose cases must be loaded whole. Shuffling all patches reloads a
+case for almost every patch. With a window, KonfAI keeps `shuffle_window` cases in play and shuffles their
 patches together, so each case is read about once per epoch. It works with several GPUs.
 
 ### `groups_src`
@@ -222,8 +226,11 @@ groups_src:
         is_input: true
 ```
 
-`transforms` defines case preprocessing, replayed on regions when streaming; `patch_transforms` runs on each patch, and `is_input` marks the model's inputs
-(the others are targets). No `transforms` means the group reaches the model as stored.
+- `transforms` preprocesses the case. When the dataset streams, it is replayed on each region.
+- `patch_transforms` runs on each patch.
+- `is_input` marks the model's inputs; the other groups are targets.
+
+Without `transforms`, the group reaches the model as stored.
 
 ## Examples
 

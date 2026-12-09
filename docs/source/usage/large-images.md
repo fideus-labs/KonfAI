@@ -81,13 +81,15 @@ fixed floor.
 
 ## Two levels of patching
 
-- **`Dataset.Patch`** cuts what the loader hands the model. Keys: `patch_size` (default `[128, 128, 128]`),
-  `overlap` (voxels, a fraction or a per-axis list; `null` means 20%), `pad_value` (`null` pads with the
-  minimum, `edge` with the edge voxel), `extend_slice` (2.5-D context when `patch_size[0] == 1`) and
-  `placement`, where the patches of an axis sit: `pad` (the default) every `patch - overlap` voxels, the last one
-  cut at the volume's end and padded; `end` the last one moved back to end on the volume's last voxel; `spread`
-  evenly from the first voxel to the last. A port declares its source's placement; under `end` and `spread` only an
-  axis shorter than the patch is padded, on both sides.
+- **`Dataset.Patch`** cuts what the loader hands the model. Its keys:
+  - `patch_size` (default `[128, 128, 128]`).
+  - `overlap`: voxels, a fraction or a per-axis list; `null` means 20%.
+  - `pad_value`: `null` pads with the minimum, `edge` with the edge voxel.
+  - `extend_slice`: 2.5-D context when `patch_size[0] == 1`.
+  - `placement`: where the patches of an axis sit. `pad` (the default) puts one every `patch - overlap` voxels,
+    the last one cut at the volume's end and padded. `end` moves the last one back to end on the volume's last
+    voxel. `spread` spaces them evenly from the first voxel to the last. Under `end` and `spread`, only an axis
+    shorter than the patch is padded, on both sides. A port declares its source's placement.
 - **`Model.ModelPatch`** cuts again inside the network: for a heavy part of the network, or a 2-D model
   inside a 3-D workflow. `patch_combine` blends the overlaps: `Mean`, `Cosinus`, `Trim` or `Gaussian`.
 
@@ -97,10 +99,8 @@ needs, as in the `examples/Synthesis` GAN (3-D blocks for the GAN, 2-D slices in
 ## Patch streaming
 
 When every stage of a chain can work on a region, each patch reads only the part of the file it needs, and
-the output is written slab by slab as it completes. This bounds image buffers on compatible routes.
-Stages that need a whole volume and `OutputLayerDataset` require additional case-sized memory.
-KonfAI chooses the route from the chain; `memory_budget` guides its planning and is not a limit on
-the entire process's memory use.
+the output is written slab by slab as it completes. KonfAI chooses the route from the chain. Stages that need
+a whole volume and `OutputLayerDataset` require additional case-sized memory.
 
 ```{mermaid}
 flowchart TB
@@ -123,7 +123,7 @@ Under `TRANSFORM`, peak memory follows `memory_budget`, not the volume:
 `python benchmarks/bench_streaming.py --gib 16 --budget 1` reports the peak of a 16 GiB volume under a 1 GiB
 budget ([Reproducing the numbers](#reproducing-the-numbers)).
 
-It also makes published models faster and lighter. Same weights, same GPU, against the original tools
+Streaming also makes published models faster and lighter. Same weights, same GPU, against the original tools
 (`benchmarks/perf/bench_apps.py`, 2026-09-09):
 
 | Model, large case (512 × 512 × 531) | Time | Peak host RAM | Peak VRAM |
@@ -158,9 +158,9 @@ A chain loads the whole volume when:
 
 - a stage needs it (percentile `Clip`, `HistogramMatching`, `Canonical` on an oblique volume, a reduction
   over a spatial axis);
-- a statistic comes after a stage that changes values, as in `[Clip, Standardize]`: the statistic stored with
-  the volume is not the one of `Standardize`'s input. Put a `Save` in between: the saved copy is written
-  slab by slab once, and the rest of the chain streams from it;
+- a statistic comes after a stage that changes values, as in `[Clip, Standardize]`, where the statistic
+  stored with the volume is not the one of `Standardize`'s input. Put a `Save` in between: the saved copy is
+  written slab by slab once, and the rest of the chain streams from it;
 - a neighbourhood is wider than half the region.
 
 In training, prediction and evaluation, a statistic after a value-changing stage costs one whole read per
@@ -198,9 +198,8 @@ flip and crop stages. Two cases differ by a tiny, bounded amount:
   1e-5 of the data's range (within 1 on integer volumes).
 
 Nearest, cubic and axis-aligned resampling are identical. A `Resample` with no map (a change of spacing or
-shape, or a reference grid) is identical on any volume, sagittal, coronal or oblique included: each region
-reads the index the whole volume reads. The slab height depends on the machine's budget, and changes
-nothing else.
+shape, or a reference grid) is identical on any volume, sagittal, coronal or oblique included. The slab
+height depends on the machine's budget, and changes nothing else.
 
 ## When it does not do what you expected
 

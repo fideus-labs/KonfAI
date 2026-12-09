@@ -23,27 +23,28 @@ description changes behaviour for every connected agent; moving one never should
 
 from __future__ import annotations
 
+#: Claude Code keeps the first 2048 characters of a server's instructions and drops the rest.
 SERVER_INSTRUCTIONS = (
     "KonfAI trains, runs, evaluates and inspects medical-image deep-learning models (segmentation, registration, "
-    "synthesis) from YAML configs, through a session workspace and tracked jobs. Search these tools when the user "
-    "wants to: reuse a published model (list_apps, describe_app, run_app, fine_tune_app); understand a dataset "
-    "(inspect_dataset, read_file, preview_volume, prepare_dataset_aliases, generate_folds); author or check a config "
-    "(design_config_strategy, describe_config_schema, list_components, inspect_object_signature, "
-    "describe_extension_points, check_component, describe_model_outputs, write_workflow_config, write_session_file, "
-    "check_config); train, predict, evaluate or transform (run_train, run_resume, run_batch, run_prediction, "
-    "run_evaluation, run_transform); follow or steer jobs (get_job_status, read_job_log, read_live_metrics, "
-    "control_training, cancel_job); compare runs (leaderboard, compare_runs, get_run_metrics, read_training_curves, "
-    "export_run_record, diff_run_configs, delete_run); manage sessions (initialize_session, session, "
-    "summarize_session); package or import apps (package_app_from_session, fetch_app, app_sources); score a "
-    "registration (run_registration_evaluate); inspect a result visually with KonfAI Scout (run_scout_inspection, "
-    "read_scout_report); run FidOpt benchmarks (fidopt_catalog, fidopt_table, fidopt_run). Start with "
-    "describe_konfai_capabilities when unsure. Every run is a job: launch it (wait=True returns its final status), then get_job_status(wait=True) or "
-    "read_live_metrics, and read_job_log when it fails. A tool that imports an app's code or installs its "
-    "requirements needs allow_untrusted_code=True; initialize_session(overwrite=True), delete_run and "
-    "session(action='delete') destroy data. Resources: docs://* hold the detailed guides, session://current/* the "
-    "current session, job://{job_id}/* one job, guide://tool-index every tool with its parameters, docs://index the "
-    "list of guides; read_file(uri) "
-    "reads any of them when the client cannot."
+    "synthesis) from YAML configs, through a session workspace and tracked jobs. Before starting, read the skill that "
+    "fits the goal, skill://<name>/SKILL.md (read_file reads it when the client cannot): konfai-apps (a result from a "
+    "published model, fine-tuning), konfai-registration (align two images), konfai-dataset (read and prepare a "
+    "dataset), konfai-experiments (train, predict, evaluate), konfai-scout (inspect a result). It gives the order of "
+    "the calls and the rules that keep a result correct. Tools, by goal: apps (list_apps, describe_app, run_app, "
+    "fine_tune_app, fetch_app, package_app_from_session, app_sources); dataset (inspect_dataset, read_file, "
+    "preview_volume, prepare_dataset_aliases, generate_folds); config (design_config_strategy, "
+    "describe_config_schema, list_components, inspect_object_signature, describe_extension_points, check_component, "
+    "describe_model_outputs, write_workflow_config, write_session_file, check_config); runs (run_train, run_resume, "
+    "run_batch, run_prediction, run_evaluation, run_transform, run_registration_evaluate); jobs (get_job_status, "
+    "read_job_log, read_live_metrics, control_training, cancel_job); results (leaderboard, compare_runs, "
+    "get_run_metrics, read_training_curves, export_run_record, diff_run_configs, delete_run, run_scout_inspection, "
+    "read_scout_report); sessions (initialize_session, session, summarize_session); FidOpt (fidopt_catalog, "
+    "fidopt_table, fidopt_run). describe_konfai_capabilities orients. Every run is a job: launch it (wait=True "
+    "returns its final status), then get_job_status(wait=True), and read_job_log when it fails. "
+    "An app from list_apps runs unasked; a new app source or any other app takes allow_untrusted_code=True: "
+    "the user's decision, never yours. "
+    "initialize_session(overwrite=True), delete_run and session(action='delete') destroy data. Resources: docs://* "
+    "the guides, session://current/* the session, job://{job_id}/* one job, guide://tool-index every tool."
 )
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
@@ -109,10 +110,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "read_file": (
         "Read a bounded text range of one file. A relative path reads the current session (configs, support code, "
         "config snapshots, evaluation JSON). An absolute path reads a dataset's small text file: CSV or TSV (with "
-        "columns and rows), JSON or YAML sidecar, case list, .mhd/.nhdr header, or a Transform.h5 summarised "
-        "(type, parameters or displacement statistics). template=<example name> reads a file shipped with that "
-        "template. A resource URI (docs://patching, guide://tool-index, template://Segmentation/summary...) reads "
-        "that resource, for a client that cannot read resources itself. Binary files are refused. Never writes."
+        "columns and rows), JSON or YAML sidecar, case list, an image volume's header (size, spacing, origin, "
+        "direction), or a Transform.h5 summarised (type, parameters or displacement statistics). "
+        "template=<example name> reads a file shipped with that template. A resource URI "
+        "(skill://konfai-apps/SKILL.md, docs://patching, guide://tool-index, template://Segmentation/summary...) "
+        "reads that resource, for a client that cannot read resources itself. Other binary files are refused. "
+        "Never writes."
     ),
     "prepare_dataset_aliases": (
         "Copy, symlink or move dataset files under new group names when the content is right but the filenames "
@@ -171,9 +174,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "summaries) instead of raw log lines. Does not block."
     ),
     "control_training": (
-        "Steer a RUNNING training without restarting it: lr and it_validation are applied at its next poll "
-        "boundary and recorded in the run's config snapshot; validate_now=True runs a validation pass at the next "
-        "iteration. POSIX, local jobs; a no-op when nothing runs."
+        "Steer a RUNNING training without restarting it: lr, it_validation and stop_after_epoch are requests the "
+        "trainer answers at its next poll (every 20 iterations), each change recorded in the run's config snapshot "
+        "(Interventions) with its request, who sent it and when; validate_now=True runs a validation pass at the "
+        "next iteration. With nothing to change, reads the answers: who sent each request, what it changed and at "
+        "which iteration, a refusal, or the request still waiting. "
+        "POSIX, local jobs."
     ),
     "get_run_metrics": (
         "Full evaluation metrics (per-case values and aggregates) of one run or app trial, from "
@@ -235,7 +241,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "describe_app": (
         "One app's manifest: description, input and output modalities, inference, evaluation and uncertainty "
         "capabilities, checkpoints, terminology. parameters=True adds its tunable model parameters with their "
-        "constraints (imports the app's code in an isolated subprocess: needs allow_untrusted_code=True). Next: "
+        "constraints (imports the app's code in an isolated subprocess). Next: "
         "run_app, fine_tune_app, fetch_app."
     ),
     "run_app": (
@@ -243,31 +249,33 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Evaluation.yml against gt), uncertainty, or pipeline (all three). A registration app runs through "
         "impact-reg-konfai: inputs [[fixed...], [moving...]] plus optional masks; outputs <output>/P000/Transform.h5 "
         "(fixed point to moving point, mm) and P000/Moved on the fixed grid; score it with "
-        "run_registration_evaluate. set_parameters takes tunables by name or by full dotted config path. TRUST "
-        "GATE: allow_untrusted_code=True required (imports the app's code, installs its requirements). Local and "
-        "HuggingFace apps only. Next: get_job_status(wait=True)."
+        "run_registration_evaluate. set_parameters takes tunables by name or by full dotted config path. Imports "
+        "the app's code and installs its requirements: an app of a catalogue source runs as is, any other needs "
+        "allow_untrusted_code=True. Local and HuggingFace apps only. Next: get_job_status(wait=True)."
     ),
     "fine_tune_app": (
         "Fine-tune a published app's checkpoint on the user's dataset without authoring a config (epochs, "
         "it_validation, lr, batch_size as parameters; set_parameters for the model's tunables), as a tracked job "
-        "that writes a runnable app bundle to output. TRUST GATE: allow_untrusted_code=True. Next: "
-        "get_job_status(wait=True), then run_app on the bundle."
+        "that writes a runnable app bundle to output. The bundle joins the catalogue. An app outside the "
+        "catalogue needs allow_untrusted_code=True. Next: get_job_status(wait=True), then run_app on the bundle."
     ),
     "fetch_app": (
         "Bring a published app into the session. Without path: import it as a normal experiment (configs, code "
         "and checkpoints copied, requirements installed) for config surgery, custom losses or "
-        "run_resume(weights_only=True); TRUST GATE allow_untrusted_code=True. With path: export it as a local "
-        "editable bundle there, set_parameters baked in, no code import; refuses to replace a file unless "
-        "overwrite=True. Local and HuggingFace apps only."
+        "run_resume(weights_only=True); an app outside the catalogue needs allow_untrusted_code=True. With path: "
+        "export it as a local editable bundle there, set_parameters baked in, no code import; refuses to replace a "
+        "file unless overwrite=True. Local and HuggingFace apps only."
     ),
     "package_app_from_session": (
         "Package a model trained in this session into a runnable app bundle (app.json, config, checkpoint, "
         "optional Model.py, requirements, support_files, ONNX export) that describe_app and run_app consume. "
-        "Does not upload."
+        "The bundle joins the catalogue. Does not upload."
     ),
     "app_sources": (
         "Edit the workspace app catalogue that list_apps merges: action 'add' persists an app path or HuggingFace "
-        "repo across sessions, 'remove' drops it. Does not validate the reference: describe_app does."
+        "repo across sessions, 'remove' drops it. The apps of a source run their code with no further question, so "
+        "'add' takes allow_untrusted_code=True, once the user accepts it. Does not validate the reference: "
+        "describe_app does."
     ),
     "run_registration_evaluate": (
         "Score a registration against what the pair has: labels (Dice), landmarks (TRE in mm, fixed points "
@@ -280,18 +288,23 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Have KonfAI Scout inspect one result visually (segmentation, registration or synthesis): a vision model "
         "looks at slices, zooms and overlays, measures regions with KonfAI Eval and reports localised defects "
         "with evidence, as a tracked job under Scout/<name>. Images reach a cloud model only with "
-        "allow_cloud_images=True. Next: get_job_status(wait=True), read_scout_report."
+        "allow_cloud_images=True; provider='scout' is Scout's own model on a GPU of this machine. Next: "
+        "get_job_status(wait=True), read_scout_report."
     ),
     "read_scout_report": (
         "A finished Scout inspection by name: verdict, observations (kind, defect, severity, confidence, box in "
-        "mm, cited views and measurements), measurements, views, usage, budget; no image bytes. Without name: "
-        "the session's inspections listed."
+        "mm, cited views and measurements), each measurement's values, each view's plane, place and image path, "
+        "usage, budget; no image bytes. report_json holds the rest. Without name: the session's inspections "
+        "listed."
     ),
     "fidopt_catalog": (
-        "FidOpt's benchmark catalogue through its own code: one line per dataset (task, anatomy, modalities, cases; "
-        "task= and anatomy= narrow it) and the methods of the task; with dataset=<name>, that dataset's descriptor "
-        "(cases, truth, labels, licence) and the methods of its task. corpus lists the dataset folders built here "
-        "(FIDOPT_DATA); a derived dataset reads its source's. Downloads nothing. Next: fidopt_table, fidopt_run."
+        "FidOpt's benchmark catalogue through its own code. Up to 100 matching datasets: one line each (task, "
+        "anatomy, modalities, cases) and the methods, described when a single task is in play, by name otherwise. "
+        "More, as with no filter: how many datasets each task and anatomy holds and each task's method names; "
+        "task= and anatomy= narrow it. dataset=<name>: that dataset's descriptor (cases, truth, labels, licence; a "
+        "list past 30 entries is cut and counted) and its task's method names. corpus lists the dataset folders "
+        "built here (FIDOPT_DATA); a derived dataset reads its source's. Downloads nothing. Next: fidopt_table, "
+        "fidopt_run."
     ),
     "fidopt_table": (
         "A FidOpt dataset's board (fidopt table --json): one line per method and machine, published scores and "

@@ -16,7 +16,13 @@
 
 """The shared live-log parser, one source of truth for Studio's feed and read_live_metrics."""
 
-from konfai_mcp.live_parse import parse_host_stats, parse_live_metric_line, parse_live_progress
+from konfai.utils.live_control import answer
+from konfai_mcp.live_parse import (
+    parse_host_stats,
+    parse_live_control,
+    parse_live_metric_line,
+    parse_live_progress,
+)
 
 TRAIN_LINE = (
     "Training : Loss (UNetpp5(0.001000) : MAE(1.00) : 0.012225 SAM_Perceptual(1.00) : 0.080258) "
@@ -119,3 +125,25 @@ def test_a_repeated_criterion_keeps_its_occurrence_name() -> None:
     entry = parse_live_metric_line(line)
     assert entry is not None
     assert entry["flat_metrics"] == {"UNet:Dice": 0.3, "UNet:Dice#2": 0.4}
+
+
+def test_an_answer_reads_back_as_what_the_trainer_did_with_the_request() -> None:
+    changes = [{"key": "lr", "from": 0.001, "to": 1e-05}, {"key": "it_validation", "from": 100, "to": 50}]
+
+    # A progress bar's escape codes may share the line.
+    sent = "2026-12-06T16:21:27+01:00"
+    assert parse_live_control("\x1b[2K" + answer(3, 240, changes, who="studio-panel", when=sent)) == {
+        "revision": 3,
+        "source": "studio-panel",
+        "sent": sent,
+        "it": 240,
+        "changes": changes,
+        "refused": None,
+    }
+    assert parse_live_control(answer(3, 240, changes))["source"] is None  # a request that named nobody
+    undated = parse_live_control(answer(3, 240, changes, who="me", when="yesterday (at noon)"))  # not a time: left out
+    assert (undated["source"], undated["sent"], undated["changes"]) == ("me", None, changes)
+    assert parse_live_control(answer(4, 260, []))["changes"] == []
+    refused = parse_live_control(answer(5, 280, [], "lr must be positive, not -1.0 -> 2"))
+    assert (refused["refused"], refused["changes"]) == ("lr must be positive, not -1.0 -> 2", [])
+    assert parse_live_control("Training : 12%| 3/25") is None

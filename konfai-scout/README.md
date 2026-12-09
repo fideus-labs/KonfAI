@@ -69,7 +69,8 @@ konfai-scout inspect --task synthesis --name ct01 \
 
 - `--depth quick|standard|deep`: 10, 25 or 40 tool calls; `deep` adds a blind second reading of each error.
 - `--max-usd`, `--max-seconds`: stop an inspection at a cost or a time.
-- `--max-context-tokens`: a local model's window, less room to conclude: the model concludes before it overflows.
+- `--max-context-tokens`: a local model's window, less the room it needs to conclude. The model then concludes
+  before the window overflows.
 - `--allow-cloud-images`: required to send images of the case to a cloud model. A local server (`--base-url
   http://localhost:11434/v1`) needs none.
 - `--provider mock`: the whole loop with a heuristic model, no API at all.
@@ -77,15 +78,16 @@ konfai-scout inspect --task synthesis --name ct01 \
 ## Scout's own model
 
 `--provider scout` reads with [VBoussot/Scout](https://huggingface.co/VBoussot/Scout), a Qwen3.5-9B tuned to drive
-Scout, served on your machine by vLLM as it was measured. It takes `konfai-scout[scout]`, a GPU of 24 GB, Linux,
-and `vllm` on the `PATH` (`uv tool install vllm==0.33.0`, an environment of its own); the first inspection of a run
-starts it (minutes, and the download of the model once). Its model card says what it finds and what it misses.
+Scout and served on your machine by vLLM. It needs `konfai-scout[scout]`, a GPU of 24 GB, Linux, and `vllm` on the
+`PATH` (`uv tool install vllm==0.33.0` gives it an environment of its own). The first inspection of a run starts
+the server, which takes minutes, and downloads the model once. The model card says what it finds and what it
+misses.
 
 ## On a result of a KonfAI app
 
 `konfai-apps inspect APP -i image -i segmentation [--gt reference] -o out --gpu 0` runs the same inspection on a
-result of an app, beside `eval` and `uncertainty`, in 3D Slicer too: the app says the task and what its labels are
-called ([integrations](docs/integrations.md#konfai-apps)).
+result of an app, beside `eval` and `uncertainty`. The app says the task and what its labels are called. 3D Slicer
+runs it too ([integrations](docs/integrations.md#konfai-apps)).
 
 ## From Python
 

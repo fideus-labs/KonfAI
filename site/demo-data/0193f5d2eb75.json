@@ -1,0 +1,1 @@
+{"name":"Predictions/PELVIS_PLAINCONV_ALL_1PC006/Plan.json","content":"{\n  \"rank\": 0,\n  \"mode\": \"tile\",\n  \"resample_voxels\": null,\n  \"patch_size\": null,\n  \"batch\": 2,\n  \"out_of_memory_restarts\": 0\n}\n","editable":false}

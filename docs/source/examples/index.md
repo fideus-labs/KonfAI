@@ -1,8 +1,7 @@
 # Examples
 
 Choose an example by what you want to produce. The CPU quickstart creates its own
-small dataset; the app notebooks download demo inputs and model weights. Runtime
-and download size depend on the example and your machine.
+small dataset; the app notebooks download demo inputs and model weights.
 
 ## Learn a workflow
 
@@ -14,9 +13,9 @@ and download size depend on the example and your machine.
 | Synthesize CT | {doc}`synthesis` | Public paired MR/CT; image-to-image training and masked evaluation |
 | Train registration | {doc}`registration` | CT pairs with known deformation; train and evaluate VoxelMorph |
 
-Run repository examples from their own directory: the configurations refer to local
-models and datasets. Each tutorial states its dependencies and commands. Short training
-runs demonstrate the workflow; their scores are not benchmarks of the method.
+Run each repository example from its own directory: the configurations refer to local
+models and datasets. Each tutorial states its dependencies and commands. The short training
+runs show the workflow; their scores are not benchmarks of the method.
 
 ## Run a published model
 

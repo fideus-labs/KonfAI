@@ -29,11 +29,12 @@ so importing this module is cheap and does not hard-require the optional ``konfa
 
 This module is the SAFE tier: ``list_apps``/``describe_app`` read manifest metadata only. They never
 import an app's model ``.py`` nor pip-install its requirements (only the parameter/inference tools do
-that, and they live behind the explicit ``allow_untrusted_code`` gate: see ``_require_trust``).
+that, for an app of a catalogue source or behind ``allow_untrusted_code``: see ``_require_trust``).
 """
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -43,7 +44,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from konfai_mcp.config_io import schema_mistakes, validate_yaml_content
+from konfai_mcp.config_io import load_yaml, schema_mistakes, validate_yaml_content
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .server_support import WorkspaceLayout
@@ -83,6 +84,23 @@ def _source_of(info: Any) -> str:
     if "RemoteServer" in name:
         return "remote"
     return "local"
+
+
+_CITATION = re.compile(r"(?:<b>[^<]*</b>\s*(?:<br\s*/?>\s*)*)?<cite>.*?</cite>", re.IGNORECASE | re.DOTALL)
+_LINK = re.compile(r"<a\s[^>]*href=['\"]([^'\"]+)['\"][^>]*>(.*?)</a>", re.IGNORECASE | re.DOTALL)
+
+
+def _plain_text(text: str, citations: bool = True) -> str:
+    """An ``app.json`` description as text. They are written in HTML for a viewer, and a model pays for every tag.
+
+    A link keeps its address beside its text. ``citations=False`` leaves out the ``<cite>`` references with the
+    heading right before them.
+    """
+    if not citations:
+        text = _CITATION.sub("", text)
+    text = _LINK.sub(lambda link: link[2] if link[1] in link[2] else f"{link[2]} ({link[1]})", text)
+    text = re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", " ", text, flags=re.IGNORECASE))
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
 def _slots(entries: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -278,6 +296,8 @@ class AppService:
                 repo, _, name = ref.partition(":")
                 apps.append({"ref": ref, "source": "hf", "repo": repo, "app_name": name})
             elif kind == "local":
+                if app_repository.is_legacy(Path(app_repository.split_preset(ref)[0]).expanduser() / "app.json"):
+                    continue
                 apps.append({"ref": ref, "source": "local", "app_name": Path(ref).expanduser().name})
             elif kind == "remote":
                 apps.append({"ref": ref, "source": "remote"})
@@ -290,12 +310,16 @@ class AppService:
                 for repo, listed in hf_listings.items()
                 if not isinstance(listed, Exception)
             }
-            for app in apps:
+            cards = {repo: app_repository.get_card_of_hf_repo(repo) for repo in downloaded}
+            for app in list(apps):
                 listed = hf_listings.get(app["repo"]) if app["source"] == "hf" else None
                 if isinstance(listed, Exception):
                     app["summary_error"] = f"{type(listed).__name__}: {listed}"
                     continue
                 if listed is not None and app["app_name"] not in listed:
+                    if app["app_name"] in downloaded[app["repo"]]:  # there, and off the list: a legacy app
+                        apps.remove(app)
+                        continue
                     app["summary_error"] = f"'{app['app_name']}' is not among the apps listed in '{app['repo']}'"
                     continue
                 ref = downloaded[app["repo"]].get(app["app_name"]) if listed is not None else app["ref"]
@@ -313,8 +337,10 @@ class AppService:
                 app["outputs"] = list(summary["outputs"].keys())
                 if "task" in summary:
                     app["task"] = summary["task"]
-                if summary.get("has_icon"):
-                    app["has_icon"] = True
+                if "previews" in summary:
+                    app["previews"] = summary["previews"]
+                if listed is not None:
+                    app["repo_card"] = cards[app["repo"]]
 
         return {
             "apps": apps,
@@ -355,13 +381,15 @@ class AppService:
             if finetunable:
                 next_actions.append("fine_tune_app")
 
+        description = info.get_description()
         payload: dict[str, Any] = {
             "ref": ref,
             "source": source,
             "name": info.get_name(),
             "display_name": info.get_display_name(),
-            "short_description": info.get_short_description(),
-            "description": info.get_description(),
+            # the reference an app cites is in its description: the short one carries it only when that one does not
+            "short_description": _plain_text(info.get_short_description(), citations="<cite" not in description),
+            "description": _plain_text(description),
             "inputs": _slots(info.get_inputs()),
             "outputs": _slots(info.get_outputs()),
             "capabilities": {
@@ -386,14 +414,12 @@ class AppService:
         if task:
             payload["task"] = task
 
-        if info.get_icon_path():
-            payload["has_icon"] = True  # the bundle ships its own icon.png (UIs fetch it themselves)
+        if previews := sorted(info.get_previews()):
+            payload["previews"] = previews  # the pictures a gallery shows of the app, which fetches them itself
 
         terminology = info.get_terminology()
         if terminology:
-            payload["terminology"] = {
-                str(label): {"name": entry.name, "color": entry.color} for label, entry in terminology.items()
-            }
+            payload["terminology"] = {str(label): entry.name for label, entry in terminology.items()}
 
         try:
             patch_size = info.get_patch_size()
@@ -438,18 +464,13 @@ class AppService:
     ) -> dict[str, Any]:
         """Read an app's tunable model parameters and their type-derived constraints.
 
-        GATED: deriving constraints imports the app's model class (the trust boundary), so this
-        requires ``allow_untrusted_code=True`` and the import runs in an isolated spawn subprocess,
-        never in the server process. Returns the same ``{values, constraints}`` shape the
-        ``--set`` / ``set_parameters`` overrides write into. Local/HuggingFace apps only.
+        GATED: deriving constraints imports the app's model class (the trust boundary, ``_require_trust``),
+        in an isolated spawn subprocess, never in the server process. Returns the same ``{values, constraints}``
+        shape the ``--set`` / ``set_parameters`` overrides write into. Local/HuggingFace apps only.
         """
         if self._is_remote(ref):
             raise ValueError("Reading tunable parameters is only supported for local or HuggingFace apps.")
-        if not allow_untrusted_code:
-            raise ValueError(
-                "Reading an app's parameters imports its model code to derive constraints. Set "
-                "allow_untrusted_code=True to confirm you trust this app source."
-            )
+        self._require_trust(ref, allow_untrusted_code, "Reading the parameters of")
         from . import runner as mcp_runner
 
         payload = mcp_runner.run_api_in_subprocess(
@@ -510,14 +531,9 @@ class AppService:
         force_update: bool = False,
     ) -> dict[str, Any]:
         """Copy an app (config, code, checkpoints) into the session root and install its requirements, then
-        run it via run_prediction / run_resume / run_evaluation. Local/HuggingFace apps only. Gated by
-        ``allow_untrusted_code`` and run in a spawn subprocess."""
-        if self._is_remote(ref):
-            raise ValueError(
-                "Importing into the session is only for local or HuggingFace apps; a remote server keeps its "
-                "code remote and cannot be imported: drive a remote app with konfai-apps directly."
-            )
-        self._require_trust(self._infer_mode(ref), allow_untrusted_code, "Importing")
+        run it via run_prediction / run_resume / run_evaluation. Local/HuggingFace apps only. Behind the trust
+        gate (``_require_trust``) and run in a spawn subprocess."""
+        self._require_local_app(ref, "Importing", allow_untrusted_code)
         target = (
             self.workspace_layout.ensure_session_workspace()
         )  # session root (auto-created); in-jail by construction
@@ -542,21 +558,7 @@ class AppService:
             "next_actions": ["run_resume", "run_prediction", "run_evaluation", "check_config"],
         }
 
-    #: app resolution helpers (mode + trust gate) ----------------------------------------------
-
-    def _infer_mode(self, ref: str) -> str:
-        """Resolve which execution path an app reference takes: ``local`` (local/HF) or ``remote``."""
-        kind = self._classify(ref)
-        if kind == "remote":
-            return "remote"
-        if kind in ("local", "hf_app"):
-            return "local"
-        if kind == "hf_repo":
-            raise ValueError(
-                f"{ref!r} is a HuggingFace repo, not a single app. Use list_apps / describe_app to pick a "
-                "concrete 'repo_id:app_name'."
-            )
-        raise ValueError(f"Unrecognized app reference: {ref!r}")
+    #: app resolution helpers (trust gate) ----------------------------------------------
 
     @classmethod
     def _is_remote(cls, ref: str) -> bool:
@@ -569,12 +571,20 @@ class AppService:
         A remote app server keeps its code and its data on the user's own machine: the MCP does not
         drive it, so a remote reference is refused here instead of being silently treated as local.
         """
-        if self._is_remote(ref):
+        kind = self._classify(ref)
+        if kind in ("remote", "remote_server"):
             raise ValueError(
                 f"{verb} is only supported for local or HuggingFace apps: {ref!r} is a remote app server, "
                 "which the MCP does not drive: run it with konfai-apps directly."
             )
-        self._require_trust(self._infer_mode(ref), allow_untrusted_code, verb)
+        if kind == "hf_repo":
+            raise ValueError(
+                f"{ref!r} is a HuggingFace repo, not a single app. Use list_apps / describe_app to pick a "
+                "concrete 'repo_id:app_name'."
+            )
+        if kind not in ("local", "hf_app"):
+            raise ValueError(f"Unrecognized app reference: {ref!r}")
+        self._require_trust(ref, allow_untrusted_code, verb)
 
     def _registration_preset(self, ref: str) -> tuple[str, str] | None:
         """``(repo, preset)`` when ``ref`` is a registration app (``task: registration``), else None.
@@ -664,15 +674,39 @@ class AppService:
             return ""
         return "__" + "_".join(config_overrides)[:40]
 
-    @staticmethod
-    def _require_trust(mode: str, allow_untrusted_code: bool, verb: str) -> None:
-        """Enforce the code-execution gate for local/HuggingFace apps."""
-        if mode == "local" and not allow_untrusted_code:
-            raise ValueError(
-                f"{verb} a local/HuggingFace app imports its Python code and pip-installs its requirements "
-                "(the konfai-apps trust model). Set allow_untrusted_code=True to confirm you trust this app source. "
-                "Set the env KONFAI_APPS_INSTALL_REQUIREMENTS=0 to skip requirement installs."
-            )
+    def _source_key(self, ref: str) -> str:
+        """What ``ref`` names, whatever preset or revision it asks for: a folder, a repository or one of its apps."""
+        name = _import_app_repository().split_preset(ref)[0]
+        if self._classify(name) == "local":
+            return str(Path(name).expanduser().resolve())
+        repository, colon, app = name.partition(":")
+        return repository.partition("@")[0] + colon + app
+
+    def _trusted(self, ref: str) -> bool:
+        """Whether ``ref`` is an app of a catalogue source: its user accepted its code when the source was added.
+
+        A HuggingFace app is one when the catalogue names it or its repository, a local app when the catalogue
+        names its folder. Nothing is matched by prefix or by where a folder sits: an app exported into the
+        session by ``fetch_app(path=...)`` is in no catalogue.
+        """
+        kind = self._classify(ref)
+        kinds = {"local": ("local",), "hf_app": ("hf_app", "hf_repo")}.get(kind)
+        if kinds is None:
+            return False
+        sources = {self._source_key(source) for source in self.resolve_catalog()[0] if self._classify(source) in kinds}
+        key = self._source_key(ref)
+        return key in sources or (kind == "hf_app" and key.partition(":")[0] in sources)
+
+    def _require_trust(self, ref: str, allow_untrusted_code: bool, verb: str) -> None:
+        """Enforce the code-execution gate for a local/HuggingFace app: one of a catalogue source passes."""
+        if allow_untrusted_code or self._trusted(ref):
+            return
+        raise ValueError(
+            f"{verb} {ref!r} imports its Python code and pip-installs its requirements, and no source of the "
+            "catalogue holds it. Add its source once, when the user accepts that "
+            "(app_sources(action='add', ref=..., allow_untrusted_code=True)), or pass allow_untrusted_code=True "
+            "for this call alone. The env KONFAI_APPS_INSTALL_REQUIREMENTS=0 skips the requirement installs."
+        )
 
     #: run planning (the job specs the app tools launch) ---------------------------------------
 
@@ -697,7 +731,7 @@ class AppService:
         """Validate an inference request and build the job spec for ``runner.run_app_api``.
 
         This is where the trust gate lives: resolving an app imports its Python code and pip-installs
-        its requirements, so it requires ``allow_untrusted_code=True``. Raising here (in the tool body,
+        its requirements, behind the trust gate (``_require_trust``). Raising here (in the tool body,
         before launch) keeps the confirmation synchronous.
         """
         normalized = self._normalize_input_groups(inputs)
@@ -1070,6 +1104,7 @@ class AppService:
             "cpu": cpu,
             "config_file": config_file,
             "force_update": force_update,
+            "catalog": str(self._workspace_catalog_path()),
         }
         return {
             "kind": "finetune",
@@ -1200,6 +1235,8 @@ class AppService:
                 },
             )
             result["onnx"] = str(onnx_path)
+        # The session's own model: it joins the catalogue, so list_apps finds it and run_app asks nothing.
+        self.add_source(self._workspace_catalog_path(), str(bundle_path.resolve()))
         return result
 
     def _resolve_package_checkpoints(self, checkpoints: list[str] | None) -> list[str]:
@@ -1257,10 +1294,8 @@ class AppService:
     @staticmethod
     def _load_config_root(config_path: str) -> tuple[str, dict[str, Any]] | None:
         """Load a workflow config and return its (root_key, root_body); None if unreadable/unrecognized."""
-        from .server_support import YAML_SAFE
-
         try:
-            data = YAML_SAFE.load(Path(config_path).read_text(encoding="utf-8"))
+            data = load_yaml(Path(config_path).read_text(encoding="utf-8"))
         except Exception:
             return None
         if not isinstance(data, dict):
@@ -1329,13 +1364,13 @@ class AppService:
         """
         from konfai.utils.utils import split_path_spec
 
-        from .server_support import YAML_SAFE, yaml_dump_content
+        from .server_support import yaml_dump_content
 
         for config_path in config_paths:
             bundled = bundle_path / Path(config_path).name
             if not bundled.exists():
                 continue
-            data = YAML_SAFE.load(bundled.read_text(encoding="utf-8"))
+            data = load_yaml(bundled.read_text(encoding="utf-8"))
             predictor = data.get("Predictor") if isinstance(data, dict) else None
             dataset = predictor.get("Dataset") if isinstance(predictor, dict) else None
             if not isinstance(dataset, dict):
@@ -1433,8 +1468,6 @@ class AppService:
         or not: read from the parsed tree, keys included, where a regex over the text missed the
         quoted spelling) and the ``File.py`` of a local ``File:Class`` reference. The catalog
         spelling ``default|Name.yml`` is not a file of the session."""
-        from .server_support import YAML_SAFE
-
         scalars: list[str] = []
 
         def walk(node: Any) -> None:
@@ -1449,7 +1482,7 @@ class AppService:
                 scalars.append(node)
 
         try:
-            walk(YAML_SAFE.load(text))
+            walk(load_yaml(text))
         except Exception:  # a config YAML cannot parse: its tokens, as the text holds them
             scalars = re.findall(r"[\w./:-]+", text)
         wanted: set[str] = set()
@@ -1462,18 +1495,38 @@ class AppService:
                 wanted.add(f"{reference.group(1)}.py")
         return wanted
 
-    def register_app_source(self, ref: str) -> dict[str, Any]:
-        """Append an app reference (app id or bare HF ``repo_id``) to the workspace catalogue file."""
+    @classmethod
+    def add_source(cls, catalog: Path, ref: str) -> tuple[bool, list[str]]:
+        """Append ``ref`` to the catalogue file ``catalog``: whether it was new, and the references the file holds."""
+        existing = cls._read_catalog_file(catalog)
+        added = ref not in existing
+        if added:
+            existing.append(ref)
+            catalog.parent.mkdir(parents=True, exist_ok=True)
+            # A fine-tune job adds its bundle from its own process: a reader never sees half a file.
+            scratch = catalog.with_name(f"{catalog.name}.{os.getpid()}.tmp")
+            scratch.write_text(json.dumps({"apps": existing}, indent=2) + "\n", encoding="utf-8")
+            os.replace(scratch, catalog)
+        return added, existing
+
+    def register_app_source(self, ref: str, allow_untrusted_code: bool = False) -> dict[str, Any]:
+        """Append an app reference (app id, bare HF ``repo_id``, app folder) to the workspace catalogue file.
+
+        The apps of a catalogue source run with no further question (``_trusted``), so this is where their code
+        is accepted: a new local or HuggingFace source needs ``allow_untrusted_code=True``. A remote server
+        keeps its code on its own machine and needs none.
+        """
         ref = str(ref).strip()
         if not ref:
             raise ValueError("App reference cannot be empty.")
         path = self._workspace_catalog_path()
-        existing = self._read_catalog_file(path) if path.exists() else []
-        added = ref not in existing
-        if added:
-            existing.append(ref)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"apps": existing}, indent=2) + "\n", encoding="utf-8")
+        if not (allow_untrusted_code or self._is_remote(ref) or ref in self._read_catalog_file(path)):
+            raise ValueError(
+                f"Adding {ref!r} as a source lets its apps import their Python code and pip-install their "
+                "requirements on this machine, with no question at each run. That is the user's decision: pass "
+                "allow_untrusted_code=True once they accept it."
+            )
+        added, existing = self.add_source(path, ref)
         return {
             "ref": ref,
             "added": added,
@@ -1486,7 +1539,7 @@ class AppService:
         """Remove an app reference from the workspace catalogue file."""
         ref = str(ref).strip()
         path = self._workspace_catalog_path()
-        existing = self._read_catalog_file(path) if path.exists() else []
+        existing = self._read_catalog_file(path)
         updated = [item for item in existing if item != ref]
         removed = len(updated) != len(existing)
         if removed:

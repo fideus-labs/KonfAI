@@ -30,8 +30,8 @@ directory with ``Copy-Item -Recurse``.
 package are the same revision. ``[itk]`` is the reader for the example's
 ``.mha`` images.
 
-For a published installation in your own project, use
-``python -m pip install "konfai[itk]"``; if you copy examples from Git, select
+In your own project, install the published package with
+``python -m pip install "konfai[itk]"``. If you copy examples from Git, select
 the release tag matching the installed version. See
 :doc:`getting-started/installation` for other readers and GPU setup.
 
@@ -75,9 +75,9 @@ On PowerShell, set ``$env:OMP_NUM_THREADS = "1"`` instead of ``export``; the
 checkpoint subexpression also works there.
 
 ``save_checkpoint_mode: BEST`` keeps one dated model and ``quickstart.py
-checkpoint`` prints its filename. ``resume_latest.pt`` is a training
-continuation and ``crash_*.pt`` an exceptional save, not models to predict
-with; several ``--models`` paths run an ensemble.
+checkpoint`` prints its filename. ``resume_latest.pt`` continues a training and
+``crash_*.pt`` is a save on an exceptional exit: neither is a model to predict
+with. Several ``--models`` paths run an ensemble.
 
 A run writes its resolved defaults back into the YAML files. For another fresh
 run, copy the example to a new directory.
@@ -85,13 +85,18 @@ run, copy the example to a new directory.
 Check the result
 ----------------
 
-The final command fails unless all four predictions exist, their voxel sizes,
-spacing, origin and direction match both CT and SEG, their labels are finite
-0/1 values, and the four reported Dice values match a recalculation from the
-written segmentations. A successful report includes ``"verified_cases": 4``
-and ``"geometry": "matches CT and SEG"``, followed by the four actual Dice
-values. Inspect ``Predictions/CT_TWO_CLASSES/Dataset/`` and
-``Evaluations/CT_TWO_CLASSES/Metric_TRAIN.json`` for the files.
+The final command passes only when:
+
+* all four predictions exist;
+* their size, spacing, origin and direction match both CT and SEG;
+* their labels are finite 0/1 values;
+* the four reported Dice values match a recalculation from the written
+  segmentations.
+
+A successful report includes ``"verified_cases": 4`` and
+``"geometry": "matches CT and SEG"``, followed by the four actual Dice values.
+The files are in ``Predictions/CT_TWO_CLASSES/Dataset/`` and
+``Evaluations/CT_TWO_CLASSES/Metric_TRAIN.json``.
 
 The evaluation includes the three training cases and the one held-out case.
 Twenty epochs on procedural shapes reach a Dice of about 0.98, the held-out

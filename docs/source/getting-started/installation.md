@@ -6,10 +6,9 @@ KonfAI needs **Python 3.11 or newer**. This is the line most people want:
 python -m pip install "konfai[imaging]"
 ```
 
-`konfai` on its own brings PyTorch, NumPy, `ruamel.yaml`, `psutil` and
-the engine, but **no image reader**, so it cannot open a `.mha`. The `[imaging]`
-extra adds SimpleITK, h5py, pydicom, zarr and ngff-zarr, which covers all four
-storage backends at once. You do not need `[dicom]` or `[omezarr]` on top of it.
+`konfai` on its own has **no image reader**, so it cannot open a `.mha`. The
+`[imaging]` extra adds the readers for all four storage backends (ITK, HDF5,
+DICOM, OME-Zarr). You do not need `[dicom]` or `[omezarr]` on top of it.
 
 Check the result:
 
@@ -18,8 +17,7 @@ python -c "import konfai; print(konfai.__version__)"
 konfai --help
 ```
 
-The examples do not travel in the wheel. To install a checkout as a wheel and
-run its examples:
+The wheel does not contain the examples. To run them, install from a checkout:
 
 ```bash
 git clone https://github.com/fideus-labs/KonfAI.git
@@ -29,12 +27,11 @@ python -m pip install ".[imaging]"
 
 ## GPU
 
-KonfAI declares `torch` as a dependency but cannot pick the right wheel for your
-drivers and CUDA version. If your PyTorch already matches your machine, there is
-nothing to do. If you need a specific CUDA or a CPU-only build, install PyTorch
-first, then KonfAI. The `export` extra, `all` which holds it, and `dev` need
-PyTorch 2.7 or later but not 2.9: install such a build for your machine first.
-For containers, see [Docker](#docker) below.
+KonfAI depends on `torch` but cannot pick the wheel that matches your drivers
+and CUDA version. If your PyTorch already matches your machine, there is nothing
+to do. For a specific CUDA or a CPU-only build, install PyTorch first, then
+KonfAI. The `export`, `all` and `dev` extras need PyTorch 2.7 or later, but not
+2.9. For containers, see [Docker](#docker) below.
 
 ## Platforms
 
@@ -43,9 +40,8 @@ KonfAI runs on Linux, macOS and Windows. Two things differ outside Linux:
 - **GPUs are CUDA devices.** KonfAI does not use Apple's Metal (MPS) backend, so
   on macOS every workflow runs on the CPU: leave `--gpu` out and choose the
   number of processes with `--cpu N`.
-- **Windows opens no process group.** TRAIN, RESUME and EVALUATION run there on
-  one process (`--cpu 1` or a single `--gpu`) and refuse more. PREDICTION and
-  TRANSFORM, whose processes never talk to each other, can use several. See
+- **Windows runs TRAIN, RESUME and EVALUATION on one process** (`--cpu 1` or a
+  single `--gpu`) and refuses more. PREDICTION and TRANSFORM can use several. See
   [How a run is launched](../reference/cli.md#how-a-run-is-launched).
 
 ## The extras
@@ -55,7 +51,7 @@ every extra but `monai`, `[dev]` adds the test, lint and docs tooling.
 
 | Extra | Pulls in | Use it for |
 | --- | --- | --- |
-| `imaging` | `SimpleITK`, `h5py`, `pydicom`, `zarr`, `ngff-zarr` | all four storage backends at once: ITK, HDF5, DICOM, OME-Zarr |
+| `imaging` | `SimpleITK`, `h5py`, `pydicom`, `zarr`, `ngff-zarr`, `dask` | all four storage backends at once: ITK, HDF5, DICOM, OME-Zarr |
 | `itk` | `SimpleITK` | ITK formats only (`.mha`, `.nii.gz`, …) |
 | `hdf5` | `h5py` | HDF5-backed datasets |
 | `dicom` | `pydicom` | DICOM series, see {doc}`../reference/components/storage-backends` |
@@ -83,20 +79,19 @@ python -m pip install konfai-apps
 
 It gives you the `konfai-apps` and `konfai-apps-server` commands, plus the
 Python API under `konfai_apps`. Check them with `konfai-apps --help` and
-`konfai-apps-server --help`. `konfai-cluster` ships with the core `konfai`
-package itself; the `cluster` extra only adds `submitit`, which actual SLURM
-submission needs.
+`konfai-apps-server --help`. The server needs the `server` extra
+(`python -m pip install "konfai-apps[server]"`). `konfai-cluster` ships with `konfai` itself. The
+`cluster` extra adds `submitit`, which a SLURM submission needs.
 
-When developing one of the bundled apps (`apps/impact_seg`, `apps/impact_synth`,
+To work on one of the bundled apps (`apps/impact_seg`, `apps/impact_synth`,
 `apps/impact_reg`, `apps/mrsegmentator`, `apps/totalsegmentator`), install the
-three packages from the same checkout to exercise your local changes:
+three packages from the same checkout:
 
 ```bash
 python -m pip install -e . -e konfai-apps -e apps/impact_seg
 ```
 
-At a release tag each bundle pins `konfai==` and `konfai-apps==` to that
-release; from a working tree the pin accepts the closest release or newer.
+A released bundle pins `konfai` and `konfai-apps` to its own version.
 
 ## Pixi
 
@@ -134,19 +129,9 @@ pytest tests/
 
 ## If something is missing
 
-- **`ModuleNotFoundError` after installing**: the install landed in a different
-  environment than the one you are running. Reinstall with the same interpreter,
-  `python -m pip install "konfai[imaging]"` (`-e ".[imaging]"` from a
-  checkout).
-- **PyTorch sees your GPU but KonfAI does not**: KonfAI goes through PyTorch
-  device discovery and `CUDA_VISIBLE_DEVICES`. Check both with
-  `python -c "import torch; print(torch.cuda.is_available(), torch.cuda.device_count())"`
-  and `echo "$CUDA_VISIBLE_DEVICES"`.
-- **`konfai-apps-server` not found**: `pip install konfai-apps`.
-- **`konfai-cluster` not found**: the command ships with `konfai` itself, so
-  "not found" means the environment mismatch of the first bullet. Install
-  `konfai[cluster]` only when submission fails on a missing `submitit`.
-
+{doc}`../troubleshooting` covers the install-time symptoms: a
+`ModuleNotFoundError`, a missing command, a GPU that PyTorch sees and KonfAI
+does not.
 
 ```{include} ../../../docker/README.md
 :heading-offset: 1
@@ -154,7 +139,6 @@ pytest tests/
 
 The `docker run` examples above mount the current directory as `/workspace`:
 run them from the directory that contains your configs, data, and checkpoints.
-{doc}`../reference/cli` lists the flags used in the container commands.
 
 Next: {doc}`../quickstart` trains, predicts and evaluates four synthetic CT
 volumes on CPU, then verifies the outputs. {doc}`../reference/cli` lists every

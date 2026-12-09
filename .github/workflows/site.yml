@@ -22,6 +22,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      # The recorded demonstration: Studio's own front, built to answer from site/demo-data (git-ignored output).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: konfai-studio/frontend/package-lock.json
+      - working-directory: konfai-studio/frontend
+        run: |
+          npm ci
+          npm run build:demo
+          test -f ../../site/demo/demo.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

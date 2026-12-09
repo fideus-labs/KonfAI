@@ -65,6 +65,12 @@ route.
 Loading the moved image and ensemble fields into Slicer requires memory for those
 volumes, even when the registration itself used tiles.
 
+## Combine several presets
+
+Several presets can be listed in one `register` command. Their displacement fields are
+averaged; pass `--keep-fields` to retain each field for a later uncertainty calculation.
+Field disagreement measures variation between those registrations, not registration accuracy.
+
 ## Choose the next step
 
 - [Presets](https://github.com/fideus-labs/KonfAI/blob/c621fa29577e44a26f259a7a2a747a7a9854d39d/apps/impact_reg/docs/presets.md):
@@ -75,7 +81,3 @@ volumes, even when the registration itself used tiles.
   change a preset with `--set`.
 - [IMPACT-Reg notebook](https://github.com/fideus-labs/KonfAI/blob/main/examples/ImpactReg/register_demo.ipynb):
   download a demo pair and inspect its registration.
-
-Several presets can be listed in one `register` command. Their displacement fields are
-averaged; pass `--keep-fields` to retain each field for a later uncertainty calculation.
-Field disagreement measures variation between those registrations, not registration accuracy.

@@ -196,6 +196,27 @@ def test_an_imported_app_is_a_fact_like_any_other(tmp_path: Path) -> None:
     assert payload["stage"] == "app_selection" and payload["app"] == "TotalSegmentator"
 
 
+def test_an_app_run_by_reference_and_its_inspection_are_facts_too(tmp_path: Path) -> None:
+    root = workspace(tmp_path)
+    run = root / "AppOutputs" / "app_body-1f2e"
+    (run / "Body").mkdir(parents=True)
+    (run / "konfai-run.json").write_text('{"app": "Owner/Seg:body"}', encoding="utf-8")
+    (run / "Body" / "Prediction.yml").write_text("Predictor: {}\n", encoding="utf-8")
+
+    predicted = state(root, [job("done", kind="infer")])
+    assert (predicted["stage"], predicted["app"], predicted["predictions"]) == ("prediction", "Owner/Seg:body", 1)
+    assert "run_scout_inspection" in predicted["next_actions"]
+    (tmp_path / "evaluated").mkdir()
+    assert "read_scout_report" not in state(workspace(tmp_path / "evaluated", metrics=["run_01"]))["next_actions"]
+
+    (root / "Scout" / "case_1").mkdir(parents=True)
+    (root / "Scout" / "case_1" / "report.json").write_text("{}", encoding="utf-8")
+    inspected = state(root, [job("done", kind="scout")])
+    assert (inspected["stage"], inspected["inspections"]) == ("result_review", 1)
+    assert inspected["next_actions"][0] == "read_scout_report"
+    assert "inspections=1" in state_line(inspected)
+
+
 def test_the_workspace_decides_the_stage_even_with_no_job_history(tmp_path: Path) -> None:
     """7. Checkpoints, then predictions, then metrics, each supersedes the last, whoever produced them."""
     assert state(workspace(tmp_path, config=True))["stage"] == "configuration"
@@ -326,6 +347,32 @@ def test_the_state_line_is_a_line(tmp_path: Path) -> None:
 def test_a_healthy_job_carries_no_diagnosis(tmp_path: Path) -> None:
     assert job_diagnosis({"status": "done"}, None) is None
     assert job_diagnosis({"status": "error", "error": "CUDA out of memory"}, None)["kind"] == "out_of_memory"
+
+
+def test_a_prediction_without_a_checkpoint_says_what_to_do() -> None:
+    """KonfAI's own refusal (the model has weights, the run it is configured for trained nothing) carries its
+    cause and its correction, not "read the traceback"."""
+    import inspect
+
+    import konfai.predictor.workflow as workflow
+
+    refusal = "No model checkpoint available for prediction."
+    assert refusal in inspect.getsource(workflow)  # the wording the diagnosis is keyed on
+    found = diagnose(f"Traceback (most recent call last)\nkonfai.utils.errors.PredictorError: \n[Predictor] {refusal}")
+    assert found.kind == "missing_checkpoint" and "models=" in found.fix and found.recoverable
+
+
+def test_a_group_no_dataset_holds_is_a_group_mismatch() -> None:
+    """What an evaluation says when the prediction it scores wrote nothing: the group, not a bare traceback."""
+    import inspect
+
+    import konfai.data.data_manager.sources as sources
+
+    assert "not found in any dataset." in inspect.getsource(sources)  # the wording the diagnosis is keyed on
+    found = diagnose(
+        "Traceback (most recent call last)\n[DatasetManager] Group source 'PRED' not found in any dataset."
+    )
+    assert found.kind == "group_mismatch"
 
 
 def test_a_cancelled_run_is_not_diagnosed_as_a_bug() -> None:

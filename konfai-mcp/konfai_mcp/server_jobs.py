@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Literal, TextIO, cast
 
 from .experiment_state import job_diagnosis
-from .server_support import WORKFLOW_CONFIG_FILES, WorkspaceLayout
+from .server_support import WORKFLOW_CONFIG_FILES, WorkspaceLayout, read_text_tail
 from .workflows import APP_JOB_KINDS, JOB_RETRY_TOOLS, WORKFLOW_DONE_NEXT, JobKind
 
 
@@ -184,6 +184,23 @@ def _pid_is_recovered_job(pid: int | None, create_time: float | None) -> bool:
 _ERROR_LINE_RE = re.compile(r"^\s*(?:[\w.]+\.)?\w*(?:Error|Exception|Interrupt(?:edError)?)\b.*")
 
 
+#: A progress bar's redraw (tqdm): never what a command reports.
+_PROGRESS_BAR = re.compile(r"\d+%\|")
+#: Where the job wrapper's own traceback starts, after everything the command printed.
+_WRAPPER_TRACEBACK = re.compile(r'Traceback \(most recent call last\):\n +File "[^"\n]*server_jobs\.py"')
+
+
+def _command_report(log_path: Path, lines: int = 12) -> list[str]:
+    """The last lines a wrapped command printed itself: its verdict when it succeeded, its own error when it failed.
+    Progress bars and the job wrapper's traceback are left out."""
+    printed = read_text_tail(log_path, max_lines=400).replace("\r", "\n")
+    if printed.startswith("# KonfAI MCP job"):  # the header the registry writes, closed by a blank line
+        printed = printed.partition("\n\n")[2]
+    printed = _WRAPPER_TRACEBACK.split(printed, maxsplit=1)[0]
+    kept = [line.rstrip() for line in printed.splitlines() if line.strip() and not _PROGRESS_BAR.search(line)]
+    return kept[-lines:]
+
+
 def _extract_error_excerpt(log_path: Path, max_scan_lines: int = 400) -> str | None:
     """Pull the last exception (header + message body) out of a job log so the payload states WHY it failed.
 
@@ -191,8 +208,6 @@ def _extract_error_excerpt(log_path: Path, max_scan_lines: int = 400) -> str | N
     the lines AFTER the ``<Class>:`` header, so the following lines are kept until a blank line or a
     new traceback record: the header alone would read ``DatasetManagerError:`` with no message.
     """
-    from .server_support import read_text_tail
-
     lines = read_text_tail(log_path, max_lines=max_scan_lines).splitlines()
     match_index: int | None = None
     for index, line in enumerate(lines):
@@ -390,7 +405,7 @@ class JobRegistry:
         """Once, when the job ends: the config as the run left it (KonfAI writes every default back
         into the file it reads), kept under the job so an edit made afterwards does not pass for the
         configuration that produced the run. The manifest names the copy under
-        ``resolved_config_snapshot``; a job that predates this records nothing."""
+        ``resolved_config_snapshot``."""
         if self.workspace_layout is None or job.manifest_path is None or not job.manifest_path.exists():
             return
         try:
@@ -645,6 +660,10 @@ class JobRegistry:
                 with suppress(Exception):
                     app_outputs["cases"] = json.loads(job.manifest_path.read_text(encoding="utf-8")).get("cases")
             payload["outputs"] = app_outputs
+        if job.kind == "fidopt" and job.status in {"done", "error"}:
+            # FidOpt answers on its output and writes its rows where its own configuration says: its last lines are
+            # what the job has to show
+            payload.setdefault("outputs", {})["report"] = _command_report(job.log_path)
         # Only a finished job's manifest is its own: the run directory is reused across runs of one
         # name, so while the job is queued or running the file there is a previous run's.
         outputs = self._recorded_outputs(job) if job.status == "done" else None

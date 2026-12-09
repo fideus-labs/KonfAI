@@ -16,11 +16,13 @@
 
 import asyncio
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
 import pytest
+from konfai_mcp.config_io import load_yaml
 from mcp_test_helpers import install_fake_konfai_runtime, resource_to_text, wait_for_live_metric
 
 fastmcp = pytest.importorskip("fastmcp")
@@ -120,6 +122,13 @@ def test_mcp_server_overwrite_recreates_clean_session_workspace(
             assert summary
 
     asyncio.run(scenario())
+
+
+def test_configs_are_read_from_several_threads_at_once() -> None:
+    contents = [f"Trainer:\n  values: {list(range(size))}\n" for size in range(1, 200)]
+    with ThreadPoolExecutor(8) as pool:
+        configs = list(pool.map(load_yaml, contents))
+    assert [len(config["Trainer"]["values"]) for config in configs] == list(range(1, 200))
 
 
 @pytest.mark.usefixtures("workspace_root")

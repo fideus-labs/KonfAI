@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
+import psutil
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
@@ -528,6 +529,7 @@ def execute_distributed_object(
         "KONFAI_MASTER_PORT",
         "KONFAI_VERBOSE",
         "KONFAI_CLUSTER",
+        "KONFAI_JOB_STARTED",
     ]
     previous_env = {key: os.environ.get(key) for key in managed_env}
     # The run seeds the process-wide RNGs and sets the cudnn flags; inline, that process is the caller's.
@@ -543,6 +545,8 @@ def execute_distributed_object(
             if "KONFAI_MASTER_PORT" not in os.environ:
                 os.environ["KONFAI_MASTER_PORT"] = str(find_free_port())
             os.environ["KONFAI_VERBOSE"] = str(not quiet)
+            # when the job's process was created: a rank spawned later still knows what was sent in between
+            os.environ["KONFAI_JOB_STARTED"] = str(psutil.Process().create_time())
 
             cluster_config = cluster_kwargs
             if cluster_config is not None:

@@ -11,7 +11,7 @@ KonfAI documentation
          <p class="kf-lede">Medical-image segmentation, synthesis and registration. Start with a published app or build a reproducible workflow around your own model.</p>
          <div class="kf-cta">
            <a class="kf-btn kf-btn-primary" href="usage/apps.html">Run your first app <span aria-hidden="true">→</span></a>
-           <a class="kf-btn kf-btn-ghost" href="getting-started/installation.html">Installation</a>
+           <a class="kf-btn kf-btn-ghost" href="overview.html">The big picture</a>
          </div>
        </div>
        <figure class="kf-start-preview">
@@ -62,7 +62,7 @@ KonfAI documentation
            <span class="go">Open the Studio guide <span aria-hidden="true">→</span></span>
          </a></li>
        </ul>
-       <p class="kf-start-client">Already using an MCP client? <a href="usage/mcp.html">Connect the MCP server</a>.</p>
+       <p class="kf-start-client">Already using an MCP client? <a href="usage/mcp.html">Connect the MCP server</a>. A result to check? <a href="usage/scout.html">Inspect it with Scout</a>.</p>
      </section>
      <section class="kf-docindex">
        <div class="dhead"><h2>Keep these nearby</h2><span>Settings, examples and answers</span></div>
@@ -82,6 +82,7 @@ KonfAI documentation
    :caption: Getting started
    :hidden:
 
+   The big picture <overview>
    getting-started/installation
    Run your first app <usage/apps>
    Train, predict and evaluate <quickstart>
@@ -89,17 +90,35 @@ KonfAI documentation
 
 .. toctree::
    :maxdepth: 1
-   :caption: Task guides
+   :caption: Configuration
+   :hidden:
+
+   Overview <config_guide/index>
+   config_guide/training
+   config_guide/prediction
+   config_guide/evaluation
+   config_guide/transform
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Engine guides
    :hidden:
 
    usage/making-data
    usage/adopting-konfai
-   usage/registration
    usage/large-images
-   usage/studio
-   usage/mcp
-   usage/packaging-apps
    usage/portable
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Apps, Studio, Scout and MCP
+   :hidden:
+
+   usage/registration
+   usage/packaging-apps
+   usage/studio
+   usage/scout
+   usage/mcp
 
 .. toctree::
    :maxdepth: 1
@@ -118,11 +137,6 @@ KonfAI documentation
    :caption: Reference
    :hidden:
 
-   config_guide/index
-   config_guide/training
-   config_guide/prediction
-   config_guide/evaluation
-   config_guide/transform
    reference/cli
    usage/python-api
    reference/components/models

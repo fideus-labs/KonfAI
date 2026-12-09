@@ -50,6 +50,18 @@ export type RunOutput = {
   path: string;
 };
 
+// What a trainer answered to one live request: who sent it, what it changed, why it refused, or nothing. `x` is
+// where the run's curves stood when it answered.
+export type Control = {
+  revision: number;
+  source: string | null;
+  it: number;
+  changes: { key: string; from: number | null; to: number | null }[];
+  refused: string | null;
+  x: number;
+  at: number;
+};
+
 // One run of the experiment (a runtime-log directory: a training MR2CT_01, a prediction, an evaluation…).
 // Runs of every kind accumulate and persist: launching a prediction never clears the training runs.
 // Metrics accumulate into one continuous series per (label, metric) so a curve spans the whole run.
@@ -63,6 +75,7 @@ export type RunFeed = {
   status: string;
   startedAt: number;
   series: Record<string, Series>; // keyed `${label}/${metric}`
+  controls: Control[]; // the live requests the trainer answered, oldest first
   live: LiveStatus | null;
 };
 
@@ -150,6 +163,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
             status: "running",
             startedAt: Date.now(),
             series: {},
+            controls: [],
             live: null,
           });
           if (next.length > RUN_CAP) next.shift();
@@ -165,6 +179,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
       memory_gpu_gb?: number;
       memory_gpu_percent?: number;
       cpu_percent?: number;
+      at?: number; // when the log line was written, by the server's reading of the file
     };
     const liveFrom = (
       prev: LiveStatus | null,
@@ -188,7 +203,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
         memoryGpuPercent: h.memory_gpu_percent ?? (changed ? null : prev?.memoryGpuPercent ?? null),
         cpuPercent: h.cpu_percent ?? prev?.cpuPercent ?? null,
         ram: changed ? [] : prev?.ram ?? [],
-        at: Date.now(),
+        at: h.at ?? Date.now(),
       };
     };
 
@@ -197,7 +212,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
       // Every connection replays each run's tail: the curves are rebuilt from it, not appended to.
       itCount.current = {};
       ramTick.current = {};
-      setRuns((prev) => prev.map((r) => ({ ...r, series: {}, live: r.live && { ...r.live, ram: [] } })));
+      setRuns((prev) => prev.map((r) => ({ ...r, series: {}, controls: [], live: r.live && { ...r.live, ram: [] } })));
       for await (const ev of readSSE(resp)) {
         seen();
         if (ev.type === "job") {
@@ -270,7 +285,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
                 // and no number to format in the readout beside it.
                 if (typeof val !== "number" || !Number.isFinite(val)) continue;
                 const seriesKey = `${label}/${name}`;
-                series[seriesKey] = { label, stage, points: appendPoint(series[seriesKey]?.points ?? [], x, val), at: Date.now() };
+                series[seriesKey] = { label, stage, points: appendPoint(series[seriesKey]?.points ?? [], x, val), at: ev.at ?? Date.now() };
                 if (!name.endsWith(":lr")) shown[name] = val;
               }
               return { ...r, series, live: liveFrom(r.live, label, stage, p, ev, shown) };
@@ -280,6 +295,10 @@ export function useJobStream(session: string, runNonce: number): JobStream {
             sawMetric.current = true;
             setMetricNonce((n) => n + 1);
           }
+        } else if (ev.type === "control") {
+          const x = itCount.current[rkey(ev.run || "", ev.kind || "")] ?? 0;
+          const told: Control = { revision: ev.revision, source: ev.source ?? null, it: ev.it, changes: ev.changes, refused: ev.refused, x, at: ev.at ?? Date.now() };
+          withRun(ev.run || "", ev.kind || "", (r) => ({ ...r, controls: [...r.controls, told] }));
         } else if (ev.type === "status") {
           if (ev.run) {
             withRun(ev.run, ev.kind || "", (r) => ({ ...r, status: ev.status }));

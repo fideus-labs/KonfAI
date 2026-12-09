@@ -14,7 +14,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pure parsing of KonfAI runtime-log lines: metrics and tqdm progress.
+"""Pure parsing of KonfAI runtime-log lines: metrics, tqdm progress and the answers to live requests.
 
 The single source of truth for reading a live training/validation log line. It carries no dependency
 beyond ``re``, so any co-located consumer (the MCP ``read_live_metrics`` tool, KonfAI Studio's live feed)
@@ -27,6 +27,8 @@ from typing import Any
 
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 _STAGE_RE = re.compile(r"\b(Training|Validation|Prediction)\s*:")
+_CONTROL_RE = re.compile(r"\[KonfAI\] Live control #(\d+)(?: from (\S+)(?: \((\S+)\))?)? at iteration (\d+): (.*)")
+_CHANGE_RE = re.compile(r"(\w+) (\S+) -> ([^;\s]+)")
 # The evaluator/uncertainty desc ("Metric TRAIN : out:tgt:Dice: 0.91 | out:tgt:HD95: 3.4") carries no
 # Loss(...) body, so it needs its own reader (its per-case metrics would otherwise never become curves).
 _EVAL_SPLIT_RE = re.compile(r"\bMetric\s+([A-Za-z]+)\s*:")
@@ -208,3 +210,34 @@ def parse_live_metric_line(line: str) -> dict[str, Any] | None:
             clean,
         )
     return None
+
+
+def _number(text: str) -> float | int | None:
+    for read in (int, float):
+        try:
+            return read(text)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_live_control(line: str) -> dict[str, Any] | None:
+    """What a trainer answered to a live request (``konfai.utils.live_control.answer``):
+    ``{"revision", "source", "sent", "it", "changes": [{"key", "from", "to"}], "refused"}``, ``source`` who sent the
+    request and ``sent`` its ISO 8601 time when the line says them, or None for any other line."""
+    match = _CONTROL_RE.search(ANSI_ESCAPE_RE.sub("", line))
+    if match is None:
+        return None
+    told = match.group(5).strip()
+    refused = told.removeprefix("refused, ") if told.startswith("refused, ") else None
+    return {
+        "revision": int(match.group(1)),
+        "source": match.group(2),
+        "sent": match.group(3),
+        "it": int(match.group(4)),
+        "changes": [
+            {"key": key, "from": _number(before), "to": _number(after)}
+            for key, before, after in _CHANGE_RE.findall("" if refused else told)
+        ],
+        "refused": refused,
+    }

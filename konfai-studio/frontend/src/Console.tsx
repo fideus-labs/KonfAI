@@ -23,7 +23,7 @@ export default function Console({ initialOpen = false }: { initialOpen?: boolean
       fontFamily: "ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace",
       fontSize: 12.5,
       cursorBlink: true,
-      theme: { background: "#161615", foreground: "#e7e6e1", cursor: "#d6d5cf", selectionBackground: "#3a3a37" },
+      theme: { background: "#05070c", foreground: "#c8d0de", cursor: "#8fe0c6", selectionBackground: "#22304a" },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

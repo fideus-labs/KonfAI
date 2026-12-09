@@ -90,7 +90,7 @@ def test_preview_volume_returns_png(
             preview = await client.call_tool("preview_volume", {"path": str(volume)})
             image_blocks = [block for block in preview.content if getattr(block, "type", "") == "image"]
             assert image_blocks, preview.content
-            assert image_blocks[0].mimeType == "image/png"
+            assert image_blocks[0].mime_type == "image/png"
             assert len(image_blocks[0].data) > 100
 
             with pytest.raises(Exception, match="Volume file not found"):

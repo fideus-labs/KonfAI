@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import difflib
+import functools
 import itertools
 import json
 import os
@@ -29,7 +30,8 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -43,6 +45,7 @@ try:
     from fastmcp import settings as fastmcp_settings
     from fastmcp.server.auth import StaticTokenVerifier
     from fastmcp.server.middleware import Middleware as McpMiddleware
+    from fastmcp.skills.provider import SkillsDirectoryProvider
     from fastmcp.tools import Tool
     from fastmcp.tools.base import ToolResult
     from fastmcp.utilities.types import Image as FastMCPImage
@@ -61,7 +64,7 @@ from .catalog import COMPONENT_KINDS
 from .catalog import list_components as _catalog_list_components
 from .extensions import check_external_dependency as _check_external_dependency
 from .extensions import describe_extension_points as _describe_extension_points
-from .file_io import HDF5_SUFFIXES
+from .file_io import HDF5_SUFFIXES, volume_geometry
 from .guide import (
     CLARIFY_TASK_AND_GROUPS_PROMPT,
     DEBUG_CONFIG_WARNING_PROMPT,
@@ -70,6 +73,7 @@ from .guide import (
     SOLVE_TASK_PROMPT,
     TOOL_DESCRIPTIONS,
 )
+from .live_parse import parse_live_control
 from .metrics_service import top_level_metrics
 from .runner import discard_scratch_configs
 from .runner import run_api_in_subprocess as _run_api_in_subprocess
@@ -91,6 +95,7 @@ from .server_support import (
     dataset_mapping_doc,
     docs_index,
     examples_doc,
+    finite,
     modeling_rules,
     patching_rules,
     prediction_rules,
@@ -109,6 +114,23 @@ from .server_support import (
 from .workflows import WORKFLOW_SPECS, JobKind, WorkflowKind, workflow_choice_description
 
 mcp = FastMCP("KonfAI", instructions=SERVER_INSTRUCTIONS)
+
+
+def _tool(**options: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Register a tool whose result is what JSON carries: a non-finite float goes out as null, where fastmcp
+    refuses the whole result. The function itself is left as it is for the code that calls it."""
+
+    def register(function: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(function)
+        def answered(*args: Any, **kwargs: Any) -> Any:
+            return finite(function(*args, **kwargs))
+
+        mcp.tool(**options)(answered)
+        return function
+
+    return register
+
+
 #: Claude Code loads a tool carrying this upfront even when it defers the rest to its tool search.
 ALWAYS_LOAD = {"anthropic/alwaysLoad": True}
 
@@ -237,6 +259,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # The wheel carries the examples (setup.py copies them in); a checkout reads them where they are.
 _PACKAGED_EXAMPLES = Path(__file__).resolve().parent / "examples"
 EXAMPLES_ROOT = _PACKAGED_EXAMPLES if _PACKAGED_EXAMPLES.is_dir() else REPO_ROOT / "examples"
+# The skills an MCP client follows with this server's tools alone, one folder each: served over the Skills extension
+# (SEP-2640) and as skill:// resources.
+SKILLS_ROOT = Path(__file__).resolve().parent / "skills"
+mcp.add_provider(SkillsDirectoryProvider(SKILLS_ROOT))
 WORKSPACES_ROOT = (
     Path(os.environ.get("KONFAI_MCP_WORKSPACES_ROOT", Path.home() / "KonfAI_Workspaces")).expanduser().resolve()
 )
@@ -1254,7 +1280,7 @@ def _tool_inspect_dataset(
     return round_floats(payload)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["design_config_strategy"]))
+@_tool(description=(TOOL_DESCRIPTIONS["design_config_strategy"]))
 def design_config_strategy(
     task: Annotated[
         str, Field(description="User task description (e.g. 'segment the liver on CT'); must be non-empty.")
@@ -1303,7 +1329,7 @@ def design_config_strategy(
     return payload
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["inspect_object_signature"]))
+@_tool(description=(TOOL_DESCRIPTIONS["inspect_object_signature"]))
 def inspect_object_signature(
     classpath: Annotated[
         str,
@@ -1336,7 +1362,7 @@ def inspect_object_signature(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["list_components"]))
+@_tool(description=(TOOL_DESCRIPTIONS["list_components"]))
 def list_components(
     kind: Annotated[
         str,
@@ -1349,13 +1375,13 @@ def list_components(
     return {**_catalog_list_components(kind), "session": WORKSPACE_LAYOUT.current_session}
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["describe_konfai_capabilities"]), meta=ALWAYS_LOAD)
+@_tool(description=(TOOL_DESCRIPTIONS["describe_konfai_capabilities"]), meta=ALWAYS_LOAD)
 def describe_konfai_capabilities() -> dict[str, Any]:
     """Overview of what KonfAI can do and which MCP primitive to use for each capability."""
     return _describe_konfai_capabilities()
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["describe_config_schema"]))
+@_tool(description=(TOOL_DESCRIPTIONS["describe_config_schema"]))
 def describe_config_schema(
     workflow: Annotated[
         str,
@@ -1372,7 +1398,7 @@ def describe_config_schema(
     return _describe_config_schema(workflow, path=path)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["describe_extension_points"]))
+@_tool(description=(TOOL_DESCRIPTIONS["describe_extension_points"]))
 def describe_extension_points(
     kind: Annotated[
         str | None,
@@ -1392,7 +1418,7 @@ def apps_catalog_resource() -> dict[str, Any]:
     return {"apps": refs, "count": len(refs), "sources": provenance}
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["list_apps"]), meta=ALWAYS_LOAD)
+@_tool(description=(TOOL_DESCRIPTIONS["list_apps"]), meta=ALWAYS_LOAD)
 def list_apps(
     repos: Annotated[
         list[str] | None,
@@ -1455,7 +1481,10 @@ _APP_REF_DESC = (
     "App id 'repo_id:app_name' or local app folder path (local/HuggingFace apps only), '#preset' after it to run "
     "one of the app's presets (describe_app lists them)."
 )
-_APP_TRUST_DESC = "Must be True: resolving the app imports its Python code and pip-installs its requirements."
+_APP_TRUST_DESC = (
+    "Only for an app outside the catalogue (list_apps): True accepts that it imports its Python code and "
+    "pip-installs its requirements, for this call. An app of a catalogue source needs nothing."
+)
 _APP_GPU_DESC = "GPU indices to run on (default: every visible GPU); an empty list forces CPU."
 _APP_CPU_DESC = "Worker processes on CPU (KonfAI --cpu; 1 is one plain process); set without gpu, the run stays on CPU."
 _RUN_CPU_DESC = (
@@ -1509,7 +1538,7 @@ _APP_ACTION_PARAMETERS: dict[str, set[str]] = {
 }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_app"]), meta=ALWAYS_LOAD)
+@_tool(description=(TOOL_DESCRIPTIONS["run_app"]), meta=ALWAYS_LOAD)
 def run_app(
     ref: Annotated[str, Field(description=_APP_REF_DESC)],
     action: Annotated[
@@ -1524,7 +1553,9 @@ def run_app(
         list[list[str]],
         Field(
             description="Input GROUPS: one inner list per input channel/modality, each a list of file or directory "
-            "paths, paired by order across groups (evaluate: the predictions; uncertainty: the inference stacks)."
+            "paths, paired by order across groups (evaluate: the predictions; uncertainty: the inference stacks; a "
+            "registration app: the fixed images, the moving images, then optionally the fixed masks and the moving "
+            "masks)."
         ),
     ],
     output: Annotated[
@@ -1540,11 +1571,7 @@ def run_app(
     ] = None,
     mask: Annotated[
         list[list[str]] | None,
-        Field(
-            description="evaluate, pipeline: "
-            + _APP_MASK_DESC
-            + " Registration infer: two groups, [fixed masks, moving masks], paired with inputs."
-        ),
+        Field(description="evaluate, pipeline: " + _APP_MASK_DESC),
     ] = None,
     tta: Annotated[int | None, Field(description="infer, pipeline: " + _APP_TTA_DESC)] = None,
     ensemble: Annotated[int | None, Field(description="infer, pipeline: " + _APP_ENSEMBLE_DESC)] = None,
@@ -1632,7 +1659,7 @@ def run_app(
     return _launched(_launch_app_job(spec), wait, timeout_s)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_registration_evaluate"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_registration_evaluate"]))
 def run_registration_evaluate(
     transforms: Annotated[
         list[str] | None,
@@ -1693,7 +1720,7 @@ _SCOUT_INPUTS_DESC = (
 )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_scout_inspection"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_scout_inspection"]))
 def run_scout_inspection(
     task: Annotated[Literal["segmentation", "registration", "synthesis"], Field(description=_SCOUT_TASK_DESC)],
     inputs: Annotated[dict[str, str], Field(description=_SCOUT_INPUTS_DESC)],
@@ -1709,10 +1736,11 @@ def run_scout_inspection(
         str, Field(description="What the model should know: modality, dataset, the method inspected.")
     ] = "",
     provider: Annotated[
-        Literal["anthropic", "openai", "claude-code", "codex", "mock"],
+        Literal["anthropic", "openai", "claude-code", "codex", "scout", "mock"],
         Field(
             description="anthropic (Claude, API key), openai (GPT or an OpenAI-compatible local server), claude-code "
-            "(Claude under this machine's Claude Code login), codex (GPT under its Codex login), mock (no model)."
+            "(Claude under this machine's Claude Code login), codex (GPT under its Codex login), scout (KonfAI Scout's "
+            "own model, served on this machine by vLLM: give gpu, standard depth only), mock (no model)."
         ),
     ] = "anthropic",
     model: Annotated[str | None, Field(description="The model id; the provider's default when omitted.")] = None,
@@ -1731,6 +1759,10 @@ def run_scout_inspection(
         bool, Field(description="Authorise sending images of the case to a cloud API.")
     ] = False,
     local_provider: Annotated[bool, Field(description="The base_url is a server on this machine or network.")] = False,
+    gpu: Annotated[
+        list[int] | None,
+        Field(description="Provider scout: the GPU (24 GB) its model is served on. No other provider holds one."),
+    ] = None,
 ) -> dict[str, Any]:
     """Inspect one result with KonfAI Scout, as a tracked job."""
     spec = SCOUT_SERVICE.prepare_inspection(
@@ -1748,13 +1780,14 @@ def run_scout_inspection(
         max_usd=max_usd,
         allow_cloud_images=allow_cloud_images,
         local_provider=local_provider,
+        gpu=gpu,
     )
     payload = _launch_app_job(spec)
     payload["next_actions"] = ["get_job_status", "read_scout_report"]
     return payload
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["fidopt_table"]))
+@_tool(description=(TOOL_DESCRIPTIONS["fidopt_table"]))
 def fidopt_table(
     dataset: Annotated[str, Field(description="A FidOpt dataset name.")],
     research: Annotated[
@@ -1765,10 +1798,12 @@ def fidopt_table(
     return {"table": FIDOPT.table(dataset, research), "next_actions": ["fidopt_run", "run_scout_inspection"]}
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["fidopt_run"]))
+@_tool(description=(TOOL_DESCRIPTIONS["fidopt_run"]))
 def fidopt_run(
     operation: Annotated[Literal["check", "run", "tune"], Field(description="The FidOpt operation.")],
-    method: Annotated[str, Field(description="methods/<name>, <name>@<variant>, or identity.")],
+    method: Annotated[
+        str, Field(description="A method name from fidopt_catalog, or NAME@VARIANT; run also takes identity.")
+    ],
     dataset: Annotated[
         str | None, Field(description="The dataset (optional for check: the synthetic convention check).")
     ] = None,
@@ -1802,7 +1837,7 @@ def fidopt_run(
     return _launched(payload, wait, timeout_s)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["fine_tune_app"]))
+@_tool(description=(TOOL_DESCRIPTIONS["fine_tune_app"]))
 def fine_tune_app(
     ref: Annotated[str, Field(description=_APP_REF_DESC)],
     dataset: Annotated[str, Field(description="KonfAI-style dataset directory to fine-tune on (must exist).")],
@@ -1876,7 +1911,7 @@ def fine_tune_app(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["package_app_from_session"]))
+@_tool(description=(TOOL_DESCRIPTIONS["package_app_from_session"]))
 def package_app_from_session(
     name: Annotated[str, Field(description="Bundle folder name (sanitized to a filesystem-safe form).")],
     display_name: Annotated[str, Field(description="Human-readable app name written into app.json.")],
@@ -1951,7 +1986,7 @@ def package_app_from_session(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["prepare_dataset_aliases"]))
+@_tool(description=(TOOL_DESCRIPTIONS["prepare_dataset_aliases"]))
 def prepare_dataset_aliases(
     dataset_dir: Annotated[str, Field(description="Host path of the KonfAI-style dataset to alias in place.")],
     rename_map: Annotated[
@@ -2044,7 +2079,7 @@ def prepare_dataset_aliases(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["initialize_session"]), meta=ALWAYS_LOAD)
+@_tool(description=(TOOL_DESCRIPTIONS["initialize_session"]), meta=ALWAYS_LOAD)
 def initialize_session(
     overwrite: Annotated[
         bool,
@@ -2257,7 +2292,7 @@ def _tool_import_experiment(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["write_session_file"]))
+@_tool(description=(TOOL_DESCRIPTIONS["write_session_file"]))
 def write_session_file(
     relative_path: Annotated[
         str, Field(description="Destination path relative to the session workspace (parent dirs are created).")
@@ -2322,7 +2357,7 @@ def _tool_read_template_file(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["get_run_metrics"]))
+@_tool(description=(TOOL_DESCRIPTIONS["get_run_metrics"]))
 def get_run_metrics(
     run_name: Annotated[
         str,
@@ -2345,7 +2380,7 @@ def get_run_metrics(
     return round_floats(SESSION.run_metrics_payload(run_name, split=split, session=session))
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["compare_runs"]))
+@_tool(description=(TOOL_DESCRIPTIONS["compare_runs"]))
 def compare_runs(
     run_a: Annotated[
         str,
@@ -2370,7 +2405,7 @@ def compare_runs(
     return SESSION.compare_runs_payload(run_a, run_b, split=split, metric=metric, session=session)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["read_training_curves"]))
+@_tool(description=(TOOL_DESCRIPTIONS["read_training_curves"]))
 def read_training_curves(
     run_name: Annotated[str, Field(description="The run's train_name (the Statistics/<run_name> folder).")],
     tags: Annotated[
@@ -2387,7 +2422,7 @@ def read_training_curves(
     return SESSION.training_curves_payload(run_name, tags=tags, max_points=max_points, session=session)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["export_run_record"]))
+@_tool(description=(TOOL_DESCRIPTIONS["export_run_record"]))
 def export_run_record(
     run_name: Annotated[
         str | None, Field(description="Run to export (its newest recorded job is used); provide this or job_id.")
@@ -2439,7 +2474,7 @@ def export_run_record(
             "path": resolved_snapshot,
         }
     else:
-        resolved_config, resolved_source, resolved_meta = None, "not recorded: the job predates resolved snapshots", {}
+        resolved_config, resolved_source, resolved_meta = None, "not recorded: a job keeps it when it ends", {}
     resolved_run = job.run_name or run_name
     metrics: dict[str, Any] = {}
     if resolved_run:
@@ -2467,7 +2502,7 @@ def export_run_record(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["diff_run_configs"]))
+@_tool(description=(TOOL_DESCRIPTIONS["diff_run_configs"]))
 def diff_run_configs(
     job_id_a: Annotated[str, Field(description="Job whose config snapshot is the diff's 'from' side.")],
     job_id_b: Annotated[str, Field(description="Job whose config snapshot is the diff's 'to' side.")],
@@ -2508,7 +2543,7 @@ def diff_run_configs(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["describe_model_outputs"]))
+@_tool(description=(TOOL_DESCRIPTIONS["describe_model_outputs"]))
 def describe_model_outputs(
     workflow: Annotated[
         str,
@@ -2608,7 +2643,7 @@ _RUN_OUTPUT_ROOTS: dict[str, tuple[str, ...]] = {
 }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["delete_run"]))
+@_tool(description=(TOOL_DESCRIPTIONS["delete_run"]))
 def delete_run(
     run_name: Annotated[str, Field(description="The run to delete (a train_name, e.g. 'MR2CT_01').")],
     kind: Annotated[
@@ -2680,7 +2715,7 @@ def _tool_validate_config_semantics(
     return result
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["summarize_session"]), meta=ALWAYS_LOAD)
+@_tool(description=(TOOL_DESCRIPTIONS["summarize_session"]), meta=ALWAYS_LOAD)
 def summarize_session(
     include_leaderboard: Annotated[
         bool, Field(description="Include a top-5 leaderboard for the chosen split/metric (default True).")
@@ -2777,7 +2812,7 @@ def summarize_session(
     return round_floats(payload)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["write_workflow_config"]), meta=ALWAYS_LOAD)
+@_tool(description=(TOOL_DESCRIPTIONS["write_workflow_config"]), meta=ALWAYS_LOAD)
 def write_workflow_config(
     workflow: Annotated[
         WorkflowKind,
@@ -2803,7 +2838,7 @@ def _tool_list_jobs() -> list[dict[str, Any]]:
     return [_job_payload(job) for job in jobs]
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["leaderboard"]))
+@_tool(description=(TOOL_DESCRIPTIONS["leaderboard"]))
 def leaderboard(
     metric: Annotated[
         str | None, Field(description="Metric to rank by (default: one leaderboard per available metric).")
@@ -2831,7 +2866,7 @@ def leaderboard(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_train"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_train"]))
 def run_train(
     gpu: Annotated[
         int | list[int] | None,
@@ -2910,7 +2945,7 @@ def _strip_to_weights_only(checkpoint: Path) -> Path:
     return destination
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_resume"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_resume"]))
 def run_resume(
     model: Annotated[
         str | None,
@@ -3010,7 +3045,7 @@ def run_resume(
     return _launched(launched, wait, timeout_s)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_batch"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_batch"]))
 def run_batch(
     config_files: Annotated[
         list[str],
@@ -3095,7 +3130,7 @@ def run_batch(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["generate_folds"]))
+@_tool(description=(TOOL_DESCRIPTIONS["generate_folds"]))
 def generate_folds(
     dataset_dir: Annotated[
         str, Field(description="Host path of the dataset whose case directories are split into folds.")
@@ -3143,7 +3178,7 @@ def generate_folds(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["preview_volume"]))
+@_tool(description=(TOOL_DESCRIPTIONS["preview_volume"]))
 def preview_volume(
     path: Annotated[str, Field(description="Host path of a SimpleITK-readable volume file (mha/nii.gz/...).")],
     slice_index: Annotated[
@@ -3203,12 +3238,7 @@ def preview_volume(
     unique = np.unique(plane)
     figures = {
         # the whole volume's geometry, from the header alone
-        "volume": {
-            "size_xyz": size_xyz,
-            "spacing_xyz": [round(v, 6) for v in reader.GetSpacing()],
-            "origin_xyz": [round(v, 4) for v in reader.GetOrigin()],
-            "direction": [round(v, 6) for v in reader.GetDirection()],
-        },
+        "volume": volume_geometry(reader),
         "shape": list(plane.shape),
         "min": float(plane.min()),
         "max": float(plane.max()),
@@ -3235,7 +3265,7 @@ def preview_volume(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_prediction"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_prediction"]))
 def run_prediction(
     models: Annotated[
         str | list[str] | None,
@@ -3303,7 +3333,7 @@ def run_prediction(
     return _launched(launched, wait, timeout_s)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_evaluation"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_evaluation"]))
 def run_evaluation(
     gpu: Annotated[
         int | list[int] | None,
@@ -3408,7 +3438,7 @@ def _tool_plan_transform(
         )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["cancel_job"]))
+@_tool(description=(TOOL_DESCRIPTIONS["cancel_job"]))
 def cancel_job(
     job_id: Annotated[str, Field(description="Job to cancel (as returned by a run_* launch or get_job_status).")],
     wait_s: Annotated[
@@ -3440,49 +3470,80 @@ def _tool_request_validation(
     }
 
 
+def _sent_revision(control_path: Path) -> int:
+    """The revision of the last request written to ``control_path``, 0 when it holds none."""
+    try:
+        return int(json.loads(control_path.read_text(encoding="utf-8"))["revision"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def _live_control_state(job: Job, runtime_log: Path) -> dict[str, Any]:
+    """What the trainer of ``job`` answered to its live requests, one entry per ``Live control`` line of its log, and
+    the request of this job it has not answered."""
+    answers: list[dict[str, Any]] = []
+    try:
+        with open(runtime_log, encoding="utf-8", errors="replace") as log:
+            answers = [told for line in log if (told := parse_live_control(line)) is not None]
+    except OSError:
+        pass
+    control_path = runtime_log.parent / "control.json"
+    sent = _sent_revision(control_path)
+    # A request older than the job was sent to an earlier run of this name: this one does not take it.
+    ours = sent > 0 and control_path.stat().st_mtime >= job.created_at
+    waiting = sent if ours and sent > max((told["revision"] for told in answers), default=0) else None
+    running = job.status in ACTIVE_JOB_STATES
+    if waiting is None:
+        detail = "Every request was answered." if answers else "No request was sent to this run."
+    elif running:
+        detail = f"Request #{waiting} waits for the trainer's next poll (every 20 iterations): read again."
+    else:
+        detail = f"Request #{waiting} was not applied: the run ended before its next poll."
+    return {"job_id": job.job_id, "running": running, "answers": answers, "waiting": waiting, "detail": detail}
+
+
 def _tool_set_live_tunables(
     lr: float | None = None,
     it_validation: int | None = None,
     job_id: str | None = None,
+    stop_after_epoch: bool = False,
+    source: str = "assistant",
 ) -> dict[str, Any]:
-    """Steer a running training job's lr / it_validation by writing a jailed, revisioned control file."""
-    if lr is None and it_validation is None:
-        return {"ok": False, "detail": "Nothing to change: provide lr and/or it_validation."}
+    """Steer a running training job by writing a jailed, revisioned control file that names its ``source``, or with
+    nothing to change read what its trainer answered to the requests so far."""
     job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job("train")
-    if job is None or job.kind != "train" or job.status not in ACTIVE_JOB_STATES:
+    runtime_log = SESSION.job_runtime_log_path(job) if job is not None and job.kind == "train" else None
+    request = {
+        key: value
+        for key, value in (("lr", lr), ("it_validation", it_validation), ("stop_after_epoch", stop_after_epoch or None))
+        if value is not None
+    }
+    next_actions = ["control_training", "read_live_metrics", "get_job_status"]
+    if job is None or runtime_log is None:
+        return {"ok": False, "detail": "No training job with a run directory yet."}
+    if not request:
+        return {"ok": True, **_live_control_state(job, runtime_log), "next_actions": next_actions}
+    if job.status not in ACTIVE_JOB_STATES:
         return {"ok": False, "detail": "No running training job to tune."}
-    runtime_log = SESSION.job_runtime_log_path(job)
-    if runtime_log is None:
-        return {"ok": False, "detail": "Job has no resolvable run directory yet."}
     control_path = WORKSPACE_LAYOUT.resolve_workspace_relative_path(str(runtime_log.parent / "control.json"))
     control_path.parent.mkdir(parents=True, exist_ok=True)
-    previous: dict[str, Any] = {}
-    if control_path.exists():
-        try:
-            loaded = json.loads(control_path.read_text(encoding="utf-8"))
-            previous = loaded if isinstance(loaded, dict) else {}
-        except (OSError, json.JSONDecodeError):
-            previous = {}
-    revision = int(previous.get("revision", 0)) + 1
-    payload: dict[str, Any] = {"revision": revision}
-    if lr is not None:
-        payload["lr"] = lr
-    if it_validation is not None:
-        payload["it_validation"] = it_validation
+    revision = _sent_revision(control_path) + 1
     tmp = control_path.with_name(f".{control_path.name}.{uuid.uuid4().hex}.tmp")  # atomic write, like the job store
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    sent = {"revision": revision, "source": [source, _isoformat(time.time())], **request}
+    tmp.write_text(json.dumps(sent, indent=2), encoding="utf-8")
     os.replace(tmp, control_path)
     return {
         "ok": True,
-        "job_id": job.job_id,
+        **_live_control_state(job, runtime_log),
         "revision": revision,
-        "applied": {key: payload[key] for key in ("lr", "it_validation") if key in payload},
-        "detail": "Applied at the trainer's next poll boundary (~20 iterations).",
-        "next_actions": ["read_live_metrics", "control_training", "get_job_status"],
+        "requested": request,
+        "detail": f"Sent as request #{revision}. The trainer answers at its next poll (every 20 iterations): call "
+        "control_training with nothing to change to read what it did.",
+        "next_actions": next_actions,
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["read_job_log"]))
+@_tool(description=(TOOL_DESCRIPTIONS["read_job_log"]))
 def read_job_log(
     job_id: Annotated[str, Field(description="Job whose log to read.")],
     max_lines: Annotated[int, Field(description="Maximum lines returned after filtering (default 200).")] = 200,
@@ -3532,7 +3593,7 @@ def read_job_log(
     }
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["read_live_metrics"]))
+@_tool(description=(TOOL_DESCRIPTIONS["read_live_metrics"]))
 def read_live_metrics(
     kind: Annotated[
         WorkflowKind,
@@ -3587,7 +3648,7 @@ def _required(value: str | None, field: str, action: str) -> str:
     return value
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["inspect_dataset"]))
+@_tool(description=(TOOL_DESCRIPTIONS["inspect_dataset"]))
 def inspect_dataset(
     dataset_dir: Annotated[str, Field(description="The dataset root; with browse=True, any folder to explore.")],
     browse: Annotated[
@@ -3616,7 +3677,7 @@ def inspect_dataset(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["read_file"]))
+@mcp.tool(description=(TOOL_DESCRIPTIONS["read_file"]), meta=ALWAYS_LOAD)  # async, and it answers text
 async def read_file(
     path: Annotated[
         str,
@@ -3666,7 +3727,7 @@ async def read_file(
     return _tool_read_session_file(path, max_chars=max_chars, offset=offset)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["check_component"]))
+@_tool(description=(TOOL_DESCRIPTIONS["check_component"]))
 def check_component(
     classpath: Annotated[
         str,
@@ -3691,7 +3752,7 @@ def check_component(
     return _tool_run_component_smoke_test(classpath, kind, shape=shape, init_kwargs=init_kwargs)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["check_config"]))
+@_tool(description=(TOOL_DESCRIPTIONS["check_config"]))
 def check_config(
     workflow: Annotated[
         WorkflowKind | Literal["all"],
@@ -3720,7 +3781,7 @@ def check_config(
     return _tool_validate_config_semantics(workflow, level=level, models=models, config_file=config_file)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["run_transform"]))
+@_tool(description=(TOOL_DESCRIPTIONS["run_transform"]))
 def run_transform(
     dry_run: Annotated[
         bool,
@@ -3753,7 +3814,7 @@ def run_transform(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["session"]))
+@_tool(description=(TOOL_DESCRIPTIONS["session"]))
 def session(
     action: Annotated[Literal["list", "create", "switch", "delete", "import"], Field(description="What to do.")],
     name: Annotated[str | None, Field(description="create, switch: the session name.")] = None,
@@ -3796,7 +3857,7 @@ def session(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["get_job_status"]))
+@_tool(description=(TOOL_DESCRIPTIONS["get_job_status"]))
 def get_job_status(
     job_id: Annotated[str | None, Field(description="The job; omitted: every job of the session.")] = None,
     wait: Annotated[bool, Field(description="Block until the job ends or timeout_s expires.")] = False,
@@ -3812,7 +3873,7 @@ def get_job_status(
     return _job_payload(JOB_REGISTRY.get(job_id))
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["control_training"]))
+@_tool(description=(TOOL_DESCRIPTIONS["control_training"]))
 def control_training(
     job_id: Annotated[str | None, Field(description="The training job; omitted: the running one.")] = None,
     lr: Annotated[
@@ -3820,27 +3881,36 @@ def control_training(
     ] = None,
     it_validation: Annotated[int | None, Field(gt=0, description="New validation interval, in iterations.")] = None,
     validate_now: Annotated[bool, Field(description="Run a validation pass at the next iteration.")] = False,
+    stop_after_epoch: Annotated[
+        bool,
+        Field(description="End the run when the epoch under way ends, on its validation, checkpoint and resume point."),
+    ] = False,
     kind: Annotated[WorkflowKind, Field(description="Job kind to target when job_id is omitted.")] = "train",
+    source: Annotated[
+        str, Field(pattern=r"^[\w.-]{1,40}$", description="Who sends the request: recorded with what it changes.")
+    ] = "assistant",
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {}
-    if lr is not None or it_validation is not None:
-        payload = _tool_set_live_tunables(lr=lr, it_validation=it_validation, job_id=job_id)
+    if lr is not None or it_validation is not None or stop_after_epoch:
+        payload = _tool_set_live_tunables(
+            lr=lr, it_validation=it_validation, job_id=job_id, stop_after_epoch=stop_after_epoch, source=source
+        )
     if validate_now:
         validation = _tool_request_validation(kind=kind, job_id=job_id)
         payload = {**payload, "validation": validation} if payload else validation
     if not payload:
-        return _tool_set_live_tunables(lr=None, it_validation=None, job_id=job_id)
+        return _tool_set_live_tunables(job_id=job_id)
     return payload
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["describe_app"]))
+@_tool(description=(TOOL_DESCRIPTIONS["describe_app"]))
 def describe_app(
     ref: Annotated[str, Field(description="App reference: a local bundle path, a HuggingFace repo or repo/app.")],
     parameters: Annotated[
         bool, Field(description="Add the app's tunable model parameters and their constraints (imports its code).")
     ] = False,
     allow_untrusted_code: Annotated[
-        bool, Field(description="parameters: confirm the app's code may be imported, in an isolated subprocess.")
+        bool, Field(description="parameters, for an app outside the catalogue: accept the import of its code.")
     ] = False,
     force_update: Annotated[bool, Field(description="Re-download a cached HuggingFace app.")] = False,
 ) -> dict[str, Any]:
@@ -3853,7 +3923,7 @@ def describe_app(
     return payload
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["fetch_app"]))
+@_tool(description=(TOOL_DESCRIPTIONS["fetch_app"]))
 def fetch_app(
     ref: Annotated[str, Field(description="App reference: a local bundle path, a HuggingFace repo or repo/app.")],
     path: Annotated[
@@ -3865,7 +3935,11 @@ def fetch_app(
         dict[str, Any] | None, Field(description="Model parameter name->value overrides baked into the copied config.")
     ] = None,
     allow_untrusted_code: Annotated[
-        bool, Field(description="import: confirm the app's code may be copied and run and its requirements installed.")
+        bool,
+        Field(
+            description="import, for an app outside the catalogue: accept that its code is copied and run and its "
+            "requirements installed."
+        ),
     ] = False,
     overwrite: Annotated[bool, Field(description="export: replace files already in the destination.")] = False,
     force_update: Annotated[bool, Field(description="Re-download a cached HuggingFace app.")] = False,
@@ -3888,15 +3962,24 @@ def fetch_app(
     )
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["app_sources"]))
+@_tool(description=(TOOL_DESCRIPTIONS["app_sources"]))
 def app_sources(
     action: Annotated[Literal["add", "remove"], Field(description="add persists the reference; remove drops it.")],
     ref: Annotated[str, Field(description="An app bundle path or a HuggingFace repo id.")],
+    allow_untrusted_code: Annotated[
+        bool,
+        Field(
+            description="add: True once the user accepts that this source's apps import their code and install their "
+            "requirements on this machine, with no question at each run. Never your decision."
+        ),
+    ] = False,
 ) -> dict[str, Any]:
-    return APP_SERVICE.register_app_source(ref) if action == "add" else APP_SERVICE.unregister_app_source(ref)
+    if action == "add":
+        return APP_SERVICE.register_app_source(ref, allow_untrusted_code=allow_untrusted_code)
+    return APP_SERVICE.unregister_app_source(ref)
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["read_scout_report"]))
+@_tool(description=(TOOL_DESCRIPTIONS["read_scout_report"]))
 def read_scout_report(
     name: Annotated[str | None, Field(description="The inspection's name; omitted: the session's inspections.")] = None,
 ) -> dict[str, Any]:
@@ -3905,7 +3988,28 @@ def read_scout_report(
     return {"reports": SCOUT_SERVICE.list_reports(), "next_actions": ["read_scout_report", "run_scout_inspection"]}
 
 
-@mcp.tool(description=(TOOL_DESCRIPTIONS["fidopt_catalog"]))
+#: Past this many datasets ``fidopt_catalog`` answers counts by task and anatomy in place of one line each.
+_FIDOPT_LISTED = 100
+
+
+def _head(value: Any, limit: int = 30) -> Any:
+    """``value`` with every list cut to its first ``limit`` entries, the rest counted in a last one."""
+    if isinstance(value, dict):
+        return {key: _head(item, limit) for key, item in value.items()}
+    if isinstance(value, list):
+        kept = [_head(item, limit) for item in value[:limit]]
+        return [*kept, f"... {len(value) - limit} more"] if len(value) > limit else kept
+    return value
+
+
+def _fidopt_method_names(methods: list[dict[str, Any]]) -> dict[str, list[str]]:
+    names: dict[str, list[str]] = {}
+    for method in methods:
+        names.setdefault(str(method.get("task")), []).append(method["name"])
+    return names
+
+
+@_tool(description=(TOOL_DESCRIPTIONS["fidopt_catalog"]))
 def fidopt_catalog(
     dataset: Annotated[
         str | None, Field(description="One dataset's name for its descriptor; omitted: every dataset.")
@@ -3930,9 +4034,10 @@ def fidopt_catalog(
     if dataset:
         described = FIDOPT.describe_dataset(dataset)
         wanted = described.get("task")
-        listed = [m for m in FIDOPT.list_methods() if not wanted or m.get("task") == wanted] if methods else []
+        # by name: fidopt_catalog(task=...) describes them
+        listed = [m["name"] for m in FIDOPT.list_methods() if not wanted or m.get("task") == wanted] if methods else []
         return {
-            "dataset": described,
+            "dataset": _head(described),
             "methods": listed,
             "corpus": corpus,
             "next_actions": ["fidopt_table", "fidopt_run"],
@@ -3940,14 +4045,40 @@ def fidopt_catalog(
     datasets = FIDOPT.list_datasets(task)
     if anatomy:
         datasets = [d for d in datasets if anatomy.lower() in str(d.get("anatomy") or "").lower()]
+    found = FIDOPT.list_methods() if methods else []
+    if len(datasets) > _FIDOPT_LISTED:
+        # too many to read: what there is to choose from, and the two filters that bring a listing
+        counts: dict[str, Counter[str]] = {}
+        for d in datasets:
+            counts.setdefault(str(d.get("task")), Counter())[str(d.get("anatomy"))] += 1
+        names = _fidopt_method_names(found)
+        return {
+            "matching": len(datasets),
+            "tasks": {
+                name: {
+                    "datasets": per_task.total(),
+                    "anatomies": dict(per_task.most_common()),
+                    "methods": names.get(name, []),
+                }
+                for name, per_task in sorted(counts.items())
+            },
+            "narrow": f"More than {_FIDOPT_LISTED} datasets match: pass task= and anatomy= for one line per dataset.",
+            "corpus": corpus,
+            "next_actions": ["fidopt_catalog"],
+        }
     # one line per dataset: the descriptor (fidopt_catalog(dataset=...)) holds the rest
     compact = [
         {key: d.get(key) for key in ("name", "task", "anatomy", "modalities", "cases", "development")} for d in datasets
     ]
-    listed = [m for m in FIDOPT.list_methods() if not task or m.get("task") == task] if methods else []
+    tasks = {task} if task else {d.get("task") for d in datasets}
     return {
         "datasets": compact,
-        "methods": listed,
+        # described for the one task in play; across tasks their names are enough to ask again
+        **(
+            {"methods": [m for m in found if m.get("task") in tasks]}
+            if len(tasks) == 1
+            else {"method_names": _fidopt_method_names(found)}
+        ),
         "corpus": corpus,
         "next_actions": ["fidopt_catalog", "fidopt_table", "fidopt_run"],
     }

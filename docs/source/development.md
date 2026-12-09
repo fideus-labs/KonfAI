@@ -1,14 +1,13 @@
 # Development and contributing
 
-This is the single contributor page: environment setup, the test and lint
-gates, commit and PR rules, a map of the repository, and the guidelines for
-examples and documentation. Read it before making your first change to KonfAI
-or its docs. The recommended path uses [Pixi](https://pixi.sh), which manages
+Read this page before your first change to KonfAI or its docs. It covers the
+environment setup, the test and lint gates, the commit and PR rules, a map of
+the repository, the guidelines for examples and documentation, and the release
+procedure. The recommended path uses [Pixi](https://pixi.sh), which manages
 Python packages, system libraries, and task runners in a single reproducible
 environment.
 
-**All commands on this page assume your working directory is the root of a
-cloned KonfAI checkout.**
+Run every command on this page from the root of a cloned KonfAI checkout.
 
 ## Prerequisites
 
@@ -43,18 +42,19 @@ Where each part of the codebase lives:
 | `konfai.trainer` | Training workflow and training loop |
 | `konfai.predictor` | Prediction workflow and export logic |
 | `konfai.evaluator` | Evaluation workflow and metric export |
+| `konfai.transformer` | Dataset preparation workflow (TRANSFORM) |
 | `konfai.data` | Dataset discovery, transforms, augmentations, and patching |
 | `konfai.network` | Model graph composition, optimizer/scheduler loaders, criterion routing |
 | `konfai.metric` | Metrics, losses, and schedulers |
 | `konfai.utils` | Config system, dataset helpers, distributed runtime utilities |
 | `konfai_apps` | Standalone package (in `konfai-apps/`) for local/remote app execution and the app server |
 | `konfai_mcp` | Standalone package (in `konfai-mcp/`) exposing KonfAI workflows and Apps to MCP clients via a FastMCP server |
+| `konfai_studio` | Standalone package (in `konfai-studio/`): the web interface over `konfai-mcp` |
+| `konfai_scout` | Standalone package (in `konfai-scout/`): the agent that inspects a result visually |
 
-```{note}
-`konfai_apps` and `konfai_mcp` each live in their own directory with their own
-`pyproject.toml`, dependencies, and tests, they are installed and tested
+The standalone packages each live in their own directory with their own
+`pyproject.toml`, dependencies, and tests. They are installed and tested
 separately from the core package (see below).
-```
 
 ## Available tasks
 
@@ -88,8 +88,8 @@ ruff format konfai konfai-apps/konfai_apps konfai-mcp/konfai_mcp konfai-studio/k
 
 ## Pre-commit hooks
 
-The repository ships a `.pre-commit-config.yaml` with both source-file checks and commit-message validation. Install
-both hook types once:
+The repository's `.pre-commit-config.yaml` checks source files and validates commit messages. Install both hook
+types once:
 
 ```bash
 # with Pixi:
@@ -124,8 +124,7 @@ open a pull request, and leave it open for a maintainer to review and merge; do 
 
 ## Writing and running tests
 
-Tests live under `tests/unit/`. Follow the conventions already established
-there:
+Tests live under `tests/unit/` and `tests/integration/`. Follow the conventions established there:
 
 - one file per module under test (e.g. `tests/unit/test_config.py`)
 - use `pytest` fixtures and `monkeypatch` for environment variables
@@ -149,8 +148,8 @@ across Python `3.11` to `3.13` on Linux, macOS, and Windows.
 
 The `konfai-apps` package carries its own tests, including an integration test
 for the `konfai-apps pipeline` flow in
-`konfai-apps/tests/integration/test_konfai_apps.py`, and they are **not** part
-of `pixi run test`. Install the package first, then run its suite:
+`konfai-apps/tests/integration/test_konfai_apps.py`. They are **not** part of
+`pixi run test`. Install the package first, then run its suite:
 
 ```bash
 pip install -e "./konfai-apps[server,extension]"
@@ -172,8 +171,7 @@ installed above alongside the package.
 
 ### Validate an example manually
 
-Some changes are best validated end-to-end against a shipped example. The most
-practical manual validation loop is:
+Some changes are best validated end to end against a shipped example:
 
 1. run a shipped example
 2. inspect `Checkpoints/`, `Predictions/`, `Evaluations/`, and `Statistics/`
@@ -181,8 +179,8 @@ practical manual validation loop is:
 
 ## Working on examples
 
-Examples in `examples/` are part of the user-facing documentation of the
-framework. When changing example YAML or notebooks:
+Examples in `examples/` are part of the user-facing documentation. When you
+change an example's YAML or notebooks:
 
 - keep commands runnable from the example directory
 - keep dataset group names and folder layouts explicit
@@ -227,18 +225,17 @@ updating the docs:
 - avoid documenting private helpers unless they are essential extension points
 - update cross-links when you rename or move pages, and add the old URL to
   `_REDIRECTS` in `docs/source/conf.py` so it keeps resolving
-- the site is deliberately small (about thirty pages): extend an existing
-  page before adding one, and give every published number the script that
-  produced it
+- the site is small (about thirty pages): extend an existing page before
+  adding one, and give every published number the script that produced it
 
 ## Packaging and release
 
 The repository contains a publish workflow in `.github/workflows/publish.yml`
-that builds a **9-package matrix**, all sharing a tag-derived version:
+that builds a **10-package matrix**, all sharing a tag-derived version:
 
 - `konfai` (the core framework)
-- `konfai-apps`, `konfai-mcp` and `konfai-studio` (the standalone Apps, MCP and
-  Studio packages. konfai-mcp is wheel-only, the wheel carrying the repository's
+- `konfai-apps`, `konfai-mcp`, `konfai-scout` and `konfai-studio` (the standalone Apps, MCP,
+  Scout and Studio packages. konfai-mcp is wheel-only, the wheel carrying the repository's
   examples; Studio is too, and its build job runs `npm ci && npm run build` first
   because the built React front is not in git, only its source)
 - the five App bundles: `impact-synth-konfai`, `impact-seg-konfai`,
@@ -246,7 +243,7 @@ that builds a **9-package matrix**, all sharing a tag-derived version:
 
 The bundles pin `konfai==` and `konfai-apps==` the same version, so the whole
 matrix releases in lockstep. A change to the core package can therefore affect
-the framework, the two sibling packages, and every published App.
+the framework, the sibling packages, and every published App.
 
 ### Breaking changes
 
@@ -258,29 +255,24 @@ changelog lists each break under its own heading.
 ### Cutting a release
 
 Versions are **tag-derived**: `setuptools_scm` reads the tag, so no *package*
-version is committed anywhere that could drift from it. `CHANGELOG.md` is drafted
-from the commit history and then edited, and the publish workflow takes the committed
-section for the tag it is running on **verbatim** as the GitHub Release body, so the
-file and the release page cannot describe a version differently. A tag whose section
-is missing (or present but empty) fails the job rather than publishing a release
-with nothing in it. A tag carrying a pre-release segment (`v1.8.0rc1`, `v1.8.0.dev1`)
-publishes as a pre-release and does not take `latest`; a post-release (`v1.8.0.post1`)
-is stable and does.
+version is committed anywhere. The Docker image carries none either: it installs
+the wheels found in `dist/`, which the release workflow fills from the tag's own
+build, so it never waits on PyPI.
 
-```{note}
-No version string is committed anywhere, the Docker image included: it installs the
-wheels found in `dist/`, which the release workflow fills from the tag's own build. That
-also means the image never waits on PyPI to serve what the run just uploaded.
-```
+`CHANGELOG.md` is drafted from the commit history and then edited. The publish
+workflow takes the committed section for the tag it is running on **verbatim** as
+the GitHub Release body, and the job fails when that section is missing or empty.
+So **the changelog is written before the tag**.
 
-That order matters: **the changelog is written before the tag**, because the
-workflow publishes what the file already says.
+A tag carrying a pre-release segment (`v1.8.0rc1`, `v1.8.0.dev1`) publishes as a
+pre-release and does not take `latest`; a post-release (`v1.8.0.post1`) is stable
+and does.
 
-The generated draft is a starting point, not the answer. It sees commit subjects
-only, so a squash merge collapses to one line, a subject with no conventional
-prefix is dropped, and a subject written for a reviewer tells a reader nothing.
-Take the draft, then say what a *user* of the package gets that they did not have, and re-read it against anything that landed after you drafted it.
-The command regenerates the whole file from the commits, edited sections included:
+The generated draft is a starting point. It sees commit subjects only, so a
+squash merge collapses to one line and a subject with no conventional prefix is
+dropped. Take the draft, then say what a *user* of the package gets that they did
+not have, and re-read it against anything that landed after you drafted it. The
+command regenerates the whole file from the commits, edited sections included:
 keep the new section and restore the rest from git before committing.
 
 ```bash
@@ -295,24 +287,23 @@ git tag -s vX.Y.Z -m "vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-Releases are signed. `tag.gpgsign = true` already makes an annotated tag signed
-on a machine that has a key configured, so `-s` is spelled out for the machine
-that does not: it refuses rather than publishing an unsigned release in silence.
+Releases are signed. `tag.gpgsign = true` already signs an annotated tag on a
+machine that has a key configured. `-s` is spelled out for the machine that does
+not: it refuses rather than publishing an unsigned release in silence.
 
 `cz bump --dry-run` is a useful second opinion on whether the commits imply a
 major, minor or patch bump. Do not rely on `cz bump` to tag: with
 `version_provider = "scm"` there is no version file for it to write, so once the
 changelog is current it has nothing to commit and stops without tagging.
 
-`--start-rev v1.5.8` is not a preference. Conventional Commits only took hold at
-`v1.5.9`; rendering further back emits version headings with nothing under them,
-and everything older is summarised in the changelog's own closing section.
+`--start-rev v1.5.8` is required. Conventional Commits only took hold at
+`v1.5.9`: rendering further back emits version headings with nothing under them.
+Everything older is summarised in the changelog's own closing section.
 
 ## Repository rules
 
-Before contributing to this repository, read `AGENTS.md` at
-the repository root before making changes. It is the canonical source for branch and PR rules, Conventional Commits,
-forbidden commit branding, coding norms, checks, and project-specific pitfalls.
+Read `AGENTS.md` at the repository root before making changes. It is the canonical source for branch and PR
+rules, Conventional Commits, forbidden commit branding, coding norms, checks, and project-specific pitfalls.
 
 ## Next steps
 

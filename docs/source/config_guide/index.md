@@ -1,6 +1,7 @@
 # Configuration
 
-A KonfAI config is YAML that says which Python objects to build and how they connect.
+A KonfAI config is YAML that says which Python objects to build and how they connect. This page gives the
+rules every config file follows; each workflow then has its own page.
 
 ## Four files, four commands
 
@@ -52,8 +53,7 @@ flowchart TB
 
 ```{note}
 **Running a config rewrites it.** Every default is written into the file, so after a run the file is the
-complete record of the experiment. A run that fails while building leaves the file as it was; `--init`
-writes it on purpose. The file keeps its line endings and permissions.
+complete record of the experiment. A run that fails while building leaves the file as it was.
 ```
 
 So keys are the constructor's argument names, in `snake_case`. The values are converted to the argument's
@@ -78,32 +78,6 @@ The tables in this documentation give the main arguments. For the complete list:
 - run `konfai list <kind>` for the exact names;
 - let your editor complete them ({ref}`below <config-editor>`);
 - or read the class's `__init__`.
-
-(config-editor)=
-## Completion in your editor
-
-Each config file has a JSON Schema, published with this documentation:
-`https://konfai.readthedocs.io/en/stable/schema/<File>.schema.json`, for `Config`, `Prediction`,
-`Evaluation` and `Transform`. `stable` matches the latest release; write `latest` if you run KonfAI from
-`main`, or the version you installed (`v1.9.0`). In VS Code, install the YAML extension by Red Hat and add
-to your settings:
-
-```json
-"yaml.schemas": {
-  "https://konfai.readthedocs.io/en/stable/schema/Config.schema.json": "**/Config.yml",
-  "https://konfai.readthedocs.io/en/stable/schema/Prediction.schema.json": "**/Prediction.yml",
-  "https://konfai.readthedocs.io/en/stable/schema/Evaluation.schema.json": "**/Evaluation.yml",
-  "https://konfai.readthedocs.io/en/stable/schema/Transform.schema.json": "**/Transform.yml"
-}
-```
-
-The editor then completes keys and the names of transforms, augmentations, losses and schedulers, shows each
-default, and underlines a misspelled key or a value of the wrong type. A model's own arguments and a class
-named as `module:Class` are not checked. For a file with another name, put
-`# yaml-language-server: $schema=<schema URL>` on its first line.
-
-Without an editor, `konfai TRAIN --check` (or `PREDICTION`, `EVALUATION`, `TRANSFORM`) lists every mistake
-at once, each with the nearest valid name. It needs `pip install 'konfai[check]'`; see {doc}`../reference/cli`.
 
 ## `classpath`
 
@@ -140,29 +114,6 @@ write your own.
 
 A value written `default|...` in the code is a default the config can override: `train_name` defaults to
 `default|TRAIN_01`, meaning `TRAIN_01` unless you write another name.
-
-## Sharing a block between files
-
-`!include` writes, in place of a block, a block another file holds:
-
-```yaml
-Predictor:
-  Dataset: !include shared.yml#Predictor.Dataset
-```
-
-| Form | Example | Reads |
-| --- | --- | --- |
-| a path | `!include shared.yml`, `!include ../common/Dataset.yml` | the file, relative to the file that names it |
-| a path and a key | `!include shared.yml#Predictor.Dataset` | that block of the file |
-| a Hub file | `!include owner/name@v1.8.7:App/Prediction.yml#Predictor.Dataset` | that file of a Hugging Face model repository, at that revision |
-
-The block binds as if it were written in place. The write-back keeps the `!include` line, never the block's
-content: the included file stays the one place the block is written, and a default resolved inside it is not
-recorded. An include stands for a block, not a single value; one that closes a cycle is refused. A relative
-include inside a Hub file is read from the same repository at the same revision. A config written elsewhere as
-the record of a run (the `Prediction.yml` archived beside the predictions, the `Config.yml` kept with a training's
-statistics, the copy the Python API reads) holds the included block in place, so it stands alone and a relative
-model `classpath` inside it is anchored as one written in the file.
 
 ## The `Dataset` block
 
@@ -234,6 +185,55 @@ the split.
 
 Case-list files are read in UTF-8. With non-ASCII case names, run under a UTF-8 locale
 (`LC_ALL=C.UTF-8`).
+
+(config-editor)=
+## Completion in your editor
+
+Each config file has a JSON Schema, published with this documentation:
+`https://konfai.readthedocs.io/en/stable/schema/<File>.schema.json`, for `Config`, `Prediction`,
+`Evaluation` and `Transform`. `stable` matches the latest release; write `latest` if you run KonfAI from
+`main`, or the version you installed (`v1.9.0`). In VS Code, install the YAML extension by Red Hat and add
+to your settings:
+
+```json
+"yaml.schemas": {
+  "https://konfai.readthedocs.io/en/stable/schema/Config.schema.json": "**/Config.yml",
+  "https://konfai.readthedocs.io/en/stable/schema/Prediction.schema.json": "**/Prediction.yml",
+  "https://konfai.readthedocs.io/en/stable/schema/Evaluation.schema.json": "**/Evaluation.yml",
+  "https://konfai.readthedocs.io/en/stable/schema/Transform.schema.json": "**/Transform.yml"
+}
+```
+
+The editor then completes keys and the names of transforms, augmentations, losses and schedulers, shows each
+default, and underlines a misspelled key or a value of the wrong type. A model's own arguments and a class
+named as `module:Class` are not checked. For a file with another name, put
+`# yaml-language-server: $schema=<schema URL>` on its first line.
+
+Without an editor, `konfai TRAIN --check` (or `PREDICTION`, `EVALUATION`, `TRANSFORM`) lists every mistake
+at once, each with the nearest valid name. It needs `pip install 'konfai[check]'`; see {doc}`../reference/cli`.
+
+## Sharing a block between files
+
+`!include` writes, in place of a block, a block another file holds:
+
+```yaml
+Predictor:
+  Dataset: !include shared.yml#Predictor.Dataset
+```
+
+| Form | Example | Reads |
+| --- | --- | --- |
+| a path | `!include shared.yml`, `!include ../common/Dataset.yml` | the file, relative to the file that names it |
+| a path and a key | `!include shared.yml#Predictor.Dataset` | that block of the file |
+| a Hub file | `!include owner/name@v1.8.7:App/Prediction.yml#Predictor.Dataset` | that file of a Hugging Face model repository, at that revision |
+
+The block binds as if it were written in place. When a run rewrites the config, it keeps the `!include` line
+and not the block's content, so a default resolved inside the block is not recorded. An include stands for a
+block, not a single value, and one that closes a cycle is refused. A relative include inside a Hub file is
+read from the same repository at the same revision.
+
+A config archived as the record of a run (the `Prediction.yml` beside the predictions, the `Config.yml` kept
+with a training's statistics) holds the included block in place, so it stands alone.
 
 ## When a key does not bind as expected
 

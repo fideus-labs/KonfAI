@@ -23,10 +23,9 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from konfai.utils.utils import split_path_spec
-from ruamel.yaml import YAML
 
 from . import runner as mcp_runner
-from .config_io import schema_mistakes
+from .config_io import load_yaml, schema_mistakes
 from .dataset_inspection import DatasetInspectionMixin
 from .experiment_state import STAGE_ACTIONS, collect_facts, experiment_state
 from .metrics_service import MetricsServiceMixin
@@ -44,8 +43,6 @@ from .server_support import (
     workflow_root_name,
 )
 from .workflows import WORKFLOW_SPECS, WorkflowKind
-
-YAML_SAFE = YAML(typ="safe")
 
 
 @dataclass
@@ -166,7 +163,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             result: dict[str, Any] = {"exists": cfg.exists(), "path": str(cfg)}
             if cfg.exists():
                 try:
-                    YAML_SAFE.load(cfg.read_text(encoding="utf-8"))
+                    load_yaml(cfg.read_text(encoding="utf-8"))
                     result["yaml_valid"] = True
                     semantic_reviews[workflow] = self._static_semantic_review(cfg, workflow)
                 except Exception as exc:  # pragma: no cover - parser exceptions vary
@@ -520,7 +517,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         ]
 
     def _load_workflow_root(self, config_path: Path, workflow: str) -> dict[str, Any]:
-        data = YAML_SAFE.load(config_path.read_text(encoding="utf-8")) or {}
+        data = load_yaml(config_path.read_text(encoding="utf-8")) or {}
         if not isinstance(data, dict):
             raise ValueError(f"{config_path.name} must contain a YAML mapping at the top level.")
         root = data.get(workflow_root_name(workflow))
@@ -634,7 +631,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         warning (refused by TRANSFORM), anything the binder refuses a blocking issue."""
         warnings: list[dict[str, Any]] = []
         blocking_issues: list[dict[str, Any]] = []
-        data = YAML_SAFE.load(config_path.read_text(encoding="utf-8"))
+        data = load_yaml(config_path.read_text(encoding="utf-8"))
         for mistake in schema_mistakes(data, workflow_root_name(workflow)):
             if mistake.unread and workflow != "transform":
                 warnings.append(
@@ -977,7 +974,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         return payload
 
     def _configured_dataset_entries(self, workflow: str, config_path: Path) -> list[str]:
-        data = YAML_SAFE.load(config_path.read_text(encoding="utf-8")) or {}
+        data = load_yaml(config_path.read_text(encoding="utf-8")) or {}
         if not isinstance(data, dict):
             return []
         root = data.get(workflow_root_name(workflow))
@@ -1001,7 +998,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
     def configured_run_name(self, kind: WorkflowKind, config_path: Path) -> str | None:
         if not config_path.exists():
             return None
-        data = YAML_SAFE.load(config_path.read_text(encoding="utf-8"))
+        data = load_yaml(config_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return None
         root = data.get(WORKFLOW_SPECS[kind].root_key)
@@ -1046,7 +1043,11 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         missing_paths = self._missing_dataset_paths(normalized_workflow, config_path)
         missing_models: list[str] = []
         if normalized_workflow == "prediction":
-            resolved_models = models or [str(path) for path in self.resolve_prediction_models(limit=5)]
+            # the checkpoints run_prediction would take: the configured run's, not the session's newest
+            run_name = self.configured_run_name("prediction", config_path)
+            resolved_models = models or [
+                str(path) for path in self.resolve_prediction_models(limit=5, run_name=run_name)
+            ]
             missing_models = (
                 ["<checkpoint>"]
                 if not resolved_models

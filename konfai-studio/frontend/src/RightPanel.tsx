@@ -6,8 +6,9 @@ import { lazyWithRetry } from "./lazy";
 // The viewer (NiiVue) loads when first shown, not with the shell.
 const Viewer = lazyWithRetry(() => import("./Viewer"));
 const Scout = lazyWithRetry(() => import("./Scout"));
-import type { JobStream, LiveStatus, Point, RunFeed, Series } from "./useJobStream";
+import type { Control, JobStream, LiveStatus, Point, RunFeed, Series } from "./useJobStream";
 import type { Focus, PaneId } from "./Viewer";
+import { Menu, asks, menuAt, useEscapeToClose, type MenuItem } from "./Menu";
 import { getJson, postJson } from "./api";
 import { useJson } from "./useJson";
 import { isRunning, jobState } from "./status";
@@ -50,15 +51,6 @@ function shortMetric(name: string): string {
   const last = parts[parts.length - 1];
   if (last === undefined) return name;
   return parts.length > 1 && /^\d+$/.test(last) ? `${parts[parts.length - 2]}:${last}` : last;
-}
-
-// Close a modal on Escape.
-function useEscapeToClose(onClose: () => void) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
 }
 
 // Wall-clock HH:MM:SS, when a feed item was last produced.
@@ -301,18 +293,33 @@ type EvalRun = {
   case_rows: EvalCase[];
 };
 
+// What a Scout request tells before it is sent: the assistant reads with the model of this machine when it can,
+// and a hosted one is the user's decision, taken in the conversation.
+const SCOUT_HINT = "Scout shows images of the case to a vision model: its own on this machine, or a hosted one only if you agree";
+
+// A run's cases, worst first by its first metric that says which way is better: the ones to open lead.
+function worstFirst(r: EvalRun): EvalCase[] | null {
+  const by = r.metrics.find((m) => m.direction && r.case_metrics.includes(m.name));
+  if (!by || r.case_rows.length < 2) return null;
+  const sign = by.direction === "max" ? 1 : -1;
+  const at = (c: EvalCase) => (Number.isFinite(c.values[by.name]) ? sign * c.values[by.name] : -Infinity);
+  return [...r.case_rows].sort((a, b) => at(a) - at(b));
+}
+
 function EvaluationView({
   session,
   refresh,
   hideWhenEmpty,
   onHasData,
   onOpenCase,
+  onCaseMenu,
 }: {
   session: string;
   refresh: number;
   hideWhenEmpty: boolean;
   onHasData?: (has: boolean) => void;
   onOpenCase?: (run: string, caseName: string) => void;
+  onCaseMenu?: (e: React.MouseEvent, run: string, caseName: string) => void;
 }) {
   const [retry, setRetry] = useState(0);
   const { data, loading, error } = useJson<{ runs?: EvalRun[] }>(
@@ -320,6 +327,7 @@ function EvaluationView({
     [session, refresh, retry],
   );
   const runs: EvalRun[] = data?.runs ?? [];
+  const worst = new Map(runs.map((r) => [r, worstFirst(r)]));
   const loaded = !loading;
   useEffect(() => {
     if (loading || !data) return; // report only on a real load, never on the error path
@@ -374,7 +382,11 @@ function EvaluationView({
           {r.case_rows.length > 0 && (
             <details className="evcase-wrap">
               <summary>
-                Per case <span className="dim">({r.case_rows.length})</span>
+                Per case{" "}
+                <span className="dim">
+                  ({r.case_rows.length}
+                  {worst.get(r) && ", worst first"})
+                </span>
               </summary>
               <div className="evcase-scroll">
                 <table className="evtable cases">
@@ -386,14 +398,16 @@ function EvaluationView({
                           {shortMetric(m)}
                         </th>
                       ))}
+                      {onCaseMenu && <th />}
                     </tr>
                   </thead>
                   <tbody>
-                    {r.case_rows.map((c) => (
+                    {(worst.get(r) ?? r.case_rows).map((c) => (
                       <tr
                         key={c.case}
                         className={onOpenCase ? "case-row" : undefined}
                         onClick={onOpenCase ? () => onOpenCase(r.run, c.case) : undefined}
+                        onContextMenu={onCaseMenu && ((e) => onCaseMenu(e, r.run, c.case))}
                         title={onOpenCase ? "Open this case's prediction" : c.case}
                       >
                         <td className="evcase" title={c.case}>
@@ -404,6 +418,19 @@ function EvaluationView({
                             {fmt(c.values[m])}
                           </td>
                         ))}
+                        {onCaseMenu && (
+                          <td className="row-more">
+                            <button
+                              aria-label={`Actions on ${c.case}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onCaseMenu(e, r.run, c.case);
+                              }}
+                            >
+                              ⋯
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -425,7 +452,7 @@ type ExpInfo = {
 };
 type Listing = { root: string; dirs: string[]; files: { name: string; size?: number }[] };
 
-const VOLUME_FILE_RE = /\.(nii(\.gz)?|mha|mhd|nrrd)$/i;
+export const VOLUME_FILE_RE = /\.(nii(\.gz)?|mha|mhd|nrrd)$/i;
 
 function fmtSize(b?: number): string {
   if (b == null) return "";
@@ -446,6 +473,7 @@ function DirNode({
   focusRel,
   refreshKey,
   onFile,
+  onMenu,
 }: {
   list: (rel: string) => Promise<Listing>;
   rel: string;
@@ -455,6 +483,7 @@ function DirNode({
   focusRel: string;
   refreshKey: number;
   onFile: (rel: string, abs: string) => void;
+  onMenu?: (e: React.MouseEvent, rel: string, abs: string) => void;
 }) {
   const [open, setOpen] = useState(depth === 0);
   const [ls, setLs] = useState<Listing | null>(null);
@@ -492,6 +521,7 @@ function DirNode({
             focusRel={focusRel}
             refreshKey={refreshKey}
             onFile={onFile}
+            onMenu={onMenu}
           />
         ))}
       {open &&
@@ -505,10 +535,24 @@ function DirNode({
               className={sel === frel || focusRel === frel ? "trow file on" : volume ? "trow file vol" : "trow file"}
               style={{ paddingLeft: (depth + 1) * 14 }}
               onClick={() => onFile(frel, `${ls.root}/${frel}`)}
+              onContextMenu={onMenu && ((e) => onMenu(e, frel, `${ls.root}/${frel}`))}
               title={volume ? `${frel}: click to open (or fill the compare pane when Compare is on)` : frel}
             >
               <span className="tf-name">{f.name}</span>
               <span className="tf-size">{fmtSize(f.size)}</span>
+              {onMenu && (
+                // For the pointer and for touch; the row's name stays its file, and its menu key opens the same menu.
+                <span
+                  className="row-more"
+                  aria-hidden="true"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMenu(e, frel, `${ls.root}/${frel}`);
+                  }}
+                >
+                  ⋯
+                </span>
+              )}
             </button>
           );
         })}
@@ -522,6 +566,7 @@ function DirNode({
 function ExperimentView({
   session,
   volumePath,
+  volumeNonce,
   onVolumePathChange,
   refresh,
   dataset: picked,
@@ -532,9 +577,12 @@ function ExperimentView({
   comparePath,
   onComparePathChange,
   focus,
+  onAsk,
+  onMenu,
 }: {
   session: string;
   volumePath: string | null;
+  volumeNonce?: number; // bumps each time the assistant points at a volume, the one on screen included
   onVolumePathChange: (p: string) => void;
   focus?: Focus | null; // a Scout observation to put the crosshair on
   refresh?: number;
@@ -545,6 +593,8 @@ function ExperimentView({
   focusOpen?: string; // what to auto-open there: "config" | "volume" | "metric" | "first"
   comparePath?: string | null;
   onComparePathChange?: (p: string) => void;
+  onAsk?: (text: string) => void; // absent while the assistant works
+  onMenu?: (e: React.MouseEvent, items: MenuItem[]) => void;
 }) {
   const [info, setInfo] = useState<ExpInfo | null>(null);
   const [refreshKey, setRefreshKey] = useState(0); // bumped to re-list open dirs (job writing files)
@@ -646,7 +696,7 @@ function ExperimentView({
   // brings the inline viewer forward.
   useEffect(() => {
     if (volumePath) setShowVolume(true);
-  }, [volumePath]);
+  }, [volumePath, volumeNonce]);
 
   // "Browse files" from a run tab: reveal the run's folder and auto-open its key artifact (a config in the
   // editor, a prediction volume in NiiVue, Metric_TRAIN.json in the editor) routed through openFile.
@@ -715,6 +765,26 @@ function ExperimentView({
     load(rel);
   }
 
+  // What can be done to a file of the tree: what a click does, the pair for the viewer, what the assistant does.
+  function fileMenu(e: React.MouseEvent, rel: string, abs: string) {
+    onMenu?.(e, [
+      { label: "Open", run: () => openFile(rel, abs) },
+      ...(VOLUME_FILE_RE.test(rel)
+        ? [
+            {
+              label: "Open beside the current volume",
+              disabled: volumePath && volumePath !== abs ? undefined : "Open another volume first",
+              run: () => {
+                setShowVolume(true);
+                onComparePathChange?.(abs); // the compare pane opens itself on its volume
+              },
+            },
+            asks(onAsk, "Inspect with Scout", `Inspect this result with Scout: ${abs}`, SCOUT_HINT),
+          ]
+        : [asks(onAsk, "Ask the assistant about it", `Read ${abs} and tell me what it says about this experiment.`)]),
+    ]);
+  }
+
   // The agent and every workflow write configs too, so the save carries the text the editor opened and
   // the server refuses it when the file no longer holds it. Reload is then the only honest way forward.
   async function save() {
@@ -778,11 +848,22 @@ function ExperimentView({
             focusRel={focusDir || wsFocus}
             refreshKey={refreshKey}
             onFile={openFile}
+            onMenu={fileMenu}
           />
           {dataset && (
             <>
               <div className="tree-mount-label">Dataset · input (read-only)</div>
-              <DirNode list={dsList} rel="" name="" depth={0} sel={sel} focusRel={dsFocus} refreshKey={0} onFile={openFile} />
+              <DirNode
+                list={dsList}
+                rel=""
+                name=""
+                depth={0}
+                sel={sel}
+                focusRel={dsFocus}
+                refreshKey={0}
+                onFile={openFile}
+                onMenu={fileMenu}
+              />
             </>
           )}
         </div>
@@ -805,6 +886,12 @@ function ExperimentView({
                   }}
                   compareTarget={compareTarget}
                   onCompareTargetChange={setCompareTarget}
+                  scout={asks(
+                    onAsk,
+                    "Scout",
+                    `Inspect with Scout what the viewer shows: ${[volumePath, compareMode && comparePath].filter(Boolean).join(" beside ")}`,
+                    SCOUT_HINT,
+                  )}
                 />
               </Suspense>
             </div>
@@ -853,8 +940,8 @@ function ExperimentView({
   );
 }
 
-// Validation reads amber, everything else sage-green, so a metric's train/val lines are told apart at a
-// glance (orange = validation, the one comparison that matters on a training chart).
+// Validation reads orange, everything else blue, so a metric's train/val lines are told apart at a
+// glance (the one comparison that matters on a training chart).
 // The workflow order runs happen in: drives the sub-tab order (train first, evaluation last).
 const KIND_ORDER: Record<string, number> = { train: 0, finetune: 1, prediction: 2, uncertainty: 3, evaluation: 4, transform: 5 };
 
@@ -863,11 +950,10 @@ const KIND_ORDER: Record<string, number> = { train: 0, finetune: 1, prediction: 
 const SESSION_ROOTS = ["Statistics", "Predictions", "Evaluations", "Uncertainties", "Transforms"];
 const deletable = (base: string) => SESSION_ROOTS.includes(base.split("/")[0]);
 
-const SAGE = "var(--sage)";
-const AMBER = "var(--working)";
-const SAGE_HEX = "#52b89b"; // for the SVG gradient stops (an attribute won't resolve a CSS var)
+const TRAIN = "var(--blue)";
+const VALIDATION = "var(--working)";
 function lineColor(label: string): string {
-  return /valid/i.test(label) ? AMBER : SAGE;
+  return /valid/i.test(label) ? VALIDATION : TRAIN;
 }
 
 // The metric name a series key belongs to (its chart identity): the last token of the part after the line
@@ -879,7 +965,7 @@ function chartId(key: string, lineLabel: string): string {
 type ChartLine = { key: string; label: string; points: Point[] };
 
 // One metric for one phase, TensorBoard-style: a continuous curve on the global-iteration axis (training
-// sage, validation amber markers). Train and validation are separate cards, so each is clearly its own
+// blue, validation orange markers). Train and validation are separate cards, so each is clearly its own
 // curve. Click → the full TB history (which overlays every tag matching the metric).
 function MetricChart({
   id,
@@ -887,6 +973,7 @@ function MetricChart({
   phase,
   stage,
   at,
+  marks,
   onExpand,
 }: {
   id: string;
@@ -894,6 +981,7 @@ function MetricChart({
   phase?: string;
   stage?: string;
   at?: number;
+  marks?: { x: number; title: string }[]; // where a live change took effect, on this chart's own axis
   onExpand?: (metric: string) => void;
 }) {
   const all = lines.flatMap((l) => l.points);
@@ -940,14 +1028,22 @@ function MetricChart({
         <svg className="mspark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
           <defs>
             <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={SAGE_HEX} stopOpacity="0.24" />
-              <stop offset="100%" stopColor={SAGE_HEX} stopOpacity="0" />
+              {/* a CSS property, not the attribute, which would not resolve the variable */}
+              <stop offset="0%" style={{ stopColor: TRAIN }} stopOpacity="0.24" />
+              <stop offset="100%" style={{ stopColor: TRAIN }} stopOpacity="0" />
             </linearGradient>
           </defs>
           <rect className="plot" x="0" y="0" width={W} height={H} />
           {[0.25, 0.5, 0.75].map((f) => (
             <line key={f} className="grid" x1="0" x2={W} y1={H * f} y2={H * f} />
           ))}
+          {(marks ?? [])
+            .filter((m) => !alone && m.x >= xmin && m.x <= xmin + xr)
+            .map((m, i) => (
+              <line key={i} className="mark" x1={px({ x: m.x, y: 0 })} x2={px({ x: m.x, y: 0 })} y1="0" y2={H} vectorEffect="non-scaling-stroke">
+                <title>{m.title}</title>
+              </line>
+            ))}
           {lines.map((l) => {
             if (l.points.length === 0) return null;
             const pts = l.points.map((p) => `${px(p)},${py(p)}`).join(" ");
@@ -960,7 +1056,7 @@ function MetricChart({
             const last = l.points[l.points.length - 1];
             return (
               <g key={l.key} style={{ color }}>
-                {!perCase && color === SAGE && (
+                {!perCase && color === TRAIN && (
                   <polyline className="area" points={`${pts} ${W},${H} 0,${H}`} fill={`url(#${gid})`} />
                 )}
                 {!perCase && (
@@ -1007,6 +1103,15 @@ function ConsoleTail({ lines, failed }: { lines: string[]; failed: boolean }) {
   );
 }
 
+// The bar of a job that runs and has not said how far it is: there from the first second, and moving.
+function ProgressWait() {
+  return (
+    <div className="feed-prog-track">
+      <div className="feed-prog-fill wait" />
+    </div>
+  );
+}
+
 // A run's current activity: the one thing TensorBoard has no notion of: which phase is running, its
 // progress bar + it/s + ETA, and live host resources (GPU memory while training, a RAM trace while caching).
 function LiveStrip({ live, active }: { live: LiveStatus; active: boolean }) {
@@ -1031,10 +1136,12 @@ function LiveStrip({ live, active }: { live: LiveStatus; active: boolean }) {
         )}
         {res.length > 0 && <span className="live-res">{res.join(" · ")}</span>}
       </div>
-      {p && (
+      {p ? (
         <div className="feed-prog-track">
           <div className="feed-prog-fill" style={{ width: `${p.percent}%` }} />
         </div>
+      ) : (
+        active && <ProgressWait />
       )}
       {metrics.length > 0 && (
         <div className="live-metrics">
@@ -1062,6 +1169,17 @@ function ramPoints(points: Point[]): string {
   return c.line;
 }
 
+function StartingStrip() {
+  return (
+    <div className="live-strip on">
+      <div className="live-row">
+        <span className="live-phase">Starting</span>
+      </div>
+      <ProgressWait />
+    </div>
+  );
+}
+
 // One run's feed: its live strip, then its unified metric charts (one per metric, whole run).
 function RunSection({
   run,
@@ -1085,6 +1203,8 @@ function RunSection({
       if (a.id !== b.id) return a.id.localeCompare(b.id);
       return (/valid/i.test(a.label) ? 1 : 0) - (/valid/i.test(b.label) ? 1 : 0);
     });
+  const changed = run.controls.filter((c) => c.changes.length > 0);
+  const marks = changed.map((c) => ({ x: c.x, title: `Iteration ${c.it}: ${controlText(c)}` }));
   return (
     <section className="run-sec">
       {showLabel && (
@@ -1093,7 +1213,19 @@ function RunSection({
           <span className={`cst ${run.status}`}>{run.status}</span>
         </div>
       )}
-      {run.live && <LiveStrip live={run.live} active={active} />}
+      {run.live ? <LiveStrip live={run.live} active={active} /> : active && <StartingStrip />}
+      {changed.length > 0 && (
+        <ol className="ctl-log" aria-label="Changes made while the run trained">
+          {changed.map((c) => (
+            <li key={c.revision}>
+              <span className="ctl-it">iteration {c.it}</span>
+              <span className="ctl-what">{controlText(c)}</span>
+              {c.source && <span className="ctl-at">by {c.source}</span>}
+              <span className="ctl-at">{fmtClock(c.at)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
       {cards.length > 0 ? (
         <div className="chart-grid">
           {cards.map((c) => (
@@ -1103,6 +1235,7 @@ function RunSection({
               phase={c.label}
               stage={c.stage}
               at={c.at}
+              marks={c.stage === "training" || c.stage === "validation" ? marks : undefined}
               lines={[{ key: c.key, label: c.label, points: c.points }]}
               onExpand={() => onExpand(run.key, c.key)}
             />
@@ -1111,8 +1244,12 @@ function RunSection({
       ) : (
         // A run that is over and has no curves has nothing coming: its outputs were deleted, or it died
         // before its first metric. Saying "waiting" there describes an arrival that will never happen.
-        !run.live && (
-          <div className="feed-sub">{active ? "waiting for the first metric…" : "no metrics for this run"}</div>
+        // One that finished without curves (a prediction, an app) left files, and the panel says where.
+        !active &&
+        (!run.live || run.status === "done") && (
+          <div className="feed-sub">
+            {run.status === "done" ? `This ${run.kind} draws no curves. Browse files opens what it wrote.` : "no metrics for this run"}
+          </div>
         )
       )}
     </section>
@@ -1322,43 +1459,83 @@ function Leaderboard({ session }: { session: string }) {
 
 // Steer a running training without restarting it: set a new learning rate and/or validation interval, which
 // the trainer applies at its next poll boundary and logs as an intervention in the run's config.
-function TuneControls({ session }: { session: string }) {
+const TUNABLE: Record<string, string> = { lr: "learning rate", it_validation: "validation every", epochs: "epochs" };
+const tuned = (v: number | null) => (v === null ? "?" : String(Number(v.toPrecision(4))));
+
+// What the trainer did with one live request, in words.
+function controlText(c: Control): string {
+  if (c.refused) return `refused: ${c.refused}`;
+  if (c.changes.length === 0) return "nothing to change";
+  return c.changes.map((ch) => `${TUNABLE[ch.key] ?? ch.key} ${tuned(ch.from)} → ${tuned(ch.to)}`).join(", ");
+}
+
+// Steering a training while it runs. A request is sent, then answered by the trainer at its next poll: the
+// note says which of the two it is, and what the answer was, so a change is never taken for done before it is.
+function TuneControls({ session, run, running }: { session: string; run: RunFeed; running: boolean }) {
   const [lr, setLr] = useState("");
   const [iv, setIv] = useState("");
+  const [sent, setSent] = useState<number | null>(null); // the request whose answer the note waits for
   const [note, setNote] = useState("");
-  async function apply() {
-    const body: { session: string; lr?: number; it_validation?: number } = { session };
-    const lrNum = Number(lr);
-    const ivNum = Number(iv);
-    if (lr.trim() && Number.isFinite(lrNum)) body.lr = lrNum;
-    if (iv.trim() && Number.isFinite(ivNum)) body.it_validation = ivNum;
-    if (body.lr === undefined && body.it_validation === undefined) return;
-    setNote("…");
+  const answer = sent === null ? undefined : run.controls.find((c) => c.revision === sent);
+  const lrPoints = Object.entries(run.series).find(([key]) => key.endsWith(":lr"))?.[1].points ?? [];
+  const lrNow = lrPoints[lrPoints.length - 1]?.y;
+  const everyNow = run.controls.flatMap((c) => c.changes).filter((ch) => ch.key === "it_validation").pop()?.to;
+  async function send(request: { lr?: number; it_validation?: number; stop_after_epoch?: boolean }) {
+    setSent(null);
+    setNote("Sending…");
     try {
-      const d = await postJson("/api/job/tunables", body);
-      setNote(d.ok ? "applied ✓" : "failed");
-      if (d.ok) {
-        setLr("");
-        setIv("");
-      }
+      const d = await postJson("/api/job/tunables", { session, ...request });
+      if (!d.ok) return setNote(d.detail || "Not sent");
+      setNote("");
+      setSent(d.revision);
+      setLr("");
+      setIv("");
     } catch {
-      setNote("failed");
+      setNote("Not sent");
     }
   }
+  function apply() {
+    const request: { lr?: number; it_validation?: number } = {};
+    if (lr.trim() && Number(lr) > 0) request.lr = Number(lr);
+    if (iv.trim() && Number(iv) >= 1) request.it_validation = Math.round(Number(iv));
+    if (lr.trim() && request.lr === undefined) return setNote("The learning rate is a positive number");
+    if (iv.trim() && request.it_validation === undefined) return setNote("The interval is a number of iterations");
+    if (request.lr !== undefined || request.it_validation !== undefined) send(request);
+  }
+  const told =
+    sent === null
+      ? note
+      : answer
+        ? `${answer.changes.length ? `Applied at iteration ${answer.it}: ` : ""}${controlText(answer)}`
+        : running
+          ? "Sent. The trainer applies it within 20 iterations…"
+          : "Not applied: the run ended first";
+  if (!running) return told ? <span className="tune-note" role="status">{told}</span> : null;
   return (
     <span className="tune-controls">
-      <input className="tune-in" value={lr} onChange={(e) => setLr(e.target.value)} placeholder="lr" title="New learning rate" />
-      <input
-        className="tune-in"
-        value={iv}
-        onChange={(e) => setIv(e.target.value)}
-        placeholder="it_val"
-        title="New validation interval (iterations)"
-      />
-      <button className="v-btn" onClick={apply} title="Apply to the running run at its next poll boundary">
-        Tune
+      <label className="tune-field">
+        Learning rate
+        <input className="tune-in" value={lr} onChange={(e) => setLr(e.target.value)} placeholder={lrNow === undefined ? "" : tuned(lrNow)} inputMode="decimal" />
+      </label>
+      <label className="tune-field">
+        Validate every
+        <input className="tune-in" value={iv} onChange={(e) => setIv(e.target.value)} placeholder={everyNow == null ? "iterations" : tuned(everyNow)} inputMode="numeric" />
+      </label>
+      <button className="validate-job" onClick={apply} disabled={!lr.trim() && !iv.trim()} title="Send to the running training">
+        Apply
       </button>
-      {note && <span className="tune-note">{note}</span>}
+      <button
+        className="validate-job"
+        onClick={() => window.confirm("End this training when the epoch under way ends?") && send({ stop_after_epoch: true })}
+        title="Let the epoch under way finish, with its validation and its checkpoint, then end the run"
+      >
+        End after this epoch
+      </button>
+      {told && (
+        <span className={answer?.refused ? "tune-note refused" : "tune-note"} role="status">
+          {told}
+        </span>
+      )}
     </span>
   );
 }
@@ -1377,6 +1554,7 @@ export default function RightPanel({
   dataset,
   onReload,
   tabRequest,
+  onAsk,
 }: {
   session: string;
   volumePath: string | null;
@@ -1389,8 +1567,27 @@ export default function RightPanel({
 
   onReload?: () => void; // reconnect the live stream (e.g. after deleting a run) so state rebuilds from disk
   tabRequest?: { tab: string; nonce: number } | null; // a phone's pane bar names the tab to show ("runs": the newest)
+  onAsk?: (text: string) => void; // hand the assistant a request; absent while it works
 }) {
   const [tab, setTab] = useState<string>("config"); // "config" (Workspace) or a run name
+  // A link from outside (#scout) keeps the reports in front while the experiment comes back (its newest run,
+  // the volume it last showed, each of which brings its own tab), until the user touches the page.
+  const [linked, setLinked] = useState(location.hash === "#scout");
+  useEffect(() => {
+    // After every render: an effect of the same commit can set another tab and leave `tab` as it was.
+    if (linked && tab !== "scout") setTab("scout");
+  });
+  useEffect(() => {
+    if (!linked) return;
+    const done = () => setLinked(false);
+    const once = { once: true, capture: true };
+    addEventListener("pointerdown", done, once);
+    addEventListener("keydown", done, once);
+    return () => {
+      removeEventListener("pointerdown", done, once);
+      removeEventListener("keydown", done, once);
+    };
+  }, [linked]);
   // Run tabs closed by their ✕: a view choice, nothing on disk: they come back via the "+n closed"
   // chip, on reload, or by themselves when their run starts working again.
   const [hiddenTabs, setHiddenTabs] = useState<string[]>([]);
@@ -1406,6 +1603,12 @@ export default function RightPanel({
   const [note, setNote] = useState(""); // a refused action says why, instead of looking like a no-op
   // Where a Scout observation sits, in mm (LPS): the viewer puts its crosshair there once the volume is loaded.
   const [scoutFocus, setScoutFocus] = useState<Focus | null>(null);
+  // What can be done to the run, phase, case or file under the pointer. Nothing to offer, no menu.
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const openMenu = (e: React.MouseEvent, items: MenuItem[]) => {
+    const at = menuAt(e);
+    if (items.length) setMenu({ ...at, items });
+  };
 
   useEffect(() => {
     setHasEval(false);
@@ -1424,6 +1627,13 @@ export default function RightPanel({
   const active = stream.runs.find((r) => r.key === stream.activeRun);
   const runNames: string[] = [];
   for (const r of stream.runs) if (!runNames.includes(r.run)) runNames.push(r.run);
+  // Scout's tab comes with the experiment's first report. The list is read again when a job ends and when
+  // the tab changes, so a report `konfai-scout inspect` wrote from a terminal brings the tab too.
+  const hasScout = !!useJson<{ reports?: unknown[] }>(`/api/scout/reports?session=${encodeURIComponent(session)}`, [
+    session,
+    stream.doneNonce,
+    tab,
+  ]).data?.reports?.length;
   useEffect(() => {
     if (!tabRequest) return;
     const wanted =
@@ -1449,8 +1659,20 @@ export default function RightPanel({
   const wasRunning = useRef(false);
   useEffect(() => {
     if (jobRunning && !wasRunning.current) setAuto(true);
+    // An inspection has no run tab: once it is over, the view that was on its console goes to its report.
+    if (!jobRunning && wasRunning.current && stream.kind === "scout" && jobState(stream.status) === "done" && tab === stream.run)
+      setTab("scout");
     wasRunning.current = jobRunning;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobRunning]);
+  // A case's prediction sits beside its evaluation under the same (possibly isolated) root.
+  function openCase(run: string, caseName: string) {
+    const prefix = sel ? sel.base.replace(/Evaluations\/[^/]+$/, "") : ""; // "" at session root, "<app>/…/" when isolated
+    setBrowsePath(`${prefix}Predictions/${run}/Dataset/${caseName}`);
+    setBrowseOpen("volume");
+    setAuto(false);
+    setTab("config");
+  }
   const stage = active?.live?.stage ?? "";
   // An app job carries two names: its own (`app_MR`) and the one its run takes from the log directory
   // (`ImpactSynth`). While the run is unknown, a synthetic tab under the job's name shows the console;
@@ -1545,31 +1767,18 @@ export default function RightPanel({
   }
 
   function browseRun(r: RunFeed, data: string = r.data) {
-    // Prefer the run's real base (isolated app runs live under "<app_output>-<hash>/…"); fall back to the
-    // session-root layout for an older stream that predates the base field.
-    const root =
-      r.base ||
-      (r.kind === "prediction"
-        ? `Predictions/${r.run}`
-        : r.kind === "evaluation"
-          ? `Evaluations/${r.run}`
-          : r.kind === "uncertainty"
-            ? `Uncertainties/${r.run}`
-            : r.kind === "transform"
-              ? `Transforms/${r.run}`
-              : `Statistics/${r.run}`);
     // A transform's run dir holds a log, a plan and a config copy; its volumes land wherever each
     // Write: pointed, which the run records in outputs.json and the feed carries as `data`. Opening
     // the run dir would answer "what did it produce" with a YAML file.
     const [dir, open] = data
       ? [data, "volume"]
       : r.kind === "prediction"
-        ? [`${root}/Dataset`, "volume"]
+        ? [`${r.base}/Dataset`, "volume"]
         : r.kind === "evaluation"
-          ? [root, "metric"]
+          ? [r.base, "metric"]
           : r.kind === "uncertainty"
-            ? [root, "volume"]
-            : [root, "config"];
+            ? [r.base, "volume"]
+            : [r.base, "config"];
     setBrowsePath(dir);
     setBrowseOpen(open);
     setAuto(false);
@@ -1583,14 +1792,17 @@ export default function RightPanel({
       setTab(active.run);
       setSubKey(active.key);
     }
+    // `auto` is a dependency: a launch re-arms it one render after the run became the active one, and a
+    // prediction or an evaluation sends no first metric to bring its tab forward later.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stream.activeRun, stream.metricNonce]);
+  }, [stream.activeRun, stream.metricNonce, auto]);
 
-  // The assistant pointing at a volume brings the Workspace pane forward. Keyed on the nonce, not the
-  // path: re-showing the same volume with a different companion ("the CT beside its segmentation") left
-  // the pane on the run tab, so the reply said the two were open side by side over a progress bar.
+  // The assistant pointing at a volume brings the Workspace pane forward, whatever tab was picked by hand:
+  // it is an event of the conversation, not a refresh. Keyed on the nonce, not the path: re-showing the
+  // same volume with a different companion ("the CT beside its segmentation") left the pane on the run
+  // tab, so the reply said the two were open side by side over a progress bar.
   useEffect(() => {
-    if (volumePath && auto) setTab("config");
+    if (volumePath) setTab("config");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [volumePath, volumeNonce]);
 
@@ -1621,17 +1833,33 @@ export default function RightPanel({
   return (
     <section className="rpanel">
       <div className="rtabs">
-        <button className={tab === "config" ? "rtab on" : "rtab"} onClick={() => show("config")}>
-          Workspace
-        </button>
-        {runNames.length >= 2 && (
-          <button className={tab === "leaderboard" ? "rtab on" : "rtab"} onClick={() => show("leaderboard")}>
-            Leaderboard
+        {/* The experiment's views stay put (the leaderboard from two runs on, Scout from its first report); the
+            runs, one tab each, scroll beside them. */}
+        <div className="rtabs-views" role="group" aria-label="Views">
+          <button className={tab === "config" ? "rtab on" : "rtab"} aria-pressed={tab === "config"} onClick={() => show("config")}>
+            Workspace
           </button>
-        )}
-        <button className={tab === "scout" ? "rtab on" : "rtab"} onClick={() => show("scout")} title="KonfAI Scout's inspection reports">
-          Scout
-        </button>
+          {runNames.length >= 2 && (
+            <button
+              className={tab === "leaderboard" ? "rtab on" : "rtab"}
+              aria-pressed={tab === "leaderboard"}
+              onClick={() => show("leaderboard")}
+            >
+              Leaderboard
+            </button>
+          )}
+          {(hasScout || tab === "scout") && (
+            <button
+              className={tab === "scout" ? "rtab on" : "rtab"}
+              aria-pressed={tab === "scout"}
+              onClick={() => show("scout")}
+              title="KonfAI Scout's inspection reports"
+            >
+              Scout
+            </button>
+          )}
+        </div>
+        <div className="rtabs-runs" role="group" aria-label="Runs">
         {/* A job with no run of its own: an app fetching its bundle, or one that died during warm-up.
             It gets a tab of its own so it is reachable at all; it goes as soon as its real run comes
             alive under another name (the handover above follows it) or the job ends well. A job that
@@ -1654,16 +1882,28 @@ export default function RightPanel({
           .filter((name) => !hiddenTabs.includes(name))
           .map((name) => {
             const newest = stream.runs.find((r) => r.run === name); // runs are newest first
+            const mine = stream.runs.filter((r) => r.run === name);
+            const trained = mine.find((r) => r.kind === "train" || r.kind === "finetune");
+            // The workflow the run is ready for next, then its removal.
+            const items: MenuItem[] = [
+              ...(trained ? [asks(onAsk, "Predict with it", `Run the prediction of ${name}.`)] : []),
+              ...(trained && !isRunning(trained.status)
+                ? [asks(onAsk, "Resume its training", `Resume the training of ${name}.`)]
+                : []),
+              ...(mine.some((r) => r.kind === "prediction")
+                ? [asks(onAsk, "Evaluate its predictions", `Evaluate the predictions of ${name}.`)]
+                : []),
+              ...(newest && deletable(newest.base)
+                ? [{ label: "Delete the whole run…", danger: true, run: () => deleteRun(name, "all", "the whole run (all outputs)") }]
+                : []),
+            ];
             return (
               <button
                 key={name}
                 className={tab === name ? "rtab on" : "rtab"}
                 onClick={() => show(name)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  if (newest && deletable(newest.base)) deleteRun(name, "all", "the whole run (all outputs)");
-                }}
-                title={`${name}: ✕ closes the tab only; right-click deletes the whole run`}
+                onContextMenu={(e) => openMenu(e, items)}
+                title={`${name}: ✕ closes the tab only; right-click for what can be done with the run`}
               >
                 {newest && <StatusMark status={newest.status} />}
                 {name}
@@ -1686,6 +1926,7 @@ export default function RightPanel({
             +{hiddenTabs.length} closed
           </button>
         )}
+        </div>
         {/* The job-level Stop: bound to the session's job, not to a discovered run, so it is there while a
             job is still starting, and on every tab, run selected or not. */}
         {jobRunning && (
@@ -1712,6 +1953,7 @@ export default function RightPanel({
         {tab === "scout" && (
           <Suspense fallback={<div className="feed-sub">Loading Scout…</div>}>
             <Scout
+              key={session}
               session={session}
               onGoTo={(image, mm) => {
                 // the observation's case image in the viewer, the crosshair on the observation
@@ -1737,11 +1979,15 @@ export default function RightPanel({
                       setAuto(false);
                       setSubKey(r.key);
                     }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      if (deletable(r.base)) deleteRun(r.run, r.kind, `the ${r.kind} outputs`);
-                    }}
-                    title={`${r.kind} · ${r.status}: right-click to delete`}
+                    onContextMenu={(e) =>
+                      openMenu(
+                        e,
+                        deletable(r.base)
+                          ? [{ label: `Delete the ${r.kind} outputs…`, danger: true, run: () => deleteRun(r.run, r.kind, `the ${r.kind} outputs`) }]
+                          : [],
+                      )
+                    }
+                    title={`${r.kind} · ${r.status}`}
                   >
                     <StatusMark status={r.status} />
                     {r.kind}
@@ -1773,7 +2019,7 @@ export default function RightPanel({
                     ),
                   )
                 ) : inWorkspace(sel.outputs.length === 1 ? sel.outputs[0].path : sel.data) ? (
-                  <button className="tb-link" onClick={() => browseRun(sel)} title={`Open ${sel.kind} outputs in the Workspace tree`}>
+                  <button className="tb-link" disabled={!sel.base} onClick={() => browseRun(sel)} title={`Open ${sel.kind} outputs in the Workspace tree`}>
                     Browse files ↦
                   </button>
                 ) : (
@@ -1788,18 +2034,16 @@ export default function RightPanel({
                   TensorBoard ↗
                 </button>
                 {isActiveSel && running && sel.kind === "train" && (
-                  <>
-                    <button
-                      className="validate-job"
-                      onClick={validateJob}
-                      disabled={validating || stage === "validation"}
-                      title="Run a validation pass now"
-                    >
-                      {stage === "validation" ? "Validating…" : validating ? "Requested…" : "Validate now"}
-                    </button>
-                    <TuneControls session={session} />
-                  </>
+                  <button
+                    className="validate-job"
+                    onClick={validateJob}
+                    disabled={validating || stage === "validation"}
+                    title="Run a validation pass now"
+                  >
+                    {stage === "validation" ? "Validating…" : validating ? "Requested…" : "Validate now"}
+                  </button>
                 )}
+                {isActiveSel && sel.kind === "train" && <TuneControls key={sel.key} session={session} run={sel} running={running} />}
                 {/* Stopping is session-scoped (it cancels the job), so it lives once in the panel header. */}
                 {!running && deletable(sel.base) && (
                   <button
@@ -1820,8 +2064,8 @@ export default function RightPanel({
                 active={running && isActiveSel}
                 onExpand={(runKey, seriesKey) => setExpand({ runKey, seriesKey })}
               />
-              {sel.status === "error" && isActiveSel && stream.lines.length > 0 && (
-                <ConsoleTail lines={stream.lines.slice(-16)} failed />
+              {isActiveSel && stream.lines.length > 0 && (running || sel.status === "error") && (
+                <ConsoleTail lines={stream.lines.slice(-16)} failed={sel.status === "error"} />
               )}
               {(sel.kind === "train" || sel.kind === "finetune") && (
                 <Samples session={session} base={sel.base} refresh={stream.metricNonce + stream.doneNonce} onOpen={setLight} />
@@ -1834,14 +2078,18 @@ export default function RightPanel({
                     refresh={stream.doneNonce}
                     hideWhenEmpty
                     onHasData={setHasEval}
-                    onOpenCase={(run, caseName) => {
-                      // The prediction sits beside the evaluation under the same (possibly isolated) root.
-                      const prefix = sel.base.replace(/Evaluations\/[^/]+$/, ""); // "" at session root, "<app>/…/" when isolated
-                      setBrowsePath(`${prefix}Predictions/${run}/Dataset/${caseName}`);
-                      setBrowseOpen("volume");
-                      setAuto(false);
-                      setTab("config");
-                    }}
+                    onOpenCase={openCase}
+                    onCaseMenu={(e, run, caseName) =>
+                      openMenu(e, [
+                        { label: "Open its prediction", run: () => openCase(run, caseName) },
+                        asks(
+                          onAsk,
+                          "Inspect with Scout",
+                          `Inspect the prediction of case ${caseName} of run ${run} with Scout.`,
+                          SCOUT_HINT,
+                        ),
+                      ])
+                    }
                   />
                 </section>
               )}
@@ -1849,23 +2097,20 @@ export default function RightPanel({
           </>
         ) : jobRunning || stream.lines.length > 0 ? (
           // A job with no run of its own yet: fetching its bundle, warming up, or dead before its first
-          // iteration. Its console is the only thing it has produced, so that is what is shown, rather
-          // than an invitation to launch the job that is already running.
+          // iteration. It reads as its run will: the bar first, its console under it, so the handover to
+          // the run moves nothing.
           <>
             <div className="feed-job-head">
               <span className="feed-label">
                 {stream.kind || "job"}
                 {stream.run ? ` · ${stream.run}` : ""}
               </span>
-              <span className="feed-note">{jobRunning ? "starting: no output yet" : stream.status || "finished"}</span>
+              {!jobRunning && <span className="feed-note">{stream.status || "finished"}</span>}
             </div>
-            <div className="feed-log">
-              {stream.lines.slice(-60).map((line, i) => (
-                <div key={i} className="ln">
-                  {line}
-                </div>
-              ))}
-            </div>
+            {jobRunning && <StartingStrip />}
+            {stream.lines.length > 0 && (
+              <ConsoleTail lines={stream.lines.slice(-60)} failed={jobState(stream.status) === "err"} />
+            )}
           </>
         ) : (
           <div className="feed-hint">Launch a job: its live curves, sample images and evaluation scores stream here.</div>
@@ -1876,6 +2121,7 @@ export default function RightPanel({
         <ExperimentView
           session={session}
           volumePath={volumePath}
+          volumeNonce={volumeNonce}
           onVolumePathChange={onVolumePathChange}
           focus={scoutFocus}
           comparePath={comparePath}
@@ -1886,8 +2132,11 @@ export default function RightPanel({
           visible={tab === "config"}
           focusDir={browsePath}
           focusOpen={browseOpen}
+          onAsk={onAsk}
+          onMenu={openMenu}
         />
       </div>
+      {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
 
       {expand &&
         (() => {

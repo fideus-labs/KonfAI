@@ -18,14 +18,46 @@
 """Live control channel for a running training job.
 
 A training loop tails a ``control.json`` written into its run directory by an external steerer (the KonfAI
-MCP server / Studio) to change tunables (learning rate, validation interval) mid-run without a restart.
-Each write carries an incrementing ``revision`` so a change is consumed exactly once; the trainer applies it
-at a DDP poll boundary and records an audit trail into the run's config snapshot.
+MCP server / Studio) to change tunables (learning rate, validation interval, the last epoch) mid-run without a
+restart. Each write carries an incrementing ``revision`` so a change is consumed exactly once, and may name its
+``source``, ``[<who>, <RFC 3339 time>]`` as an app session's events do; the trainer applies it at a DDP poll
+boundary, answers it with one line of the run's log (``answer``) and records what changed, with the request and
+the source that caused it, into the run's config snapshot.
 """
 
 import json
+import os
+from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+import psutil
+
+
+def sender(request: dict[str, Any]) -> list[str] | None:
+    """Who sent ``request`` and when, ``[<who>, <RFC 3339 time>]``, or None when it names nobody."""
+    source = request.get("source")
+    return [str(part) for part in source[:2]] if isinstance(source, list) and source else None
+
+
+def answer(
+    revision: int,
+    it: int,
+    changes: list[dict[str, Any]],
+    refusal: str | None = None,
+    who: str | None = None,
+    when: str | None = None,
+) -> str:
+    """The log line a trainer answers request ``revision`` with: who sent it and when, as the request said them,
+    then what it changed, nothing, or why it refused. A ``when`` that is not an ISO 8601 time is left out."""
+    told = "; ".join(f"{change['key']} {change['from']} -> {change['to']}" for change in changes)
+    said = f"refused, {refusal}" if refusal else told or "nothing to change"
+    sent = f" from {'-'.join(who.split())}" if who and who.split() else ""
+    if sent and when:
+        with suppress(ValueError):
+            sent += f" ({datetime.fromisoformat(when).isoformat()})"
+    return f"[KonfAI] Live control #{revision}{sent} at iteration {it}: {said}"
 
 
 class LiveControl:
@@ -38,19 +70,29 @@ class LiveControl:
 
     def __init__(self, control_path: Path):
         self.control_path = control_path
-        self._revision = 0
+        #: The revision of the last request taken, which its answer names. A request written before the job's
+        #: process was created was for an earlier run of this name, whose directory a RESUME shares: it is not
+        #: taken again. One written since was sent while this run was starting: the first poll takes it, in a
+        #: rank the launcher spawned later too (``KONFAI_JOB_STARTED``).
+        self.revision = self._written().get("revision", 0)
+        started = float(os.environ.get("KONFAI_JOB_STARTED") or psutil.Process().create_time())
+        with suppress(OSError):
+            if self.revision and control_path.stat().st_mtime >= started:
+                self.revision -= 1
 
-    def take(self) -> dict[str, Any] | None:
-        """The pending tunables if a newer revision was written since the last take, else ``None``. A missing,
-        unreadable, or malformed file reads as 'nothing pending': steering is best-effort, never fatal."""
+    def _written(self) -> dict[str, Any]:
+        """The control file's request, empty when the file is missing, unreadable or malformed: steering is
+        best-effort, never fatal."""
         try:
             data = json.loads(self.control_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
+            return {}
+        return data if isinstance(data, dict) and isinstance(data.get("revision", 0), int) else {}
+
+    def take(self) -> dict[str, Any] | None:
+        """The pending tunables if a newer revision was written since the last take, else ``None``."""
+        data = self._written()
+        if data.get("revision", 0) <= self.revision:
             return None
-        if not isinstance(data, dict):
-            return None
-        revision = data.get("revision", 0)
-        if not isinstance(revision, int) or revision <= self._revision:
-            return None
-        self._revision = revision
+        self.revision = data["revision"]
         return {key: value for key, value in data.items() if key != "revision"}

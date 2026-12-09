@@ -1,18 +1,17 @@
 API reference
 =============
 
-Two levels: curated pages for the public building blocks most developers touch,
-and a full module reference generated from the package modules. The workflow
-callables (``konfai.transform``, ``train_model`` and the rest) and the
-``konfai_apps`` runners are documented where they are used, on
-:doc:`/usage/python-api`; the extension base classes are on
+This page has two parts: the public building blocks most developers use, then
+the full module reference generated from the code. The workflow callables
+(``konfai.transform``, ``train_model`` and the rest) and the ``konfai_apps``
+runners are on :doc:`/usage/python-api`. The extension base classes are on
 :doc:`/usage/custom-models`.
 
 Configuration API
 -----------------
 
-KonfAI builds workflows from YAML by combining configuration decorators,
-constructor signatures, and recursive object instantiation.
+KonfAI builds a workflow from YAML: configuration decorators and constructor
+signatures tell it which objects to instantiate, recursively.
 
 .. currentmodule:: konfai.utils.config
 
@@ -30,7 +29,7 @@ constructor signatures, and recursive object instantiation.
 Related runtime helpers
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-These helpers expose the active workflow context after the CLI wrapper has set
+These helpers return the context of the running workflow, once the CLI has set
 up the environment:
 
 .. currentmodule:: konfai

@@ -36,4 +36,4 @@ local_scheme = "no-local-version"
 include = ["konfai_mcp*"]
 
 [tool.setuptools.package-data]
-"konfai_mcp" = ["py.typed"]
+"konfai_mcp" = ["py.typed", "skills/**/*"]

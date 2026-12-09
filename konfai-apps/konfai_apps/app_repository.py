@@ -256,21 +256,52 @@ _HUB_ACCESS_HINT = (
 _URL_QUERY = re.compile(r"(https?://[^\s?#]+)[?#]\S*")
 
 
-def _cached_apps(repo_id: str, revision: str | None) -> list[str] | None:
-    """The folders whose ``app.json`` the local cache holds at ``revision``, or ``None`` when it holds no snapshot."""
+def _cached_snapshot(repo_id: str, revision: str | None) -> Path | None:
+    """The folder the local cache holds ``repo_id`` in at ``revision``, if it holds it."""
     cache = Path(constants.HF_HUB_CACHE) / _cache_name(repo_id)
     try:
         commit: str | None = (cache / "refs" / (revision or "main")).read_text(encoding="utf-8").strip()
     except OSError:
         commit = revision  # a commit hash is its own revision
     snapshot = cache / "snapshots" / (commit or "")
-    if not commit or not snapshot.is_dir():
+    return snapshot if commit and snapshot.is_dir() else None
+
+
+def _cached_apps(repo_id: str, revision: str | None) -> list[str] | None:
+    """The folders whose ``app.json`` the local cache holds at ``revision``, or ``None`` when it holds no snapshot."""
+    snapshot = _cached_snapshot(repo_id, revision)
+    if snapshot is None:
         return None
     return sorted(path.name for path in snapshot.iterdir() if (path / "app.json").is_file())
 
 
+def get_card_of_hf_repo(repo_id: str) -> dict[str, str]:
+    """The ``title`` and the ``short_description`` the README of a listed Hugging Face repository opens with."""
+    snapshot = _cached_snapshot(*LocalAppRepositoryFromHF._split_repo_reference(repo_id))
+    try:
+        readme = (snapshot / "README.md").read_text(encoding="utf-8") if snapshot else ""
+        front = re.match(r"---\s*\n(.*?)\n---", readme, re.DOTALL)
+        card = YAML(typ="safe").load(front[1]) if front else None
+    except (OSError, UnicodeDecodeError, YAMLError):  # no README, or one that does not open as a card
+        card = None
+    card = card if isinstance(card, dict) else {}
+    return {key: str(card[key]) for key in ("title", "short_description") if card.get(key)}
+
+
+def is_legacy(app_json: Path) -> bool:
+    """Whether the manifest takes its app off the lists; one that does not open is left to the app's own checks."""
+    try:
+        manifest = json.loads(app_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("legacy") is True
+
+
 def get_available_apps_on_hf_repo(repo_id: str, force_update: bool = False) -> list[str]:
-    """List the app folders of a Hugging Face repository, and download each one's files but its checkpoints and web/.
+    """List the app folders of a Hugging Face repository, and download its card and each app's files but the
+    checkpoints and its ``web/``, when the local cache lacks one of them or holds another commit. The checkpoints
+    the cache holds and that commit keeps follow, without a download: an app that ran offline still does. An app
+    whose ``app.json`` sets ``"legacy": true`` is left out: it still runs by its reference.
 
     The Hub is asked once, for the repository's file list at the resolved revision. Offline, or when the Hub
     cannot be reached, the apps the local cache holds are listed. ``force_update`` requires the Hub.
@@ -279,30 +310,44 @@ def get_available_apps_on_hf_repo(repo_id: str, force_update: bool = False) -> l
     failure: Exception | None = None
     if not constants.HF_HUB_OFFLINE:
         try:
-            files = [
-                sibling.rfilename for sibling in HfApi().model_info(base_repo_id, revision=revision).siblings or []
-            ]
+            info = HfApi().model_info(base_repo_id, revision=revision, files_metadata=True)
+            siblings = info.siblings or []
+            files = [sibling.rfilename for sibling in siblings]
             apps = sorted(_apps_in(files))
-            if force_update or _cached_apps(base_repo_id, revision) != apps:
-                prefixes = tuple(f"{app}/" for app in apps)
-                small = [
-                    path
-                    for path in files
-                    if path.startswith(prefixes) and _fetched_with_the_app(path.partition("/")[2])
+            prefixes = ("README.md", *(f"{app}/" for app in apps))
+            small = [
+                path for path in files if path.startswith(prefixes) and _fetched_with_the_app(path.partition("/")[2])
+            ]
+            snapshot = _cached_snapshot(base_repo_id, revision)
+            if (
+                force_update
+                or snapshot is None
+                or snapshot.name != info.sha
+                or not all((snapshot / path).is_file() for path in small)
+            ):
+                # the cache files a content under its sha256, or under its git id when git itself holds it
+                contents = Path(constants.HF_HUB_CACHE) / _cache_name(base_repo_id) / "blobs"
+                kept = [
+                    file.rfilename
+                    for file in siblings
+                    if (contents / str(file.lfs.sha256 if file.lfs else file.blob_id)).is_file()
                 ]
-                snapshot_download(repo_id=base_repo_id, repo_type="model", revision=revision, allow_patterns=small)  # nosec B615
-            return apps
+                snapshot_download(
+                    repo_id=base_repo_id, repo_type="model", revision=revision, allow_patterns=small + kept
+                )  # nosec B615
+                snapshot = _cached_snapshot(base_repo_id, revision)
+            return [app for app in apps if not (snapshot and is_legacy(snapshot / app / "app.json"))]
         except Exception as exc:
             failure = exc
-    cached = None if force_update else _cached_apps(base_repo_id, revision)
-    if cached is None:
+    snapshot = None if force_update else _cached_snapshot(base_repo_id, revision)
+    if snapshot is None:
         raise AppRepositoryError(
             f"Failed to inspect Hugging Face repository '{repo_id}'. Check that the repository exists, that you "
             "have access to it and that your internet connection is working; offline, only cached apps are listed.\n"
             f"Original error: {failure or 'HF_HUB_OFFLINE is set and nothing is cached'}",
             _HUB_ACCESS_HINT,
         ) from failure
-    return cached
+    return [app for app in _cached_apps(base_repo_id, revision) or [] if not is_legacy(snapshot / app / "app.json")]
 
 
 def get_downloaded_apps_on_hf_repo(repo_id: str) -> dict[str, str]:
@@ -420,6 +465,9 @@ INPUT_DEFAULTS = ("ones", "zeros")
 
 #: An app's weights, preferred first: 'konfai-apps bundle' writes .safetensors, an older bundle holds a .pt.
 WEIGHTS = (".safetensors", ".pt")
+
+#: The pictures a gallery shows of an app, see :meth:`AppRepositoryInfo.get_previews`.
+PREVIEWS = ("preview", "preview_input")
 
 
 def _fetched_with_the_app(name: str) -> bool:
@@ -764,7 +812,7 @@ class AppRepositoryInfo(ABC):
         inputs_uncertainties: dict[EvaluationKey, dict[str, DataEntry]] | None = None,
         patch_size: list[int] | None = None,
         task: str | None = None,
-        icon_path: Path | None = None,
+        previews: dict[str, Path] | None = None,
     ) -> None:
         super().__init__()
         self._app_name = app_name
@@ -782,7 +830,7 @@ class AppRepositoryInfo(ABC):
         self._terminology = terminology
         self._patch_size = patch_size
         self._task = task
-        self._icon_path = icon_path
+        self._previews = previews or {}
         self._preset: Preset | None = None
 
     def __str__(self) -> str:
@@ -851,10 +899,10 @@ class AppRepositoryInfo(ABC):
         hint straight from ``app.json``; None when the manifest omits it. Not validated against an enum."""
         return self._task
 
-    def get_icon_path(self) -> Path | None:
-        """Local path of the app's own icon (the bundle's ``icon.png``, or the ``icon`` file that
-        ``app.json`` names); None when the bundle ships none. UIs fall back to a task glyph."""
-        return self._icon_path
+    def get_previews(self) -> dict[str, Path]:
+        """Local paths of the pictures a gallery shows: ``preview``, a result of the app, and ``preview_input``, the
+        scan it came from. A bundle ships each as ``<name>.webp`` or ``<name>.png``; one it lacks is absent."""
+        return self._previews
 
     def is_finetunable(self) -> bool:
         """Whether the app can be fine-tuned from its bundled train config. Conservative default for
@@ -981,10 +1029,12 @@ class LocalAppRepository(AppRepositoryInfo):
         self._needs = _parse_needs(app_repository_metadata.get("needs"))
         self._parameters = _parse_parameters(app_repository_metadata.get("parameters"))
 
-        # The bundle's own icon: the file app.json names, or 'icon.png' by convention. Non-weight files
-        # are all downloaded above, so resolving it here costs nothing.
-        icon_name = app_repository_metadata.get("icon", "icon.png" if "icon.png" in filenames else None)
-        icon_path = self._download(icon_name) if icon_name in filenames else None
+        previews = {
+            name: self._download(name + suffix)
+            for name in PREVIEWS
+            for suffix in (".png", ".webp")  # the last one found is kept
+            if name + suffix in filenames
+        }
 
         super().__init__(
             app_name=app_name,
@@ -1002,7 +1052,7 @@ class LocalAppRepository(AppRepositoryInfo):
             terminology=terminology,
             patch_size=patch_size,
             task=app_repository_metadata.get("task"),
-            icon_path=icon_path,
+            previews=previews,
         )
 
     def get_needs(self) -> dict[str, str]:

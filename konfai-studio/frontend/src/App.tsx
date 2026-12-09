@@ -2,21 +2,34 @@
 
 import { type MouseEvent as ReactMouseEvent, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import AppZoo, { type StudioApp } from "./AppZoo";
-import Chat, { clearChat } from "./Chat";
+import Chat, { type Brain, clearChat } from "./Chat";
 import { lazyWithRetry } from "./lazy";
 import FolderBrowser from "./FolderBrowser";
 import Login from "./Login";
 import RightPanel from "./RightPanel";
+import { Menu, menuAt } from "./Menu";
 import { useJobStream } from "./useJobStream";
 import { getJson, postJson } from "./api";
 import { useJson } from "./useJson";
 import { jobState } from "./status";
-import { ChevronIcon, MenuIcon, TerminalIcon } from "./icons";
+import { ChevronIcon, FileIcon, FlaskIcon, MenuIcon, TerminalIcon } from "./icons";
 
 // The deployment pane (ONNX Runtime) and the terminal (xterm) load when first shown: their bundles
 // are not part of what a chat session pays to start.
 const Deploy = lazyWithRetry(() => import("./Deploy"));
 const Console = lazyWithRetry(() => import("./Console"));
+const FidLab = lazyWithRetry(() => import("./FidLab"));
+const ScoutPage = lazyWithRetry(() => import("./Scout").then((m) => ({ default: m.ScoutPage })));
+// Scout and FidLab are pages of their own, with no Studio around them: ?app=scout and ?app=fidlab, which also
+// work where the front is a file (the site's recorded demonstration).
+const named = () => {
+  const name = new URLSearchParams(location.search).get("app");
+  return name === "scout" || name === "fidlab" ? name : "studio";
+};
+// ?ask= opens a new experiment with a request written in it, for a link from another page. It is never sent from
+// here: the user reads it and presses Send.
+const asked = (new URLSearchParams(location.search).get("ask") ?? "").slice(0, 500);
+if (asked) history.replaceState(null, "", location.pathname + location.hash); // a reload does not write it again
 import { type SessionUi, patchSession, replaceSessionField } from "./sessionState";
 
 type Gpu = {
@@ -27,7 +40,6 @@ type Gpu = {
   util_percent: number | null; // compute load: VRAM alone cannot say whether the card is working
 };
 type Ram = { used_gb: number; total_gb: number };
-type Brain = { id: string; label: string; detail: string; available: boolean; models?: { id: string; label: string }[] };
 
 // A draft "experiment" with no server session yet: the first prompt materialises it.
 const NEW = "__new__";
@@ -165,6 +177,22 @@ function useMedia(query: string): boolean {
 export default function App() {
   const [auth, setAuth] = useState<"checking" | "in" | "out">("checking");
   const [remote, setRemote] = useState(false);
+  // One tab holds the three pages. Studio stays mounted behind the two others: unloading it would cut a turn the
+  // assistant is answering. A link marked data-page changes page; the browser's Back does too.
+  const [shown, setShown] = useState(named);
+  const opened = useRef(false);
+  useEffect(() => {
+    const onBack = () => setShown(named());
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, []);
+  const follow = (e: ReactMouseEvent) => {
+    const link = (e.target as Element).closest<HTMLAnchorElement>("a[data-page]");
+    if (!link || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    history.pushState(null, "", link.href);
+    setShown(named());
+  };
   const { data: authInfo, loading: authLoading } = useJson<{ required?: boolean; authenticated?: boolean }>(
     "/api/auth",
     [],
@@ -199,14 +227,26 @@ export default function App() {
 
   if (auth === "checking") return <div className="lock" />;
   if (auth === "out") return <Login onAuthed={() => setAuth("in")} />;
-  return <Studio remote={remote} />;
+  if (shown === "studio") opened.current = true;
+  return (
+    <div className="pages" onClick={follow}>
+      {opened.current && (
+        <div className="pages" style={shown === "studio" ? undefined : { display: "none" }}>
+          <Studio remote={remote} />
+        </div>
+      )}
+      {shown !== "studio" && <Suspense fallback={<div className="lock" />}>{shown === "scout" ? <ScoutPage /> : <FidLab />}</Suspense>}
+    </div>
+  );
 }
 
 function Studio({ remote }: { remote: boolean }) {
   const compact = useMedia("(max-width: 1199px)"); // the rail is a drawer
   const phone = useMedia("(max-width: 767px)"); // one column, a pane bar
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [pane, setPane] = useState<"chat" | "right">("chat");
+  // A link from outside names where Studio opens: #scout on the reports (the right panel holds them in front).
+  const opens = location.hash;
+  const [pane, setPane] = useState<"chat" | "right">(opens === "#scout" ? "right" : "chat");
   const [tabReq, setTabReq] = useState<{ tab: string; nonce: number } | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   // On a phone the right panel is reached through the pane bar: naming the tab there opens the panel on it.
@@ -237,6 +277,7 @@ function Studio({ remote }: { remote: boolean }) {
       .catch(() => {});
   }
   const [active, setActive] = useState(NEW);
+  const [draft, setDraft] = useState(asked);
   // One consolidated map of per-experiment UI state (title, dataset, device, status, volumes, run nonce,
   // inject prompt, busy): replaces the dozen parallel `Record<string, X>` maps keyed by session name.
   const [ui, setUi] = useState<SessionUi>({});
@@ -252,6 +293,7 @@ function Studio({ remote }: { remote: boolean }) {
   const [brains, setBrains] = useState<Brain[]>([]);
   const [brain, setBrain] = useState("");
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState(""); // how hard the model works on a turn; "": its own default
   const [modelText, setModelText] = useState(""); // free-text model for the local backend
   const [defaultDevice, setDefaultDevice] = useState("auto"); // what a fresh experiment starts on
   const [menu, setMenu] = useState<{ session: string; x: number; y: number } | null>(null);
@@ -260,9 +302,11 @@ function Studio({ remote }: { remote: boolean }) {
     menu ? `/api/experiment?session=${encodeURIComponent(menu.session)}` : "",
     [menu?.session],
   );
-  const [datasetBrowsing, setDatasetBrowsing] = useState(false);
+  // The dataset browser, open on what the user wants from the dataset ("": no stated goal); null when closed.
+  const [datasetGoal, setDatasetGoal] = useState<string | null>(null);
   const [appPick, setAppPick] = useState<string | null>(null); // app ref awaiting its dataset before launch
   const [apps, setApps] = useState<StudioApp[]>([]);
+  const [added, setAdded] = useState<string[]>([]); // the app sources the user added
   const [appsLoading, setAppsLoading] = useState(true);
   const [appsError, setAppsError] = useState(""); // a failed read of the catalogue, not an empty one
   const [zooOpen, setZooOpen] = useState(false);
@@ -276,7 +320,9 @@ function Studio({ remote }: { remote: boolean }) {
     getJson("/api/apps?session=apps")
       .then((d) => {
         if (seq !== appsSeq.current) return;
+        if (d.ok === false) throw new Error(d.detail || "konfai-mcp did not answer");
         setApps(d.apps ?? []);
+        setAdded(d.added ?? []);
         setAppsError("");
       })
       .catch((e) => seq === appsSeq.current && setAppsError(String(e?.message ?? e)))
@@ -349,7 +395,7 @@ function Studio({ remote }: { remote: boolean }) {
       .then((d) => {
         if (d.sessions?.length) {
           setSessions(d.sessions);
-          setActive(d.sessions[0]); // land on the most recent experiment (its Live), not an empty draft
+          if (!asked) setActive(d.sessions[0]); // land on the most recent experiment (its Live), not an empty draft
         }
         setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
         setUi((u) => replaceSessionField(u, "dataset", d.datasets ?? {}));
@@ -368,6 +414,7 @@ function Studio({ remote }: { remote: boolean }) {
         setBrain(d.current ?? "");
         setModel(d.model ?? "");
         setModelText(d.model ?? "");
+        setEffort(d.effort ?? "");
       })
       .catch(() => {});
     getJson("/api/device")
@@ -446,6 +493,7 @@ function Studio({ remote }: { remote: boolean }) {
     saveSetting("llm", postJson("/api/llm", { brain: id }), (d) => {
       setBrains(d.options ?? []);
       setBrain(d.current ?? id);
+      setEffort(d.effort ?? ""); // the server drops an effort the new backend does not offer
       // A model pinned for another backend doesn't carry over: fall back to that backend's default.
       const models = (d.options ?? []).find((b: Brain) => b.id === (d.current ?? id))?.models ?? [];
       if (models.length && !models.some((m: { id: string }) => m.id === d.model)) chooseModel("");
@@ -469,6 +517,10 @@ function Studio({ remote }: { remote: boolean }) {
       },
       () => setModelText(model),
     );
+  }
+
+  function chooseEffort(id: string) {
+    saveSetting("llm", postJson("/api/llm", { effort: id }), (d) => setEffort(d.effort ?? id));
   }
 
   const deviceOf = (session: string) => ui[session]?.device ?? defaultDevice;
@@ -508,8 +560,10 @@ function Studio({ remote }: { remote: boolean }) {
     brain,
     model,
     modelText,
+    effort,
     onBrain: chooseBrain,
     onModel: chooseModel,
+    onEffort: chooseEffort,
     onModelText: setModelText,
     onConnect: connectLlm,
   };
@@ -520,10 +574,10 @@ function Studio({ remote }: { remote: boolean }) {
     postJson("/api/sessions/dataset", { session, path }).catch(() => {});
   }
 
-  function chooseDataset(path: string) {
+  function chooseDataset(path: string, goal = "") {
     // KonfAI's own words: a dataset has cases and groups. The assistant echoes the vocabulary it is
     // handed, so "channels" and "splits" must not appear here.
-    const prompt = `Inspect the dataset at ${path}: cases, groups, shape and spacing, label classes, and anything incomplete. Preview one case. Don't train yet.`;
+    const prompt = `Inspect the dataset at ${path}: cases, groups, shape and spacing, label classes, and anything incomplete. Preview one case. Don't train yet.${goal && ` ${goal}`}`;
     postJson("/api/datasets", { path })
       .then((d) => setRecent(d.datasets ?? []))
       .catch(() => {});
@@ -532,7 +586,28 @@ function Studio({ remote }: { remote: boolean }) {
       return;
     }
     recordDataset(active, path);
-    setUi((u) => patchSession(u, active, { inject: { text: prompt, nonce: (u[active]?.inject?.nonce ?? 0) + 1 } }));
+    ask(prompt);
+  }
+
+  // Two volumes surfaced together is a comparison ("the sCT next to the real CT"): the second fills the
+  // compare pane, which opens itself. The nonce says something pointed at a volume: an event, not a state,
+  // so re-showing the same volume still brings the viewer forward instead of leaving a run tab in front.
+  function showVolume(s: string, path: string, compare?: string | null) {
+    setUi((u) =>
+      patchSession(u, s, {
+        volume: path,
+        volumeNonce: (u[s]?.volumeNonce ?? 0) + 1,
+        ...(compare ? { compareVol: compare } : {}),
+      }),
+    );
+  }
+
+  // A request made outside the composer (the dataset picker, a menu of the right panel) is a turn of the
+  // conversation like any other: the experiment's record keeps it, and a phone shows it go.
+  function ask(text: string) {
+    setPane("chat");
+    if (active === NEW) startExperiment(text);
+    else setUi((u) => patchSession(u, active, { inject: { text, nonce: (u[active]?.inject?.nonce ?? 0) + 1 } }));
   }
 
   // The Chat composer sends the "read this file" turn itself; here we just record it in the
@@ -546,6 +621,7 @@ function Studio({ remote }: { remote: boolean }) {
   // "+ New experiment" just clears the selection: nothing is created until the first prompt.
   function newDraft() {
     clearChat(NEW); // a fresh draft, not the leftovers of the last one
+    setDraft("");
     setActive(NEW);
   }
 
@@ -572,6 +648,7 @@ function Studio({ remote }: { remote: boolean }) {
             return undefined;
           });
         if (device !== undefined) setUi((u) => patchSession(u, id, { device }));
+        setDraft("");
         setActive(id);
         setUi((u) => patchSession(u, id, { inject: { text, nonce: (u[id]?.inject?.nonce ?? 0) + 1 } }));
       })
@@ -581,17 +658,12 @@ function Studio({ remote }: { remote: boolean }) {
       });
   }
 
-  function useApp(ref: string, dataset?: string) {
-    const base = `I want to use the app "${ref}". Inspect it with describe_app, then import_app it into the session so it runs as a normal experiment`;
-    const text = dataset
-      ? `${base} on my dataset at ${dataset}. Check the dataset fits the app (its expected input groups against my dataset's group names), then run_prediction with the imported checkpoints; ask whether I want inference, evaluation, or fine-tuning (run_resume with weights_only).`
-      : `${base} on my dataset: ask me for the dataset path if you don't have it, then run_prediction with the imported checkpoints; ask whether I want inference, evaluation, or fine-tuning (run_resume with weights_only).`;
-    if (dataset) {
-      // Keep it in the recent list too; startExperiment records it per-session so it mounts in the tree.
-      postJson("/api/datasets", { path: dataset })
-        .then((d) => setRecent(d.datasets ?? []))
-        .catch(() => {});
-    }
+  function useApp(ref: string, dataset: string) {
+    // Plain words: the assistant's skill names the tools, and this text is what the user reads in the chat.
+    const text = `Use the app "${ref}" on my dataset at ${dataset}. Check the dataset fits what the app expects, then tell me what I can do with it: run it, score it against a reference, or fine-tune it.`;
+    postJson("/api/datasets", { path: dataset })
+      .then((d) => setRecent(d.datasets ?? []))
+      .catch(() => {});
     startExperiment(text, dataset);
   }
 
@@ -599,7 +671,8 @@ function Studio({ remote }: { remote: boolean }) {
     setToast(`Registering ${ref}…`);
     postJson("/api/apps/register", { ref, session: "apps" })
       .then((d) => {
-        if (d.apps) setApps(d.apps);
+        setApps(d.apps);
+        setAdded(d.added);
         setToast(d.ok ? `Added ${ref}` : d.result || "Could not add that app");
       })
       .catch(() => setToast("Failed to add app."));
@@ -609,7 +682,8 @@ function Studio({ remote }: { remote: boolean }) {
     if (!window.confirm(`Remove the app source “${ref}” from the catalogue?`)) return;
     postJson("/api/apps/unregister", { ref, session: "apps" })
       .then((d) => {
-        if (d.apps) setApps(d.apps);
+        setApps(d.apps);
+        setAdded(d.added);
         if (!d.ok) setToast(d.result || "Could not remove that app");
       })
       .catch(() => setToast("Failed to remove app."));
@@ -714,6 +788,19 @@ function Studio({ remote }: { remote: boolean }) {
         <button className="apps-btn" onClick={openZoo} title="Browse KonfAI Apps" aria-label="KonfAI Apps">
           <AppsIcon /> <span className="apps-label">KonfAI Apps</span>
         </button>
+        <a className="apps-btn" href="?app=fidlab" data-page title="FidLab" aria-label="FidLab">
+          <FlaskIcon /> <span className="apps-label">FidLab</span>
+        </a>
+        <a
+          className="apps-btn"
+          href="https://konfai.readthedocs.io/en/latest/usage/studio.html"
+          target="_blank"
+          rel="noreferrer"
+          title="Studio's guide, in a new tab"
+          aria-label="Docs"
+        >
+          <FileIcon /> <span className="apps-label">Docs</span>
+        </a>
         <span className="spacer" />
         {gpus.map((g) => (
           // Load first, then memory: a card can hold 20 GB and compute nothing, and it is the load that
@@ -763,7 +850,7 @@ function Studio({ remote }: { remote: boolean }) {
         ]
           .filter(Boolean)
           .join(" ")}
-        style={compact || railHidden ? undefined : { gridTemplateColumns: `${railWidth}px 5px minmax(0, 1fr)` }}
+        style={compact || railHidden ? undefined : { gridTemplateColumns: `${railWidth}px var(--gap) minmax(0, 1fr)` }}
       >
         {!compact && railHidden && (
           <button className="rail-reopen" title="Show experiments" onClick={() => setRailHidden(false)}>
@@ -816,7 +903,7 @@ function Studio({ remote }: { remote: boolean }) {
               <line x1="12" y1="5" x2="12" y2="19" />
               <line x1="5" y1="12" x2="19" y2="12" />
             </svg>
-            New
+            New experiment
           </button>
           <div className="rail-list">
             {sessions
@@ -825,27 +912,46 @@ function Studio({ remote }: { remote: boolean }) {
               const state = jobState(statusOf(s));
               const spinning = ui[s]?.busy || state === "run";
               return (
-                <button
+                <div
                   key={s}
-                  className={s === active ? "task on" : "task"}
-                  onClick={() => {
-                    setActive(s);
-                    setDrawerOpen(false);
-                    setPane("chat");
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setMenu({ session: s, x: e.clientX, y: e.clientY });
-                  }}
-                  title="Right-click for actions"
+                  className="task-row"
+                  onContextMenu={(e) => setMenu({ session: s, ...menuAt(e) })}
                 >
-                  {spinning ? (
-                    <span className="tspin st-run" />
-                  ) : (
-                    <span className={`tdot st-${state}`} />
-                  )}
-                  <span className="tname">{ui[s]?.title ?? s}</span>
-                </button>
+                  <button
+                    className={s === active ? "task on" : "task"}
+                    aria-current={s === active ? "true" : undefined}
+                    onClick={() => {
+                      setActive(s);
+                      setDrawerOpen(false);
+                      setPane("chat");
+                    }}
+                  >
+                    {spinning ? (
+                      <span className="tspin st-run" />
+                    ) : (
+                      <span className={`tdot st-${state}`} />
+                    )}
+                    <span className="tname">{ui[s]?.title ?? s}</span>
+                  </button>
+                  {/* The same menu the right click opens, for a finger and for whoever never right-clicks. */}
+                  <button
+                    className="task-more"
+                    aria-label="Experiment actions"
+                    aria-haspopup="menu"
+                    aria-expanded={menu?.session === s}
+                    title="Rename, bundle, export, delete"
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setMenu({ session: s, x: r.left, y: r.bottom + 4 });
+                    }}
+                  >
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                      <circle cx="5" cy="12" r="1.7" />
+                      <circle cx="12" cy="12" r="1.7" />
+                      <circle cx="19" cy="12" r="1.7" />
+                    </svg>
+                  </button>
+                </div>
               );
             })}
           </div>
@@ -857,7 +963,7 @@ function Studio({ remote }: { remote: boolean }) {
           <div
             className={phone ? `work phone pane-${pane}` : "work"}
             ref={workRef}
-            style={phone ? undefined : { gridTemplateColumns: `${split}fr 6px ${1 - split}fr` }}
+            style={phone ? undefined : { gridTemplateColumns: `${split}fr var(--gap) ${1 - split}fr` }}
           >
             <div className="chat-col">
               <div className="chat-stack">
@@ -865,26 +971,19 @@ function Studio({ remote }: { remote: boolean }) {
                   <Chat
                     key={s}
                     session={s}
+                    title={ui[s]?.title ?? s}
                     active={s === active}
                     inject={ui[s]?.inject}
                     recentFiles={fileRecent}
-                    onVolume={(p, c) =>
-                      // Two volumes surfaced together is a comparison ("the sCT next to the real CT"):
-                      // the second fills the compare pane, which opens itself. The nonce says the
-                      // assistant pointed at something: an event, not a state, so re-showing the same
-                      // volume still brings the viewer forward instead of leaving a run tab in front.
-                      setUi((u) =>
-                        patchSession(u, s, {
-                          volume: p,
-                          volumeNonce: (u[s]?.volumeNonce ?? 0) + 1,
-                          ...(c ? { compareVol: c } : {}),
-                        }),
-                      )
-                    }
+                    onVolume={(p, c) => showVolume(s, p, c)}
+                    onOpenPath={(p) => {
+                      showVolume(s, p);
+                      setPane("right"); // a phone shows one pane: the click asked for the viewer
+                    }}
                     onTitle={(title) => setUi((u) => patchSession(u, s, { title }))}
                     onAttach={recordFile}
                     onBusy={(b) => setUi((u) => patchSession(u, s, { busy: b }))}
-                    onPickDataset={() => setDatasetBrowsing(true)}
+                    onPickDataset={(goal = "") => setDatasetGoal(goal)}
                     datasetRecent={recent}
                     onChooseDataset={chooseDataset}
                     onOpenZoo={openZoo}
@@ -899,9 +998,10 @@ function Studio({ remote }: { remote: boolean }) {
                   <Chat
                     session={NEW}
                     active
+                    draft={draft}
                     recentFiles={fileRecent}
                     onAttach={recordFile}
-                    onPickDataset={() => setDatasetBrowsing(true)}
+                    onPickDataset={(goal = "") => setDatasetGoal(goal)}
                     datasetRecent={recent}
                     onChooseDataset={chooseDataset}
                     onOpenZoo={openZoo}
@@ -921,6 +1021,7 @@ function Studio({ remote }: { remote: boolean }) {
             <RightPanel
               session={active}
               tabRequest={tabReq}
+              onAsk={ui[active]?.busy ? undefined : ask}
               volumePath={ui[active]?.volume ?? null}
               volumeNonce={ui[active]?.volumeNonce ?? 0}
               onVolumePathChange={(p) => setUi((u) => patchSession(u, active, { volume: p }))}
@@ -945,7 +1046,6 @@ function Studio({ remote }: { remote: boolean }) {
               {(
                 [
                   ["config", "Workspace"],
-                  ["scout", "Scout"],
                   ["runs", "Runs"],
                 ] as const
               ).map(([tab, label]) => (
@@ -1015,7 +1115,7 @@ function Studio({ remote }: { remote: boolean }) {
         <span className="seg dim">
           {sessions.length} experiment{sessions.length === 1 ? "" : "s"}
         </span>
-        <span className="seg dim">{apps.length} apps</span>
+        {!appsLoading && !appsError && <span className="seg dim">{apps.length} apps</span>}
         <span className="push" />
         {remote ? (
           <>
@@ -1033,52 +1133,33 @@ function Studio({ remote }: { remote: boolean }) {
       </div>
 
       {menu && (
-        <>
-          <div
-            className="menu-back"
-            onClick={() => setMenu(null)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setMenu(null);
-            }}
-          />
-          <div className="ctx-menu" style={{ left: menu.x, top: menu.y }}>
-            <button onClick={() => renameExperiment(menu.session)}>Rename…</button>
-            <button
-              disabled={menuCaps ? !menuCaps.bundlable : false}
-              title={menuCaps && !menuCaps.bundlable ? "No checkpoints to package yet: train first" : undefined}
-              onClick={() => {
-                setPick({ session: menu.session, action: "bundle" });
-                setMenu(null);
-              }}
-            >
-              Bundle as app…
-            </button>
-            <button
-              onClick={() => {
-                setPick({ session: menu.session, action: "export" });
-                setMenu(null);
-              }}
-            >
-              Export experiment…
-            </button>
-            <button className="danger" onClick={() => deleteExperiment(menu.session)}>
-              Delete experiment
-            </button>
-          </div>
-        </>
+        <Menu
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: "Rename…", run: () => renameExperiment(menu.session) },
+            {
+              label: "Bundle as app…",
+              disabled: menuCaps && !menuCaps.bundlable ? "No checkpoints to package yet: train first" : undefined,
+              run: () => setPick({ session: menu.session, action: "bundle" }),
+            },
+            { label: "Export experiment…", run: () => setPick({ session: menu.session, action: "export" }) },
+            { label: "Delete experiment", danger: true, run: () => deleteExperiment(menu.session) },
+          ]}
+        />
       )}
 
-      {datasetBrowsing && (
+      {datasetGoal !== null && (
         <FolderBrowser
           start=""
           title="Choose a dataset folder"
           cta="Use this dataset"
           onPick={(p) => {
-            setDatasetBrowsing(false);
-            chooseDataset(p);
+            setDatasetGoal(null);
+            chooseDataset(p, datasetGoal);
           }}
-          onClose={() => setDatasetBrowsing(false)}
+          onClose={() => setDatasetGoal(null)}
         />
       )}
 
@@ -1109,6 +1190,7 @@ function Studio({ remote }: { remote: boolean }) {
       {zooOpen && (
         <AppZoo
           apps={apps}
+          added={added}
           loading={appsLoading}
           error={appsError}
           onRetry={refreshApps}

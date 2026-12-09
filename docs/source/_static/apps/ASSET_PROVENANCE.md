@@ -105,3 +105,8 @@ The generators request plane-sized images through SimpleITK's extraction API.
 Because the source MHA files are compressed, the backend may still decompress
 their payload internally; these figures are not evidence of regional storage
 I/O performance.
+
+## The card of an app
+
+`contract.webp` is the tile of `VBoussot/ImpactSynth` as the site draws it, beside the names of the files it comes from.
+Its two pictures are the MR of case `1HNA001` of the public demo dataset and what `VBoussot/ImpactSynth:MR` made of it.

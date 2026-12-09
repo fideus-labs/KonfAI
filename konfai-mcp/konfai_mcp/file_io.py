@@ -152,15 +152,52 @@ def _itk_transform_summary(path: Path) -> dict[str, Any] | None:
     }
 
 
-def read_dataset_sidecar(path: Path, max_lines: int = 200, max_chars: int = 65536) -> dict[str, Any]:
-    """Read a bounded preview of a dataset's non-image text file (CSV/TSV, JSON, YAML, headers, lists).
+def volume_geometry(reader: Any) -> dict[str, Any]:
+    """A volume's geometry in SimpleITK's order (x first), from a reader that has read its header."""
+    return {
+        "size_xyz": list(reader.GetSize()),
+        "spacing_xyz": [round(v, 6) for v in reader.GetSpacing()],
+        "origin_xyz": [round(v, 4) for v in reader.GetOrigin()],
+        "direction": [round(v, 6) for v in reader.GetDirection()],
+    }
 
-    Streams at most ``max_chars`` characters (memory never scales with file size) and refuses binary
-    content by sniffing the first bytes for NUL: image volumes and weights belong to
-    ``inspect_dataset``/``preview_volume``, not a text reader. CSV/TSV additionally get a structured
-    preview (header + up to ``max_lines`` rows) so the agent can map label columns to cases without
-    parsing raw text.
+
+def _volume_header(path: Path) -> dict[str, Any] | None:
+    """The header of an image volume, or None when SimpleITK is absent or does not read the file."""
+    try:
+        import SimpleITK as sitk
+    except ImportError:
+        return None
+    reader = sitk.ImageFileReader()
+    reader.SetFileName(str(path))
+    try:
+        reader.ReadImageInformation()
+    except RuntimeError:
+        return None
+    return {
+        "ok": True,
+        "path": str(path),
+        "kind": "volume_header",
+        "total_bytes": path.stat().st_size,
+        "volume": {
+            **volume_geometry(reader),
+            "components": reader.GetNumberOfComponents(),
+            "pixel_type": sitk.GetPixelIDValueAsString(reader.GetPixelID()),
+        },
+        "next_actions": ["preview_volume", "inspect_dataset"],
+    }
+
+
+def read_dataset_sidecar(path: Path, max_lines: int = 200, max_chars: int = 65536) -> dict[str, Any]:
+    """Read a bounded preview of a dataset's text file (CSV/TSV, JSON, YAML, headers, lists).
+
+    Streams at most ``max_chars`` characters (memory never scales with file size). Binary content, found by
+    sniffing the first bytes for NUL, is never dumped: an image volume answers with its header, anything else
+    is refused. CSV/TSV additionally get a structured preview (header + up to ``max_lines`` rows) so the agent
+    can map label columns to cases without parsing raw text.
     """
+    if path.is_dir():
+        raise ValueError(f"'{path}' is a folder: inspect_dataset(dataset_dir, browse=True) lists it.")
     if not path.is_file():
         raise ValueError(f"Not a readable file: {path}")
     if path.suffix.lower() in HDF5_SUFFIXES:
@@ -170,6 +207,9 @@ def read_dataset_sidecar(path: Path, max_lines: int = 200, max_chars: int = 6553
     with path.open("rb") as handle:
         head = handle.read(_BINARY_SNIFF_BYTES)
     if b"\x00" in head:
+        header = _volume_header(path)
+        if header is not None:
+            return header
         raise ValueError(
             f"'{path.name}' looks binary (NUL bytes in the first {_BINARY_SNIFF_BYTES} bytes). "
             "Use inspect_dataset for volumes/stores and preview_volume for image content."

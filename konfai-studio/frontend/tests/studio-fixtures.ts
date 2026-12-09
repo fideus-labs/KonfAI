@@ -4,7 +4,7 @@ import type { JobStream, RunFeed } from "../src/useJobStream";
 
 export function finishedRun(run: string, kind: string): RunFeed {
   return { key: `${run} ${kind}`, run, kind, base: `${kind === "evaluation" ? "Evaluations" : "Statistics"}/${run}`,
-    data: "", outputs: [], status: "done", startedAt: 0, series: {}, live: null };
+    data: "", outputs: [], status: "done", startedAt: 0, series: {}, controls: [], live: null };
 }
 
 export function idleStream(runs: RunFeed[] = []): JobStream {

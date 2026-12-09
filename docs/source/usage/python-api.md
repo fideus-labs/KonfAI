@@ -56,8 +56,8 @@ if __name__ == "__main__":
 - **Errors raise.** A refusal is a `KonfAIError` with its message and remedy; your code decides what to do.
 - **Results are objects.** `transform` returns the outputs and workspace; `evaluate` returns an
   `EvaluationResult` whose `metrics` field holds the results.
-- **A config file passed to `train` or `predict` is not modified.** It is copied to a scratch folder, which receives the resolved
-  defaults.
+- **A config file passed to `train` or `predict` is not modified.** The resolved defaults go to a scratch
+  copy.
 - **One workflow at a time per process.** The `KONFAI_*` environment and the memory budget are restored
   after each call.
 - **Run it under `if __name__ == "__main__":`.** Worker processes import your script again; without the
@@ -177,6 +177,7 @@ with app.session(gpu=[0]) as session:
 To run on a {doc}`server <../reference/app-server-api>`, use `KonfAIAppClient` with the same methods:
 
 ```python
+from pathlib import Path
 from konfai import RemoteServer
 from konfai_apps import KonfAIAppClient
 
@@ -216,9 +217,9 @@ export_portable_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # one 
 ```
 
 `konfai-apps bundle <name> --onnx` does the same from the command line. One checkpoint, with no test-time copy
-and no mask, writes `model.onnx` and `manifest.json`; anything else writes one onnx per checkpoint and a
+and no mask, writes `model.onnx` and `manifest.json`. Anything else writes one onnx per checkpoint and a
 `program.json`, compiled by `konfai.portable` from the inference config. The export takes one output of fixed
-shape from a feed-forward model; models with a custom `forward` (diffusion, StyleGAN) do not export.
+shape from a feed-forward model. Models with a custom `forward` (diffusion, StyleGAN) do not export.
 
 ### App signatures
 

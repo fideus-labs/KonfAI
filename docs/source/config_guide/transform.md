@@ -45,8 +45,8 @@ konfai TRANSFORM --config Transform.yml --gpu 0  # run the stages on a GPU
 - **`--plan`** reads the config the way a run does, so it writes the resolved defaults back into
   `Transform.yml` (copy the file first to keep your version).
 
-A run that swept for more than a second ends with one line saying where the time went (the chain, the
-reads, the writes). The longest of the three is the one to work on.
+A run that took more than a second ends with one line saying where the time went (the chain, the reads,
+the writes). The longest of the three is the one to work on.
 
 ```{note}
 `konfai_apps.transforms:KonfAIInference` lets a chain call a packaged model as one stage. It loads the model for every case and
@@ -340,9 +340,8 @@ transforms:
 Inverting a BSpline or a displacement field needs the whole volume: store the inverse to keep the case
 streamed.
 
-A streamed case reads, for each region, the part of the image the region's faces map to. A registration
-result that does not fold is read exactly; one that folds can reach past its faces, and those voxels come out
-wrong.
+A streamed case reads, for each region, the part of the image the region's faces map to. That is exact for
+a registration that does not fold. One that folds can reach past its faces, and those voxels come out wrong.
 
 **Label maps.** Without `interpolation`, `uint8`, `int64` and `bool` volumes take the nearest voxel and the
 rest are interpolated. A label map stored in another type must say `interpolation: nearest`, or labels are
@@ -359,17 +358,15 @@ and it changes nothing for pointwise stages, crops, reorientations and axis-alig
 `Resample` through a rotation or a displacement field can differ by about 1e-5 of the data's range between
 two slab heights.
 
-A cubic B-spline `Resample` streams too: each region is read off a window 32 voxels wider than its taps, and the
-prefilter forgets what lies past it. A value differs from the whole volume's by at most one float32 ulp, except a
-value under about 2^-25 of the volume's largest (an exact 0 against the last tail of a far peak), and a NaN reaches
-only the regions whose window holds it, where the whole volume spreads it everywhere. On the faces grid, where it
-clips to its input's range, that range is measured by slabs before the regions are read.
+A cubic B-spline `Resample` streams too. A value differs from the whole volume's by at most one float32 ulp,
+except a value under about 2^-25 of the volume's largest. A NaN reaches only the regions that read it, where
+the whole volume spreads it everywhere.
 
 ## Statistics
 
 `Normalize`, `Standardize` and other stages that need a figure of the whole volume (`Min`, `Max`, `Mean`,
 `Std`, or their `PerChannel` versions) read it from the stored case before streaming it. That figure is the
-stored volume's, so it is only valid when no stage before it changes the values: this is why `Clip` then
+stored volume's, so it is only valid when no stage before it changes the values. This is why `Clip` then
 `Standardize` needs a `Save` in between.
 
 ## Writing your own transform
@@ -420,10 +417,10 @@ borders. Without a declaration the transform takes the whole volume, which is al
 | a whole-volume statistic | `GLOBAL_STAT`, with `stat_keys` | nothing |
 | really the whole volume | nothing | nothing |
 
-A statistic none of these keys name (a noise estimate) needs no transform of its own:
+A statistic that `stat_keys` cannot name (a noise estimate) needs no transform of its own.
 `CaseStatistic: {statistic: model:NoiseSigma}` names a class with a `halo`, a `partial(block)` and a
-`finish(total)`. KonfAI folds the stored volume by bounded slabs, each read with `halo` neighbour voxels, sums the
-partials and hands on one channel holding `finish` of that sum.
+`finish(total)`. KonfAI reads the stored volume slab by slab, each with `halo` neighbour voxels, sums the
+partials, and passes on one channel holding `finish` of that sum.
 
 ## Python API
 

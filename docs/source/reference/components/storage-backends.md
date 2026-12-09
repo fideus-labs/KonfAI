@@ -27,9 +27,9 @@ A `.gz` on the format writes the files compressed: `./Predictions:mha.gz`. NIfTI
 (`CT.nii.gz`). MetaImage, NRRD and TIFF compress inside the file, which keeps its name (`CT.mha`) and reads
 back under `mha` too. Apart from `nii.gz`, a compressed file is written whole, not by region.
 
-A `.nii.gz`, a compressed MetaImage or a compressed NRRD cannot be read by region: the whole stream must be
-decoded from the start. So the first time a run reads a region of such a file, KonfAI decompresses it once into
-an uncompressed copy and reads every region from the copy. Values and geometry are unchanged.
+A `.nii.gz`, a compressed MetaImage or a compressed NRRD cannot be read by region. The first time a run reads a
+region of such a file, KonfAI decompresses it once into an uncompressed copy and reads every region from the
+copy. Values and geometry are unchanged.
 
 - **Where:** `~/.cache/konfai/decompressed/`, one folder per run. Set `KONFAI_DECOMPRESSED_DIRECTORY` to use
   another disk (avoid `/tmp` if it is in memory).
@@ -68,9 +68,9 @@ That bucket is public, hence `FSSPEC_S3_ANON=true`. Credentials use fsspec's and
 ## A manifest of explicit entries
 
 A `dataset_filenames` entry may name a YAML (or JSON) file instead of a directory. The file lists each case's
-groups and where their store is, a local path or a URI, so a store that cannot be laid out as
-`<root>/<case>/<group>` (one in object storage, files from several folders) still reads under the group the
-config names:
+groups and where their store is, as a local path or a URI. This lets a store that cannot be laid out as
+`<root>/<case>/<group>` (one in object storage, files from several folders) read under the group the config
+names:
 
 ```yaml
 Dataset:
@@ -140,8 +140,7 @@ like any image. `itktransform` names the backend: files are `.h5` or `.tfm`, nev
   `0`, `1` or no line are read as LPS. A file from 3D Slicer older than 4.11 writes `0` over RAS points: set
   its line to `RAS`.
 - A fiducial file is a group of its own. `CT.fcsv` beside `CT.mha`, or beside any other entry stored under
-  the same name, is refused with both files named, by the write that would put one beside the other and by
-  the read of a pair already there: store the points under their own group (`Prompts.fcsv`).
+  the same name, is refused on write and on read: store the points under their own group (`Prompts.fcsv`).
 
 ## DICOM series
 
@@ -185,20 +184,19 @@ patch, patch_attributes = dataset.read_data_slice(
 store's axes, shape, chunks, scale and levels without reading pixels.
 
 KonfAI writes NGFF 0.6 (zarr v3). Each level's scale and translation are the grid's axis-aligned view,
-which is all a scale/translation reader (a viewer, ngff-zarr) takes: a physical position needs the
-standard RFC-5 transformation, which adds the grid's rotation about the first level's origin: a rotation followed by a
-translation, or an affine for a reflection or a unit-scaled frame that cannot be represented as a pure
-rotation; an axis-aligned grid declares the identity. The physical axes carry RFC-4 LPS orientation. Reading resolves that mapping into KonfAI's internal
-`Origin`/`Spacing`/`Direction`; it does not resample the voxels. Crops and pyramid levels use the same
-mapping, including their offsets along rotated axes.
+which is all a scale/translation reader (a viewer, ngff-zarr) takes. A physical position also needs the
+standard RFC-5 transformation, which adds the grid's rotation; an axis-aligned grid declares the identity.
+The physical axes carry RFC-4 LPS orientation. Reading turns that mapping into
+`Origin`/`Spacing`/`Direction` without resampling the voxels, for crops and pyramid levels too.
 
-The grid is no longer written to the private `konfai` attributes; only the earlier rungs of the
-geometry stack stay there, what an inverse stage pops back to. Files that depend on that old
-representation must be rewritten from their source before use; the reader refuses them rather than
-silently losing their direction. Standard NGFF 0.4/0.5 scale/translation stores remain readable.
-A file with several competing physical mappings, or a nonlinear mapping of its image grid, is refused.
-Non-geometric attributes remain in the `konfai` namespace. A store written region by region is chunked like the regions the writer used,
-which depends on the machine's memory budget; the values do not.
+Standard NGFF 0.4/0.5 scale/translation stores remain readable. The reader refuses two kinds of store:
+
+- one with several competing physical mappings, or a nonlinear mapping of its image grid;
+- one from an earlier KonfAI, which kept the grid in the private `konfai` attributes: rewrite it from its
+  source.
+
+Non-geometric attributes remain in the `konfai` namespace. A store written region by region is chunked like
+the regions the writer used, which depends on the machine's memory budget; the values do not.
 
 ### Multiscale levels
 
@@ -217,9 +215,6 @@ So a label map keeps real labels at every level. An `int16` label map would be a
 KonfAI works in millimetres. A store that declares its unit (ExaSPIM volumes are in micrometres) is
 converted when read and written back in its own unit. A store without a unit is taken as millimetres, and
 KonfAI writes `millimeter` into the stores it creates.
-
-KonfAI uses `ngff-zarr` because it gives each pyramid level's scale and translation as numbers, which map
-directly onto the image geometry.
 
 ## Geometry
 

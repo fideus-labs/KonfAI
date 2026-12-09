@@ -1,22 +1,22 @@
 # Prepare a dataset
 
-The fourth workflow prepares data. It reads a dataset, runs a chain of
-transforms over it, and writes a dataset, and it is what you run before, or
-instead of, a training:
+The TRANSFORM workflow prepares data: it reads a dataset, runs a chain of
+transforms over it and writes a dataset. Run it before a training, or instead
+of one:
 
 ```bash
 konfai TRANSFORM --config Transform.yml --plan   # what it would do
 konfai TRANSFORM --config Transform.yml          # do it
 ```
 
-Same engine as the rest: the chain streams when it can, so a cohort larger than
-your RAM is a normal cohort. Same reflex too, plan before you run. A case whose
-output already exists is skipped, so an interrupted run resumes.
+It uses the same engine as the other workflows: the chain streams when it can,
+so a cohort larger than your RAM is a normal cohort. Plan before you run. A case
+whose output already exists is skipped, so an interrupted run resumes.
 
 ## Preprocess a cohort once
 
-The everyday use: bring a whole dataset onto one grid, in one pass, in a format
-that streams later.
+The everyday use is to bring a whole dataset onto one grid, in one pass, in a
+format that streams later.
 
 ```yaml
 Transformer:
@@ -91,8 +91,8 @@ flowchart LR
 
 ```
 
-A chain changes its cardinality at most once. Doing both, augmenting a cohort
-then folding it, is two runs, the second reading the first one's output.
+A chain changes its cardinality at most once. To augment a cohort and then fold
+it, use two runs: the second reads the first one's output.
 
 ```yaml
 transforms:
@@ -102,17 +102,17 @@ transforms:
   Write:  {dataset: ./Augmented:omezarr}
 ```
 
-Each draw is derived from the seed, the case's name and its rank among the
-chain's draws, so an image chain and its mask chain produce matching copies:
-copy `k` of the mask carries copy `k` of the image's rotation, and a case keeps
-its copies whatever subset of the cohort the run covers.
+An image chain and its mask chain produce matching copies: copy `k` of the mask
+carries copy `k` of the image's rotation. Each draw is derived from the seed,
+the case's name and its rank among the chain's draws, so a case keeps its
+copies whatever subset of the cohort the run covers.
 
 ## Write for another tool
 
 A `Write` names a format, and one of them is not an image. `:itktransform`
 stores a displacement field as an ITK transform file, which 3D Slicer and any
-ITK consumer open directly, written region by region so the field never has to
-fit in memory:
+ITK consumer open directly. It is written region by region, so the field never
+has to fit in memory:
 
 ```yaml
 transforms:
@@ -144,10 +144,15 @@ flowchart TB
 
 ```
 
-`SKIP`: already written, so the run resumes. `REDUCE`: the cohort is folded. `WHOLE-VOLUME`: a stage needs the
-whole volume, and the plan names it. `STREAM`: read and written region by region. `LOAD`: the format cannot
-read regions (GIPL, TIFF) and the case fits the budget, so it is read once. The run's log in `./Transforms/<name>/`
-holds the full plan.
+| Verdict | Meaning |
+| --- | --- |
+| `SKIP` | The output is already written, so the run resumes. |
+| `REDUCE` | The cohort is folded. |
+| `WHOLE-VOLUME` | A stage needs the whole volume, and the plan names it. |
+| `STREAM` | The case is read and written region by region. |
+| `LOAD` | The format cannot read regions (GIPL, TIFF) and the case fits the budget, so it is read once. |
+
+The run's log in `./Transforms/<name>/` holds the full plan.
 
 ## In Python
 
@@ -157,7 +162,7 @@ The same workflow is a function, and a chain is a list of stage objects:
 import konfai
 from konfai.data.transform import Reduce, Resample, Write
 
-konfai.transform("template", "./Cohorte:mha",
+konfai.transform("template", "./Cohort:mha",
     {"CT": {"CT": [Resample(reference="atlas_000", reference_group="CT"),
                    Reduce(operator="Median", output="template", grid="strict"),
                    Write(dataset="./Template:mha")]}})

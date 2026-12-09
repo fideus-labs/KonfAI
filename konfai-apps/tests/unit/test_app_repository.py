@@ -93,7 +93,11 @@ def test_the_outputs_of_a_prediction_config_that_includes_a_file_are_read_withou
     (tmp_path / "outputs.yml").write_text("Head:\n  OutputDataset:\n    group: Seg\n", encoding="utf-8")
     (tmp_path / "head.yml").write_text("OutputDataset:\n  group: Seg\n", encoding="utf-8")
     (tmp_path / "output.yml").write_text("group: Seg\n", encoding="utf-8")
-    for outputs in ("!include outputs.yml", "\n    Head: !include head.yml", "\n    Head:\n      OutputDataset: !include output.yml"):
+    for outputs in (
+        "!include outputs.yml",
+        "\n    Head: !include head.yml",
+        "\n    Head:\n      OutputDataset: !include output.yml",
+    ):
         config.write_text(f"Predictor:\n  Model: !include model.yml\n  outputs_dataset: {outputs}\n", encoding="utf-8")
         assert app_repository_module.written_outputs(config) == {"Seg": (str(Path("name", "Dataset")), "mha")}
 
@@ -302,6 +306,72 @@ def test_an_hf_catalogue_lists_every_app_of_the_hub_and_downloads_their_files_bu
     assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == ["CBCT", "MR"]
     assert sorted(app_repository_module.get_downloaded_apps_on_hf_repo("org/demo")) == ["CBCT", "MR"]
     assert (snapshot / "MR" / "app.json").is_file() and not (snapshot / "MR" / "model.safetensors").exists()
+
+
+def test_a_repository_that_moved_is_read_again_and_keeps_the_checkpoints_it_did_not_change(hub) -> None:
+    """Only the manifests changed: the list follows them, and an app that ran offline keeps its checkpoint."""
+    files = ["CT/app.json", "CT/model.safetensors", "CT/small.pt", "MR/app.json", "MR/model.safetensors"]
+    old = _demo_hub(hub, files, ["CT/app.json", "MR/app.json"])
+    for app in ("CT", "MR"):
+        blob = old.parents[1] / "blobs" / f"sha-{app}"
+        blob.parent.mkdir(exist_ok=True)
+        blob.write_text("x", encoding="utf-8")
+        (old / app / "model.safetensors").symlink_to(blob)
+        (hub.root / "org/demo" / app / "app.json").write_text('{"legacy": true}', encoding="utf-8")
+    (old.parents[1] / "blobs" / "CT-small.pt").write_text("x", encoding="utf-8")  # held by git, not by LFS
+    hub.COMMIT = "4567cdef"
+    hub.sha256 = {"CT/model.safetensors": "sha-CT", "MR/model.safetensors": "another"}
+
+    assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == []
+    new = old.parent / "4567cdef"
+    assert (new / "CT" / "model.safetensors").exists() and (new / "CT" / "small.pt").exists()
+    assert not (new / "MR" / "model.safetensors").exists()
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_a_legacy_app_is_no_longer_listed_and_still_resolves(
+    monkeypatch: pytest.MonkeyPatch, hub, offline: bool
+) -> None:
+    snapshot = _demo_hub(hub, _HUB_FILES, [])
+    assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == ["CBCT", "MR"]  # fills the cache
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_OFFLINE", offline)
+    (snapshot / "CBCT" / "app.json").write_text('{"legacy": true}', encoding="utf-8")
+
+    assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == ["MR"]
+    assert sorted(app_repository_module.get_downloaded_apps_on_hf_repo("org/demo")) == ["CBCT", "MR"]
+
+
+@pytest.mark.parametrize(
+    "readme, card",
+    [
+        (
+            "---\ntitle: Demo\nshort_description: 3 apps\ntags: [ct]\n---\n# Demo",
+            {"title": "Demo", "short_description": "3 apps"},
+        ),
+        ("# No front matter", {}),
+        ("---\ntitle: [\n---\n", {}),
+        ("---\njust text\n---\n", {}),
+    ],
+)
+def test_the_card_of_an_hf_repository_is_its_readmes_front_matter(hub, readme: str, card: dict[str, str]) -> None:
+    snapshot = _demo_hub(hub, ["CBCT/app.json"], ["CBCT/app.json"])
+    assert app_repository_module.get_card_of_hf_repo("org/demo") == {}
+    (snapshot / "README.md").write_text(readme, encoding="utf-8")
+    assert app_repository_module.get_card_of_hf_repo("org/demo") == card
+
+
+def test_the_previews_of_an_app_are_the_pictures_its_folder_ships(tmp_path: Path) -> None:
+    app = tmp_path / "CT"
+    app.mkdir()
+    (app / "app.json").write_text(_DEMO_APP_JSON, encoding="utf-8")
+    assert app_repository_module.LocalAppRepositoryFromDirectory(tmp_path, "CT").get_previews() == {}
+    for name in ("preview.png", "preview.webp", "preview_input.png", "preview.txt"):
+        (app / name).write_bytes(b"")
+    previews = app_repository_module.LocalAppRepositoryFromDirectory(tmp_path, "CT").get_previews()
+    assert {name: path.name for name, path in previews.items()} == {
+        "preview": "preview.webp",
+        "preview_input": "preview_input.png",
+    }
 
 
 def test_offline_an_hf_catalogue_lists_what_the_cache_holds(monkeypatch: pytest.MonkeyPatch, hub) -> None:

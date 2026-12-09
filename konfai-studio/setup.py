@@ -62,7 +62,9 @@ setup(
         "uvicorn[standard]>=0.29",  # [standard] pulls websockets -- the integrated terminal socket
         "fastmcp>=2.4",
         _sibling("konfai-mcp", _version),
-        "claude-agent-sdk>=0.2",  # default brain: the Claude Code subscription
+        # default brain: the Claude Code subscription. 0.2.140 is the first release that runs beside MCP SDK v2,
+        # which konfai-mcp installs; pip leaves an older one in place on upgrade, and its tools then fail.
+        "claude-agent-sdk>=0.2.140",
         "pywinpty>=2.0; sys_platform == 'win32'",  # Windows ConPTY for the terminal (POSIX uses pty)
     ]
 )

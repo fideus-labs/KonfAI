@@ -32,3 +32,6 @@ konfai-mcp/tests/fixtures/
 
 # A perf baseline belongs to the machine that took it: kept there, never committed
 benchmarks/perf/baselines/
+
+# The site's recorded demonstration of Studio: built by `npm run build:demo`, deployed by the site workflow
+site/demo/

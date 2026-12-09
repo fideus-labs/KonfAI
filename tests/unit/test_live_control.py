@@ -17,8 +17,10 @@
 """The live-control channel yields each new revision's tunables exactly once, and never crashes on junk."""
 
 import json
+import os
 from pathlib import Path
 
+import psutil
 from konfai.utils.live_control import LiveControl
 
 
@@ -57,6 +59,39 @@ def test_a_stale_or_equal_revision_is_ignored(tmp_path: Path) -> None:
     _write(control, {"revision": 2, "it_validation": 9})  # lower than last seen
 
     assert live.take() is None
+
+
+def test_a_request_written_before_the_run_started_is_not_taken(tmp_path: Path) -> None:
+    control = tmp_path / "control.json"
+    _write(control, {"revision": 4, "stop_after_epoch": True})  # sent to the run a RESUME continues
+    os.utime(control, (1, 1))
+
+    live = LiveControl(control)
+
+    assert live.take() is None
+    _write(control, {"revision": 5, "lr": 1e-4})
+    assert live.take() == {"lr": 1e-4}
+    assert live.revision == 5
+
+
+def test_a_request_written_while_the_run_was_starting_is_taken_at_the_first_poll(tmp_path: Path) -> None:
+    control = tmp_path / "control.json"
+    _write(control, {"revision": 4, "lr": 1e-4})  # after this process started, before its trainer was built
+
+    live = LiveControl(control)
+
+    assert live.take() == {"lr": 1e-4}
+    assert live.take() is None
+
+
+def test_a_rank_spawned_after_a_request_still_takes_it(tmp_path: Path, monkeypatch) -> None:
+    control = tmp_path / "control.json"
+    _write(control, {"revision": 4, "lr": 1e-4})  # after the job started, before this rank was spawned
+    created = psutil.Process().create_time()
+    os.utime(control, (created - 5, created - 5))
+    monkeypatch.setenv("KONFAI_JOB_STARTED", str(created - 10))
+
+    assert LiveControl(control).take() == {"lr": 1e-4}
 
 
 def test_malformed_or_non_dict_content_is_nothing_pending(tmp_path: Path) -> None:

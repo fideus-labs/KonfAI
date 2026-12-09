@@ -1,0 +1,59 @@
+data: {"type": "job", "run": "app_total", "kind": "prediction", "status": "done", "console_reset": true, "error": null, "diagnosis": null}
+
+data: {"type": "log", "line": "[KonfAI-Apps] Evaluation.yml is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] Prediction.yml is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] app.json is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] icon.png is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] model.py is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] requirements.txt is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] web/evaluation.json is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] web/konfai_edge.js is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] web/konfai_edge_bg.wasm.gz is ready."}
+
+data: {"type": "log", "line": "[KonfAI-Apps] web/prediction.json is ready."}
+
+data: {"type": "log", "line": "Fetching 11 files:   0%|          | 0/11 [00:00<?, ?it/s]"}
+
+data: {"type": "log", "line": "Fetching 11 files: 100%|##########| 11/11 [00:00<00:00, 953.17it/s]"}
+
+data: {"type": "log", "line": "[KonfAI] Running on cuda:0"}
+
+data: {"type": "log", "line": "Scanning Prediction: CPU (17.50 %):   0%|          | 0/1 [00:00<?, ?it/s]"}
+
+data: {"type": "log", "line": "Scanning Prediction: CPU (25.00 %): 100%|##########| 1/1 [00:00<00:00, 721.04it/s]"}
+
+data: {"type": "log", "line": "Prediction : GPU([0]) Memory GPU (0.94G (3.67 %)) | Memory (57.74G (47.00 %)):  12% 1/8 [00:00<00:05,  1.33it/s]"}
+
+data: {"type": "log", "line": "[KonfAI] VRAM: measured batch 4 patches."}
+
+data: {"type": "log", "line": "Prediction : GPU([0]) Memory GPU (3.05G (11.88 %)) | Memory (58.23G (47.40 %)):  88% 7/8 [00:02<00:00,  3.66it/s]"}
+
+data: {"type": "log", "line": "Prediction : GPU([0]) Memory GPU (3.05G (11.88 %)) | Memory (58.23G (47.40 %)): 100% 8/8 [00:02<00:00,  3.34it/s]"}
+
+data: {"type": "log", "line": "[KonfAI] prediction 2.4 s = fetch 0.1 + forward 1.9 + blend 0.3 + finalize(stream) 0.1 + finalize(case) 0.0 + drain 0.0 + other 0.0 | writer 0.0 s, waited on 0.0 s"}
+
+data: {"type": "log", "line": "[KonfAI-Apps] P000: /home/demo/KonfAI_Workspaces/sessions/experiment-1/AppOutputs/app_total-e212248e/TotalSegmentator/Output/P000/Output.mha"}
+
+data: {"type": "run", "run": "TotalSegmentator", "kind": "prediction", "status": "done", "base": "AppOutputs/app_total-e212248e/TotalSegmentator", "data": "AppOutputs/app_total-e212248e/TotalSegmentator/Output", "outputs": []}
+
+data: {"type": "status", "run": "TotalSegmentator", "kind": "prediction", "status": "done"}
+
+data: {"at": 1796579899333, "type": "progress", "run": "TotalSegmentator", "kind": "prediction", "stage": "scanning", "label": "Scanning Prediction", "progress": {"percent": 100.0, "step": 1, "total": 1, "elapsed": "00:00", "remaining": "00:00", "rate": 780.77, "rate_unit": "it/s"}, "cpu_percent": 25.0}
+
+data: {"at": 1796579899333, "type": "progress", "run": "TotalSegmentator", "kind": "prediction", "stage": "scanning", "label": "Scanning Prediction", "progress": {"percent": 100.0, "step": 1, "total": 1, "elapsed": "00:00", "remaining": "00:00", "rate": 721.04, "rate_unit": "it/s"}, "cpu_percent": 25.0}
+
+data: {"at": 1796579899333, "type": "progress", "run": "TotalSegmentator", "kind": "prediction", "stage": "prediction", "label": "Prediction", "progress": {"percent": 12.0, "step": 1, "total": 8, "elapsed": "00:00", "remaining": "00:05", "rate": 1.33, "rate_unit": "it/s"}, "memory_gpu_gb": 0.94, "memory_gpu_percent": 3.67, "memory_gb": 57.74, "memory_percent": 47.0}
+
+data: {"at": 1796579899333, "type": "progress", "run": "TotalSegmentator", "kind": "prediction", "stage": "prediction", "label": "Prediction", "progress": {"percent": 38.0, "step": 3, "total": 8, "elapsed": "00:01", "remaining": "00:01", "rate": 2.81, "rate_unit": "it/s"}, "memory_gpu_gb": 3.05, "memory_gpu_percent": 11.88, "memory_gb": 58.23, "memory_percent": 47.4}
+
+data: {"at": 1796579899333, "type": "progress", "run": "TotalSegmentator", "kind": "prediction", "stage": "prediction", "label": "Prediction", "progress": {"percent": 88.0, "step": 7, "total": 8, "elapsed": "00:02", "remaining": "00:00", "rate": 3.66, "rate_unit": "it/s"}, "memory_gpu_gb": 3.05, "memory_gpu_percent": 11.88, "memory_gb": 58.23, "memory_percent": 47.4}
+
+data: {"at": 1796579899333, "type": "progress", "run": "TotalSegmentator", "kind": "prediction", "stage": "prediction", "label": "Prediction", "progress": {"percent": 100.0, "step": 8, "total": 8, "elapsed": "00:02", "remaining": "00:00", "rate": 3.34, "rate_unit": "it/s"}, "memory_gpu_gb": 3.05, "memory_gpu_percent": 11.88, "memory_gb": 58.23, "memory_percent": 47.4}
