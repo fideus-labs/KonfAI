@@ -17,11 +17,11 @@
 
 """Registration as a KonfAI model: the config -> elastix parameter-map mapping + the ``add_module`` graph.
 
-``RegistrationNet`` wires ``ElastixRegistration`` (fixed = branch 0, moving = branch 1, fixed/moving masks =
-2/3) and emits its ``DisplacementField`` on the fixed grid. This module owns the MAPPING: the IMPACT models
-(``models``, or ``levels`` one per resolution, the schema every engine shares, see ``impact_loss``) turned into
-IMPACT parameter-map lines. The elastix RUNTIME (binary install, model download, subprocess, progress) lives in
-``elastix_engine.py`` and is imported only when the graph is built.
+``RegistrationNet`` wires ``ElastixEngine`` through ``EngineRegistration`` (fixed = branch 0, moving = branch 1,
+fixed/moving masks = 2/3) and emits its ``DisplacementField`` on the fixed grid. This module owns the MAPPING: the
+IMPACT models (``models``, or ``levels`` one per resolution, the schema every engine shares, see ``impact_loss``)
+turned into IMPACT parameter-map lines. The elastix RUNTIME (binary install, model download, subprocess, progress)
+lives in ``elastix_engine.py`` and is imported only when the graph is built.
 
 A UI reads the tuning knobs straight from the TYPES below: ``Literal`` (a fixed set),
 ``Annotated[.., Range]`` (numeric bounds), ``Annotated[str, Choices(...)]`` (a resolver the app owns).

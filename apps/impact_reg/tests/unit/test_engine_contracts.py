@@ -604,6 +604,21 @@ def test_fireants_sampled_static_reads_a_share_of_the_voxels(tmp_path: Path) -> 
     assert 0 < int((moved.grad.abs().sum(1) > 0).sum()) <= round(0.01 * 20**3)
 
 
+def test_a_piece_drawing_less_than_a_point_weighs_as_its_voxels(tmp_path: Path) -> None:
+    # A piece of the level weighed by its voxels draws a quarter of a point on average: its draws, empty most of the
+    # time, average the uniform difference of 1 as one piece of the whole level would.
+    from impact_reg_konfai.models.fireants import ImpactFeatureLoss, ModelSpec
+
+    loss = ImpactFeatureLoss(
+        [[ModelSpec(ref=_local_model(tmp_path))]], "Static", False, 5, 0, 0, False, voxel_sampling=0.25 / 8**3
+    )
+    loss._channels = [[2]]
+    moved = torch.rand(1, 2, 8, 8, 8)
+    with torch.no_grad():
+        mean = sum(float(loss(moved, moved + 1.0)) for _ in range(2000)) / 2000
+    assert mean == pytest.approx(1.0, abs=0.15)
+
+
 def test_fireants_voxel_sampling_reaches_the_engine_and_is_refused_where_meaningless(tmp_path: Path) -> None:
     # Dropped at RegistrationNet, the loss would read every voxel. A share out of (0, 1], an LNCC on drawn points and
     # a Jacobian patch that cannot be sized (a local model has no registry FOV) are refused before the run.
