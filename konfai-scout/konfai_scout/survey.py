@@ -175,7 +175,15 @@ def _segmentation(r: Renderer) -> list[Found]:
         k: [] for k in ("component", "cavity", "edgeless", "offset", "steps")
     }
     planes = {plane_axis(grid, plane): plane for plane in PLANES}
-    for label, (start, stop) in _extents(r.volume("prediction"), size).items():
+    extents = _extents(r.volume("prediction"), size)
+    whole = tuple(slice(0, n) for n in size)
+    reason = "holds no voxel: the prediction leaves the structure out entirely; a note boxes where it should lie"
+    empty = [  # a structure asked for and absent leaves no border to survey (a reference's disagreement places it)
+        ("empty_label", whole, f"{name} {reason}")
+        for label, name in (case.labels or {}).items()
+        if int(label) and int(label) not in extents  # 0 is the background, named or not
+    ]
+    for label, (start, stop) in extents.items():
         name = case.labels.get(label, f"label {label}") if case.labels else f"label {label}"
         lo, hi = _zyx(np.maximum(start - margin, 0)), _zyx(np.minimum(stop + margin, size))
         if np.prod(np.subtract(hi, lo)) > LARGEST:
@@ -193,7 +201,7 @@ def _segmentation(r: Renderer) -> list[Found]:
             kinds[kind] += [(score, (k, _offset(w, lo), why)) for score, (k, w, why) in leads]
     ranked = [[f for _, f in sorted(leads, key=lambda c: -c[0])] for leads in kinds.values()]
     if truth is None:
-        return _in_turn(ranked)
+        return (empty + _in_turn(ranked))[:MAX_LEADS]
     # with a reference, its disagreements are where an error lies, of one side or the other: they come first
     prediction = r.volume("prediction").region((0, 0, 0), size)[0]
     found = _disagreement(prediction, truth, case.labels or {}, spacing)[: MAX_LEADS - 2]

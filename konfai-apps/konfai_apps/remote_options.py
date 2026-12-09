@@ -1,4 +1,4 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -32,7 +32,8 @@ REMOTE_OPTION_FIELDS: dict[str, tuple[str, ...]] = {
     "infer": ("patch_size", "max_voxels", "batch_size", "config_overrides"),
     "evaluate": (),
     "uncertainty": (),
-    "pipeline": ("patch_size", "max_voxels", "batch_size", "config_overrides"),
+    "inspect": ("provider", "depth", "labels"),
+    "pipeline": ("patch_size", "max_voxels", "batch_size", "config_overrides", "inspect"),
     "fine_tune": ("batch_size", "config_overrides"),
 }
 
@@ -48,6 +49,13 @@ def _is_override(value: Any) -> bool:
         isinstance(value, str) and "=" in value and not value.startswith("-") and value.split("=", 1)[0].strip() != ""
     )
 
+
+def _stays_on_the_server(value: Any) -> bool:
+    # who reads an inspection on a server: KonfAI Scout's own model or its heuristic, never an account of the server's
+    return value in ("scout", "mock")
+
+
+_STAYS = "'scout' or 'mock', what stays on the server: a cloud model reads from the client's machine, without --host"
 
 # Field -> (validator, expected shape for the 422 detail, JSON value -> CLI args).
 _OPTION_FIELDS: dict[str, tuple[Callable[[Any], bool], str, Callable[[Any], list[str]]]] = {
@@ -71,6 +79,14 @@ _OPTION_FIELDS: dict[str, tuple[Callable[[Any], bool], str, Callable[[Any], list
         "a non-empty list of 'NAME=VALUE' strings",
         lambda v: [arg for override in v for arg in ("--set", override)],
     ),
+    "provider": (_stays_on_the_server, _STAYS, lambda v: ["--provider", v]),
+    "inspect": (_stays_on_the_server, _STAYS, lambda v: ["--inspect", v]),
+    "depth": (
+        lambda v: v in ("quick", "standard", "deep"),
+        "'quick', 'standard' or 'deep'",
+        lambda v: ["--depth", v],
+    ),
+    "labels": (_is_override, "the labels' names, 'ID=NAME,...'", lambda v: ["--labels", v]),
 }
 
 

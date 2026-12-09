@@ -17,7 +17,8 @@ pip install "konfai-scout[anthropic]"     # Claude, with an Anthropic API key
 ```
 
 Other models: `[openai]` for GPT or a local model behind an OpenAI-compatible server (vLLM, Ollama),
-`[claude-code]` or `[codex]` to use your Claude Code or ChatGPT login without an API key.
+`[claude-code]` or `[codex]` to use your Claude Code or ChatGPT login without an API key. `--provider scout` reads
+with Scout's own model, on your machine: no image leaves it ([below](#scouts-own-model)).
 
 ## Inspect a case
 
@@ -72,6 +73,19 @@ konfai-scout inspect --task synthesis --name ct01 \
 - `--allow-cloud-images`: required to send images of the case to a cloud model. A local server (`--base-url
   http://localhost:11434/v1`) needs none.
 - `--provider mock`: the whole loop with a heuristic model, no API at all.
+
+## Scout's own model
+
+`--provider scout` reads with [VBoussot/Scout](https://huggingface.co/VBoussot/Scout), a Qwen3.5-9B tuned to drive
+Scout, served on your machine by vLLM as it was measured. It takes `konfai-scout[scout]`, a GPU of 24 GB, Linux,
+and `vllm` on the `PATH` (`uv tool install vllm==0.33.0`, an environment of its own); the first inspection of a run
+starts it (minutes, and the download of the model once). Its model card says what it finds and what it misses.
+
+## On a result of a KonfAI app
+
+`konfai-apps inspect APP -i image -i segmentation [--gt reference] -o out --gpu 0` runs the same inspection on a
+result of an app, beside `eval` and `uncertainty`, in 3D Slicer too: the app says the task and what its labels are
+called ([integrations](docs/integrations.md#konfai-apps)).
 
 ## From Python
 

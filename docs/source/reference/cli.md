@@ -29,7 +29,7 @@ leaves the file as you wrote it ({doc}`../config_guide/index`).
 | --- | --- |
 | `-c`, `--config` | The YAML file. |
 | `-y`, `--overwrite` | Overwrite existing outputs without asking. Under `TRANSFORM` and `PREDICTION`, recompute cases that are already written. Without it, `PREDICTION` skips them, and refuses a `Prediction.yml` or checkpoints other than the ones they were written with. |
-| `--gpu` | GPU ids (`--gpu 0 1`). Without it, the run is on the CPU. |
+| `--gpu` | GPU ids (`--gpu 0 1`), which need a torch built for the GPU (CUDA or ROCm). Without it, the run is on the CPU. |
 | `--cpu` | Number of CPU processes when no `--gpu` is given. Under `TRANSFORM`, the number of processes sharing the cases. |
 | `-q`, `--quiet` | Less console output. |
 | `-tb`, `--tensorboard` | Start TensorBoard on `127.0.0.1` (needs the `tensorboard` extra). Not for `EVALUATION` or `TRANSFORM`. |
@@ -108,13 +108,14 @@ Runs a packaged app ({doc}`../usage/apps`).
 | `infer` | run inference |
 | `eval` | evaluate against a ground truth |
 | `uncertainty` | estimate uncertainty |
-| `pipeline` | inference, evaluation, and optionally uncertainty; `--gt` is required |
+| `inspect` | have KonfAI Scout look at a result and report what is wrong, and where |
+| `pipeline` | inference, evaluation, and optionally uncertainty and inspection; `--gt` is required |
 | `fine-tune` | fine-tune the app on a dataset |
 | `bundle` | build an app bundle, optionally with an ONNX model |
 | `download` | download an app's files for offline use |
 | `publish` | upload a local app folder to a Hugging Face repository |
 
-Options shared by `infer`, `eval`, `uncertainty`, `pipeline` and `fine-tune`:
+Options shared by `infer`, `eval`, `uncertainty`, `inspect`, `pipeline` and `fine-tune`:
 
 | Option | Meaning |
 | --- | --- |
@@ -137,7 +138,8 @@ Per command:
 | `infer` | `--ensemble` or `--ensemble-models`, `--tta`, `-uncertainty`, `--prediction-file`, `--dense-transforms` |
 | `eval` | `--gt` (left out for a measure of the prediction alone), `--mask`, `--evaluation-file` |
 | `uncertainty` | `--uncertainty-file` |
-| `pipeline` | those of `infer`, `eval` and `uncertainty` |
+| `inspect` | `--gt` (the reference, when there is one), `--mask`, `--provider` (who reads; `scout` by default), `--model`, `--base-url`, `--depth`, `--labels` (the labels' names, when not the app's), `--allow-cloud-images` |
+| `pipeline` | those of `infer`, `eval` and `uncertainty`; `--inspect PROVIDER` to also have each result inspected, `--allow-cloud-images` |
 | `fine-tune` | `name`, `-d/--dataset`, `--models` (which checkpoints), `--epochs`, `--it-validation`, `--lr`, `--batch-size`, `--config` |
 
 `bundle NAME` takes `--out`, `--app-json`, `--config` and `--checkpoint` (none for an app without weights). `download APP [FILES…]` takes

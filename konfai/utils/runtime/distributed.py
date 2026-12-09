@@ -1,4 +1,5 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2025-2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -44,19 +45,15 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 from torch.utils.data import DataLoader
 
-try:
+with suppress(ImportError):
     import pynvml
-
-    _PYNVML_AVAILABLE = True
-except ImportError:
-    _PYNVML_AVAILABLE = False
 from konfai import (
     cuda_visible_devices,
 )
 from konfai.utils.budget import MemoryBudget, available_cpus, node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import StartupClock, restart_startup_clock, startup_clock
 from konfai.utils.errors import ConfigError, KonfAIError
-from konfai.utils.runtime.environment import ClusterKwargs
+from konfai.utils.runtime.environment import ClusterKwargs, nvml_ready
 from konfai.utils.runtime.logging import Log, TensorBoard
 from konfai.utils.utils import env_flag
 
@@ -321,7 +318,7 @@ class DistributedObject(ABC):
 
         # The launcher's scope when it has one; a cluster task has none, and scopes its loader workers here.
         with run_scope(), Log(self.name, global_rank):
-            if torch.cuda.is_available() and _PYNVML_AVAILABLE:
+            if nvml_ready():
                 pynvml.nvmlInit()
             if self.run_seed is not None:
                 seed_all((self.run_seed * world_size + global_rank) % 2**32)
@@ -339,7 +336,7 @@ class DistributedObject(ABC):
                 self.run_process(world_size, global_rank, local_rank, dataloaders)
             finally:
                 cleanup()
-                if torch.cuda.is_available() and _PYNVML_AVAILABLE:
+                if nvml_ready():
                     pynvml.nvmlShutdown()
 
 
@@ -469,6 +466,13 @@ def execute_distributed_object(
     cpu_workers = 1 if cpu is None else int(cpu)
     if cpu_workers < 1:
         raise ConfigError(f"cpu={cpu!r} is not a rank count.", "Pass cpu=1 or more (the CLI refuses it the same way).")
+    if gpu_ids and torch.version.cuda is None and torch.version.hip is None:
+        raise ConfigError(
+            f"GPU {gpu_ids} was asked for, and this torch ({torch.__version__}) is built without CUDA.",
+            "Replace it with a CUDA build (PyPI's Windows wheel has none:"
+            " pip install --force-reinstall torch --index-url https://download.pytorch.org/whl/cu128),"
+            " or run on CPU without --gpu.",
+        )
     if tensorboard and shutil.which("tensorboard") is None:
         raise ConfigError(
             "TensorBoard was asked for (-tb), and no 'tensorboard' executable is on PATH.",

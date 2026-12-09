@@ -1,4 +1,5 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2025-2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -177,6 +178,8 @@ def test_execute_distributed_object_sets_shared_master_port_without_forcing_laun
     monkeypatch.setattr("konfai.utils.runtime.distributed.Log", DummyContext)
     monkeypatch.setattr("konfai.utils.runtime.distributed.TensorBoard", DummyContext)
     monkeypatch.setattr("konfai.utils.runtime.distributed.mp.spawn", fake_spawn)
+    # A GPU run needs a CUDA build of torch, which the CI's CPU wheel is not.
+    monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
 
     execute_distributed_object(DummyDistributed(), gpu=[0, 1], cpu=1, quiet=True)
 
@@ -227,6 +230,7 @@ def test_cluster_kwargs_route_the_run_through_submitit_instead_of_spawning(
     monkeypatch.setattr("konfai.utils.runtime.distributed.Log", DummyContext)
     monkeypatch.setattr("konfai.utils.runtime.distributed.TensorBoard", DummyContext)
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=DummyExecutor))
+    monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
 
     cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 1, "time_limit": 60}
     execute_distributed_object(DummyDistributed(), gpu=[0], cpu=1, quiet=True, cluster_kwargs=cluster_kwargs)
@@ -932,6 +936,7 @@ def _execute_counting(
     monkeypatch.setattr(rt_dist, "Log", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(rt_dist, "TensorBoard", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(rt_dist.mp, "spawn", lambda obj, nprocs=1, **k: spawned.append(nprocs))
+    monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
     if inline is None:
         monkeypatch.delenv("KONFAI_INLINE_SINGLE_RANK", raising=False)
     else:
@@ -1431,6 +1436,25 @@ def test_tensorboard_without_its_executable_is_refused_before_the_setup(monkeypa
     assert set_up == []
 
 
+def test_a_gpu_run_on_a_torch_built_without_cuda_is_refused_before_the_setup(monkeypatch) -> None:
+    """--gpu needs a torch built with CUDA: without one the run is refused, with the build to install, before the
+    workflow's setup loads anything."""
+    set_up: list[int] = []
+
+    class Workflow(rt_dist.DistributedObject):
+        def setup(self, world_size: int) -> None:
+            set_up.append(world_size)
+
+        def run_process(self, world_size, global_rank, local_rank, dataloaders) -> None:
+            pass
+
+    monkeypatch.setattr(rt_dist.torch.version, "cuda", None)
+    monkeypatch.setattr(rt_dist.torch.version, "hip", None)
+    with pytest.raises(ConfigError, match="built without CUDA"):
+        rt_dist.execute_distributed_object(Workflow("no-cuda"), gpu=[0], quiet=True)
+    assert set_up == []
+
+
 @pytest.mark.parametrize(
     ("host", "bound", "shown"),
     [
@@ -1522,3 +1546,10 @@ def test_a_temporary_directory_too_long_for_a_socket_is_reached_through_a_short_
     assert os.environ["TMPDIR"] == str(long_dir) and os.path.exists(short)
     with short_socket_tmpdir():
         assert os.environ["TMPDIR"] == short
+
+
+def test_minimal_log_answers_a_library_that_asks_whether_it_is_a_terminal() -> None:
+    # A server started inside an app's workflow (uvicorn, through a tool an app serves) configures its log
+    # formatter from sys.stdout.isatty(): the capture answers, where the missing method stopped the server.
+    with rt_logg.MinimalLog(rank=0):
+        assert sys.stdout.isatty() is False

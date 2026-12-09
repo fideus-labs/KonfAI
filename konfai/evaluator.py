@@ -1,4 +1,5 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2025-2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -491,9 +492,9 @@ class Evaluator(DistributedObject):
 
     def _voxelwise_pairs(self, tensors: dict[str, torch.Tensor]) -> dict[tuple[str, str], list[str]]:
         """Each output and target group a metric compares voxel to voxel, with those metrics' names. A metric
-        reading the geometry or taking a target on any grid is left out, and so is one resampling a target of
-        another shape, and a pair that is not two images (landmarks, a transform, a label): fewer than two
-        spatial axes."""
+        reading the geometry (unless it declares ``voxelwise_targets``: a mask it lays on the output's voxels) or
+        taking a target on any grid is left out, and so is one resampling a target of another shape, and a pair
+        that is not two images (landmarks, a transform, a label): fewer than two spatial axes."""
         pairs: dict[tuple[str, str], list[str]] = {}
         for output_group, targets in self.metrics.items():
             for target_group, criterions in targets.items():
@@ -505,7 +506,7 @@ class Evaluator(DistributedObject):
                     voxelwise = [
                         metric.get_name()
                         for metric in criterions
-                        if not getattr(metric, "accepts_attributes", False)
+                        if getattr(metric, "voxelwise_targets", not getattr(metric, "accepts_attributes", False))
                         and not getattr(metric, "any_target_grid", False)
                         and (same_shape or not getattr(metric, "resamples_target", False))
                     ]

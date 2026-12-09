@@ -90,6 +90,15 @@ class Provider(Protocol):
     def sdk_version(self) -> str: ...
 
 
+def free_port() -> int:
+    """A port of this machine nothing listens on, for a server a provider starts."""
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def is_loopback(base_url: str | None) -> bool:
     """A server on this machine: images handed to it stay here."""
     if not base_url:

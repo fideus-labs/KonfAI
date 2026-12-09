@@ -1,4 +1,5 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2025-2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -310,6 +311,11 @@ class MinimalLog:
             self._stdout_bak.flush()
         except (BrokenPipeError, ValueError):
             pass
+
+    def isatty(self) -> bool:
+        """Never a terminal to whoever writes here: what is mirrored is folded for a log. A library that asks its
+        stream (a server's log formatter choosing its colours) is answered, where the missing method raised."""
+        return False
 
     def _mirror_take_pending(self, exclude: str | None = None) -> str:
         """The withheld frames as mirror-ready lines, cleared; ``exclude`` skips the bar being emitted."""

@@ -1,4 +1,5 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2025-2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -841,6 +842,23 @@ class KonfAIAppClient(AbstractKonfAIApp):
         pass
 
     @run_remote_job
+    def inspect(
+        self,
+        inputs: list[list[Path | str]],
+        gt: list[list[Path | str]] | None = None,
+        output: Path = Path("./Output/"),
+        mask: list[list[Path | str]] | None = None,
+        provider: str = "scout",
+        depth: str = "standard",
+        labels: str | None = None,
+        gpu: list[int] = [],
+        cpu: int | None = None,
+        quiet: bool = False,
+    ) -> None:
+        """A server reads with what stays on it (``provider``: ``scout`` or ``mock``); a cloud model reads from the
+        client's machine, under its own login."""
+
+    @run_remote_job
     def pipeline(
         self,
         inputs: list[list[Path | str]],
@@ -859,6 +877,7 @@ class KonfAIAppClient(AbstractKonfAIApp):
         evaluation_file: str = "Evaluation.yml",
         uncertainty: bool = True,
         uncertainty_file: str = "Uncertainty.yml",
+        inspect: str | None = None,
         gpu: list[int] = [],
         cpu: int | None = None,
         quiet: bool = False,
@@ -1837,6 +1856,110 @@ class KonfAIApp(AbstractKonfAIApp):
         evaluate(True, gpu, cpu, quiet, False, Path(uncertainty_file).resolve(), result_dir)
         self._collect_result(output, tmp_dir, "Uncertainties")
 
+    @run_distributed_app
+    def inspect(
+        self,
+        inputs: list[list[Path | str]],
+        gt: list[list[Path | str]] | None = None,
+        output: Path = Path("./Output/"),
+        mask: list[list[Path | str]] | None = None,
+        provider: str = "scout",
+        model: str | None = None,
+        base_url: str | None = None,
+        depth: str = "standard",
+        allow_cloud_images: bool = False,
+        labels: str | None = None,
+        gpu: list[int] | None = None,
+        cpu: int | None = None,
+        quiet: bool = False,
+        tmp_dir: Path | None = None,
+    ) -> None:
+        """
+        Have KonfAI Scout look at results of this app as a reader does at a viewer, and write a report a case:
+        ``<output>/<case>/report.md`` and ``report.json`` (the verdict, each error with its box in millimetres) and
+        the views it looked at.
+
+        ``inputs`` are what the app read, in its order, then what it wrote (``-i image -i segmentation``); ``gt``
+        the reference, when there is one (a registration's landmarks too, as fiducial files): what the result gets
+        wrong is then measured against it, within ``mask`` when one is given. The app says the
+        rest: its task, and what its labels are called, unless ``labels`` names them (``1=liver,2=spleen``: a
+        result rewritten in other ids, a benchmark's own). ``provider`` is who reads: Scout's own model on this machine
+        (``scout``), a model of the user's (``codex``, ``claude-code``, ``anthropic``, ``openai`` with ``model``
+        and ``base_url``), which is sent views of the case and only under ``allow_cloud_images``, or a heuristic
+        (``mock``).
+        """
+        try:
+            import konfai_scout
+            from konfai_scout.case import run_roles
+        except ImportError as error:
+            raise AppRepositoryError(
+                "Inspecting a result takes KonfAI Scout, which is not installed.", "pip install 'konfai-scout[scout]'"
+            ) from error
+        task = self.app_repository.get_task()
+        if task not in konfai_scout.case.TASKS:
+            raise AppRepositoryError(
+                f"App '{self.app_repository.get_name()}' declares the task {task!r}, which Scout does not inspect.",
+                f"Scout inspects a {', a '.join(konfai_scout.case.TASKS)}: the `task` of the app's app.json.",
+            )
+        given = [*inputs, *(gt or []), *(mask or [])[:1]]
+        units = [[source for source, _ in self._list_input_units(group)] for group in given]
+        if remote := next((str(source) for group in units for source in group if uri.is_uri(str(source))), None):
+            raise AppRepositoryError(
+                f"'{remote}' is a URI, and Scout reads the files of this machine.", "Copy the store locally first."
+            )
+        groups = [[Path(source) for source in group] for group in units]
+        if len({len(group) for group in groups}) != 1:
+            raise AppRepositoryError(
+                f"The files given pair by position, a case each, and their counts differ: "
+                f"{', '.join(str(len(group)) for group in groups)}.",
+                "Give as many files to each -i, each --gt and --mask.",
+            )
+        if provider == "scout" and gpu == []:  # the CLI's device when --gpu is left out: the CPU
+            raise AppRepositoryError(
+                "KonfAI Scout's own model takes a GPU of 24 GB, and this run is given none.",
+                "Name the GPU (--gpu 0), or have another reader inspect (--provider).",
+            )
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if provider == "scout" and gpu is not None:  # its server starts on the run's first GPU
+            os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu[0])
+        try:
+            names = (
+                konfai_scout.case.label_names(labels)
+                if labels
+                else {value: entry.name for value, entry in (self.app_repository.get_terminology() or {}).items()}
+            )
+            config = konfai_scout.ScoutConfig(
+                provider=provider,
+                model=model,
+                base_url=base_url,
+                depth=depth,
+                allow_cloud_images=allow_cloud_images,
+                keep_evaluations=False,
+            )
+            konfai_scout.providers.check_privacy(config)  # refused here, before anything is read or written
+            for index, files in enumerate(zip(*groups, strict=True)):
+                name = f"P{index:03d}"
+                references = files[len(inputs) : len(inputs) + len(gt or [])]
+                roles = run_roles(task, files[: len(inputs)], references, files[-1] if mask else None)
+                report = konfai_scout.inspect(
+                    konfai_scout.InspectionCase(task, name, roles, names), config, output / name
+                )
+                # Scout's links to the images, which are not the output's to keep
+                shutil.rmtree(output / name / "work", ignore_errors=True)
+                if report.conclusion is None:
+                    raise AppRepositoryError(f"The inspection of {name} did not conclude: {report.error}")
+                errors = sum(observation.kind != "measured_property" for observation in report.observations)
+                print(
+                    f"[KonfAI-Apps] {name}: {report.conclusion.verdict}, {errors} error(s) noted: "
+                    f"{output / name / 'report.md'}"
+                )
+        except (ValueError, konfai_scout.providers.ProviderError) as error:  # a case or a reader Scout refuses
+            raise AppRepositoryError(str(error)) from error
+        finally:  # the devices this process sees are its own again: the next workflow chooses among them all
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            if visible is not None:
+                os.environ["CUDA_VISIBLE_DEVICES"] = visible
+
     def pipeline(
         self,
         inputs: list[list[Path | str]],
@@ -1855,13 +1978,15 @@ class KonfAIApp(AbstractKonfAIApp):
         evaluation_file: str = "Evaluation.yml",
         uncertainty: bool = True,
         uncertainty_file: str = "Uncertainty.yml",
+        inspect: str | None = None,
+        allow_cloud_images: bool = False,
         gpu: list[int] | None = None,
         cpu: int | None = None,
         quiet: bool = False,
         tmp_dir: Path | None = None,
     ) -> None:
         """
-        Run a full pipeline locally: inference → evaluation → uncertainty.
+        Run a full pipeline locally: inference → evaluation → uncertainty → inspection.
 
         This is a convenience method that orchestrates multiple stages and organizes
         outputs into subfolders:
@@ -1869,12 +1994,15 @@ class KonfAIApp(AbstractKonfAIApp):
         - ``<output>/Predictions``
         - ``<output>/Evaluations``
         - ``<output>/Uncertainties``
+        - ``<output>/Inspections``
 
         Behavior:
 
         - always runs inference
         - runs evaluation only if ``gt`` is provided
         - runs uncertainty only if ``uncertainty=True``
+        - has KonfAI Scout inspect each result only if ``inspect`` names who reads (a provider of
+          :meth:`inspect`), ``gt`` being its reference for a segmentation or a synthesis
         """
         gpu = cuda_visible_devices() if gpu is None else gpu
         self.infer(
@@ -1905,10 +2033,10 @@ class KonfAIApp(AbstractKonfAIApp):
         outputs = [volume for volume in volumes if not is_stack(volume)]
         inference_stacks = [volume for volume in volumes if is_stack(volume)]
         missing = [case for case in staged if self._predicted is not None and case not in self._predicted]
-        if (gt is not None or uncertainty) and missing:
+        if (gt is not None or uncertainty or inspect) and missing:
             raise AppRepositoryError(
                 f"Case(s) {', '.join(missing)} have no prediction: their inputs could not be"
-                " read, and evaluation and uncertainty pair each prediction with its case by position.",
+                " read, and the stages after the prediction pair each prediction with its case by position.",
                 f"Fix or leave out those inputs and run the pipeline again; the other predictions are in"
                 f" '{predictions_dir}'.",
             )
@@ -1916,6 +2044,35 @@ class KonfAIApp(AbstractKonfAIApp):
             self.evaluate([outputs], gt, output / "Evaluations", mask, evaluation_file, gpu, cpu, quiet, tmp_dir)
         if uncertainty:
             self.uncertainty([inference_stacks], output / "Uncertainties", uncertainty_file, gpu, cpu, quiet, tmp_dir)
+        if inspect:
+            # a case's result is one volume, the app's first output; a registration's --gt is what its evaluation
+            # file reads (images, landmarks), which is not Scout's reference: it is inspected without one
+            produced = next(iter(self.app_repository.get_outputs()), None)
+            results = []
+            for case, found in KonfAIApp._case_volumes(predictions_dir, staged).items():
+                found = [volume for volume in found if not is_stack(volume)]
+                named = [volume for volume in found if volume.name.startswith(f"{produced}.")] or found
+                if len(named) != 1:
+                    raise AppRepositoryError(
+                        f"Case '{case}' has {len(named)} predicted volume(s) that can be the app's output"
+                        f" '{produced}', and Scout inspects one result a case.",
+                        f"'{predictions_dir}' keeps what an earlier run wrote there: inspect the one meant with"
+                        " `konfai-apps inspect`, or predict into an empty folder.",
+                    )
+                results.append(named[0])
+            reference = gt if self.app_repository.get_task() != "registration" else None
+            self.inspect(
+                [*inputs, results],
+                reference,
+                output / "Inspections",
+                mask if reference else None,  # the region the reference is scored in, as the evaluation's
+                provider=inspect,
+                allow_cloud_images=allow_cloud_images,
+                gpu=gpu,
+                cpu=cpu,
+                quiet=quiet,
+                tmp_dir=tmp_dir,
+            )
 
     @staticmethod
     def _weights_only_checkpoint(checkpoint_path: Path) -> dict[str, Any]:

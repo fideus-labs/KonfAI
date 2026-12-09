@@ -108,6 +108,9 @@ class OpenAIProvider:
                 messages=[*self.messages, *pending],
                 tools=self.tools or None,
                 max_completion_tokens=self.max_tokens,
+                # a local model answers greedily: no draw is added to what its server computes (a decision near a
+                # tie can still turn with the server's arithmetic). The official API keeps its own sampling.
+                **({} if self.remote else {"temperature": 0}),
             )
         except openai.RateLimitError as error:
             raise ProviderError(f"rate limited: {error}", retryable=True) from error

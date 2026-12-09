@@ -385,6 +385,7 @@ class Toolbox:
             )
         if isinstance(box_mm, str):  # a lead's id: its box, rather than coordinates read off a view
             box_mm = self._lead(box_mm).box_mm
+        of_lead = any(lead.box_mm == box_mm for lead in self.leads)  # the survey's own box, whatever its size
         box = box_from_dict(box_mm) if box_mm else None
         cited_views = [known_views[v] for v in views]
         cited = [known_measurements[m] for m in measurements]
@@ -400,6 +401,7 @@ class Toolbox:
             grid_box = self.renderer.grid.world_box()
             if box is None or (
                 defect not in GLOBAL_DEFECTS
+                and not of_lead  # a label left out entirely has no place of its own: its lead spans the image
                 and np.prod(box.high_xyz - box.low_xyz) > 0.25 * np.prod(grid_box.high_xyz - grid_box.low_xyz)
             ):
                 raise ValueError(

@@ -8,7 +8,7 @@ dynamic = ["version", "dependencies"]
 description = "KonfAI Scout: an agent that inspects segmentation, registration and synthesis results visually and reports localised defects with evidence and KonfAI Eval measurements"
 readme = "README.md"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [{ name = "Fideus Labs" }]
 
@@ -20,6 +20,7 @@ anthropic = ["anthropic>=0.66"]  # Claude through the Anthropic API
 openai = ["openai>=1.40"]  # GPT, or any OpenAI-compatible server (vLLM, Ollama, LM Studio: a local VLM)
 claude-code = ["claude-agent-sdk>=0.2"]  # Claude under the user's Claude Code login, no API key
 codex = ["fastmcp>=2.10"]  # GPT under the user's ChatGPT login, through the Codex CLI (Scout's tools served over MCP)
+scout = ["openai>=1.40", "huggingface_hub"]  # Scout's own model, fetched from Hugging Face and served here by vLLM
 dev = ["pytest", "konfai-scout[anthropic,openai]"]
 
 [project.scripts]

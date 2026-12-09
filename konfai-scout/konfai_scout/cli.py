@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from .agent import inspect, main_version
-from .case import TASKS, CaseError, InspectionCase
+from .case import TASKS, CaseError, InspectionCase, label_names
 from .config import DEPTHS, MODES, PROVIDERS, ScoutConfig
 from .providers import ProviderError
 from .report import LEVELS, Report, export, render_markdown
@@ -109,16 +109,12 @@ def _case_from_args(args: argparse.Namespace) -> InspectionCase:
         if not path:
             raise CaseError(f"--input takes ROLE=PATH, got {item!r}")
         inputs[role] = Path(path)
-    labels = {}
-    for item in filter(None, (args.labels or "").split(",")):
-        key, _, name = item.partition("=")
-        labels[int(key)] = name or key
     name = args.name or (next(iter(inputs.values())).stem if inputs else "case")
     return InspectionCase(
         task=args.task,
         name=name,
         inputs=inputs,
-        labels=labels,
+        labels=label_names(args.labels or ""),
         evaluation=list(args.evaluation) or None,
         notes=args.notes,
     )

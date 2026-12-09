@@ -1,4 +1,5 @@
-# Copyright (c) 2025 Valentin Boussot
+# Copyright (c) 2026 Valentin Boussot
+# Copyright (c) 2026 Fideus Labs LLC
 # SPDX-License-Identifier: Apache-2.0
 """Generate tiny CT-like data, select the retained BEST model, and verify actual outputs."""
 
