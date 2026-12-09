@@ -197,7 +197,7 @@
         </div>
       </div>
       <p class="says">Layer 7, decoder · 32 features every 1 mm · CT to MR distance 0.33 · the presets' layer for MR and CT</p>
-      <span class="k-kicker">Segmentation</span>
+      <span class="k-kicker">Representations</span>
       <h3>A network learns the anatomy</h3>
       <p>A colour is what a layer makes of a place: two places drawn alike are represented alike. Walk from the image to the deep layers, and the CT and the MR of one patient become the same picture.</p>
     </article>
@@ -229,6 +229,12 @@
   </div>
   <div class="cards impact">
     <article class="k-card k-reveal">
+      <div class="viz scan both wide" style="--r: 1.655"><i><img src="assets/impact/impactseg-ct.webp" alt="One plane of a pelvis: the structures IMPACT-Seg found on the CT, left of the plane of light, and on the MR, right of it." width="1092" height="660" loading="lazy" decoding="async"><img src="assets/impact/impactseg-mr.webp" alt="" width="1092" height="660" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the CT to the MR"></i><b>CT</b><b>MR</b></div>
+      <span class="k-kicker">Segmentation · IMPACT-Seg</span>
+      <h3>One network, every modality</h3>
+      <p>The network behind those representations also names them: 126 structures on CT, CBCT and MR. This pelvis's CT and MR were segmented apart, and the outlines meet at the plane.</p>
+    </article>
+    <article class="k-card k-reveal">
       <div class="viz scan both" style="--r: 0.611"><i><img src="assets/impact/synth.webp" alt="A head cut down the middle: the CT IMPACT-Synth made from its MR, with the bones in 3D behind the cut." width="550" height="900" loading="lazy" decoding="async"><img src="assets/impact/synth-mr.webp" alt="" width="550" height="900" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the MR to the CT"></i><b>Synthetic CT</b><b>MR</b></div>
       <p class="chips" role="group" aria-label="Beside the MR">
         <button type="button" aria-pressed="true" data-src="assets/impact/synth.webp">Synthetic CT</button>
@@ -246,7 +252,7 @@
       </ul>
     </article>
   </div>
-  <p class="credit">Features and distances: TotalSegmentator's MR network on one head of the public demo dataset and one pelvis of SynthRAD2023. Synthesis: the app's output on another head of that dataset, computed in a browser tab by KonfAI Edge. The pelvis is CC BY-NC 4.0.</p>
+  <p class="credit">Features and distances: TotalSegmentator's MR network on one head of the public demo dataset and one pelvis of SynthRAD2023. Segmentation: IMPACT-Seg's fine-3d app on that pelvis, run on its CT and on its MR alone. Synthesis: the app's output on another head of that dataset, computed in a browser tab by KonfAI Edge. The pelvis is CC BY-NC 4.0.</p>
 </section>
 
 <section class="sec wrap hue-apps" id="large-pairs" aria-labelledby="large-pairs-t">

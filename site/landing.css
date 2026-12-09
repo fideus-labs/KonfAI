@@ -512,15 +512,16 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 .keys span + span::before { border-top: 2px dashed var(--k-hue); }
 .keys span + span + span::before { border-top: 1.5px solid var(--muted); }
 .keys b, .routes p b { font-weight: 500; color: var(--ink); }
-/* a result: a picture to uncover, its text beside it where there is room */
+/* a result: a picture to uncover, its text beside a tall one where there is room, under a wide one */
 .impact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .impact .viz + * { margin: 0 0 8px; }
+.impact .wide { aspect-ratio: 8 / 5; }
 @media (max-width: 860px) { .impact { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 621px) {
-  .impact :has(> .viz) { display: grid; grid-template: auto auto 1fr auto auto / minmax(0, 1.3fr) minmax(0, 1fr); column-gap: 20px; }
-  .impact :has(> .viz) > * { grid-column: 2; }
-  .impact :has(> .viz) > .viz { grid-area: 1 / 1 / 6 / 2; height: 100%; aspect-ratio: auto; min-height: 244px; }
-  .impact :has(> .viz) > .chips { grid-row: 4; margin: 0; }
+  .impact :has(> .viz:not(.wide)) { display: grid; grid-template: auto auto 1fr auto auto / minmax(0, 1.3fr) minmax(0, 1fr); column-gap: 20px; }
+  .impact :has(> .viz:not(.wide)) > * { grid-column: 2; }
+  .impact :has(> .viz:not(.wide)) > .viz { grid-area: 1 / 1 / 6 / 2; height: 100%; aspect-ratio: auto; min-height: 244px; }
+  .impact :has(> .viz:not(.wide)) > .chips { grid-row: 4; margin: 0; }
 }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chips button { font: 500 12px/1 var(--mono); padding: 7px 10px; border-radius: 999px; cursor: pointer; color: var(--muted); border: 1px solid var(--line-2); background: transparent; transition: color var(--k-dur), border-color var(--k-dur), background var(--k-dur); }
@@ -532,6 +533,8 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 .papers h3 { margin: 4px 0; font-size: var(--k-fs-3); line-height: 1.3; letter-spacing: -0.01em; }
 .papers p { margin: 0; font-size: 13px; }
 .papers .k-kicker { text-transform: none; letter-spacing: 0.02em; }
+.impact .papers { grid-column: 1 / -1; } /* the three papers under the three tasks, side by side where there is room */
+@media (min-width: 861px) { .papers ul { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; } .papers li + li { padding: 0 0 0 24px; border-top: 0; border-left: 1px solid var(--line-2); } }
 /* ---- out-of-core registration: one pair, three routes side by side. Each scene follows --mm, where the MR sits; under it, what the route has done ---- */
 @property --mm { syntax: "<number>"; inherits: true; initial-value: 0; } /* a number, so that a pass can move the MR */
 .routes .viz { display: grid; gap: 10px; height: auto; padding: 12px; }
