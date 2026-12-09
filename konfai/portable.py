@@ -28,6 +28,7 @@ itself makes (an unbound key, a chain with no ``Write``) comes before a program 
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import json
 import math
@@ -73,10 +74,11 @@ TRAINING_ARGUMENTS = (
 )
 #: What the export says of a model's graph, the keys of its manifest KonfAI Edge takes from the networks file.
 GRAPH_KEYS = ("konfai_edge_manifest", "model", "opset", "output_module", "input", "output", "accumulation_dtype")
-# The steps a compile makes by running the app's code, as it makes them (`_publish`): open while one compiles.
-_published: ContextVar[list[dict[str, Any]] | None] = ContextVar("published", default=None)
-# The arguments each published stage's class declares a default for, by class, as the compile open records them.
-_declared: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar("declared", default=None)
+# The steps a compile makes by running the app's code, as it makes them (`_publish`), and the arguments each published
+# stage's class declares a default for, by class: open while one compiles.
+_published: ContextVar[tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None] = ContextVar(
+    "published", default=None
+)
 
 
 def pinned(repo_id: str, path: str, downloaded: str | Path) -> str:
@@ -3444,7 +3446,7 @@ def aux_mask_groups(config: dict[str, Any], root: str) -> dict[str, dict[str, An
     for src, name, group in _groups(config, root):
         if group.get("is_input", True):
             continue
-        inference, unbuilt, stage = None, [], ""
+        inference, unbuilt = None, []
         ops: list[dict[str, Any]] = []
         for tname, params in chain_items(group.get("transforms")):
             base = base_name(tname)
@@ -3452,7 +3454,7 @@ def aux_mask_groups(config: dict[str, Any], root: str) -> dict[str, dict[str, An
                 if inference is not None:  # the program runs one nested model on the group
                     unbuilt.append(tname)
                 else:
-                    inference, stage = params, tname
+                    inference = params
             elif base in ("Resample", "Dilate") and inference is not None:
                 # A resample puts the volume on the copies' grid: a second one would be that grid again.
                 if base == "Resample" and any(op["op"] == "resample" for op in ops):
@@ -3468,7 +3470,7 @@ def aux_mask_groups(config: dict[str, Any], root: str) -> dict[str, dict[str, An
                 " program, which runs the nested model on the group as stored, then resamples it once and dilates it.",
                 _or_konfai("Remove it from the group's transforms", _PREDICT),
             )
-        groups[name] = {"inference": inference, "ops": ops, "source": src, "stage": stage}
+        groups[name] = {"inference": inference, "ops": ops, "source": src}
     return groups
 
 
@@ -3740,9 +3742,9 @@ def _publish(
     """Record, while a compile is open (`_published`), a step it made by running the app's code: KonfAI Edge, which
     runs none, reads it from the networks file under the class and the arguments that made it, ``params`` as konfai
     binds them; and the defaults ``cls``, the stage's class, declares, which a config leaves out and konfai binds."""
-    published, declared = _published.get(), _declared.get()
-    if published is None or declared is None:
+    if (open_ := _published.get()) is None:
         return
+    published, declared = open_
     entry = {"frozen": {"class": classpath, "params": params}, "step": deepcopy(step)}
     if entry not in published:
         published.append(entry)
@@ -3764,17 +3766,12 @@ def declared_defaults(cls: type[Any]) -> dict[str, Any]:
     return defaults
 
 
-def _named_class(name: str) -> type[Any] | None:
-    """The class a chain key names (``konfai_apps.transforms:KonfAIInference``, ``Clip``), ``None`` when it imports
-    none."""
-    from konfai.utils.utils import get_module
-
+def _inference_class() -> type[Any] | None:
+    """konfai-apps' ``KonfAIInference``, whose defaults bind a nested model's stage; ``None`` without konfai-apps."""
     try:
-        module, cls_name = get_module(name.split("#", 1)[0], "konfai.data.transform")
-        cls = getattr(module, cls_name)
-    except Exception:
+        return importlib.import_module("konfai_apps.transforms").KonfAIInference
+    except ImportError:
         return None
-    return cls if isinstance(cls, type) else None
 
 
 @contextmanager
@@ -3783,12 +3780,11 @@ def _publishing() -> Iterator[tuple[list[dict[str, Any]], dict[str, dict[str, An
     recorded while the block is open."""
     published: list[dict[str, Any]] = []
     declared: dict[str, dict[str, Any]] = {}
-    tokens = _published.set(published), _declared.set(declared)
+    token = _published.set((published, declared))
     try:
         yield published, declared
     finally:
-        _published.reset(tokens[0])
-        _declared.reset(tokens[1])
+        _published.reset(token)
 
 
 def networks_of(
@@ -3796,8 +3792,8 @@ def networks_of(
     exported: list[dict[str, Any]],
     config: dict[str, Any],
     published: list[dict[str, Any]],
+    declared: dict[str, dict[str, Any]],
     root: str = "Predictor",
-    declared: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The networks file of a compiled ``program``, which KonfAI Edge reads its config with in place of the program:
     each network ``exported`` for it, with the values its export froze in its graph (its model's class and block, the
@@ -3809,7 +3805,11 @@ def networks_of(
     ``description``); and the app's extension."""
     model = _mapping((config.get(root) or {}).get("Model"))
     classpath = str(model.get("classpath", ""))
-    name = classpath.rsplit(":", 1)[-1].removesuffix(".yml").rsplit(".", 1)[-1]
+    # The block ModelLoader reads the model's arguments from: a YAML model's file stem, else its class's name.
+    from konfai.network.network import ModelLoader
+
+    yaml_path = ModelLoader(classpath)._yaml_path() if classpath else None
+    name = yaml_path.stem if yaml_path is not None else _class_name(classpath)
     block = {key: clean(value) for key, value in _mapping(model.get(name)).items() if key not in TRAINING_ARGUMENTS}
     inputs = input_groups(config, root)
     # ponytail: the graph an app's own Fold enters a mean of models by is no network of the model's class; it waits
@@ -3838,16 +3838,12 @@ def networks_of(
         )
     return {
         "konfai_edge_networks": NETWORKS_VERSION,
-        "defaults": {classpath: block, **(declared or {})},
+        "defaults": {classpath: block, **declared},
         "networks": networks,
-        "stages": [entry for entry in published if not _runs_extension(entry["step"])],
+        # but a class of the app's extension's, which describes its own step
+        "stages": [entry for entry in published if entry["step"].get("op") != "extension"],
         **({"extension": program["extension"]} if program.get("extension") else {}),
     }
-
-
-def _runs_extension(step: dict[str, Any] | list[Any]) -> bool:
-    """Whether a published ``step`` runs a class of the app's extension, which describes its own step."""
-    return isinstance(step, dict) and step.get("op") == "extension"
 
 
 def compile_prediction(
@@ -3943,7 +3939,7 @@ def compile_prediction(
 
     owned_destination(output).write_text(json.dumps(prediction, indent=2))
     # What KonfAI Edge reads the config with in place of the program: the networks and what the compile ran of the app.
-    write_networks(output, networks_of(prediction, exported, resolved, published, root, declared))
+    write_networks(output, networks_of(prediction, exported, resolved, published, declared, root))
     return prediction
 
 
@@ -4063,7 +4059,7 @@ def _nested_models(
         # KonfAI Edge, which resolves no app, reads the nested model from the networks file under the stage's arguments.
         params = {key: clean(value) for key, value in _mapping(group["inference"]).items()}
         step = {"model": made["id"], "file": f"{made['id']}.onnx", "checkpoint": made["checkpoint"]}
-        _publish("KonfAIInference", params, step | {"manifest": made["manifest"]}, _named_class(group["stage"]))
+        _publish("KonfAIInference", params, step | {"manifest": made["manifest"]}, _inference_class())
         nested[name] = {**made, "ops": group["ops"]}
     return nested
 

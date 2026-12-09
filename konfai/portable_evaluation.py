@@ -42,8 +42,8 @@ from konfai.portable import (
     _dtype_after,
     _extension_step,
     _file_stem,
+    _inference_class,
     _literal_group,
-    _named_class,
     _or_konfai,
     _portable_root,
     _probe_after,
@@ -362,7 +362,7 @@ def _group_steps(
         if stage == "Statistics":
             steps.append({"op": "statistics"})
         elif stage == "KonfAIInference":
-            steps.append(_inference(group_dest, params, out, nested, nested_exporter, name))
+            steps.append(_inference(group_dest, params, out, nested, nested_exporter))
             moved = moved or name
         elif is_save(name):
             steps.append(_admitted({"op": "save", "destination": _write_target(name, params, group_dest)}))
@@ -403,9 +403,8 @@ def _inference(
     out: Path,
     nested: dict[str, dict[str, Any]],
     nested_exporter: Callable[[str, dict[str, Any], Path], dict[str, Any]] | None,
-    name: str = "konfai_apps.transforms:KonfAIInference",
 ) -> dict[str, Any]:
-    """A ``KonfAIInference`` (the chain's key ``name``) as one model step: its app's model, exported on its first use, run on each channel
+    """A ``KonfAIInference`` as one model step: its app's model, exported on its first use, run on each channel
     as a case of its own when it runs ``per_channel``, the outputs stacked as channels."""
     if clean(params.get("number_of_tta")) or clean(params.get("config_overrides")):
         raise EvaluatorError(
@@ -428,7 +427,7 @@ def _inference(
     step |= {"per_channel": True} if clean(params.get("per_channel")) else {}
     # KonfAI Edge, which resolves no app, reads the nested model from the networks file under the stage's arguments.
     made = {"file": f"{nested[key]['id']}.onnx", "checkpoint": nested[key].get("checkpoint")}
-    _publish("KonfAIInference", {k: clean(v) for k, v in params.items()}, step | made, _named_class(name))
+    _publish("KonfAIInference", {k: clean(v) for k, v in params.items()}, step | made, _inference_class())
     return step
 
 
@@ -525,11 +524,10 @@ def compile_evaluation(
                 bound = (resolved[root]["metrics"][output_group]["targets_criterions"][target_group])[
                     "criterions_loader"
                 ]
+                cleaned = [{key: clean(value) for key, value in (params or {}).items()} for params in bound.values()]
                 owned = [
-                    (name.split("#", 1)[0], {key: clean(value) for key, value in (params or {}).items()})
-                    if extension is not None and own_class(name)
-                    else None
-                    for name, params in bound.items()
+                    (name.split("#", 1)[0], params) if extension is not None and own_class(name) else None
+                    for name, params in zip(bound, cleaned, strict=True)
                 ]
                 compiled = [
                     _criterion(criterion, key, output_group, output.parent, own)
@@ -545,12 +543,11 @@ def compile_evaluation(
                         " and the portable runtime counts them over the whole field.",
                         _or_konfai("Name the target None", _EVALUATE),
                     )
-                for criterion, entry, (name, params) in zip(criteria, compiled, bound.items(), strict=True):
+                for criterion, entry, name, params in zip(criteria, compiled, bound, cleaned, strict=True):
                     if type(criterion).__name__ in PUBLISHED_CRITERIA:
                         step = {k: v for k, v in entry.items() if k != "key"} | {"name": criterion.get_name()}
                         step |= {"file": f"{entry['model']}.onnx"} if "model" in entry else {}
-                        bound_params = {k: clean(v) for k, v in (params or {}).items()}
-                        _publish(base_name(name), bound_params, step, type(criterion))
+                        _publish(base_name(name), params, step, type(criterion))
                 metrics.append(
                     {
                         "output": output_group,
@@ -564,10 +561,9 @@ def compile_evaluation(
             for criterion in cast(list[dict[str, Any]], metric["criteria"])
             if "model" in criterion
         ]
-        models = {model["id"]: f"{model['id']}.onnx" for model in nested.values()}
-        models |= {criterion["model"]: f"{criterion['model']}.onnx" for criterion in networks}
         checkpoints = {model["id"]: model["checkpoint"] for model in nested.values()}
         checkpoints |= {criterion["model"]: criterion.pop("checkpoint") for criterion in networks}
+        models = {model: f"{model}.onnx" for model in checkpoints}
         program = {
             "konfai_edge_evaluation": EVALUATION_PROGRAM_VERSION,
             "name": evaluator.name,

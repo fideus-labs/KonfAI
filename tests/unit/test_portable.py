@@ -3747,6 +3747,24 @@ def test_the_networks_file_leaves_a_class_of_the_app_s_extension_to_the_extensio
     assert held["extension"] == "e.wasm"
 
 
+@pytest.mark.parametrize(
+    ("classpath", "block"),
+    [
+        ("default|UNet.yml", "UNet"),
+        ("models/Custom.yaml", "Custom"),
+        ("default|segmentation.UNet.UNet", "UNet"),
+        ("TinySeg:TinySegNet", "TinySegNet"),
+    ],
+)
+def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(classpath: str, block: str) -> None:
+    # A YAML model's arguments under its file's stem, a class's under its name.
+    from konfai.portable import networks_of
+
+    program = {"outputs": [], "models": {}, "checkpoints": {}}
+    config = {"Predictor": {"Model": {"classpath": classpath, block: {"channels": 3}}, "Dataset": {}}}
+    assert networks_of(program, [], config, [], {})["defaults"][classpath] == {"channels": 3}
+
+
 def test_a_published_stage_s_defaults_are_what_konfai_binds_a_config_leaving_them_out() -> None:
     # KonfAI Edge completes a stage's arguments with them before it looks its publication up, as konfai binds them.
     from konfai.portable import declared_defaults
