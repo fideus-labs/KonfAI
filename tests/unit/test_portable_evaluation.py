@@ -165,13 +165,11 @@ def test_a_registration_s_image_evaluation_compiles(tmp_path: Path) -> None:
     jsonschema.validate(program, program_schema())
 
 
-def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> None:
-    # How plausible a transform is, read alone: TransformToField samples it on the fixed image's grid, the transform and
-    # that grid looked up in the evaluation's datasets as a Resample looks them up.
-    import jsonschema
+def _field_evaluation(tmp_path: Path, target: str, criteria: str) -> Path:
+    """An Evaluation.yml scoring ``criteria`` on each case's transform sampled on the fixed image's grid, against
+    ``target``: TransformToField samples it there, the transform and that grid looked up in the evaluation's datasets
+    as a Resample looks them up."""
     import numpy as np
-    from konfai.portable_evaluation import compile_evaluation
-    from konfai.portable_schema import program_schema
 
     sitk = pytest.importorskip("SimpleITK")
     for case in ("P000", "P001"):
@@ -183,12 +181,27 @@ def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> 
         )
     config = tmp_path / "Evaluation.yml"
     config.write_text(
-        "Evaluator:\n  train_name: T\n  metrics:\n    Transform:\n      targets_criterions:\n        None:\n"
-        "          criterions_loader:\n            JacobianFolding: {}\n            JacobianMin: {}\n"
-        "            JacobianLogStd: {}\n            BendingEnergy: {}\n            Displacement: {statistic: p95}\n"
+        f"Evaluator:\n  train_name: T\n  metrics:\n    Transform:\n      targets_criterions:\n        {target}:\n"
+        f"          criterions_loader:\n{criteria}"
         "  Dataset:\n    groups_src:\n      Volume_0:\n        groups_dest:\n          Transform:\n            transforms:\n"
         "              TransformToField: {group: Volume_0, reference_group: Reference_0}\n"
-        f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+        + ("" if target == "None" else f"      {target}:\n        groups_dest:\n          {target}: {{}}\n")
+        + f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    return config
+
+
+def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> None:
+    # How plausible a transform is, read alone.
+    import jsonschema
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    config = _field_evaluation(
+        tmp_path,
+        "None",
+        "            JacobianFolding: {}\n            JacobianMin: {}\n            JacobianLogStd: {}\n"
+        "            BendingEnergy: {}\n            Displacement: {statistic: p95}\n",
     )
     program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
     dataset = {"root": str(tmp_path / "Dataset"), "format": "mha"}
@@ -209,6 +222,26 @@ def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> 
     ]
     assert program["metrics"][0]["criteria"][-1]["key"] == "Transform:None:DisplacementP95"
     jsonschema.validate(program, program_schema())
+
+
+@pytest.mark.parametrize(
+    ("target", "criterion", "refusal"),
+    [
+        ("None", "JacobianLogStd: {offset: 3, margin: 2}", "offset 3.0 and margin 2"),
+        ("Reference_0", "JacobianFolding: {}", "within the mask 'Reference_0'"),
+    ],
+)
+def test_a_jacobian_statistic_the_runtime_counts_otherwise_is_refused(
+    tmp_path: Path, target: str, criterion: str, refusal: str
+) -> None:
+    # The portable runtime takes the log of the determinant itself, over the whole field: Learn2Reg's offset and
+    # margin, or a mask, would score another value than konfai's.
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.utils.errors import EvaluatorError
+
+    config = _field_evaluation(tmp_path, target, f"            {criterion}\n")
+    with pytest.raises(EvaluatorError, match=refusal):
+        compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
 
 
 def test_a_registration_s_inverse_consistency_compiles(tmp_path: Path) -> None:

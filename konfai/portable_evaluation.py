@@ -82,11 +82,8 @@ def _saved(criterion: Any, output_group: str) -> dict[str, Any]:
     return {"map": _destination(_portable_root(root), file_format, criterion.group or output_group)}
 
 
-def _dice(criterion: Any, output_group: str, _out: Path) -> dict[str, Any]:
-    labels = criterion._labels
-    return {"metric": "dice", "labels": None if labels is None else [int(label) for label in labels]} | _saved(
-        criterion, output_group
-    )
+def _dice(criterion: Any, output_group: str, out: Path) -> dict[str, Any]:
+    return _labelled("dice")(criterion, output_group, out) | _saved(criterion, output_group)
 
 
 def _labelled(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
@@ -109,10 +106,20 @@ def _nmi(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
     return {"metric": "nmi", "bins": criterion.bins} | stated
 
 
-def _field(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
-    """A statistic of a displacement field, the output read with its geometry (``JacobianFolding``, ``JacobianMin``,
-    ``JacobianLogStd``, ``BendingEnergy``): the metric alone."""
+def _plain(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
+    """A criterion with nothing to set (a displacement field's statistic among them): the metric alone."""
     return lambda _criterion, _output_group, _out: {"metric": metric}
+
+
+def _jacobian_log_std(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
+    """``JacobianLogStd`` over the whole field: the portable runtime adds no offset and leaves no margin out."""
+    if criterion.offset or criterion.margin:
+        raise EvaluatorError(
+            f"JacobianLogStd with offset {criterion.offset} and margin {criterion.margin}: the portable runtime takes"
+            " the log of the determinant itself, over the whole field.",
+            _or_konfai("Drop offset and margin", _EVALUATE),
+        )
+    return {"metric": "jacobian_log_std"}
 
 
 def _transform_to_field(group_dest: str, params: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
@@ -124,11 +131,6 @@ def _transform_to_field(group_dest: str, params: dict[str, Any], datasets: list[
     stage = TransformToField(**{key: clean(value) for key, value in (params or {}).items()})
     stored = _stored({"transforms": {stage.group: False}}, datasets)
     reference = _reference({"reference_group": stage.reference_group}, "{case}", datasets)
-    if not stored or datasets is None:
-        raise EvaluatorError(
-            f"'TransformToField' of group '{group_dest}' reads the case's transform, and this evaluation names no dataset.",
-            _or_konfai("Name the datasets the transforms lie in", _EVALUATE),
-        )
     return {"op": "transform_to_field", **stored, "reference": reference}
 
 
@@ -237,18 +239,18 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "SSIM": _ranged("ssim"),
     "SAM_Perceptual": _sam_perceptual,
     "IMPACTReg": _impact_reg,
-    "Mean": lambda _criterion, _output_group, _out: {"metric": "mean"},
+    "Mean": _plain("mean"),
     "Jaccard": _labelled("jaccard"),
     "VolumeDifference": _labelled("volume_difference"),
     "HD95": _labelled("hd95"),
     "ASSD": _labelled("assd"),
     "SurfaceDice": _labelled("surface_dice"),
     "NMI": _nmi,
-    "NCC": lambda _criterion, _output_group, _out: {"metric": "ncc"},
-    "JacobianFolding": _field("jacobian_folding"),
-    "JacobianMin": _field("jacobian_min"),
-    "JacobianLogStd": _field("jacobian_log_std"),
-    "BendingEnergy": _field("bending_energy"),
+    "NCC": _plain("ncc"),
+    "JacobianFolding": _plain("jacobian_folding"),
+    "JacobianMin": _plain("jacobian_min"),
+    "JacobianLogStd": _jacobian_log_std,
+    "BendingEnergy": _plain("bending_energy"),
     "Displacement": lambda criterion, _output_group, _out: {
         "metric": "displacement",
         "statistic": criterion.statistic.removeprefix("displacement_"),
@@ -259,8 +261,8 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     },
     "TRE": _tre,
     "Quantile": lambda criterion, _output_group, _out: {"metric": "quantile", "q": criterion.q},
-    "PointSpread": lambda _criterion, _output_group, _out: {"metric": "point_spread"},
-    "SpreadCalibration": lambda _criterion, _output_group, _out: {"metric": "spread_calibration"},
+    "PointSpread": _plain("point_spread"),
+    "SpreadCalibration": _plain("spread_calibration"),
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
 
@@ -337,11 +339,9 @@ def _group_steps(
             moved = moved or name
         elif is_save(name):
             steps.append(_admitted({"op": "save", "destination": _write_target(name, params, group_dest)}))
-        elif stage == "TransformToField":
-            steps.append(_admitted(_transform_to_field(group_dest, params, datasets)))
-            moved = moved or name
-        elif stage == "TransformPoints":
-            steps.append(_admitted(_transform_points(group_dest, params, datasets)))
+        elif stage in ("TransformToField", "TransformPoints"):
+            compile_stage = _transform_to_field if stage == "TransformToField" else _transform_points
+            steps.append(_admitted(compile_stage(group_dest, params, datasets)))
             moved = moved or name
         elif stage in _MEMBER_FOLDS:
             if stage == "SegmentationDisagreement" and clean((params or {}).get("ignore_background")):
@@ -484,14 +484,21 @@ def compile_evaluation(
                     else None
                     for name, params in bound.items()
                 ]
+                compiled = [
+                    _criterion(criterion, key, output_group, output.parent, own)
+                    for criterion, key, own in zip(criteria, keys, owned, strict=True)
+                ]
+                if target_group != "None" and any(c.get("metric", "").startswith("jacobian_") for c in compiled):
+                    raise EvaluatorError(
+                        f"The Jacobian statistics of '{output_group}' are counted within the mask '{target_group}',"
+                        " and the portable runtime counts them over the whole field.",
+                        _or_konfai("Name the target None", _EVALUATE),
+                    )
                 metrics.append(
                     {
                         "output": output_group,
                         "targets": [group for group in target_group.split(";") if group in dests],
-                        "criteria": [
-                            _criterion(criterion, key, output_group, output.parent, own)
-                            for criterion, key, own in zip(criteria, keys, owned, strict=True)
-                        ],
+                        "criteria": compiled,
                     }
                 )
         models = {model["id"]: f"{model['id']}.onnx" for model in nested.values()}
