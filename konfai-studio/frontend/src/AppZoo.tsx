@@ -152,6 +152,10 @@ export default function AppZoo({
       .sort((a, b) => +!!b.preview - +!!a.preview); // the app with a picture speaks for its repository
     return left.length ? [{ repo, apps: left, hue: HUES[n % HUES.length] }] : [];
   });
+  // an added source is removable from its card, whatever the filter hides, or from the tile when it shows no app
+  const ownOf = (repo: string) =>
+    added.find((ref) => ref === repo || (cards.get(repo) ?? []).some((a) => a.ref === ref));
+  const silent = added.filter((ref) => ![...cards.keys()].some((repo) => ownOf(repo) === ref));
 
   return (
     <div className="modal-back" onClick={onClose}>
@@ -198,7 +202,7 @@ export default function AppZoo({
           {apps.length > 0 && found.length === 0 && <div className="zoo-empty">No apps match “{q}”.</div>}
           <div className="zoo-grid">
             {found.map(({ repo, apps: left, hue }) => {
-              const own = added.find((ref) => ref === repo || left.some((a) => a.ref === ref));
+              const own = ownOf(repo);
               return (
                 <Card
                   key={repo}
@@ -224,6 +228,14 @@ export default function AppZoo({
               <input ref={source} aria-label="App source" placeholder="owner/repository or /path/to/app" />
               <button className="zoo-use">Add</button>
               <small>Its apps run their own code and install their requirements here. Add a source you trust.</small>
+              {silent.map((ref) => (
+                <p key={ref} className="zoo-silent">
+                  <code>{ref}</code> shows no app
+                  <button type="button" className="zoo-remove" onClick={() => onRemove(ref)}>
+                    Remove
+                  </button>
+                </p>
+              ))}
             </form>
           </div>
         </div>

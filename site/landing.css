@@ -594,7 +594,7 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
     @keyframes reel-pass { 0%, 100% { opacity: 0.32; scale: 0.93; } 42%, 58% { opacity: 1; scale: 1; } }
   }
 }
-.strip { display: flex; justify-content: center; gap: 22px; margin-top: -48px; overflow-x: auto; padding-block: 2px; }
+.strip { display: flex; justify-content: safe center; gap: 22px; margin-top: -48px; overflow-x: auto; padding-block: 2px; }
 .strip p { display: grid; grid-auto-flow: column; grid-template-rows: auto auto; justify-content: start; gap: 7px 8px; margin: 0; }
 .strip span { white-space: nowrap; font: 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--k-hue-ink); }
 .strip button { grid-row: 2; width: 108px; padding: 0; border-radius: 7px; overflow: hidden; cursor: pointer; border: 1px solid var(--line-2); background: var(--k-night); opacity: 0.75; transition: opacity var(--k-dur), border-color var(--k-dur); }

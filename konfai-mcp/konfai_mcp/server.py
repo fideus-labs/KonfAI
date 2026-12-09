@@ -3527,6 +3527,10 @@ def _tool_set_live_tunables(
         return {"ok": False, "detail": "No running training job to tune."}
     control_path = WORKSPACE_LAYOUT.resolve_workspace_relative_path(str(runtime_log.parent / "control.json"))
     control_path.parent.mkdir(parents=True, exist_ok=True)
+    if _live_control_state(job, runtime_log)["waiting"] is not None:
+        # the trainer reads the last request only: one it has not read yet travels on in this one
+        pending = json.loads(control_path.read_text(encoding="utf-8"))
+        request = {**{key: value for key, value in pending.items() if key not in ("revision", "source")}, **request}
     revision = _sent_revision(control_path) + 1
     tmp = control_path.with_name(f".{control_path.name}.{uuid.uuid4().hex}.tmp")  # atomic write, like the job store
     sent = {"revision": revision, "source": [source, _isoformat(time.time())], **request}

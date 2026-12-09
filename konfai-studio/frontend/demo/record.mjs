@@ -10,25 +10,25 @@
 // FidLab's page is recorded for the one experiment named, the list is cut down to it, and its documents to the
 // question it was asked: the protocol and the report stay in the lab.
 // A volume is kept compressed, under a name no server takes for an encoding (.bin). Scout's working folders and
-// TensorBoard's event folders are left out of the tree, and so is any file over 450 kB. The run fails when a
-// private string is left in the recording.
+// TensorBoard's event folders are left out of the tree, and so is any file over 450 kB. The recording is made
+// beside the published one and replaces it only once whole and free of private strings: a run that fails keeps it.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { gzipSync } from "node:zlib";
 import { chromium } from "@playwright/test";
 
-const [studio, out, ...rest] = process.argv.slice(2);
+const [studio, published, ...rest] = process.argv.slice(2);
+const out = `${published}.next`;
 const pairs = rest.filter((a) => !a.startsWith("--") && a.includes("=")).map((a) => a.split(/=(.*)/s).slice(0, 2));
 const isUrl = ([, to]) => /^https?:/.test(to);
 const LIMIT = 450_000;
-const TEXT = /\.(ya?ml|json|txt|md|py|csv|log)$/i;
+const TEXT = /\.(ya?ml|jsonl?|txt|md|py|csv|log)$/i;
 const VOLUME = /\.(mha|mhd|nii|nii\.gz|nrrd)$/i;
 const SKIPPED = new Set(["work", "tb"]);
 const FROM_THE_WALK = /^\/api\/(live|tensorboard|fidlab)/; // never taken as the page asked for them
 const shown = rest.find((a) => a.startsWith("--fidlab="))?.slice(9);
-const RECORDED = /^[0-9a-f]{12}\.\w+$/;
 
 const rewrite = (s) => pairs.filter((p) => !isUrl(p)).reduce((t, [from, to]) => t.replaceAll(from, to), s);
 const key = (u) => rewrite(`${u.pathname}?${[...u.searchParams].map(([k, v]) => `${k}=${v}`).sort().join("&")}`);
@@ -145,8 +145,8 @@ async function visit(page) {
   await each(".task", () => each(".rtab", () => each(".run-tab, .scout-tab")));
 }
 
+rmSync(out, { recursive: true, force: true }); // what a run that stopped halfway left
 mkdirSync(out, { recursive: true });
-for (const f of readdirSync(out)) if (RECORDED.test(f) || f === "index.json") rmSync(`${out}/${f}`);
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
@@ -189,8 +189,11 @@ for (const f of readdirSync(out)) {
   if (!/\.(json|txt)$/.test(f)) continue;
   for (const m of readFileSync(`${out}/${f}`, "utf8").match(isPrivate) ?? []) found.add(`${f}: ${m}`);
 }
-console.log(`${Object.keys(index).length} answers recorded in ${out}`);
 if (found.size) {
-  console.error(`private strings left:\n${[...found].join("\n")}`);
+  rmSync(out, { recursive: true, force: true });
+  console.error(`private strings found, ${published} left as it was:\n${[...found].join("\n")}`);
   process.exit(1);
 }
+rmSync(published, { recursive: true, force: true });
+renameSync(out, published);
+console.log(`${Object.keys(index).length} answers recorded in ${published}`);

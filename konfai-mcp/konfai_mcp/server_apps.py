@@ -34,12 +34,15 @@ that, for an app of a catalogue source or behind ``allow_untrusted_code``: see `
 
 from __future__ import annotations
 
+import contextlib
 import html
 import json
 import os
 import re
+import sys
 import tempfile
 import uuid
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -50,6 +53,19 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .server_support import WorkspaceLayout
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent / "apps_catalog.json"
+
+
+@contextlib.contextmanager
+def _exclusive(lock: Path) -> Iterator[None]:
+    """One process at a time past here for ``lock``; the lock goes with the process holding it."""
+    with open(lock, "a") as handle:
+        if sys.platform != "win32":
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        # ponytail: no lock on Windows, where an addition and a removal at the same instant may still race;
+        # msvcrt.locking is the upgrade.
+        yield
 
 
 def _import_app_repository() -> Any:
@@ -470,7 +486,7 @@ class AppService:
         """
         if self._is_remote(ref):
             raise ValueError("Reading tunable parameters is only supported for local or HuggingFace apps.")
-        self._require_trust(ref, allow_untrusted_code, "Reading the parameters of")
+        ref = self._require_local_app(ref, "Reading the parameters of", allow_untrusted_code)
         from . import runner as mcp_runner
 
         payload = mcp_runner.run_api_in_subprocess(
@@ -533,7 +549,7 @@ class AppService:
         """Copy an app (config, code, checkpoints) into the session root and install its requirements, then
         run it via run_prediction / run_resume / run_evaluation. Local/HuggingFace apps only. Behind the trust
         gate (``_require_trust``) and run in a spawn subprocess."""
-        self._require_local_app(ref, "Importing", allow_untrusted_code)
+        ref = self._require_local_app(ref, "Importing", allow_untrusted_code)
         target = (
             self.workspace_layout.ensure_session_workspace()
         )  # session root (auto-created); in-jail by construction
@@ -565,8 +581,10 @@ class AppService:
         """Whether the reference names an app server rather than a local/HuggingFace bundle."""
         return cls._classify(ref) in ("remote", "remote_server")
 
-    def _require_local_app(self, ref: str, verb: str, allow_untrusted_code: bool) -> None:
-        """Accept only a local/HuggingFace app reference, then enforce the code-execution trust gate.
+    def _require_local_app(self, ref: str, verb: str, allow_untrusted_code: bool) -> str:
+        """Accept only a local/HuggingFace app reference, enforce the code-execution trust gate, and return the
+        reference to run: a local app as the absolute folder the gate judged, its ``#preset`` kept, since a job
+        resolves it from the session directory, not from the server's.
 
         A remote app server keeps its code and its data on the user's own machine: the MCP does not
         drive it, so a remote reference is refused here instead of being silently treated as local.
@@ -585,6 +603,10 @@ class AppService:
         if kind not in ("local", "hf_app"):
             raise ValueError(f"Unrecognized app reference: {ref!r}")
         self._require_trust(ref, allow_untrusted_code, verb)
+        if kind == "hf_app":
+            return ref
+        folder, preset = _import_app_repository().split_preset(ref)
+        return str(Path(folder).expanduser().resolve()) + (f"#{preset}" if preset else "")
 
     def _registration_preset(self, ref: str) -> tuple[str, str] | None:
         """``(repo, preset)`` when ``ref`` is a registration app (``task: registration``), else None.
@@ -736,7 +758,7 @@ class AppService:
         """
         normalized = self._normalize_input_groups(inputs)
         self._check_case_pairing([("inputs", normalized)])
-        self._require_local_app(ref, "Running", allow_untrusted_code)
+        ref = self._require_local_app(ref, "Running", allow_untrusted_code)
 
         # Make the device choice explicit: selecting CPU must not leave the app on its default
         # (all visible GPUs). An empty gpu list forces CPU downstream.
@@ -831,7 +853,7 @@ class AppService:
     ) -> dict[str, Any]:
         """Shared spec builder for app actions run through ``runner.run_app_action_api``."""
         normalized_inputs = self._normalize_input_groups(inputs)
-        self._require_local_app(ref, "Running", allow_untrusted_code)
+        ref = self._require_local_app(ref, "Running", allow_untrusted_code)
         if self._registration_preset(ref) is not None:
             raise ValueError(
                 f"{ref!r} is a registration app: its own {action} configs read the images as they are, never through"
@@ -1076,7 +1098,7 @@ class AppService:
             raise ValueError("epochs must be a positive integer.")
         if batch_size is not None and batch_size <= 0:
             raise ValueError("batch_size must be a positive integer.")
-        self._require_local_app(ref, "Fine-tuning", allow_untrusted_code)
+        ref = self._require_local_app(ref, "Fine-tuning", allow_untrusted_code)
 
         if cpu is not None and gpu is None:
             gpu = []
@@ -1496,18 +1518,25 @@ class AppService:
         return wanted
 
     @classmethod
+    def _rewrite_catalog(cls, catalog: Path, change: Callable[[list[str]], list[str]]) -> tuple[list[str], list[str]]:
+        """Apply ``change`` to the catalogue file ``catalog``, from its read to its replace under one lock across
+        processes, so that a fine-tune job's addition and a removal never undo each other: the references before
+        and after."""
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        with _exclusive(catalog.with_name(f"{catalog.name}.lock")):
+            before = cls._read_catalog_file(catalog)
+            after = change(before)
+            if after != before:
+                scratch = catalog.with_name(f"{catalog.name}.{os.getpid()}.tmp")  # a reader never sees half a file
+                scratch.write_text(json.dumps({"apps": after}, indent=2) + "\n", encoding="utf-8")
+                os.replace(scratch, catalog)
+        return before, after
+
+    @classmethod
     def add_source(cls, catalog: Path, ref: str) -> tuple[bool, list[str]]:
         """Append ``ref`` to the catalogue file ``catalog``: whether it was new, and the references the file holds."""
-        existing = cls._read_catalog_file(catalog)
-        added = ref not in existing
-        if added:
-            existing.append(ref)
-            catalog.parent.mkdir(parents=True, exist_ok=True)
-            # A fine-tune job adds its bundle from its own process: a reader never sees half a file.
-            scratch = catalog.with_name(f"{catalog.name}.{os.getpid()}.tmp")
-            scratch.write_text(json.dumps({"apps": existing}, indent=2) + "\n", encoding="utf-8")
-            os.replace(scratch, catalog)
-        return added, existing
+        before, after = cls._rewrite_catalog(catalog, lambda refs: refs if ref in refs else [*refs, ref])
+        return ref not in before, after
 
     def register_app_source(self, ref: str, allow_untrusted_code: bool = False) -> dict[str, Any]:
         """Append an app reference (app id, bare HF ``repo_id``, app folder) to the workspace catalogue file.
@@ -1520,16 +1549,22 @@ class AppService:
         if not ref:
             raise ValueError("App reference cannot be empty.")
         path = self._workspace_catalog_path()
-        if not (allow_untrusted_code or self._is_remote(ref) or ref in self._read_catalog_file(path)):
-            raise ValueError(
-                f"Adding {ref!r} as a source lets its apps import their Python code and pip-install their "
-                "requirements on this machine, with no question at each run. That is the user's decision: pass "
-                "allow_untrusted_code=True once they accept it."
-            )
-        added, existing = self.add_source(path, ref)
+
+        def append(refs: list[str]) -> list[str]:
+            if ref in refs:
+                return refs
+            if not (allow_untrusted_code or self._is_remote(ref)):
+                raise ValueError(
+                    f"Adding {ref!r} as a source lets its apps import their Python code and pip-install their "
+                    "requirements on this machine, with no question at each run. That is the user's decision: pass "
+                    "allow_untrusted_code=True once they accept it."
+                )
+            return [*refs, ref]
+
+        before, existing = self._rewrite_catalog(path, append)
         return {
             "ref": ref,
-            "added": added,
+            "added": ref not in before,
             "catalog_path": str(path),
             "apps": existing,
             "next_actions": ["list_apps", "describe_app"],
@@ -1539,15 +1574,10 @@ class AppService:
         """Remove an app reference from the workspace catalogue file."""
         ref = str(ref).strip()
         path = self._workspace_catalog_path()
-        existing = self._read_catalog_file(path)
-        updated = [item for item in existing if item != ref]
-        removed = len(updated) != len(existing)
-        if removed:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"apps": updated}, indent=2) + "\n", encoding="utf-8")
+        existing, updated = self._rewrite_catalog(path, lambda refs: [item for item in refs if item != ref])
         return {
             "ref": ref,
-            "removed": removed,
+            "removed": len(updated) != len(existing),
             "catalog_path": str(path),
             "apps": updated,
             "next_actions": ["list_apps"],

@@ -130,7 +130,8 @@ nnU-Net or segmentation-models-pytorch exactly ({doc}`../reference/components/mo
 ## Loading existing weights
 
 `Model.pretrained_from` starts a training from another framework's checkpoint, and checks that the KonfAI
-model reproduces the original's outputs ({doc}`../reference/components/models`). From Python,
+model reproduces the original's outputs ({doc}`../reference/components/models`), except for a 2D graph
+patched into a 3D workflow (a patch axis of 1, or `extend_slice`): compare its outputs yourself. From Python,
 `konfai.utils.pretrained.transfer_weights_by_execution_order` copies the weights layer by layer and refuses
 any mismatch, but does not compare outputs: check them yourself. Keep the original preprocessing, class
 order and normalisation when you validate a transferred model.

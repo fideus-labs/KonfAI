@@ -50,7 +50,8 @@ validation at its default level reads the config and builds nothing. Request
 An app of a catalogue source runs without a question, although it loads the app's Python code and can
 install its requirements. You accept that when you add the source: `app_sources(action='add')` takes
 `allow_untrusted_code=True`, and so does one call on an app outside the catalogue. Add only a source you trust.
-`list_apps` and `describe_app` only read metadata. The catalogue can list remote app servers, but `run_app`
+`list_apps` and `describe_app` only read metadata, except `describe_app(parameters=True)`, which imports the
+app's model class in a subprocess. The catalogue can list remote app servers, but `run_app`
 executes **local and Hugging Face apps only**.
 Use the {doc}`Apps CLI <apps>` to execute an app on a remote app server.
 

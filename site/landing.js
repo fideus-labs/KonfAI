@@ -376,10 +376,12 @@
   // `then` is what follows the run: `score` (a reference's name, or true for a registration, scored on its own images), `spread`, and the test-time copies `tta` a single model needs for it.
   var tell = function (cmd, app, presets, files, then) {
     var pair = app.task === "registration", ref = app.ref + (!pair && presets && presets.length ? "#" + presets[0] : ""), python = cmd.dataset.way === "python", door = function (way) { return cmd.querySelector("[data-for=" + way + "] a"); };
+    var home = pair && app.ref.split(":")[0], away = home !== "VBoussot/ImpactReg" && home; // impact-reg-konfai reads IMPACT-Reg's repository unless told another
     var named = presets && presets.length ? presets.map(function (preset) { return app.name + "#" + preset; }) : [app.name + (app.preset ? "#" + app.preset : "")];
     files = files || (pair ? ["fixed.nii.gz", "moving.nii.gz"] : ["scan.nii.gz"]); then = then || {};
     var path = function (f) { return "[Path(" + JSON.stringify(f) + ")]"; }, paths = files.map(path).join(", "), more = then.score || then.spread, lines;
     if (python) lines = ["from pathlib import Path"].concat(pair ? [
+      away && 'import os\n\nos.environ["KONFAI_IMPACTREG_REPO"] = ' + JSON.stringify(away) + "  # before the import",
       "from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp\n\napp = ImpactRegKonfAIApp()",
       "app.register(\n    " + JSON.stringify(named).replace(/","/g, '", "') + ",\n    " + paths + ',\n    output=Path("output"), ' + (then.spread ? "uncertainty=True, " : "") + "gpu=[0],\n)",
       then.score && "app.evaluate(\n    " + paths + ',\n    [Path("output/P000/Transform.h5")],\n    output=Path("evaluation"), gpu=[0],\n)',
@@ -390,7 +392,7 @@
         : "app.infer(\n    [" + paths + '],\n    output=Path("output"), gpu=[0],\n)'
     ]);
     else if (pair) { var both = " -f " + word(files[0]) + " -m " + word(files[1]); lines = [
-      "pip install impact-reg-konfai", "impact-reg-konfai register " + named.join(" ") + both + (then.spread ? " --uncertainty" : "") + " -o output/ --gpu 0",
+      "pip install impact-reg-konfai", away && "export KONFAI_IMPACTREG_REPO=" + word(away), "impact-reg-konfai register " + named.join(" ") + both + (then.spread ? " --uncertainty" : "") + " -o output/ --gpu 0",
       then.score && "impact-reg-konfai eval --transform output/P000/Transform.h5" + both + " -o evaluation/ --gpu 0",
       then.spread && "impact-reg-konfai uncertainty -i output/P000/InferenceStack.mha -o uncertainty/ --gpu 0"
     ]; } else lines = ["pip install konfai-apps", "konfai-apps " + (more ? "pipeline " : "infer ") + ref + files.map(function (f) { return " -i " + word(f); }).join("") + (then.score ? " --gt " + word(then.score) : "") + (then.tta ? " --tta " + then.tta : "") + (then.spread ? " -uncertainty" : "") + " -o output/"];

@@ -41,7 +41,7 @@ are saved beside the report, and `report.json` holds the same content for a prog
 | `mock` | A heuristic, to try the loop without a model | No |
 
 Images of the case reach a hosted model only when you pass `--allow-cloud-images`. The model does not see
-the case's name.
+the case's name, unless you pass `--no-blind`.
 
 ## The three tasks
 
@@ -59,7 +59,7 @@ konfai-scout inspect --task synthesis --name ct01 \
 
 Without a reference, Scout judges the result against the image. Name each label with what it holds, as in
 `--labels "1=liver without its vessels"`. With a reference (`--input truth=gt.nii.gz`, or `target=` for a
-synthesis), every disagreement is measured against it.
+synthesis), Scout measures each region it flags against it, unless the config sets `measure: false`.
 
 ## Read the report
 
@@ -75,7 +75,8 @@ Every location is a box in millimetres. The verdict is `defective` when a major 
 with a confidence of 0.5 or more. A finding is a place to look at, not a diagnosis.
 
 `--depth quick`, `standard` or `deep` sets how long Scout looks. `--max-usd` and `--max-seconds` stop an
-inspection at a cost or a time.
+inspection at a cost or a time. The cost cap needs the model's price, and `codex` reports its cost only once
+its loop has run: the report says when the cap could not stop it.
 
 ## From an app, a chat or Studio
 

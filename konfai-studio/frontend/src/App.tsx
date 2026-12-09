@@ -486,41 +486,33 @@ function Studio({ remote }: { remote: boolean }) {
       });
   }
 
-  // The backend and the model are one server state, which /api/llm answers whole: one sequence, so an
-  // older answer to either never overwrites a newer choice of the other.
+  // The backend, the model and the effort are one server state, which /api/llm answers whole: one sequence, and
+  // every answer applies all of it, so an older answer never overwrites a newer choice of another setting.
+  function applyLlm(d: any) {
+    setBrains(d.options ?? []);
+    if (d.current) setBrain(d.current);
+    setModel(d.model ?? "");
+    setModelText(d.model ?? "");
+    setEffort(d.effort ?? ""); // the server drops an effort the backend does not offer
+  }
+
   function chooseBrain(id: string) {
     // Applies to each task on its next message.
     saveSetting("llm", postJson("/api/llm", { brain: id }), (d) => {
-      setBrains(d.options ?? []);
-      setBrain(d.current ?? id);
-      setEffort(d.effort ?? ""); // the server drops an effort the new backend does not offer
+      applyLlm(d);
       // A model pinned for another backend doesn't carry over: fall back to that backend's default.
       const models = (d.options ?? []).find((b: Brain) => b.id === (d.current ?? id))?.models ?? [];
       if (models.length && !models.some((m: { id: string }) => m.id === d.model)) chooseModel("");
-      else {
-        setModel(d.model ?? "");
-        setModelText(d.model ?? "");
-      }
     });
   }
 
   function chooseModel(id: string) {
     setModelText(id); // what was typed stays in the box until the server answers
-    saveSetting(
-      "llm",
-      postJson("/api/llm", { model: id }),
-      (d) => {
-        setBrains(d.options ?? []);
-        if (d.current) setBrain(d.current);
-        setModel(d.model ?? id);
-        setModelText(d.model ?? id);
-      },
-      () => setModelText(model),
-    );
+    saveSetting("llm", postJson("/api/llm", { model: id }), applyLlm, () => setModelText(model));
   }
 
   function chooseEffort(id: string) {
-    saveSetting("llm", postJson("/api/llm", { effort: id }), (d) => setEffort(d.effort ?? id));
+    saveSetting("llm", postJson("/api/llm", { effort: id }), applyLlm);
   }
 
   const deviceOf = (session: string) => ui[session]?.device ?? defaultDevice;

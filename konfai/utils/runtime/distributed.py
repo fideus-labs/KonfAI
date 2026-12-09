@@ -31,6 +31,7 @@ import subprocess  # nosec B404
 import sys
 import tempfile
 import threading
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -79,6 +80,7 @@ _allocator_bounded = False
 _rank_pool: ThreadPoolExecutor | None = None
 _rank_pool_share = 0  # the share the pool was sized for
 _rank_pool_lock = threading.Lock()
+_last_run_ended = 0.0  # when this process's previous run ended: a request it was sent is not this run's
 
 
 @contextmanager
@@ -521,6 +523,7 @@ def execute_distributed_object(
             "Pass the GPU ids each node uses, e.g. --gpu 0 1 for two GPUs per node.",
         )
 
+    global _last_run_ended
     managed_env = [
         "CUDA_VISIBLE_DEVICES",
         "KONFAI_OVERWRITE",
@@ -545,8 +548,9 @@ def execute_distributed_object(
             if "KONFAI_MASTER_PORT" not in os.environ:
                 os.environ["KONFAI_MASTER_PORT"] = str(find_free_port())
             os.environ["KONFAI_VERBOSE"] = str(not quiet)
-            # when the job's process was created: a rank spawned later still knows what was sent in between
-            os.environ["KONFAI_JOB_STARTED"] = str(psutil.Process().create_time())
+            # when the job's process was created, or its previous run in this process ended: a rank spawned
+            # later still knows what was sent in between
+            os.environ["KONFAI_JOB_STARTED"] = str(max(psutil.Process().create_time(), _last_run_ended))
 
             cluster_config = cluster_kwargs
             if cluster_config is not None:
@@ -612,6 +616,7 @@ def execute_distributed_object(
                         with TensorBoard(configured_object.name):
                             configured_object.launch_ranks(world_size)
         finally:
+            _last_run_ended = time.time()
             for key, value in previous_env.items():
                 if value is None:
                     os.environ.pop(key, None)
