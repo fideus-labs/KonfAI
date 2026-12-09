@@ -589,13 +589,17 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
         # keeps to the files the cache holds, which a first resolution leaves without the checkpoints.
         nested_dir = Path(tmp)
         app.app_repository.export_app(nested_dir)
-        weights = f"{Path(nested_checkpoints[0]).stem}.safetensors"
+        # The weights the program names: the checkpoint as published, a name without a weight suffix given one.
+        from konfai_apps.app_repository import WEIGHTS
+
+        name = Path(nested_checkpoints[0]).name
+        weights = _published(name) if name.endswith(WEIGHTS) else f"{name}.safetensors"
         if not (nested_dir / weights).is_file():
             raise AppMetadataError(
                 f"nested model '{group_name}': {inference['repo_id']}:{inference['model_name']} publishes no"
                 f" '{weights}', the weights a portable program reads.",
             )
-        artifact = export_portable_into_bundle(nested_dir, checkpoints=nested_checkpoints)
+        artifact = export_portable_into_bundle(nested_dir, checkpoints=[weights])
         # Test-time copies or a mask of its own make the nested export a program, which this step cannot nest.
         # The export's result says so: the app may publish a program.json of its own.
         if artifact.name == "program.json":
