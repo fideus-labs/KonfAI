@@ -813,7 +813,7 @@ def test_a_resample_onto_a_reference_names_where_konfai_looks_it_up(tmp_path: Pa
 
 def test_only_a_transform_program_resamples_onto_a_reference() -> None:
     # A prediction program has no dataset to look the reference image up in.
-    with pytest.raises(TransformError, match="only a TRANSFORM program looks up"):
+    with pytest.raises(TransformError, match="only a TRANSFORM or an evaluation program looks up"):
         OP_MAP["Resample"]({"reference": "ATLAS", "reference_group": "CT"})
 
 
@@ -3529,9 +3529,10 @@ def test_a_prediction_reads_a_resample_s_field_beside_the_case() -> None:
 
 
 def test_a_resample_s_field_a_prediction_cannot_read_or_undo_is_refused_by_name() -> None:
-    # A store of its own is looked up by path, which only a TRANSFORM program does; a warp on the case's own grid
-    # has no inverse in konfai (`Resample.inverse`), and konfai's predictor undoes the stage unless told not to.
-    with pytest.raises(TransformError, match="only a TRANSFORM program looks up"):
+    # A store of its own is looked up by path, which only a TRANSFORM or an evaluation program does; a warp on the
+    # case's own grid has no inverse in konfai (`Resample.inverse`), and konfai's predictor undoes the stage unless
+    # told not to.
+    with pytest.raises(TransformError, match="only a TRANSFORM or an evaluation program looks up"):
         OP_MAP["Resample"]({"field": "./Fields:mha", "field_group": "DVF"})
     with pytest.raises(ConfigError, match="no inverse for a Resample through a field"):
         transform_manifest(_prediction({"Resample": {"field_group": "DVF"}}, {}), "Predictor")

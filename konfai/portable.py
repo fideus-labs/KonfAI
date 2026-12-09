@@ -173,7 +173,8 @@ def _fill(stated: Any, forward: Any) -> Any:
 def _field(p: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
     """Where konfai reads a Resample's displacement field, the case's entry of its group
     (``_DisplacementSource``): ``field_group`` beside the case, or the group of the store ``field`` names, its
-    only one when ``field_group`` names none, which only a TRANSFORM program looks up. ``{}`` for no field."""
+    only one when ``field_group`` names none, which only a TRANSFORM or an evaluation program looks up. ``{}`` for
+    no field."""
     field, group = clean(p.get("field")), clean(p.get("field_group"))
     if field is not None and not str(field).strip():
         field = None
@@ -181,7 +182,8 @@ def _field(p: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
         return {} if group is None else {"field_group": _literal_group(str(group), TransformError)}
     if datasets is None:
         raise TransformError(
-            f"'Resample' reads its fields from the store '{field}', which only a TRANSFORM program looks up.",
+            f"'Resample' reads its fields from the store '{field}', which only a TRANSFORM or an evaluation program"
+            " looks up.",
             _or_konfai("Store the fields beside the cases and name their group alone (field_group)", _PREDICT),
         )
     from konfai.data.transform.resample import _DisplacementSource
@@ -215,7 +217,8 @@ def _reference(p: dict[str, Any], entry: str, datasets: list[str] | None) -> dic
     each with the group holding the image. The entry keeps ``{case}``, which the runtime resolves per case."""
     if datasets is None:
         raise TransformError(
-            f"'Resample' adopts the grid of the reference '{entry}', which only a TRANSFORM program looks up.",
+            f"'Resample' adopts the grid of the reference '{entry}', which only a TRANSFORM or an evaluation"
+            " program looks up.",
             _or_konfai("Resample onto a spacing or a shape"),
         )
     from konfai.data.transform.resample import _ReferenceGrid

@@ -130,8 +130,8 @@ channel, with test-time copies or with config overrides, a `Crop` without `hande
 moved the grid or the values (as in a transform chain: KonfAI finds the box in the
 group as stored, the runtime in the volume it is handed), a stage of the prompts
 (`PointsOnGrid`, `DrawPrompts`, a `Crop` with `points` or `onto`: the runtime hands an
-evaluation chain the group it prepares, with only a `Resample`'s reference and stored
-transforms beside it, looked up in the evaluation's datasets), and an output and a target
+evaluation chain the group it prepares, with only a `Resample`'s reference, field store and
+stored transforms beside it, looked up in the evaluation's datasets), and an output and a target
 on two pixel grids (KonfAI's `Dice` puts a target of another shape on the output's
 grid; the runtime does not).
 
@@ -359,9 +359,9 @@ In either workflow:
 - `Resample` with both `spacing` and `shape`, or with neither and no `reference`, field or
   `transforms`; with an interpolation other than `nearest`, `nearest_even`, `linear`, `cubic`
   or `bspline`; with a `reference` outside a TRANSFORM or an evaluation, or a reference whose
-  group konfai cannot tell; with a `field` store outside a TRANSFORM; with `transforms` in a
-  chain that names no datasets; or undone after the forward through a field or stored
-  transforms without moving the grid. The runtime reads `cubic`
+  group konfai cannot tell; with a `field` store outside a TRANSFORM or an evaluation; with
+  `transforms` in a chain that names no datasets; or undone after the forward through a field
+  or stored transforms without moving the grid. The runtime reads `cubic`
   only between grids whose axes keep their own (no permuted or oblique
   direction) and refuses it otherwise.
 - A `Crop` after any stage that moves the grid or the values (`Clip`, a cast to
