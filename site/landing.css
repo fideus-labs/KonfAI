@@ -515,23 +515,13 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 /* a result: a picture to uncover, its text beside it where there is room */
 .impact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .impact .viz + * { margin: 0 0 8px; }
-.impact .result { grid-column: 1 / -1; margin-bottom: 14px; }
-.impact .result .viz { aspect-ratio: 640 / 450; }
 @media (max-width: 860px) { .impact { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 621px) {
   .impact :has(> .viz) { display: grid; grid-template: auto auto 1fr auto auto / minmax(0, 1.3fr) minmax(0, 1fr); column-gap: 20px; }
   .impact :has(> .viz) > * { grid-column: 2; }
   .impact :has(> .viz) > .viz { grid-area: 1 / 1 / 6 / 2; height: 100%; aspect-ratio: auto; min-height: 244px; }
   .impact :has(> .viz) > .chips { grid-row: 4; margin: 0; }
-  .impact .result:has(> .viz) { grid-template: 1fr auto auto auto 1fr / minmax(0, 560px) minmax(0, 34rem); column-gap: 36px; } .impact .result > .k-kicker { align-self: end; } .impact .result > .chips { margin: 8px 0 16px; } .impact .result h3 { font-size: 26px; } .impact .result > .go { align-self: start; margin: 0; } .impact .result > .viz { min-height: min(39vw, 380px); }
 }
-/* a registration: the MR moves under the outlines of the CT's organs, which take their colour as it settles */
-.settle { position: relative; container-type: inline-size; overflow: hidden; }
-.settle i { position: absolute; inset: 0; margin: auto; height: min(100%, 70.3cqw); aspect-ratio: 640 / 450; overflow: hidden; mix-blend-mode: screen; mask-image: linear-gradient(90deg, transparent, #000 6% 94%, transparent); } /* the black round the body is the card's own ground */
-.settle i img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; } .settle i img:first-child { width: 600%; height: 400%; }
-.settle svg { position: absolute; inset: 0; width: 100%; height: 100%; stroke-width: 2.6; }
-.settle p { position: absolute; left: 12px; top: 12px; margin: 0; white-space: nowrap; font: 500 12px/1.3 var(--mono); color: var(--muted); } .settle p b { font-size: 15px; font-weight: 600; color: var(--ink); } @container (max-width: 340px) { .settle p { left: 8px; top: 8px; font-size: 10px; } .settle p b { font-size: 12px; } }
-.settle input { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; } .settle:has(input:focus-visible) { outline: 2px solid var(--k-hue-ink); outline-offset: -3px; }
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chips button { font: 500 12px/1 var(--mono); padding: 7px 10px; border-radius: 999px; cursor: pointer; color: var(--muted); border: 1px solid var(--line-2); background: transparent; transition: color var(--k-dur), border-color var(--k-dur), background var(--k-dur); }
 .chips button:hover { color: var(--ink); }

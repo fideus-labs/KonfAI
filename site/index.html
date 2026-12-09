@@ -251,20 +251,6 @@
 
 <section class="sec wrap hue-apps" id="large-pairs" aria-labelledby="large-pairs-t">
   <div class="head k-reveal"><h2 id="large-pairs-t">Registration, out of core<small>A pair of any size, at native resolution, by one of three routes.</small></h2><a href="https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/large-images.md">Large images ↗</a></div>
-  <div class="cards impact">
-    <article class="k-card result k-reveal">
-      <div class="viz settle"><i><img src="assets/impact/settle.webp" alt="An MR of the abdomen moves, its grid bending with it, until its liver, stomach and spleen fill the outlines drawn on the CT." width="3840" height="1800" loading="lazy" decoding="async"><svg viewBox="0 0 640 450" aria-hidden="true"><use href="assets/impact/settle.svg#organs"/></svg></i><p>Liver overlap <b>0.92</b></p><input type="range" min="0" max="23" value="23" aria-label="From the MR as it was scanned to the MR registered on the CT"></div>
-      <p class="chips" role="group" aria-label="Under the outlines">
-        <button type="button" aria-pressed="true">MR</button>
-        <button type="button" aria-pressed="false" data-src="assets/impact/settle-ct.webp">CT</button>
-        <button type="button" aria-pressed="false" data-src="assets/impact/settle-field.webp">Field</button>
-      </p>
-      <span class="k-kicker">Registration · IMPACT-Reg</span>
-      <h3>Images align on their anatomy</h3>
-      <p>The outlines are the organs of the CT: the MR moves, its grid bending with it, until its own fill them. 12 presets, on elastix, ConvexAdam and FireANTs.</p>
-      <a class="go" href="https://konfai.readthedocs.io/en/latest/usage/registration.html">Register a pair ↗</a>
-    </article>
-  </div>
   <div class="cards routes">
     <article class="k-card k-reveal">
       <div class="viz whole" role="img" aria-label="The MR, in blue, slides onto the CT, in orange, in one pass over the whole pair.">
@@ -295,7 +281,7 @@
       <p>Native resolution, never resampled, never held whole. An iteration reads places drawn anew, and the loss still falls. This is the route of a pair that does not fit.</p>
     </article>
   </div>
-  <p class="credit">The MR and the CT: case 1ABB070 of SynthRAD2025, CC BY-NC 4.0, under its <a href="https://huggingface.co/datasets/VBoussot/synthrad2025-impact-registration">published IMPACT transform</a>, applied step by step. The routes are shown on the scan chosen above, small enough to follow. The sampled loss is computed by this page on its measured feature distances, along one axis. The whole and tiled passes are drawn.</p>
+  <p class="credit">The routes are shown on the scan chosen above, small enough to follow. The sampled loss is computed by this page on its measured feature distances, along one axis. The whole and tiled passes are drawn.</p>
 </section>
 
 </main>

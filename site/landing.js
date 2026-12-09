@@ -371,28 +371,6 @@
     place.addEventListener("scan", read); read();
   })();
 
-  // ---- a registration: 24 views of an MR, from its place to the CT's, six to a row ----
-  document.querySelectorAll(".settle").forEach(function (viz) {
-    var range = viz.querySelector("input"), sheet = viz.querySelector("img"), chips = viz.parentNode.querySelector(".chips"), over = new Image(), path = [], k;
-    var overlap = [0.69, 0.69, 0.71, 0.72, 0.73, 0.75, 0.76, 0.77, 0.78, 0.8, 0.81, 0.82, 0.83, 0.85, 0.86, 0.87, 0.88, 0.89, 0.9, 0.91, 0.92, 0.92, 0.93, 0.92]; // Dice of the liver, measured at each view over the whole volume
-    var set = function () {
-      var v = +range.value;
-      sheet.style.translate = v % 6 * -100 / 6 + "% " + Math.floor(v / 6) * -25 + "%";
-      viz.querySelector("b").textContent = overlap[v].toFixed(2);
-    };
-    var press = function (chip) { // what lies under the outlines
-      chips.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", b === chip); });
-      if (chip.dataset.src) { over.src = chip.dataset.src; sheet.after(over); } else over.remove();
-    };
-    range.addEventListener("input", function () { set(); press(chips.querySelector("button")); }); set(); // the MR is what moves
-    for (k = 0; k < 126; k++) path.push(Math.round(23 * (k % 63 < 10 ? 0 : k % 63 < 42 ? ease((k % 63 - 10) / 32) : k % 63 < 55 || k > 62 ? 1 : 1 - ease((k % 63 - 54) / 9))));
-    play(range, path, 70);
-    chips.addEventListener("click", function (e) {
-      var chip = e.target.closest("button");
-      if (chip) { range.dispatchEvent(new Event("pointerdown")); range.value = 23; set(); press(chip); }
-    });
-  });
-
   // ---- an app to run: its command, for a terminal or for Python, or the application that opens it ----
   var word = function (s) { return /^[\w.\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'"; }; // a file's name, as a shell takes it
   // `then` is what follows the run: `score` (a reference's name, or true for a registration, scored on its own images), `spread`, and the test-time copies `tta` a single model needs for it.
