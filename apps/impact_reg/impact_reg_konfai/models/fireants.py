@@ -1805,9 +1805,9 @@ class FireANTsEngine:
         dvf_np, _ = image_to_data(field)
         return dvf_np
 
-    def check_sampled(self, fixed_shape, moving_shape) -> None:
-        """Refuse what ``register_sampled`` cannot register, from the pair's voxel shapes ((z, y, x)) alone, before
-        anything is read."""
+    def check_sampled(self, fixed_shape, moving_shape, samples: int | None = None) -> None:
+        """Refuse what ``register_sampled`` cannot register, from the pair's voxel shapes ((z, y, x)) and the points
+        drawn an iteration alone, before anything is read."""
         _require_fireants()
         # A volume one voxel thick along one axis registers as its plane (``register_sampled``), as on the whole pair.
         plane = len(fixed_shape) == 3 and list(fixed_shape).count(1) == 1
@@ -1818,6 +1818,12 @@ class FireANTsEngine:
             )
         if self._deformable_method == "none":
             return
+        if self._deformable_metric == "impact" and samples is not None and samples < math.prod(fixed_shape):
+            for specs in self._impact_levels:  # drawn points: no window for an LNCC
+                check_models(specs, "FireANTs", dense=False)
+            # Jacobian mode's patches need each model's receptive field: refused before the linear stages, the
+            # deformable stage's reset taking the loss back to its configured share.
+            self._impact_loss().sample(0.5)
         if self._deformable_metric == "impact" and self._mode == "Jacobian" and self._voxel_sampling >= 1:
             # By boxes, a Jacobian NCC layer reduced by PCA takes the basis of the whole fixed map from the boxes'
             # sums; a 2-D network's is fitted on slices spread over the map, which no box holds.
@@ -1907,14 +1913,7 @@ class FireANTsEngine:
         )
 
         shape = mmap_image(fixed).array.shape
-        impact = self._deformable_metric == "impact" and self._deformable_method != "none"
-        if impact and samples is not None and samples < math.prod(shape):
-            for specs in self._impact_levels:  # drawn points: no window for an LNCC
-                check_models(specs, "FireANTs", dense=False)
-            # Jacobian mode's patches need each model's receptive field: refused before the linear stages, the
-            # deformable stage's reset taking the loss back to its configured share.
-            self._impact_loss().sample(0.5)
-        self.check_sampled(shape, mmap_image(moving).array.shape)
+        self.check_sampled(shape, mmap_image(moving).array.shape, samples)
         if plane is None and len(shape) == 3 and shape.count(1) == 1:
             flat = scratch / "plane_field.mha"
             scratch.mkdir(parents=True, exist_ok=True)

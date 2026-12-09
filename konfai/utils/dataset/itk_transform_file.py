@@ -109,6 +109,8 @@ class _ItkTransformDataStream(DataStream):
                 f"'{self._final_path}' interleaves the components of its field, and was handed {slices[0]} of them.",
                 "Write a region with every component.",
             )
+        if any(stop <= start for start, stop in spans[1:]):  # an empty region writes nothing
+            return
         (top, bottom), (left, right) = spans[-2:]
         first = spans[1][0] if len(spans) == 4 else 0
         planes = data if len(spans) == 4 else data[:, None]

@@ -84,6 +84,8 @@ def test_the_streamed_write_is_the_same_file(tmp_path: Path, shape: tuple[int, .
         for extent, step in zip(shape, tile, strict=True)
     ]
     with stream:
+        empty = (slice(0, rank), slice(0, 0), *(slice(None),) * (rank - 1))
+        stream.write_slice(empty, field[empty])  # an empty region writes nothing
         for box in reversed(list(itertools.product(*axes))):
             stream.write_slice((slice(0, rank), *box), field[(slice(None), *box)])
 

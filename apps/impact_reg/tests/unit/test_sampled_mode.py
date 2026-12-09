@@ -1501,3 +1501,17 @@ def test_a_sampled_field_is_published_in_the_preset_s_own_form(monkeypatch: pyte
     assert reg._config_output_form("Elastix#rigid", ["max_iterations=3", form]) == (".mha", "mha")
     config["Predictor"]["outputs_dataset"]["Field"]["OutputDataset"]["dataset_filename"] = "Transform.mha"
     assert reg._config_output_form("Elastix#rigid") is None
+
+
+def test_the_static_draw_counts_the_cells_the_fixed_mask_holds_half_of() -> None:
+    # itk-impact draws Static points among the cells of the fixed mask, a cell in it when half of its voxels are: four
+    # voxels of each 2^3 cell hold all 64 cells, where their 256 voxels over 8 would count 32; three hold none, and the
+    # voxels past the last whole cell of an axis belong to no cell.
+    from impact_reg_konfai.native import Mapped, cells_in
+
+    mask = np.zeros((8, 8, 9), dtype=np.uint8)
+    mask[::2] = 1
+    assert int(mask[:, :, :8].sum()) == 256 and cells_in(Mapped(mask, None), 2) == 64
+    mask[::2, ::2, ::2] = 0
+    assert cells_in(Mapped(mask, None), 2) == 0
+    assert cells_in(Mapped(np.ones((5, 7), dtype=np.uint8), None), 2) == 2 * 3

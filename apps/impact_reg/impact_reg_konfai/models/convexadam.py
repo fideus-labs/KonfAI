@@ -748,11 +748,13 @@ class ConvexAdamEngine:
         configured = self._voxel_sampling  # the engine's own draw, back once these stages ran
         try:
             if samples is not None:
-                points = (inside if fixed_mask is not None else None) or math.prod(size)
-                if self._mode == "Static":  # the similarity reads the pooled maps, a point a cell
-                    points = min(
-                        control_cells(size, self._grid_shrink), math.ceil(points / self._grid_shrink**dimension)
-                    )
+                if self._mode == "Static":  # the similarity reads the pooled maps, a point a cell of the fixed mask
+                    from ..native import cells_in, hdf5_twin
+
+                    held = cells_in(hdf5_twin(fixed_mask), self._grid_shrink) if fixed_mask is not None else 0
+                    points = held or control_cells(size, self._grid_shrink)
+                else:
+                    points = (inside if fixed_mask is not None else None) or math.prod(size)
                 self._draw(min(1.0, samples / points))
             for number in range(self._stages.count("fine")):  # each refines the field the one before left
                 scratch = (

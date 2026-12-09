@@ -373,7 +373,8 @@ def test_the_information_of_every_point_is_fireants_loss():
 
     generator = torch.Generator().manual_seed(0)
     fixed = torch.rand((1, 1, 500, 1, 1), generator=generator).requires_grad_()  # SyN warps the fixed image too
-    # A few intensities past [0, 1], where FireANTs clamps them and they hold no gradient.
+    # A few intensities past [0, 1]: FireANTs divides both images by their shared maximum, which one above 1 sets
+    # (it takes a gradient through the division), and clamps those below 0, which hold none.
     moved = (0.75 * fixed.detach() + 0.3 * torch.rand(fixed.shape, generator=generator) - 0.02).requires_grad_()
     loss = GlobalMutualInformationLoss()
     expected = loss(moved, fixed)
@@ -1174,7 +1175,7 @@ def test_boxes_stepped_in_place_read_the_iteration_s_warp(tmp_path):
     class WholeCopy(registration):
         def _steps(self, boxes, grid, largest, steps):
             whole = ([0] * len(grid), list(grid))
-            bands = {name: [(*whole, store.bands([whole])[0])] for name, store in self._warps.items()}
+            bands = (*(np.array([bound]) for bound in whole), {n: s.bands([whole]) for n, s in self._warps.items()})
             for box in boxes:
                 self._step(box, grid, largest, steps, bands)
 

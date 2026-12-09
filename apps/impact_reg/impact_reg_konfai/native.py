@@ -385,6 +385,22 @@ def nonzero(mapped: Mapped) -> int:
     return sum(int(np.count_nonzero(band)) for _, band in _bands(mapped.array))
 
 
+def cells_in(mapped: Mapped, shrink: int) -> int:
+    """The cells ``shrink`` voxels wide (``extent // shrink`` an axis, from the first voxel) whose voxels are not zero
+    for half of them at least, counted a row of cells at a time: those itk-impact's fine stage draws among in Static
+    mode."""
+    sides = [min(max(1, shrink), extent) for extent in mapped.array.shape]
+    cells = [max(1, extent // max(1, shrink)) for extent in mapped.array.shape]
+    rows = [n for cell, side in zip(cells[1:], sides[1:], strict=True) for n in (cell, side)]
+    count = 0
+    for row in range(cells[0]):
+        slab = np.asarray(mapped.array[row * sides[0] : (row + 1) * sides[0]]) != 0
+        slab = slab[(slice(None), *(slice(0, cell * side) for cell, side in zip(cells[1:], sides[1:], strict=True)))]
+        held = slab.reshape(sides[0], *rows).sum(axis=(0, *range(2, len(rows) + 1, 2)))
+        count += int((2 * held >= math.prod(sides)).sum())
+    return count
+
+
 def shift_field(path: Path, shift) -> None:
     """Add the vector ``shift`` to every voxel of the uncompressed displacement field at ``path`` ((x, y, z)
     components), in place, band by band: the field of a registration whose moving image was translated by it first."""

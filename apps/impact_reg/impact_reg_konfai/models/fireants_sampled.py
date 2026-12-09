@@ -1508,10 +1508,10 @@ def sampled_deformable_class():
             # Small boxes under a wide reach: one copy of the whole warp holds less.
             if sum(math.prod(b - a for a, b in zip(*span, strict=True)) for span in spans) > math.prod(grid):
                 spans = [([0] * len(grid), list(grid))]
-            bands = {
-                name: [(*span, copy) for span, copy in zip(spans, store.bands(spans), strict=True)]
-                for name, store in self._warps.items()
-            }
+            bounds = [
+                np.array([span[k] for span in spans], dtype=np.int64).reshape(len(spans), len(grid)) for k in (0, 1)
+            ]
+            bands = (*bounds, {name: store.bands(spans) for name, store in self._warps.items()})
             for box in boxes:
                 self._step(box, grid, largest, steps, bands)
 
@@ -1523,16 +1523,16 @@ def sampled_deformable_class():
             half_resolution = 1.0 / (max(grid) - 1)
             low, high, core = self._region(tile, grid, self._step_halo, aligned=False)
             identity = _box_coordinates(low, high, grid, self.device, self.dtype)
+            starts, stops, copies = bands
+            met = np.flatnonzero((np.minimum(stops, high) > np.maximum(starts, low)).all(axis=1))  # bands it reads
             for name, store in self._warps.items():
                 update = self._direction(store.read("mean", low, high), store.read("square", low, high), steps)
                 update = update / max(largest[name] + self._eps, 1.0) * half_resolution * (-self._lr)
                 # The warp read where the update sends each voxel, as the iteration left it.
                 warp = store.read("warp", low, high)
-                for start, stop, values in bands[name]:
-                    lows = [max(a, b) for a, b in zip(low, start, strict=True)]
-                    highs = [min(a, b) for a, b in zip(high, stop, strict=True)]
-                    if any(b <= a for a, b in zip(lows, highs, strict=True)):
-                        continue
+                for index in met:
+                    start, values = starts[index], copies[name][index]
+                    lows, highs = np.maximum(low, start), np.minimum(high, stops[index])
                     held = torch.as_tensor(
                         values[
                             (slice(None), *(slice(a - c, b - c) for a, b, c in zip(lows, highs, start, strict=True)))

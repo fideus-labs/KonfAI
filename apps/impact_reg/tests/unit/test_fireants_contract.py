@@ -60,7 +60,8 @@ def _engine(**overrides) -> fireants.FireANTsEngine:
 
 
 def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -> None:
-    # --samples draws points, where an LNCC has no window: refused before anything runs, the linear stages included.
+    # --samples draws points, where an LNCC has no window: refused from the pair's shapes, before the twins are written,
+    # and before anything runs, the linear stages included.
     paths = []
     for name in ("fixed", "moving"):
         paths.append(tmp_path / f"{name}.mha")
@@ -70,6 +71,9 @@ def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -
         deformable_metric="impact",
         impact_levels=[[fireants.ModelSpec(ref="model.pt", distance="LNCC")]],
     )
+    with pytest.raises(ValueError, match="LNCC"):
+        engine.check_sampled((40, 40, 40), (40, 40, 40), 64)
+    engine.check_sampled((40, 40, 40), (40, 40, 40))  # every voxel, no draw: the LNCC's windows are whole
     with pytest.raises(ValueError, match="LNCC"):
         engine.register_sampled(*paths, None, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
     assert not (tmp_path / "scratch").exists()
