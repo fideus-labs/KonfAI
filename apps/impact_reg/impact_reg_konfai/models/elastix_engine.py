@@ -19,8 +19,8 @@
 ``ElastixEngine`` installs the elastix-IMPACT binary, downloads the TorchScript feature models, stages the
 parameter maps (their IMPACT lines generated from the models, or copied + overridden), runs the subprocess, and
 resamples.
-``ElastixRegistration`` is the graph module ``RegistrationNet`` wires, it bridges KonfAI tensors <-> SITK
-images. The config -> parameter-map MAPPING lives in ``elastix.py`` and is imported here.
+``RegistrationNet`` wires it through ``EngineRegistration`` (``intensity.py``), which bridges KonfAI tensors <->
+SITK images. The config -> parameter-map MAPPING lives in ``elastix.py`` and is imported here.
 """
 
 import math

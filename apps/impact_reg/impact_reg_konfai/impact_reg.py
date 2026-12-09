@@ -2303,7 +2303,6 @@ class ImpactRegKonfAIApp:
             if plane is not None:
                 _, _, native, masks = plane
                 size = [int(extent) for extent in open_twin(native["Fixed"]).array.shape][::-1]
-            region_size = run.region_size
             grid_shrink = engine._grid_shrink
             if not run.quiet and "fine" not in engine._stages:
                 print(
@@ -2331,7 +2330,7 @@ class ImpactRegKonfAIApp:
                     f"[ImpactReg] {run.preset} {case}: fine stage by regions (itk-impact ImpactFineRegistration) on"
                     f" {' x '.join(map(str, size))} native voxels, {start}: control grid every"
                     f" {grid_shrink} voxels ({cells:,} cells, about"
-                    f" {cells * len(size) * 4 * 5 / 2**20:,.0f} MiB on the device), boxes of {region_size} voxels"
+                    f" {cells * len(size) * 4 * 5 / 2**20:,.0f} MiB on the device), boxes of {run.region_size} voxels"
                     " at least"
                     f" read with their halo from HDF5 chunks; {schedule}.",
                     flush=True,
@@ -2342,7 +2341,7 @@ class ImpactRegKonfAIApp:
                 native["Moving"],
                 *masks,
                 run.device_index,
-                region_size,
+                run.region_size,
                 fields[case] if plane is None else _plane_field(fields[case]),
                 samples=run.samples,
                 inside=inside,

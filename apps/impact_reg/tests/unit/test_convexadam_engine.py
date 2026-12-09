@@ -691,6 +691,13 @@ def test_boxes_whose_halo_spans_the_image_grow_to_it(tmp_path: Path) -> None:
     assert engine.fitting_region("fine", 16, [64, 64, 64]) == 32
 
 
+def test_a_fine_box_grows_only_as_its_cells_are_laid() -> None:
+    # 40 voxels an axis, cells of 5, a halo of 8: a box of 16 is laid as 3 cells (15 voxels) and reads 31; one of 24
+    # would be laid as 5 cells (25) and read 33, past the budget of the box asked for.
+    engine = SimpleNamespace(_grid_shrink=5, region_halo=lambda stage, side: 8)
+    assert convexadam.ConvexAdamEngine.fitting_region(engine, "fine", 16, [40, 40, 40]) == 16
+
+
 def test_the_region_route_keeps_its_pooled_maps_on_a_device_that_holds_them(tmp_path: Path) -> None:
     # Maps of a few kilobytes stay on the device, whatever the installed itk-impact reads of the device's memory.
     import itk

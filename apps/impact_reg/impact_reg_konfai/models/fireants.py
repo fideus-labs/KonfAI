@@ -117,6 +117,7 @@ from .impact_loss import (
     check_models,
     layer_weights,
     level_models,
+    receptive_patches,
 )
 from .intensity import (
     EngineRegistration,
@@ -765,14 +766,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``)."""
         if share < 1 and self._mode == "Jacobian" and not self._patch:
             # Sampled Jacobian: each model's patch, its receptive field, as elastix's PatchSize.
-            for spec, core in zip(self._specs, self.cores, strict=True):
-                try:
-                    self._patch.append(core.model.receptive_field)
-                except MeasureError as error:
-                    raise ValueError(
-                        f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field around "
-                        f"each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1."
-                    ) from error
+            self._patch = receptive_patches(self._specs, [core.model for core in self.cores])
         self._sampling = float(share)
 
     def draw(self) -> None:
@@ -1114,7 +1108,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             values = []
             for index in level:
                 core, terms = self.cores[index], self._terms(index)
-                centres = draw_centres(
+                centres, expected = draw_centres(
                     tuple(moved.shape[2:]),
                     mask,
                     self._reach(index, tuple(moved.shape[2:])),
@@ -1125,11 +1119,14 @@ class ImpactFeatureLoss(torch.nn.Module):
                 if centres is None or len(centres) == 0:  # a mask that keeps no point, or a draw elsewhere
                     values += [moved.sum() * 0.0] * len(terms)
                     continue
-                values += list(
-                    core.sampled_distances(
-                        moved, fixed, centres, self._patch[index], terms, seed + 1000 * index, self._kernel
-                    )
+                # The mean over the points, as their sum over the points the draw holds on average: the stage weighs
+                # a piece by its voxels, and a piece that draws less than a point on average then weighs as much as
+                # its empty draws (0) leave it.
+                share = len(centres) / expected
+                distances = core.sampled_distances(
+                    moved, fixed, centres, self._patch[index], terms, seed + 1000 * index, self._kernel
                 )
+                values += [distance * share for distance in distances]
         elif self._mode == "Jacobian":
             # An NCC layer pooled over the level: the inverse of the stage's weight of this piece, so that its
             # surrogate's gradient is the level's.
@@ -1164,13 +1161,17 @@ class ImpactFeatureLoss(torch.nn.Module):
                     )
                 values += list(distances)
         else:
+            share = 1.0
             if self._sampling < 1:
                 # The same voxels for every layer, compared as [1, C, N]: the mask is already in the draw.
                 # A mask that keeps no voxel stays on the whole maps, where the masked mean is 0.
-                centres = draw_centres(tuple(moved.shape[2:]), mask, 1, self._sampling, self._generator, moved.device)
+                centres, expected = draw_centres(
+                    tuple(moved.shape[2:]), mask, 1, self._sampling, self._generator, moved.device
+                )
                 if centres is not None and len(centres) == 0:  # this piece's share of the draw fell elsewhere
                     return weights, [moved.sum() * 0.0] * len(weights)
                 if centres is not None:
+                    share = len(centres) / expected  # as in Jacobian mode: the sum over the points held on average
                     voxels = centres[:, 0]  # each centre's index in the flattened grid, a plane's or a volume's
                     for axis, extent in enumerate(moved.shape[3:], start=1):
                         voxels = voxels * extent + centres[:, axis]
@@ -1179,6 +1180,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             values = halve_on_oom(
                 lambda: self._static_distances(level, moved, fixed, mask, seed), self.narrow, moved.is_cuda
             )
+            values = [value * share for value in values]
         return weights, values
 
     def latch(self, pieces: "Iterable[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]") -> None:

@@ -184,6 +184,26 @@ def test_a_level_far_coarser_than_its_source_reads_bounded_blocks():
     assert np.abs(level.array - expected[0].numpy()).max() < 1e-5
 
 
+def test_a_feature_level_s_mask_is_counted_by_bounded_boxes():
+    """A level of many channels, its mask last, a plane of which holds more than a read may: each box read stays within
+    _TOGETHER values, and the mask's voxels are all counted."""
+    from impact_reg_konfai.models.fireants_sampled import _TOGETHER, _held_voxels
+    from impact_reg_konfai.ooc import TensorSource
+
+    level = torch.zeros(513, 3, 64, 128)
+    level[-1, 1, 10:20, 30:90] = 1
+    source, reads = TensorSource(level), []
+    read = source.read
+
+    def recorded(start, stop):
+        reads.append(level.shape[0] * math.prod(b - a for a, b in zip(start, stop, strict=True)))
+        return read(start, stop)
+
+    source.read = recorded  # type: ignore[method-assign]
+    assert _held_voxels(source, True) == 10 * 60
+    assert 64 * 128 * 513 > _TOGETHER >= max(reads)
+
+
 # Starting off the voxel centres: at an exact centre the trilinear interpolation's derivative is one-sided and float
 # round-off decides which side, so two exact runs would take different gradients there.
 OFF_GRID = torch.tensor([[0.3, -0.2, 0.1]])
@@ -1152,11 +1172,11 @@ def test_boxes_stepped_in_place_read_the_iteration_s_warp(tmp_path):
     registration = sampled_deformable_class()
 
     class WholeCopy(registration):
-        def _steps(self, boxes, grid, largest, steps, side):
+        def _steps(self, boxes, grid, largest, steps):
             whole = ([0] * len(grid), list(grid))
             bands = {name: [(*whole, store.bands([whole])[0])] for name, store in self._warps.items()}
             for box in boxes:
-                self._step(box, grid, largest, steps, side, bands)
+                self._step(box, grid, largest, steps, bands)
 
     stages = []
     for cls in (registration, WholeCopy):

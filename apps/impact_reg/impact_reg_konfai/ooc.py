@@ -71,11 +71,13 @@ class RegionSource:
         raise NotImplementedError(f"{type(self).__name__} is read by boxes, not by points")
 
 
-def tiles(shape: Sequence[int], box: int) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
-    """The boxes of ``box`` voxels a side (the last one along an axis takes what is left) tiling a grid, in C order."""
+def tiles(shape: Sequence[int], box: int | Sequence[int]) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
+    """The boxes of ``box`` voxels a side, or a side an axis (the last one along an axis takes what is left), tiling a
+    grid, in C order."""
+    sides = [box] * len(shape) if isinstance(box, int) else list(box)
     return [
         (tuple(axis.start for axis in target), tuple(axis.stop for axis in target))
-        for target in _sweep_targets(list(shape), [box] * len(shape))
+        for target in _sweep_targets(list(shape), sides)
     ]
 
 

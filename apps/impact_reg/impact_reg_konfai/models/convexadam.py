@@ -67,6 +67,7 @@ from .impact_loss import (
     level_models,
     per_kept_layer,
     plane_model,
+    receptive_patches,
 )
 from .intensity import EngineRegistration, center_of_mass_translation, is_partial_mask
 from .orientation import world_aligned_pair
@@ -280,26 +281,11 @@ class ConvexAdamEngine:
         if "fine" not in self._stages:
             self._voxel_sampling = share
             return
-        if share < 1:
-            # itk-impact refuses it too, but only once the case has been read and the models loaded.
-            lncc = [spec.ref for spec in self._stage_models["fine"] if spec.distance == "LNCC"]
-            if lncc:
-                raise ValueError(
-                    f"A draw of points reads no window, and LNCC ({lncc}) correlates windows of whole maps."
-                )
+        if share < 1:  # itk-impact refuses an LNCC too, but only once the case has been read and the models loaded
+            check_models(self._stage_models["fine"], "ConvexAdam fine stage", dense=False)
         patches = [0] * len(self._stage_models["fine"])
         if share < 1 and self._mode == "Jacobian":
-            for index, (spec, model) in enumerate(
-                zip(self._stage_models["fine"], self._feature_models["fine"], strict=True)
-            ):
-                try:
-                    patches[index] = model.receptive_field
-                except MeasureError as error:
-                    raise ValueError(
-                        f"A draw of points in Jacobian mode runs '{spec.ref}' on the patch of its receptive field "
-                        f"around each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or "
-                        "draw every point."
-                    ) from error
+            patches = receptive_patches(self._stage_models["fine"], self._feature_models["fine"])
         if patches != self._patches["fine"]:  # the configurations built on the former patches go
             self._patches["fine"] = patches
             self._configurations = {key: value for key, value in self._configurations.items() if key[0] != "fine"}
@@ -602,10 +588,20 @@ class ConvexAdamEngine:
         reads it once, where boxes of ``region_size`` read it again each, on as much memory. The result does not
         depend on the boxes."""
 
+        def boxes(side: int, extent: int) -> list[tuple[int, int]]:
+            # The fine stage lays whole control cells, the side rounded to the nearest cell (itk-impact's llround),
+            # each cell pooling its adaptive window of voxels; the other stages read the side asked.
+            if stage != "fine":
+                return [(start, min(extent, start + side)) for start in range(0, extent, side)]
+            shrink = max(1, self._grid_shrink)
+            cells = max(1, extent // shrink)
+            per = max(1, math.floor(side / shrink + 0.5))
+            return [(c * extent // cells, -(-min(cells, c + per) * extent // cells)) for c in range(0, cells, per)]
+
         def read(side: int) -> int:
             halo = self.region_halo(stage, side)
             return math.prod(
-                max(min(extent, start + side + halo) - max(0, start - halo) for start in range(0, extent, side))
+                max(min(extent, stop + halo) - max(0, start - halo) for start, stop in boxes(side, extent))
                 for extent in size
             )
 

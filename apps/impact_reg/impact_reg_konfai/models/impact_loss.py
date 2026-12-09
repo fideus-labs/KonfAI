@@ -37,6 +37,7 @@ from typing import Annotated, Literal
 
 from konfai.metric.measure.impact import MODELS_REPO, ImpactFeatureModel, models_registry
 from konfai.utils.config import Choices, Range
+from konfai.utils.errors import MeasureError
 
 
 def registry_choices() -> list[str]:
@@ -199,6 +200,21 @@ def layer_weights(specs: list[ModelSpec]) -> list[float]:
         given = spec.layers_weight or [1.0]
         weights += [float(given[0])] * kept_layers(spec) if len(given) == 1 else [float(weight) for weight in given]
     return weights
+
+
+def receptive_patches(specs: list[ModelSpec], models: list[ImpactFeatureModel]) -> list[int]:
+    """Each model's patch in a sampled Jacobian run, its receptive field (elastix's PatchSize), on which it runs
+    around every drawn point; refused before the run when one cannot be sized."""
+    patches = []
+    for spec, model in zip(specs, models, strict=True):
+        try:
+            patches.append(model.receptive_field)
+        except MeasureError as error:
+            raise ValueError(
+                f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field around each "
+                f"drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1."
+            ) from error
+    return patches
 
 
 def check_models(specs: list[ModelSpec], engine: str, dense: bool) -> None:
