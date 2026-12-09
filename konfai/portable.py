@@ -167,7 +167,7 @@ def _fill(stated: Any, forward: Any) -> Any:
     konfai's 0, which the program leaves unsaid."""
     if stated is None:
         return forward
-    return stated if stated == "edge" else (float(stated) or None)
+    return stated if stated == "edge" else (_number(float(stated)) or None)
 
 
 def _field(p: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
@@ -550,7 +550,7 @@ _OPS: dict[str, Callable[..., dict[str, Any]]] = {
     "Resample": _op_resample,
     "Padding": _op_pad,
     "Dilate": lambda p: {"op": "dilate", "radius": int(p.get("dilate", _default("Dilate", "dilate")))},
-    "Fill": lambda p: {"op": "fill", "fill": float(p.get("value", _default("Fill", "value")))},
+    "Fill": lambda p: {"op": "fill", "fill": _number(float(p.get("value", _default("Fill", "value"))))},
     "WorldCoordinates": lambda _p: {"op": "world_coordinates"},
     # Canonical reorients from the volume's own direction cosines at runtime onto RAS, and refuses another
     # orientation, which no runtime op reads yet.

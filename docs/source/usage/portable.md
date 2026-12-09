@@ -356,10 +356,12 @@ In either workflow:
 - `Clip` with `save_clip_min` or `save_clip_max`: konfai records the bound as the
   volume's statistic, which a later `Normalize` reads in place of the extrema.
 - `Padding` with a mode other than `constant` or `constant:<value>`.
-- `Resample` with `field`, `field_group` or `transforms`, with an `align` other than `extent`,
-  with both or neither of `spacing` and `shape`, with an interpolation other
-  than `nearest`, `nearest_even`, `linear`, `cubic` or `bspline`, with a `reference` outside a TRANSFORM or an evaluation,
-  or with a reference whose group konfai cannot tell. The runtime reads `cubic`
+- `Resample` with both `spacing` and `shape`, or with neither and no `reference`, field or
+  `transforms`; with an interpolation other than `nearest`, `nearest_even`, `linear`, `cubic`
+  or `bspline`; with a `reference` outside a TRANSFORM or an evaluation, or a reference whose
+  group konfai cannot tell; with a `field` store outside a TRANSFORM; with `transforms` in a
+  chain that names no datasets; or undone after the forward through a field or stored
+  transforms without moving the grid. The runtime reads `cubic`
   only between grids whose axes keep their own (no permuted or oblique
   direction) and refuses it otherwise.
 - A `Crop` after any stage that moves the grid or the values (`Clip`, a cast to

@@ -434,6 +434,22 @@ def test_an_edge_fill_reaches_the_resample_and_its_inverse() -> None:
     assert resample["fill"] == inverse["fill"] == "edge"
 
 
+def test_a_nan_fill_is_written_nan_wherever_a_step_states_one() -> None:
+    # JSON has no NaN: a resample's inverse_fill, a Crop's fill and a Fill's value are written "nan", which the
+    # schema admits for each.
+    import jsonschema
+    from konfai.portable import _OPS
+    from konfai.portable_schema import CHAIN_OPS
+
+    manifest = _undone_resample({}, {"inverse_fill": float("nan")})
+    (inverse,) = [step for step in manifest["postprocessing"] if step["op"] == "inverse"]
+    assert inverse["fill"] == "nan"
+    for stage, params in (("Crop", {"fill": float("nan")}), ("Fill", {"value": float("nan")})):
+        step = _OPS[stage](params)
+        assert step["fill"] == "nan"
+        jsonschema.validate(step["fill"], CHAIN_OPS[step["op"]][0]["fill"])
+
+
 def test_a_linear_inverse_of_an_intensity_integer_reads_linear() -> None:
     # int16 is how scanners store intensities: konfai's Resample reads it linearly and casts the blend
     # back, which the runtime does from the dtype the cast leaves.

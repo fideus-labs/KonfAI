@@ -42,6 +42,8 @@ _INTEGER: dict[str, Any] = {"type": "integer"}
 _NUMBER: dict[str, Any] = {"type": "number"}
 _BOOLEAN: dict[str, Any] = {"type": "boolean"}
 #: A fill or a pad value: a number, or "edge" for the volume's edge pixel.
+#: A constant: a number, or "nan", which JSON has no number for.
+_CONSTANT: dict[str, Any] = {"oneOf": [_NUMBER, {"const": "nan"}]}
 _FILL: dict[str, Any] = {"oneOf": [_NUMBER, {"enum": ["edge", "nan"]}]}
 #: A pad value: a fill, or "min" for the minimum of the window a patch reads.
 _PAD: dict[str, Any] = {"oneOf": [_NUMBER, {"enum": ["edge", "min"]}]}
@@ -97,7 +99,7 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     "pad": ({"padding": _array(_INTEGER), "mode": _STRING, **_ID}, ["padding", "mode"]),
     "dilate": ({"radius": _INTEGER}, ["radius"]),
     # Every voxel set to `fill`, in float32.
-    "fill": ({"fill": _NUMBER}, ["fill"]),
+    "fill": ({"fill": _CONSTANT}, ["fill"]),
     # Every voxel's world coordinates (x, y, z), in float32.
     "world_coordinates": ({}, []),
     # An evaluation's points (a fiducial file's) pushed through the case's stored transforms.
@@ -137,7 +139,7 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
             "nonzero": _BOOLEAN,
             "margin_mm": _NUMBER,
             # What the inverse pads the dropped pixels back with; absent, the nearest pixel.
-            "fill": _NUMBER,
+            "fill": _CONSTANT,
             # A case with no foreground keeps its near corner pixel, and the inverse writes fill everywhere.
             "empty": {"const": "fill"},
             # With shape: the window centred on the last interaction of the prompts this group holds.
