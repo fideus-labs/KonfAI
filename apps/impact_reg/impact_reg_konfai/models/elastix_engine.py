@@ -265,7 +265,9 @@ class ElastixEngine:
         if override:
             try_elastix(self._elastix_root)
             return get_elastix_bin(self._elastix_root).resolve()
-        ELASTIX_CACHE.mkdir(parents=True, exist_ok=True)
+        # Its parent only: an install swaps the cache by two renames, and a folder made outside the lock could land
+        # between them.
+        ELASTIX_CACHE.parent.mkdir(parents=True, exist_ok=True)
         # The ranks of a run build their engines at once: one checks the cache and installs, the others find it done.
         with FileLock(ELASTIX_CACHE.with_name(f"{ELASTIX_CACHE.name}.lock")):
             try:
