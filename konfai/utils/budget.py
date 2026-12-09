@@ -254,19 +254,18 @@ _host_lock = threading.Lock()
 
 
 @contextmanager
-def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[int | None]:
+def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[None]:
     """Make the host say when this process outgrows ``work_bytes``, as a CUDA device says it: the process's data limit
     (``RLIMIT_DATA``) at what it maps now plus ``work_bytes``. An allocation past it fails (torch's CPU allocator
     raises, NumPy raises ``MemoryError``) where the kernel would grant it and its out-of-memory killer end the process
     without a word. The limit counts what the process maps, of which what it holds resident is a part, so it errs on
     the side of refusing. Linux only, where the limit binds the heap and the anonymous mappings; never above a limit
     already set, which is given back on exit. ``threads`` the process may start under it (ITK starts its pool at every
-    filter) keep room for their stacks, mapped whole though barely touched. Yields the limit, ``None`` where none
-    was set."""
+    filter) keep room for their stacks, mapped whole though barely touched."""
     global _host_limits
     mapped = _status_bytes("VmData")
     if not work_bytes or work_bytes <= 0 or mapped is None or not sys.platform.startswith("linux"):
-        yield None
+        yield
         return
     import resource
 
@@ -283,7 +282,7 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[in
     resource.setrlimit(resource.RLIMIT_DATA, (limit, hard))
     _host_limits = (limit, soft, limit - files)
     try:
-        yield limit
+        yield
     finally:
         resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
         _host_limits = None

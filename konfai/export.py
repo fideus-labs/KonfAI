@@ -393,16 +393,6 @@ def _heads(outputs: Any) -> list[np.ndarray]:
     return [o.cpu().numpy() if isinstance(o, torch.Tensor) else np.asarray(o) for o in several]
 
 
-def _shapes(arrays: list[np.ndarray]) -> list[int] | list[list[int]]:
-    """The shape of the one array there is, or of each head of several."""
-    return list(arrays[0].shape) if len(arrays) == 1 else [list(a.shape) for a in arrays]
-
-
-def _laid(arrays: list[np.ndarray]) -> np.ndarray:
-    """``arrays`` as one: the one there is, or those of several heads laid end to end."""
-    return arrays[0] if len(arrays) == 1 else np.concatenate([a.reshape(-1) for a in arrays])
-
-
 def _within(shapes: list[list[int]], bounds: list[list[int]]) -> bool:
     """Whether each of ``shapes`` holds no more than ``bounds`` along each of its axes."""
     return all(
@@ -417,9 +407,8 @@ def _stable_instance_norms(model: Any) -> Any:
     whose mean and variance are summed in float64, the rest in float32, as KonfAI Edge loads a graph into ONNX Runtime. ONNX
     Runtime's CPU kernel sums a channel in float32: on a smooth input of the example's shape it lands a 3-D nnU-Net 0.57
     off torch, where the float64 sums land it 0.01 off, so the free graph would be refused for the kernel, not for the
-    graph. A graph of an opset before 13 (``Unsqueeze`` taking its axes as an attribute), or holding float16 values, which
+    graph. A graph of an opset before 18 (``ReduceMean`` taking its axes as an attribute), or holding float16 values, which
     the float32 statistics would mix types with, is left as it is."""
-    _require("onnx")
     from onnx import TensorProto, helper, numpy_helper
 
     opset = next((o.version for o in model.opset_import if o.domain in ("", "ai.onnx")), 0)
@@ -428,7 +417,7 @@ def _stable_instance_norms(model: Any) -> Any:
     half = any(t.data_type == TensorProto.FLOAT16 for t in graph.initializer) or any(
         v.type.tensor_type.elem_type == TensorProto.FLOAT16 for v in values
     )
-    if opset < 13 or half or not any(node.op_type == "InstanceNormalization" for node in graph.node):
+    if opset < 18 or half or not any(node.op_type == "InstanceNormalization" for node in graph.node):
         return model
     # A prefix no value of the graph starts with.
     names = {v.name for v in values} | {t.name for t in graph.initializer}
@@ -443,11 +432,6 @@ def _stable_instance_norms(model: Any) -> Any:
             numpy_helper.from_array(np.array([1], dtype=np.int64), f"{prefix}channel"),
         ]
     )
-
-    def mean(source: str, target: str) -> Any:
-        if opset >= 18:
-            return helper.make_node("ReduceMean", [source, f"{prefix}lane"], [target], keepdims=1)
-        return helper.make_node("ReduceMean", [source], [target], keepdims=1, axes=[2])
 
     nodes = []
     for at, node in enumerate(graph.node):
@@ -465,12 +449,12 @@ def _stable_instance_norms(model: Any) -> Any:
             helper.make_node("Shape", [x], [v("shape")]),
             helper.make_node("Reshape", [x, f"{prefix}flat"], [v("flat")]),
             helper.make_node("Cast", [v("flat")], [v("flat64")], to=TensorProto.DOUBLE),
-            mean(v("flat64"), v("mean64")),
+            helper.make_node("ReduceMean", [v("flat64"), f"{prefix}lane"], [v("mean64")], keepdims=1),
             helper.make_node("Cast", [v("mean64")], [v("mean")], to=TensorProto.FLOAT),
             helper.make_node("Sub", [v("flat"), v("mean")], [v("centred")]),
             helper.make_node("Mul", [v("centred"), v("centred")], [v("squared")]),
             helper.make_node("Cast", [v("squared")], [v("squared64")], to=TensorProto.DOUBLE),
-            mean(v("squared64"), v("variance64")),
+            helper.make_node("ReduceMean", [v("squared64"), f"{prefix}lane"], [v("variance64")], keepdims=1),
             helper.make_node("Add", [v("variance64"), v("epsilon")], [v("held64")]),
             helper.make_node("Sqrt", [v("held64")], [v("deviation64")]),
             helper.make_node("Cast", [v("deviation64")], [v("deviation")], to=TensorProto.FLOAT),
@@ -542,7 +526,7 @@ def _check_free_axes(
         except Exception as error:  # a graph that fixed an axis refuses the other shape outright
             return None, f"fails ({type(error).__name__})"
         if [head.shape for head in heads] != [head.shape for head in wanted]:
-            return None, f"gives {_shapes(heads)}"
+            return None, f"gives {[list(h.shape) for h in heads]}"
         gaps = []
         for got, want in zip(heads, wanted, strict=True):
             finite = np.isfinite(want)
@@ -641,8 +625,7 @@ def _check_free_axes(
         # ponytail: a branch on a size past the window is caught by torch's guards alone (the bounds above).
         shorter = {symbol: max(1, value - 1) for symbol, value in values.items()}
         descending = {symbol: max(1, value - place[symbol] - 1) for symbol, value in values.items()}
-        within = [p for p in (at(shorter), at(descending), at(mirrored)) if _within(p, shapes)]
-        probes: tuple[list[list[int]], ...] = tuple(within)
+        probes = tuple(p for p in (at(shorter), at(descending), at(mirrored)) if _within(p, shapes))
     else:
         shorter = {symbol: max(1, value - math.gcd(value, 32)) for symbol, value in values.items()}
         longer = {symbol: value + math.gcd(value, 32) * (spread - place[symbol]) for symbol, value in values.items()}
@@ -667,7 +650,7 @@ def _check_free_axes(
             )
             raise PredictorError(
                 f"The model exported with free spatial axes {answer} on inputs of {other[0]}, where torch gives"
-                f" {_shapes(want)}: the forward answers for the example's shape alone.",
+                f" {[list(h.shape) for h in want]}: the forward answers for the example's shape alone.",
                 hint,
             )
     if not checked:
@@ -874,10 +857,7 @@ def export_to_onnx(
     if write_manifest:  # refused before the graph is written over the one beside it
         owned_destination(out_dir / "manifest.json")
 
-    wrapper = _NamedHead(
-        model, heads if several else heads[0], fold_pre=fold_pre, fold_post=posts if several else posts[0]
-    )
-    wrapper = wrapper.eval()
+    wrapper = _NamedHead(model, output_module, fold_pre=fold_pre, fold_post=fold_post).eval()
     names = [input_name] + [f"{input_name}_{at}" for at in range(1, len(examples))]
     outputs = [f"{output_name}_{at}" for at in range(len(heads))] if several else [output_name]
     input_shape = tuple(int(s) for s in examples[0].shape)
