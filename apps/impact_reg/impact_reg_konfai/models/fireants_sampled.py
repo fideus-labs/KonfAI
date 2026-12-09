@@ -112,18 +112,26 @@ def _held_voxels(level: RegionSource, masked: bool) -> int:
     return sum(int((level.read(start, stop)[0, -1] >= 0.5).sum()) for start, stop in tiles(level.shape, box))
 
 
-def _draw(level: RegionSource, count: int, held: int, masked: bool, draws: np.random.Generator) -> torch.Tensor:
+def _draw(
+    level: RegionSource, count: int, held: int, masked: bool, draws: np.random.Generator, distinct: bool = False
+) -> torch.Tensor:
     """``count`` voxels of ``level`` drawn uniformly, anew, as flat indices. Masked, of the ``held`` voxels (at least
     one) its mask keeps: voxels drawn over the level and those inside it taken, as elastix's random sampler draws in a
-    mask, ``_TOGETHER`` proposals at most a round."""
+    mask, ``_TOGETHER`` proposals at most a round. ``distinct``: ``count`` different voxels (at most ``held``), a
+    repeat drawn again."""
     total = math.prod(level.shape)
     flats, found = [], 0
     while found < count:
+        left = held - found if distinct else held  # the voxels a proposal can still add
         flat = torch.as_tensor(
-            draws.integers(total, size=min(_TOGETHER, math.ceil(1.25 * (count - found) * total / held)))
+            draws.integers(total, size=min(_TOGETHER, math.ceil(1.25 * (count - found) * total / max(left, 1))))
         )
         if masked:
             flat = flat[(level.points(flat)[0, -1] >= 0.5).cpu()]
+        if distinct:  # the new voxels, in random order: the first ones are a uniform pick among them
+            flat = torch.unique(flat)
+            flat = flat[~torch.isin(flat, torch.cat(flats))] if flats else flat
+            flat = flat[torch.as_tensor(draws.permutation(len(flat)))]
         flats.append(flat[: count - found])
         found += len(flats[-1])
     return torch.cat(flats)
@@ -407,7 +415,7 @@ class SampledLinearMixin:
         self._box = int(box)
         self._points = points
         self._halo = int(halo)
-        self._draws = np.random.default_rng(int(seed))
+        self._draws = np.random.default_rng(abs(int(seed)))  # as random.Random takes a signed seed
         self._levels: dict[int, tuple[RegionSource, RegionSource]] = {}
 
     # The rigid and affine classes expose their matrix under different names.
@@ -1197,7 +1205,7 @@ def sampled_deformable_class():
             self.resident = bool(resident)
             self._lr, self._betas, self._eps = float(optimizer_lr), (0.9, 0.99), 1e-8  # FireANTs' Adam
             self._box, self._samples, self._least = int(box), samples, 1
-            self._draws, self._drawn = np.random.default_rng(int(seed)), None
+            self._draws, self._drawn = np.random.default_rng(abs(int(seed))), None
             device = self.device
 
             def kernels(sigma: float):
@@ -1390,12 +1398,15 @@ def sampled_deformable_class():
             low, high, core = self._region(tile, grid, self._halo)
             self._place(low, high, grid)
             warps = [warp.read("warp", low, high).requires_grad_() for warp in self._warps.values()]
+            drawn = self._drawn_in(low, high)  # the iteration's points in the box, its halo's included
+            if drawn is not None and (self._voxelwise or totals is not None) and not bool(drawn.any()):
+                # A metric read at the points alone: a box and halo the draw misses add no term and no gradient.
+                return 0.0, [torch.zeros_like(warp[(slice(None), *core)]) for warp in warps]
             identity = _box_coordinates(low, high, grid, self.device, self.dtype)
             moved, target = self._warped(low, high, identity, levels, dict(zip(self._warps, warps, strict=True)))
             # The loss reported counts the box's own voxels alone, its halo being another box's: summed over the
             # boxes, the grid's.
             owned = (slice(None), slice(None), *core)
-            drawn = self._drawn_in(low, high)  # the iteration's points in the box, its halo's included
             if isinstance(totals, _Information):
                 # Mutual information is a function of the level's joint histogram: a voxel's counts weighed by the
                 # information's derivative there have its gradient, every voxel of the box, its halo included (which
@@ -1597,7 +1608,11 @@ def sampled_deformable_class():
                 self._histogram = None  # the level's joint histogram, as the draws of a mutual information tell it
                 for iteration in range(iterations):
                     if drawing:
-                        flat = torch.unique(_draw(levels[0], self._samples, held, drawn_in_mask, self._draws))
+                        flat = (
+                            _draw(levels[0], self._samples, held, drawn_in_mask, self._draws, distinct=True)
+                            .sort()
+                            .values
+                        )
                         self._drawn = torch.stack(torch.unravel_index(flat, tuple(grid)), -1).to(self.device)
                     if draw is not None:
                         draw()

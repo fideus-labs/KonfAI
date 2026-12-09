@@ -104,7 +104,7 @@ from konfai.utils.dataset import Attribute, image_to_data
 from konfai.utils.errors import ConfigError, MeasureError
 from konfai.utils.vram import halve_on_oom, out_of_memory_as_torch, peak_bytes
 
-from ..ooc import free_bytes, resized
+from ..ooc import fireants_level_sizes, free_bytes, resized
 from .impact_loss import (
     FeatureMapUpdateInterval,
     LevelSpec,
@@ -1818,13 +1818,19 @@ class FireANTsEngine:
             )
         if self._deformable_method == "none":
             return
-        if self._deformable_metric == "impact" and samples is not None and samples < math.prod(fixed_shape):
+        # The deformable levels FireANTs lays, MIN_IMG_SIZE voxels an axis at least: a level draws when the count is
+        # under its voxels and is scored whole otherwise. A greedy level drawing in a fixed mask compares the count
+        # with the mask's voxels, which only its read tells: these shapes are the bound.
+        shape = [extent for extent in fixed_shape if extent != 1] if plane else list(fixed_shape)
+        levels = [math.prod(fireants_level_sizes(shape, scale)) for scale in self._scales]
+        whole = self._voxel_sampling >= 1 if samples is None else samples >= min(levels)
+        if self._deformable_metric == "impact" and samples is not None and samples < max(levels):
             for specs in self._impact_levels:  # drawn points: no window for an LNCC
                 check_models(specs, "FireANTs", dense=False)
             # Jacobian mode's patches need each model's receptive field: refused before the linear stages, the
             # deformable stage's reset taking the loss back to its configured share.
             self._impact_loss().sample(0.5)
-        if self._deformable_metric == "impact" and self._mode == "Jacobian" and self._voxel_sampling >= 1:
+        if self._deformable_metric == "impact" and self._mode == "Jacobian" and whole:
             # By boxes, a Jacobian NCC layer reduced by PCA takes the basis of the whole fixed map from the boxes'
             # sums; a 2-D network's is fitted on slices spread over the map, which no box holds.
             for spec, core in zip(self._impact_loss()._specs, self._impact_loss().cores, strict=True):
@@ -1834,7 +1840,7 @@ class FireANTsEngine:
                         f" pca {spec.pca} fits its basis on slices spread over the whole level.",
                         "Set mode: Static or pca: 0, or choose --out-of-core whole.",
                     )
-        self._check_thin([extent for extent in fixed_shape if extent != 1] if plane else fixed_shape)
+        self._check_thin(shape)
 
     def _check_thin(self, size) -> None:
         """FireANTs sizes its warp no smaller than MIN_IMG_SIZE a side: greedy then scores that warp against a fixed

@@ -74,6 +74,9 @@ def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -
     with pytest.raises(ValueError, match="LNCC"):
         engine.check_sampled((40, 40, 40), (40, 40, 40), 64)
     engine.check_sampled((40, 40, 40), (40, 40, 40))  # every voxel, no draw: the LNCC's windows are whole
+    # FireANTs lays its levels 32 voxels an axis at least: every voxel of a pair 16 thick is half of its level's.
+    with pytest.raises(ValueError, match="LNCC"):
+        engine.check_sampled((16, 64, 64), (16, 64, 64), 16 * 64 * 64)
     with pytest.raises(ValueError, match="LNCC"):
         engine.register_sampled(*paths, None, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
     assert not (tmp_path / "scratch").exists()

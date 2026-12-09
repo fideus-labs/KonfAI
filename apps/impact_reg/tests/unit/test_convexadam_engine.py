@@ -653,9 +653,9 @@ def test_every_fine_stage_runs_by_regions_as_it_runs_whole(tmp_path: Path, plane
 
 
 @pytest.mark.slow  # itk-impact runs both stages by regions on the CPU
-def test_samples_are_the_points_every_iteration_reads_over_the_preset_s_iterations(tmp_path: Path) -> None:
-    # --samples N reads N points of the similarity at every iteration, drawn anew, as elastix's metric does: in Static
-    # mode N cells of the control grid. The iterations stay the preset's, whatever N.
+def test_samples_set_the_share_of_cells_every_iteration_draws_over_the_preset_s_iterations(tmp_path: Path) -> None:
+    # --samples N sets the share of the similarity's points every iteration draws anew: in Static mode N over the cells
+    # of the control grid, which itk-impact draws cell by cell, N on average. The iterations stay the preset's.
     import itk
 
     if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
@@ -676,7 +676,6 @@ def test_samples_are_the_points_every_iteration_reads_over_the_preset_s_iteratio
     assert engine._voxel_sampling == 1.0  # the preset's own draw for the next run
 
 
-@pytest.mark.gpu
 @pytest.mark.slow  # the engine loads ITK's modules
 def test_boxes_whose_halo_spans_the_image_grow_to_it(tmp_path: Path) -> None:
     # A receptive field of 61 voxels: a box of 16 already reads a 40^3 image whole, which one box then reads once; on
@@ -696,8 +695,13 @@ def test_a_fine_box_grows_only_as_its_cells_are_laid() -> None:
     # would be laid as 5 cells (25) and read 33, past the budget of the box asked for.
     engine = SimpleNamespace(_grid_shrink=5, region_halo=lambda stage, side: 8)
     assert convexadam.ConvexAdamEngine.fitting_region(engine, "fine", 16, [40, 40, 40]) == 16
+    # 53 voxels, cells of 8 from the first: a box of 24 is laid as [0, 24) and [24, 53), whose second reads 37 voxels
+    # with its halo, past the 32 of a box of 16.
+    engine = SimpleNamespace(_grid_shrink=8, region_halo=lambda stage, side: 8)
+    assert convexadam.ConvexAdamEngine.fitting_region(engine, "fine", 16, [53, 53, 53]) == 16
 
 
+@pytest.mark.gpu
 def test_the_region_route_keeps_its_pooled_maps_on_a_device_that_holds_them(tmp_path: Path) -> None:
     # Maps of a few kilobytes stay on the device, whatever the installed itk-impact reads of the device's memory.
     import itk

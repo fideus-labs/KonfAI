@@ -86,8 +86,8 @@ presets), as on the other routes. `--seed` seeds its draws, as it seeds the engi
    `iterations` run on them whole, ConvexAdam's own Static mode. Where they do not, the maps, the control grid
    and the optimizer's state live in files of `--tmp-dir` and every iteration steps every cell, by bricks the
    device holds: the same iterations, at any size. With `--samples N`, the similarity of every iteration reads N
-   points of the control grid, drawn anew at each one, as elastix's metric reads its points, and every cell still
-   steps; the iterations stay the preset's. Give `--tmp-dir` a directory on a disk for a pair larger than memory.
+   points drawn anew at each one (cells of the control grid in Static mode, voxels of the fixed image in Jacobian
+   mode), as elastix's metric reads its points, and every cell still steps; the iterations stay the preset's. Give `--tmp-dir` a directory on a disk for a pair larger than memory.
    The dense field is written by regions; the field on the control grid is written beside it,
    `<preset>_ControlGrid.mha`. A preset with the coarse stage alone (`ConvexAdam#coarse`, `#impact_mrct`) writes
    that stage's field, interpolated from its grid region by region.
@@ -114,8 +114,10 @@ dense field is the transform sampled on the fixed grid band by band; the transfo
 
 FireANTs holds both images, the warp and its Adam moments on the device and steps every voxel at every iteration.
 Here the same iteration runs on boxes, as large as the device holds; with `--samples`, the metric of an iteration
-reads that many voxels, drawn anew at each one (in the fixed mask, when masked), as elastix draws its points. The
-pyramid levels are files of the
+reads that many voxels, drawn anew at each one, as elastix draws its points: greedy draws them in the fixed mask,
+when masked, and SyN over the level, its warp moving the fixed mask too, the masked metric then weighing them. A level
+whose voxels (or greedy's mask's) `--samples` covers is scored whole, as without it, and leaves its scale once its loss
+stops falling, as FireANTs does. The pyramid levels are files of the
 workspace; the warps and their Adam moments stay on the GPU when they fit three quarters of its
 free memory, else in host memory while the memory budget holds them, and in files beyond, where every step
 writes them back to the disk.

@@ -212,7 +212,8 @@ def receptive_patches(specs: list[ModelSpec], models: list[ImpactFeatureModel]) 
         except MeasureError as error:
             raise ValueError(
                 f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field around each "
-                f"drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1."
+                f"drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1 without"
+                " --samples, which draws the points itself."
             ) from error
     return patches
 

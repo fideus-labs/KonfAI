@@ -272,6 +272,11 @@ def test_the_moving_image_at_drawn_points_is_grid_sample_s(size):
     flat = _draw(level, 500, int(mask.sum()), True, np.random.default_rng(0))
     values = level.points(flat)
     assert len(flat) == 500 and bool((values[0, 1] == 1).all())
+    # The deformable stage scores distinct voxels: as many as asked, every one of the mask's at most.
+    held = int(mask.sum())
+    for count in (held // 2, held):
+        drawn = _draw(level, count, held, True, np.random.default_rng(0), distinct=True)
+        assert len(drawn) == len(torch.unique(drawn)) == count and bool((level.points(drawn)[0, 1] == 1).all())
     assert torch.equal(values[0, 0], torch.from_numpy(fixed).flatten()[flat])
     dims = len(size)
     matrix = torch.eye(dims + 1, dtype=torch.float64)

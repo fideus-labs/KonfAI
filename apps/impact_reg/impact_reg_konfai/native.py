@@ -385,19 +385,23 @@ def nonzero(mapped: Mapped) -> int:
     return sum(int(np.count_nonzero(band)) for _, band in _bands(mapped.array))
 
 
-def cells_in(mapped: Mapped, shrink: int) -> int:
+def cells_in(mapped: Mapped, shrink: int, budget: int = 1 << 26) -> int:
     """The cells ``shrink`` voxels wide (``extent // shrink`` an axis, from the first voxel) whose voxels are not zero
-    for half of them at least, counted a row of cells at a time: those itk-impact's fine stage draws among in Static
-    mode."""
+    for half of them at least: those itk-impact's fine stage draws among in Static mode. Counted a block of cells at a
+    time, rows along the first axis cut along the second, a read of ``budget`` voxels at most where a row allows."""
     sides = [min(max(1, shrink), extent) for extent in mapped.array.shape]
     cells = [max(1, extent // max(1, shrink)) for extent in mapped.array.shape]
-    rows = [n for cell, side in zip(cells[1:], sides[1:], strict=True) for n in (cell, side)]
+    trailing = [slice(0, cell * side) for cell, side in zip(cells[2:], sides[2:], strict=True)]
+    step = max(1, budget // math.prod(sides[:2]) // math.prod(axis.stop for axis in trailing))
     count = 0
     for row in range(cells[0]):
-        slab = np.asarray(mapped.array[row * sides[0] : (row + 1) * sides[0]]) != 0
-        slab = slab[(slice(None), *(slice(0, cell * side) for cell, side in zip(cells[1:], sides[1:], strict=True)))]
-        held = slab.reshape(sides[0], *rows).sum(axis=(0, *range(2, len(rows) + 1, 2)))
-        count += int((2 * held >= math.prod(sides)).sum())
+        for first in range(0, cells[1], step):
+            n = min(step, cells[1] - first)
+            block = (slice(row * sides[0], (row + 1) * sides[0]), slice(first * sides[1], (first + n) * sides[1]))
+            pairs = [(1, sides[0]), (n, sides[1]), *zip(cells[2:], sides[2:], strict=True)]
+            held = (np.asarray(mapped.array[(*block, *trailing)]) != 0).reshape([k for pair in pairs for k in pair])
+            held = held.sum(axis=tuple(range(1, 2 * len(pairs), 2)))
+            count += int((2 * held >= math.prod(sides)).sum())
     return count
 
 

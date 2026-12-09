@@ -1491,6 +1491,8 @@ class ImpactRegKonfAIApp:
             raise KonfAIError(
                 "ImpactReg", f"--out-of-core {out_of_core} is not a route.", f"Use one of {', '.join(ROUTES)}."
             )
+        if samples is not None and samples < 1:  # the CLI's bound, for the Python API and the remote runner too
+            raise KonfAIError("ImpactReg", f"--samples {samples} draws no point.", "Give 1 or more, or leave it out.")
         overrides = _preset_overrides(presets, config_overrides, quiet, seed, routed=True)
         self._run_args = ["--seed", str(seed)] if seed is not None else []
         self._seed = seed  # the sampled route runs here: its engine takes it from its share
@@ -2285,9 +2287,15 @@ class ImpactRegKonfAIApp:
         engine = engine_of(run.config, RegistrationNet, LevelSpec)
         engine.check_gradients()
         require_regions()  # before any twin is written
-        if run.samples is not None:  # a draw's refusals too (an LNCC, a model with no receptive field)
+        if run.samples is not None and not engine._deformable_masked:
+            # A draw's refusals (an LNCC, a model with no receptive field) before any twin, at the share the grid sets:
+            # a fixed mask the fine stage reads holds fewer points, counted once read, where refine_by_regions refuses.
+            points = [
+                control_cells(shape, engine._grid_shrink) if engine._mode == "Static" else math.prod(shape)
+                for shape in (header["Fixed"][0][1:] for header in run.headers)
+            ]
             configured = engine._voxel_sampling
-            engine._draw(0.5)
+            engine._draw(min(1.0, run.samples / max(points)))
             engine._draw(configured)
         if not engine._deformable_masked:  # no stage reads the masks, which ConvexAdam drops on the whole pair too
             inputs = {group: units for group, units in run.inputs.items() if not group.endswith("Mask")}

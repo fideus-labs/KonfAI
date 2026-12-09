@@ -590,13 +590,14 @@ class ConvexAdamEngine:
 
         def boxes(side: int, extent: int) -> list[tuple[int, int]]:
             # The fine stage lays whole control cells, the side rounded to the nearest cell (itk-impact's llround),
-            # each cell pooling its adaptive window of voxels; the other stages read the side asked.
+            # each cell pooling ``grid_shrink`` voxels from the first (its UniformPoolWindows), the last box taken to
+            # the image's end; the other stages read the side asked.
             if stage != "fine":
                 return [(start, min(extent, start + side)) for start in range(0, extent, side)]
             shrink = max(1, self._grid_shrink)
             cells = max(1, extent // shrink)
             per = max(1, math.floor(side / shrink + 0.5))
-            return [(c * extent // cells, -(-min(cells, c + per) * extent // cells)) for c in range(0, cells, per)]
+            return [(c * shrink, extent if c + per >= cells else (c + per) * shrink) for c in range(0, cells, per)]
 
         def read(side: int) -> int:
             halo = self.region_halo(stage, side)

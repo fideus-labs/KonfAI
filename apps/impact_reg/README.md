@@ -239,8 +239,8 @@ impact-reg-konfai register --help
 A pair of any size is registered with no option to set. Each preset declares what a voxel costs it on the GPU and in
 RAM, and KonfAI sizes the run from the GPU memory free when it starts and from the RAM budget, whichever holds fewer
 voxels. A pair that fits is registered in one piece, at native resolution. A larger one registers sampled: the preset
-in one pass on the native pair, never resampled and never held whole, an iteration on every box of the pair or, with
-`--samples`, on a random draw. ConvexAdam: the coarse stage's cost built by boxes of its grid, the fine stage on the
+in one pass on the native pair, never resampled and never held whole, an iteration stepping every box of the pair, its
+metric reading every voxel or, with `--samples`, a random draw. ConvexAdam: the coarse stage's cost built by boxes of its grid, the fine stage on the
 pooled feature maps of its control grid, on the GPU where they fit and in files otherwise; with `--samples N` its
 similarity reads N points of that grid at every iteration, drawn anew, as elastix does. FireANTs: its
 rigid, affine and deformable stages on boxes, the warps on the GPU when they fit, else in host memory while the memory

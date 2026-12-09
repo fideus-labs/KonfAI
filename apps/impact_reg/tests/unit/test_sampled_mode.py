@@ -1515,3 +1515,7 @@ def test_the_static_draw_counts_the_cells_the_fixed_mask_holds_half_of() -> None
     mask[::2, ::2, ::2] = 0
     assert cells_in(Mapped(mask, None), 2) == 0
     assert cells_in(Mapped(np.ones((5, 7), dtype=np.uint8), None), 2) == 2 * 3
+    # A read of a few voxels at a time, a row of cells cut along the second axis, counts the same cells.
+    mask = np.random.default_rng(0).integers(0, 2, (9, 10, 11)).astype(np.uint8)
+    held = int((2 * mask[:8, :10, :10].reshape(4, 2, 5, 2, 5, 2).sum(axis=(1, 3, 5)) >= 8).sum())
+    assert cells_in(Mapped(mask, None), 2, budget=8) == cells_in(Mapped(mask, None), 2) == held
