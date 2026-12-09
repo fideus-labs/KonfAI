@@ -26,7 +26,7 @@ import pytest
     ("recorded", "expected"),
     [
         (["konfai[dicom,monitoring,omezarr]>=1.8.6", "konfai-apps>=1.8.6", "h5py"], None),
-        ([], ["konfai[monitoring,omezarr,dicom]>=1.8.7.dev33", "konfai-apps>=1.8.7.dev33", "h5py"]),
+        ([], ["konfai[monitoring,omezarr,dicom]>=1.8.7.dev33", "konfai-apps>=1.8.7.dev33", "h5py", "filelock"]),
     ],
 )
 def test_a_wheel_built_from_the_sdist_keeps_its_pins(

@@ -19,8 +19,10 @@
 import zipfile
 from pathlib import Path
 
+import filelock
 import pytest
-from impact_reg_konfai.models import elastix_install
+from impact_reg_konfai.models import elastix_engine, elastix_install
+from impact_reg_konfai.models.elastix_engine import ElastixEngine
 
 
 def _machine(
@@ -76,7 +78,8 @@ def test_a_reinstall_replaces_the_previous_one_whole(tmp_path: Path, monkeypatch
     elastix_install.install_elastix_impact(install, force_cuda=False, force_cpu=True)
 
     # Only LibTorch's shared libraries are kept: its headers and static archives weigh more and serve nothing.
-    assert _files(install) == ["FLAVOR", "bin/elastix", "lib/libANNlib.so", "libtorch/lib/libtorch_cpu.so"]
+    assert _files(install) == ["FLAVOR", "RELEASE", "bin/elastix", "lib/libANNlib.so", "libtorch/lib/libtorch_cpu.so"]
+    assert elastix_install.installed_release(install) == elastix_install.GITHUB_TAG
     assert (install / "bin" / "elastix").read_bytes() == b"new"
     assert [path.name for path in tmp_path.iterdir()] == ["elastix-impact"], "a staging directory was left behind"
 
@@ -262,3 +265,64 @@ def test_a_cpu_install_is_replaced_once_the_cuda_one_can_run(
 
     assert elastix_install.cuda_upgrade_available(install) is expected
     assert bool(requested) is (recorded == "cpu")
+
+
+def _cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: str | None, install) -> Path:
+    """A cached install that runs and recorded the release ``recorded``, which ``install`` would replace."""
+    cache = tmp_path / "elastix-impact"
+    cache.mkdir()
+    if recorded is not None:
+        (cache / elastix_install.RELEASE_FILE).write_text(recorded)
+    monkeypatch.delenv("KONFAI_ELASTIX_DIR", raising=False)
+    monkeypatch.setattr(elastix_engine, "ELASTIX_CACHE", cache)
+    monkeypatch.setattr(elastix_engine, "try_elastix", lambda path: None)
+    monkeypatch.setattr(elastix_engine, "cuda_upgrade_available", lambda path: False)
+    monkeypatch.setattr(elastix_engine, "install_elastix_impact", install)
+    return cache
+
+
+@pytest.mark.parametrize(("recorded", "replaced"), [(None, True), ("1.0.0", True), (elastix_install.GITHUB_TAG, False)])
+def test_a_cached_install_of_another_release_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: str | None, replaced: bool
+) -> None:
+    # The cache outlives an upgrade of this package: a build before 1.1.0, whose sampler ignores RandomSeed, ran every
+    # elastix preset of konfai-apps 1.9.0 on a machine that had installed it before.
+    installed: list[Path] = []
+    cache = _cache(tmp_path, monkeypatch, recorded, lambda path, **kwargs: installed.append(path))
+
+    ElastixEngine.__new__(ElastixEngine)._ensure_binary()
+
+    assert installed == ([cache] if replaced else [])
+
+
+def test_an_install_of_another_release_stays_when_this_one_cannot_be_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def offline(path: Path, **kwargs: bool) -> None:
+        raise RuntimeError("no network")
+
+    cache = _cache(tmp_path, monkeypatch, "1.0.0", offline)
+
+    binary = ElastixEngine.__new__(ElastixEngine)._ensure_binary()
+
+    assert binary == elastix_install.get_elastix_bin(cache).resolve()
+    assert "keeping the elastix-IMPACT install in place (the 1.0.0 release" in capsys.readouterr().out
+
+
+def test_the_ranks_of_a_run_check_and_install_the_cache_one_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every rank mp.spawn starts builds its engine: on a stale cache, each downloaded the release and swapped it in
+    # under the others.
+    installed: list[Path] = []
+
+    def install(path: Path, **kwargs: bool) -> None:
+        with pytest.raises(filelock.Timeout):
+            filelock.FileLock(path.with_name(f"{path.name}.lock")).acquire(timeout=0)
+        installed.append(path)
+
+    cache = _cache(tmp_path, monkeypatch, None, install)
+
+    ElastixEngine.__new__(ElastixEngine)._ensure_binary()
+
+    assert installed == [cache]

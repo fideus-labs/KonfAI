@@ -336,6 +336,7 @@ def install_elastix_impact(install_path: Path, force_cuda: bool, force_cpu: bool
                 if p.exists():
                     p.chmod(p.stat().st_mode | stat.S_IEXEC)
         (staged / FLAVOR_FILE).write_text(flavor, encoding="utf-8")
+        (staged / RELEASE_FILE).write_text(GITHUB_TAG, encoding="utf-8")
 
         if not _links_this_torch(staged, flavor):
             print(
@@ -350,16 +351,27 @@ def install_elastix_impact(install_path: Path, force_cuda: bool, force_cpu: bool
         shutil.rmtree(staged, ignore_errors=True)
 
 
-#: Where an install records the asset it holds: a CPU build answers ``-h`` as a CUDA one does.
+#: Where an install records the asset it holds: a CPU build answers ``-h`` as a CUDA one does, and so does a build of
+#: another release.
 FLAVOR_FILE = "FLAVOR"
+RELEASE_FILE = "RELEASE"
+
+
+def _recorded(install_path: Path, name: str) -> str | None:
+    try:
+        return (install_path / name).read_text(encoding="utf-8").strip() or None
+    except OSError:
+        return None
 
 
 def installed_flavor(install_path: Path) -> str | None:
     """The flavor the install at ``install_path`` recorded, None when it recorded none."""
-    try:
-        return (install_path / FLAVOR_FILE).read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
+    return _recorded(install_path, FLAVOR_FILE)
+
+
+def installed_release(install_path: Path) -> str | None:
+    """The ImpactElastix release the install at ``install_path`` recorded, None when it recorded none."""
+    return _recorded(install_path, RELEASE_FILE)
 
 
 def cuda_upgrade_available(install_path: Path) -> bool:
