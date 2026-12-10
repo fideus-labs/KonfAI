@@ -1733,6 +1733,12 @@ def test_export_app_keeps_to_the_checkpoints_asked(tmp_path: Path) -> None:
         repo.export_app(dest, checkpoints=asked)
         assert {path.name for path in dest.iterdir() if path.suffix in (".safetensors", ".pt")} == kept
         assert (dest / "Prediction.yml").is_file()
+    # a weight in a folder is named with it, and a weight of the same name at the root is another
+    (prediction.parent / "weights").mkdir()
+    (prediction.parent / "weights" / "fold_0.safetensors").write_text("weights", encoding="utf-8")
+    repo.export_app(tmp_path / "nested", checkpoints=["./weights/fold_0"])
+    assert (tmp_path / "nested" / "weights" / "fold_0.safetensors").is_file()
+    assert not (tmp_path / "nested" / "fold_0.safetensors").exists()
 
 
 def _remote_info_payload(**overrides) -> dict:
