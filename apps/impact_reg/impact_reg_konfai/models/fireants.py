@@ -65,7 +65,7 @@ runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations b
 
 import functools
 import gc
-import importlib.util
+import importlib
 import math
 import os
 import shutil
@@ -1522,11 +1522,13 @@ class FireANTsEngine:
             raise ConfigError("deformable_metric 'fusedcc' runs fireants_fused_ops' CUDA kernels.", _CC)
         if dims != 3:
             raise ConfigError(f"deformable_metric 'fusedcc' has 3-D kernels only, and this pair is {dims}-D.", _CC)
-        if importlib.util.find_spec("fireants_fused_ops") is None:
+        try:  # FireANTs falls back to its plain cc when the import fails, which takes no use_ants_gradient
+            importlib.import_module("fireants_fused_ops")
+        except ImportError as error:
             raise ConfigError(
-                "deformable_metric 'fusedcc' needs fireants_fused_ops, which is not installed.",
-                "Build it from FireANTs' fused_ops for this CUDA, or choose deformable_metric: cc.",
-            )
+                f"deformable_metric 'fusedcc' needs fireants_fused_ops, which does not import: {error}",
+                "Build it from FireANTs' fused_ops against this torch and CUDA, or choose deformable_metric: cc.",
+            ) from error
 
     def register(
         self,
@@ -1918,7 +1920,6 @@ class FireANTsEngine:
         torch.manual_seed(self._seed)
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
         mapped = {"fixed": mmap_image(fixed), "moving": mmap_image(moving)}
-        self._check_fused(device, mapped["fixed"].array.ndim)
         masks = {
             side: mmap_image(path) if path is not None else None
             for side, path in (("fixed", fixed_mask), ("moving", moving_mask))
@@ -1930,6 +1931,7 @@ class FireANTsEngine:
             mapped = {side: plane_of(image, plane, frame) for side, image in mapped.items()}
             masks = {side: None if mask is None else plane_of(mask, plane, frame) for side, mask in masks.items()}
             readers = {side: PlaneHeader(reader, plane, frame) for side, reader in readers.items()}
+        self._check_fused(device, mapped["fixed"].array.ndim)  # a plane runs as the 2-D pair it is
 
         def mask_source(side: str):
             """A side's mask, read by boxes: all ones where it has none (masked mode wants one beside both images)."""

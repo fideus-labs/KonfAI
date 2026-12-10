@@ -18,6 +18,7 @@
 physical displacement on the fixed grid, masks that mean a region in every stage and on both sides, and the
 refusals that spare a run the minutes it would otherwise spend before failing."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -276,9 +277,7 @@ def test_a_2d_jacobian_ncc_layer_with_pca_is_refused_by_boxes_before_any_read(
         engine.check_sampled((40, 40, 40), (40, 40, 40))
 
 
-def test_fusedcc_is_refused_where_its_fused_kernels_do_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib.util
-
+def test_fusedcc_is_refused_where_its_fused_kernels_do_not_run(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     from konfai.utils.errors import ConfigError
 
     engine = _engine(deformable_method="syn", deformable_metric="fusedcc")
@@ -286,10 +285,27 @@ def test_fusedcc_is_refused_where_its_fused_kernels_do_not_run(monkeypatch: pyte
         engine._check_fused("cpu", 3)
     with pytest.raises(ConfigError, match="3-D kernels only"):
         engine._check_fused("cuda:0", 2)
-    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *args: None)
-    with pytest.raises(ConfigError, match="needs fireants_fused_ops"):
+    # Installed but built against another torch: FireANTs would fall back to its plain cc, which takes no
+    # use_ants_gradient, past the linear stages.
+    (tmp_path / "fireants_fused_ops.py").write_text("raise ImportError('undefined symbol: _ZN3c10')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "fireants_fused_ops", raising=False)
+    with pytest.raises(ConfigError, match="does not import: undefined symbol"):
         engine._check_fused("cuda:0", 3)
     _engine(deformable_method="syn", deformable_metric="cc")._check_fused("cpu", 2)  # cc runs anywhere
+
+
+def test_fusedcc_is_refused_on_a_plane_by_the_sampled_route(tmp_path) -> None:
+    # A volume one voxel thick runs as the 2-D pair it is, where the fused kernels have no 2-D form.
+    from konfai.utils.errors import ConfigError
+
+    paths = []
+    for name in ("fixed", "moving"):
+        paths.append(tmp_path / f"{name}.mha")
+        sitk.WriteImage(sitk.Image([40, 40, 1], sitk.sitkFloat32), str(paths[-1]))
+    engine = _engine(deformable_method="syn", deformable_metric="fusedcc")
+    with pytest.raises(ConfigError, match="3-D kernels only, and this pair is 2-D"):
+        engine.register_sampled(*paths, None, None, 0, tmp_path / "scratch", tmp_path / "field.mha", 16)
 
 
 def test_a_masked_greedy_level_its_samples_cover_refuses_a_2d_jacobian_ncc_layer_with_pca(tmp_path) -> None:
