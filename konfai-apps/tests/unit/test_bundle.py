@@ -2087,9 +2087,11 @@ def _nested_app(tmp_path, monkeypatch, files: dict[str, bytes]):
     Hugging Face commit ``abc123`` once the app is opened there."""
     from types import SimpleNamespace
 
-    def export_app(path):
+    def export_app(path, checkpoints=None):  # of the weights, those asked
+        named = None if checkpoints is None else {c.removesuffix(".safetensors").removesuffix(".pt") for c in checkpoints}
         for name, content in files.items():
-            (path / name).write_bytes(content)
+            if named is None or not name.endswith((".safetensors", ".pt")) or name.rsplit(".", 1)[0] in named:
+                (path / name).write_bytes(content)
 
     def app(ref, install, quiet):
         # only the app opened at that commit exports: a branch the Hub moves would hand another commit's weights

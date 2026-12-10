@@ -1416,6 +1416,7 @@ class LocalAppRepository(AppRepositoryInfo):
         config_overrides: list[str] | None = None,
         prediction_file: str = "Prediction.yml",
         read_model: bool = True,
+        checkpoints: list[str] | None = None,
     ) -> None:
         """Materialise this app into the local folder ``path`` as a self-contained, editable copy.
 
@@ -1424,11 +1425,19 @@ class LocalAppRepository(AppRepositoryInfo):
         ``config_overrides`` the tuned ``--set`` values are written into the copied ``prediction_file`` so the
         new local app runs with them as its defaults: the inference-side "save as a local app" that mirrors
         :meth:`install_fine_tune`. ``display_name`` renames the copy in ``app.json``. ``read_model=False`` applies
-        the overrides without importing the app's model class (:meth:`_apply_config_overrides`).
+        the overrides without importing the app's model class (:meth:`_apply_config_overrides`). ``checkpoints``
+        keeps the copy to what a run of those weights reads: the app's files, and of its weights those named.
         """
         filenames = self._all_repo_filenames()
         if not is_app_repo(filenames):
             raise AppRepositoryError(f"'{self._app_name}' is not a valid KonfAI app (no app.json); cannot export.")
+        if checkpoints is not None:
+
+            def stem(name: str) -> str:
+                return next((name.removesuffix(suffix) for suffix in WEIGHTS if name.endswith(suffix)), name)
+
+            named = {stem(name) for name in checkpoints}
+            filenames = [f for f in filenames if _fetched_with_the_app(f) or (f.endswith(WEIGHTS) and stem(f) in named)]
         path.mkdir(parents=True, exist_ok=True)
         root = path.resolve()
         for filename in filenames:
