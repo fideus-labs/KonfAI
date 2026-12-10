@@ -590,11 +590,11 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
     # the weights exported are the ones the checkpoint names.
     repository = KonfAIApp(f"{repo_id.partition('@')[0]}@{commit}:{model_name}", True, False).app_repository
     with tempfile.TemporaryDirectory() as tmp:
-        # Materialise the whole bundle, checkpoints included, under its real filenames (the HF cache stores blobs
-        # under content hashes, but the config's bundle-relative classpaths need the real names): download_app
-        # keeps to the files the cache holds, which a first resolution leaves without the checkpoints.
+        # Materialise the bundle under its real filenames (the HF cache stores blobs under content hashes, but the
+        # config's bundle-relative classpaths need the real names), of its weights the one exported: another fold
+        # the Hub cannot serve does not stop it.
         nested_dir = Path(tmp)
-        repository.export_app(nested_dir)
+        repository.export_app(nested_dir, checkpoints=[published_checkpoint(nested_checkpoints[0])])
         weights = _bundle_checkpoint(nested_dir, published_checkpoint(nested_checkpoints[0]))
         if weights.suffix != ".safetensors" or not weights.is_file():
             raise AppMetadataError(
