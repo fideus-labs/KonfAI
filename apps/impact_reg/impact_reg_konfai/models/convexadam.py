@@ -291,6 +291,21 @@ class ConvexAdamEngine:
             self._configurations = {key: value for key, value in self._configurations.items() if key[0] != "fine"}
         self._voxel_sampling = share
 
+    def _points(self, size: Sequence[int], held: int | None = None) -> int:
+        """The points the fine stage's similarity draws among: ``held``, those of a fixed mask it reads, else the
+        cells of the control grid in Static mode (it reads the pooled maps) and the voxels in Jacobian mode."""
+        return held or (control_cells(size, self._grid_shrink) if self._mode == "Static" else math.prod(size))
+
+    def check_sampled(self, sizes: Sequence[Sequence[int]], samples: int) -> None:
+        """Refuse what a draw of ``samples`` points an iteration cannot score (an LNCC, a model with no receptive
+        field) from the fixed images' voxel shapes alone, before anything is read. A fixed mask the fine stage reads
+        holds fewer points, counted once read, where ``refine_by_regions`` refuses."""
+        if self._deformable_masked:
+            return
+        configured = self._voxel_sampling
+        self._draw(min(1.0, samples / max(self._points(size) for size in sizes)))
+        self._draw(configured)
+
     def check_gradients(self) -> None:
         """Probe the fine stage's networks once for a gradient through every weighted layer, which Jacobian mode
         differentiates the metric through: before any compute, as the other engines refuse a layer without one."""
@@ -749,14 +764,12 @@ class ConvexAdamEngine:
         configured = self._voxel_sampling  # the engine's own draw, back once these stages ran
         try:
             if samples is not None:
-                if self._mode == "Static":  # the similarity reads the pooled maps, a point a cell of the fixed mask
+                held = None
+                if fixed_mask is not None:  # Static mode reads the pooled maps, a point a cell of the fixed mask
                     from ..native import cells_in, hdf5_twin
 
-                    held = cells_in(hdf5_twin(fixed_mask), self._grid_shrink) if fixed_mask is not None else 0
-                    points = held or control_cells(size, self._grid_shrink)
-                else:
-                    points = (inside if fixed_mask is not None else None) or math.prod(size)
-                self._draw(min(1.0, samples / points))
+                    held = cells_in(hdf5_twin(fixed_mask), self._grid_shrink) if self._mode == "Static" else inside
+                self._draw(min(1.0, samples / self._points(size, held)))
             for number in range(self._stages.count("fine")):  # each refines the field the one before left
                 scratch = (
                     field.parent / f"fine_{number}" if number else field.parent

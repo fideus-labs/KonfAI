@@ -1577,8 +1577,10 @@ def sampled_deformable_class():
                 noisy = self._samples is not None and self._samples < held
                 if self._samples is not None and hasattr(self.loss_fn, "sample"):
                     self.loss_fn.sample(min(1.0, self._samples / max(held, 1)))
-                if getattr(self.loss_fn, "pools", False) and hasattr(self.loss_fn, "check_whole_by_boxes"):
-                    # A level scored whole by boxes, a masked greedy one known only now its mask is counted.
+                # An IMPACT loss's level sums (its NCC layers', Jacobian mode's intensities), read over the boxes'
+                # own voxels however many there are: a box read with its halo is more than the level it holds.
+                pools = bool(getattr(self.loss_fn, "pools", False))
+                if pools:  # a level scored whole by boxes, a masked greedy one known only now its mask is counted
                     self.loss_fn.check_whole_by_boxes()
                 # A sampled Jacobian loss runs its network on the patch of its receptive field around each point.
                 self._least = max(getattr(self.loss_fn, "_patch", None) or [1])
@@ -1588,7 +1590,7 @@ def sampled_deformable_class():
                     # scale, one at a time: what the whole grid would give it.
                     if draw is not None:
                         draw()
-                    if getattr(self.loss_fn, "pools", False):  # the level's sums first: an NCC layer's start
+                    if pools:  # the level's sums first: an NCC layer's start
                         self.loss_fn.pool(functools.partial(self._boxes, tiles(grid, self._box), grid, levels))
                     self.loss_fn.latch(self._boxes(tiles(grid, self._box), grid, levels))
                 # Every box at every iteration, as large as the device holds them: FireANTs' iteration on the whole
@@ -1604,18 +1606,11 @@ def sampled_deformable_class():
                 # weighed against the level's: one pass more an iteration.
                 several = len(boxes) > 1 or drawing
                 information = several and type(self.loss_fn) is GlobalMutualInformationLoss
-                # An IMPACT loss's level sums (its NCC layers', Jacobian mode's intensities), read over the boxes'
-                # own voxels however many there are: a box read with its halo is more than the level it holds.
-                pools = bool(getattr(self.loss_fn, "pools", False))
                 masked = not information and several and masks
                 self._histogram = None  # the level's joint histogram, as the draws of a mutual information tell it
                 for iteration in range(iterations):
                     if drawing:
-                        flat = (
-                            _draw(levels[0], self._samples, held, drawn_in_mask, self._draws, distinct=True)
-                            .sort()
-                            .values
-                        )
+                        flat = _draw(levels[0], self._samples, held, drawn_in_mask, self._draws, distinct=True)
                         self._drawn = torch.stack(torch.unravel_index(flat, tuple(grid)), -1).to(self.device)
                     if draw is not None:
                         draw()

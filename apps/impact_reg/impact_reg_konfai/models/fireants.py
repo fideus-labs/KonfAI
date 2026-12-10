@@ -769,13 +769,17 @@ class ImpactFeatureLoss(torch.nn.Module):
             self._patch = receptive_patches(self._specs, [core.model for core in self.cores])
         self._sampling = float(share)
 
+    def _level_specs(self, level: int | None = None) -> list[int]:
+        """The indices into ``_specs`` of the models FireANTs level ``level`` reads, the running one by default."""
+        return self._levels[min(max(self._level if level is None else level, 0), len(self._levels) - 1)]
+
     def check_whole_by_boxes(self, level: int | None = None) -> None:
         """Refuse what FireANTs level ``level`` (the running one by default), scored whole box by box, cannot score
         with its models: a Jacobian NCC layer reduced by PCA takes the basis of the whole fixed map from the boxes'
         sums, where a 2-D network's is fitted on slices spread over the map, which no box holds."""
         if self._mode != "Jacobian" or not self._levels:
             return
-        for index in self._levels[min(max(self._level if level is None else level, 0), len(self._levels) - 1)]:
+        for index in self._level_specs(level):
             spec, core = self._specs[index], self.cores[index]
             if spec.pca > 0 and spec.distance == "NCC" and core.dimension < DIM:
                 raise ConfigError(
@@ -970,7 +974,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             return False
         if self._mode == "Jacobian":
             return True
-        level = self._levels[min(max(self._level, 0), len(self._levels) - 1)]
+        level = self._level_specs()
         return any(name == "NCC" for index in level for name, _ in self._terms(index))
 
     def stride(self, device: torch.device | str) -> int:
@@ -1013,7 +1017,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         if self._draw is None:
             self.draw()
         assert self._draw is not None
-        level = self._levels[min(max(self._level, 0), len(self._levels) - 1)]
+        level = self._level_specs()
         read = pieces if callable(pieces) else (lambda: pieces)  # a callable reads them again for a second pass
         self._pooled = {}
         if self._mode == "Jacobian":
@@ -1115,7 +1119,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         """Each kept layer's weight and its distance between the two images, at the current level, over the voxels
         ``region`` holds (``[1, 1, *spatial]``, all when None)."""
         moved, fixed, mask = self._split(moved, fixed, region)
-        level = self._levels[min(max(self._level, 0), len(self._levels) - 1)]
+        level = self._level_specs()
         # One draw per evaluation, the same channels in every patch and in the checkpoints' second pass.
         seed = self._draw if self._draw is not None else int(torch.randint(2**31 - 1, (1,), generator=self._generator))
         weights = [weight for index in level for weight in layer_weights([self._specs[index]])]
@@ -1846,7 +1850,7 @@ class FireANTsEngine:
             # deformable stage's reset taking the loss back to its configured share.
             self._impact_loss().sample(0.5)
         # A masked greedy level whose mask the count covers is scored whole too: the deformable stage checks it again.
-        if self._deformable_metric == "impact" and self._mode == "Jacobian" and any(whole):
+        if self._deformable_metric == "impact" and self._mode == "Jacobian":
             for level in (level for level, held in enumerate(whole) if held):
                 self._impact_loss().check_whole_by_boxes(level)
         self._check_thin(shape)
