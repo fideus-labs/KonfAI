@@ -1,21 +1,43 @@
+<a id="readme-top"></a>
+
 <p align="center">
-  <a href="https://fideus-labs.github.io/KonfAI/"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/docs/source/_static/readme/konfai-ecosystem.webp" alt="KonfAI: medical-imaging AI, from the dataset to the browser. The life of a method in six stages: your images, built and trained by KonfAI, inspected by Scout, scored by FidOpt, shipped as Apps and Edge; FidLab, soon, changes the method and scores it again until it is better. You drive from the command line, Python, 3D Slicer or KonfAI Studio, or an agent does through KonfAI MCP." width="1280" /></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/konfai-logo.png">
+    <img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/konfai-logo-light.png" alt="KonfAI" width="300">
+  </picture>
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/konfai/"><img src="https://img.shields.io/pypi/v/konfai" alt="PyPI version" /></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+" /></a>
-  <a href="https://github.com/fideus-labs/KonfAI/actions/workflows/konfai_ci.yml"><img src="https://github.com/fideus-labs/KonfAI/actions/workflows/konfai_ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://konfai.readthedocs.io/en/latest/"><img src="https://readthedocs.org/projects/konfai/badge/?version=latest" alt="Documentation" /></a>
-  <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Apache-2.0" /></a>
+  <strong>The medical-imaging AI framework where the config is the experiment.</strong><br>
+  Segment, synthesize and register scans of any size, then check, score and ship the result.
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/konfai/"><img src="https://img.shields.io/pypi/v/konfai?style=flat-square&color=52b89b&label=PyPI" alt="PyPI version"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-38b3cc?style=flat-square" alt="Python 3.11+"></a>
+  <a href="https://github.com/fideus-labs/KonfAI/actions/workflows/konfai_ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/fideus-labs/KonfAI/konfai_ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
+  <a href="https://konfai.readthedocs.io/en/latest/"><img src="https://img.shields.io/readthedocs/konfai?style=flat-square&label=Docs" alt="Documentation"></a>
+  <a href="https://huggingface.co/models?library=konfai"><img src="https://img.shields.io/badge/Hugging%20Face-21%20apps-e0a64a?style=flat-square&logo=huggingface&logoColor=white" alt="21 apps on Hugging Face"></a>
+  <a href="https://www.arxiv.org/abs/2508.09823"><img src="https://img.shields.io/badge/arXiv-2508.09823-ee7f72?style=flat-square" alt="arXiv 2508.09823"></a>
+  <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-8b7cf6?style=flat-square" alt="Apache-2.0"></a>
 </p>
 
 <p align="center">
   <a href="https://fideus-labs.github.io/KonfAI/"><strong>Website</strong></a>
-  · <a href="https://konfai.readthedocs.io/en/latest/"><strong>Documentation</strong></a>
-  · <a href="https://konfai.readthedocs.io/en/latest/quickstart.html"><strong>Quickstart</strong></a>
-  · <a href="https://huggingface.co/VBoussot"><strong>Apps on Hugging Face</strong></a>
-  · <a href="https://www.arxiv.org/abs/2508.09823"><strong>Paper</strong></a>
+  ·
+  <a href="https://konfai.readthedocs.io/en/latest/"><strong>Documentation</strong></a>
+  ·
+  <a href="https://konfai.readthedocs.io/en/latest/quickstart.html"><strong>Quickstart</strong></a>
+  ·
+  <a href="https://fideus-labs.github.io/KonfAI/apps.html"><strong>Apps</strong></a>
+  ·
+  <a href="https://www.arxiv.org/abs/2508.09823"><strong>Paper</strong></a>
+</p>
+
+<br>
+
+<p align="center">
+  <a href="https://fideus-labs.github.io/KonfAI/"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/docs/source/_static/readme/konfai-ecosystem.webp" alt="KonfAI: medical-imaging AI, from the dataset to the browser. The life of a method in six stages: your images, built and trained by KonfAI, inspected by Scout, scored by FidOpt, shipped as Apps and Edge; FidLab, soon, changes the method and scores it again until it is better. You drive from the command line, Python, 3D Slicer or KonfAI Studio, or an agent does through KonfAI MCP." width="1280" /></a>
 </p>
 
 **KonfAI runs deep learning on medical images from YAML files.** One file per workflow trains a model, predicts
@@ -25,12 +47,32 @@ an agent that inspects results, and tools for any MCP client.
 
 ## Where to start
 
-| You have | Start with |
-| --- | --- |
-| Scans, and you want a result now | [**Run a published app**](#run-a-published-app): segmentation, synthesis or registration in one command, no training |
-| A dataset, and you want your own model | [**Train your own**](#train-your-own): install, then run the first example from start to finish |
-| A PyTorch or MONAI model already | [**Bring your model**](https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html): the engine around it in two calls |
-| A question in plain words | [**KonfAI Studio**](https://konfai.readthedocs.io/en/latest/usage/studio.html): an assistant does it with you, on your machine |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <sub>YOU HAVE SCANS</sub><br>
+      <a href="#run-a-published-app"><strong>Run a published app →</strong></a><br>
+      A segmentation, a synthetic CT or a registration in one command, with no training.
+    </td>
+    <td width="50%" valign="top">
+      <sub>YOU HAVE A DATASET</sub><br>
+      <a href="#train-your-own"><strong>Train your own →</strong></a><br>
+      Install, then run the first example from start to finish, on a CPU.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <sub>YOU HAVE A PYTORCH OR MONAI MODEL</sub><br>
+      <a href="https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html"><strong>Bring your model →</strong></a><br>
+      The engine around it in two calls: patches, blending, streamed writes.
+    </td>
+    <td width="50%" valign="top">
+      <sub>YOU WOULD RATHER ASK</sub><br>
+      <a href="https://konfai.readthedocs.io/en/latest/usage/studio.html"><strong>Open KonfAI Studio →</strong></a><br>
+      Say it in plain words; an assistant does it with you, on your machine.
+    </td>
+  </tr>
+</table>
 
 ## Run a published app
 
@@ -42,6 +84,10 @@ konfai-apps infer VBoussot/TotalSegmentator-KonfAI:total -i ct.nii.gz -o Output/
 The weights come from Hugging Face on the first run. 21 apps are published in six repositories, and every one
 takes the same commands (`infer`, `eval`,
 `uncertainty`, `fine-tune`), from a terminal, from Python, from a server or from 3D Slicer.
+
+<p align="center">
+  <a href="https://fideus-labs.github.io/KonfAI/apps.html"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/docs/source/_static/readme/konfai-apps.webp" alt="Six published apps, each a result under a plane of light: IMPACT-Reg aligns a moving CT onto a fixed one, TotalSegmentator labels the organs and bones of a trunk, IMPACT-Synth makes a CT from a head MR, IMPACT-Seg labels a whole body, MRSegmentator the abdomen, and DentalSegmentator the jaws and teeth of a skull." width="100%"></a>
+</p>
 
 | App | What it does |
 | --- | --- |
@@ -185,17 +231,28 @@ See [Adopt from PyTorch or MONAI](https://konfai.readthedocs.io/en/latest/usage/
 
 ## Put to the test
 
-- **Six top-ranking results at MICCAI 2025 challenges** were built with KonfAI:
-  [SynthRAD2025 Task 1](https://github.com/vboussot/Synthrad2025_Task_1) ·
-  [SynthRAD2025 Task 2](https://github.com/vboussot/Synthrad2025_Task_2) ·
-  [CURVAS PDACVI](https://github.com/vboussot/CurvasPDACVI) ·
-  [TrackRAD2025](https://github.com/vboussot/TrackRAD2025) ·
-  [PANTHER](https://github.com/vboussot/Panther) ·
-  [CURVAS](https://github.com/vboussot/CURVAS).
-- **Against the original**: TotalSegmentator runs up to 3.9× faster through KonfAI, with up to 4.8× less host memory
-  ([the measurements](https://github.com/fideus-labs/KonfAI/tree/main/apps/totalsegmentator)).
-- **In print**: [KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging](https://www.arxiv.org/abs/2508.09823)
-  (Boussot & Dillenseger, 2025).
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <h2>6</h2>
+      top-ranking results at MICCAI 2025 challenges were built with KonfAI<br>
+      <sub><a href="https://github.com/vboussot/Synthrad2025_Task_1">SynthRAD2025 Task 1</a> · <a href="https://github.com/vboussot/Synthrad2025_Task_2">Task 2</a> · <a href="https://github.com/vboussot/CurvasPDACVI">CURVAS PDACVI</a> · <a href="https://github.com/vboussot/TrackRAD2025">TrackRAD2025</a> · <a href="https://github.com/vboussot/Panther">PANTHER</a> · <a href="https://github.com/vboussot/CURVAS">CURVAS</a></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <h2>3.9×</h2>
+      faster than the original TotalSegmentator, with up to 4.8× less host memory<br>
+      <sub><a href="https://github.com/fideus-labs/KonfAI/tree/main/apps/totalsegmentator">the measurements</a></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <h2>21</h2>
+      published apps, from six repositories, that run with the same four commands<br>
+      <sub><a href="https://huggingface.co/models?library=konfai">on Hugging Face</a></sub>
+    </td>
+  </tr>
+</table>
+
+In print: [KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging](https://www.arxiv.org/abs/2508.09823)
+(Boussot & Dillenseger, 2025).
 
 ## Home of IMPACT
 
@@ -266,4 +323,13 @@ rules of the repository) and the [developer guide](https://konfai.readthedocs.io
 }
 ```
 
-KonfAI is licensed under [Apache-2.0](https://github.com/fideus-labs/KonfAI/blob/main/LICENSE).
+<br>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/konfai-logo.png">
+    <img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/konfai-logo-light.png" alt="KonfAI" width="140">
+  </picture>
+  <br>
+  <sub>Licensed under <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="#readme-top">Back to top</a></sub>
+</p>
