@@ -102,8 +102,11 @@ class _ItkTransformDataStream(DataStream):
         self._spatial = [int(extent) for extent in spatial]
 
     def write_slice(self, slices: tuple[slice, ...], data: np.ndarray) -> None:
-        spans = [part.indices(extent)[:2] for part, extent in zip(slices, self._spatial, strict=True)]
-        components, *_, height, width = self._spatial
+        spatial = self._spatial
+        if len(spatial) == 3:  # a 2-D field ([y][x]) is the one plane of a 3-D buffer, as ``_field_region`` reads it
+            spatial, slices, data = [spatial[0], 1, *spatial[1:]], (slices[0], slice(None), *slices[1:]), data[:, None]
+        spans = [part.indices(extent)[:2] for part, extent in zip(slices, spatial, strict=True)]
+        components, _, height, width = spatial
         if spans[0] != (0, components):
             raise DatasetManagerError(
                 f"'{self._final_path}' interleaves the components of its field, and was handed {slices[0]} of them.",
@@ -111,11 +114,9 @@ class _ItkTransformDataStream(DataStream):
             )
         if any(stop <= start for start, stop in spans[1:]):  # an empty region writes nothing
             return
-        (top, bottom), (left, right) = spans[-2:]
-        first = spans[1][0] if len(spans) == 4 else 0
-        planes = data if len(spans) == 4 else data[:, None]
+        (first, _), (top, bottom), (left, right) = spans[1:]
         row = components * width
-        for plane in range(planes.shape[1]):
+        for plane in range(data.shape[1]):
             rows = h5py.MultiBlockSlice(
                 start=((first + plane) * height + top) * row + left * components,
                 stride=row,
@@ -123,7 +124,7 @@ class _ItkTransformDataStream(DataStream):
                 block=(right - left) * components,
             )
             # One buffer: the cast and the transpose are the same pass.
-            self._parameters[rows] = np.ascontiguousarray(np.moveaxis(planes[:, plane], 0, -1), np.float64).ravel()
+            self._parameters[rows] = np.ascontiguousarray(np.moveaxis(data[:, plane], 0, -1), np.float64).ravel()
 
     def _close(self, success: bool) -> None:
         self._h5.close()
