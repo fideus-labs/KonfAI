@@ -981,7 +981,7 @@ async def apps(session: str = Query("apps")) -> dict[str, Any]:
             entry[name] = f"/api/apps/picture?ref={quote(str(entry['ref']), safe='')}&name={name}"
     added = data.get("catalog", {}).get("workspace", {}).get("apps", [])
     # a catalogue that could not be read says why: the front shows that, not an empty gallery
-    return {"ok": ok, "apps": listed, "added": added, **({} if ok else {"detail": text[-400:]})}
+    return {"ok": ok, "apps": listed, "added": added, "detail": None if ok else text[-400:]}
 
 
 #: Tasks kept alive across their own await. The loop holds only a weak reference to a bare

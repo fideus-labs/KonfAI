@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess  # nosec B404
 from pathlib import Path
 from typing import Any
@@ -173,9 +172,8 @@ def start_run(req: _RunRequest) -> dict[str, Any]:
         raise HTTPException(409, f"Experiment {name} already exists. A run that stopped is resumed from Fabro.")
     if not goal:
         raise HTTPException(400, "Say what the experiment should find out.")
-    fabro = shutil.which("fabro") or str(Path.home() / ".fabro/bin/fabro")
     command = [
-        fabro,
+        "fabro",  # from the PATH: one that lacks it fails below with the reason
         "run",
         "research",
         "--environment",

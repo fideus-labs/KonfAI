@@ -383,8 +383,7 @@ class AnthropicBackend:
         self._tools = _mcp_tools_to_anthropic(mcp_tools)
         self._call = call_tool
         self._model = model
-        # Sent in the body: the oldest SDK this package accepts has no parameter of that name.
-        self._effort: dict[str, Any] = {"extra_body": {"output_config": {"effort": effort}}} if effort else {}
+        self._effort: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
         self._history: list[dict[str, Any]] = []
 
     async def send(self, user_message: str) -> AsyncIterator[dict[str, Any]]:
@@ -444,8 +443,7 @@ class OpenAIBackend:
         self._tools = _mcp_tools_to_openai(mcp_tools)
         self._call = call_tool
         self._model = model
-        # Sent in the body: the oldest SDK this package accepts has no parameter of that name.
-        self._effort: dict[str, Any] = {"extra_body": {"reasoning_effort": effort}} if effort else {}
+        self._effort: dict[str, Any] = {"reasoning_effort": effort} if effort else {}
         self._history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     async def send(self, user_message: str) -> AsyncIterator[dict[str, Any]]:
