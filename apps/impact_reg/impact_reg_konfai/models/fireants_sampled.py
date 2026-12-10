@@ -1581,7 +1581,7 @@ def sampled_deformable_class():
                 if pools:  # a level scored whole by boxes, a masked greedy one known only now its mask is counted
                     self.loss_fn.check_whole_by_boxes()
                 # A sampled Jacobian loss runs its network on the patch of its receptive field around each point.
-                self._least = max(getattr(self.loss_fn, "_patch", None) or [1])
+                self._least = max([1, *getattr(self.loss_fn, "_patch", [])])
                 draw = getattr(self.loss_fn, "draw", None)  # one draw an evaluation of the level, as FireANTs makes
                 if hasattr(self.loss_fn, "latch"):
                     # A loss that normalises itself on its first evaluation of a scale is given every box of the

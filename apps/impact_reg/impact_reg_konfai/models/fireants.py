@@ -685,7 +685,8 @@ class ImpactFeatureLoss(torch.nn.Module):
                 core.model.voxel_size = [float(v) for v in spec.voxel_size]
             self._cores.append(core)
         self._mode = mode
-        self._patch: list[int] = []
+        self._patch = [0] * len(self._specs)  # each model's patch under a draw, once sized (``drawn_patches``)
+        self._level = -1  # the FireANTs scale running, advanced by set_current_scale_and_iterations
         self._voxel_sampling = float(voxel_sampling)  # the configured share, which every registration starts with
         self.sample(voxel_sampling)
         self._normalize = normalize
@@ -697,7 +698,6 @@ class ImpactFeatureLoss(torch.nn.Module):
         self._generator = torch.Generator().manual_seed(self._seed)
         self._masked = masked
         self._channels: list[list[int]] = []  # Static: each model's kept layers' channels in the volumes
-        self._level = -1  # the FireANTs scale running, advanced by set_current_scale_and_iterations
         self._factors: list[float] | None = None  # each layer's normalization at this level
         self._draw: int | None = None  # the draw every piece of an iteration takes (``draw``)
         self._pooled: dict[int, tuple[torch.Tensor, float, float]] | None = None  # NCC layers' level sums (``pool``)
@@ -723,18 +723,26 @@ class ImpactFeatureLoss(torch.nn.Module):
         self.sample(self._voxel_sampling)
 
     def sample(self, share: float) -> None:
-        """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``)."""
-        if share < 1 and not self._patch:  # a draw: in Jacobian mode each model's patch, as elastix's PatchSize
-            self._patch = self.drawn_patches()
+        """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``): a draw sizes
+        the patches of the running level's models, of every level's before the first (the configured share)."""
+        if share < 1:
+            self.drawn_patches()
         self._sampling = float(share)
 
     def _level_specs(self, level: int | None = None) -> list[int]:
         """The indices into ``_specs`` of the models FireANTs level ``level`` reads, the running one by default."""
         return self._levels[min(max(self._level if level is None else level, 0), len(self._levels) - 1)]
 
-    def drawn_patches(self) -> list[int]:
-        """Each model's patch under a draw (``impact_loss.drawn_patches``), refused before anything runs."""
-        return drawn_patches(self._specs, [core.model for core in self.cores], self._mode, "FireANTs")
+    def drawn_patches(self, level: int | None = None) -> None:
+        """Size the patch of each model FireANTs level ``level`` reads under a draw (``impact_loss.drawn_patches``,
+        none in Static mode), the running level's by default and every level's before the first: refused before
+        anything runs. A level scored whole sizes none."""
+        levels = range(len(self._levels)) if level is None and self._level < 0 else [level]
+        for indices in map(self._level_specs, levels):
+            models = [self.cores[index].model for index in indices]
+            patches = drawn_patches([self._specs[index] for index in indices], models, self._mode, "FireANTs")
+            for index, patch in zip(indices, patches, strict=False):  # none in Static mode
+                self._patch[index] = patch
 
     def check_whole_by_boxes(self, level: int | None = None) -> None:
         """Refuse what FireANTs level ``level`` (the running one by default), scored whole box by box, cannot score
@@ -1820,11 +1828,13 @@ class FireANTsEngine:
         shape = [extent for extent in fixed_shape if extent != 1] if plane else list(fixed_shape)
         levels = [math.prod(fireants_level_sizes(shape, scale)) for scale in self._scales]
         whole = [self._voxel_sampling >= 1 if samples is None else samples >= voxels for voxels in levels]
-        if self._deformable_metric == "impact" and samples is not None and samples < max(levels):
-            for specs in self._impact_levels:  # drawn points, no window for an LNCC: refused before any model loads
-                check_models(specs, "FireANTs", dense=False)
-            if self._mode == "Jacobian":  # each model's patch, its receptive field, sized before the linear stages
-                self._impact_loss().drawn_patches()
+        drawn = [level for level, held in enumerate(whole) if not held]
+        if self._deformable_metric == "impact" and samples is not None and drawn:
+            for level in drawn:  # drawn points, no window for an LNCC: refused before any model loads
+                check_models(self._impact_levels[min(level, len(self._impact_levels) - 1)], "FireANTs", dense=False)
+            if self._mode == "Jacobian":  # each drawn model's patch, sized before the linear stages
+                for level in drawn:
+                    self._impact_loss().drawn_patches(level)
         # A masked greedy level whose mask the count covers is scored whole too: the deformable stage checks it again.
         if self._deformable_metric == "impact" and self._mode == "Jacobian":
             for level in (level for level, held in enumerate(whole) if held):

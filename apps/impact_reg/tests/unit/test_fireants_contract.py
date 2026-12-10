@@ -18,6 +18,7 @@
 physical displacement on the fixed grid, masks that mean a region in every stage and on both sides, and the
 refusals that spare a run the minutes it would otherwise spend before failing."""
 
+import math
 import sys
 from pathlib import Path
 
@@ -81,6 +82,30 @@ def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -
     with pytest.raises(ValueError, match="LNCC"):
         engine.register_sampled(*paths, None, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
     assert not (tmp_path / "scratch").exists()
+
+
+def test_drawn_samples_refuse_an_lncc_only_on_the_levels_they_draw(tmp_path) -> None:
+    # A level the count covers is scored whole, where an LNCC has its window: only a level that draws refuses one,
+    # from the shapes before the run and as each level starts.
+    from impact_reg_konfai.ooc import fireants_level_sizes
+
+    path = tmp_path / "one_layer.pt"
+    torch.jit.script(_OneLayer()).save(str(path))
+    lncc, l2 = (fireants.ModelSpec(ref=str(path), distance=distance) for distance in ("LNCC", "L2"))
+    levels = {"scales": [2, 1], "deformable_iterations": [1, 1], "impact_levels": [[lncc], [l2]]}
+    engine = _engine(deformable_method="greedy", deformable_metric="impact", **levels)
+    coarse = math.prod(fireants_level_sizes([32, 64, 64], 2))
+    engine.check_sampled((32, 64, 64), (32, 64, 64), coarse)  # the coarse level whole, the fine one drawing
+    with pytest.raises(ValueError, match="LNCC"):
+        engine.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1)
+    loss = fireants.ImpactFeatureLoss([[lncc], [l2]], "Static", False, 5, 0, 0, False)
+    for scale, share in ((2, 1.0), (1, 0.5)):
+        loss.set_current_scale_and_iterations(scale, 1)
+        loss.sample(share)
+    loss.reset()
+    loss.set_current_scale_and_iterations(2, 1)
+    with pytest.raises(ValueError, match="LNCC"):
+        loss.sample(0.5)
 
 
 def test_an_affine_is_the_linear_stages_result() -> None:
