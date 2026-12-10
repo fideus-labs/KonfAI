@@ -3998,9 +3998,9 @@ def _artifacts(stage: dict[str, Any]) -> set[str]:
 def compile_destinations(output: str | Path, extension: str | Path | None) -> tuple[Path, Path | None]:
     """The program a compile writes and the extension it carries, absolute, refused before a graph is written: the
     program onto nothing or a file of its own (its folder resolved, a link at it refused, not followed), named apart
-    from the graphs the export writes beside it, the networks file beside it nothing or a file of its own too, the
-    extension a file named apart from both (a file system may tell no case apart; by name, a graph's names being
-    known once exported)."""
+    from the graphs the export writes beside it, the networks file beside it nothing or a file of its own too, holding
+    the JSON object the compile adds to, the extension a file named apart from both (a file system may tell no case
+    apart; by name, a graph's names being known once exported)."""
     from konfai.utils.utils import owned_destination
 
     output = owned_destination(Path(output).absolute().parent.resolve() / Path(output).name)
@@ -4010,7 +4010,16 @@ def compile_destinations(output: str | Path, extension: str | Path | None) -> tu
             "Name the program apart from the graphs and the networks file (prediction.json).",
         )
     output.parent.mkdir(parents=True, exist_ok=True)
-    owned_destination(output.parent / NETWORKS_FILE)
+    networks = owned_destination(output.parent / NETWORKS_FILE)
+    try:
+        held = json.loads(networks.read_text()) if networks.is_file() else {}
+    except ValueError:  # bytes no text decodes too
+        held = None
+    if not isinstance(held, dict):
+        raise ConfigError(
+            f"The networks file '{networks}' holds no JSON object, which the compile adds what it publishes to.",
+            "Remove it, then compile the app's prediction and its evaluations again: each adds its own.",
+        )
     if extension is None:
         return output, None
     extension = Path(extension).resolve()

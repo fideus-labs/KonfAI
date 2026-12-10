@@ -3738,6 +3738,16 @@ def test_the_networks_file_keeps_what_each_compile_of_the_app_published(tmp_path
     assert held["extension"] == "e.wasm"
 
 
+@pytest.mark.parametrize("held", ["", "{", "[]", "\udcff"])
+def test_a_networks_file_holding_no_json_object_is_refused_before_a_graph_is_written(tmp_path: Path, held: str) -> None:
+    # The compile adds to it after writing the graphs and the program: refused then, it would leave them unindexed.
+    from konfai.portable import compile_destinations
+
+    (tmp_path / "networks.json").write_text(held, errors="surrogateescape")
+    with pytest.raises(ConfigError, match="holds no JSON object"):
+        compile_destinations(tmp_path / "prediction.json", None)
+
+
 def test_two_checkpoints_published_under_one_name_are_refused_before_a_graph_is_written(tmp_path: Path) -> None:
     # The program names each checkpoint as its app publishes it beside its app.json, where two of one name collide.
     from konfai.portable import compile_prediction
