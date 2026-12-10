@@ -1577,6 +1577,9 @@ def sampled_deformable_class():
                 noisy = self._samples is not None and self._samples < held
                 if self._samples is not None and hasattr(self.loss_fn, "sample"):
                     self.loss_fn.sample(min(1.0, self._samples / max(held, 1)))
+                if getattr(self.loss_fn, "pools", False) and hasattr(self.loss_fn, "check_whole_by_boxes"):
+                    # A level scored whole by boxes, a masked greedy one known only now its mask is counted.
+                    self.loss_fn.check_whole_by_boxes()
                 # A sampled Jacobian loss runs its network on the patch of its receptive field around each point.
                 self._least = max(getattr(self.loss_fn, "_patch", None) or [1])
                 draw = getattr(self.loss_fn, "draw", None)  # one draw an evaluation of the level, as FireANTs makes

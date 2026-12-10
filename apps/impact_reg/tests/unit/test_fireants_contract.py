@@ -276,6 +276,33 @@ def test_a_2d_jacobian_ncc_layer_with_pca_is_refused_by_boxes_before_any_read(
         engine.check_sampled((40, 40, 40), (40, 40, 40))
 
 
+def test_a_masked_greedy_level_its_samples_cover_refuses_a_2d_jacobian_ncc_layer_with_pca(tmp_path) -> None:
+    """The shapes let 200 samples through, a level of 40^3 voxels drawing them, but greedy draws in the fixed mask,
+    which holds fewer: the level is scored whole by boxes, refused once the deformable stage has counted the mask."""
+    from konfai.utils.errors import ConfigError
+
+    path = tmp_path / "one_layer.pt"
+    torch.jit.script(_OneLayer()).save(str(path))
+    spec = fireants.ModelSpec(ref=str(path), distance="NCC", pca=2)
+    engine = _engine(deformable_method="greedy", deformable_metric="impact", mode="Jacobian", impact_levels=[[spec]])
+    engine._impact_loss().cores[0].dimension = 2  # a local file is a 3-D model to the registry
+    engine._impact_loss().cores[0].model.fov = [3]  # a patch around each point, for the levels that draw
+    inside = np.zeros((40, 40, 40), dtype=np.float32)
+    inside[10:13, 10:13, 10:13] = 1
+    paths = []
+    for name, values in (("fixed", None), ("moving", None), ("fixed_mask", inside), ("moving_mask", inside * 0 + 1)):
+        image = sitk.Cast(_volume(40), sitk.sitkFloat32)
+        if values is not None:
+            mask = sitk.GetImageFromArray(values)
+            mask.CopyInformation(image)
+            image = mask
+        paths.append(tmp_path / f"{name}.mha")
+        sitk.WriteImage(image, str(paths[-1]))
+    engine.check_sampled((40, 40, 40), (40, 40, 40), 200)
+    with pytest.raises(ConfigError, match="--out-of-core whole"):
+        engine.register_sampled(*paths, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=200)
+
+
 class _HeldConstant(torch.nn.Module):
     """A feature model holding a tensor that is neither a parameter nor a buffer, as a trace bakes a constant in:
     ``.to()`` leaves it where the file was mapped."""

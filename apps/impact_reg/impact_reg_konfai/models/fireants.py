@@ -769,6 +769,20 @@ class ImpactFeatureLoss(torch.nn.Module):
             self._patch = receptive_patches(self._specs, [core.model for core in self.cores])
         self._sampling = float(share)
 
+    def check_whole_by_boxes(self) -> None:
+        """Refuse what a level scored whole box by box cannot score: a Jacobian NCC layer reduced by PCA takes the
+        basis of the whole fixed map from the boxes' sums, where a 2-D network's is fitted on slices spread over the
+        map, which no box holds."""
+        if self._mode != "Jacobian":
+            return
+        for spec, core in zip(self._specs, self.cores, strict=True):
+            if spec.pca > 0 and spec.distance == "NCC" and core.dimension < DIM:
+                raise ConfigError(
+                    f"FireANTs by boxes cannot score '{spec.ref}' in Jacobian mode: a 2-D network's NCC layer with"
+                    f" pca {spec.pca} fits its basis on slices spread over the whole level.",
+                    "Set mode: Static or pca: 0, or choose --out-of-core whole.",
+                )
+
     def draw(self) -> None:
         """An iteration evaluated by pieces of the level begins: every piece takes this draw (the channels a layer
         keeps, the axis a 2-D network sweeps), as one evaluation of the whole level does."""
@@ -1830,16 +1844,9 @@ class FireANTsEngine:
             # Jacobian mode's patches need each model's receptive field: refused before the linear stages, the
             # deformable stage's reset taking the loss back to its configured share.
             self._impact_loss().sample(0.5)
+        # A masked greedy level whose mask the count covers is scored whole too: the deformable stage checks it again.
         if self._deformable_metric == "impact" and self._mode == "Jacobian" and whole:
-            # By boxes, a Jacobian NCC layer reduced by PCA takes the basis of the whole fixed map from the boxes'
-            # sums; a 2-D network's is fitted on slices spread over the map, which no box holds.
-            for spec, core in zip(self._impact_loss()._specs, self._impact_loss().cores, strict=True):
-                if spec.pca > 0 and spec.distance == "NCC" and core.dimension < DIM:
-                    raise ConfigError(
-                        f"FireANTs by boxes cannot score '{spec.ref}' in Jacobian mode: a 2-D network's NCC layer with"
-                        f" pca {spec.pca} fits its basis on slices spread over the whole level.",
-                        "Set mode: Static or pca: 0, or choose --out-of-core whole.",
-                    )
+            self._impact_loss().check_whole_by_boxes()
         self._check_thin(shape)
 
     def _check_thin(self, size) -> None:
