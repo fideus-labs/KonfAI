@@ -3222,7 +3222,7 @@ def export_checkpoints(
     out_dir: Path,
     ids: list[str],
     *,
-    head: str | list[str] | None = None,
+    heads: list[str] | None = None,
     patch_size: list[int] | None = None,
     in_channels: int | list[int] | None = None,
     write_manifest: bool = False,
@@ -3270,8 +3270,7 @@ def export_checkpoints(
         model = _loaded_model(classpath, checkpoints[0])
         count = channels or getattr(model, "in_channels", None) or 1
         examples = tuple(torch.randn(1, n, *traced) for n in [count, *others])
-        first = head if isinstance(head, str) else (head[0] if head else None)
-        name = first or select_inference_head(model, *examples)
+        name = heads[0] if heads else select_inference_head(model, *examples)
         return int(dict(list_output_modules(model, *examples))[name][1])
 
     if fold is not None and not extension:
@@ -3353,11 +3352,11 @@ def export_checkpoints(
         spec = output_spec(config, root, output)
         params = declared_defaults(type(fold)) | {key: clean(value) for key, value in spec.items() if key in bound}
         extra["blended"] = {"channels": blended_channels, "dtype": blended_dtype, "params": params}
-    fold_post = []
+    fold_post: list[list[Callable[[Any], Any]]] | None = None
     if fold is not None and list(checkpoints) == [None]:
         # The app's Fold enters each patch in the graph: voxel by voxel, so the batch is one more axis to it. The
         # runtime's buffers are float32. What checkpoints name is entered by a graph of its own (`compile_output`).
-        fold_post = [lambda tensor: fold.enter(tensor.transpose(0, 1)).transpose(0, 1).float()]
+        fold_post = [[lambda tensor: fold.enter(tensor.transpose(0, 1)).transpose(0, 1).float()]]
     # The stages the compiler folds into the model's graph before the network are traced alone first: a cast of
     # floats to integers is no fold of a graph (`export_folds`). The app's Fold enters each patch as it states.
     if folds:
@@ -3383,12 +3382,11 @@ def export_checkpoints(
         examples = tuple(torch.randn(1, count, *traced) for count in [channels, *others])
         # konfai blends a float32 output in float16 unless the model keeps it full (`full_precision_outputs`).
         precision = "float32" if getattr(model, "full_precision_outputs", False) else "float16"
-        # Default to the terminal float head; the graph's last output is often an integer Argmax.
         path, manifest = export_to_onnx(
             model,
             out_dir,
             examples,
-            head or select_inference_head(model, *examples),
+            heads,
             input_group=[group for group, _ in inputs] or "Volume_0",
             patch_overlap=overlap,
             extend_slice=extend_slice,
@@ -3401,12 +3399,10 @@ def export_checkpoints(
             model_filename=f"{model_id}.onnx",
             write_manifest=write_manifest,
             dynamic=whole,
-            free_window=not whole,
         )
         manifest["patch"]["batch"] = batch
         # the multiples a free window's axes take: the networks file says them, the program runs its window
-        free = manifest.pop("free", None)
-        models.append({"id": model_id, "manifest": manifest, **({"free": free} if free else {})})
+        models.append({"id": model_id, "manifest": manifest, "free": manifest.pop("free", None)})
         written.append(path)
     return models, written, per_copy
 
@@ -3655,7 +3651,7 @@ def compile_output(
         checkpoints,
         out_dir,
         ids,
-        head=head,
+        heads=None if head is None else [head],
         patch_size=patch_size,
         in_channels=in_channels,
         write_manifest=write_manifest,
@@ -4313,7 +4309,7 @@ def _compile_heads(
                 checkpoints,
                 out_dir,
                 shared,
-                head=list(heads),
+                heads=list(heads),
                 output=next(iter(heads)),
                 masked=bool(aux),
                 extension=extension,
