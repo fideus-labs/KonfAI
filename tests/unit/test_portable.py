@@ -3725,12 +3725,17 @@ def test_the_networks_file_keeps_what_each_compile_of_the_app_published(tmp_path
         return {"frozen": {"class": name, "params": {}}, "step": {"op": name}}
 
     networks = {"konfai_edge_networks": 1, "defaults": {"a": {"k": 1}}, "networks": [{"file": "model.onnx"}]}
-    write_networks(tmp_path / "prediction.json", networks | {"stages": [stage("a")]})
-    write_networks(tmp_path / "evaluation.json", {"stages": [stage("a"), stage("b")], "defaults": {"b": {"k": 2}}})
+    write_networks(tmp_path / "prediction.json", {}, networks | {"stages": [stage("a")]})
+    evaluation = {"extension": "e.wasm"}
+    write_networks(
+        tmp_path / "evaluation.json", evaluation, {"stages": [stage("a"), stage("b")], "defaults": {"b": {"k": 2}}}
+    )
     held = json.loads((tmp_path / "networks.json").read_text())
     assert held["networks"] == [{"file": "model.onnx"}]
     assert held["stages"] == [stage("a"), stage("b")]
     assert held["defaults"] == {"a": {"k": 1}, "b": {"k": 2}}
+    # The app's extension, which the program it is written beside carries.
+    assert held["extension"] == "e.wasm"
 
 
 def test_two_checkpoints_published_under_one_name_are_refused_before_a_graph_is_written(tmp_path: Path) -> None:
@@ -3739,28 +3744,6 @@ def test_two_checkpoints_published_under_one_name_are_refused_before_a_graph_is_
 
     with pytest.raises(ConfigError, match="published under one name"):
         compile_prediction(tmp_path / "Prediction.yml", [tmp_path / "A/best.pt", tmp_path / "B/best.pt"])
-
-
-@pytest.mark.parametrize(
-    ("cache", "file"),
-    [
-        ("/hf/hub", "SAM"),
-        ("/srv/snapshots/hf/hub", "SAM"),
-        ("/srv/cache--backup/snapshots/old/hub", "SAM"),
-        ("/backup/models--VBoussot--ImpactSynth/snapshots/old/hub", "SAM"),
-        ("/hf/hub", "assets/models--VBoussot--ImpactSynth/snapshots/v2"),
-    ],
-)
-def test_a_checkpoint_is_pinned_at_the_snapshot_of_its_repository(cache: str, file: str) -> None:
-    # The cache's own folders, and the files of a repository, may be named anything: the commit is the folder the
-    # file's path in the repository lies in.
-    from konfai.portable import pinned
-
-    path = f"{file}/model.safetensors"
-    downloaded = f"{cache}/models--VBoussot--ImpactSynth/snapshots/abc123/{path}"
-    assert pinned("VBoussot/ImpactSynth", path, downloaded) == f"VBoussot/ImpactSynth@abc123:{path}"
-    with pytest.raises(ConfigError, match="no commit names it"):
-        pinned("VBoussot/ImpactSynth", f"other/{path}", downloaded)
 
 
 def test_the_networks_file_keeps_another_config_s_arguments_to_the_same_network(tmp_path: Path) -> None:
@@ -3776,30 +3759,26 @@ def test_the_networks_file_keeps_another_config_s_arguments_to_the_same_network(
         step = {"op": "case_statistic", "partial": "p.onnx", "finish": "f.onnx"}
         return {"frozen": {"class": "CaseStatistic", "params": {"percentile": percentile}}, "step": step}
 
-    write_networks(tmp_path / "a.json", {"stages": [sam([1, 1]), statistic(1)]})
-    write_networks(tmp_path / "b.json", {"stages": [sam([0, 1]), statistic(2)]})
+    write_networks(tmp_path / "a.json", {}, {"stages": [sam([1, 1]), statistic(1)]})
+    write_networks(tmp_path / "b.json", {}, {"stages": [sam([0, 1]), statistic(2)]})
     held = json.loads((tmp_path / "networks.json").read_text())
     assert held["stages"] == [sam([1, 1]), sam([0, 1]), statistic(2)]
-    write_networks(tmp_path / "b.json", {"stages": [sam([0, 1], "r@d:SAM.safetensors")]})
+    write_networks(tmp_path / "b.json", {}, {"stages": [sam([0, 1], "r@d:SAM.safetensors")]})
     held = json.loads((tmp_path / "networks.json").read_text())
     assert held["stages"] == [statistic(2), sam([0, 1], "r@d:SAM.safetensors")]
 
 
-def test_the_networks_file_leaves_a_class_of_the_app_s_extension_to_the_extension() -> None:
+def test_a_class_of_the_app_s_extension_is_published_by_its_defaults_alone() -> None:
     # The extension describes the step of its class to KonfAI Edge; what konfai binds the class with stays published.
-    from konfai.portable import networks_of
+    from konfai.portable import _publish, _publishing
 
-    def entry(name: str, step: dict) -> dict:
-        return {"frozen": {"class": name, "params": {"inverse": True}}, "step": step}
-
-    own = entry("model:Box", {"op": "extension", "class": "model:Box", "params": {"inverse": True}, "whole": True})
-    statistic = entry("Stat", {"op": "case_statistic", "partial": "p.onnx", "finish": "f.onnx"})
-    program = {"outputs": [], "models": {}, "checkpoints": {}, "extension": "e.wasm"}
-    config = {"Predictor": {"Model": {"classpath": "model:Net"}, "Dataset": {}}}
-    held = networks_of(program, [], config, [own, statistic], declared={"model:Box": {"inverse": True}})
-    assert held["stages"] == [statistic]
-    assert held["defaults"]["model:Box"] == {"inverse": True}
-    assert held["extension"] == "e.wasm"
+    own = {"op": "extension", "class": "model:Box", "params": {"inverse": True}, "whole": True}
+    statistic = {"op": "case_statistic", "partial": "p.onnx", "finish": "f.onnx"}
+    with _publishing() as (published, declared):
+        _publish("model:Box", {"inverse": True}, own, {"inverse": True})
+        _publish("Stat", {"percentile": "None"}, statistic)
+    assert published == [{"frozen": {"class": "Stat", "params": {"percentile": None}}, "step": statistic}]
+    assert declared == {"model:Box": {"inverse": True}}
 
 
 @pytest.mark.parametrize(
@@ -3807,14 +3786,22 @@ def test_the_networks_file_leaves_a_class_of_the_app_s_extension_to_the_extensio
     [
         ("default|UNet.yml", "UNet"),
         ("models/Custom.yaml", "Custom"),
-        ("default|segmentation.UNet.UNet", "UNet"),
-        ("TinySeg:TinySegNet", "TinySegNet"),
+        ("segmentation.UNet.UNet", "UNet"),
+        ("tiny_networks_block:TinySegNet", "TinySegNet"),
+        ("tiny_networks_block:KeyedNet", "Keyed"),
     ],
 )
-def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(classpath: str, block: str) -> None:
-    # A YAML model's arguments under its file's stem, a class's under its name.
+def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(
+    classpath: str, block: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A YAML model's arguments under its file's stem, a class's under the key it declares, else its name.
     from konfai.portable import networks_of
 
+    (tmp_path / "tiny_networks_block.py").write_text(
+        "from konfai.utils.config import config\n\n\nclass TinySegNet:\n    pass\n\n\n"
+        "@config('Keyed')\nclass KeyedNet:\n    pass\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
     program = {"outputs": [], "models": {}, "checkpoints": {}}
     config = {"Predictor": {"Model": {"classpath": classpath, block: {"channels": 3}}, "Dataset": {}}}
     assert networks_of(program, [], config, [], {})["defaults"][classpath] == {"channels": 3}
@@ -3883,11 +3870,18 @@ def test_a_nested_model_is_published_under_its_stage() -> None:
     groups = {"Volume_0": {"groups_dest": {"MASK": nested, "Volume": {"is_input": True}}}}
     outputs = {"H": {"OutputDataset": {"before_reduction_transforms": {"Mask": {"path": "MASK"}}}}}
     config = {"Predictor": {"Dataset": {"groups_src": groups}, "outputs_dataset": outputs}}
-    made = {"id": "MASK", "manifest": {"model": "model.onnx"}, "checkpoint": "R/S@c:body/Body.safetensors"}
-    with _publishing() as (published, _declared):
+    made = {
+        "id": "MASK",
+        "manifest": {"model": "model.onnx"},
+        "checkpoint": "R/S@c:body/Body.safetensors",
+        "defaults": {"number_of_tta": 0},
+    }
+    with _publishing() as (published, declared):
         _nested_models(config, "Predictor", ["H"], lambda name, params, out: made, Path("."))
     step = {"model": "MASK", "file": "MASK.onnx", "checkpoint": made["checkpoint"], "manifest": made["manifest"]}
     assert published == [{"frozen": {"class": "KonfAIInference", "params": inference}, "step": step}]
+    # The defaults of the stage's class, which konfai-apps' exporter declares.
+    assert declared == {"KonfAIInference": {"number_of_tta": 0}}
 
 
 @pytest.mark.parametrize("value", [None, "None"])

@@ -28,7 +28,6 @@ itself makes (an unbound key, a chain with no ``Write``) comes before a program 
 
 from __future__ import annotations
 
-import importlib
 import inspect
 import json
 import math
@@ -79,31 +78,6 @@ GRAPH_KEYS = ("konfai_edge_manifest", "model", "opset", "output_module", "input"
 _published: ContextVar[tuple[list[dict[str, Any]], dict[str, dict[str, Any]]] | None] = ContextVar(
     "published", default=None
 )
-
-
-def pinned(repo_id: str, path: str, downloaded: str | Path) -> str:
-    """``path`` of the Hugging Face repository ``repo_id`` at the commit its file ``downloaded``, read from the cache's
-    snapshot, was read at: how a program names a checkpoint another repository publishes, ``<repo>@<commit>:<path>``,
-    so a runtime reads the very weights the program was compiled with."""
-    from huggingface_hub.file_download import repo_folder_name
-
-    # <cache>/models--<owner>--<name>/snapshots/<commit>/<path>: the commit is the folder ``path`` lies in, whatever
-    # the cache's own folders and the repository's are named
-    parts, inner = Path(downloaded).parts, Path(path).parts
-    at = len(parts) - len(inner) - 1
-    folder = repo_folder_name(repo_id=repo_id, repo_type="model")
-    if at < 2 or parts[at + 1 :] != inner or parts[at - 2 : at] != (folder, "snapshots"):
-        raise ConfigError(
-            f"'{downloaded}' is not '{path}' of '{repo_id}' read from the Hugging Face cache: no commit names it.",
-            f"Read {repo_id} from the Hub, which a program pins it at.",
-        )
-    return f"{repo_id}@{parts[at]}:{path}"
-
-
-def published_checkpoint(name: str) -> str:
-    """The file an app publishes its checkpoint ``name`` as, beside its app.json: a run's ``.pt`` as ``.safetensors``
-    weights, any other as it is named."""
-    return name.removesuffix(".pt") + ".safetensors" if name.endswith(".pt") else name
 
 
 def clean(value: Any) -> Any:
@@ -1131,7 +1105,7 @@ def _extension_step(
                 _or_konfai("Read the groups in a WHOLE_VOLUME class closing the final_transforms", _RUN),
             )
         step["groups"] = read
-    _publish(classpath, kwargs, step, type(stage))
+    _publish(classpath, kwargs, step, declared_defaults(type(stage)))
     return step
 
 
@@ -2024,7 +1998,7 @@ def compile_pipeline(
     measured: str | None = None
     pending: list[Callable[[Any], Any]] = []
     # The stages of the run pending, as the config binds them: one is published with the graph it folds into.
-    run: list[tuple[str, dict[str, Any]]] = []
+    run: list[tuple[str, Any]] = []
 
     def flush() -> None:
         if pending:
@@ -2032,7 +2006,7 @@ def compile_pipeline(
             # A run of one stage is published under it; one of several under the list of them, which KonfAI Edge reads
             # once it folds several, and which names the graph it writes.
             if len(run) == 1:
-                _publish(*run[0], step, _stage_class(run[0][0]))
+                _publish(*run[0], step, declared_defaults(cast(type, _stage_class(run[0][0]))))
             else:
                 _publish([name for name, _ in run], [params for _, params in run], step)
             steps.append(step)
@@ -2126,7 +2100,7 @@ def compile_pipeline(
         if fold_out is not None:
             moved = moved or name  # a Crop past it finds its box in the values this one changed
             pending.append(folded)
-            run.append((base, {key: clean(value) for key, value in _mapping(params).items()}))
+            run.append((base, params))
             continue
         folds.append(folded)
     flush()
@@ -3315,7 +3289,7 @@ def export_checkpoints(
         partial, finish = f"{stem}_partial.onnx", f"{stem}_finish.onnx"
         export_case_statistic(statistic, out_dir / partial, out_dir / finish, _spatial_rank(config, root))
         step = {"op": "case_statistic", "halo": int(statistic.halo), "partial": partial, "finish": finish}
-        _publish("CaseStatistic", {key: clean(value) for key, value in params.items()}, step)
+        _publish("CaseStatistic", params, step)
         return step
 
     extra, folds, per_copy = transform_manifest(
@@ -3747,21 +3721,38 @@ def _portable_root(path: str | Path) -> str:
 
 def _publish(
     classpath: str | list[str],
-    params: dict[str, Any] | list[dict[str, Any]],
+    params: Any,
     step: dict[str, Any],
-    cls: type[Any] | None = None,
+    defaults: dict[str, Any] | None = None,
 ) -> None:
     """Record, while a compile is open (`_published`), a step it made by running the app's code: KonfAI Edge, which
     runs none, reads it from the networks file under the class and the arguments that made it, ``params`` as konfai
-    binds them; and the defaults ``cls``, the stage's class, declares, which a config leaves out and konfai binds."""
+    binds them; and ``defaults``, the arguments the stage's class declares a default for, which a config leaves out
+    and konfai binds. A class of the app's extension's is recorded by its defaults alone: the extension describes its
+    step to KonfAI Edge itself (konfai-edge-ext's ``description``)."""
     if (open_ := _published.get()) is None:
         return
     published, declared = open_
-    entry = {"frozen": {"class": classpath, "params": params}, "step": deepcopy(step)}
+    if defaults:
+        declared.setdefault(cast(str, classpath), defaults)
+    if step.get("op") == "extension":
+        return
+
+    def bound(given: Any) -> dict[str, Any]:
+        return {key: clean(value) for key, value in _mapping(given).items()}
+
+    frozen = [bound(given) for given in params] if isinstance(classpath, list) else bound(params)
+    entry = {"frozen": {"class": classpath, "params": frozen}, "step": deepcopy(step)}
     if entry not in published:
         published.append(entry)
-    if cls is not None and isinstance(classpath, str) and (defaults := declared_defaults(cls)):
-        declared.setdefault(classpath, defaults)
+
+
+def _publish_nested(params: Any, made: dict[str, Any], step: dict[str, Any]) -> None:
+    """Record ``step``, the model step of the nested app's model ``made`` (its exporter's ``{id, manifest,
+    checkpoint, defaults}``), under the arguments ``params`` of its ``KonfAIInference``: KonfAI Edge, which resolves
+    no app, reads the model from the networks file."""
+    published = step | {"file": f"{made['id']}.onnx", "checkpoint": made["checkpoint"]}
+    _publish("KonfAIInference", params, published, made["defaults"])
 
 
 def declared_defaults(cls: type[Any]) -> dict[str, Any]:
@@ -3776,14 +3767,6 @@ def declared_defaults(cls: type[Any]) -> dict[str, Any]:
         except (TypeError, ValueError):
             continue
     return defaults
-
-
-def _inference_class() -> type[Any] | None:
-    """konfai-apps' ``KonfAIInference``, whose defaults bind a nested model's stage; ``None`` without konfai-apps."""
-    try:
-        return importlib.import_module("konfai_apps.transforms").KonfAIInference
-    except ImportError:
-        return None
 
 
 @contextmanager
@@ -3812,17 +3795,14 @@ def networks_of(
     block with every default, as ``config`` binds it, and without what training alone reads; the window's size; the
     module it ends on) and what the export says of the graph; the checkpoint it serves where the graphs are each
     checkpoint's own; the arguments the model's class defaults to, and those each published stage's class does
-    (``declared``); the ``published`` steps a compile made by running the app's code (a nested app's model among
-    them), but a class of the app's extension's, which the extension describes to KonfAI Edge itself (konfai-edge-ext's
-    ``description``); and the app's extension."""
-    model = _mapping((config.get(root) or {}).get("Model"))
-    classpath = str(model.get("classpath", ""))
-    # The block ModelLoader reads the model's arguments from: a YAML model's file stem, else its class's name.
+    (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's model among
+    them)."""
     from konfai.network.network import ModelLoader
 
-    yaml_path = ModelLoader(classpath)._yaml_path() if classpath else None
-    name = yaml_path.stem if yaml_path is not None else _class_name(classpath)
-    block = {key: clean(value) for key, value in _mapping(model.get(name)).items() if key not in TRAINING_ARGUMENTS}
+    model = _mapping((config.get(root) or {}).get("Model"))
+    classpath = str(model.get("classpath", ""))
+    block = model.get(ModelLoader(classpath).block_name())
+    block = {key: clean(value) for key, value in _mapping(block).items() if key not in TRAINING_ARGUMENTS}
     inputs = input_groups(config, root)
     # ponytail: the graph an app's own Fold enters a mean of models by is no network of the model's class; it waits
     # for a reader that runs such a Fold.
@@ -3852,9 +3832,7 @@ def networks_of(
         "konfai_edge_networks": NETWORKS_VERSION,
         "defaults": {classpath: block, **declared},
         "networks": networks,
-        # but a class of the app's extension's, which describes its own step
-        "stages": [entry for entry in published if entry["step"].get("op") != "extension"],
-        **({"extension": program["extension"]} if program.get("extension") else {}),
+        "stages": published,
     }
 
 
@@ -3873,6 +3851,7 @@ def compile_prediction(
     WebAssembly module that implements each ``patch_combine`` the config names by a classpath of the app's own; it
     is copied beside the program."""
     from konfai.predictor.workflow import Predictor, build_predict
+    from konfai.utils.utils import published_checkpoint
 
     root = "Predictor"
     output, extension = compile_destinations(output, extension)
@@ -3957,16 +3936,18 @@ def compile_prediction(
 
     owned_destination(output).write_text(json.dumps(prediction, indent=2))
     # What KonfAI Edge reads the config with in place of the program: the networks and what the compile ran of the app.
-    write_networks(output, networks_of(prediction, exported, resolved, published, declared, root))
+    write_networks(output, prediction, networks_of(prediction, exported, resolved, published, declared, root))
     return prediction
 
 
-def write_networks(output: Path, update: dict[str, Any]) -> None:
-    """Write ``update`` into the app's networks file, beside the program ``output``: one file for the app, whose
-    networks are its prediction's and whose stages are what every compile of it published (its prediction's, its
-    evaluation's), each once."""
+def write_networks(output: Path, program: dict[str, Any], update: dict[str, Any]) -> None:
+    """Write ``update`` into the app's networks file, beside the ``program`` written at ``output``, with the app's
+    extension it carries: one file for the app, whose networks are its prediction's and whose stages are what every
+    compile of it published (its prediction's, its evaluation's), each once."""
     from konfai.utils.utils import owned_destination
 
+    if "extension" in program:
+        update = update | {"extension": program["extension"]}
     path = output.with_name(NETWORKS_FILE)
     held: dict[str, Any] = (
         json.loads(path.read_text())
@@ -4093,10 +4074,7 @@ def _nested_models(
     nested = {}
     for name, group in groups.items():
         made = nested_exporter(name, group["inference"], out_dir)
-        # KonfAI Edge, which resolves no app, reads the nested model from the networks file under the stage's arguments.
-        params = {key: clean(value) for key, value in _mapping(group["inference"]).items()}
-        step = {"model": made["id"], "file": f"{made['id']}.onnx", "checkpoint": made["checkpoint"]}
-        _publish("KonfAIInference", params, step | {"manifest": made["manifest"]}, _inference_class())
+        _publish_nested(group["inference"], made, {"model": made["id"], "manifest": made["manifest"]})
         nested[name] = {**made, "ops": group["ops"]}
     return nested
 
@@ -4129,7 +4107,7 @@ def _compile_heads(
     destination. Returns every model exported, every output as its program and its write target, and the checkpoint
     each model's weights are read from, as the app publishes it beside its app.json: its ``.safetensors`` (a run's
     ``.pt`` is published as one)."""
-    from konfai.utils.utils import owned_destination
+    from konfai.utils.utils import owned_destination, published_checkpoint
 
     exported: list[dict[str, Any]] = []
     written: list[dict[str, Any]] = []

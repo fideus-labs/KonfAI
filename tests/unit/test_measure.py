@@ -1799,6 +1799,9 @@ def test_an_impact_model_is_downloaded_at_the_release_tag(
     monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: download)
     monkeypatch.setattr(importlib.metadata, "version", lambda name: version)
 
-    assert impact._download_model("IMPACT", "VBoussot/x", "M.pt") == "/cache/models--x/snapshots/abc123/M.pt"
+    assert impact._download_model("IMPACT", "VBoussot/x", "M.pt") == (
+        "/cache/models--x/snapshots/abc123/M.pt",
+        "VBoussot/x@abc123:M.pt",
+    )
     assert asked == revisions
     assert said in capsys.readouterr().out

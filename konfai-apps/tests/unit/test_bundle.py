@@ -2083,20 +2083,15 @@ def test_the_published_mrseg_program_fixture_is_what_the_compiler_emits(tmp_path
 
 
 def _nested_app(tmp_path, monkeypatch, files: dict[str, bytes]):
-    """A nested app whose bundle holds ``files``: ``export_app`` writes the whole of it, and ``download_app`` hands
-    each over from the Hugging Face cache's snapshot of commit ``abc123``."""
+    """The nested app ``r:m`` whose bundle holds ``files``: ``export_app`` writes the whole of it, read from the
+    Hugging Face commit ``abc123``."""
     from types import SimpleNamespace
-
-    source = tmp_path / "hub" / "models--r" / "snapshots" / "abc123" / "m"
-    source.mkdir(parents=True)
-    for name, content in files.items():
-        (source / name).write_bytes(content)
 
     def export_app(path):
         for name, content in files.items():
             (path / name).write_bytes(content)
 
-    repository = SimpleNamespace(export_app=export_app, download_app=lambda: [(name, source / name) for name in files])
+    repository = SimpleNamespace(export_app=export_app, get_revision=lambda: "abc123", get_name=lambda: "r:m")
     monkeypatch.setattr(
         "konfai_apps.app.KonfAIApp", lambda ref, install, quiet: SimpleNamespace(app_repository=repository)
     )
@@ -2157,7 +2152,8 @@ def test_a_nested_export_is_judged_by_what_it_returns(tmp_path, monkeypatch, art
             bundle.export_nested_model("G", {"repo_id": "r", "model_name": "m"}, out)
         return
     result = bundle.export_nested_model("G", {"repo_id": "r", "model_name": "m"}, out)
-    # its weights as the app publishes them, at the commit they were read at
+    # its weights as the app publishes them, at the commit they were read at, and its stage's defaults
+    assert result.pop("defaults")["checkpoints_name"] == ["fold_0"]
     assert result == {"id": "G", "manifest": {"model": "model.onnx"}, "checkpoint": "r@abc123:m/fold_0.safetensors"}
     assert (out / "G.onnx").read_bytes() == b"onnx"
 

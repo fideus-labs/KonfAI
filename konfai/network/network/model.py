@@ -93,6 +93,15 @@ class ModelLoader:
                 path = Path(config_file).resolve().parent / path
         return path.resolve()
 
+    def block_name(self) -> str:
+        """The key of the ``Model`` section the model's arguments are read under, as :meth:`get_model` binds them: a
+        YAML model's file stem, else the config key its class declares (``@config``), else the class's name."""
+        yaml_path = self._yaml_path()
+        if yaml_path is not None:
+            return yaml_path.stem
+        module, name = get_module(self.classpath, "konfai.models.python")
+        return str(getattr(module_attribute(module, name), "_key", name))
+
     def get_model(
         self,
         train: bool = True,

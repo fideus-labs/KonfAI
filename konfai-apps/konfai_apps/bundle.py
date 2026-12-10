@@ -38,15 +38,13 @@ from konfai.portable import (
     aux_mask_groups,
     compile_output,
     config_environment,
-    pinned,
-    published_checkpoint,
+    declared_defaults,
     tta_passes,
     warn_unportable_keys,
 )
-from konfai.utils.utils import owned_destination
+from konfai.utils.utils import owned_destination, published_checkpoint
 
 from .errors import AppMetadataError
-from .presets import split_preset
 
 REQUIRED_APP_JSON_KEYS = ["display_name", "description", "short_description", "tta", "mc_dropout"]
 
@@ -559,11 +557,12 @@ def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
 def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Path) -> dict[str, Any]:
     """Resolve the app a ``KonfAIInference`` references (``repo_id:model_name``), export its single-model
     onnx + manifest, copy the onnx into the main bundle as ``<group>.onnx``, and return ``{id, manifest,
-    checkpoint}`` for the program, the checkpoint as the app publishes it, pinned to the commit it was read at
-    (``konfai.portable.pinned``). The nested model's own transforms (resample / argmax / inverse) live in its
-    manifest."""
+    checkpoint, defaults}`` for the program: the checkpoint as the app publishes it, ``<repo>@<commit>:<path>`` at the
+    commit it was read at, and the arguments ``KonfAIInference`` declares a default for. The nested model's own
+    transforms (resample / argmax / inverse) live in its manifest."""
 
     from konfai_apps.app import KonfAIApp
+    from konfai_apps.transforms import KonfAIInference
 
     # Its graph lands beside the configs as <group>.onnx: a group naming a path would land elsewhere.
     if group_name in ("", ".", "..") or {Path(group_name).name, PureWindowsPath(group_name).name} != {group_name}:
@@ -579,25 +578,26 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
             "runtime supports a single-checkpoint nested model (a mask/condition producer) only.",
         )
 
-    ref = f"{inference['repo_id']}:{inference['model_name']}"
-    app = KonfAIApp(ref, True, False)
+    app = KonfAIApp(f"{inference['repo_id']}:{inference['model_name']}", True, False)
+    repository = app.app_repository
+    if (commit := repository.get_revision()) is None:
+        raise AppMetadataError(
+            f"nested model '{group_name}': {repository.get_name()} is read from no Hugging Face commit, which a"
+            " portable program names its weights at.",
+        )
     with tempfile.TemporaryDirectory() as tmp:
         # Materialise the whole bundle, checkpoints included, under its real filenames (the HF cache stores blobs
         # under content hashes, but the config's bundle-relative classpaths need the real names): download_app
         # keeps to the files the cache holds, which a first resolution leaves without the checkpoints.
         nested_dir = Path(tmp)
-        app.app_repository.export_app(nested_dir)
-        # The weights the program names: the checkpoint as published, a name without a weight suffix given one.
-        from konfai_apps.app_repository import WEIGHTS
-
-        name = Path(nested_checkpoints[0]).name
-        weights = published_checkpoint(name) if name.endswith(WEIGHTS) else f"{name}.safetensors"
-        if not (nested_dir / weights).is_file():
+        repository.export_app(nested_dir)
+        weights = _bundle_checkpoint(nested_dir, published_checkpoint(nested_checkpoints[0]))
+        if weights.suffix != ".safetensors" or not weights.is_file():
             raise AppMetadataError(
-                f"nested model '{group_name}': {inference['repo_id']}:{inference['model_name']} publishes no"
-                f" '{weights}', the weights a portable program reads.",
+                f"nested model '{group_name}': {repository.get_name()} publishes no '{weights.stem}.safetensors', the"
+                " weights a portable program reads.",
             )
-        artifact = export_portable_into_bundle(nested_dir, checkpoints=[weights])
+        artifact = export_portable_into_bundle(nested_dir, checkpoints=[weights.name])
         # Test-time copies or a mask of its own make the nested export a program, which this step cannot nest.
         # The export's result says so: the app may publish a program.json of its own.
         if artifact.name == "program.json":
@@ -607,15 +607,12 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
             )
         shutil.copy(artifact, owned_destination(out_dir / f"{group_name}.onnx"))
         manifest = json.loads((nested_dir / "manifest.json").read_text(encoding="utf-8"))
-    repo = inference["repo_id"].partition("@")[0]
-    # each file of the app in the cache's snapshot of the commit it was read at, the checkpoint the export brought
-    # there included: its snapshot pins it
-    downloaded = dict(app.app_repository.download_app())
+    repo, _, folder = repository.get_name().rpartition(":")
     return {
         "id": group_name,
         "manifest": manifest,
-        # under the app's own folder, as KonfAIApp resolves `ref`: its preset ('#fast') only configures it
-        "checkpoint": pinned(repo, f"{split_preset(ref)[0].rpartition(':')[2]}/{weights}", downloaded[weights]),
+        "checkpoint": f"{repo.partition('@')[0]}@{commit}:{folder}/{weights.name}",
+        "defaults": declared_defaults(KonfAIInference),
     }
 
 

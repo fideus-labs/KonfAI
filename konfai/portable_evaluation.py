@@ -42,12 +42,12 @@ from konfai.portable import (
     _dtype_after,
     _extension_step,
     _file_stem,
-    _inference_class,
     _literal_group,
     _or_konfai,
     _portable_root,
     _probe_after,
     _publish,
+    _publish_nested,
     _publishing,
     _reference,
     _stored,
@@ -57,10 +57,10 @@ from konfai.portable import (
     chain_items,
     clean,
     compile_destinations,
+    declared_defaults,
     is_save,
     moves_the_volume,
     own_class,
-    pinned,
     records_only,
     refuse_a_late_crop,
     refuse_a_stage_konfai_does_not_carry,
@@ -196,12 +196,11 @@ def _sam_perceptual(criterion: Any, _output_group: str, out: Path) -> dict[str, 
     tile = [int(size) for size in feature.shape]
     model = _file_stem(f"sam_perceptual_{Path(criterion.model_ref).with_suffix('')}")
     layers = export_sam_perceptual(feature, tile, out / f"{model}.onnx")
-    repo, filename = criterion.model_ref.split(":", 1)
     return {
         "metric": "sam_perceptual",
         "model": model,
         # the weights its graph is made of, at the commit read: the program's checkpoints take it
-        "checkpoint": pinned(repo, filename, feature.tuned),
+        "checkpoint": criterion.checkpoint,
         "tile": tile,
         "layers": layers,
         "weights": [float(w) for w in feature.weights],
@@ -283,9 +282,9 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "SpreadCalibration": _plain("spread_calibration"),
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
 }
-#: The criteria whose portable form is made by running them (a network exported, its activations counted): KonfAI
-#: Edge, which runs none, reads it from the app's networks file.
-PUBLISHED_CRITERIA = ("SAM_Perceptual", "IMPACTReg")
+#: What a criterion's portable form carries when it is made by running the criterion (a network exported, its
+#: activations counted): KonfAI Edge, which runs none, reads that form from the app's networks file.
+_MADE_BY_RUNNING = {"model", "activations"}
 
 #: The stages an evaluation chain reads a case's stored transforms through, by the compiler of each.
 _TRANSFORM_STAGES: dict[str, Callable[[str, dict[str, Any], list[str] | None], dict[str, Any]]] = {
@@ -425,9 +424,7 @@ def _inference(
         nested[key] = nested_exporter(next(name for name in names if name not in taken), params, out)
     step = {"model": nested[key]["id"], "manifest": nested[key]["manifest"]}
     step |= {"per_channel": True} if clean(params.get("per_channel")) else {}
-    # KonfAI Edge, which resolves no app, reads the nested model from the networks file under the stage's arguments.
-    made = {"file": f"{nested[key]['id']}.onnx", "checkpoint": nested[key].get("checkpoint")}
-    _publish("KonfAIInference", {k: clean(v) for k, v in params.items()}, step | made, _inference_class())
+    _publish_nested(params, nested[key], step)
     return step
 
 
@@ -524,10 +521,11 @@ def compile_evaluation(
                 bound = (resolved[root]["metrics"][output_group]["targets_criterions"][target_group])[
                     "criterions_loader"
                 ]
-                cleaned = [{key: clean(value) for key, value in (params or {}).items()} for params in bound.values()]
                 owned = [
-                    (name.split("#", 1)[0], params) if extension is not None and own_class(name) else None
-                    for name, params in zip(bound, cleaned, strict=True)
+                    (name.split("#", 1)[0], {key: clean(value) for key, value in (params or {}).items()})
+                    if extension is not None and own_class(name)
+                    else None
+                    for name, params in bound.items()
                 ]
                 compiled = [
                     _criterion(criterion, key, output_group, output.parent, own)
@@ -543,11 +541,11 @@ def compile_evaluation(
                         " and the portable runtime counts them over the whole field.",
                         _or_konfai("Name the target None", _EVALUATE),
                     )
-                for criterion, entry, name, params in zip(criteria, compiled, bound, cleaned, strict=True):
-                    if type(criterion).__name__ in PUBLISHED_CRITERIA:
+                for criterion, entry, (name, params) in zip(criteria, compiled, bound.items(), strict=True):
+                    if entry.keys() & _MADE_BY_RUNNING:
                         step = {k: v for k, v in entry.items() if k != "key"} | {"name": criterion.get_name()}
                         step |= {"file": f"{entry['model']}.onnx"} if "model" in entry else {}
-                        _publish(base_name(name), params, step, type(criterion))
+                        _publish(base_name(name), params, step, declared_defaults(type(criterion)))
                 metrics.append(
                     {
                         "output": output_group,
@@ -581,12 +579,8 @@ def compile_evaluation(
     from konfai.utils.utils import owned_destination
 
     owned_destination(output).write_text(json.dumps(program, indent=2))
-    if published:
-        write_networks(
-            output,
-            {"stages": published, "defaults": declared}
-            | ({"extension": program["extension"]} if "extension" in program else {}),
-        )
+    if published or declared:
+        write_networks(output, program, {"stages": published, "defaults": declared})
     return program
 
 
@@ -705,20 +699,19 @@ def _sam_trunk(trunk: Any, scales: list[Any], tile: list[int]) -> Any:
     return Trunk().eval()
 
 
-def sam_perceptual_graph(network: Any, tile: list[int]) -> Any:
-    """The per-tile half of ``SAM_Perceptual``, whose ``network`` is the extractor under its metric-tuned weights
-    (``_MetricTuned``), as one torch module: the output's and the target's tiles, already
-    min-max normalized by the target's statistics (``standardizeImageNet``'s first step, which the runtime takes
-    in float32 as torch does), run through the trunk together, and each layer's L1 distance over the pixels the
-    mask keeps at that layer's size (``_feature_mask``: nearest, an integer ratio). It returns, layer after layer,
-    the distance summed along each row of each channel (``[C, H]``), then the kept pixels of each row (``[H]``):
-    the runtime adds them in float64, where a float32 sum over a whole layer loses four digits (ONNX Runtime's
-    ReduceSum, measured 4e-4 off the mean)."""
+def sam_perceptual_graph(script: Any, scales: list[Any], tile: list[int]) -> Any:
+    """The per-tile half of ``SAM_Perceptual``, whose ``script`` is the extractor and ``scales`` the channel scales of
+    its metric-tuned weights (``ImpactFeatureModel.extractor``), as one torch module: the output's and the target's
+    tiles, already min-max normalized by the target's statistics (``standardizeImageNet``'s first step, which the
+    runtime takes in float32 as torch does), run through the trunk together, and each layer's L1 distance over the
+    pixels the mask keeps at that layer's size (``_feature_mask``: nearest, an integer ratio). It returns, layer after
+    layer, the distance summed along each row of each channel (``[C, H]``), then the kept pixels of each row
+    (``[H]``): the runtime adds them in float64, where a float32 sum over a whole layer loses four digits (ONNX
+    Runtime's ReduceSum, measured 4e-4 off the mean)."""
     import torch
     from torch import nn
 
-    script = network.network
-    trunk = _sam_trunk(script, list(network.scales), tile)
+    trunk = _sam_trunk(script, scales, tile)
     mean, std = (script.standardizeImageNet.mean.detach().clone(), script.standardizeImageNet.std.detach().clone())
 
     class Graph(nn.Module):
@@ -746,7 +739,8 @@ def export_sam_perceptual(feature: Any, tile: list[int], path: Path) -> list[lis
 
     from konfai.export import _write_onnx
 
-    graph = sam_perceptual_graph(feature._on(torch.device("cpu")), tile)
+    script, scales = feature.extractor(torch.device("cpu"))
+    graph = sam_perceptual_graph(script, scales, tile)
     with torch.no_grad():
         layers = [[int(layer.shape[1]), int(layer.shape[2])] for layer in graph.trunk(torch.zeros(1, 3, *tile))]
     _write_onnx(graph, tuple(torch.rand(1, 1, *tile) for _ in range(3)), path, ["output", "target", "mask"], ["layers"])
