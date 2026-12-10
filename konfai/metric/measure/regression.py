@@ -503,12 +503,12 @@ class TRE(Criterion):
         super().__init__()
         if percentile is not None and not 0 <= percentile <= 100:
             raise MeasureError(f"TRE takes a percentile between 0 and 100, got {percentile}.")
-        self._percentile = percentile
+        self.percentile = percentile
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> CriterionOutput:
         loss = torch.linalg.norm(output - targets[0], dim=2)
-        if self._percentile is not None:
-            value = torch.quantile(loss.double(), self._percentile / 100, dim=1).mean()
+        if self.percentile is not None:
+            value = torch.quantile(loss.double(), self.percentile / 100, dim=1).mean()
             return value.to(loss.dtype), value.detach()
         per_landmark = loss.mean(0).detach()
         return loss.mean(), LabelledValues(per_landmark, [f"Landmarks_{i}" for i in range(per_landmark.shape[0])])

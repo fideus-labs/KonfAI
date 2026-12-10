@@ -600,6 +600,12 @@ _CHAIN_OPS = {
 }
 
 
+def _chain_step(stage: str, params: Any, datasets: list[str] | None) -> dict[str, Any]:
+    """The op of a chain stage; a ``Resample`` looks its field, its reference and its stored transforms up in
+    ``datasets``."""
+    return _CHAIN_OPS[stage](params, datasets, datasets) if stage == "Resample" else _CHAIN_OPS[stage](params)
+
+
 def moves_the_volume(step: dict[str, Any]) -> bool:
     """Whether a step can move the grid or the values the foreground box is found in. A cast to float32 or float64
     cannot: the runtime holds every value as float32 either way, and konfai's box is the same in either. One to half
@@ -1425,7 +1431,7 @@ def compile_chain(
             )
         refuse_a_late_crop(name, moved, TransformError, params=params)
         refuse_a_prompt_after_a_measured_crop(name, measured, TransformError, params)
-        step = _CHAIN_OPS[stage](params, datasets, datasets) if stage == "Resample" else _CHAIN_OPS[stage](params)
+        step = _chain_step(stage, params, datasets)
         moved = moved or (name if moves_the_volume(step) else None)
         measured = measured or (name if settles_its_grid(step) else None)
         steps.append(step)

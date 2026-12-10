@@ -37,6 +37,7 @@ from konfai.portable import (
     _admitted,
     _budget_bytes,
     _built,
+    _chain_step,
     _destination,
     _dtype_after,
     _extension_step,
@@ -88,15 +89,19 @@ def _dice(criterion: Any, output_group: str, out: Path) -> dict[str, Any]:
 
 def _labelled(metric: str) -> Callable[[Any, str, Path], dict[str, Any]]:
     """A per-label score of a label map against the reference's (``Jaccard``, ``VolumeDifference``, ``HD95``,
-    ``ASSD``, ``SurfaceDice``): the metric, the labels it scores (``None``: every label the reference holds but
-    the background) and, for the surface Dice, its tolerance in mm."""
+    ``ASSD``, ``SurfaceDice``): the metric and the labels it scores (``None``: every label the reference holds but
+    the background)."""
 
     def compiled(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
-        labels = getattr(criterion, "_labels", getattr(criterion, "labels", None))
-        step = {"metric": metric, "labels": None if labels is None else [int(label) for label in labels]}
-        return step | ({"tolerance": float(criterion.tolerance)} if metric == "surface_dice" else {})
+        labels = criterion.labels
+        return {"metric": metric, "labels": None if labels is None else [int(label) for label in labels]}
 
     return compiled
+
+
+def _surface_dice(criterion: Any, output_group: str, out: Path) -> dict[str, Any]:
+    """``SurfaceDice``: its labels and its tolerance in mm."""
+    return _labelled("surface_dice")(criterion, output_group, out) | {"tolerance": float(criterion.tolerance)}
 
 
 def _nmi(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
@@ -122,7 +127,7 @@ def _jacobian_log_std(criterion: Any, _output_group: str, _out: Path) -> dict[st
     return {"metric": "jacobian_log_std"}
 
 
-def _transform_to_field(group_dest: str, params: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
+def _transform_to_field(_group_dest: str, params: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
     """konfai's ``TransformToField``: the case's transform of ``group`` as a displacement field, a stored field as it
     is, any other transform sampled on the grid of ``reference_group``, both looked up in the evaluation's datasets as
     a ``Resample`` looks its stored transforms and its reference up."""
@@ -148,7 +153,7 @@ def _transform_points(group_dest: str, params: dict[str, Any], datasets: list[st
 
 def _tre(criterion: Any, _output_group: str, _out: Path) -> dict[str, Any]:
     """``TRE``: each landmark's distance and their mean, or the percentile it states of them."""
-    percentile = criterion._percentile
+    percentile = criterion.percentile
     return {"metric": "tre"} | ({"percentile": float(percentile)} if percentile is not None else {})
 
 
@@ -244,7 +249,7 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "VolumeDifference": _labelled("volume_difference"),
     "HD95": _labelled("hd95"),
     "ASSD": _labelled("assd"),
-    "SurfaceDice": _labelled("surface_dice"),
+    "SurfaceDice": _surface_dice,
     "NMI": _nmi,
     "NCC": _plain("ncc"),
     "JacobianFolding": _plain("jacobian_folding"),
@@ -264,6 +269,12 @@ CRITERIA: dict[str, Callable[[Any, str, Path], dict[str, Any]]] = {
     "PointSpread": _plain("point_spread"),
     "SpreadCalibration": _plain("spread_calibration"),
     "LNCC": lambda criterion, _output_group, _out: {"metric": "lncc", "kernel": criterion.kernel},
+}
+
+#: The stages an evaluation chain reads a case's stored transforms through, by the compiler of each.
+_TRANSFORM_STAGES: dict[str, Callable[[str, dict[str, Any], list[str] | None], dict[str, Any]]] = {
+    "TransformToField": _transform_to_field,
+    "TransformPoints": _transform_points,
 }
 
 #: The folds over a stack's members (``konfai.data.transform.ensemble``) an uncertainty chain runs, by the op each
@@ -339,9 +350,8 @@ def _group_steps(
             moved = moved or name
         elif is_save(name):
             steps.append(_admitted({"op": "save", "destination": _write_target(name, params, group_dest)}))
-        elif stage in ("TransformToField", "TransformPoints"):
-            compile_stage = _transform_to_field if stage == "TransformToField" else _transform_points
-            steps.append(_admitted(compile_stage(group_dest, params, datasets)))
+        elif stage in _TRANSFORM_STAGES:
+            steps.append(_admitted(_TRANSFORM_STAGES[stage](group_dest, params, datasets)))
             moved = moved or name
         elif stage in _MEMBER_FOLDS:
             if stage == "SegmentationDisagreement" and clean((params or {}).get("ignore_background")):
@@ -364,9 +374,7 @@ def _group_steps(
                     f"Portable stages are: {', '.join(sorted(_CHAIN_OPS))}. {_or_konfai('Run it', _EVALUATE)}",
                 )
             refuse_a_late_crop(name, moved, EvaluatorError, _EVALUATE, params)
-            step = _admitted(
-                _CHAIN_OPS[stage](params, datasets, datasets) if stage == "Resample" else _CHAIN_OPS[stage](params)
-            )
+            step = _admitted(_chain_step(stage, params, datasets))
             _refuse_a_prompt_stage(name, group_dest, step)
             moved = moved or (name if moves_the_volume(step) else None)
             steps.append(step)
@@ -431,6 +439,7 @@ def compile_evaluation(
     of KonfAI Edge, the WebAssembly module that measures a criterion and runs a voxel-local transform of the app's
     own; it is copied beside the program."""
     from konfai.evaluator import Evaluator, build_evaluate
+    from konfai.metric.measure.regression import _JacobianStatistic
     from konfai.network.network.measure import criterion_keys
 
     output, extension = compile_destinations(output, extension)
@@ -488,7 +497,7 @@ def compile_evaluation(
                     _criterion(criterion, key, output_group, output.parent, own)
                     for criterion, key, own in zip(criteria, keys, owned, strict=True)
                 ]
-                if target_group != "None" and any(c.get("metric", "").startswith("jacobian_") for c in compiled):
+                if target_group != "None" and any(isinstance(criterion, _JacobianStatistic) for criterion in criteria):
                     raise EvaluatorError(
                         f"The Jacobian statistics of '{output_group}' are counted within the mask '{target_group}',"
                         " and the portable runtime counts them over the whole field.",
@@ -704,11 +713,9 @@ def impact_reg_activations(model_path: str | Path, weights: list[float]) -> floa
     kept = [index for index, weight in enumerate(weights) if weight]
     normalize = getattr(script, "normalize", None)
     buffers = {} if normalize is None else dict(normalize.named_buffers())
-    # its encoder's blocks: down.<i> in VBoussot/impact-torchscript-models since 6d9a85f, DownConvBlock_<i> before
     down = getattr(script, "down", None)
-    names = [f"DownConvBlock_{index}" if down is None else str(index) for index in range(max(kept, default=0) + 1)]
-    down = script if down is None else down
-    if not kept or "mean" not in buffers or not all(hasattr(down, name) for name in names):
+    names = [str(index) for index in range(max(kept, default=0) + 1)]
+    if not kept or "mean" not in buffers or down is None or not all(hasattr(down, name) for name in names):
         raise EvaluatorError(
             f"IMPACTReg's portable form runs a TotalSegmentator encoder normalized by fixed CT statistics, and"
             f" '{model_path}' with the weights {weights} is not one.",

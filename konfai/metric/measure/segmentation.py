@@ -281,7 +281,7 @@ class Dice(Criterion):
 
     def __init__(self, labels: list[int] | None = None) -> None:
         super().__init__()
-        self._labels = labels
+        self.labels = labels
         self.loss = partial(Dice._loss, labels)
         self._probabilities_checked = False
 
@@ -324,8 +324,8 @@ class Dice(Criterion):
             )
         output, target = self._masked(output, targets)
         if output.shape[1] > 1:
-            return Dice._soft_sums(output, target, self._labels)
-        return Dice._hard_sums(output, target, self._labels)
+            return Dice._soft_sums(output, target, self.labels)
+        return Dice._hard_sums(output, target, self.labels)
 
     def combine_metric(self, states: list[Any]) -> Any:
         # The whole volume's sums are its patches' sums added, and every dice is the ratio of the
@@ -342,7 +342,7 @@ class Dice(Criterion):
                     total[2] + reference,
                     total[3] or present,
                 )
-        labels = self._labels if self._labels is not None else sorted(label for label in sums if sums[label][3])
+        labels = self.labels if self.labels is not None else sorted(label for label in sums if sums[label][3])
         value, result = self._score(sums, labels)
         return torch.tensor(value), result
 

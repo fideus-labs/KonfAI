@@ -756,8 +756,7 @@ def test_sam_perceptual_names_its_graph_after_the_network_it_loads(tmp_path: Pat
     assert all(step["model"] == path.stem and path.suffix == ".onnx" for step, path in zip(steps, written, strict=True))
 
 
-def test_impact_reg_prices_the_encoder_under_either_name_of_its_blocks(tmp_path: Path) -> None:
-    # VBoussot/impact-torchscript-models renamed DownConvBlock_<i> to down.<i>, the same weights in the same order.
+def test_impact_reg_prices_the_encoder_by_its_blocks(tmp_path: Path) -> None:
     torch = pytest.importorskip("torch")
     from konfai.portable_evaluation import impact_reg_activations
 
@@ -779,15 +778,7 @@ def test_impact_reg_prices_the_encoder_under_either_name_of_its_blocks(tmp_path:
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             return self.Conv_1(self.Conv_0(x))
 
-    class Before(torch.nn.Module):
-        def __init__(self) -> None:
-            super().__init__()
-            self.normalize, self.DownConvBlock_0, self.DownConvBlock_1 = Normalize(), Block(2, 1), Block(4, 2)
-
-        def forward(self, x: torch.Tensor) -> torch.Tensor:
-            return self.DownConvBlock_1(self.DownConvBlock_0(self.normalize(x)))
-
-    class Now(torch.nn.Module):
+    class Encoder(torch.nn.Module):
         def __init__(self) -> None:
             super().__init__()
             self.normalize, self.down = Normalize(), torch.nn.ModuleList([Block(2, 1), Block(4, 2)])
@@ -798,13 +789,10 @@ def test_impact_reg_prices_the_encoder_under_either_name_of_its_blocks(tmp_path:
                 x = block(x)
             return x
 
-    priced = []
-    for network in (Before(), Now()):
-        path = tmp_path / f"{type(network).__name__}.pt"
-        torch.jit.save(torch.jit.script(network), str(path))
-        priced.append(impact_reg_activations(path, [0, 1]))
+    path = tmp_path / "Encoder.pt"
+    torch.jit.save(torch.jit.script(Encoder()), str(path))
     # four of the widest layer (2 a pixel), the kept one (4 over 8 pixels), the two inputs
-    assert priced == [4 * 2 + 0.5 + 2] * 2
+    assert impact_reg_activations(path, [0, 1]) == 4 * 2 + 0.5 + 2
 
 
 def test_a_remote_map_root_is_refused_as_konfai_refuses_it() -> None:
