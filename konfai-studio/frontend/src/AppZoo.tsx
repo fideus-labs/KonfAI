@@ -153,9 +153,9 @@ export default function AppZoo({
     return left.length ? [{ repo, apps: left, hue: HUES[n % HUES.length] }] : [];
   });
   // an added source is removable from its card, whatever the filter hides, or from the tile when it shows no app
-  const ownOf = (repo: string) =>
-    added.find((ref) => ref === repo || (cards.get(repo) ?? []).some((a) => a.ref === ref));
-  const silent = added.filter((ref) => ![...cards.keys()].some((repo) => ownOf(repo) === ref));
+  const shows = (ref: string, repo: string) => ref === repo || (cards.get(repo) ?? []).some((a) => a.ref === ref);
+  const ownOf = (repo: string) => added.find((ref) => shows(ref, repo));
+  const silent = added.filter((ref) => ![...cards.keys()].some((repo) => shows(ref, repo)));
 
   return (
     <div className="modal-back" onClick={onClose}>

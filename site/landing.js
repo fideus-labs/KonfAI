@@ -391,10 +391,10 @@
       more ? "app.pipeline(\n    [" + paths + "], gt=" + (then.score ? "[" + path(then.score) + "]" : "None") + ',\n    output=Path("output"), ' + (then.tta ? "tta=" + then.tta + ", " : "") + "uncertainty=" + (then.spread ? "True" : "False") + ", gpu=[0],\n)"
         : "app.infer(\n    [" + paths + '],\n    output=Path("output"), gpu=[0],\n)'
     ]);
-    else if (pair) { var both = " -f " + word(files[0]) + " -m " + word(files[1]); lines = [
-      "pip install impact-reg-konfai", away && "export KONFAI_IMPACTREG_REPO=" + word(away), "impact-reg-konfai register " + named.join(" ") + both + (then.spread ? " --uncertainty" : "") + " -o output/ --gpu 0",
-      then.score && "impact-reg-konfai eval --transform output/P000/Transform.h5" + both + " -o evaluation/ --gpu 0",
-      then.spread && "impact-reg-konfai uncertainty -i output/P000/InferenceStack.mha -o uncertainty/ --gpu 0"
+    else if (pair) { var both = " -f " + word(files[0]) + " -m " + word(files[1]), run = (away ? "KONFAI_IMPACTREG_REPO=" + word(away) + " " : "") + "impact-reg-konfai "; lines = [
+      "pip install impact-reg-konfai", run + "register " + named.join(" ") + both + (then.spread ? " --uncertainty" : "") + " -o output/ --gpu 0",
+      then.score && run + "eval --transform output/P000/Transform.h5" + both + " -o evaluation/ --gpu 0",
+      then.spread && run + "uncertainty -i output/P000/InferenceStack.mha -o uncertainty/ --gpu 0"
     ]; } else lines = ["pip install konfai-apps", "konfai-apps " + (more ? "pipeline " : "infer ") + ref + files.map(function (f) { return " -i " + word(f); }).join("") + (then.score ? " --gt " + word(then.score) : "") + (then.tta ? " --tta " + then.tta : "") + (then.spread ? " -uncertainty" : "") + " -o output/"];
     var code = cmd.querySelector("pre code"); code.textContent = lines.filter(Boolean).join("\n");
     if (!python) code.replaceChildren.apply(code, code.textContent.split(/(\s)/).map(function (w) { return w.trim() ? el("span", "", w) : w; })); // a word is never cut: "-o" stays whole

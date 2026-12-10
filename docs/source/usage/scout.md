@@ -75,7 +75,7 @@ Every location is a box in millimetres. The verdict is `defective` when a major 
 with a confidence of 0.5 or more. A finding is a place to look at, not a diagnosis.
 
 `--depth quick`, `standard` or `deep` sets how long Scout looks. `--max-usd` and `--max-seconds` stop an
-inspection at a cost or a time. The cost cap needs the model's price, and `codex` reports its cost only once
+inspection at a cost or a time, checked between the model's calls: a call under way runs to its end. The cost cap needs the model's price, and `codex` reports its cost only once
 its loop has run: the report says when the cap could not stop it.
 
 ## From an app, a chat or Studio

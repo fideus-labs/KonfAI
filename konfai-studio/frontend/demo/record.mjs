@@ -16,10 +16,12 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
+import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { chromium } from "@playwright/test";
 
-const [studio, published, ...rest] = process.argv.slice(2);
+const [studio, destination, ...rest] = process.argv.slice(2);
+const published = resolve(destination); // without a trailing slash, so that the staging folder is its sibling
 const out = `${published}.next`;
 const pairs = rest.filter((a) => !a.startsWith("--") && a.includes("=")).map((a) => a.split(/=(.*)/s).slice(0, 2));
 const isUrl = ([, to]) => /^https?:/.test(to);

@@ -605,8 +605,9 @@ class AppService:
         self._require_trust(ref, allow_untrusted_code, verb)
         if kind == "hf_app":
             return ref
+        # made absolute, not resolved: past a link, ``<folder>#<preset>`` could name another folder that exists
         folder, preset = _import_app_repository().split_preset(ref)
-        return str(Path(folder).expanduser().resolve()) + (f"#{preset}" if preset else "")
+        return str(Path(folder).expanduser().absolute()) + (f"#{preset}" if preset else "")
 
     def _registration_preset(self, ref: str) -> tuple[str, str] | None:
         """``(repo, preset)`` when ``ref`` is a registration app (``task: registration``), else None.

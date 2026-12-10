@@ -102,8 +102,9 @@ around (`Rotate`, `Flip`) cannot share it, and each copy gets its own pass.
 ## Reproducibility
 
 `manual_seed` in `Transform_expand.yml` makes an image chain and its mask chain
-draw the *same* copies, provided their spatial draws match: same classes, same
-parameters, same order. Each chain derives its draws
+draw the *same* copies, provided neither sets its own `Expand.seed` (or both set
+the same one) and their spatial draws match: same classes, same parameters, same
+order. Each chain derives its draws
 from `(seed, the case's name, the draw's class and its rank among the draws of
 that class)`, so the two agree, and a case keeps its copies
 whatever subset of the cohort a run covers.
