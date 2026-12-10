@@ -439,26 +439,35 @@ def _first_case(dataset: Any, group: str) -> tuple[int, int, int | None]:
     of a 3D volume where no dataset of the run holds it (a group a nested model makes)."""
     from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE
 
-    name = next(iter(dataset.case_names), None)
-    holder = next((held for held in dataset.datasets.values() if held.is_dataset_exist(group, name)), None)
-    if name is None or holder is None:
+    entry = _first_entry(dataset, group)
+    if entry is None:
         return 1, 3, None
-    shape, attribute = holder.get_infos(group, name)
+    shape, attribute = entry
     members = int(float(attribute[MEMBERS_ATTRIBUTE])) if MEMBERS_ATTRIBUTE in attribute else None
     return int(shape[0]), len(shape) - 1, members
 
 
+def _first_entry(dataset: Any, group: str) -> tuple[list[int], Any] | None:
+    """The first case's ``(shape, header)`` in ``group``; ``None`` where no dataset of the run holds it."""
+    name = next(iter(dataset.case_names), None)
+    holder = next((held for held in dataset.datasets.values() if held.is_dataset_exist(group, name)), None)
+    return None if name is None or holder is None else holder.get_infos(group, name)
+
+
 def _held(dataset: Any, group: str, chain: Any) -> tuple[int, int, int | None]:
     """What ``chain`` is handed of ``group`` (:func:`_first_case`), at the rank of the grid its ``TransformToField``
-    samples the case's transform on (a transform stored as text reads as its parameters, of no spatial rank), a field
-    without a reference on its own."""
+    samples the case's transform on (a transform stored as text reads as its parameters, of no spatial rank), a
+    stored field, passed on as it is, or one without a reference at its own."""
     from konfai.data.transform import TransformToField
+    from konfai.utils.dataset.attribute import is_displacement_entry
 
     channels, rank, members = _first_case(dataset, group)
     for name, params in chain_items(chain):
         if base_name(name) == "TransformToField":
             reference = TransformToField(**{key: clean(value) for key, value in (params or {}).items()}).reference_group
-            return channels, rank if reference is None else _first_case(dataset, reference)[1], members
+            if reference is None or ((entry := _first_entry(dataset, group)) and is_displacement_entry(*entry)):
+                return channels, rank, members
+            return channels, _first_case(dataset, reference)[1], members
     return channels, rank, members
 
 

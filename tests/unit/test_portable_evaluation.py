@@ -243,6 +243,38 @@ def test_a_field_read_with_no_reference_group_compiles_with_no_reference(tmp_pat
     jsonschema.validate(program, program_schema())
 
 
+def test_a_class_of_the_app_s_past_a_stored_2d_field_is_probed_at_the_field_s_rank(tmp_path: Path, monkeypatch) -> None:
+    # A stored field passes TransformToField as it is: a 2D one keeps its rank, whatever the reference would be.
+    import numpy as np
+    from konfai.portable_evaluation import compile_evaluation
+
+    sitk = pytest.importorskip("SimpleITK")
+    (tmp_path / "OnPlane.py").write_text(
+        "from konfai.data.transform import LocalityKind, Transform\n\n"
+        "class Check(Transform):\n"
+        "    locality = LocalityKind.WHOLE_VOLUME\n\n"
+        "    def __call__(self, name, tensor, cache_attribute):\n"
+        "        if tensor.dim() != 3 or tensor.shape[0] != 2:\n"
+        "            raise ValueError(f'a 2D field, not {list(tensor.shape)}')\n"
+        "        return tensor\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    config = _field_evaluation(tmp_path, "None", "            Displacement: {statistic: p95}\n")
+    sampled = "TransformToField: {group: Volume_0, reference_group: Reference_0}\n"
+    config.write_text(config.read_text().replace(sampled, f"{sampled}              OnPlane:Check: {{}}\n"))
+    for case in ("P000", "P001"):
+        (tmp_path / "Dataset" / case / "Volume_0.itk.txt").unlink()
+        (tmp_path / "Dataset" / case / "Reference_0.mha").unlink()
+        field = sitk.GetImageFromArray(np.zeros((7, 8, 2), np.float32), isVector=True)
+        sitk.WriteImage(field, str(tmp_path / "Dataset" / case / "Volume_0.mha"))
+    extension = tmp_path / "own.wasm"
+    extension.write_bytes(b"\0asm")
+    program = compile_evaluation(
+        config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json", extension=extension
+    )
+    assert [step["op"] for step in program["groups"][0]["steps"]] == ["transform_to_field", "extension"]
+
+
 def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> None:
     # How plausible a transform is, read alone.
     import jsonschema
