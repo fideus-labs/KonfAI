@@ -79,7 +79,8 @@ class ScoutService:
         except ImportError as exc:
             raise ValueError("KonfAI Scout is not installed beside this server: pip install konfai-scout") from exc
         own_model = options.get("provider") == "scout"
-        if own_model and not gpu:
+        served_on = (gpu or [])[:1] if own_model else []  # its server starts on the first one
+        if own_model and not served_on:
             raise ValueError(
                 "KonfAI Scout's own model takes a GPU of 24 GB and this inspection is given none: name it "
                 "(gpu=[0]), or have another provider inspect."
@@ -132,11 +133,11 @@ class ScoutService:
                 "case": str(output / "case.json"),
                 "config": str(output / "config.json"),
                 "output": str(output),
-                **({"gpu": (gpu or [])[:1]} if own_model else {}),  # its server starts on the first one
+                # a model behind an API or a server of its own holds no GPU here: the job reserves cpu, where
+                # KonfAI Eval measures
+                "gpu": served_on,
             },
             "output": str(output),
-            # a model behind an API or a server of its own holds nothing here, and KonfAI Eval measures with cpu=1
-            **({} if own_model else {"devices": ["cpu"]}),
         }
 
     def list_reports(self) -> list[dict[str, Any]]:

@@ -68,7 +68,7 @@ from .catalog import COMPONENT_KINDS
 from .catalog import list_components as _catalog_list_components
 from .extensions import check_external_dependency as _check_external_dependency
 from .extensions import describe_extension_points as _describe_extension_points
-from .file_io import HDF5_SUFFIXES, volume_geometry
+from .file_io import HDF5_SUFFIXES, volume_geometry, write_json_atomic
 from .guide import (
     CLARIFY_TASK_AND_GROUPS_PROMPT,
     DEBUG_CONFIG_WARNING_PROMPT,
@@ -3525,10 +3525,7 @@ def _tool_set_live_tunables(
     if revision - 1 > control_answered(control_path):
         # the trainer reads the last request only: one it has not answered yet travels on in this one
         request = {key: value for key, value in pending.items() if key not in ("revision", "source")} | request
-    tmp = control_path.with_name(f".{control_path.name}.{uuid.uuid4().hex}.tmp")  # atomic write, like the job store
-    sent = {"revision": revision, "source": [source, _isoformat(time.time())], **request}
-    tmp.write_text(json.dumps(sent, indent=2), encoding="utf-8")
-    os.replace(tmp, control_path)
+    write_json_atomic(control_path, {"revision": revision, "source": [source, _isoformat(time.time())], **request})
     return {
         "ok": True,
         **_live_control_state(job, runtime_log),

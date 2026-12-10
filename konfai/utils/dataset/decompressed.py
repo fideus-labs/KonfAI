@@ -299,7 +299,7 @@ def twin(path: str, case: str, make: bool = True) -> str | None:
         return None
     try:
         twin_path.parent.mkdir(parents=True, exist_ok=True)
-        with _exclusive(twin_path.with_suffix(".lock")):
+        with exclusive(twin_path.with_suffix(".lock")):
             if twin_path.exists():
                 return str(twin_path)
             if not _fits(twin_path.parent, found.nbytes):
@@ -346,15 +346,15 @@ def release(case: str) -> None:
 
 
 @contextlib.contextmanager
-def _exclusive(lock: Path) -> Iterator[None]:
-    """One process at a time past here for ``lock``'s twin; the lock goes with the process holding it."""
+def exclusive(lock: Path) -> Iterator[None]:
+    """One process at a time past here for ``lock``; the lock goes with the process holding it."""
     with open(lock, "a") as handle:
         if sys.platform != "win32":
             import fcntl
 
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        # ponytail: no lock on Windows, where two processes may both decompress one entry and either
-        # publish stands (each is whole); msvcrt.locking is the upgrade.
+        # ponytail: no lock on Windows, where two processes may both pass (two decompressions of one entry
+        # publish whole twins, two catalogue writes may race); msvcrt.locking is the upgrade.
         yield
 
 

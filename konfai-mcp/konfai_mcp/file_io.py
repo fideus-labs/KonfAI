@@ -19,10 +19,23 @@ helpers shared by the MCP tools. Split out of ``server_support.py``."""
 
 from __future__ import annotations
 
+import json
 import os
+import uuid
 from io import StringIO
 from pathlib import Path
 from typing import Any
+
+
+def write_json_atomic(path: Path, data: Any, *, sort_keys: bool = False) -> None:
+    """Write ``data`` as JSON to ``path`` through a hidden sibling and one rename: a reader, another process
+    included, sees the whole old file or the whole new one, and a failed write leaves no temporary file."""
+    scratch = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        scratch.write_text(json.dumps(data, indent=2, sort_keys=sort_keys) + "\n", encoding="utf-8")
+        os.replace(scratch, path)
+    finally:
+        scratch.unlink(missing_ok=True)
 
 
 def read_text(path: Path) -> str:

@@ -34,15 +34,13 @@ that, for an app of a catalogue source or behind ``allow_untrusted_code``: see `
 
 from __future__ import annotations
 
-import contextlib
 import html
 import json
 import os
 import re
-import sys
 import tempfile
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -53,19 +51,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .server_support import WorkspaceLayout
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent / "apps_catalog.json"
-
-
-@contextlib.contextmanager
-def _exclusive(lock: Path) -> Iterator[None]:
-    """One process at a time past here for ``lock``; the lock goes with the process holding it."""
-    with open(lock, "a") as handle:
-        if sys.platform != "win32":
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        # ponytail: no lock on Windows, where an addition and a removal at the same instant may still race;
-        # msvcrt.locking is the upgrade.
-        yield
 
 
 def _import_app_repository() -> Any:
@@ -1527,21 +1512,22 @@ class AppService:
         """Apply ``change`` to the catalogue file ``catalog``, from its read to its replace under one lock across
         processes, so that a fine-tune job's addition and a removal never undo each other: the references before
         and after."""
+        from konfai.utils.dataset.decompressed import exclusive
+
+        from .file_io import write_json_atomic
+
         catalog.parent.mkdir(parents=True, exist_ok=True)
-        with _exclusive(catalog.with_name(f"{catalog.name}.lock")):
+        with exclusive(catalog.with_name(f"{catalog.name}.lock")):
             before = cls._read_catalog_file(catalog)
             after = change(before)
             if after != before:
-                scratch = catalog.with_name(f"{catalog.name}.{os.getpid()}.tmp")  # a reader never sees half a file
-                scratch.write_text(json.dumps({"apps": after}, indent=2) + "\n", encoding="utf-8")
-                os.replace(scratch, catalog)
+                write_json_atomic(catalog, {"apps": after})
         return before, after
 
     @classmethod
-    def add_source(cls, catalog: Path, ref: str) -> tuple[bool, list[str]]:
-        """Append ``ref`` to the catalogue file ``catalog``: whether it was new, and the references the file holds."""
-        before, after = cls._rewrite_catalog(catalog, lambda refs: refs if ref in refs else [*refs, ref])
-        return ref not in before, after
+    def add_source(cls, catalog: Path, ref: str) -> None:
+        """Append ``ref`` to the catalogue file ``catalog``, once."""
+        cls._rewrite_catalog(catalog, lambda refs: refs if ref in refs else [*refs, ref])
 
     def register_app_source(self, ref: str, allow_untrusted_code: bool = False) -> dict[str, Any]:
         """Append an app reference (app id, bare HF ``repo_id``, app folder) to the workspace catalogue file.
@@ -1554,24 +1540,19 @@ class AppService:
         if not ref:
             raise ValueError("App reference cannot be empty.")
         path = self._workspace_catalog_path()
-
-        def append(refs: list[str]) -> list[str]:
-            if ref in refs:
-                return refs
-            if not (allow_untrusted_code or self._is_remote(ref)):
-                raise ValueError(
-                    f"Adding {ref!r} as a source lets its apps import their Python code and pip-install their "
-                    "requirements on this machine, with no question at each run. That is the user's decision: pass "
-                    "allow_untrusted_code=True once they accept it."
-                )
-            return [*refs, ref]
-
-        before, existing = self._rewrite_catalog(path, append)
+        before = self._read_catalog_file(path)
+        if not (allow_untrusted_code or self._is_remote(ref) or ref in before):
+            raise ValueError(
+                f"Adding {ref!r} as a source lets its apps import their Python code and pip-install their "
+                "requirements on this machine, with no question at each run. That is the user's decision: pass "
+                "allow_untrusted_code=True once they accept it."
+            )
+        self.add_source(path, ref)
         return {
             "ref": ref,
             "added": ref not in before,
             "catalog_path": str(path),
-            "apps": existing,
+            "apps": self._read_catalog_file(path),
             "next_actions": ["list_apps", "describe_app"],
         }
 

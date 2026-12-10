@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Literal, TextIO, cast
 
 from .experiment_state import job_diagnosis
+from .file_io import write_json_atomic
 from .server_support import WORKFLOW_CONFIG_FILES, WorkspaceLayout, read_text_tail
 from .workflows import APP_JOB_KINDS, JOB_RETRY_TOOLS, WORKFLOW_DONE_NEXT, JobKind
 
@@ -365,18 +366,9 @@ class JobRegistry:
         if record_snapshot and job.status in ("done", "error", "killed"):
             self._record_resolved_config(job)
         state_path = self.workspace_layout.job_state_path(job.job_id)
-        # Atomic write: a crash mid-write must not leave a truncated job.json, because the recovery loop
-        # json.loads every record at server start, one half-written file would otherwise be fatal. Write
-        # a sibling temp file (hidden, so it is not matched by the "*/job.json" recovery glob) and rename
-        # it into place; a reader only ever sees the whole old or the whole new file.
-        tmp_path = state_path.with_name(f".{state_path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            tmp_path.write_text(json.dumps(self._job_to_dict(job), indent=2, sort_keys=True), encoding="utf-8")
-            os.replace(tmp_path, state_path)
-        finally:
-            # A failed write/replace must not leak the hidden temp file (it would accumulate every retry);
-            # unlink is a no-op after a successful os.replace, which already consumed tmp_path.
-            tmp_path.unlink(missing_ok=True)
+        # A crash mid-write must not leave a truncated job.json: the recovery loop json.loads every record at
+        # server start. The temporary sibling is hidden, so the "*/job.json" recovery glob does not match it.
+        write_json_atomic(state_path, self._job_to_dict(job), sort_keys=True)
 
     def _persist_manifest(
         self, job: Job, *, config_snapshots: dict[str, str], extra_manifest: dict[str, object] | None
@@ -418,12 +410,7 @@ class JobRegistry:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(job.config_path.read_bytes())
         manifest["resolved_config_snapshot"] = str(target)
-        tmp_path = job.manifest_path.with_name(f".{job.manifest_path.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            tmp_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            os.replace(tmp_path, job.manifest_path)
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        write_json_atomic(job.manifest_path, manifest, sort_keys=True)
 
     def _snapshot_configs(self, job: Job) -> dict[str, str]:
         if self.workspace_layout is None:
