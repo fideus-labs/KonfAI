@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://fideus-labs.github.io/KonfAI/"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/docs/source/_static/readme/konfai-ecosystem.webp" alt="KonfAI, medical-imaging AI from the dataset to the browser. Your images are built and run by KonfAI, inspected by Scout, scored by FidOpt, shipped as KonfAI Apps and, soon, run in a browser tab by KonfAI Edge; people drive every stage from the command line, Python, 3D Slicer or Studio, and agents through KonfAI MCP." width="1280" /></a>
+  <a href="https://fideus-labs.github.io/KonfAI/"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/docs/source/_static/readme/konfai-ecosystem.webp" alt="KonfAI: medical-imaging AI, from the dataset to the browser. The life of a method in six stages: your images, built and trained by KonfAI, inspected by Scout, scored by FidOpt, shipped as Apps and Edge; FidLab, soon, changes the method and scores it again until it is better. You drive from the command line, Python, 3D Slicer or KonfAI Studio, or an agent does through KonfAI MCP." width="1280" /></a>
 </p>
 
 <p align="center">
@@ -12,155 +12,96 @@
 
 <p align="center">
   <a href="https://fideus-labs.github.io/KonfAI/"><strong>Website</strong></a>
-  · <a href="https://konfai.readthedocs.io/en/latest/"><strong>Docs</strong></a>
+  · <a href="https://konfai.readthedocs.io/en/latest/"><strong>Documentation</strong></a>
   · <a href="https://konfai.readthedocs.io/en/latest/quickstart.html"><strong>Quickstart</strong></a>
-  · <a href="https://konfai.readthedocs.io/en/latest/usage/apps.html"><strong>Apps</strong></a>
-  · <a href="https://huggingface.co/VBoussot"><strong>Hugging Face</strong></a>
-  · <a href="https://fidopt.io/"><strong>FidOpt</strong></a>
+  · <a href="https://huggingface.co/VBoussot"><strong>Apps on Hugging Face</strong></a>
   · <a href="https://www.arxiv.org/abs/2508.09823"><strong>Paper</strong></a>
 </p>
 
-**KonfAI is a declarative engine for medical-imaging AI, and the pieces around it**: build a method in YAML,
-inspect it, score it and ship it. The whole family on one page:
-**[fideus-labs.github.io/KonfAI](https://fideus-labs.github.io/KonfAI/)**.
+**KonfAI runs deep learning on medical images from YAML files.** One file per workflow trains a model, predicts
+with it, scores it or prepares a dataset, for segmentation, synthesis and registration, on images of any size.
+Around that engine: published models you run in one command, 3D Slicer extensions, an assistant in your browser,
+an agent that inspects results, and tools for any MCP client.
 
-## The family
+## Where to start
 
-| Piece | What it does | Get it |
+| You have | Start with |
+| --- | --- |
+| Scans, and you want a result now | [**Run a published app**](#run-a-published-app): segmentation, synthesis or registration in one command, no training |
+| A dataset, and you want your own model | [**Train your own**](#train-your-own): install, then run the first example from start to finish |
+| A PyTorch or MONAI model already | [**Bring your model**](https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html): the engine around it in two calls |
+| A question in plain words | [**KonfAI Studio**](https://konfai.readthedocs.io/en/latest/usage/studio.html): an assistant does it with you, on your machine |
+
+## Run a published app
+
+```bash
+pip install "konfai[imaging]" konfai-apps
+konfai-apps infer VBoussot/TotalSegmentator-KonfAI:total -i ct.nii.gz -o Output/ --gpu 0
+```
+
+The weights come from Hugging Face on the first run. 21 apps are published in six repositories, and every one
+takes the same commands (`infer`, `eval`,
+`uncertainty`, `fine-tune`), from a terminal, from Python, from a server or from 3D Slicer.
+
+| App | What it does |
+| --- | --- |
+| [**TotalSegmentator-KonfAI**](https://huggingface.co/VBoussot/TotalSegmentator-KonfAI) | The TotalSegmentator models: 117 structures on CT, 50 on MRI. Up to 3.9× faster than the original, with up to 4.8× less memory |
+| [**MRSegmentator-KonfAI**](https://huggingface.co/VBoussot/MRSegmentator-KonfAI) | 40 structures on an MR or a CT, a five-fold ensemble |
+| [**DentalSegmentator-KonfAI**](https://huggingface.co/VBoussot/DentalSegmentator-KonfAI) | Jaws, teeth and mandibular canal of a CT or a CBCT |
+| [**IMPACT-Seg**](https://huggingface.co/HCedric/IMPACTSeg) | 126 structures on CT, CBCT and MRI, with one network |
+| [**IMPACT-Synth**](https://huggingface.co/VBoussot/ImpactSynth) | A synthetic CT from an MR or a CBCT |
+| [**IMPACT-Reg**](https://huggingface.co/VBoussot/ImpactReg) | Aligns two scans of any modality: 12 presets over elastix with IMPACT, ConvexAdam and FireANTs |
+
+In 3D Slicer, [SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) runs every app on the volumes of a scene,
+and [SlicerImpactReg](https://github.com/vboussot/SlicerImpactReg) the registration presets. A model you trained
+ships the same way: one folder with its configs and weights.
+[**Apps guide**](https://konfai.readthedocs.io/en/latest/usage/apps.html)
+
+## Train your own
+
+**A dataset is folders of cases.** One folder per case, one file per group (a named volume such as `CT` or `SEG`),
+in MetaImage, NIfTI, NRRD, DICOM, HDF5 or OME-Zarr.
+
+**One file per workflow.** Each command reads one YAML file:
+
+| Command | File | It does |
 | --- | --- | --- |
-| **KonfAI** | Trains, predicts and evaluates, one YAML per workflow, on images of any size | `pip install "konfai[imaging]"` |
-| **KonfAI Scout** | Inspects a result like a person at a viewer and shows where it is wrong | [`konfai-scout/`](konfai-scout) |
-| **FidOpt** | The open benchmark: 415 datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
-| **KonfAI Apps** | Five published models behind one contract: local, on Hugging Face or over HTTP | `pip install konfai-apps` |
-| **3D Slicer** | The apps and the registration presets inside Slicer | [SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) · [SlicerImpactReg](https://github.com/vboussot/SlicerImpactReg) |
-| **KonfAI Edge** | The same apps in a browser tab, with no server (coming) | [what it is](https://fideus-labs.github.io/KonfAI/edge.html) |
-| **KonfAI Studio** | A chat over your dataset, with your own model endpoint | `pip install konfai-studio` |
-| **KonfAI MCP** | Fifty tools for Claude Code, Codex or any MCP client | `pip install konfai-mcp` |
+| `konfai TRAIN` | `Config.yml` | Fits the model and keeps its checkpoints (`RESUME` continues it) |
+| `konfai PREDICTION` | `Prediction.yml` | Runs one or several checkpoints and writes the outputs |
+| `konfai EVALUATION` | `Evaluation.yml` | Scores the outputs against references, case by case |
+| `konfai TRANSFORM` | `Transform.yml` | Prepares a dataset: reads it, runs a chain on each case, writes the result |
 
-> An agent that develops a method should be able to ask a trusted service how good it is, and iterate, the way a
-> person submits to a challenge, but in a loop. ([FidOpt](https://fidopt.io/))
-
-Every piece above runs today. Next, FidLab closes that loop: an agent tunes or writes a method, FidOpt scores each
-version, and KonfAI Edge puts what wins in a browser tab.
-
----
-
-## The engine
-
-One YAML describes a workflow, from storage to output geometry, and the resolved file records the run.
+**The file is the experiment.** Each key is an argument of a class: the model, the data, the losses, the optimizer.
+You change an experiment by editing the file, not the code. After a run, KonfAI writes every default it resolved
+back into the file, so the file is the complete record of what ran.
 
 ```yaml
+# from examples/Segmentation/TwoClasses/Config.yml
 Trainer:
+  epochs: 20
   Model:
-    classpath: UNet.yml          # a model, referenced by name
+    classpath: default|UNet.yml            # a shipped model, or any class of yours
+    UNet:
+      parameters: {dim: 2, channels: [1, 4, 8, 16, 32], nb_class: 2}
+      outputs_criterions:
+        UNetBlock_0:Head:Softmax:          # a loss attaches to a named output of the network
+          targets_criterions:
+            SEG:
+              criterions_loader:
+                Dice: {is_loss: true, labels: [1]}
+      optimizer: {name: AdamW, lr: 0.01}
   Dataset:
-    groups_src: { CT: {...}, SEG: {...} }   # channel-first, lazy, patch-based
-  epochs: 100                             # the shipped example ships 5, sized for a first run
+    dataset_filenames: [./Dataset:a:mha]   # the folder and its format
+    Patch: {patch_size: [1, 32, 32]}
+    batch_size: 4
 ```
 
-```bash
-konfai TRAIN -c Config.yml --gpu 0     # then PREDICTION, then EVALUATION
-```
+**Images stay on storage.** KonfAI reads an image as patches and writes a prediction back patch by patch, blending
+the overlaps. A volume larger than memory is trained on, predicted and prepared all the same.
 
-- **Scale.** Patches are read by region from ITK, HDF5, DICOM and OME-Zarr when the preprocessing streams, and through
-  a bounded buffer when it does not; prediction handles batching, test-time augmentation, ensembles, overlap and geometry.
-- **Reproduce.** Defaults are written into the YAML, and configs travel with their runs.
-- **Keep your stack.** Regular PyTorch and MONAI components plug in, and selected MONAI, nnU-Net, torchvision and
-  segmentation-models-pytorch models have documented paths:
-  [when to use KonfAI, or another tool](https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html).
+### Quickstart
 
-Six top-ranking MICCAI 2025 challenge results were built with it:
-[SynthRAD2025 T1](https://github.com/vboussot/Synthrad2025_Task_1) ·
-[SynthRAD2025 T2](https://github.com/vboussot/Synthrad2025_Task_2) ·
-[CURVAS PDACVI](https://github.com/vboussot/CurvasPDACVI) ·
-[TrackRAD2025](https://github.com/vboussot/TrackRAD2025) ·
-[Panther](https://github.com/vboussot/Panther) ·
-[CURVAS](https://github.com/vboussot/CURVAS).
-Paper: [KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging](https://www.arxiv.org/abs/2508.09823)
-(Boussot & Dillenseger, 2025).
-
-## Real workloads, one App contract
-
-The five published apps are full systems, not demonstration networks:
-
-| App | Workload | Medium case (249 × 246 × 246), RTX PRO 5000 |
-| --- | --- | --- |
-| **TotalSegmentator-KonfAI** | CT: 117 labels / 5 models · MRI: 50 labels / 2 models | **CT `total`: 17.7 s / 5.2 GB RAM / 15.4 GB VRAM**: 1.8–3.9× faster, 2.7–4.8× less host RAM than the original |
-| **MRSegmentator-KonfAI** | MRI: 40 labels, 5-fold ensemble | **21 s / 5.3 GB RAM / 16.3 GB VRAM**: 1.1–1.7× faster, 1.4–5.4× less host RAM than the original |
-| **ImpactSynth** | three MR/CBCT→sCT variants, 2.5D UNet++, 5 models each | `MR`: 24.6 s / 2.7 GB RAM / 12.8 GB VRAM |
-| **ImpactSeg** | CT, MRI or CBCT: 126 labels, 5-fold ensemble | `fine-3d`, whole-body CT (512 × 512 × 531): 212 s / 4.0 GB RAM / 8.6 GB VRAM |
-| **IMPACT-Reg** | 12 multimodal presets of three engines: elastix+IMPACT, ConvexAdam and FireANTs | `FireANTs#syn`: 108 s / 6.3 GB RAM / 16.0 GB VRAM |
-
-Each figure but ImpactSeg's is the medium case of the app's own table (see [`apps/`](https://github.com/fideus-labs/KonfAI/tree/main/apps)),
-measured with `benchmarks/perf/bench_apps.py` on 2026-09-09; the ratios span its three cases.
-
-Running an app needs no YAML:
-
-```bash
-pip install impact_synth_konfai
-impact-synth-konfai synthesize MR -i input_mr.nii.gz -o output/
-
-# the same app through the generic runtime
-konfai-apps infer VBoussot/ImpactSynth:MR -i input_mr.nii.gz -o output/
-```
-
----
-
-## Install
-
-```bash
-pip install "konfai[imaging]"     # core + all imaging backends (recommended)
-pip install konfai                # core only (bring your own data reader)
-```
-
-`[imaging]` pulls SimpleITK / h5py / pydicom / zarr, needed to read `.mha`,
-`.nii.gz`, DICOM, and OME-Zarr. For the full extras matrix (`smp`, `lpips`,
-`export`, `cluster`, …) and a reproducible Pixi setup, see the
-[installation guide](https://konfai.readthedocs.io/en/latest/getting-started/installation.html).
-
----
-
-## Four workflows, four configs
-
-Each command reads one YAML file:
-
-| Command | Config | Does |
-| --- | --- | --- |
-| `konfai TRAIN` / `RESUME` | `Config.yml` (`Trainer:`) | fit a model |
-| `konfai PREDICTION` | `Prediction.yml` (`Predictor:`) | patch/TTA/ensemble inference → datasets |
-| `konfai EVALUATION` | `Evaluation.yml` (`Evaluator:`) | metrics on saved predictions |
-| `konfai TRANSFORM` | `Transform.yml` (`Transformer:`) | dataset preparation: a transform chain → datasets (1→1, N→1, 1→N) |
-
-Full CLI reference (flags, `konfai-cluster`, `konfai-apps`):
-[docs/reference/cli](https://konfai.readthedocs.io/en/latest/reference/cli.html). The words with
-two meanings (group, fold, worker, workspace, bundle):
-[docs/reference/glossary](https://konfai.readthedocs.io/en/latest/reference/glossary.html).
-
-The same four workflows are Python callables that return structured results,
-which suits a sweep or a notebook:
-
-```python
-import konfai
-from konfai.data.transform import Reduce, Resample, Write
-
-result = konfai.transform("template", "./Cohorte:mha",
-    {"CT": {"CT": [Resample(reference="atlas_000", reference_group="CT"),
-                   Reduce(operator="Median", output="template", grid="strict"),
-                   Write(dataset="./Template:mha")]}})
-result.outputs   # where each deliverable landed
-```
-
-`konfai.plan_transform` returns the plan without running it; `konfai.train`,
-`konfai.predict` and `konfai.evaluate` take a config path or the same tree as a
-dict. → [**Python workflows**](https://konfai.readthedocs.io/en/latest/usage/python-api.html).
-
----
-
-## Quickstart (first smoke run)
-
-Train, predict and evaluate a two-class segmentation on four tiny synthetic CT
-volumes: one CPU, no dataset to download, and a final check of the files the run
-writes.
+Four small CT volumes, one CPU, nothing to download. The last step checks the files the run wrote.
 
 ```bash
 git clone https://github.com/fideus-labs/KonfAI.git
@@ -171,35 +112,23 @@ cp -r KonfAI/examples/Segmentation/TwoClasses konfai-first-run && cd konfai-firs
 export OMP_NUM_THREADS=1
 python quickstart.py prepare
 konfai TRAIN -y --cpu 1 --config Config.yml
-python quickstart.py checkpoint
 konfai PREDICTION -y --cpu 1 --config Prediction.yml --models "$(python quickstart.py checkpoint)"
 konfai EVALUATION -y --cpu 1 --config Evaluation.yml
 python quickstart.py verify
 ```
 
-> After a run, `Config.yml` contains the defaults KonfAI resolved. That is
-> what makes the run reproducible.
+The [**Quickstart**](https://konfai.readthedocs.io/en/latest/quickstart.html) explains each file. Then
+[`Segmentation_demo.ipynb`](https://github.com/fideus-labs/KonfAI/blob/main/examples/Segmentation/Segmentation_demo.ipynb)
+trains 41 classes on real pelvis CT, and the
+[examples](https://konfai.readthedocs.io/en/latest/examples/index.html) cover synthesis and registration.
 
-`verify` fails unless the four predictions carry the geometry of their CT and
-the Dice values in `Metric_TRAIN.json` match the written files. The
-[**Quickstart**](https://konfai.readthedocs.io/en/latest/quickstart.html) says
-what each file is and how to adapt the three configs to your own CT.
+<details>
+<summary><strong>Bring a PyTorch or MONAI model, with no YAML</strong></summary>
 
-The next step trains 41 classes on real pelvis CT (a GPU is recommended). Run
-every cell of
-[`examples/Segmentation/Segmentation_demo.ipynb`](https://github.com/fideus-labs/KonfAI/blob/main/examples/Segmentation/Segmentation_demo.ipynb):
-it downloads the demo data, trains, predicts, evaluates and plots the result.
-Its `epochs: 5` walks the whole path without producing a useful model. Raise it
-to 100+ for a real run.
+<br>
 
-### Bring your model (no YAML)
-
-A model you already have goes through the same engine in two calls, the
-patching, the overlap blending, the streamed writes and the run record included:
-
-```bash
-pip install "konfai[itk,monai]"   # .mha through SimpleITK, and the MONAI UNet below
-```
+The engine takes a model you already have: the patches, the overlap blending, the streamed writes and the run
+record come with it.
 
 ```python
 import konfai
@@ -217,103 +146,114 @@ if __name__ == "__main__":
                          final_transforms=[Argmax(), TensorCast(dtype="uint8")])
 ```
 
-[`examples/BringYourModel/BringYourModel_demo.ipynb`](https://github.com/fideus-labs/KonfAI/blob/main/examples/BringYourModel/BringYourModel_demo.ipynb)
-runs it on the demo data; a MONAI Bundle imports the same way
-(`konfai.import_bundle`), see [**Adopt from PyTorch/MONAI**](https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html).
+A MONAI Bundle imports the same way (`konfai.import_bundle`). The four workflows are Python functions too:
+`konfai.train`, `predict`, `evaluate` and `transform` return structured results, for a sweep or a notebook.
+See [Adopt from PyTorch or MONAI](https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html) and
+[Python workflows](https://konfai.readthedocs.io/en/latest/usage/python-api.html).
 
----
+</details>
 
-## How volumes are read
+## Built on the engine
 
-Volumes are read as patches. Whether a volume is *also* held in RAM depends on
-two things. The first is the workflow: training caches its cases, and
-`memory_budget` makes that adaptive, while prediction, evaluation and transform
-read each case once and never cache. The second is whether your preprocessing
-chain can stream, which KonfAI works out from the transforms you declared:
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/studio-viewer.webp" alt="KonfAI Studio: the assistant checks a pelvis CT dataset against a published app on the left; a CT beside its coloured label map on the right." /></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/scout-verdict.webp" alt="KonfAI Scout's verdict on a pelvis CT segmentation, with its confidence and the errors found." /></td>
+  </tr>
+  <tr>
+    <td><strong>KonfAI Studio</strong>: say what you want; the assistant writes the configs, runs them on your machine and shows the result.</td>
+    <td><strong>KonfAI Scout</strong>: reads one result like a person at a viewer, measures what it suspects and reports where it is wrong.</td>
+  </tr>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/slicer-inference.webp" alt="3D Slicer with the KonfAI Apps panel: IMPACT-Seg has run on a pelvis CT, and its structures are drawn over three slices and in 3D." /></td>
+    <td><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/edge-segmentation.webp" alt="KonfAI Edge in a browser: TotalSegmentator has run on a CT of the trunk, and the structures it found are in colour over three slices and in 3D." /></td>
+  </tr>
+  <tr>
+    <td><strong>3D Slicer</strong>: the published apps and the registration presets, on the volumes of a scene.</td>
+    <td><strong>KonfAI Edge</strong> (coming): the same apps in a browser tab, on your GPU, with no server.</td>
+  </tr>
+</table>
 
-| Regime | When | Memory held |
+| Piece | What it is | Get it |
 | --- | --- | --- |
-| **Cache** | training default | every case, resident for the whole run |
-| **Stream** | predict/eval default or budget exceeded; transform default; chain streamable | one patch, or a budget-sized slab under `TRANSFORM` |
-| **Buffer** | predict/eval, or training over its budget; chain not streamable | predict/eval: two cases, the one being finished and the next; training: a FIFO of `max(batch_size + 1, shuffle_window)` cases |
-| **Whole-volume** | transform, chain not streamable | one case plus one in-flight copy |
+| **KonfAI** | The engine: train, predict, evaluate and prepare datasets from YAML | `pip install "konfai[imaging]"` |
+| **KonfAI Apps** | A trained model packaged with its configs and weights, run with one command | `pip install konfai-apps` |
+| **KonfAI Studio** | A chat in your browser over your datasets, with a viewer, on your own model endpoint | `pip install konfai-studio` |
+| **KonfAI MCP** | The whole loop as tools for Claude Code, Codex or any MCP client | `pip install konfai-mcp` |
+| **KonfAI Scout** | Visual inspection of one result, with located defects and their measurements | `pip install konfai-scout` |
+| **FidOpt** | The open benchmark: public datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
 
-A chain streams when every step declares the region it needs: the exact patch
-(`OneHot`), a halo (`Dilate`), a remap (`Flip`), a resample (`Resample`),
-or a whole-volume statistic read once from disk (`Normalize`).
+## Put to the test
 
-Under `TRANSFORM`, peak host memory follows the declared `memory_budget`, not
-the volume. To measure it, `python benchmarks/bench_streaming.py --gib 16 --budget 1`
-runs a TRANSFORM chain over a 16 GiB volume under a 1 GiB budget and reports the
-peak resident set of the whole process tree (protocol:
-[**Reproducing the numbers**](https://konfai.readthedocs.io/en/latest/usage/large-images.html#reproducing-the-numbers)).
+- **Six top-ranking results at MICCAI 2025 challenges** were built with KonfAI:
+  [SynthRAD2025 Task 1](https://github.com/vboussot/Synthrad2025_Task_1) ·
+  [SynthRAD2025 Task 2](https://github.com/vboussot/Synthrad2025_Task_2) ·
+  [CURVAS PDACVI](https://github.com/vboussot/CurvasPDACVI) ·
+  [TrackRAD2025](https://github.com/vboussot/TrackRAD2025) ·
+  [PANTHER](https://github.com/vboussot/Panther) ·
+  [CURVAS](https://github.com/vboussot/CURVAS).
+- **Against the original**: TotalSegmentator runs up to 3.9× faster through KonfAI, with up to 4.8× less host memory
+  ([the measurements](https://github.com/fideus-labs/KonfAI/tree/main/apps/totalsegmentator)).
+- **In print**: [KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging](https://www.arxiv.org/abs/2508.09823)
+  (Boussot & Dillenseger, 2025).
 
-`konfai TRANSFORM` decides the route of each case *before* it writes a byte:
-STREAM or LOAD, WHOLE-VOLUME naming the stage that refused to stream, REDUCE or
-REFUSED for a reduction, SKIP when the output already exists. The console shows
-a one-line summary and the run's log opens with the full plan. `--plan` prints
-the full plan and stops without transforming.
+## Home of IMPACT
 
-→ [**Patch streaming**](https://konfai.readthedocs.io/en/latest/usage/large-images.html#patch-streaming): what streams, what does not, and why.
+A network trained to segment builds internal representations of anatomy: its deep layers hold structures and their
+borders, whatever the modality. IMPACT works in that space, for three tasks. Registration measures how well two
+scans line up there ([IMPACT](https://arxiv.org/abs/2503.24121)), synthesis keeps the anatomy there while the
+appearance changes ([IMPACT-Synth](https://arxiv.org/abs/2609.29387)), and one network names those structures on
+CT, CBCT and MRI ([IMPACT-Seg](https://arxiv.org/abs/2611.32903)). The losses are KonfAI components
+(`IMPACTReg`, `IMPACTSynth`), and the three are published apps.
 
----
+## What you can configure
 
-## What's in the box
+Everything below is named in YAML. Any other importable class works too, in the `module:Class` form
+(`monai.losses:DiceLoss`, `torch:nn:L1Loss`, or a local `Model:MyNet`).
 
-Everything below is referenceable by name in YAML. See the
-[**built-in component catalogue**](https://konfai.readthedocs.io/en/latest/reference/components/models.html)
-for classpaths and constructor arguments.
-
-| Kind | Examples | Catalogue |
-| --- | --- | --- |
-| **Models** | `UNet`, `NestedUNet`, `ResNet`, `VAE`, `VoxelMorph`, GAN/diffusion families | [models](https://konfai.readthedocs.io/en/latest/reference/components/models.html) |
-| **Losses & metrics** | `Dice`, `MAE`, `PSNR`, `SSIM`, `LPIPS`, `FID`, `CrossEntropyLoss`, `TRE`, `IMPACTReg`, `IMPACTSynth` | [losses-metrics](https://konfai.readthedocs.io/en/latest/reference/components/losses-metrics.html) |
-| **Transforms** | `Standardize`, `Normalize`, `Clip`, `Resample*`, `OneHot`, `Crop` (~40) | [transforms](https://konfai.readthedocs.io/en/latest/reference/components/transforms.html) |
-| **Augmentations** | `Flip`, `Rotate`, `Elastix`, `Noise`, `CutOUT` (~15) | [augmentations](https://konfai.readthedocs.io/en/latest/reference/components/transforms.html#augmentations) |
-| **Schedulers** | weight (`Constant`, `CosineAnnealing`) + LR (`PolyLRScheduler`, `Warmup`, any torch) | [schedulers](https://konfai.readthedocs.io/en/latest/reference/components/losses-metrics.html#schedulers) |
-| **Storage backends** | ITK, HDF5, DICOM series, OME-Zarr | [storage-backends](https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html) |
-
-Any other importable class works too, in the `module:Class` form:
-`monai.losses:DiceLoss`, `torch:nn:L1Loss`, or a local `Model:MyNet`.
-
----
+| Kind | Examples |
+| --- | --- |
+| [Models](https://konfai.readthedocs.io/en/latest/reference/components/models.html) | `UNet`, `NestedUNet`, `ResNet`, `UNETR`, `VAE`, `VoxelMorph`, GAN and diffusion families |
+| [Losses and metrics](https://konfai.readthedocs.io/en/latest/reference/components/losses-metrics.html) | `Dice`, `MAE`, `PSNR`, `SSIM`, `LPIPS`, `FID`, `CrossEntropyLoss`, `TRE`, `IMPACTReg`, `IMPACTSynth` |
+| [Transforms](https://konfai.readthedocs.io/en/latest/reference/components/transforms.html) | `Standardize`, `Normalize`, `Clip`, `Resample`, `OneHot`, `Crop`, about forty in all |
+| [Augmentations](https://konfai.readthedocs.io/en/latest/reference/components/transforms.html#augmentations) | `Flip`, `Rotate`, `Elastix`, `Noise`, `CutOUT`, about fifteen in all |
+| [Storage](https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html) | ITK formats, HDF5, DICOM series, OME-Zarr (on disk or on S3) |
 
 ## Documentation
 
-**Full docs: <https://konfai.readthedocs.io/en/latest/>**
+Everything is on **[konfai.readthedocs.io](https://konfai.readthedocs.io/en/latest/)**, starting with
+[the big picture](https://konfai.readthedocs.io/en/latest/overview.html):
 
-- [Quickstart](https://konfai.readthedocs.io/en/latest/quickstart.html): first end-to-end run
-- [Core concepts](https://konfai.readthedocs.io/en/latest/config_guide/index.html): how YAML becomes Python objects
-- [Large images](https://konfai.readthedocs.io/en/latest/usage/large-images.html): regional reads, fallback, and tuning
-- [Adopt from PyTorch/MONAI](https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html): reuse and tool choice
-- [Component catalogue](https://konfai.readthedocs.io/en/latest/reference/components/models.html): everything you can configure
-- [Examples](https://konfai.readthedocs.io/en/latest/examples/index.html): runnable Segmentation, Synthesis & Registration workflows, a model of your own in ten lines, a public 2.4 GB OME-Zarr read where it lives, plus five published-app demos
+- [Quickstart](https://konfai.readthedocs.io/en/latest/quickstart.html): the first run, file by file
+- [Core concepts](https://konfai.readthedocs.io/en/latest/config_guide/index.html): how a YAML file becomes Python objects
+- [Large images](https://konfai.readthedocs.io/en/latest/usage/large-images.html): what streams, and how memory is bounded
+- [Apps](https://konfai.readthedocs.io/en/latest/usage/apps.html): run, evaluate, fine-tune and package a model
+- [CLI reference](https://konfai.readthedocs.io/en/latest/reference/cli.html) and
+  [glossary](https://konfai.readthedocs.io/en/latest/reference/glossary.html)
 
-**Docker:** `vboussot/konfai`,
-[guide](https://konfai.readthedocs.io/en/latest/getting-started/installation.html#docker).
+## Install
 
----
+```bash
+pip install "konfai[imaging]"     # the engine and every imaging format (recommended)
+pip install konfai                # the engine alone
+```
 
-## Development & contributing
+The other extras (`monai`, `smp`, `lpips`, `export`, `cluster`, …) and a reproducible Pixi setup are in the
+[installation guide](https://konfai.readthedocs.io/en/latest/getting-started/installation.html). A Docker image
+is published as `vboussot/konfai`.
+
+## Contributing
 
 ```bash
 git clone https://github.com/fideus-labs/KonfAI.git && cd KonfAI
 pixi install
-pixi run test      # run the test suite
-pixi run check     # lint + format-check + test (run before pushing)
+pixi run test      # the test suite
+pixi run check     # lint, format check and tests, before a pull request
 ```
 
-Contributions are welcome: improve examples, clarify docs, add tests, or extend
-models / transforms / apps. See the
-[developer guide](https://konfai.readthedocs.io/en/latest/development.html).
-
-**Contributors:** start with [`AGENTS.md`](https://github.com/fideus-labs/KonfAI/blob/main/AGENTS.md), the canonical
-reference for conventions, commands, and repository rules. The docs site also
-publishes [llms.txt](https://konfai.readthedocs.io/en/latest/llms.txt) and
-[llms-full.txt](https://konfai.readthedocs.io/en/latest/llms-full.txt): the
-quickstart, config guides and component catalog in one plain-text file.
-
----
+Contributions are welcome: examples, docs, tests, models, transforms or apps. Read
+[`AGENTS.md`](https://github.com/fideus-labs/KonfAI/blob/main/AGENTS.md) first (conventions, commands and the
+rules of the repository) and the [developer guide](https://konfai.readthedocs.io/en/latest/development.html).
 
 ## Citation
 
@@ -326,4 +266,4 @@ quickstart, config guides and component catalog in one plain-text file.
 }
 ```
 
-Licensed under [Apache-2.0](https://github.com/fideus-labs/KonfAI/blob/main/LICENSE).
+KonfAI is licensed under [Apache-2.0](https://github.com/fideus-labs/KonfAI/blob/main/LICENSE).
