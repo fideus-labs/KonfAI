@@ -426,6 +426,20 @@ def _first_case(dataset: Any, group: str) -> tuple[int, int, int | None]:
     return int(shape[0]), len(shape) - 1, members
 
 
+def _held(dataset: Any, group: str, chain: Any) -> tuple[int, int, int | None]:
+    """What ``chain`` is handed of ``group`` (:func:`_first_case`), at the rank of the grid its ``TransformToField``
+    samples the case's transform on (a transform stored as text reads as its parameters, of no spatial rank), a field
+    without a reference on its own."""
+    from konfai.data.transform import TransformToField
+
+    channels, rank, members = _first_case(dataset, group)
+    for name, params in chain_items(chain):
+        if base_name(name) == "TransformToField":
+            reference = TransformToField(**{key: clean(value) for key, value in (params or {}).items()}).reference_group
+            return channels, rank if reference is None else _first_case(dataset, reference)[1], members
+    return channels, rank, members
+
+
 def compile_evaluation(
     evaluation_file: str | Path = Path("./Evaluation.yml"),
     evaluations_dir: str | Path = Path("./Evaluations"),
@@ -474,7 +488,7 @@ def compile_evaluation(
                         nested,
                         nested_exporter,
                         extension is not None,
-                        _first_case(evaluator.dataset, group_src),
+                        _held(evaluator.dataset, group_src, (spec or {}).get("transforms")),
                         [str(spec) for spec in section.get("dataset_filenames") or []],
                     )
                     groups.append({"group_src": group_src, "group_dest": group_dest, "steps": steps})
