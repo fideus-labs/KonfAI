@@ -385,12 +385,18 @@ def nonzero(mapped: Mapped) -> int:
     return sum(int(np.count_nonzero(band)) for _, band in _bands(mapped.array))
 
 
+def cells_along(extent: int, shrink: int) -> int:
+    """The cells of itk-impact's control grid along an axis of ``extent`` voxels, ``shrink`` voxels each from the first
+    voxel: one at least."""
+    return max(1, extent // max(1, shrink))
+
+
 def cells_in(mapped: Mapped, shrink: int, budget: int = 1 << 26) -> int:
     """The cells ``shrink`` voxels wide (``extent // shrink`` an axis, from the first voxel) whose voxels are not zero
     for half of them at least: those itk-impact's fine stage draws among in Static mode. Counted a block of cells at a
     time, rows along the first axis cut along the second, a read of ``budget`` voxels at most where a row allows."""
     sides = [min(max(1, shrink), extent) for extent in mapped.array.shape]
-    cells = [max(1, extent // max(1, shrink)) for extent in mapped.array.shape]
+    cells = [cells_along(extent, shrink) for extent in mapped.array.shape]
     trailing = [slice(0, cell * side) for cell, side in zip(cells[2:], sides[2:], strict=True)]
     step = max(1, budget // math.prod(sides[:2]) // math.prod(axis.stop for axis in trailing))
     count = 0

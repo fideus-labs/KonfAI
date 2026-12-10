@@ -249,6 +249,14 @@ def check_models(specs: list[ModelSpec], engine: str, dense: bool) -> None:
             )
 
 
+def drawn_patches(specs: list[ModelSpec], models: list[ImpactFeatureModel], mode: str, engine: str) -> list[int]:
+    """Each model's patch when ``engine`` draws its points at random: its receptive field in Jacobian mode, none in
+    Static mode (the maps read at the points). Refuses first what a draw cannot score (an LNCC, a field that cannot be
+    sized)."""
+    check_models(specs, engine, dense=False)
+    return receptive_patches(specs, models) if mode == "Jacobian" else []
+
+
 def level_models(models: dict[str, ModelSpec], levels: dict, count: int, engine: str) -> list[list[ModelSpec]]:
     """The models of each of the engine's ``count`` levels: ``models`` at every level, or ``levels`` ('0', '1',
     ...: a dict, as the config binds a list of blocks) one by one."""

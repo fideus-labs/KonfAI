@@ -298,11 +298,9 @@ def _compiled(function):
 
 
 def _fused(function, values: torch.Tensor):
-    """``function`` compiled on a CUDA device with Triton, where inductor fuses its passes over the ``[bins, N]``
-    windows, each of which reads and writes them all otherwise (3 to 4 times faster on a packet of 2M points)."""
-    from torch.utils._triton import has_triton
-
-    return _compiled(function) if values.is_cuda and has_triton() else function
+    """``function`` compiled on a CUDA device, where inductor fuses its passes over the ``[bins, N]`` windows, each of
+    which reads and writes them all otherwise (3 to 4 times faster on a packet of 2M points)."""
+    return _compiled(function) if values.is_cuda else function
 
 
 def _parzen(loss, values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1166,6 +1164,7 @@ def sampled_deformable_class():
             scratch: Path,
             symmetric: bool,
             loss_type: str = "cc",
+            loss_params: dict | None = None,
             custom_loss=None,
             cc_kernel_size: int = 3,
             loss_halo: int | None = None,
@@ -1185,8 +1184,7 @@ def sampled_deformable_class():
                 loss_type=loss_type,
                 custom_loss=custom_loss,
                 cc_kernel_size=cc_kernel_size,
-                # The fused cross-correlation's own gradient, not ANTs' approximation of it.
-                loss_params={"use_ants_gradient": False} if loss_type.endswith("fusedcc") else {},
+                loss_params=loss_params or {},
                 progress_bar=False,
             )
             self._scratch, self._symmetric = Path(scratch), symmetric

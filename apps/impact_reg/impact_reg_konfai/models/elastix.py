@@ -281,9 +281,6 @@ class RegistrationNet(network.Network):
             "default:ReduceLROnPlateau": network.LRSchedulersLoader(0)
         },
         outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
-        engine: Annotated[
-            str, "Registration backend binary ('elastix'); selects the parameter-map dialect."
-        ] = "elastix",
         parameter_maps: Annotated[
             list[str],
             "elastix parameter-map preset template(s) run in sequence (e.g. rigid then bspline); at least one "
@@ -358,8 +355,6 @@ class RegistrationNet(network.Network):
         from .elastix_engine import ElastixEngine
         from .intensity import EngineRegistration
 
-        if engine != "elastix":
-            raise NotImplementedError(f"The elastix preset's engine '{engine}' is not implemented yet.")
         super().__init__(
             in_channels=1,
             optimizer=optimizer,

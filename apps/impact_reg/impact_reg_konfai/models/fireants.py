@@ -115,9 +115,9 @@ from .impact_loss import (
     Normalize,
     VoxelSampling,
     check_models,
+    drawn_patches,
     layer_weights,
     level_models,
-    receptive_patches,
 )
 from .intensity import (
     EngineRegistration,
@@ -764,14 +764,17 @@ class ImpactFeatureLoss(torch.nn.Module):
 
     def sample(self, share: float) -> None:
         """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``)."""
-        if share < 1 and self._mode == "Jacobian" and not self._patch:
-            # Sampled Jacobian: each model's patch, its receptive field, as elastix's PatchSize.
-            self._patch = receptive_patches(self._specs, [core.model for core in self.cores])
+        if share < 1 and not self._patch:  # a draw: in Jacobian mode each model's patch, as elastix's PatchSize
+            self._patch = self.drawn_patches()
         self._sampling = float(share)
 
     def _level_specs(self, level: int | None = None) -> list[int]:
         """The indices into ``_specs`` of the models FireANTs level ``level`` reads, the running one by default."""
         return self._levels[min(max(self._level if level is None else level, 0), len(self._levels) - 1)]
+
+    def drawn_patches(self) -> list[int]:
+        """Each model's patch under a draw (``impact_loss.drawn_patches``), refused before anything runs."""
+        return drawn_patches(self._specs, [core.model for core in self.cores], self._mode, "FireANTs")
 
     def check_whole_by_boxes(self, level: int | None = None) -> None:
         """Refuse what FireANTs level ``level`` (the running one by default), scored whole box by box, cannot score
@@ -1545,12 +1548,13 @@ class FireANTsEngine:
                 reg.save_as_ants_transforms(warp_path)
             return sitk.ReadImage(warp_path, sitk.sitkVectorFloat32)
 
-    def _loss_metric(self, device: str, dims: int) -> str:
-        """The deformable metric as FireANTs names its loss: 'fusedcc' only where it gives 'cc''s gradient on images
-        of ``dims`` dimensions."""
-        if self._deformable_metric == "fusedcc" and not _fused_cc(device, self._cc_kernel, dims):
-            return "cc"
-        return self._deformable_metric
+    def _fireants_loss(self, masked: bool, device: str, dims: int) -> tuple[str, dict]:
+        """FireANTs' name of the deformable metric on images of ``dims`` dimensions and its parameters: 'fusedcc' only
+        where it gives 'cc''s gradient, its own gradient then and not ANTs' approximation of it."""
+        metric = self._deformable_metric
+        if metric == "fusedcc" and not _fused_cc(device, self._cc_kernel, dims):
+            metric = "cc"
+        return ("masked_" if masked else "") + metric, {"use_ants_gradient": False} if metric == "fusedcc" else {}
 
     def register(
         self,
@@ -1731,6 +1735,7 @@ class FireANTsEngine:
             # "impact" swaps the analytic metric for a KonfAI IMPACT feature loss on the deformable stage
             # (the linear pre-align keeps its own affine_metric); the fixed mask restricts it too.
             loss_type: str
+            loss_params: dict = {}
             # The masks drive the deformable stage only when the caller asks: a tight mask hides the
             # outline the stage needs to pull an end into place.
             deformable_masked = masked and self._deformable_masked
@@ -1773,9 +1778,7 @@ class FireANTsEngine:
                         feature_loss._masked = deformable_masked  # this registration's masks, not the last one's
                         custom_loss = feature_loss
                     else:
-                        loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(
-                            device, fixed.GetDimension()
-                        )
+                        loss_type, loss_params = self._fireants_loss(deformable_masked, device, fixed.GetDimension())
                 restarts = 0
 
                 def run() -> sitk.Image:
@@ -1789,8 +1792,7 @@ class FireANTsEngine:
                         loss_type=loss_type,
                         custom_loss=custom_loss,
                         cc_kernel_size=self._cc_kernel,
-                        # The fused cross-correlation's own gradient, not ANTs' approximation of it.
-                        loss_params={"use_ants_gradient": False} if loss_type.endswith("fusedcc") else {},
+                        loss_params=loss_params,
                         deformation_type="compositive",
                         smooth_warp_sigma=self._smooth_warp_sigma,
                         smooth_grad_sigma=self._smooth_grad_sigma,
@@ -1844,11 +1846,10 @@ class FireANTsEngine:
         levels = [math.prod(fireants_level_sizes(shape, scale)) for scale in self._scales]
         whole = [self._voxel_sampling >= 1 if samples is None else samples >= voxels for voxels in levels]
         if self._deformable_metric == "impact" and samples is not None and samples < max(levels):
-            for specs in self._impact_levels:  # drawn points: no window for an LNCC
+            for specs in self._impact_levels:  # drawn points, no window for an LNCC: refused before any model loads
                 check_models(specs, "FireANTs", dense=False)
-            # Jacobian mode's patches need each model's receptive field: refused before the linear stages, the
-            # deformable stage's reset taking the loss back to its configured share.
-            self._impact_loss().sample(0.5)
+            if self._mode == "Jacobian":  # each model's patch, its receptive field, sized before the linear stages
+                self._impact_loss().drawn_patches()
         # A masked greedy level whose mask the count covers is scored whole too: the deformable stage checks it again.
         if self._deformable_metric == "impact" and self._mode == "Jacobian":
             for level in (level for level, held in enumerate(whole) if held):
@@ -2021,7 +2022,7 @@ class FireANTsEngine:
             extent = _extent(readers["fixed"])
             for core in custom_loss.cores:
                 core.extent = extent
-            loss_type = "custom"
+            loss_type, loss_params = "custom", {}
             if self._mode == "Static":
                 # The loss compares the volumes' channels: twice the radius of a local correlation's window.
                 loss_halo = 2 * ((self._lncc_kernel - 1) // 2)
@@ -2048,7 +2049,7 @@ class FireANTsEngine:
                     except MeasureError:
                         loss_halo = max(loss_halo, box // 2)
         else:
-            loss_type = ("masked_" if deformable_masked else "") + self._loss_metric(device, mapped["fixed"].array.ndim)
+            loss_type, loss_params = self._fireants_loss(deformable_masked, device, mapped["fixed"].array.ndim)
         deformable_started = time.perf_counter()
         iterations = list(self._deformable_iterations)
 
@@ -2064,6 +2065,7 @@ class FireANTsEngine:
                 scratch=scratch,
                 symmetric=self._deformable_method == "syn",
                 loss_type=loss_type,
+                loss_params=loss_params,
                 custom_loss=custom_loss,
                 cc_kernel_size=self._cc_kernel,
                 loss_halo=loss_halo,

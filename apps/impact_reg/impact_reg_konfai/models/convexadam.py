@@ -62,12 +62,12 @@ from .impact_loss import (
     ModelSpec,
     Normalize,
     check_models,
+    drawn_patches,
     feature_model,
     layer_weights,
     level_models,
     per_kept_layer,
     plane_model,
-    receptive_patches,
 )
 from .intensity import EngineRegistration, center_of_mass_translation, is_partial_mask
 from .orientation import world_aligned_pair
@@ -281,11 +281,9 @@ class ConvexAdamEngine:
         if "fine" not in self._stages:
             self._voxel_sampling = share
             return
-        if share < 1:  # itk-impact refuses an LNCC too, but only once the case has been read and the models loaded
-            check_models(self._stage_models["fine"], "ConvexAdam fine stage", dense=False)
         patches = [0] * len(self._stage_models["fine"])
-        if share < 1 and self._mode == "Jacobian":
-            patches = receptive_patches(self._stage_models["fine"], self._feature_models["fine"])
+        if share < 1:  # itk-impact refuses an LNCC too, but only once the case has been read and the models loaded
+            patches = self._drawn_patches() or patches
         if patches != self._patches["fine"]:  # the configurations built on the former patches go
             self._patches["fine"] = patches
             self._configurations = {key: value for key, value in self._configurations.items() if key[0] != "fine"}
@@ -296,15 +294,17 @@ class ConvexAdamEngine:
         cells of the control grid in Static mode (it reads the pooled maps) and the voxels in Jacobian mode."""
         return held or (control_cells(size, self._grid_shrink) if self._mode == "Static" else math.prod(size))
 
+    def _drawn_patches(self) -> list[int]:
+        return drawn_patches(
+            self._stage_models["fine"], self._feature_models["fine"], self._mode, "ConvexAdam fine stage"
+        )
+
     def check_sampled(self, sizes: Sequence[Sequence[int]], samples: int) -> None:
         """Refuse what a draw of ``samples`` points an iteration cannot score (an LNCC, a model with no receptive
         field) from the fixed images' voxel shapes alone, before anything is read. A fixed mask the fine stage reads
         holds fewer points, counted once read, where ``refine_by_regions`` refuses."""
-        if self._deformable_masked:
-            return
-        configured = self._voxel_sampling
-        self._draw(min(1.0, samples / max(self._points(size) for size in sizes)))
-        self._draw(configured)
+        if not self._deformable_masked and "fine" in self._stages and samples < max(map(self._points, sizes)):
+            self._drawn_patches()
 
     def check_gradients(self) -> None:
         """Probe the fine stage's networks once for a gradient through every weighted layer, which Jacobian mode
@@ -609,8 +609,9 @@ class ConvexAdamEngine:
             # the image's end; the other stages read the side asked.
             if stage != "fine":
                 return [(start, min(extent, start + side)) for start in range(0, extent, side)]
-            shrink = max(1, self._grid_shrink)
-            cells = max(1, extent // shrink)
+            from ..native import cells_along
+
+            shrink, cells = max(1, self._grid_shrink), cells_along(extent, self._grid_shrink)
             per = max(1, math.floor(side / shrink + 0.5))
             return [(c * shrink, extent if c + per >= cells else (c + per) * shrink) for c in range(0, cells, per)]
 
@@ -1010,7 +1011,9 @@ def require_regions() -> None:
 def control_cells(size: Sequence[int], grid_shrink: int) -> int:
     """The cells of the control grid the fine stage lays on a fixed grid of ``size`` voxels, as itk-impact counts
     them: ``size // shrink`` along every axis."""
-    return math.prod(max(1, extent // max(1, grid_shrink)) for extent in size)
+    from ..native import cells_along
+
+    return math.prod(cells_along(extent, grid_shrink) for extent in size)
 
 
 def _write_streamed(output, field: Path, fixed_image) -> None:
