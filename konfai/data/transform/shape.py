@@ -961,6 +961,15 @@ class Flip(TransformInverse):
         return flip(tensor, tuple(self.dims))
 
 
+#: Where an array axis may point, by its letter: the world axis in ITK's (x, y, z) and the sign along it.
+_TOWARDS = {"L": (0, 1), "R": (0, -1), "P": (1, 1), "A": (1, -1), "S": (2, 1), "I": (2, -1)}
+
+#: The orientations ``Canonical`` reorients onto: one of L or R, P or A, S or I, once each.
+ORIENTATIONS = tuple(
+    "".join(code) for code in itertools.permutations(_TOWARDS, 3) if len({_TOWARDS[letter][0] for letter in code}) == 3
+)
+
+
 class Canonical(TransformInverse):
     """Reorient a volume onto RAS, the orientation NIfTI is canonical in, or onto ``orientation``.
 
@@ -992,16 +1001,15 @@ class Canonical(TransformInverse):
         super().__init__(inverse)
         self.fill_value = float(fill)
         self.resample = resample
-        towards = {"L": (0, 1), "R": (0, -1), "P": (1, 1), "A": (1, -1), "S": (2, 1), "I": (2, -1)}  # world axis, sign
         code = str(orientation).upper()
-        if len(code) != 3 or not set(code) <= set(towards) or len({towards[letter][0] for letter in code}) != 3:
+        if code not in ORIENTATIONS:
             raise TransformError(
                 f"Canonical orientation {orientation!r} is not one of L or R, P or A, S or I, once each.",
                 "Name where each array axis points, as RAS or LPS.",
             )
         self.canonical_direction = torch.zeros(3, 3, dtype=torch.double)
         for column, letter in enumerate(code):
-            axis, sign = towards[letter]
+            axis, sign = _TOWARDS[letter]
             self.canonical_direction[axis, column] = sign
 
     def _reorientation(self, cache_attribute: Attribute) -> torch.Tensor:

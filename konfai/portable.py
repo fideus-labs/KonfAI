@@ -113,17 +113,6 @@ def _op_cast(p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _refuse_set(stage: str, p: dict[str, Any], defaults: dict[str, Any]) -> None:
-    """Refuse a parameter set off its default: konfai reads it, and the portable runtime has no form for it yet."""
-    for name, default in defaults.items():
-        value = clean(p.get(name, default))
-        if value != default:
-            raise TransformError(
-                f"'{stage}' sets {name}: {value!r}, which the portable runtime does not carry.",
-                "Run this config with konfai itself.",
-            )
-
-
 def _op_resample(
     p: dict[str, Any], datasets: list[str] | None = None, roots: list[str] | None = None
 ) -> dict[str, Any]:
@@ -280,10 +269,16 @@ def _refuse_lazy(stage: str, p: dict[str, Any]) -> None:
 
 
 def _op_canonical(p: dict[str, Any]) -> dict[str, Any]:
+    from konfai.data.transform import Canonical
+
     orientation = str(clean(p.get("orientation", "RAS"))).upper()  # konfai reads the letters in any case
-    _refuse_set("Canonical", {"orientation": orientation}, {"orientation": "RAS"})
-    # resample: false permutes and flips an oblique case onto its nearest axes rather than resample it.
-    return {"op": "canonical", **({"resample": False} if clean(p.get("resample", True)) is False else {})}
+    Canonical(orientation=orientation)  # refuses a code that names no orientation
+    return {
+        "op": "canonical",
+        # resample: false permutes and flips an oblique case onto its nearest axes rather than resample it.
+        **({"resample": False} if clean(p.get("resample", True)) is False else {}),
+        "orientation": orientation,
+    }
 
 
 def _op_crop(p: dict[str, Any]) -> dict[str, Any]:
@@ -576,8 +571,7 @@ _OPS: dict[str, Callable[..., dict[str, Any]]] = {
     "Dilate": lambda p: {"op": "dilate", "radius": int(p.get("dilate", _default("Dilate", "dilate")))},
     "Fill": lambda p: {"op": "fill", "fill": _number(float(p.get("value", _default("Fill", "value"))))},
     "WorldCoordinates": lambda _p: {"op": "world_coordinates"},
-    # Canonical reorients from the volume's own direction cosines at runtime onto RAS, and refuses another
-    # orientation, which no runtime op reads yet.
+    # Canonical reorients from the volume's own direction cosines at runtime, onto RAS or the orientation it names.
     "Canonical": _op_canonical,
     # Flip and Permute move the voxels and, as konfai's do, leave the geometry untouched.
     "Flip": _op_axes("Flip"),
@@ -2538,6 +2532,10 @@ INVERTIBLE_OPS = (
 # Preprocessing ops whose inverse only picks and moves rows. An index selection commutes with an
 # elementwise reduction, so it may stay per copy, where each buffer is still on the smaller grid.
 INDEX_SELECTIONS = ("pad", "canonical", "flip", "permute", "crop")
+# Preprocessing ops whose inverse past the reduction no buffer op performs: the program replays it, and every other
+# inverse past it, from what the models' input chain recorded on the case. An app's own class lands each step on
+# the grid it read, which past the class is not the caller's; a reorientation's axes have no buffer op.
+REPLAYED_INVERSES = ("extension", "canonical")
 
 
 def _op_of(preprocessing: list[dict[str, Any]]) -> dict[Any, Any]:
@@ -2579,10 +2577,7 @@ def hoist_ensemble_tail(
     op_of = _op_of(preprocessing)
     undone = {step["id"]: step for step in preprocessing if "id" in step}
     split = per_copy if stacked else split_post(post, preprocessing, per_copy)
-    # An app's own class is undone from what the models' input chain recorded on the case, what it measured
-    # included, and so is every other step undone past the reduction: each lands on the grid it read, which past
-    # the class is not the caller's.
-    replayed = any(step["op"] == "inverse" and op_of.get(step.get("of")) == "extension" for step in post[split:])
+    replayed = any(step["op"] == "inverse" and op_of.get(step.get("of")) in REPLAYED_INVERSES for step in post[split:])
 
     tail: list[dict[str, Any]] = []
     for step in post[split:]:
