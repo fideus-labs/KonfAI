@@ -511,3 +511,36 @@ def test_every_distance_scores_inside_a_partial_mask(
     assert torch.isfinite(loss) and gradient[..., :3].abs().sum() > 0
     # The LNCC's window reaches one voxel past the mask; nothing further does.
     assert gradient[..., 4 if name == "LNCC" else 3 :].abs().sum() == 0
+
+
+def test_only_the_models_of_a_level_scored_whole_are_refused_by_boxes(tmp_path) -> None:
+    """A 2-D NCC layer with PCA serving the fine level alone: the coarse level, scored whole, keeps it out of the
+    check; the fine level, scored whole too, refuses it, from the shapes and at the level alike."""
+    from konfai.utils.errors import ConfigError
+
+    path = tmp_path / "one_layer.pt"
+    torch.jit.script(_OneLayer()).save(str(path))
+    coarse = fireants.ModelSpec(ref=str(path), distance="L2")
+    fine = fireants.ModelSpec(ref=str(path), distance="NCC", pca=2)
+    engine = _engine(
+        scales=[2, 1],
+        affine_iterations=[1, 1],
+        deformable_iterations=[1, 1],
+        deformable_method="greedy",
+        deformable_metric="impact",
+        mode="Jacobian",
+        impact_levels=[[coarse], [fine]],
+    )
+    loss = engine._impact_loss()
+    for core in loss.cores:
+        core.model.fov = [3]  # a patch around each point, for the level that draws
+    loss.cores[loss._specs.index(fine)].dimension = 2  # a local file is a 3-D model to the registry
+    # 80^3 voxels: 64,000 samples cover the coarse level's 40^3, the fine level draws them.
+    engine.check_sampled((80, 80, 80), (80, 80, 80), 64000)
+    with pytest.raises(ConfigError, match="--out-of-core whole"):
+        engine.check_sampled((80, 80, 80), (80, 80, 80))  # every voxel of both levels
+    loss.set_current_scale_and_iterations(2, 1)
+    loss.check_whole_by_boxes()  # the coarse level, as a masked greedy level whose draw covers its mask
+    loss.set_current_scale_and_iterations(1, 1)
+    with pytest.raises(ConfigError, match="--out-of-core whole"):
+        loss.check_whole_by_boxes()

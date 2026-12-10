@@ -769,13 +769,14 @@ class ImpactFeatureLoss(torch.nn.Module):
             self._patch = receptive_patches(self._specs, [core.model for core in self.cores])
         self._sampling = float(share)
 
-    def check_whole_by_boxes(self) -> None:
-        """Refuse what a level scored whole box by box cannot score: a Jacobian NCC layer reduced by PCA takes the
-        basis of the whole fixed map from the boxes' sums, where a 2-D network's is fitted on slices spread over the
-        map, which no box holds."""
-        if self._mode != "Jacobian":
+    def check_whole_by_boxes(self, level: int | None = None) -> None:
+        """Refuse what FireANTs level ``level`` (the running one by default), scored whole box by box, cannot score
+        with its models: a Jacobian NCC layer reduced by PCA takes the basis of the whole fixed map from the boxes'
+        sums, where a 2-D network's is fitted on slices spread over the map, which no box holds."""
+        if self._mode != "Jacobian" or not self._levels:
             return
-        for spec, core in zip(self._specs, self.cores, strict=True):
+        for index in self._levels[min(max(self._level if level is None else level, 0), len(self._levels) - 1)]:
+            spec, core = self._specs[index], self.cores[index]
             if spec.pca > 0 and spec.distance == "NCC" and core.dimension < DIM:
                 raise ConfigError(
                     f"FireANTs by boxes cannot score '{spec.ref}' in Jacobian mode: a 2-D network's NCC layer with"
@@ -1837,7 +1838,7 @@ class FireANTsEngine:
         # with the mask's voxels, which only its read tells: these shapes are the bound.
         shape = [extent for extent in fixed_shape if extent != 1] if plane else list(fixed_shape)
         levels = [math.prod(fireants_level_sizes(shape, scale)) for scale in self._scales]
-        whole = self._voxel_sampling >= 1 if samples is None else samples >= min(levels)
+        whole = [self._voxel_sampling >= 1 if samples is None else samples >= voxels for voxels in levels]
         if self._deformable_metric == "impact" and samples is not None and samples < max(levels):
             for specs in self._impact_levels:  # drawn points: no window for an LNCC
                 check_models(specs, "FireANTs", dense=False)
@@ -1845,8 +1846,9 @@ class FireANTsEngine:
             # deformable stage's reset taking the loss back to its configured share.
             self._impact_loss().sample(0.5)
         # A masked greedy level whose mask the count covers is scored whole too: the deformable stage checks it again.
-        if self._deformable_metric == "impact" and self._mode == "Jacobian" and whole:
-            self._impact_loss().check_whole_by_boxes()
+        if self._deformable_metric == "impact" and self._mode == "Jacobian" and any(whole):
+            for level in (level for level, held in enumerate(whole) if held):
+                self._impact_loss().check_whole_by_boxes(level)
         self._check_thin(shape)
 
     def _check_thin(self, size) -> None:
