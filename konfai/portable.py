@@ -3704,10 +3704,9 @@ def compile_output(
     mode = None if stack is None else str(stack.get("mode", "mean"))
     if mode == "Seg":
         manifest = run[0]["manifest"]
-        (held, left), chain = _blended(manifest), manifest.get("postprocessing", [])[:per_copy]
-        for step, handed in _handed(chain, left):
-            held = _channels_after(step, held, int(manifest["patch"]["dim"]), handed)
-        left = _dtype_after(chain, left) or left
+        copy = {"manifest": manifest | {"postprocessing": manifest.get("postprocessing", [])[:per_copy]}}
+        held = _channels_after(copy, 1, int(manifest["patch"]["dim"]))
+        left = _result_dtype(copy, None) or _blended(manifest)[1]
         if held == 1 and not _floating(_reduced_dtype(left, str(clean(spec.get("reduction")) or "Mean"))):
             reduce, mode = "vote", "labels"  # label maps already: konfai's stack keeps them as they are and votes
     program = assemble_program(
@@ -3893,13 +3892,12 @@ def networks_of(
     for graph in graphs:
         manifest = graph["manifest"]
         described = {key: deepcopy(manifest[key]) for key in GRAPH_KEYS if key in manifest}
-        described["input"] = {key: value for key, value in described["input"].items() if key != "group"}
+        for entry in [described["input"], *described.get("outputs", [])]:
+            entry.pop("group", None)
         if len(inputs) > 1:  # the channels of each group the graph takes past the first
             described["inputs"] = [read["channels"] for read in (manifest.get("reads") or [])[: len(inputs) - 1]]
-        # a graph of several heads, which no program of a head runs, names its file and its checkpoint itself
+        # a graph of several heads, which no program of a head runs, names its checkpoint itself
         checkpoint = graph.get("checkpoint") or program["checkpoints"].get(graph["id"])
-        if "outputs" in described:
-            described["outputs"] = [{k: v for k, v in o.items() if k != "group"} for o in described["outputs"]]
         # a graph whose window is free takes any size of the multiples it states, which the export does not freeze;
         # a graph of the whole case keeps it frozen, a smaller window asked of it apart
         if graph.get("free"):
@@ -3910,7 +3908,7 @@ def networks_of(
         fold = {"patch_combine": {"class": manifest["blend"], "params": blended["params"]}} if blended else {}
         networks.append(
             {
-                "file": graph.get("file") or program["models"][graph["id"]],
+                "file": f"{graph['id']}.onnx",
                 **({"checkpoint": checkpoint} if len(graphs) > 1 and checkpoint else {}),
                 "frozen": {
                     "model": {"classpath": classpath, "block": block},
@@ -4232,13 +4230,14 @@ def _refuse_a_group_named_as_a_buffer(aux: Iterable[str], taken: set[str]) -> No
         )
 
 
+def _numbered(stem: str, count: int) -> list[str]:
+    """One model id per checkpoint of ``count``: the stem alone for one."""
+    return [stem] if count == 1 else [f"{stem}_{at}" for at in range(count)]
+
+
 def _head_models(heads: Collection[str], count: int) -> dict[str | None, list[str]]:
     """The model ids of each of ``heads``, one per checkpoint of ``count``: ``model`` for one head of one."""
-    return {
-        head: [f"{prefix}model"] if count == 1 else [f"{prefix}model_{at}" for at in range(count)]
-        for head in heads
-        for prefix in ["" if len(heads) == 1 else f"{_file_stem(head)}_"]
-    }
+    return {head: _numbered("model" if len(heads) == 1 else f"{_file_stem(head)}_model", count) for head in heads}
 
 
 def _program_buffers(
@@ -4280,7 +4279,7 @@ def _compile_heads(
     # ponytail: none where a head's patch_combine is the app's own Fold, which its graph enters; add it with a reader
     # that runs such a Fold on one head of several.
     shared = (
-        (["model-heads"] if len(checkpoints) == 1 else [f"model-heads_{at}" for at in range(len(checkpoints))])
+        _numbered("model-heads", len(checkpoints))
         if len(heads) > 1 and all(app_fold(config, root, head) is None for head in heads)
         else []
     )
@@ -4316,8 +4315,8 @@ def _compile_heads(
         except PredictorError:  # a head off the window's extent: each head runs its own graph alone
             models = []
         for model, checkpoint in zip(models, checkpoints, strict=False):
-            served = Path(checkpoint).with_suffix(".safetensors").name if checkpoint is not None else None
-            exported.append(model | {"file": f"{model['id']}.onnx", "checkpoint": served})
+            served = published_checkpoint(Path(checkpoint).name) if checkpoint is not None else None
+            exported.append(model | {"checkpoint": served})
     return exported, written, checkpoints_of
 
 
