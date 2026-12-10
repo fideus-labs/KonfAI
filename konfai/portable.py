@@ -722,7 +722,7 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
     if op == "points_on_grid":
         return "float64"
     if op == "transform_to_field":  # a stored field keeps its dtype, a transform is sampled in float32
-        return None
+        return dtype if "reference" not in step else None
     if op in (
         "one_hot",
         "brightness",
@@ -2533,6 +2533,8 @@ INVERTIBLE_OPS = (
 # Preprocessing ops whose inverse only picks and moves rows. An index selection commutes with an
 # elementwise reduction, so it may stay per copy, where each buffer is still on the smaller grid.
 INDEX_SELECTIONS = ("pad", "canonical", "flip", "permute", "crop")
+#: The prefix of an evaluation's nested graphs, written beside the prediction's: no prediction graph takes it.
+EVALUATION_GRAPHS = "evaluation_"
 # Preprocessing ops whose inverse past the reduction no buffer op performs: the program replays it, and every other
 # inverse past it, from what the models' input chain recorded on the case. An app's own class lands each step on
 # the grid it read, which past the class is not the caller's; a reorientation's axes have no buffer op.
@@ -2741,6 +2743,7 @@ def assemble_program(
                 " model keeps, which konfai runs after it.",
                 _or_konfai("Combine the models by Concat", _PREDICT),
             )
+        _refuse_a_fold_onto_a_crop_border(post, manifests[0].get("preprocessing", []), per_copy)
         folded = [_fold_op(step) for step in post[:per_copy]]
         manifests = [{**mf, "postprocessing": mf.get("postprocessing", [])[per_copy:]} for mf in manifests]
         per_copy = 0
@@ -2851,6 +2854,27 @@ def _model_steps(
             steps.append({"model": model["id"], "in": _model_inputs(copy), "out": out, "manifest": copy})
             copies.append(out)
     return steps, copies
+
+
+def _refuse_a_fold_onto_a_crop_border(
+    post: list[dict[str, Any]], preprocessing: list[dict[str, Any]], per_copy: int
+) -> None:
+    """konfai runs the per-copy ops on the models' average and only then undoes a Crop, writing its border; each
+    model here undoes it first, so the ops run on that border too. A cast leaves it as konfai does, and an argmax a
+    border of zeros pasted onto nothing; any other op is refused."""
+    undone = {step["id"]: step for step in preprocessing if "id" in step}
+    kept = post[per_copy : split_post(post, preprocessing, per_copy)]
+    crops = [undone[step["of"]] for step in kept if undone.get(step.get("of"), {}).get("op") == "crop"]
+    for step in post[:per_copy]:
+        for crop in crops:
+            zeros = "onto_group" not in crop and not crop.get("fill", 0)
+            if step["op"] != "cast" and not (step["op"] == "argmax" and zeros):
+                raise ConfigError(
+                    f"assemble_program: the per-copy '{step['op']}' runs on the models' average before konfai undoes"
+                    f" the Crop '{crop['id']}', and each model here undoes it first, so it would run on the border"
+                    " that Crop writes.",
+                    _or_konfai("Combine the models by Concat", _PREDICT),
+                )
 
 
 def _fold_op(step: dict[str, Any]) -> dict[str, Any]:
@@ -3771,11 +3795,11 @@ def declared_defaults(cls: type[Any]) -> dict[str, Any]:
     """The arguments ``cls`` declares a default for, each a value a JSON file holds, as konfai binds the ones a config
     leaves out."""
     defaults = {}
-    for name, parameter in inspect.signature(cls).parameters.items():
+    for name, parameter in inspect.signature(cls.__init__).parameters.items():
         if parameter.default is inspect.Parameter.empty:
             continue
         try:
-            defaults[name] = json.loads(json.dumps(clean(parameter.default)))
+            defaults[name] = json.loads(json.dumps(clean(parameter.default), allow_nan=False))
         except (TypeError, ValueError):
             continue
     return defaults
@@ -4119,9 +4143,17 @@ def refuse_groups_named_as_buffers(
 def _refuse_a_group_named_as_a_buffer(aux: Iterable[str], taken: set[str]) -> None:
     """A nested model's buffer is named by its group, which a buffer the program ``taken`` names must not be, nor
     the tail's (``t0``) or one the program derives (``<buffer>__<n>``)."""
-    if clash := next((name for name in aux if name in taken or "__" in name or re.fullmatch(r"t\d+", name)), None):
+    if clash := next(
+        (
+            name
+            for name in aux
+            if name in taken or "__" in name or re.fullmatch(r"t\d+", name) or name.startswith(EVALUATION_GRAPHS)
+        ),
+        None,
+    ):
         raise ConfigError(
-            f"the group '{clash}' a nested model builds is named as a buffer of the program.",
+            f"the group '{clash}' a nested model builds is named as a buffer of the program, or as an evaluation's"
+            f" graph ({EVALUATION_GRAPHS}...).",
             _or_konfai("Rename the group", _PREDICT),
         )
 
