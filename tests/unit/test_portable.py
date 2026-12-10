@@ -3820,7 +3820,7 @@ def test_the_networks_file_keeps_what_each_compile_of_the_app_published(tmp_path
     assert held["extension"] == "e.wasm"
 
 
-@pytest.mark.parametrize("held", ["", "{", "[]", "\udcff"])
+@pytest.mark.parametrize("held", ["", "{", "[]", "\udcff", '{"stages": null}', '{"stages": [1]}', '{"defaults": []}'])
 def test_a_networks_file_holding_no_json_object_is_refused_before_a_graph_is_written(tmp_path: Path, held: str) -> None:
     # The compile adds to it after writing the graphs and the program: refused then, it would leave them unindexed.
     from konfai.portable import compile_destinations
@@ -3912,6 +3912,7 @@ def test_a_class_of_the_app_s_extension_is_published_by_its_defaults_alone() -> 
         ("tiny_networks_block:TinySegNet", "TinySegNet"),
         ("tiny_networks_block:KeyedNet", "Keyed"),
         ("models/unet.v2.yml", "unet.v2"),
+        ("models/unet%2Ev2.yml", "unet%2Ev2"),
         ("tiny_networks_block:NestedNet", "Architecture.Variant"),
     ],
 )
@@ -3919,8 +3920,9 @@ def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(
     classpath: str, block: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A YAML model's arguments under its file's stem, a class's under the key it declares, else its name; a dotted
-    # one names nested blocks, as konfai binds it.
+    # one names nested blocks, an encoded dot a literal one, as konfai binds it.
     from konfai.portable import networks_of
+    from konfai.utils.config import _unescape_key_component
 
     (tmp_path / "tiny_networks_block.py").write_text(
         "from konfai.utils.config import config\n\n\nclass TinySegNet:\n    pass\n\n\n"
@@ -3930,7 +3932,7 @@ def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(
     program = {"outputs": [], "models": {}, "checkpoints": {}}
     arguments: dict = {"channels": 3}
     for key in reversed(block.split(".")):
-        arguments = {key: arguments}
+        arguments = {_unescape_key_component(key): arguments}
     config = {"Predictor": {"Model": {"classpath": classpath, **arguments}, "Dataset": {}}}
     assert networks_of(program, [], config, [], {})["defaults"][classpath] == {"channels": 3}
 
@@ -3970,6 +3972,12 @@ def test_a_nested_group_and_its_masks_compile_where_the_program_builds_them() ->
     second = {**inference, "konfai_apps.transforms:KonfAIInference#2": {"repo_id": "R/S", "model_name": "lungs"}}
     with pytest.raises(ConfigError, match="no step in the masked"):
         aux_mask_groups(config(second, mask), "Predictor")
+    # The program runs the nested model once on the whole input: one call per channel has no step there.
+    per_channel = {
+        "konfai_apps.transforms:KonfAIInference": {"repo_id": "R/S", "model_name": "body", "per_channel": True}
+    }
+    with pytest.raises(ConfigError, match="runs per_channel"):
+        aux_mask_groups(config(per_channel, mask), "Predictor")
     with pytest.raises(ConfigError, match="follows a Mask"):
         mask_specs(config(inference, {**mask, "Softmax": {"dim": 0}}), "Predictor", "H")
     # konfai masks each copy before it undoes the input chain: an inverse a copy keeps would run before the mask.
