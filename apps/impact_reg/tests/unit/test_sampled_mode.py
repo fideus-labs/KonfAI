@@ -686,6 +686,33 @@ def test_sampled_convexadam_probes_its_jacobian_networks_before_the_twins(
         app.register(["Convex"], [fixed], [moving], output=tmp_path / "out", out_of_core="sampled", max_voxels=100)
 
 
+def test_sampled_convexadam_refuses_a_drawn_lncc_before_the_twins_unless_a_fixed_mask_holds_the_count(
+    presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # deformable_masked, the default, leaves the count to a fixed mask the fine stage reads: without one the shapes
+    # give it, and a draw an LNCC cannot score is refused before a twin is written or a stage runs.
+    paths = _masked_cohort(tmp_path, "fixed")
+    config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
+    config["Predictor"]["Model"]["RegistrationNet"]["models"]["0"]["distance"] = "LNCC"
+    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
+    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(convexadam, "require_regions", lambda: None)
+
+    class Reached(Exception):
+        pass
+
+    def twins(*args, **kwargs):
+        raise Reached
+
+    app = reg.ImpactRegKonfAIApp()
+    app._native_twins = twins  # type: ignore[method-assign]
+    run = {"output": tmp_path / "out", "out_of_core": "sampled", "max_voxels": 100, "samples": 4}
+    with pytest.raises(ValueError, match="LNCC"):
+        app.register(["Convex"], paths["fixed"], paths["moving"], **run)
+    with pytest.raises(Reached):  # 4 of the 8 control cells, or fewer: counted in the mask once it is read
+        app.register(["Convex"], paths["fixed"], paths["moving"], paths["fixed_mask"], paths["moving_mask"], **run)
+
+
 @pytest.mark.parametrize(
     "direction",
     [(-1, 0, 0, 0, -1, 0, 0, 0, 1), (0, 0, 1, 1, 0, 0, 0, -1, 0), (0, -1, 0, 0, 0, -1, -1, 0, 0)],

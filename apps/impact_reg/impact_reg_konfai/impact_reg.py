@@ -2288,7 +2288,9 @@ class ImpactRegKonfAIApp:
         engine.check_gradients()
         require_regions()  # before any twin is written
         if run.samples is not None:  # before any twin is written too
-            engine.check_sampled([header["Fixed"][0][1:] for header in run.headers], run.samples)
+            reads = engine._deformable_masked  # a fixed mask the fine stage reads is counted once read
+            whole = [header["Fixed"][0][1:] for header in run.headers if not (reads and "FixedMask" in header)]
+            engine.check_sampled(whole, run.samples)
         if not engine._deformable_masked:  # no stage reads the masks, which ConvexAdam drops on the whole pair too
             inputs = {group: units for group, units in run.inputs.items() if not group.endswith("Mask")}
             run = dataclasses.replace(run, inputs=inputs)

@@ -301,9 +301,10 @@ class ConvexAdamEngine:
 
     def check_sampled(self, sizes: Sequence[Sequence[int]], samples: int) -> None:
         """Refuse what a draw of ``samples`` points an iteration cannot score (an LNCC, a model with no receptive
-        field) from the fixed images' voxel shapes alone, before anything is read. A fixed mask the fine stage reads
-        holds fewer points, counted once read, where ``refine_by_regions`` refuses."""
-        if not self._deformable_masked and "fine" in self._stages and samples < max(map(self._points, sizes)):
+        field) from the voxel shapes of the fixed images the fine stage reads whole, before anything is read. A fixed
+        mask it reads holds fewer points, counted once read, where ``refine_by_regions`` refuses: its case is not in
+        ``sizes``."""
+        if "fine" in self._stages and samples < max(map(self._points, sizes), default=0):
             self._drawn_patches()
 
     def check_gradients(self) -> None:
