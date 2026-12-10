@@ -3,13 +3,15 @@
 // The demonstration the KonfAI site serves: this front, with every request answered from a recording
 // (demo/record.mjs) instead of a Studio. Nothing runs and nothing is written. `npm run build:demo` builds it.
 
+import { requestKey } from "./recorded.mjs";
+
 const DATA = new URL("../demo-data/", document.baseURI);
 const REFUSAL = "This is a recorded demonstration: nothing runs here. Install KonfAI Studio to use it on your data.";
 const index: Record<string, string> = await (await fetch(new URL("index.json", DATA))).json();
 
 function recorded(u: URL): string | undefined {
   if (u.origin !== location.origin) return undefined;
-  const file = index[`${u.pathname}?${[...u.searchParams].map(([k, v]) => `${k}=${v}`).sort().join("&")}`];
+  const file = index[requestKey(u)];
   return file && new URL(file, DATA).href;
 }
 

@@ -19,7 +19,6 @@ export type StudioApp = {
 const HUES = ["teal", "amber", "violet", "steel", "coral", "sage"];
 const nameOf = (app: StudioApp) => app.app_name || app.ref;
 const taskOf = (app: StudioApp) => app.task || "app";
-const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 // The apps of one repository in one card, as the site's gallery draws it: the picture of the one picked under a plane
 // of light, what it does, and what to do with it.
@@ -82,7 +81,7 @@ function Card({
           </i>
         )}
       </div>
-      <div className="zoo-kind">{[capital(taskOf(app)), owner].filter(Boolean).join(" · ")}</div>
+      <div className="zoo-kind">{[taskOf(app), owner].filter(Boolean).join(" · ")}</div>
       <h3>{title}</h3>
       {app.repo_card?.short_description && <p>{app.repo_card.short_description}</p>}
       <div className="zoo-picks" role="group" aria-label={`${title}: choose an app`}>
@@ -175,7 +174,7 @@ export default function AppZoo({
             <div className="zoo-picks" role="group" aria-label="Show">
               {["", ...tasks].map((t) => (
                 <button key={t} aria-pressed={t === task} onClick={() => setTask(t)}>
-                  {t ? capital(t) : "All"}
+                  {t || "All"}
                 </button>
               ))}
             </div>

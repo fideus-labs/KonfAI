@@ -19,6 +19,7 @@ import { hostname, userInfo } from "node:os";
 import { resolve } from "node:path";
 import { gzipSync } from "node:zlib";
 import { chromium } from "@playwright/test";
+import { QUESTION, VOLUME_FILE_RE as VOLUME, requestKey } from "../src/recorded.mjs";
 
 const [studio, destination, ...rest] = process.argv.slice(2);
 const published = resolve(destination); // without a trailing slash, so that the staging folder is its sibling
@@ -27,13 +28,12 @@ const pairs = rest.filter((a) => !a.startsWith("--") && a.includes("=")).map((a)
 const isUrl = ([, to]) => /^https?:/.test(to);
 const LIMIT = 450_000;
 const TEXT = /\.(ya?ml|jsonl?|txt|md|py|csv|log)$/i;
-const VOLUME = /\.(mha|mhd|nii|nii\.gz|nrrd)$/i;
 const SKIPPED = new Set(["work", "tb"]);
 const FROM_THE_WALK = /^\/api\/(live|tensorboard|fidlab)/; // never taken as the page asked for them
 const shown = rest.find((a) => a.startsWith("--fidlab="))?.slice(9);
 
 const rewrite = (s) => pairs.filter((p) => !isUrl(p)).reduce((t, [from, to]) => t.replaceAll(from, to), s);
-const key = (u) => rewrite(`${u.pathname}?${[...u.searchParams].map(([k, v]) => `${k}=${v}`).sort().join("&")}`);
+const key = (u) => rewrite(requestKey(u));
 const q = encodeURIComponent;
 // One newline at the end, as the repository's hooks leave a text file: the recording is committed.
 const written = (text) => Buffer.from(`${rewrite(text).trimEnd()}\n`);
@@ -175,7 +175,7 @@ if (shown) {
   await keep("/api/fidlab", Buffer.from(JSON.stringify(all)), "application/json");
   const address = `/api/fidlab/experiment?name=${q(shown)}`;
   const experiment = await (await fetch(studio + address)).json();
-  const asked = experiment.documents.request?.match(/\*\*Question\*\*[\s\S]+?(?=\n- \*\*|\n\n|$)/);
+  const asked = experiment.documents.request?.match(QUESTION);
   experiment.documents = asked ? { request: asked[0] } : {};
   await keep(address, Buffer.from(JSON.stringify(experiment)), "application/json");
 }

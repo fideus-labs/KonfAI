@@ -7,7 +7,7 @@ import Field from "./Field";
 import FolderBrowser from "./FolderBrowser";
 import { ArrowIcon, FileIcon, FolderIcon, LinkIcon, SlidersIcon } from "./icons";
 import { StepPath, plural } from "./page";
-import { VOLUME_FILE_RE } from "./RightPanel";
+import { VOLUME_FILE_RE } from "./recorded.mjs";
 import { failure, getJson, postJson } from "./api";
 import { readSSE } from "./sse";
 import { jobState } from "./status";
@@ -107,6 +107,9 @@ const JOB_STEP: Record<string, Step> = {
 // The first few names: a folder of loose files has one group per file, hundreds of them.
 const some = (names: string[], keep = 4) => names.slice(0, keep).join(", ") + (names.length > keep ? ` +${names.length - keep}` : "");
 
+// What the experiment's job says of it: live while it runs, failed when it failed of itself.
+const tone = (flow: Flow) => (flow.stage === "running" ? "live" : flow.stage === "failed" && !stopped(flow) ? "failed" : "");
+
 function pathOf(flow: Flow, jobKind: string): { key: Step; name: string; state: "done" | "at" | "live" | "failed" | "todo"; detail: string }[] {
   const have: Record<Step, boolean> = {
     data: !!flow.dataset,
@@ -132,28 +135,25 @@ function pathOf(flow: Flow, jobKind: string): { key: Step; name: string; state: 
   return STEPS.map((step) => ({
     key: step,
     name: STEP_LABEL[step],
-    state: step === at ? (flow.stage === "running" ? "live" : flow.stage === "failed" && !stopped(flow) ? "failed" : "at") : have[step] ? "done" : "todo",
+    state: step === at ? tone(flow) || "at" : have[step] ? "done" : "todo",
     detail: detail[step],
   }));
 }
 
-function Path({ flow, jobKind, big }: { flow: Flow; jobKind: string; big?: boolean }) {
-  return <StepPath big={big} label="Where this experiment stands" steps={pathOf(flow, jobKind)} />;
-}
-
-// The three ways to a result, by what each asks of the user first: a published model as it is, one refined
-// on their own cases, a model trained on their dataset.
-const WAYS = [
-  ["No training", "Use a published model", "Segment, synthesise or register with a model that is already trained."],
-  ["A few cases", "Refine one on your data", "Fine-tune a published model on your cases, or tune a registration preset on your pairs."],
-  ["A dataset", "Train your own", "Point to the folder. Studio reads it, writes the config, checks it and trains."],
-] as const;
 
 // What the assistant is asked once it has read the dataset, for the two ways that start from one.
 const AGREE = "Run nothing before I agree.";
 const REFINE_GOAL = `Then list the published apps that fit it and propose the one to refine on it: a fine-tuning, or for a registration the preset and what to tune in it, scored on the same cases before and after. ${AGREE}`;
 const TRAIN_GOAL = `Then propose a training on it from scratch: the model, the losses and the validation split. ${AGREE}`;
 const PREPARE_GOAL = `Then ask me what the prepared dataset should hold (spacing, crop, intensity range, format) and propose the TRANSFORM workflow that writes it. ${AGREE}`;
+
+// The three ways to a result, by what each asks of the user first: a published model as it is, one refined
+// on their own cases, a model trained on their dataset. The last two hand the assistant the dataset and a goal.
+const WAYS = [
+  ["No training", "Use a published model", "Segment, synthesise or register with a model that is already trained.", ""],
+  ["A few cases", "Refine one on your data", "Fine-tune a published model on your cases, or tune a registration preset on your pairs.", REFINE_GOAL],
+  ["A dataset", "Train your own", "Point to the folder. Studio reads it, writes the config, checks it and trains.", TRAIN_GOAL],
+] as const;
 const INSPECT_PROMPT = "I have a result to check with KonfAI Scout. Ask me for the files you need.";
 const SCORE_PROMPT = "I have predictions and their references to compare. Ask me for the two folders, then propose the evaluation.";
 
@@ -704,11 +704,11 @@ export default function Chat({
             {title}
           </span>
           {stage && STAGE_LABEL[stage] && (
-            <span className={stage === "running" ? "chat-stage live" : stage === "failed" && !stopped(flow) ? "chat-stage failed" : "chat-stage"}>
+            <span className={`chat-stage ${tone(flow)}`}>
               {stopped(flow) ? "Stopped" : STAGE_LABEL[stage]}
             </span>
           )}
-          {onPath && messages.length > 0 && <Path flow={flow} jobKind={jobKind} />}
+          {onPath && messages.length > 0 && <StepPath steps={pathOf(flow, jobKind)} />}
         </header>
       )}
       <div className="log" ref={logRef}>
@@ -723,12 +723,8 @@ export default function Chat({
                 Say what you want. Studio writes the config, runs it on this machine and shows you the result.
               </p>
               <div className="routes" style={{ "--i": 2 } as CSSProperties}>
-                {WAYS.map(([need, title, text], way) => (
-                  <button
-                    key={title}
-                    className="route"
-                    onClick={() => (way === 0 ? onOpenZoo?.() : onPickDataset?.(way === 1 ? REFINE_GOAL : TRAIN_GOAL))}
-                  >
+                {WAYS.map(([need, title, text, goal]) => (
+                  <button key={title} className="route" onClick={() => (goal ? onPickDataset?.(goal) : onOpenZoo?.())}>
                     <span className="route-from">{need}</span>
                     <b>{title}</b>
                     <span className="route-text">{text}</span>
@@ -773,7 +769,7 @@ export default function Chat({
                 <div className="eyebrow" style={{ "--i": 0 } as CSSProperties}>
                   Where this experiment stands
                 </div>
-                <Path flow={flow} jobKind={jobKind} big />
+                <StepPath steps={pathOf(flow, jobKind)} big />
               </>
             )}
             {jobs.length > 0 && (

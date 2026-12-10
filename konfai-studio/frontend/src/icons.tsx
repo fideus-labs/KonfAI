@@ -115,3 +115,14 @@ export function ArrowIcon({ className }: { className?: string }) {
     </svg>
   );
 }
+
+// Three dots: the handle of a row's menu.
+export function DotsIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true">
+      <circle cx="5" cy="12" r="1.7" />
+      <circle cx="12" cy="12" r="1.7" />
+      <circle cx="19" cy="12" r="1.7" />
+    </svg>
+  );
+}

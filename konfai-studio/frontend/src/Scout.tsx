@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useJson } from "./useJson";
 import { RefreshIcon } from "./icons";
-import { ToStudio, useTitle } from "./page";
+import { PageHead, useTitle } from "./page";
 
 // KonfAI Scout's reports for this experiment, read like a radiologist's sheet: the verdict first, then every
 // observation with its kind, where it sits (millimetres), what was measured there and the views that show it.
@@ -467,10 +467,7 @@ export function ScoutPage() {
   useTitle("KonfAI Scout");
   return (
     <main className="alone scout-page">
-      <header className="zoo-head">
-        <ToStudio />
-        <span className="zoo-title">KonfAI Scout</span>
-        <span className="lab-tag">A result inspected, error by error</span>
+      <PageHead title="KonfAI Scout" tag="A result inspected, error by error">
         <select className="lb-sel" aria-label="Experiment" value={session} onChange={(e) => setPicked(e.target.value)}>
           {sessions.map((s) => (
             <option key={s} value={s}>
@@ -478,7 +475,7 @@ export function ScoutPage() {
             </option>
           ))}
         </select>
-      </header>
+      </PageHead>
       {session ? (
         <Scout key={session} session={session} />
       ) : (

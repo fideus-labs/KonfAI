@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, test, type Page } from "@playwright/test";
 import { tinyNifti } from "./nifti";
-import { idleStream, studioRoutes } from "./studio-fixtures";
+import { idleStream, studioRoutes, mount } from "./studio-fixtures";
 
 async function volumes(page: Page): Promise<{ path: string | null; compare: string | null }> {
   return JSON.parse((await page.locator("#volumes").textContent()) ?? "{}");
@@ -16,8 +16,7 @@ test("comparing, a tree click fills the pane last clicked, either one", async ({
   await page.route("**/files/volume**", (route) =>
     route.fulfill({ status: 200, contentType: "application/gzip", body: volume }),
   );
-  await page.goto("/tests/harness.html");
-  await page.evaluate((stream) => (window as any).__mount("PanelProbe", { stream }), idleStream());
+    await mount(page, "PanelProbe", { stream: idleStream() });
 
   await page.getByText("a.nii.gz").click();
   await page.getByRole("button", { name: "Compare" }).click();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-
 import { useEffect, useRef } from "react";
+import { DotsIcon } from "./icons";
 
 // One thing that can be done to what the pointer is on. `disabled` is the reason it cannot be done now.
 export type MenuItem = { label: string; run: () => void; title?: string; disabled?: string; danger?: boolean };
@@ -10,6 +10,28 @@ export function menuAt(e: React.MouseEvent): { x: number; y: number } {
   e.preventDefault();
   const box = e.currentTarget.getBoundingClientRect();
   return { x: e.clientX || box.left, y: e.clientY || box.bottom };
+}
+
+// The menu a row's right click opens, as a button: for a finger and for whoever never right-clicks.
+export function MoreButton({
+  label,
+  onOpen,
+  size,
+  ...rest
+}: { label: string; onOpen: (e: React.MouseEvent) => void; size?: number } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      aria-label={label}
+      aria-haspopup="menu"
+      {...rest}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(e);
+      }}
+    >
+      <DotsIcon size={size} />
+    </button>
+  );
 }
 
 // A request the assistant carries out. It goes into the conversation, so the experiment's record keeps it;

@@ -11,6 +11,12 @@ export function idleStream(runs: RunFeed[] = []): JobStream {
   return { lines: [], runs, activeRun: "", run: "", status: "", kind: "", metricNonce: 0, doneNonce: 0 };
 }
 
+// The test page with one component rendered: `query` is the address's, as a link from outside would give it.
+export async function mount(page: Page, name: string, props: object = {}, query = "") {
+  await page.goto(`/tests/harness.html${query}`);
+  await page.evaluate(([name, props]) => (window as any).__mount(name, props), [name, props] as const);
+}
+
 // Real components; only the local HTTP boundary is replaced. No model, shell or agent is launched.
 export async function studioRoutes(page: Page) {
   await page.route("**/konfai-logo.png", (route) => route.fulfill({ contentType: "image/svg+xml",

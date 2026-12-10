@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { type MouseEvent as ReactMouseEvent, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type MouseEvent as ReactMouseEvent, Suspense, createElement, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import AppZoo, { type StudioApp } from "./AppZoo";
 import Chat, { type Brain, clearChat } from "./Chat";
 import { lazyWithRetry } from "./lazy";
 import FolderBrowser from "./FolderBrowser";
 import Login from "./Login";
 import RightPanel from "./RightPanel";
-import { Menu, menuAt } from "./Menu";
+import { Menu, MoreButton, menuAt } from "./Menu";
 import { useJobStream } from "./useJobStream";
 import { getJson, postJson } from "./api";
 import { useJson } from "./useJson";
@@ -22,9 +22,10 @@ const FidLab = lazyWithRetry(() => import("./FidLab"));
 const ScoutPage = lazyWithRetry(() => import("./Scout").then((m) => ({ default: m.ScoutPage })));
 // Scout and FidLab are pages of their own, with no Studio around them: ?app=scout and ?app=fidlab, which also
 // work where the front is a file (the site's recorded demonstration).
-const named = () => {
-  const name = new URLSearchParams(location.search).get("app");
-  return name === "scout" || name === "fidlab" ? name : "studio";
+const PAGES = { scout: ScoutPage, fidlab: FidLab };
+const named = (): keyof typeof PAGES | "studio" => {
+  const name = new URLSearchParams(location.search).get("app") ?? "";
+  return Object.keys(PAGES).includes(name) ? (name as keyof typeof PAGES) : "studio";
 };
 // ?ask= opens a new experiment with a request written in it, for a link from another page. It is never sent from
 // here: the user reads it and presses Send.
@@ -235,7 +236,7 @@ export default function App() {
           <Studio remote={remote} />
         </div>
       )}
-      {shown !== "studio" && <Suspense fallback={<div className="lock" />}>{shown === "scout" ? <ScoutPage /> : <FidLab />}</Suspense>}
+      {shown !== "studio" && <Suspense fallback={<div className="lock" />}>{createElement(PAGES[shown])}</Suspense>}
     </div>
   );
 }
@@ -244,9 +245,7 @@ function Studio({ remote }: { remote: boolean }) {
   const compact = useMedia("(max-width: 1199px)"); // the rail is a drawer
   const phone = useMedia("(max-width: 767px)"); // one column, a pane bar
   const [drawerOpen, setDrawerOpen] = useState(false);
-  // A link from outside names where Studio opens: #scout on the reports (the right panel holds them in front).
-  const opens = location.hash;
-  const [pane, setPane] = useState<"chat" | "right">(opens === "#scout" ? "right" : "chat");
+  const [pane, setPane] = useState<"chat" | "right">("chat");
   const [tabReq, setTabReq] = useState<{ tab: string; nonce: number } | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   // On a phone the right panel is reached through the pane bar: naming the tab there opens the panel on it.
@@ -566,13 +565,18 @@ function Studio({ remote }: { remote: boolean }) {
     postJson("/api/sessions/dataset", { session, path }).catch(() => {});
   }
 
+  // A dataset the user named goes to the top of the recent ones.
+  function remember(path: string) {
+    postJson("/api/datasets", { path })
+      .then((d) => setRecent(d.datasets ?? []))
+      .catch(() => {});
+  }
+
   function chooseDataset(path: string, goal = "") {
     // KonfAI's own words: a dataset has cases and groups. The assistant echoes the vocabulary it is
     // handed, so "channels" and "splits" must not appear here.
     const prompt = `Inspect the dataset at ${path}: cases, groups, shape and spacing, label classes, and anything incomplete. Preview one case. Don't train yet.${goal && ` ${goal}`}`;
-    postJson("/api/datasets", { path })
-      .then((d) => setRecent(d.datasets ?? []))
-      .catch(() => {});
+    remember(path);
     if (active === NEW) {
       startExperiment(prompt, path);
       return;
@@ -596,10 +600,15 @@ function Studio({ remote }: { remote: boolean }) {
 
   // A request made outside the composer (the dataset picker, a menu of the right panel) is a turn of the
   // conversation like any other: the experiment's record keeps it, and a phone shows it go.
+  // The nonce makes the same text sent twice a second turn.
+  function inject(session: string, text: string) {
+    setUi((u) => patchSession(u, session, { inject: { text, nonce: (u[session]?.inject?.nonce ?? 0) + 1 } }));
+  }
+
   function ask(text: string) {
     setPane("chat");
     if (active === NEW) startExperiment(text);
-    else setUi((u) => patchSession(u, active, { inject: { text, nonce: (u[active]?.inject?.nonce ?? 0) + 1 } }));
+    else inject(active, text);
   }
 
   // The Chat composer sends the "read this file" turn itself; here we just record it in the
@@ -642,7 +651,7 @@ function Studio({ remote }: { remote: boolean }) {
         if (device !== undefined) setUi((u) => patchSession(u, id, { device }));
         setDraft("");
         setActive(id);
-        setUi((u) => patchSession(u, id, { inject: { text, nonce: (u[id]?.inject?.nonce ?? 0) + 1 } }));
+        inject(id, text);
       })
       .catch(() => {})
       .finally(() => {
@@ -653,9 +662,7 @@ function Studio({ remote }: { remote: boolean }) {
   function useApp(ref: string, dataset: string) {
     // Plain words: the assistant's skill names the tools, and this text is what the user reads in the chat.
     const text = `Use the app "${ref}" on my dataset at ${dataset}. Check the dataset fits what the app expects, then tell me what I can do with it: run it, score it against a reference, or fine-tune it.`;
-    postJson("/api/datasets", { path: dataset })
-      .then((d) => setRecent(d.datasets ?? []))
-      .catch(() => {});
+    remember(dataset);
     startExperiment(text, dataset);
   }
 
@@ -925,24 +932,13 @@ function Studio({ remote }: { remote: boolean }) {
                     )}
                     <span className="tname">{ui[s]?.title ?? s}</span>
                   </button>
-                  {/* The same menu the right click opens, for a finger and for whoever never right-clicks. */}
-                  <button
+                  <MoreButton
                     className="task-more"
-                    aria-label="Experiment actions"
-                    aria-haspopup="menu"
+                    label="Experiment actions"
                     aria-expanded={menu?.session === s}
                     title="Rename, bundle, export, delete"
-                    onClick={(e) => {
-                      const r = e.currentTarget.getBoundingClientRect();
-                      setMenu({ session: s, x: r.left, y: r.bottom + 4 });
-                    }}
-                  >
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-                      <circle cx="5" cy="12" r="1.7" />
-                      <circle cx="12" cy="12" r="1.7" />
-                      <circle cx="19" cy="12" r="1.7" />
-                    </svg>
-                  </button>
+                    onOpen={(e) => setMenu({ session: s, ...menuAt(e) })}
+                  />
                 </div>
               );
             })}

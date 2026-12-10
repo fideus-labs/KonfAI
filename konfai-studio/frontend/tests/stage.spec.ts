@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, test } from "@playwright/test";
-import { studioRoutes } from "./studio-fixtures";
+import { studioRoutes, mount } from "./studio-fixtures";
 
 test("a run stopped on purpose reads as stopped, and one that broke as failed", async ({ page }) => {
   let kind = "cancelled";
@@ -11,8 +11,7 @@ test("a run stopped on purpose reads as stopped, and one that broke as failed", 
     }),
   );
   const open = async () => {
-    await page.goto("/tests/harness.html");
-    await page.evaluate(() => (window as any).__mount("App"));
+    await mount(page, "App");
   };
 
   await open();

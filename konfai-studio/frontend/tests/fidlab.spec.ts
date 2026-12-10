@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, test } from "@playwright/test";
-import { studioRoutes } from "./studio-fixtures";
+import { studioRoutes, mount } from "./studio-fixtures";
 
 const steps = { request: true, protocol: true, noise: true, rounds: true, report: true, test: false };
 const summary = { name: "2026-12-01-lung", method: "reg@Preset", family: "lung", steps, stage: "report", rounds: 2, stopped: false };
@@ -36,8 +36,7 @@ test("an experiment shows its candidates against the noise floor, its pick, and 
     posted = route.request().postDataJSON();
     return route.fulfill({ json: { experiment: "2026-12-06-new", run: "01RUN" } });
   });
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("FidLab"));
+  await mount(page, "FidLab");
 
   await expect(page.locator(".lab-item")).toHaveCount(2);
   await expect(page.locator(".lab-head h2")).toHaveText("lung");
@@ -81,8 +80,7 @@ test("an experiment shows its candidates against the noise floor, its pick, and 
 
 test("with no checkout the page says how to connect one, and starts nothing", async ({ page }) => {
   await page.route("**/api/fidlab", (route) => route.fulfill({ json: { configured: false, experiments: [] } }));
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("FidLab"));
+  await mount(page, "FidLab");
   await expect(page.locator(".zoo-empty code")).toHaveText("KONFAI_STUDIO_FIDLAB");
   await expect(page.getByRole("button", { name: "New run" })).toHaveCount(0);
 });
@@ -91,11 +89,7 @@ test("FidLab and Scout open on a page of their own, and Studio links to them", a
   await studioRoutes(page);
   await page.route("**/api/fidlab", (route) => route.fulfill({ json: { configured: false, experiments: [] } }));
   await page.route("**/api/scout/reports?**", (route) => route.fulfill({ json: { reports: [] } }));
-  const open = async (address: string) => {
-    await page.goto("about:blank"); // a hash alone would not load the page again
-    await page.goto(`/tests/harness.html${address}`);
-    await page.evaluate(() => (window as any).__mount("App"));
-  };
+  const open = (address: string) => mount(page, "App", {}, address);
   await open("?app=fidlab");
   await expect(page.locator(".zoo.lab")).toBeVisible();
   await expect(page.locator(".titlebar")).toHaveCount(0); // no Studio around it
@@ -106,13 +100,9 @@ test("FidLab and Scout open on a page of their own, and Studio links to them", a
   await expect(page.locator(".scout")).toContainText("No inspection yet.");
   await expect(page.locator(".titlebar")).toHaveCount(0);
 
-  // Studio keeps the reports of its experiment in a tab, and links to both pages.
-  await open("#scout");
-  await expect(page.getByRole("button", { name: "Scout", pressed: true })).toBeVisible();
+  // Studio links to FidLab from its title bar.
+  await open("");
   await expect(page.getByRole("link", { name: "FidLab" })).toHaveAttribute("href", "?app=fidlab");
-  await expect(page.getByRole("link", { name: "On its own page" })).toHaveAttribute("href", "?app=scout&session=S");
-  await page.getByRole("button", { name: "Workspace" }).click(); // the link held the tab only until the user picked one
-  await expect(page.getByRole("button", { name: "Workspace", pressed: true })).toBeVisible();
 
   // Same tab, and Studio stays alive behind: what was typed is still there on the way back, by the link or by Back.
   const draft = page.locator("textarea").first();

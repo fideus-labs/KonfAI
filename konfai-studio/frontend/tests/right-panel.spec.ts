@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, test } from "@playwright/test";
 import { tinyNifti } from "./nifti";
-import { finishedRun, idleStream, studioRoutes } from "./studio-fixtures";
+import { finishedRun, idleStream, studioRoutes, mount } from "./studio-fixtures";
 
 const cases = [
   { endpoint: "previews", label: "model samples", run: "trial-a", kind: "train",
@@ -21,9 +21,8 @@ for (const scenario of cases) {
       requests += 1;
       return requests === 1 ? route.fulfill({ status: 503, body: "unavailable" }) : route.fulfill({ json: scenario.data });
     });
-    await page.goto("/tests/harness.html");
     const stream = idleStream([finishedRun("trial-a", scenario.kind), finishedRun("trial-b", "train")]);
-    await page.evaluate((stream) => (window as any).__mount("PanelProbe", { stream }), stream);
+    await mount(page, "PanelProbe", { stream });
     await page.getByRole("button", { name: scenario.run ? /trial-a/ : "Leaderboard", exact: !scenario.run }).click();
 
     const failure = page.getByRole("alert");
@@ -90,8 +89,7 @@ test("a Scout observation shows the blind second reader's own words", async ({ p
   await page.route("**/api/scout/report?**", (route) => route.fulfill({ json: { name: "demo", task: "segmentation",
     case: "c", image: null, truth_available: false, conclusion: null, observations: [observation], measurements: [],
     views: 0, views_meta: [], usage: null, budget: null, error: null, provider: null, mode: null, report_md: "" } }));
-  await page.goto("/tests/harness.html");
-  await page.evaluate((stream) => (window as any).__mount("PanelProbe", { stream }), idleStream());
+  await mount(page, "PanelProbe", { stream: idleStream() });
   await page.getByRole("button", { name: "Scout", exact: true }).click();
 
   await expect(page.locator(".second-reading")).toContainText("In v005 the boundary is continuous.");
@@ -145,9 +143,8 @@ test("the cases lead with the worst, and a menu on a case, a run or a file acts 
   await page.route("**/api/evaluations?**", (route) => route.fulfill({ json: { runs: [{ run: "trial-a", split: "TRAIN",
     metrics: [{ name: "Dice", direction: "max", mean: 0.6 }], cases: 2, case_metrics: ["Dice"],
     case_rows: [{ case: "good", values: { Dice: 0.9 } }, { case: "bad", values: { Dice: 0.3 } }] }] } }));
-  await page.goto("/tests/harness.html");
   const runs = [finishedRun("trial-a", "evaluation"), finishedRun("trial-a", "train")];
-  await page.evaluate((stream) => (window as any).__mount("PanelProbe", { stream }), idleStream(runs));
+  await mount(page, "PanelProbe", { stream: idleStream(runs) });
   const menu = page.getByRole("menu");
   const asked = page.locator("#asked");
 

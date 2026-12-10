@@ -5,7 +5,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { postJson } from "./api";
 import Field from "./Field";
-import { StepPath, ToStudio, plural, useTitle } from "./page";
+import { PageHead, StepPath, plural, useTitle } from "./page";
+import { QUESTION } from "./recorded.mjs";
 import { useJson } from "./useJson";
 
 type Step = "request" | "protocol" | "noise" | "rounds" | "report" | "test";
@@ -64,8 +65,7 @@ const signed = (v: number, digits = 1) => `${v > 0 ? "+" : ""}${v.toFixed(digits
 const hours = (seconds: number | undefined) => ((seconds ?? 0) / 3600).toFixed(1);
 // "2026-11-22-<subject>" is a day and a subject; a study ("bench-brain.llm.0") is its name alone.
 const dated = (name: string) => name.match(/^(\d{4}-\d{2}-\d{2})-(.+)$/);
-// A request's "- **Question**: ..." item, up to the next one.
-const question = (request?: string) => request?.match(/\*\*Question\*\*:\s*([\s\S]+?)(?=\n- \*\*|\n\n|$)/)?.[1];
+const question = (request?: string) => request?.match(QUESTION)?.[1];
 const ALL = Infinity; // the rounds shown: every one, but while they are replayed
 const PACE = 1500;
 
@@ -78,12 +78,10 @@ function mark(e: Summary): [string, string] {
 }
 
 function Path({ page, seen }: { page: Page; seen: number }) {
-  const detail: Record<Step, string> = {
+  const detail: Partial<Record<Step, string>> = {
     request: page.lever ? `Lever: ${page.lever}` : "The question, in plain words",
-    protocol: "Fixed before the first run",
     noise: Object.keys(page.noise).length ? plural(Object.keys(page.noise).length, "dataset") : "How much a rerun moves",
     rounds: [plural(page.rounds, "round"), page.tries.length && plural(page.tries.length, "candidate")].filter(Boolean).join(", "),
-    report: "What the rounds showed",
     test: page.submission?.verdict && seen === ALL ? mark(page)[0] : "Not read",
   };
   const state = (step: Step) => {
@@ -92,8 +90,8 @@ function Path({ page, seen }: { page: Page; seen: number }) {
     return page.steps[step] ? (step === page.stage && step !== "test" ? "at" : "done") : "todo";
   };
   const says = (step: Step) =>
-    state(step) === "live" ? `Round ${Math.max(1, seen)} of ${page.rounds}` : page.steps[step] || step === "test" ? detail[step] : "Not written";
-  return <StepPath big label="Where this experiment stands" steps={STEPS.map(([key, name]) => ({ key, name, state: state(key), detail: says(key) }))} />;
+    state(step) === "live" ? `Round ${Math.max(1, seen)} of ${page.rounds}` : page.steps[step] || step === "test" ? (detail[step] ?? AHEAD[step]) : "Not written";
+  return <StepPath big steps={STEPS.map(([key, name]) => ({ key, name, state: state(key), detail: says(key) }))} />;
 }
 
 // What a run does at each step, for someone about to start one.
@@ -500,18 +498,16 @@ export default function FidLab() {
   return (
     <main className="alone">
       <div className={`zoo lab${unset ? " unset" : ""}${experiments.length === 1 ? " single" : ""}`}>
-        <div className="zoo-head">
-          <ToStudio />
-          <span className="zoo-title">
-            FidLab {experiments.length > 1 && <span className="zoo-count">{experiments.length}</span>}
-          </span>
-          <span className="lab-tag">Experiments on FidOpt's development cases</span>
+        <PageHead
+          title={<>FidLab {experiments.length > 1 && <span className="zoo-count">{experiments.length}</span>}</>}
+          tag="Experiments on FidOpt's development cases"
+        >
           {!unset && (
             <button className="zoo-addbtn" aria-pressed={starting} onClick={() => setStarting(!starting)}>
               {starting ? "Back to the experiments" : "New run"}
             </button>
           )}
-        </div>
+        </PageHead>
         <div className="lab-body">
           <nav className="lab-list" aria-label="Experiments">
             {experiments.map((e) => {

@@ -3,13 +3,12 @@
 // A phone shows one pane at a time: the pane bar reaches the conversation, the workspace and the runs,
 // the composer stays in view, and nothing makes the page wider than the screen.
 import { expect, test } from "@playwright/test";
-import { studioRoutes } from "./studio-fixtures";
+import { studioRoutes, mount } from "./studio-fixtures";
 
 test("on a phone the shell is one column with a pane bar and no horizontal scroll", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await studioRoutes(page);
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("App"));
+  await mount(page, "App");
 
   const bar = page.getByRole("navigation", { name: "Panels" });
   await expect(bar).toBeVisible();
@@ -37,8 +36,7 @@ test("on a phone, hiding the terminal sheet keeps its shell", async ({ page }) =
     shellConnections += 1;
     socket.onMessage(() => undefined);
   });
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("App"));
+  await mount(page, "App");
 
   const bar = page.getByRole("navigation", { name: "Panels" });
   await bar.getByRole("button", { name: "Open the terminal" }).click();
@@ -61,8 +59,7 @@ test("on a phone, hiding the terminal sheet keeps its shell", async ({ page }) =
 
 test("a request made from a file's menu is a turn of the conversation", async ({ page }) => {
   await studioRoutes(page);
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("App"));
+  await mount(page, "App");
 
   await page.getByText("ct.nii.gz").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Inspect with Scout" }).click();
@@ -73,8 +70,7 @@ test("a link with ?ask= writes the request in a new experiment and sends nothing
   await studioRoutes(page);
   const posted: string[] = [];
   page.on("request", (r) => r.method() === "POST" && posted.push(r.url()));
-  await page.goto("/tests/harness.html?ask=Run%20HCedric%2FIMPACTSeg%3Acoarse-3d%20on%20my%20scan.");
-  await page.evaluate(() => (window as any).__mount("App"));
+  await mount(page, "App", {}, "?ask=Run%20HCedric%2FIMPACTSeg%3Acoarse-3d%20on%20my%20scan.");
 
   const composer = page.locator(".chat-stack textarea:visible");
   await expect(composer).toHaveValue("Run HCedric/IMPACTSeg:coarse-3d on my scan.");
@@ -96,8 +92,7 @@ test("on a phone, a volume's path in the conversation opens the viewer", async (
       },
     }),
   );
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("App"));
+  await mount(page, "App");
 
   const path = page.getByRole("button", { name: "/workspace/ct.nii.gz" });
   await expect(path).toBeVisible();

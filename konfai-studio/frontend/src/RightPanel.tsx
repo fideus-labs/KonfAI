@@ -8,10 +8,12 @@ const Viewer = lazyWithRetry(() => import("./Viewer"));
 const Scout = lazyWithRetry(() => import("./Scout"));
 import type { Control, JobStream, LiveStatus, Point, RunFeed, Series } from "./useJobStream";
 import type { Focus, PaneId } from "./Viewer";
-import { Menu, asks, menuAt, useEscapeToClose, type MenuItem } from "./Menu";
+import { Menu, MoreButton, asks, menuAt, useEscapeToClose, type MenuItem } from "./Menu";
 import { getJson, postJson } from "./api";
 import { useJson } from "./useJson";
 import { isRunning, jobState } from "./status";
+import { DotsIcon } from "./icons";
+import { VOLUME_FILE_RE } from "./recorded.mjs";
 
 // A render error in the feed must never blank the whole app: catch it, show a line, and retry when new
 // data arrives (resetKey changes on each stream update).
@@ -319,7 +321,7 @@ function EvaluationView({
   hideWhenEmpty: boolean;
   onHasData?: (has: boolean) => void;
   onOpenCase?: (run: string, caseName: string) => void;
-  onCaseMenu?: (e: React.MouseEvent, run: string, caseName: string) => void;
+  onCaseMenu: (e: React.MouseEvent, run: string, caseName: string) => void;
 }) {
   const [retry, setRetry] = useState(0);
   const { data, loading, error } = useJson<{ runs?: EvalRun[] }>(
@@ -398,7 +400,7 @@ function EvaluationView({
                           {shortMetric(m)}
                         </th>
                       ))}
-                      {onCaseMenu && <th />}
+                      <th />
                     </tr>
                   </thead>
                   <tbody>
@@ -407,7 +409,7 @@ function EvaluationView({
                         key={c.case}
                         className={onOpenCase ? "case-row" : undefined}
                         onClick={onOpenCase ? () => onOpenCase(r.run, c.case) : undefined}
-                        onContextMenu={onCaseMenu && ((e) => onCaseMenu(e, r.run, c.case))}
+                        onContextMenu={(e) => onCaseMenu(e, r.run, c.case)}
                         title={onOpenCase ? "Open this case's prediction" : c.case}
                       >
                         <td className="evcase" title={c.case}>
@@ -418,19 +420,9 @@ function EvaluationView({
                             {fmt(c.values[m])}
                           </td>
                         ))}
-                        {onCaseMenu && (
-                          <td className="row-more">
-                            <button
-                              aria-label={`Actions on ${c.case}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onCaseMenu(e, r.run, c.case);
-                              }}
-                            >
-                              ⋯
-                            </button>
-                          </td>
-                        )}
+                        <td className="row-more">
+                          <MoreButton label={`Actions on ${c.case}`} size={14} onOpen={(e) => onCaseMenu(e, r.run, c.case)} />
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -452,7 +444,6 @@ type ExpInfo = {
 };
 type Listing = { root: string; dirs: string[]; files: { name: string; size?: number }[] };
 
-export const VOLUME_FILE_RE = /\.(nii(\.gz)?|mha|mhd|nrrd)$/i;
 
 function fmtSize(b?: number): string {
   if (b == null) return "";
@@ -483,7 +474,7 @@ function DirNode({
   focusRel: string;
   refreshKey: number;
   onFile: (rel: string, abs: string) => void;
-  onMenu?: (e: React.MouseEvent, rel: string, abs: string) => void;
+  onMenu: (e: React.MouseEvent, rel: string, abs: string) => void;
 }) {
   const [open, setOpen] = useState(depth === 0);
   const [ls, setLs] = useState<Listing | null>(null);
@@ -535,24 +526,22 @@ function DirNode({
               className={sel === frel || focusRel === frel ? "trow file on" : volume ? "trow file vol" : "trow file"}
               style={{ paddingLeft: (depth + 1) * 14 }}
               onClick={() => onFile(frel, `${ls.root}/${frel}`)}
-              onContextMenu={onMenu && ((e) => onMenu(e, frel, `${ls.root}/${frel}`))}
+              onContextMenu={(e) => onMenu(e, frel, `${ls.root}/${frel}`)}
               title={volume ? `${frel}: click to open (or fill the compare pane when Compare is on)` : frel}
             >
               <span className="tf-name">{f.name}</span>
               <span className="tf-size">{fmtSize(f.size)}</span>
-              {onMenu && (
-                // For the pointer and for touch; the row's name stays its file, and its menu key opens the same menu.
-                <span
-                  className="row-more"
-                  aria-hidden="true"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onMenu(e, frel, `${ls.root}/${frel}`);
-                  }}
-                >
-                  ⋯
-                </span>
-              )}
+              {/* For the pointer and for touch; the row's name stays its file, and its menu key opens the same menu. */}
+              <span
+                className="row-more"
+                aria-hidden="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMenu(e, frel, `${ls.root}/${frel}`);
+                }}
+              >
+                <DotsIcon size={14} />
+              </span>
             </button>
           );
         })}
@@ -594,7 +583,7 @@ function ExperimentView({
   comparePath?: string | null;
   onComparePathChange?: (p: string) => void;
   onAsk?: (text: string) => void; // absent while the assistant works
-  onMenu?: (e: React.MouseEvent, items: MenuItem[]) => void;
+  onMenu: (e: React.MouseEvent, items: MenuItem[]) => void;
 }) {
   const [info, setInfo] = useState<ExpInfo | null>(null);
   const [refreshKey, setRefreshKey] = useState(0); // bumped to re-list open dirs (job writing files)
@@ -767,7 +756,7 @@ function ExperimentView({
 
   // What can be done to a file of the tree: what a click does, the pair for the viewer, what the assistant does.
   function fileMenu(e: React.MouseEvent, rel: string, abs: string) {
-    onMenu?.(e, [
+    onMenu(e, [
       { label: "Open", run: () => openFile(rel, abs) },
       ...(VOLUME_FILE_RE.test(rel)
         ? [
@@ -1570,24 +1559,6 @@ export default function RightPanel({
   onAsk?: (text: string) => void; // hand the assistant a request; absent while it works
 }) {
   const [tab, setTab] = useState<string>("config"); // "config" (Workspace) or a run name
-  // A link from outside (#scout) keeps the reports in front while the experiment comes back (its newest run,
-  // the volume it last showed, each of which brings its own tab), until the user touches the page.
-  const [linked, setLinked] = useState(location.hash === "#scout");
-  useEffect(() => {
-    // After every render: an effect of the same commit can set another tab and leave `tab` as it was.
-    if (linked && tab !== "scout") setTab("scout");
-  });
-  useEffect(() => {
-    if (!linked) return;
-    const done = () => setLinked(false);
-    const once = { once: true, capture: true };
-    addEventListener("pointerdown", done, once);
-    addEventListener("keydown", done, once);
-    return () => {
-      removeEventListener("pointerdown", done, once);
-      removeEventListener("keydown", done, once);
-    };
-  }, [linked]);
   // Run tabs closed by their ✕: a view choice, nothing on disk: they come back via the "+n closed"
   // chip, on reload, or by themselves when their run starts working again.
   const [hiddenTabs, setHiddenTabs] = useState<string[]>([]);
@@ -1836,27 +1807,19 @@ export default function RightPanel({
         {/* The experiment's views stay put (the leaderboard from two runs on, Scout from its first report); the
             runs, one tab each, scroll beside them. */}
         <div className="rtabs-views" role="group" aria-label="Views">
-          <button className={tab === "config" ? "rtab on" : "rtab"} aria-pressed={tab === "config"} onClick={() => show("config")}>
-            Workspace
-          </button>
-          {runNames.length >= 2 && (
-            <button
-              className={tab === "leaderboard" ? "rtab on" : "rtab"}
-              aria-pressed={tab === "leaderboard"}
-              onClick={() => show("leaderboard")}
-            >
-              Leaderboard
-            </button>
-          )}
-          {(hasScout || tab === "scout") && (
-            <button
-              className={tab === "scout" ? "rtab on" : "rtab"}
-              aria-pressed={tab === "scout"}
-              onClick={() => show("scout")}
-              title="KonfAI Scout's inspection reports"
-            >
-              Scout
-            </button>
+          {(
+            [
+              ["config", "Workspace", true, undefined],
+              ["leaderboard", "Leaderboard", runNames.length >= 2, undefined],
+              ["scout", "Scout", hasScout || tab === "scout", "KonfAI Scout's inspection reports"],
+            ] as const
+          ).map(
+            ([id, label, shown, title]) =>
+              shown && (
+                <button key={id} className={tab === id ? "rtab on" : "rtab"} aria-pressed={tab === id} onClick={() => show(id)} title={title}>
+                  {label}
+                </button>
+              ),
           )}
         </div>
         <div className="rtabs-runs" role="group" aria-label="Runs">

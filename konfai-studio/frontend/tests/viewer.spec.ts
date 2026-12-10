@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { expect, test } from "@playwright/test";
 import { tinyNifti } from "./nifti";
+import { mount } from "./studio-fixtures";
 
 test("a stale volume load neither replaces nor clears the newer selection", async ({ page }) => {
   // The first request is slow and fails; the second is fast and succeeds. NiiVue mutates its volume
@@ -15,8 +16,7 @@ test("a stale volume load neither replaces nor clears the newer selection", asyn
     }
     return route.fulfill({ status: 200, contentType: "application/gzip", body: volume });
   });
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("Viewer", { path: "/data/slow.nii.gz" }));
+  await mount(page, "Viewer", { path: "/data/slow.nii.gz" });
   await page.waitForTimeout(200);
   await page.evaluate(() => (window as any).__mount("Viewer", { path: "/data/fast.nii.gz" }));
 
@@ -31,8 +31,7 @@ test("a failed load says which file failed and shows no stale volume", async ({ 
   await page.route("**/files/volume**", (route) =>
     route.fulfill({ status: 200, contentType: "application/octet-stream", body: "not a volume" }),
   );
-  await page.goto("/tests/harness.html");
-  await page.evaluate(() => (window as any).__mount("Viewer", { path: "/data/missing.nii.gz" }));
+  await mount(page, "Viewer", { path: "/data/missing.nii.gz" });
 
   await expect(page.locator(".v-failed")).toContainText("missing.nii.gz", { timeout: 10_000 });
   await expect(page.locator(".v-dims")).toHaveCount(0);
@@ -46,9 +45,8 @@ test("a Go-to focus is dropped when another volume is picked before its own has 
     if (route.request().url().includes("slow")) await new Promise((r) => setTimeout(r, 1000));
     return route.fulfill({ status: 200, contentType: "application/gzip", body: volume });
   });
-  await page.goto("/tests/harness.html");
   const focus = { mm: [-2, -3, 4], nonce: 1, path: "/data/slow.nii.gz" };
-  await page.evaluate((focus) => (window as any).__mount("Viewer", { path: focus.path, focus }), focus);
+  await mount(page, "Viewer", { path: focus.path, focus });
   await page.waitForTimeout(200);
   await page.evaluate((focus) => (window as any).__mount("Viewer", { path: "/data/other.nii.gz", focus }), focus);
   await expect(page.locator(".v-dims")).not.toHaveText("", { timeout: 10_000 });
