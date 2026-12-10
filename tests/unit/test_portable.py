@@ -3768,6 +3768,32 @@ def test_the_networks_file_keeps_another_config_s_arguments_to_the_same_network(
     assert held["stages"] == [statistic(2), sam([0, 1], "r@d:SAM.safetensors")]
 
 
+def test_a_run_of_several_folded_stages_publishes_each_stage_s_defaults(tmp_path: Path, monkeypatch) -> None:
+    # KonfAI Edge completes each stage's arguments before it looks the run up, as it does a run of one.
+    pytest.importorskip("onnxruntime")  # a class folds where its graph exports and checks
+    from konfai.portable import _publishing, compile_pipeline
+
+    (tmp_path / "PlainRun.py").write_text(
+        "from konfai.data.transform import LocalityKind, Transform\n\n"
+        "class Scale(Transform):\n"
+        "    locality = LocalityKind.POINTWISE\n\n"
+        "    def __init__(self, factor: float = 2.0) -> None:\n"
+        "        super().__init__()\n"
+        "        self.factor = factor\n\n"
+        "    def __call__(self, name, tensor, cache_attribute):\n"
+        "        return tensor * self.factor\n\n"
+        "class Shift(Scale):\n"
+        "    def __init__(self, offset: float = 1.0) -> None:\n"
+        "        super().__init__(offset)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    fold = {"op": "onnx", "model": "post.onnx", "channels": 1, "dtype": "float32"}
+    with _publishing() as (published, declared):
+        compile_pipeline({"PlainRun:Scale": {}, "PlainRun:Shift": {}}, fold_out=lambda *_: fold, extension=True)
+    assert [entry["frozen"]["class"] for entry in published] == [["PlainRun:Scale", "PlainRun:Shift"]]
+    assert declared == {"PlainRun:Scale": {"factor": 2.0}, "PlainRun:Shift": {"offset": 1.0}}
+
+
 def test_a_class_of_the_app_s_extension_is_published_by_its_defaults_alone() -> None:
     # The extension describes the step of its class to KonfAI Edge; what konfai binds the class with stays published.
     from konfai.portable import _publish, _publishing

@@ -2005,10 +2005,12 @@ def compile_pipeline(
             step = cast(FoldOut, fold_out)(list(pending), list(steps))
             # A run of one stage is published under it; one of several under the list of them, which KonfAI Edge reads
             # once it folds several, and which names the graph it writes.
+            classes = [name for name, _ in run]
+            defaults = [declared_defaults(cast(type, _stage_class(name))) for name in classes]
             if len(run) == 1:
-                _publish(*run[0], step, declared_defaults(cast(type, _stage_class(run[0][0]))))
+                _publish(classes[0], run[0][1], step, defaults[0])
             else:
-                _publish([name for name, _ in run], [params for _, params in run], step)
+                _publish(classes, [params for _, params in run], step, defaults)
             steps.append(step)
             pending.clear()
             run.clear()
@@ -3723,18 +3725,22 @@ def _publish(
     classpath: str | list[str],
     params: Any,
     step: dict[str, Any],
-    defaults: dict[str, Any] | None = None,
+    defaults: dict[str, Any] | list[dict[str, Any]] | None = None,
 ) -> None:
     """Record, while a compile is open (`_published`), a step it made by running the app's code: KonfAI Edge, which
     runs none, reads it from the networks file under the class and the arguments that made it, ``params`` as konfai
-    binds them; and ``defaults``, the arguments the stage's class declares a default for, which a config leaves out
-    and konfai binds. A class of the app's extension's is recorded by its defaults alone: the extension describes its
-    step to KonfAI Edge itself (konfai-edge-ext's ``description``)."""
+    binds them; and ``defaults``, the arguments the stage's class declares a default for (each stage's, for a run of
+    several), which a config leaves out and konfai binds. A class of the app's extension's is recorded by its defaults
+    alone: the extension describes its step to KonfAI Edge itself (konfai-edge-ext's ``description``)."""
     if (open_ := _published.get()) is None:
         return
     published, declared = open_
-    if defaults:
-        declared.setdefault(cast(str, classpath), defaults)
+    stated = (
+        zip(classpath, cast(list, defaults), strict=True) if isinstance(classpath, list) else [(classpath, defaults)]
+    )
+    for name, given in stated:
+        if given:
+            declared.setdefault(name, cast(dict[str, Any], given))
     if step.get("op") == "extension":
         return
 
