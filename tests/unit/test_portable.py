@@ -2223,6 +2223,48 @@ def test_a_nested_group_named_as_the_models_mean_is_refused_by_the_bundle_export
     }
     with pytest.raises(ConfigError, match="group 'model' a nested model builds is named as a buffer"):
         refuse_groups_named_as_buffers(config, "Predictor", ["model"], ["model_0", "model_1"], [[]])
+    # nor take the prefix an evaluation's graphs, written beside the prediction's, take
+    with pytest.raises(ConfigError, match="'evaluation_Output_seg'"):
+        refuse_groups_named_as_buffers(config, "Predictor", ["evaluation_Output_seg"], ["model"], [[]])
+
+
+def test_a_per_copy_op_is_refused_where_each_model_undoes_a_crop_before_it() -> None:
+    # konfai unnormalizes the models' average, then undoes the Crop, writing its border; each model undoing it first
+    # would unnormalize that border too. An argmax of a border of zeros is zero either way.
+    preprocessing = [{"op": "crop", "id": "Crop", "shape": [4, 4, 4], "fill": 0}]
+    unnormalize = {"op": "unnormalize", "min_value": 0.0, "max_value": 2.0}
+
+    def models(first: dict) -> list[dict]:
+        post = [first, {"op": "inverse", "of": "Crop"}]
+        manifest = {**_one_model()[0]["manifest"], "preprocessing": preprocessing, "postprocessing": post}
+        return [{"id": name, "manifest": manifest} for name in ("a", "b")]
+
+    with pytest.raises(ConfigError, match="'unnormalize' runs on the models' average before konfai undoes"):
+        assemble_program(models(unnormalize), reduce="mean", per_copy=1, fold_models=True)
+    assemble_program(models({"op": "argmax", "dim": 0}), reduce="mean", per_copy=1, fold_models=True)
+
+
+def test_declared_defaults_read_the_constructor_and_keep_what_json_holds() -> None:
+    from konfai.portable import declared_defaults
+
+    class Forwarding(type):
+        def __call__(cls, *args, **kwargs):
+            return super().__call__(*args, **kwargs)
+
+    class Model(metaclass=Forwarding):
+        def __init__(self, iterations: int = 300, value: float = float("nan")) -> None:
+            pass
+
+    assert declared_defaults(Model) == {"iterations": 300}
+
+
+def test_a_field_with_no_reference_keeps_the_dtype_it_is_handed() -> None:
+    # With no reference the run takes a stored field alone, which it hands on as it is.
+    from konfai.portable import _dtype_after
+
+    cast = {"op": "cast", "dtype": "float64"}
+    assert _dtype_after([cast, {"op": "transform_to_field", "transforms": {}}], None) == "float64"
+    assert _dtype_after([cast, {"op": "transform_to_field", "transforms": {}, "reference": {}}], None) is None
 
 
 def test_models_folded_first_into_one_copy_keep_their_members() -> None:

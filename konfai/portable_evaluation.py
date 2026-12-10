@@ -34,6 +34,7 @@ from typing import Any, cast
 
 from konfai.portable import (
     _CHAIN_OPS,
+    EVALUATION_GRAPHS,
     _admitted,
     _budget_bytes,
     _built,
@@ -422,8 +423,9 @@ def _inference(
             )
         # One artifact per nested configuration: a group whose chain runs two apps names the second after the first.
         taken = {entry["id"] for entry in nested.values()}
-        # Its graph lands beside the prediction's, whose names none of an evaluation's takes.
-        names = (f"evaluation_{group_dest}", *(f"evaluation_{group_dest}_{i}" for i in range(2, len(taken) + 2)))
+        # Its graph lands beside the prediction's, none of which takes this prefix.
+        prefix = f"{EVALUATION_GRAPHS}{group_dest}"
+        names = (prefix, *(f"{prefix}_{i}" for i in range(2, len(taken) + 2)))
         nested[key] = nested_exporter(next(name for name in names if name not in taken), params, out)
     step = {"model": nested[key]["id"], "manifest": nested[key]["manifest"]}
     step |= {"per_channel": True} if clean(params.get("per_channel")) else {}
