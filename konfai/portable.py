@@ -3598,6 +3598,10 @@ def compile_output(
     ``output`` the config output whose chains the program runs (``None``: the default, the only one). The
     konfai-apps bundle export reads it too, so a bundle carries the program a PREDICTION program does."""
     masks = mask_specs(config, root, output) if aux else []
+    # the bundle export's too, whose models are named by their checkpoints: a group this output's masks read
+    _refuse_a_group_named_as_a_buffer(
+        {spec["group"] for spec in masks}, _program_buffers(config, root, {output: ids}, passes)
+    )
     models, written, per_copy = export_checkpoints(
         config,
         root,
@@ -4078,7 +4082,7 @@ def _nested_models(
     outputs: list[str],
     nested_exporter: Callable[[str, dict[str, Any], Path], dict[str, Any]] | None,
     out_dir: Path,
-    taken: Collection[str],
+    taken: set[str],
 ) -> dict[str, dict[str, Any]]:
     """The nested models a ``Mask`` of one of ``outputs`` reads, exported into ``out_dir``, each with the ops
     that build its buffer. They are read before anything is exported, so a chain the program cannot run is
@@ -4098,13 +4102,7 @@ def _nested_models(
             f" model its input buffer, the case's group '{first}'.",
             _or_konfai("Build the group from the input group", _PREDICT),
         )
-    # A nested model's buffer is named by its group, which a model's or the program's own must not be: a model's, the
-    # case's, the fold's, the tail's (``t0``), or one the program derives (``<buffer>__<n>``).
-    if clash := next((name for name in groups if name in taken or "__" in name or re.fullmatch(r"t\d+", name)), None):
-        raise ConfigError(
-            f"the group '{clash}' a nested model builds is named as a buffer of the program.",
-            _or_konfai("Rename the group", _PREDICT),
-        )
+    _refuse_a_group_named_as_a_buffer(groups, taken)
     nested = {}
     for name, group in groups.items():
         made = nested_exporter(name, group["inference"], out_dir)
@@ -4113,7 +4111,17 @@ def _nested_models(
     return nested
 
 
-def _head_models(heads: Collection[str], count: int) -> dict[str, list[str]]:
+def _refuse_a_group_named_as_a_buffer(aux: Iterable[str], taken: set[str]) -> None:
+    """A nested model's buffer is named by its group, which a buffer the program ``taken`` names must not be, nor
+    the tail's (``t0``) or one the program derives (``<buffer>__<n>``)."""
+    if clash := next((name for name in aux if name in taken or "__" in name or re.fullmatch(r"t\d+", name)), None):
+        raise ConfigError(
+            f"the group '{clash}' a nested model builds is named as a buffer of the program.",
+            _or_konfai("Rename the group", _PREDICT),
+        )
+
+
+def _head_models(heads: Collection[str], count: int) -> dict[str | None, list[str]]:
     """The model ids of each of ``heads``, one per checkpoint of ``count``: ``model`` for one head of one."""
     return {
         head: [f"{prefix}model"] if count == 1 else [f"{prefix}model_{at}" for at in range(count)]
@@ -4123,7 +4131,7 @@ def _head_models(heads: Collection[str], count: int) -> dict[str, list[str]]:
 
 
 def _program_buffers(
-    config: dict[str, Any], root: str, named: dict[str, list[str]], passes: list[list[dict[str, Any]]]
+    config: dict[str, Any], root: str, named: dict[str | None, list[str]], passes: list[list[dict[str, Any]]]
 ) -> set[str]:
     """The buffers the programs of the heads ``named`` (each head's model ids) write under a name: every model's, the
     case's, the fold's, the stack's, and the one model several run as where they are averaged on each patch
