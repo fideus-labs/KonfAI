@@ -202,22 +202,6 @@ def layer_weights(specs: list[ModelSpec]) -> list[float]:
     return weights
 
 
-def receptive_patches(specs: list[ModelSpec], models: list[ImpactFeatureModel]) -> list[int]:
-    """Each model's patch in a sampled Jacobian run, its receptive field (elastix's PatchSize), on which it runs
-    around every drawn point; refused before the run when one cannot be sized."""
-    patches = []
-    for spec, model in zip(specs, models, strict=True):
-        try:
-            patches.append(model.receptive_field)
-        except MeasureError as error:
-            raise ValueError(
-                f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field around each "
-                f"drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1 without"
-                " --samples, which draws the points itself."
-            ) from error
-    return patches
-
-
 def check_models(specs: list[ModelSpec], engine: str, dense: bool) -> None:
     """Refuse, before anything runs, what no engine can do with these models, and what this one cannot:
     ``dense`` says whether the engine compares whole feature maps (LNCC) or points drawn at random."""
@@ -250,11 +234,22 @@ def check_models(specs: list[ModelSpec], engine: str, dense: bool) -> None:
 
 
 def drawn_patches(specs: list[ModelSpec], models: list[ImpactFeatureModel], mode: str, engine: str) -> list[int]:
-    """Each model's patch when ``engine`` draws its points at random: its receptive field in Jacobian mode, none in
-    Static mode (the maps read at the points). Refuses first what a draw cannot score (an LNCC, a field that cannot be
-    sized)."""
+    """Each model's patch when ``engine`` draws its points at random (elastix's PatchSize): in Jacobian mode its
+    receptive field, on which it runs around every drawn point; none in Static mode (the maps read at the points).
+    Refuses first what a draw cannot score: an LNCC, a patch that cannot be sized."""
     check_models(specs, engine, dense=False)
-    return receptive_patches(specs, models) if mode == "Jacobian" else []
+    if mode != "Jacobian":
+        return []
+    patches = []
+    for spec, model in zip(specs, models, strict=True):
+        try:
+            patches.append(model.receptive_field)
+        except MeasureError as error:
+            raise ValueError(
+                f"{engine}: mode Jacobian runs '{spec.ref}' on the patch of its receptive field around each drawn "
+                f"point, which cannot be sized: {error.args[0]} Use mode Static, which reads the maps at the points."
+            ) from error
+    return patches
 
 
 def level_models(models: dict[str, ModelSpec], levels: dict, count: int, engine: str) -> list[list[ModelSpec]]:
