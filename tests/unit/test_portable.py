@@ -3753,7 +3753,11 @@ def test_two_checkpoints_published_under_one_name_are_refused_before_a_graph_is_
     from konfai.portable import compile_prediction
 
     with pytest.raises(ConfigError, match="published under one name"):
-        compile_prediction(tmp_path / "Prediction.yml", [tmp_path / "A/best.pt", tmp_path / "B/best.pt"])
+        compile_prediction(
+            tmp_path / "Prediction.yml",
+            [tmp_path / "A/best.pt", tmp_path / "B/best.pt"],
+            output=tmp_path / "prediction.json",
+        )
 
 
 def test_the_networks_file_keeps_another_config_s_arguments_to_the_same_network(tmp_path: Path) -> None:
