@@ -19,7 +19,7 @@
 .bar-in {
   display: flex; align-items: center; gap: 18px; height: 56px; padding: 10px 14px 10px 16px;
   background: rgba(13, 18, 27, 0.78); border: 1px solid var(--line-2); border-radius: 16px;
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.035) inset, 0 12px 40px -20px rgba(0, 0, 0, 0.8);
 }
 .bar .brand img { display: block; height: 26px; width: auto; }
@@ -72,7 +72,7 @@
 .hero.home > :nth-child(7) { animation-delay: .35s; }
 /* the second half of the headline in the family's hues, drifting slowly */
 .hero h1 em { font-style: normal; background: linear-gradient(90deg, var(--k-sage-ink), var(--k-teal-ink), var(--k-violet-ink), var(--k-sage-ink)) 0 0 / 300% 100%;
-  -webkit-background-clip: text; background-clip: text; color: transparent; animation: k-hues 12s linear infinite; }
+  background-clip: text; color: transparent; animation: k-hues 12s linear infinite; }
 @keyframes k-hues { to { background-position: 300% 0; } }
 
 .copy-btn { font: 500 11px var(--sans); letter-spacing: .04em; color: var(--muted); padding: 3px 8px; border-radius: 6px; background: var(--card-2); }
@@ -88,7 +88,7 @@
 .hero .ctas { display: flex; gap: 10px; justify-content: center; margin: 30px 0 22px; flex-wrap: wrap; }
 /* ---- the doors into the applications: each opens the tool itself when it can, its page when it cannot ---- */
 .tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; max-width: calc(var(--max) - 48px); margin: 8px auto 0; text-align: left; } /* as wide as the bar above */
-.tool { padding: 18px 18px 16px; gap: 6px; background: color-mix(in srgb, var(--k-night-2) 82%, transparent); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.tool { padding: 18px 18px 16px; gap: 6px; background: color-mix(in srgb, var(--k-night-2) 82%, transparent); backdrop-filter: blur(10px); }
 .tool b { display: flex; align-items: center; gap: 8px; height: 30px; font: 600 19px/1 var(--display); letter-spacing: -0.015em; }
 .tool b img { display: block; width: auto; height: 26px; }
 .tool b img[src*="scout"] { height: 40px; margin-block: -5px; } /* its mark stands beside the words: taller, so the words keep their size */
@@ -340,7 +340,7 @@ svg.viz { display: block; width: 100%; }
 .slot span, .slot b { position: relative; border: 1px solid var(--line-2); background: var(--k-night); }
 .slot span { padding: 6px 10px; border-radius: var(--k-r-pill); font: 500 11px/1 var(--mono); color: var(--muted); }
 .slot b { display: grid; place-items: center; align-self: stretch; padding: 8px 10px; width: min(100%, 250px); border-color: var(--k-hue); border-radius: 12px; background: color-mix(in srgb, var(--k-hue) 12%, var(--k-night)); }
-.slot small { position: absolute; top: 8px; left: 10px; font: 500 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--k-hue-ink); }
+.slot small { position: absolute; top: 8px; left: 10px; }
 .slot i { grid-area: 1 / 1; font: 500 14px/1 var(--mono); color: var(--ink); opacity: 0; }
 .slot i:first-of-type { opacity: 1; }
 @media (prefers-reduced-motion: no-preference) {
@@ -398,7 +398,6 @@ svg.viz { display: block; width: 100%; }
 @media (max-width: 980px) { .viz.flow { grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 10px; } .flow li + li::before { content: none; } }
 .viz.ship { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); align-items: center; gap: 28px; height: auto; }
 .pack { display: grid; gap: 7px; padding: 14px; border: 1px solid var(--k-hue); border-radius: 12px; background: color-mix(in srgb, var(--k-hue) 12%, var(--k-night)); }
-.pack small { font: 500 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--k-hue-ink); }
 .pack b { font: 500 13px/1.3 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
 .pack span, .targets code { font: 12px/1.3 var(--mono); color: var(--muted); }
 .pack code { margin-top: 4px; padding-top: 9px; border-top: 1px solid color-mix(in srgb, var(--k-hue) 40%, transparent); font: 500 12px/1.3 var(--mono); color: var(--k-hue-ink); } /* the command that packs it */
@@ -478,7 +477,7 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 .walk span > i { width: 100%; aspect-ratio: 1; border-radius: 4px; background: var(--features) calc(var(--s) / 7 * 100%) 0 / 800% 200%; }
 .walk::after, .walk input { position: absolute; top: 0; left: 0; height: calc(12.5cqw + 18px); } /* a stop: a picture as wide as it, less the padding, and its label */
 .walk::after { content: ""; box-sizing: border-box; width: 12.5%; box-shadow: 0 0 18px -6px var(--k-hue); border: 1.5px solid var(--k-hue-ink); border-radius: 7px; background: color-mix(in srgb, var(--k-hue) 14%, transparent); translate: calc(var(--i) * 100%); transition: translate var(--k-dur-2) var(--k-ease); pointer-events: none; }
-.walk input, .valley input { width: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; -webkit-appearance: none; appearance: none; } /* the picture is the slider; a vertical swipe still scrolls the page */
+.walk input, .valley input { width: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; appearance: none; } /* the picture is the slider; a vertical swipe still scrolls the page */
 .walk input::-webkit-slider-thumb { -webkit-appearance: none; width: 12.5cqw; height: 100%; } /* a thumb as wide as a stop: a click on a stop is its layer */
 .walk input::-moz-range-thumb { width: 12.5cqw; border: 0; }
 .walk:has(input:focus-visible)::after, .valley:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
@@ -596,7 +595,7 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 }
 .strip { display: flex; justify-content: safe center; gap: 22px; margin-top: -48px; overflow-x: auto; padding-block: 2px; }
 .strip p { display: grid; grid-auto-flow: column; grid-template-rows: auto auto; justify-content: start; gap: 7px 8px; margin: 0; }
-.strip span { white-space: nowrap; font: 11px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--k-hue-ink); }
+.strip span { white-space: nowrap; }
 .strip button { grid-row: 2; width: 108px; padding: 0; border-radius: 7px; overflow: hidden; cursor: pointer; border: 1px solid var(--line-2); background: var(--k-night); opacity: 0.75; transition: opacity var(--k-dur), border-color var(--k-dur); }
 .strip button:hover { opacity: 1; }
 .strip button[aria-current="true"] { opacity: 1; border-color: var(--k-hue); outline: 1px solid var(--k-hue); }

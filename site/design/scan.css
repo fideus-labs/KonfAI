@@ -14,7 +14,7 @@
 .scan:has(input:focus-visible) i::after { outline: 2px solid var(--k-hue-ink); outline-offset: 4px; }
 /* an app without a picture: its name, in the colours of its structures */
 .scan i.word { aspect-ratio: auto; width: 86cqw; height: 70cqh; }
-.word span { display: grid; place-items: center; font: 700 clamp(24px, 130cqw / var(--n), 84px) / 1.1 var(--k-display); letter-spacing: -0.03em; text-align: center; overflow-wrap: anywhere; color: transparent; background: linear-gradient(90deg, var(--tones, var(--k-hue-ink), var(--k-hue))) text; -webkit-background-clip: text; background-clip: text; }
+.word span { display: grid; place-items: center; font: 700 clamp(24px, 130cqw / var(--n), 84px) / 1.1 var(--k-display); letter-spacing: -0.03em; text-align: center; overflow-wrap: anywhere; color: transparent; background: linear-gradient(90deg, var(--tones, var(--k-hue-ink), var(--k-hue))) text; background-clip: text; }
 /* a whole body lies on the scanner's couch: it passes, and the plane stays in the middle */
 .couch { mask-image: linear-gradient(90deg, transparent, #000 10% 90%, transparent); }
 .couch i { inset: 0 auto 0 50%; height: 80cqh; translate: calc(var(--x) * -1) 0; }

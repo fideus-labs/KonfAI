@@ -43,10 +43,10 @@
   <div class="stage">
     <figure class="screen"></figure>
     <form>
-      <fieldset class="app"><legend>App</legend><div class="opts"></div><small></small></fieldset>
-      <fieldset class="inputs"><legend>Your image</legend><div></div></fieldset>
-      <fieldset class="preset" hidden><legend>Preset</legend><div class="opts"></div><small></small></fieldset>
-      <fieldset class="then" hidden><legend>After the run</legend><div class="opts"></div><small></small></fieldset>
+      <fieldset class="app"><legend class="k-kicker">App</legend><div class="opts"></div><small></small></fieldset>
+      <fieldset class="inputs"><legend class="k-kicker">Your image</legend><div></div></fieldset>
+      <fieldset class="preset" hidden><legend class="k-kicker">Preset</legend><div class="opts"></div><small></small></fieldset>
+      <fieldset class="then" hidden><legend class="k-kicker">After the run</legend><div class="opts"></div><small></small></fieldset>
       <div class="run"><button type="button" class="k-btn" disabled>Run in this tab<small>Soon</small></button><button type="button" class="k-btn fill">Copy the command</button></div>
     </form>
   </div>
@@ -64,7 +64,7 @@
     <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
   </div>
 </footer>
-<script src="landing.js" defer></script>
+<script type="module" src="landing.js"></script>
 <script type="module">import { mountVolumeHero } from "./design/volume-hero.js"; mountVolumeHero(document.getElementById("volume"));</script>
 </body>
 </html>
