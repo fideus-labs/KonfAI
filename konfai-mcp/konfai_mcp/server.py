@@ -57,6 +57,10 @@ except ImportError as exc:  # pragma: no cover - depends on optional install
         "KonfAI MCP requires 'fastmcp'. Install the MCP server with: pip install -e ./konfai-mcp"
     ) from exc
 
+from konfai.utils.live_control import answered as control_answered
+from konfai.utils.live_control import parse_answer
+from konfai.utils.live_control import request as control_request
+
 from . import LOOPBACK_HOSTS, _env_flag
 from .capabilities import describe_config_schema as _describe_config_schema
 from .capabilities import describe_konfai_capabilities as _describe_konfai_capabilities
@@ -73,7 +77,6 @@ from .guide import (
     SOLVE_TASK_PROMPT,
     TOOL_DESCRIPTIONS,
 )
-from .live_parse import parse_live_control
 from .metrics_service import top_level_metrics
 from .runner import discard_scratch_configs
 from .runner import run_api_in_subprocess as _run_api_in_subprocess
@@ -3470,28 +3473,18 @@ def _tool_request_validation(
     }
 
 
-def _sent_revision(control_path: Path) -> int:
-    """The revision of the last request written to ``control_path``, 0 when it holds none."""
-    try:
-        return int(json.loads(control_path.read_text(encoding="utf-8"))["revision"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return 0
-
-
 def _live_control_state(job: Job, runtime_log: Path) -> dict[str, Any]:
-    """What the trainer of ``job`` answered to its live requests, one entry per ``Live control`` line of its log, and
-    the request of this job it has not answered."""
+    """What the trainers of this run answered to its live requests, one entry per answer line of its log, and the
+    request no trainer has answered yet."""
     answers: list[dict[str, Any]] = []
     try:
         with open(runtime_log, encoding="utf-8", errors="replace") as log:
-            answers = [told for line in log if (told := parse_live_control(line)) is not None]
+            answers = [told for line in log if (told := parse_answer(line)) is not None]
     except OSError:
         pass
     control_path = runtime_log.parent / "control.json"
-    sent = _sent_revision(control_path)
-    # A request older than the job was sent to an earlier run of this name: this one does not take it.
-    ours = sent > 0 and control_path.stat().st_mtime >= job.created_at
-    waiting = sent if ours and sent > max((told["revision"] for told in answers), default=0) else None
+    sent = control_request(control_path).get("revision", 0)
+    waiting = sent if sent > control_answered(control_path) else None
     running = job.status in ACTIVE_JOB_STATES
     if waiting is None:
         detail = "Every request was answered." if answers else "No request was sent to this run."
@@ -3513,11 +3506,11 @@ def _tool_set_live_tunables(
     nothing to change read what its trainer answered to the requests so far."""
     job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job("train")
     runtime_log = SESSION.job_runtime_log_path(job) if job is not None and job.kind == "train" else None
-    request = {
-        key: value
-        for key, value in (("lr", lr), ("it_validation", it_validation), ("stop_after_epoch", stop_after_epoch or None))
-        if value is not None
+    request: dict[str, Any] = {
+        key: value for key, value in (("lr", lr), ("it_validation", it_validation)) if value is not None
     }
+    if stop_after_epoch:
+        request["stop_after_epoch"] = True
     next_actions = ["control_training", "read_live_metrics", "get_job_status"]
     if job is None or runtime_log is None:
         return {"ok": False, "detail": "No training job with a run directory yet."}
@@ -3527,11 +3520,11 @@ def _tool_set_live_tunables(
         return {"ok": False, "detail": "No running training job to tune."}
     control_path = WORKSPACE_LAYOUT.resolve_workspace_relative_path(str(runtime_log.parent / "control.json"))
     control_path.parent.mkdir(parents=True, exist_ok=True)
-    if _live_control_state(job, runtime_log)["waiting"] is not None:
-        # the trainer reads the last request only: one it has not read yet travels on in this one
-        pending = json.loads(control_path.read_text(encoding="utf-8"))
-        request = {**{key: value for key, value in pending.items() if key not in ("revision", "source")}, **request}
-    revision = _sent_revision(control_path) + 1
+    pending = control_request(control_path)
+    revision = pending.get("revision", 0) + 1
+    if revision - 1 > control_answered(control_path):
+        # the trainer reads the last request only: one it has not answered yet travels on in this one
+        request = {key: value for key, value in pending.items() if key not in ("revision", "source")} | request
     tmp = control_path.with_name(f".{control_path.name}.{uuid.uuid4().hex}.tmp")  # atomic write, like the job store
     sent = {"revision": revision, "source": [source, _isoformat(time.time())], **request}
     tmp.write_text(json.dumps(sent, indent=2), encoding="utf-8")

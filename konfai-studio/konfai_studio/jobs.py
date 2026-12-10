@@ -18,10 +18,10 @@ from typing import Any, NamedTuple
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
+from konfai.utils.live_control import parse_answer
 from konfai_mcp.experiment_state import job_diagnosis
 from konfai_mcp.live_parse import (
     parse_host_stats,
-    parse_live_control,
     parse_live_metric_line,
     parse_live_progress,
     progress_label,
@@ -311,7 +311,7 @@ def _runtime_events(line: str, run: str, kind: str, step: int) -> tuple[list[dic
     (per-model values + learning rate + host memory/CPU), a ``progress`` for a metric-less phase
     (caching, plain inference), or a ``control`` for the trainer's answer to a live request. Returns
     (events, new step). The step is a per-run counter."""
-    told = parse_live_control(line)
+    told = parse_answer(line)
     if told is not None:
         event = {"type": "control", "run": run, "kind": kind, **told}
         with suppress(TypeError, ValueError):  # a change is dated by its request, when the line says it

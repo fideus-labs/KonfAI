@@ -59,7 +59,7 @@ from konfai.utils import vram
 from konfai.utils.clock import SweepClock, startup_clock
 from konfai.utils.config import apply_config, config, snapshot, strict_config
 from konfai.utils.errors import ConfigError, KonfAIWarning, TrainerError
-from konfai.utils.live_control import LiveControl, answer, sender
+from konfai.utils.live_control import LiveControl
 from konfai.utils.runtime import (
     DataLog,
     DistributedObject,
@@ -566,6 +566,9 @@ class _Trainer:
                     self._save_epoch_boundary()
                 if self.early_stopping.is_stopped() or self.epoch + 1 >= self.epochs:  # epochs: a live request
                     break
+        # a request this run did not reach is answered, so that a RESUME does not take it
+        if self.global_rank == 0 and (pending := self._live_control.take()) is not None:
+            tqdm.tqdm.write(self._live_control.answer(self.it, [], "the run ended before its next poll", pending))
 
     def _replay_limits(self) -> list[str]:
         limits = []
@@ -882,10 +885,10 @@ class _Trainer:
         except (TypeError, ValueError) as error:  # a request no rank can read changes nothing on any of them
             refusal = str(error)
         if self.global_rank == 0:
-            revision, source = self._live_control.revision, sender(pending)
-            tqdm.tqdm.write(answer(revision, self.it, applied, refusal, *(source or [])))
+            tqdm.tqdm.write(self._live_control.answer(self.it, applied, refusal, pending))
             if applied:
-                cause = {"revision": revision} | ({"source": source} if source else {})
+                source = pending.get("source")
+                cause = {"revision": self._live_control.revision} | ({"source": source} if source else {})
                 self._interventions.extend(change | cause for change in applied)
                 self._record_interventions()
 

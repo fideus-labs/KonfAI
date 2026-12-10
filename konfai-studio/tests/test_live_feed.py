@@ -760,7 +760,7 @@ def test_the_trainers_answer_to_a_live_request_reaches_the_feed_in_the_order_of_
     """The page marks a change where the curves stood when it took effect: the answer is one event of the feed,
     between the values logged before it and those logged after. It is dated by its request, not by the log's last
     write as a value is: a run opened after it ended shows when each change was sent."""
-    from konfai.utils.live_control import answer
+    from konfai.utils.live_control import LiveControl
 
     session = tmp_path / "sessions" / "exp"
     log = session / "Statistics" / "MR2CT" / "log_0.txt"
@@ -770,9 +770,11 @@ def test_the_trainers_answer_to_a_live_request_reaches_the_feed_in_the_order_of_
         "Memory (16.41G (13.30 %)):  50% {step}/4 [00:15<00:10, 10.27s/it]\n"
     )
     change = {"key": "lr", "from": 0.001, "to": 0.0005}
+    live = LiveControl(log.parent / "control.json")
+    live.revision = 3
     log.write_text(
         value.format(lr="0.001000", step=1)
-        + answer(3, 20, [change], who="studio-panel", when="2026-12-06T16:21:27+01:00")
+        + live.answer(20, [change], None, {"source": ["studio-panel", "2026-12-06T16:21:27+01:00"]})
         + "\n"
         + value.format(lr="0.000500", step=2),
         encoding="utf-8",

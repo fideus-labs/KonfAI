@@ -32,6 +32,7 @@ from konfai.metric.schedulers import PolyLRScheduler
 from konfai.network.network import Network
 from konfai.trainer import EarlyStopping, EarlyStoppingBase, Trainer, _Trainer
 from konfai.utils.errors import ConfigError, TrainerError
+from konfai.utils.live_control import parse_answer
 from konfai.utils.runtime import State
 from torch import nn
 from torch.optim.swa_utils import AveragedModel
@@ -736,10 +737,11 @@ def test_a_live_request_is_answered_in_the_log_applied_refused_or_unchanged(
     trainer._live_control.revision = 3
     trainer._apply_live_tunables({"stop_after_epoch": True})  # the only epoch is already the last
 
-    assert capsys.readouterr().out.splitlines() == [
-        "[KonfAI] Live control #1 from studio-panel (2026-12-06T16:21:27+01:00) at iteration 40: it_validation 1 -> 5",
-        "[KonfAI] Live control #2 at iteration 40: refused, lr must be positive, not 0.0",
-        "[KonfAI] Live control #3 at iteration 40: nothing to change",
+    told = [parse_answer(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(t["revision"], t["source"], t["sent"], t["changes"], t["refused"]) for t in told] == [
+        (1, *sent, [{"key": "it_validation", "from": 1, "to": 5}], None),
+        (2, None, None, [], "lr must be positive, not 0.0"),
+        (3, None, None, [], None),  # nothing to change
     ]
     assert trainer.it_validation == 5
     # The record names the request that caused the change and who sent it.

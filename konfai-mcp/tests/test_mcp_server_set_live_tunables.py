@@ -27,6 +27,7 @@ from typing import Any, cast
 
 import fastmcp
 import pytest
+from konfai.utils.live_control import LiveControl
 from mcp_test_helpers import create_segmentation_dataset, resource_to_text, wait_for_live_metric, yaml_dump
 from ruamel.yaml import YAML
 
@@ -88,11 +89,11 @@ def test_set_live_tunables_writes_a_revisioned_control_file(
             assert sent == {"revision": 1, "lr": 1e-4, "it_validation": 5}
 
             # The trainer answers a request in its log: a call with nothing to change reads what it did.
+            trainer = LiveControl(run_dir / "control.json")
+            pending = trainer.take() | {"source": ["assistant", "2026-12-06T16:21:27+01:00"]}
+            changes = [{"key": "lr", "from": 0.001, "to": 0.0001}, {"key": "it_validation", "from": 100, "to": 5}]
             (run_dir / "log_0.txt").write_text(
-                "Training : 4%| 20/500\n"
-                "[KonfAI] Live control #1 from assistant (2026-12-06T16:21:27+01:00) at iteration 20: "
-                "lr 0.001 -> 0.0001; it_validation 100 -> 5\n",
-                encoding="utf-8",
+                "Training : 4%| 20/500\n" + trainer.answer(20, changes, None, pending) + "\n", encoding="utf-8"
             )
             state = (await client.call_tool("control_training", {})).structured_content
             assert state["waiting"] is None
