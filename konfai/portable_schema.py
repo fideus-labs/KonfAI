@@ -106,10 +106,10 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     # An evaluation's points (a fiducial file's) pushed through the case's stored transforms.
     "transform_points": ({"transforms": _ref("stored_transforms")}, ["transforms"]),
     # An evaluation's case transform as a displacement field: a stored field as it is, any other transform sampled on
-    # the reference's grid.
+    # the reference's grid, refused by the run without one.
     "transform_to_field": (
         {"transforms": _ref("stored_transforms"), "reference": _ref("reference")},
-        ["transforms", "reference"],
+        ["transforms"],
     ),
     # resample false: permuted and flipped onto the nearest axes, an oblique case left oblique. orientation: where
     # each array axis points, in x, y, z order; RAS when absent.

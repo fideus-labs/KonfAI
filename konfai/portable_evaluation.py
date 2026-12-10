@@ -140,6 +140,8 @@ def _transform_to_field(_group_dest: str, params: dict[str, Any], datasets: list
 
     stage = TransformToField(**{key: clean(value) for key, value in (params or {}).items()})
     stored = _stored({"transforms": {stage.group: False}}, datasets)
+    if stage.reference_group is None:  # a stored field needs none; a transform without a grid is refused by the run
+        return {"op": "transform_to_field", **stored}
     reference = _reference({"reference_group": stage.reference_group}, "{case}", datasets)
     return {"op": "transform_to_field", **stored, "reference": reference}
 
@@ -420,7 +422,8 @@ def _inference(
             )
         # One artifact per nested configuration: a group whose chain runs two apps names the second after the first.
         taken = {entry["id"] for entry in nested.values()}
-        names = (group_dest, *(f"{group_dest}_{i}" for i in range(2, len(taken) + 2)))
+        # Its graph lands beside the prediction's, whose names none of an evaluation's takes.
+        names = (f"evaluation_{group_dest}", *(f"evaluation_{group_dest}_{i}" for i in range(2, len(taken) + 2)))
         nested[key] = nested_exporter(next(name for name in names if name not in taken), params, out)
     step = {"model": nested[key]["id"], "manifest": nested[key]["manifest"]}
     step |= {"per_channel": True} if clean(params.get("per_channel")) else {}

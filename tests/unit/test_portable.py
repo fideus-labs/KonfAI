@@ -2206,9 +2206,9 @@ def test_the_mean_is_a_buffer_exactly_where_the_models_are_averaged_on_each_patc
 
 
 def test_a_nested_group_named_as_the_models_mean_is_refused_by_the_bundle_export_too(tmp_path: Path) -> None:
-    # The bundle export names its models by their checkpoints and compiles one output directly: the mean of model_0
-    # and model_1 is 'model', which the group a Mask of that output reads must not be either.
-    from konfai.portable import compile_output
+    # The bundle export names its models by their checkpoints, so the mean of model_0 and model_1 is 'model', which
+    # the group a Mask reads must not be either: checked before the export writes any graph.
+    from konfai.portable import refuse_groups_named_as_buffers
 
     inference = {"konfai_apps.transforms:KonfAIInference": {"repo_id": "R/S", "model_name": "body"}}
     built = {"is_input": False, "transforms": inference}
@@ -2221,11 +2221,8 @@ def test_a_nested_group_named_as_the_models_mean_is_refused_by_the_bundle_export
             "combine": "Mean",
         }
     }
-    checkpoints: list[Path | None] = [tmp_path / "model_0.safetensors", tmp_path / "model_1.safetensors"]
     with pytest.raises(ConfigError, match="group 'model' a nested model builds is named as a buffer"):
-        compile_output(
-            config, "Predictor", checkpoints, tmp_path, ["model_0", "model_1"], passes=[[]], aux={"model": {}}
-        )
+        refuse_groups_named_as_buffers(config, "Predictor", ["model"], ["model_0", "model_1"], [[]])
 
 
 def test_models_folded_first_into_one_copy_keep_their_members() -> None:

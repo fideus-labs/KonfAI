@@ -2375,7 +2375,7 @@ class TransformToField(Transform):
     entry, which only a field holds as an image.
     """
 
-    def __init__(self, group: str = "Volume_0", reference_group: str = "Reference_0") -> None:
+    def __init__(self, group: str = "Volume_0", reference_group: str | None = "Reference_0") -> None:
         super().__init__()
         self.group = group
         self.reference_group = reference_group
@@ -2399,14 +2399,15 @@ class TransformToField(Transform):
         return None if is_displacement_entry(*dataset.get_infos(self.group, name)) else dataset
 
     def _grid(self, name: str) -> tuple[list[int], Attribute]:
-        reference = self.dataset_holding(self.reference_group, name)
-        if reference is None:
+        group = self.reference_group
+        reference = None if group is None else self.dataset_holding(group, name)
+        if group is None or reference is None:
             raise TransformError(
                 f"The transform of case '{name}' has no grid of its own (an affine, a B-spline): it is measured where"
                 f" it applies, and '{self.reference_group}' holds no image for it.",
                 "Give the fixed image beside the transform (--gt FIXED).",
             )
-        return reference.get_infos(self.reference_group, name)
+        return reference.get_infos(group, name)
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         del group_src, cache_attribute
