@@ -117,25 +117,14 @@ def _native_byteorder(array: np.ndarray) -> np.ndarray:
     return array.astype(_native_dtype(array.dtype), copy=False)
 
 
-# NGFF 0.6 carries image geometry and typed displacement fields in standard transformations.
+# A field store is the RFC-5 field image a ``displacements`` transformation names, and declares none itself: a
+# multiscales transformation has one end at the intrinsic system, which holds the component axis. That axis, typed
+# ``displacement``, makes the store a field whose components follow the spatial axes (dz, dy, dx) in their units;
+# KonfAI holds ITK's (dx, dy, dz) in millimetres, converted at this backend's read/write boundary.
 _DISPLACEMENT_AXIS_TYPE = "displacement"
 
-# Every field store holds its components in the spec's order, the output axes' (dz, dy, dx for a zyx
-# store); KonfAI's own convention is ITK's (dx, dy, dz) in memory, and the two meet only at this
-# backend's read/write boundary. An axis-aligned grid is additionally declared a ``displacements``
-# transformation mapping the physical coordinate system onto itself through the level-0 array, which
-# makes it applicable by a spec reader; a rotated grid cannot be declared (RFC-5 maps a field to
-# space by scale and translation alone) and keeps the typed axis, a standard grid transformation
-# and the marker below. A typed store carrying neither the entry nor the marker is refused by name.
+#: The spatial coordinate system an affine store maps onto itself.
 _PHYSICAL_CS = "physical"
-_FIELD_COMPONENTS_KEY = "field_components"
-_FIELD_COMPONENTS = "output-axes"
-# A field's vectors are lengths, stated in the unit its spatial axes declare, like its grid: KonfAI's
-# millimetres are converted at this same boundary, component by component. The marker tells such a
-# store from one written before (KonfAI 1.8.6 up to this fix), whose vectors stayed in millimetres
-# whatever the axes declared, and which is therefore read at its numbers.
-_FIELD_VALUES_KEY = "field_values"
-_FIELD_VALUES = "axis-units"
 
 _RFC5_VERSION = "0.6"
 _DEFAULT_VERSION = "0.6"
@@ -302,35 +291,9 @@ def _has_displacement_axis(image: Any) -> bool:
     return (image.axes_types or {}).get("c") == _DISPLACEMENT_AXIS_TYPE
 
 
-def _component_flip(store_path: str) -> bool:
-    """Whether the store holds its components in the spec's order, to flip back to ITK's on read.
-
-    Marked by the ``displacements`` entry when the grid could be declared, by the sidecar's
-    ``field_components`` when it could not; a store carrying neither is refused rather than read.
-    """
-    if not _ngff_zarr_available():
-        return False
-    multiscales = _multiscales(store_path)
-    if any(entry.type == "displacements" for entry in multiscales.metadata.coordinateTransformations or []):
-        return True
-    root = (multiscales.root_attributes or {}).get(_KONFAI_ATTR_KEY) or {}
-    if root.get(_FIELD_COMPONENTS_KEY) == _FIELD_COMPONENTS:
-        return True
-    if _has_displacement_axis(multiscales.images[0]):
-        raise DatasetManagerError(
-            f"'{store_path}' types its component axis but declares no component order: a"
-            " displacement field written by KonfAI < 1.8.3, whose components are ITK-ordered.",
-            "Rewrite it from its source transform with KonfAI >= 1.8.3, or read it with the release that wrote it.",
-        )
-    return False
-
-
-def _field_value_factors(store_path: str, image: Any) -> np.ndarray | None:
-    """Millimetres per stored unit of each ITK-ordered component (dx, dy[, dz]) of a field whose
-    vectors are in its axes' unit, ``None`` when nothing is to be converted."""
-    root = (_multiscales(store_path).root_attributes or {}).get(_KONFAI_ATTR_KEY) or {}
-    if root.get(_FIELD_VALUES_KEY) != _FIELD_VALUES:
-        return None
+def _field_value_factors(image: Any) -> np.ndarray | None:
+    """Millimetres per stored unit of each ITK-ordered component (dx, dy[, dz]) of a field, ``None``
+    when nothing is to be converted."""
     units = _axis_units(image)
     dims = [str(axis).lower() for axis in image.dims]
     factors = np.asarray([millimetres_per_unit(units.get(axis)) or 1.0 for axis in ("x", "y", "z") if axis in dims])
@@ -821,13 +784,13 @@ def read_ome_zarr_data_slice(
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Read a KonfAI channel-first ``C[Z]YX`` patch from an OME-Zarr store (lazy).
 
-    A conformant displacement store holds its components in RFC-5 order; the channel selection is
-    remapped and the patch flipped back, so every caller receives ITK's (dx, dy, dz).
+    A displacement store holds its components in RFC-5 order; the channel selection is remapped and
+    the patch flipped back, so every caller receives ITK's (dx, dy, dz).
     """
     image = _load_image(str(store_path), level)
     dims = [str(axis).lower() for axis in image.dims]
     canonical_shape = _canonical_shape(dims, image.data.shape)
-    flipped = _component_flip(str(store_path))
+    flipped = is_displacement_field(store_path)
     if flipped:
         start, stop, step = slices[0].indices(canonical_shape[0])
         components = (start, stop)  # ITK-side, (dx, dy, dz)
@@ -844,7 +807,7 @@ def read_ome_zarr_data_slice(
     elif flipped:
         # Contiguous, not a reversed view: torch.from_numpy refuses a negative stride.
         patch = np.ascontiguousarray(patch[::-1])
-        factors = _field_value_factors(str(store_path), image)
+        factors = _field_value_factors(image)
         if factors is not None:
             # Into KonfAI's millimetres, as ome_zarr_attributes does for the grid.
             start, stop = components
@@ -1071,50 +1034,8 @@ def _write_skeleton(store_path: str | Path, multiscales: Any, version: str, **kw
             filesystem.put_file(str(file), uri.join(target, file.relative_to(local).as_posix()))
 
 
-def _grid_is_axis_aligned(attributes: dict[str, Any] | None) -> bool:
-    """Whether the field's grid carries no rotation.
-
-    RFC-5 maps a field's array to space by scale and translation alone, so only an axis-aligned grid
-    can be declared a ``displacements`` transformation; an oriented one keeps the label-only layout,
-    its grid rotation in a standard transformation. Read through :class:`Attribute`, the LATEST
-    ``Direction`` is the grid the store describes.
-    """
-    from konfai.utils.dataset.attribute import Attribute
-
-    record = Attribute(attributes or {})
-    if "Direction" not in record:
-        return True
-    flat = record.get_np_array("Direction")
-    side = round(len(flat) ** 0.5)
-    return side * side == len(flat) and bool(np.array_equal(flat.reshape(side, side), np.eye(side)))
-
-
-def _declare_displacements_transform(multiscales: Any, units: dict[str, str]) -> None:
-    """Mark the store as an RFC-5 ``displacements`` transformation, in place.
-
-    A spatial ``physical`` coordinate system, and a ``displacements`` entry mapping it onto itself
-    through the level-0 array. The components must then follow the output axes' order, and are
-    lengths in that system's units: the grid's, stated here too.
-    """
-    from ngff_zarr.v06.zarr_metadata import Axis, CoordinateSystem, CoordinateSystemIdentifier, Displacements
-
-    spatial: list[SupportedDims] = [dim for dim in multiscales.images[0].dims if dim in _SPATIAL]
-    physical = CoordinateSystem(
-        name=_PHYSICAL_CS, axes=[Axis(name=name, type="space", unit=cast(Any, units.get(name))) for name in spatial]
-    )
-    reference = CoordinateSystemIdentifier(name=_PHYSICAL_CS)
-    entry = Displacements(
-        input=reference, output=reference, path=multiscales.metadata.datasets[0].path, interpolation="linear"
-    )
-    multiscales.metadata = dataclasses.replace(
-        multiscales.metadata,
-        coordinateSystems=[*multiscales.metadata.coordinateSystems, physical],
-        coordinateTransformations=[*(multiscales.metadata.coordinateTransformations or []), entry],
-    )
-
-
 class _ComponentFlippedWriter:
-    """The level-0 array of a conformant displacement store, taking ITK-ordered components.
+    """The level-0 array of a displacement store, taking ITK-ordered components.
 
     Every producer in KonfAI hands fields in ITK's component order (dx, dy, dz); the store holds the
     spec's (dz, dy, dx). A value of lower rank than the array (a scalar fill) has no component
@@ -1232,7 +1153,6 @@ def create_ome_zarr_store(
         chunks = [min(shape[0], max(1, CHUNK_TARGET_BYTES // max(1, tile_bytes))), *spatial_chunks]
     chunks = tuple(chunks)
 
-    axis_aligned_field = displacement_field and _grid_is_axis_aligned(attributes)
     data = dask.array.zeros(tuple(shape), dtype=np.dtype(dtype), chunks=chunks)
     image = ngff_zarr.to_ngff_image(data, dims=dims, scale=scale, translation=translation, axes_units=units)
     version = _DEFAULT_VERSION
@@ -1241,21 +1161,8 @@ def create_ome_zarr_store(
         image.axes_types = {"c": _DISPLACEMENT_AXIS_TYPE}
         version = _RFC5_VERSION
     multiscales = ngff_zarr.to_multiscales(image, scale_factors=[], chunks=chunks, cache=False)
-    if not axis_aligned_field:
-        declare_geometry(multiscales, attributes)
-    stored_attributes = private_record(attributes)
-    if displacement_field:
-        # One layout for every field: components in the spec's order, marked so nothing guesses.
-        if axis_aligned_field:
-            _declare_displacements_transform(multiscales, units)
-        multiscales.root_attributes = {
-            _KONFAI_ATTR_KEY: {
-                "attributes": stored_attributes,
-                _FIELD_COMPONENTS_KEY: _FIELD_COMPONENTS,
-                _FIELD_VALUES_KEY: _FIELD_VALUES,
-            }
-        }
-    elif stored_attributes:
+    declare_geometry(multiscales, attributes)
+    if stored_attributes := private_record(attributes):
         multiscales.root_attributes = {_KONFAI_ATTR_KEY: {"attributes": stored_attributes}}
     compression = {} if displacement_field else {"compressor": _COMPRESSOR}
     _write_skeleton(store_path, multiscales, version, **compression)
@@ -1333,7 +1240,7 @@ def append_ome_zarr_levels(
         _vote_levels(derived, levels)
     derived.root_attributes = multiscales.root_attributes
     if multiscales.metadata.coordinateTransformations:
-        # A conformant field keeps its ``displacements`` entry through the append: it names level 0.
+        # The grid's standard transformation leaves the intrinsic system, which every level maps to.
         metadata = cast("MetadataV06", derived.metadata)  # to_multiscales builds v06 metadata
         declared = {system.name for system in metadata.coordinateSystems}
         derived.metadata = dataclasses.replace(

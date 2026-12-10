@@ -102,21 +102,15 @@ def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
     n = len(xyz)
     metadata = multiscales.metadata
     intrinsic = getattr(metadata, "intrinsic_coordinate_system", None)
-    is_field = intrinsic is not None and any(a.type == "displacement" for a in intrinsic.axes)
-    declared = list(metadata.coordinateTransformations or [])
-    transforms = [
-        t
-        for t in declared
-        if not (is_field and t.type == "displacements" and t.input is not None and t.input == t.output)
-    ]
+    transforms = list(metadata.coordinateTransformations or [])
     matrix, offset = np.eye(n), np.zeros(n)
     units = {k: v for k, v in (image.axes_units or {}).items() if v}
     orientations = {k: v for k, v in (image.axes_orientations or {}).items() if v}
     recorded = Attribute((multiscales.root_attributes or {}).get("konfai", {}).get("attributes", {}))
     # A store written before the standard transformations declared none and kept its grid in the private
-    # record; one written since declares its grid (or, an axis-aligned field, its ``displacements`` entry) and
-    # keeps there only the rungs beneath the grid, so whatever geometry it records is history, not the grid.
-    if not declared and any(key in recorded for key in ("Origin", "Spacing", "Direction")):
+    # record; one written since declares its grid and keeps there only the rungs beneath the grid, so whatever
+    # geometry it records is history, not the grid.
+    if not transforms and any(key in recorded for key in ("Origin", "Spacing", "Direction")):
         raise DatasetManagerError(
             "This OME-Zarr store keeps geometry in private KonfAI attributes.",
             "Rewrite it with RFC-5 coordinate transformations before reading it.",
