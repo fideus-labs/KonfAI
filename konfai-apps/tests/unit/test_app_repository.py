@@ -1727,7 +1727,8 @@ def test_export_app_keeps_to_the_checkpoints_asked(tmp_path: Path) -> None:
     for name in ("fold_0.safetensors", "fold_1.safetensors", "fold.v2.pt"):
         (prediction.parent / name).write_text("weights", encoding="utf-8")
 
-    for asked, kept in ((["fold_0"], {"fold_0.safetensors"}), (["fold.v2.safetensors"], {"fold.v2.pt"})):
+    cases = ((["fold_0"], {"fold_0.safetensors"}), (["./fold_1"], {"fold_1.safetensors"}))
+    for asked, kept in (*cases, (["fold.v2.safetensors"], {"fold.v2.pt"})):
         dest = tmp_path / "exported" / asked[0]
         repo.export_app(dest, checkpoints=asked)
         assert {path.name for path in dest.iterdir() if path.suffix in (".safetensors", ".pt")} == kept

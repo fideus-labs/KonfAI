@@ -1436,7 +1436,7 @@ class LocalAppRepository(AppRepositoryInfo):
             def stem(name: str) -> str:
                 return next((name.removesuffix(suffix) for suffix in WEIGHTS if name.endswith(suffix)), name)
 
-            named = {stem(name) for name in checkpoints}
+            named = {stem(Path(name).name) for name in checkpoints}  # as _bundle_checkpoint reads it: ./fold_0
             filenames = [f for f in filenames if _fetched_with_the_app(f) or (f.endswith(WEIGHTS) and stem(f) in named)]
         path.mkdir(parents=True, exist_ok=True)
         root = path.resolve()

@@ -464,10 +464,11 @@ def _held(dataset: Any, group: str, chain: Any) -> tuple[int, int, int | None]:
     channels, rank, members = _first_case(dataset, group)
     for name, params in chain_items(chain):
         if base_name(name) == "TransformToField":
-            reference = TransformToField(**{key: clean(value) for key, value in (params or {}).items()}).reference_group
-            if reference is None or ((entry := _first_entry(dataset, group)) and is_displacement_entry(*entry)):
-                return channels, rank, members
-            return channels, _first_case(dataset, reference)[1], members
+            stage = TransformToField(**{key: clean(value) for key, value in (params or {}).items()})
+            grid = stage.reference_group
+            if grid is None or ((entry := _first_entry(dataset, stage.group)) and is_displacement_entry(*entry)):
+                grid = stage.group
+            return channels, _first_case(dataset, grid)[1], members
     return channels, rank, members
 
 

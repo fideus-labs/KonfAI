@@ -4019,7 +4019,8 @@ def write_networks(output: Path, program: dict[str, Any], update: dict[str, Any]
     # Written beside it, then swapped in: a write cut short leaves the file the last compile wrote.
     staging = owned_destination(path).with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        staging.write_text(json.dumps(held | update | {"stages": stages, "defaults": defaults}, indent=1))
+        with staging.open("x") as stream:  # created here, never a path already there (a planted link)
+            stream.write(json.dumps(held | update | {"stages": stages, "defaults": defaults}, indent=1))
         os.replace(staging, path)
     finally:
         staging.unlink(missing_ok=True)
