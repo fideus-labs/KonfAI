@@ -677,6 +677,39 @@ def test_samples_set_the_share_of_cells_every_iteration_draws_over_the_preset_s_
 
 
 @pytest.mark.slow  # the engine loads ITK's modules
+def test_samples_refuse_a_fixed_mask_that_fills_no_cell_before_any_stage(tmp_path: Path) -> None:
+    # Static mode scores the cells of the control grid half in the fixed mask: a mask of one voxel holds none, which
+    # itk-impact refuses after the coarse stage as a mask with no voxel. The draw's count refuses it first, never
+    # drawing among the whole grid's cells.
+    import itk
+    from impact_reg_konfai import impact_reg as reg
+    from impact_reg_konfai.native import write_twin
+    from konfai.utils.dataset import Dataset
+    from konfai.utils.errors import ConfigError
+
+    if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
+        convexadam._fine_registration_type().New(), "SetRegionSize"
+    ):
+        pytest.skip("itk-impact 0.2 is not installed")
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="L1")}
+    engine = _net(tmp_path, models=models, iterations=2, stages=["fine"])["Registration"]._engine
+    _voxelwise(engine)
+    fixed = _ct_phantom() + 1000.0
+    twins = _twins(tmp_path, fixed, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0)
+    mask = sitk.Image(fixed.GetSize(), sitk.sitkUInt8)
+    mask.CopyInformation(fixed)
+    mask[10, 10, 10] = 1
+    sitk.WriteImage(mask, str(tmp_path / "FixedMask.mha"))
+    path, _, backend = reg._stage_group(
+        tmp_path / "stage", "FixedMask", {"P000": tmp_path / "FixedMask.mha"}
+    ).rpartition(":")
+    fixed_mask = write_twin(Dataset(path, backend), "FixedMask", "P000", tmp_path / "FixedMask.h5", dtype="uint8")
+
+    with pytest.raises(ConfigError, match="fills no cell of the fine stage's control grid"):
+        engine.refine_by_regions(*twins, fixed_mask, None, -1, 16, tmp_path / "DVF.mha", samples=10)
+
+
+@pytest.mark.slow  # the engine loads ITK's modules
 def test_boxes_whose_halo_spans_the_image_grow_to_it(tmp_path: Path) -> None:
     # A receptive field of 61 voxels: a box of 16 already reads a 40^3 image whole, which one box then reads once; on
     # a large image a larger box would read more, and the boxes keep their side.
