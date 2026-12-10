@@ -116,7 +116,7 @@ git switch -c fix/short-description
 ```
 
 Use a Conventional Commit message such as `fix(config): improve YAML validation errors`. A commit an agent
-writes ends with its co-author trailer, as `AGENTS.md` describes. The `commit-msg` hook validates
+writes carries its co-author trailer, as `AGENTS.md` describes. The `commit-msg` hook validates
 the Conventional Commit structure.
 
 Before pushing, run `pixi run format`, `pixi run check`, and `pre-commit run --all-files`. Push the feature branch,
