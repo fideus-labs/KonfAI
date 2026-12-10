@@ -769,7 +769,7 @@ def test_sam_perceptual_names_its_graph_after_the_network_it_loads(tmp_path: Pat
     import konfai.portable_evaluation as portable_evaluation
     from konfai.metric.measure import impact
 
-    snapshot = "/cache/models--x/snapshots/abc123"
+    snapshot = "/cache/models--VBoussot--ImpactSynth/snapshots/abc123"
     monkeypatch.setattr(impact, "_download_model", lambda _criterion, _repo_id, filename: f"{snapshot}/{filename}")
     written: list[Path] = []
     monkeypatch.setattr(portable_evaluation, "export_sam_perceptual", lambda _model, _tile, path: written.append(path))

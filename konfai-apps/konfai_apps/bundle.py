@@ -39,12 +39,14 @@ from konfai.portable import (
     compile_output,
     config_environment,
     pinned,
+    published_checkpoint,
     tta_passes,
     warn_unportable_keys,
 )
 from konfai.utils.utils import owned_destination
 
 from .errors import AppMetadataError
+from .presets import split_preset
 
 REQUIRED_APP_JSON_KEYS = ["display_name", "description", "short_description", "tta", "mc_dropout"]
 
@@ -176,11 +178,6 @@ def _check_file_layout(files: dict[str, Any]) -> None:
                 raise AppMetadataError(f"Bundle paths collide: {parent.as_posix()!r} is both a file and a directory.")
 
 
-def _published(name: str) -> str:
-    """The bundle filename of a checkpoint: a ``.pt`` is published as ``.safetensors`` weights."""
-    return name.removesuffix(".pt") + ".safetensors" if name.endswith(".pt") else name
-
-
 def _konfai_scalar_globals() -> list[Any]:
     """The non-tensor types a KonfAI run pickles into its checkpoint (epoch counters as numpy scalars, config
     floats as ruamel scalars): let through the weights-only unpickler, which holds no code of its own."""
@@ -261,7 +258,7 @@ def assemble_bundle(
         raise AppMetadataError(f"app.json is missing required keys: {', '.join(missing)}")
 
     # A run's .pt is published as weights only (.safetensors), under its own stem.
-    checkpoint_names = [_published(Path(c).name) for c in checkpoints]
+    checkpoint_names = [published_checkpoint(Path(c).name) for c in checkpoints]
     config_names = [Path(c).name for c in configs]
     for kind, names in (("checkpoints", checkpoint_names), ("configs", config_names)):
         colliding = sorted({item for item in names if names.count(item) > 1})
@@ -270,7 +267,7 @@ def assemble_bundle(
                 f"Two {kind} would land under the same bundle filename {colliding} and overwrite each other. "
                 "Rename them (fold0_best.pt, fold1_best.pt) before packaging."
             )
-    declared = [_published(str(m)) for m in metadata.get("models", [])]
+    declared = [published_checkpoint(str(m)) for m in metadata.get("models", [])]
     if declared and sorted(declared) != sorted(checkpoint_names):
         raise AppMetadataError(
             f"app.json 'models' {declared} does not match the provided checkpoints {checkpoint_names}",
@@ -582,7 +579,8 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
             "runtime supports a single-checkpoint nested model (a mask/condition producer) only.",
         )
 
-    app = KonfAIApp(f"{inference['repo_id']}:{inference['model_name']}", True, False)
+    ref = f"{inference['repo_id']}:{inference['model_name']}"
+    app = KonfAIApp(ref, True, False)
     with tempfile.TemporaryDirectory() as tmp:
         # Materialise the whole bundle, checkpoints included, under its real filenames (the HF cache stores blobs
         # under content hashes, but the config's bundle-relative classpaths need the real names): download_app
@@ -593,7 +591,7 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
         from konfai_apps.app_repository import WEIGHTS
 
         name = Path(nested_checkpoints[0]).name
-        weights = _published(name) if name.endswith(WEIGHTS) else f"{name}.safetensors"
+        weights = published_checkpoint(name) if name.endswith(WEIGHTS) else f"{name}.safetensors"
         if not (nested_dir / weights).is_file():
             raise AppMetadataError(
                 f"nested model '{group_name}': {inference['repo_id']}:{inference['model_name']} publishes no"
@@ -616,7 +614,8 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
     return {
         "id": group_name,
         "manifest": manifest,
-        "checkpoint": pinned(repo, f"{inference['model_name']}/{weights}", downloaded[weights]),
+        # under the app's own folder, as KonfAIApp resolves `ref`: its preset ('#fast') only configures it
+        "checkpoint": pinned(repo, f"{split_preset(ref)[0].rpartition(':')[2]}/{weights}", downloaded[weights]),
     }
 
 
@@ -719,7 +718,7 @@ def _bundle_checkpoint(bundle: Path, name: str) -> Path:
     if path.exists():
         return path
     if path.name.endswith(WEIGHTS):
-        return bundle / _published(path.name)
+        return bundle / published_checkpoint(path.name)
     candidates = [path.with_name(path.name + suffix) for suffix in WEIGHTS]
     return next((candidate for candidate in candidates if candidate.exists()), candidates[0])
 

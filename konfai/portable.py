@@ -85,13 +85,25 @@ def pinned(repo_id: str, path: str, downloaded: str | Path) -> str:
     """``path`` of the Hugging Face repository ``repo_id`` at the commit its file ``downloaded``, read from the cache's
     snapshot, was read at: how a program names a checkpoint another repository publishes, ``<repo>@<commit>:<path>``,
     so a runtime reads the very weights the program was compiled with."""
-    parts = Path(downloaded).parts
-    if "snapshots" not in parts:
+    from huggingface_hub.file_download import repo_folder_name
+
+    # <cache>/models--<owner>--<name>/snapshots/<commit>/<path>: the commit is the folder ``path`` lies in, whatever
+    # the cache's own folders and the repository's are named
+    parts, inner = Path(downloaded).parts, Path(path).parts
+    at = len(parts) - len(inner) - 1
+    folder = repo_folder_name(repo_id=repo_id, repo_type="model")
+    if at < 2 or parts[at + 1 :] != inner or parts[at - 2 : at] != (folder, "snapshots"):
         raise ConfigError(
-            f"'{downloaded}' of '{repo_id}' was not read from the Hugging Face cache: no commit names it.",
+            f"'{downloaded}' is not '{path}' of '{repo_id}' read from the Hugging Face cache: no commit names it.",
             f"Read {repo_id} from the Hub, which a program pins it at.",
         )
-    return f"{repo_id}@{parts[parts.index('snapshots') + 1]}:{path}"
+    return f"{repo_id}@{parts[at]}:{path}"
+
+
+def published_checkpoint(name: str) -> str:
+    """The file an app publishes its checkpoint ``name`` as, beside its app.json: a run's ``.pt`` as ``.safetensors``
+    weights, any other as it is named."""
+    return name.removesuffix(".pt") + ".safetensors" if name.endswith(".pt") else name
 
 
 def clean(value: Any) -> Any:
@@ -3865,6 +3877,12 @@ def compile_prediction(
     root = "Predictor"
     output, extension = compile_destinations(output, extension)
     checkpoints = [Path(model).resolve() for model in models or []]
+    # The program names each checkpoint as its app publishes it: two of them under one name, it names neither.
+    if len({published_checkpoint(checkpoint.name) for checkpoint in checkpoints}) < len(set(checkpoints)):
+        raise ConfigError(
+            f"Two of the checkpoints {[str(model) for model in models or []]} are published under one name.",
+            "Rename them (fold0_best.pt, fold1_best.pt).",
+        )
 
     with (
         _publishing() as (published, declared),
@@ -3955,13 +3973,30 @@ def write_networks(output: Path, update: dict[str, Any]) -> None:
         if path.is_file()
         else {"konfai_edge_networks": NETWORKS_VERSION, "defaults": {}, "networks": [], "stages": []}
     )
-    # A record naming a file this compile writes again, a stage's or a network's, is replaced by what it writes now.
-    written = {name for stage in update.get("stages", []) for name in _artifacts(stage)}
+    # A record naming a file this compile writes again, a stage's or a network's, is replaced by what it writes now,
+    # unless that file is the very graph it was made from (another config's arguments to the same network).
+    made = update.get("stages", [])
+    written = {name for stage in made for name in _artifacts(stage)}
     written |= {network["file"] for network in update.get("networks", [])}
-    stages = [stage for stage in held.get("stages", []) if not _artifacts(stage) & written]
-    stages += [stage for stage in update.get("stages", []) if stage not in stages]
+    stages = [
+        stage
+        for stage in held.get("stages", [])
+        if not _artifacts(stage) & written or any(_same_graph(stage, new) for new in made)
+    ]
+    stages += [stage for stage in made if stage not in stages]
     defaults = {**held.get("defaults", {}), **update.get("defaults", {})}
     owned_destination(path).write_text(json.dumps(held | update | {"stages": stages, "defaults": defaults}, indent=1))
+
+
+def _same_graph(held: dict[str, Any], made: dict[str, Any]) -> bool:
+    """Whether the record ``held`` names the graph ``made`` names: one class, one pinned checkpoint, the same files,
+    the steps apart only in what their arguments set (a SAM_Perceptual's per-layer weights)."""
+    if held["frozen"]["class"] != made["frozen"]["class"] or "checkpoint" not in made["step"]:
+        return False
+    arguments = {key for stage in (held, made) for key in _mapping(stage["frozen"]["params"])}
+    return _artifacts(held) == _artifacts(made) and all(
+        held["step"].get(key) == made["step"].get(key) for key in {*held["step"], *made["step"]} - arguments
+    )
 
 
 def _artifacts(stage: dict[str, Any]) -> set[str]:
@@ -3972,8 +4007,9 @@ def _artifacts(stage: dict[str, Any]) -> set[str]:
 def compile_destinations(output: str | Path, extension: str | Path | None) -> tuple[Path, Path | None]:
     """The program a compile writes and the extension it carries, absolute, refused before a graph is written: the
     program onto nothing or a file of its own (its folder resolved, a link at it refused, not followed), named apart
-    from the graphs the export writes beside it, the extension a file named apart from both (a file system may tell
-    no case apart; by name, a graph's names being known once exported)."""
+    from the graphs the export writes beside it, the networks file beside it nothing or a file of its own too, the
+    extension a file named apart from both (a file system may tell no case apart; by name, a graph's names being
+    known once exported)."""
     from konfai.utils.utils import owned_destination
 
     output = owned_destination(Path(output).absolute().parent.resolve() / Path(output).name)
@@ -3983,6 +4019,7 @@ def compile_destinations(output: str | Path, extension: str | Path | None) -> tu
             "Name the program apart from the graphs and the networks file (prediction.json).",
         )
     output.parent.mkdir(parents=True, exist_ok=True)
+    owned_destination(output.parent / NETWORKS_FILE)
     if extension is None:
         return output, None
     extension = Path(extension).resolve()
@@ -4120,7 +4157,7 @@ def _compile_heads(
         )
         exported += models
         checkpoints_of |= {
-            model_id: Path(checkpoint).with_suffix(".safetensors").name
+            model_id: published_checkpoint(Path(checkpoint).name)
             for model_id, checkpoint in zip(ids, checkpoints, strict=True)
             if checkpoint is not None
         }

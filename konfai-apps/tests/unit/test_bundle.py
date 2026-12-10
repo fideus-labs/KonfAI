@@ -2087,7 +2087,7 @@ def _nested_app(tmp_path, monkeypatch, files: dict[str, bytes]):
     each over from the Hugging Face cache's snapshot of commit ``abc123``."""
     from types import SimpleNamespace
 
-    source = tmp_path / "hub" / "snapshots" / "abc123" / "m"
+    source = tmp_path / "hub" / "models--r" / "snapshots" / "abc123" / "m"
     source.mkdir(parents=True)
     for name, content in files.items():
         (source / name).write_bytes(content)
@@ -2114,11 +2114,12 @@ def _nested_app(tmp_path, monkeypatch, files: dict[str, bytes]):
         (["fold.v2"], ["fold.v2.safetensors"], "fold.v2.safetensors"),
     ],
 )
+@pytest.mark.parametrize("model", ["m", "m#fast"])
 def test_a_nested_app_s_default_fold_resolves_to_its_checkpoint_file(
-    tmp_path, monkeypatch, names, weights, resolved
+    tmp_path, monkeypatch, names, weights, resolved, model
 ) -> None:
     # konfai-apps finds the checkpoint 'fold_0' as the bundle's weights, .safetensors before an older .pt: the
-    # export must load the file the program names, a dotted name kept whole.
+    # export must load the file the program names, a dotted name kept whole, in the app's folder whatever its preset.
     from konfai_apps import bundle
 
     config = json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}).encode()
@@ -2132,7 +2133,7 @@ def test_a_nested_app_s_default_fold_resolves_to_its_checkpoint_file(
         return [], [out_dir / "model.onnx"], {}
 
     monkeypatch.setattr(bundle, "compile_output", compile_output)
-    inference = {"repo_id": "r", "model_name": "m", **({"checkpoints_name": names} if names else {})}
+    inference = {"repo_id": "r", "model_name": model, **({"checkpoints_name": names} if names else {})}
     result = bundle.export_nested_model("G", inference, out)
     assert [(path.name, exists) for path, exists in seen] == [(resolved, True)]
     assert result["checkpoint"] == f"r@abc123:m/{resolved}"

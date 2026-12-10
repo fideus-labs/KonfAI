@@ -1535,13 +1535,14 @@ def test_every_file_a_compile_writes_lands_on_nothing_but_a_file_of_its_own(
         "a program named as a graph",
         "an extension named as a graph",
         "a link at the second model's graph",
+        "a link at the networks file",
     ],
 )
 def test_a_compile_refuses_its_destinations_before_it_writes_a_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: str
 ) -> None:
-    # The program, the extension it carries, the manifest an export writes beside the graph and a statistic's second
-    # graph: each is refused before a graph is written over the one a previous compile left.
+    # The program, the extension it carries, the networks file, the manifest an export writes beside the graph and a
+    # statistic's second graph: each is refused before a graph is written over the one a previous compile left.
     pytest.importorskip("onnxscript")
     import torch
     from konfai.export import export_case_statistic, export_to_onnx
@@ -1556,8 +1557,10 @@ def test_a_compile_refuses_its_destinations_before_it_writes_a_graph(
     (out / "model.onnx").write_bytes(b"the previous graph")
     (tmp_path / "elsewhere.json").write_text("not the program's")
     extension = None
-    if planted == "a link at the program":
-        (out / "prediction.json").symlink_to(tmp_path / "elsewhere.json")
+    if planted in ("a link at the program", "a link at the networks file"):
+        (out / ("prediction.json" if planted == "a link at the program" else "networks.json")).symlink_to(
+            tmp_path / "elsewhere.json"
+        )
     elif planted in ("a link at the manifest", "a link at a statistic's finish graph"):
         (out / ("manifest.json" if planted == "a link at the manifest" else "finish.onnx")).symlink_to(
             tmp_path / "elsewhere.json"
@@ -3728,6 +3731,58 @@ def test_the_networks_file_keeps_what_each_compile_of_the_app_published(tmp_path
     assert held["networks"] == [{"file": "model.onnx"}]
     assert held["stages"] == [stage("a"), stage("b")]
     assert held["defaults"] == {"a": {"k": 1}, "b": {"k": 2}}
+
+
+def test_two_checkpoints_published_under_one_name_are_refused_before_a_graph_is_written(tmp_path: Path) -> None:
+    # The program names each checkpoint as its app publishes it beside its app.json, where two of one name collide.
+    from konfai.portable import compile_prediction
+
+    with pytest.raises(ConfigError, match="published under one name"):
+        compile_prediction(tmp_path / "Prediction.yml", [tmp_path / "A/best.pt", tmp_path / "B/best.pt"])
+
+
+@pytest.mark.parametrize(
+    ("cache", "file"),
+    [
+        ("/hf/hub", "SAM"),
+        ("/srv/snapshots/hf/hub", "SAM"),
+        ("/srv/cache--backup/snapshots/old/hub", "SAM"),
+        ("/backup/models--VBoussot--ImpactSynth/snapshots/old/hub", "SAM"),
+        ("/hf/hub", "assets/models--VBoussot--ImpactSynth/snapshots/v2"),
+    ],
+)
+def test_a_checkpoint_is_pinned_at_the_snapshot_of_its_repository(cache: str, file: str) -> None:
+    # The cache's own folders, and the files of a repository, may be named anything: the commit is the folder the
+    # file's path in the repository lies in.
+    from konfai.portable import pinned
+
+    path = f"{file}/model.safetensors"
+    downloaded = f"{cache}/models--VBoussot--ImpactSynth/snapshots/abc123/{path}"
+    assert pinned("VBoussot/ImpactSynth", path, downloaded) == f"VBoussot/ImpactSynth@abc123:{path}"
+    with pytest.raises(ConfigError, match="no commit names it"):
+        pinned("VBoussot/ImpactSynth", f"other/{path}", downloaded)
+
+
+def test_the_networks_file_keeps_another_config_s_arguments_to_the_same_network(tmp_path: Path) -> None:
+    # Two evaluations score with one SAM model, by other per-layer weights: one graph, a record each. A graph written
+    # again from other weights, or a statistic's, replaces the record naming it.
+    from konfai.portable import write_networks
+
+    def sam(weights: list[float], checkpoint: str = "r@c:SAM.safetensors") -> dict:
+        step = {"metric": "sam_perceptual", "file": "sam.onnx", "checkpoint": checkpoint, "weights": weights}
+        return {"frozen": {"class": "SAM_Perceptual", "params": {"weights": weights}}, "step": step}
+
+    def statistic(percentile: float) -> dict:
+        step = {"op": "case_statistic", "partial": "p.onnx", "finish": "f.onnx"}
+        return {"frozen": {"class": "CaseStatistic", "params": {"percentile": percentile}}, "step": step}
+
+    write_networks(tmp_path / "a.json", {"stages": [sam([1, 1]), statistic(1)]})
+    write_networks(tmp_path / "b.json", {"stages": [sam([0, 1]), statistic(2)]})
+    held = json.loads((tmp_path / "networks.json").read_text())
+    assert held["stages"] == [sam([1, 1]), sam([0, 1]), statistic(2)]
+    write_networks(tmp_path / "b.json", {"stages": [sam([0, 1], "r@d:SAM.safetensors")]})
+    held = json.loads((tmp_path / "networks.json").read_text())
+    assert held["stages"] == [statistic(2), sam([0, 1], "r@d:SAM.safetensors")]
 
 
 def test_the_networks_file_leaves_a_class_of_the_app_s_extension_to_the_extension() -> None:
