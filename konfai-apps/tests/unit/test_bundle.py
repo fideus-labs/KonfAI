@@ -2084,17 +2084,22 @@ def test_the_published_mrseg_program_fixture_is_what_the_compiler_emits(tmp_path
 
 def _nested_app(tmp_path, monkeypatch, files: dict[str, bytes]):
     """The nested app ``r:m`` whose bundle holds ``files``: ``export_app`` writes the whole of it, read from the
-    Hugging Face commit ``abc123``."""
+    Hugging Face commit ``abc123`` once the app is opened there."""
     from types import SimpleNamespace
 
     def export_app(path):
         for name, content in files.items():
             (path / name).write_bytes(content)
 
-    repository = SimpleNamespace(export_app=export_app, get_revision=lambda: "abc123", get_name=lambda: "r:m")
-    monkeypatch.setattr(
-        "konfai_apps.app.KonfAIApp", lambda ref, install, quiet: SimpleNamespace(app_repository=repository)
-    )
+    def app(ref, install, quiet):
+        # only the app opened at that commit exports: a branch the Hub moves would hand another commit's weights
+        pinned = ref.startswith("r@abc123:")
+        repository = SimpleNamespace(
+            export_app=export_app if pinned else None, get_revision=lambda: "abc123", get_name=lambda: ref.split("#")[0]
+        )
+        return SimpleNamespace(app_repository=repository)
+
+    monkeypatch.setattr("konfai_apps.app.KonfAIApp", app)
     out = tmp_path / "out"
     out.mkdir()
     return out

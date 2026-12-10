@@ -578,13 +578,16 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
             "runtime supports a single-checkpoint nested model (a mask/condition producer) only.",
         )
 
-    app = KonfAIApp(f"{inference['repo_id']}:{inference['model_name']}", True, False)
-    repository = app.app_repository
+    repo_id, model_name = str(inference["repo_id"]), inference["model_name"]
+    repository = KonfAIApp(f"{repo_id}:{model_name}", False, False).app_repository
     if (commit := repository.get_revision()) is None:
         raise AppMetadataError(
             f"nested model '{group_name}': {repository.get_name()} is read from no Hugging Face commit, which a"
             " portable program names its weights at.",
         )
+    # Every file the export reads is read at that commit, which a branch moving on the Hub meanwhile does not move:
+    # the weights exported are the ones the checkpoint names.
+    repository = KonfAIApp(f"{repo_id.partition('@')[0]}@{commit}:{model_name}", True, False).app_repository
     with tempfile.TemporaryDirectory() as tmp:
         # Materialise the whole bundle, checkpoints included, under its real filenames (the HF cache stores blobs
         # under content hashes, but the config's bundle-relative classpaths need the real names): download_app

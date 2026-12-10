@@ -1965,9 +1965,11 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
         return user_presets_file(self._repo_id.partition("@")[0], self._app_name)
 
     def get_revision(self) -> str | None:
-        parts = Path(self._download("app.json")).parts  # .../snapshots/<commit>/<app>/app.json in the hub cache
-        if "snapshots" in parts:
-            return parts[parts.index("snapshots") + 1]
+        # .../snapshots/<commit>/<app>/app.json in the hub cache, counted from the file: the cache's own path may hold
+        # a folder named snapshots too
+        snapshot = Path(self._download("app.json")).parents[len(PurePosixPath(self._app_name).parts)]
+        if snapshot.parent.name == "snapshots":
+            return snapshot.name
         return self._split_repo_reference(self._repo_id)[1]
 
     @staticmethod
