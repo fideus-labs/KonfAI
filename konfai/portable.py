@@ -3937,14 +3937,16 @@ def compile_prediction(
             "checkpoints": checkpoints_of | {model["id"]: model["checkpoint"] for model in aux.values()},
             "outputs": written,
         }
+        # What KonfAI Edge reads the config with in place of the program: the networks and what the compile ran of
+        # the app, the model's block found where the build found the model (its config's directory, a link followed).
+        networks = networks_of(prediction, exported, resolved, published, declared, root)
 
     if extension is not None:
         carry_extension(extension, prediction, output)
     from konfai.utils.utils import owned_destination
 
     owned_destination(output).write_text(json.dumps(prediction, indent=2))
-    # What KonfAI Edge reads the config with in place of the program: the networks and what the compile ran of the app.
-    write_networks(output, prediction, networks_of(prediction, exported, resolved, published, declared, root))
+    write_networks(output, prediction, networks)
     return prediction
 
 
