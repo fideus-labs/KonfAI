@@ -39,6 +39,7 @@ from konfai.portable import (
     compile_output,
     config_environment,
     declared_defaults,
+    refuse_groups_named_as_buffers,
     tta_passes,
     warn_unportable_keys,
 )
@@ -674,13 +675,15 @@ def export_portable_into_bundle(
                 f"Two checkpoints of {selected} share a file stem, the id their exported models are written under. "
                 "Rename them (fold0_best.pt, fold1_best.pt) before exporting."
             )
+        passes = tta_passes(config, root, extension)
+        groups = aux_mask_groups(config, root)
+        refuse_groups_named_as_buffers(config, root, groups, ids, passes)
         # The nested models a Mask reads, exported first: a chain the program cannot run is refused before
         # the bundle's own models are.
         aux = {
             name: {**export_nested_model(name, group["inference"], bundle), "ops": group["ops"]}
-            for name, group in aux_mask_groups(config, root).items()
+            for name, group in groups.items()
         }
-        passes = tta_passes(config, root, extension)
         _models, written, program = compile_output(
             config,
             root,

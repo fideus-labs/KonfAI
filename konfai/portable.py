@@ -721,6 +721,8 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         return "uint8"
     if op == "points_on_grid":
         return "float64"
+    if op == "transform_to_field":  # a stored field keeps its dtype, a transform is sampled in float32
+        return None
     if op in (
         "one_hot",
         "brightness",
@@ -730,7 +732,6 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         "std",
         "draw_prompts",
         "fill",
-        "transform_to_field",
         "world_coordinates",
         *_MEMBER_FOLD_OPS,
     ):
@@ -3598,10 +3599,6 @@ def compile_output(
     ``output`` the config output whose chains the program runs (``None``: the default, the only one). The
     konfai-apps bundle export reads it too, so a bundle carries the program a PREDICTION program does."""
     masks = mask_specs(config, root, output) if aux else []
-    # the bundle export's too, whose models are named by their checkpoints: a group this output's masks read
-    _refuse_a_group_named_as_a_buffer(
-        {spec["group"] for spec in masks}, _program_buffers(config, root, {output: ids}, passes)
-    )
     models, written, per_copy = export_checkpoints(
         config,
         root,
@@ -4109,6 +4106,14 @@ def _nested_models(
         _publish_nested(group["inference"], made, {"model": made["id"], "manifest": made["manifest"]})
         nested[name] = {**made, "ops": group["ops"]}
     return nested
+
+
+def refuse_groups_named_as_buffers(
+    config: dict[str, Any], root: str, groups: Iterable[str], ids: list[str], passes: list[list[dict[str, Any]]]
+) -> None:
+    """The bundle export's check, before it writes a graph: its models are named by their checkpoints ``ids``, and a
+    nested model's group, which names its graph and its buffer, must name none of the program's."""
+    _refuse_a_group_named_as_a_buffer(groups, _program_buffers(config, root, {None: ids}, passes))
 
 
 def _refuse_a_group_named_as_a_buffer(aux: Iterable[str], taken: set[str]) -> None:
