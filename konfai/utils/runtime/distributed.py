@@ -326,10 +326,12 @@ class DistributedObject(ABC):
         self._bound_allocator()
         from konfai.utils.dataset.decompressed import run_scope
 
+        # device_count as well: a CUDA runtime that latched before CUDA_VISIBLE_DEVICES was narrowed
+        # keeps is_available() True while the count reads 0.
+        on_cuda = torch.cuda.is_available() and 0 <= local_rank < torch.cuda.device_count()
         # A rank on the host is held to its budget as a device holds one: past it, an allocation fails and the
         # rank is refused by name, where the kernel would end it without a word.
-        on_host = not (torch.cuda.is_available() and 0 <= local_rank < torch.cuda.device_count())
-        limit = host_memory_limit(per_rank_budget_bytes() if on_host else None, torch.get_num_threads() + itk_threads())
+        limit = host_memory_limit(None if on_cuda else per_rank_budget_bytes(), torch.get_num_threads() + itk_threads())
         # The launcher's scope when it has one; a cluster task has none, and scopes its loader workers here.
         with run_scope(), Log(self.name, global_rank), limit:
             if nvml_ready():
@@ -340,9 +342,7 @@ class DistributedObject(ABC):
                 self.manual_seed, self.cudnn_benchmark
             )
             dataloaders = self.rank_dataloaders(global_rank)
-            # device_count as well: a CUDA runtime that latched before CUDA_VISIBLE_DEVICES was narrowed
-            # keeps is_available() True while the count reads 0.
-            if torch.cuda.is_available() and 0 <= local_rank < torch.cuda.device_count():
+            if on_cuda:
                 torch.cuda.set_device(local_rank)
             if global_rank == 0 and self.startup_clock is not None and (startup := self.startup_clock.report()):
                 print(startup)
