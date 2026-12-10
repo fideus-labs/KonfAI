@@ -269,22 +269,19 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
         return
     import resource
 
-    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    soft = resource.getrlimit(resource.RLIMIT_DATA)[0]
     # Never below the smallest budget the stack can honor: a smaller one sizes the work, it cannot hold the process.
     # A thread the limit cannot start hangs ITK where it does not fail.
     stack = resource.getrlimit(resource.RLIMIT_STACK)[0]
     stacks = threads * (stack if stack != resource.RLIM_INFINITY else 8 << 20)
-    limit = min(
-        [mapped + max(int(work_bytes), MINIMUM_DECLARED_BUDGET_BYTES) + stacks]
-        + [bound for bound in (soft, hard) if bound != resource.RLIM_INFINITY]
-    )
+    limit = _under(soft, mapped + max(int(work_bytes), MINIMUM_DECLARED_BUDGET_BYTES) + stacks)
     files = _file_mapped_bytes()
-    resource.setrlimit(resource.RLIMIT_DATA, (limit, hard))
+    _set_data_limit(limit)
     _host_limits = (limit, soft, limit - files)
     try:
         yield
     finally:
-        resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))
+        _set_data_limit(soft)
         _host_limits = None
 
 
@@ -330,7 +327,6 @@ def host_limit_beside_files(file_bytes: int) -> Iterator[None]:
     limit :func:`host_memory_limit` holds, not in it: their pages are the file's, read on demand. The limit makes room
     for them while the block maps them, then stands at the budget plus what files map then
     (:func:`rebase_host_limit`)."""
-    global _host_limits
     if _host_limits is None:
         yield
         return
@@ -340,26 +336,29 @@ def host_limit_beside_files(file_bytes: int) -> Iterator[None]:
         try:
             yield
         finally:
-            with suppress(OSError, MemoryError):  # Unread, the limit held before.
-                limit = _under(soft, base + _file_mapped_bytes())
-            _set_data_limit(limit)
-            _host_limits = (limit, soft, base)
+            _rebase(limit, soft, base)
 
 
 def rebase_host_limit() -> None:
     """Hold the limit :func:`host_memory_limit` sets at the budget plus what files map now, so that a checkpoint
     unmapped since :func:`host_limit_beside_files` mapped it is no longer counted. Skipped while another thread
     moves the limit."""
-    global _host_limits
     if _host_limits is None or not _host_lock.acquire(blocking=False):
         return
     try:
-        _, soft, base = _host_limits
-        limit = _under(soft, base + _file_mapped_bytes())
-        _set_data_limit(limit)
-        _host_limits = (limit, soft, base)
+        _rebase(*_host_limits)
     finally:
         _host_lock.release()
+
+
+def _rebase(limit: int, soft: int, base: int) -> None:
+    """Hold the data limit at ``base`` plus what files map now, never above ``soft``; at ``limit``, the one held, where
+    what they map cannot be read. Under ``_host_lock``."""
+    global _host_limits
+    with suppress(OSError, MemoryError):
+        limit = _under(soft, base + _file_mapped_bytes())
+    _set_data_limit(limit)
+    _host_limits = (limit, soft, base)
 
 
 def _under(soft: int, limit: int) -> int:
