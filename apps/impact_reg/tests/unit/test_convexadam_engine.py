@@ -314,18 +314,20 @@ def _box_model(tmp_path: Path) -> str:
     return _saved(torch.jit.script(Box()), tmp_path / "box")
 
 
-def _twins(root: Path, fixed: sitk.Image, moving: sitk.Image) -> list[Path]:
-    """The pair as the region route reads it: the HDF5 twins of its staged images, under ``root``."""
+def _twin(root: Path, name: str, image: sitk.Image, dtype: str = "float32") -> Path:
+    """``image`` as the region route reads it: the HDF5 twin of the staged image, under ``root``."""
     from impact_reg_konfai import impact_reg as reg
     from impact_reg_konfai.native import write_twin
     from konfai.utils.dataset import Dataset
 
-    twins = []
-    for name, image in (("Fixed", fixed), ("Moving", moving)):
-        sitk.WriteImage(image, str(root / f"{name}.mha"))
-        path, _, backend = reg._stage_group(root / "stage", name, {"P000": root / f"{name}.mha"}).rpartition(":")
-        twins.append(write_twin(Dataset(path, backend), name, "P000", root / f"{name}.h5", dtype="float32"))
-    return twins
+    sitk.WriteImage(image, str(root / f"{name}.mha"))
+    path, _, backend = reg._stage_group(root / "stage", name, {"P000": root / f"{name}.mha"}).rpartition(":")
+    return write_twin(Dataset(path, backend), name, "P000", root / f"{name}.h5", dtype=dtype)
+
+
+def _twins(root: Path, fixed: sitk.Image, moving: sitk.Image) -> list[Path]:
+    """The pair as the region route reads it: the HDF5 twins of its staged images, under ``root``."""
+    return [_twin(root, "Fixed", fixed), _twin(root, "Moving", moving)]
 
 
 def _voxelwise(engine) -> None:
@@ -682,9 +684,6 @@ def test_samples_refuse_a_fixed_mask_that_fills_no_cell_before_any_stage(tmp_pat
     # itk-impact refuses after the coarse stage as a mask with no voxel. The draw's count refuses it first, never
     # drawing among the whole grid's cells.
     import itk
-    from impact_reg_konfai import impact_reg as reg
-    from impact_reg_konfai.native import write_twin
-    from konfai.utils.dataset import Dataset
     from konfai.utils.errors import ConfigError
 
     if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
@@ -699,14 +698,32 @@ def test_samples_refuse_a_fixed_mask_that_fills_no_cell_before_any_stage(tmp_pat
     mask = sitk.Image(fixed.GetSize(), sitk.sitkUInt8)
     mask.CopyInformation(fixed)
     mask[10, 10, 10] = 1
-    sitk.WriteImage(mask, str(tmp_path / "FixedMask.mha"))
-    path, _, backend = reg._stage_group(
-        tmp_path / "stage", "FixedMask", {"P000": tmp_path / "FixedMask.mha"}
-    ).rpartition(":")
-    fixed_mask = write_twin(Dataset(path, backend), "FixedMask", "P000", tmp_path / "FixedMask.h5", dtype="uint8")
+    fixed_mask = _twin(tmp_path, "FixedMask", mask, "uint8")
 
     with pytest.raises(ConfigError, match="fills no cell of the fine stage's control grid"):
         engine.refine_by_regions(*twins, fixed_mask, None, -1, 16, tmp_path / "DVF.mha", samples=10)
+
+
+@pytest.mark.slow  # the engine loads ITK's modules
+def test_samples_refuse_a_drawn_lncc_in_the_fixed_mask_before_the_coarse_stage(tmp_path: Path, monkeypatch) -> None:
+    # The preflight leaves a case whose fixed mask the fine stage reads to the count of its cells, once read: a draw
+    # an LNCC cannot score is refused there, before the coarse stage writes its files, and the engine's share is back.
+    import itk
+
+    if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
+        convexadam._fine_registration_type().New(), "SetRegionSize"
+    ):
+        pytest.skip("itk-impact 0.2 is not installed")
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="LNCC")}
+    engine = _net(tmp_path, models=models, iterations=2, stages=["coarse", "fine"])["Registration"]._engine
+    fixed = _ct_phantom() + 1000.0
+    twins = _twins(tmp_path, fixed, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0)
+    fixed_mask = _twin(tmp_path, "FixedMask", sitk.Cast(fixed > 500, sitk.sitkUInt8), "uint8")
+    monkeypatch.setattr(engine, "_new_coarse", lambda *args: pytest.fail("the coarse stage ran"))
+
+    with pytest.raises(ValueError, match="LNCC"):  # 4 points among the body's cells
+        engine.refine_by_regions(*twins, fixed_mask, None, -1, 16, tmp_path / "DVF.mha", samples=4)
+    assert engine._voxel_sampling == 1.0
 
 
 @pytest.mark.slow  # the engine loads ITK's modules

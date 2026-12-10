@@ -732,55 +732,54 @@ class ConvexAdamEngine:
 
         size = [int(v) for v in itk.size(fixed_image)]
         regions = {stage: self.fitting_region(stage, region_size, size) for stage in set(self._stages)}
-        share = None  # of the fine stage's points each iteration draws, counted before any stage runs
-        if samples is not None and "fine" in self._stages:
-            held = None
-            if fixed_mask is not None:  # Static mode reads the pooled maps, a point a cell of the fixed mask
-                from ..native import cells_in, hdf5_twin
-
-                held = cells_in(hdf5_twin(fixed_mask), self._grid_shrink) if self._mode == "Static" else inside
-            if held == 0:  # an empty fixed mask is no case: voxels that fill no cell to half
-                raise ConfigError(
-                    f"The fixed mask fills no cell of the fine stage's control grid ({self._grid_shrink} voxels a "
-                    "side) to half, the cells Static mode scores: itk-impact has nothing to register.",
-                    "Lower grid_shrink, or choose mode Jacobian, which counts the mask's voxels.",
-                )
-            share = min(1.0, samples / self._points(size, held))
-        coarse_grid, coarse_stats = None, None
-        if "coarse" in self._stages:
-            started = time.monotonic()
-            coarse = self._new_coarse(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
-            coarse.SetRegionSize(regions["coarse"])
-            coarse.SetResidentFeatureBudget(budget())
-            coarse.SetRegionHalo(self.region_halo("coarse", regions["coarse"]))
-            coarse.SetScratchDirectory(str(field.parent))
-            coarse_grid = coarse.GetCoarseGridTransform().GetDisplacementField()  # solves, allocating no dense field
-            coarse_stats = (time.monotonic() - started, int(coarse.GetBytesRead()))
-            if "fine" not in self._stages:
-                # The coarse stage alone: its dense field, interpolated from its grid for the regions the writer asks.
-                started = time.monotonic()
-                control_grid = finish(coarse.GetOutput(), coarse_grid)
-                return RegionRefinement(
-                    control_grid=control_grid,
-                    region_size=regions["coarse"],
-                    metric_values=[],
-                    bytes_read=coarse_stats[1],
-                    streamed=(True, True),
-                    iterations=0,
-                    seconds=time.monotonic() - started,
-                    device_peak_bytes=None,
-                    resident=False,
-                    coarse=coarse_stats,
-                )
-        if device_index >= 0:
-            torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialised
-            torch.cuda.reset_peak_memory_stats(device_index)
-        started = time.monotonic()
-        grid, values, bytes_read = coarse_grid, [], 0
         configured = self._voxel_sampling  # the engine's own draw, back once these stages ran
         try:
-            if share is not None:
-                self._draw(share)
+            if samples is not None and "fine" in self._stages:  # counted and refused before any stage runs
+                held = None
+                if fixed_mask is not None:  # Static mode reads the pooled maps, a point a cell of the fixed mask
+                    from ..native import cells_in, hdf5_twin
+
+                    held = cells_in(hdf5_twin(fixed_mask), self._grid_shrink) if self._mode == "Static" else inside
+                if held == 0:  # an empty fixed mask is no case: voxels that fill no cell to half
+                    raise ConfigError(
+                        f"The fixed mask fills no cell of the fine stage's control grid ({self._grid_shrink} voxels a "
+                        "side) to half, the cells Static mode scores: itk-impact has nothing to register.",
+                        "Lower grid_shrink, or choose mode Jacobian, which counts the mask's voxels.",
+                    )
+                self._draw(min(1.0, samples / self._points(size, held)))  # refuses what the draw cannot score
+            coarse_grid, coarse_stats = None, None
+            if "coarse" in self._stages:
+                started = time.monotonic()
+                coarse = self._new_coarse(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
+                coarse.SetRegionSize(regions["coarse"])
+                coarse.SetResidentFeatureBudget(budget())
+                coarse.SetRegionHalo(self.region_halo("coarse", regions["coarse"]))
+                coarse.SetScratchDirectory(str(field.parent))
+                # Solves, allocating no dense field.
+                coarse_grid = coarse.GetCoarseGridTransform().GetDisplacementField()
+                coarse_stats = (time.monotonic() - started, int(coarse.GetBytesRead()))
+                if "fine" not in self._stages:
+                    # The coarse stage alone: its dense field, interpolated from its grid for the regions the writer
+                    # asks.
+                    started = time.monotonic()
+                    control_grid = finish(coarse.GetOutput(), coarse_grid)
+                    return RegionRefinement(
+                        control_grid=control_grid,
+                        region_size=regions["coarse"],
+                        metric_values=[],
+                        bytes_read=coarse_stats[1],
+                        streamed=(True, True),
+                        iterations=0,
+                        seconds=time.monotonic() - started,
+                        device_peak_bytes=None,
+                        resident=False,
+                        coarse=coarse_stats,
+                    )
+            if device_index >= 0:
+                torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialised
+                torch.cuda.reset_peak_memory_stats(device_index)
+            started = time.monotonic()
+            grid, values, bytes_read = coarse_grid, [], 0
             for number in range(self._stages.count("fine")):  # each refines the field the one before left
                 scratch = (
                     field.parent / f"fine_{number}" if number else field.parent
