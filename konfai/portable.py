@@ -31,6 +31,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -3466,6 +3467,12 @@ def aux_mask_groups(config: dict[str, Any], root: str) -> dict[str, dict[str, An
                     unbuilt.append(tname)
                 else:
                     inference = params
+                if clean(params.get("per_channel")):
+                    raise ConfigError(
+                        f"the nested model of group '{name}' runs per_channel, and the masked program runs it once on"
+                        " the whole input.",
+                        _or_konfai("Drop per_channel from the nested KonfAIInference", _PREDICT),
+                    )
             elif base in ("Resample", "Dilate") and inference is not None:
                 # A resample puts the volume on the copies' grid: a second one would be that grid again.
                 if base == "Resample" and any(op["op"] == "resample" for op in ops):
@@ -3834,12 +3841,13 @@ def networks_of(
     (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's model among
     them)."""
     from konfai.network.network import ModelLoader
+    from konfai.utils.config import _unescape_key_component
 
     model = _mapping((config.get(root) or {}).get("Model"))
     classpath = str(model.get("classpath", ""))
     block = model
     for key in ModelLoader(classpath).block_name().split("."):  # a dotted key names nested blocks, as konfai binds it
-        block = _mapping(block.get(key))
+        block = _mapping(block.get(_unescape_key_component(key)))
     block = {key: clean(value) for key, value in block.items() if key not in TRAINING_ARGUMENTS}
     inputs = input_groups(config, root)
     # ponytail: the graph an app's own Fold enters a mean of models by is no network of the model's class; it waits
@@ -4008,7 +4016,13 @@ def write_networks(output: Path, program: dict[str, Any], update: dict[str, Any]
     ]
     stages += [stage for stage in made if stage not in stages]
     defaults = {**held.get("defaults", {}), **update.get("defaults", {})}
-    owned_destination(path).write_text(json.dumps(held | update | {"stages": stages, "defaults": defaults}, indent=1))
+    # Written beside it, then swapped in: a write cut short leaves the file the last compile wrote.
+    staging = owned_destination(path).with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        staging.write_text(json.dumps(held | update | {"stages": stages, "defaults": defaults}, indent=1))
+        os.replace(staging, path)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def _same_graph(held: dict[str, Any], made: dict[str, Any]) -> bool:
@@ -4047,9 +4061,16 @@ def compile_destinations(output: str | Path, extension: str | Path | None) -> tu
         held = json.loads(networks.read_text()) if networks.is_file() else {}
     except ValueError:  # bytes no text decodes too
         held = None
-    if not isinstance(held, dict):
+    stages = held.get("stages", []) if isinstance(held, dict) else None
+    if not (
+        isinstance(held, dict)
+        and isinstance(stages, list)
+        and all(isinstance(stage, dict) for stage in stages)
+        and isinstance(held.get("defaults", {}), dict)
+    ):
         raise ConfigError(
-            f"The networks file '{networks}' holds no JSON object, which the compile adds what it publishes to.",
+            f"The networks file '{networks}' holds no JSON object whose 'stages' is a list of objects and whose"
+            " 'defaults' an object, which the compile adds what it publishes to.",
             "Remove it, then compile the app's prediction and its evaluations again: each adds its own.",
         )
     if extension is None:
