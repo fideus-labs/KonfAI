@@ -45,7 +45,7 @@ from konfai.utils.utils import Placement, owned_destination
 _log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from konfai.network.network.network import ModuleArgsDict
+    from konfai.network.network.network import ModuleArgsDict, Network
 
 MANIFEST_VERSION = 5  # 5: patch.stride under the end and spread placements
 #: A manifest blending by GaussianFloat16 or by a patch combine of the app's extension: a runtime reading version 5
@@ -72,41 +72,26 @@ def _routed(model: torch.nn.Module) -> ModuleArgsDict:
     return cast("ModuleArgsDict", model)
 
 
-def _heads_and_chains(
-    output_module: str | Sequence[str], fold_post: Sequence[Any] | None
-) -> tuple[list[str], list[list[Callable[..., Any]]]]:
-    """The heads ``output_module`` names, one or several, each with the chain ``fold_post`` folds onto it: the one
-    chain of one head, one chain per head of several."""
-    if isinstance(output_module, str):
-        return [output_module], [list(fold_post or [])]
-    heads = [str(head) for head in output_module]
-    chains = [list(chain) for chain in (fold_post or [[] for _ in heads])]
-    if len(chains) != len(heads):
-        raise PredictorError(f"{len(heads)} heads, {len(chains)} folded output chains: give one chain per head.")
-    return heads, chains
-
-
 class _NamedHead(torch.nn.Module):
-    """Wrap a routed KonfAI graph to return a named output tensor, or one per head of several.
+    """Wrap a routed KonfAI graph to return the tensor of each of its ``heads``, from one forward: the tensor
+    itself for one head.
 
-    ``named_forward`` exposes every module output as ``(dotted_name, tensor)``; this returns the
-    tensor of ``output_module``, or, for a list of heads, the tensor of each in that order, from one forward.
-    ``fold_pre`` are per-patch tensor->tensor callables applied to the input *inside* the graph, so they trace
-    into the ONNX; only pointwise ops are foldable. ``fold_post`` are applied to the output alike: for several
-    heads, one list per head.
+    ``named_forward`` exposes every module output as ``(dotted_name, tensor)``. ``fold_pre`` are per-patch
+    tensor->tensor callables applied to the input *inside* the graph, so they trace into the ONNX; only pointwise ops
+    are foldable. ``fold_post`` are applied to the outputs alike, one chain per head.
     """
 
     def __init__(
         self,
         net: torch.nn.Module,
-        output_module: str | Sequence[str],
+        heads: list[str],
         fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
-        fold_post: list[Callable[[torch.Tensor], torch.Tensor]] | Sequence[Sequence[Callable[..., Any]]] | None = None,
+        fold_post: list[list[Callable[[torch.Tensor], torch.Tensor]]] | None = None,
     ) -> None:
         super().__init__()
         self.net = _routed(net)
-        self.several = not isinstance(output_module, str)
-        self.heads, self.fold_posts = _heads_and_chains(output_module, fold_post)
+        self.heads = heads
+        self.fold_posts = fold_post or [[] for _ in heads]
         self.fold_pre = list(fold_pre or [])
 
     def forward(self, *inputs: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, ...]:
@@ -124,7 +109,7 @@ class _NamedHead(torch.nn.Module):
                 outs[at] = post(outs[at])
         # An argmax's labels as the float the manifest declares; a float head keeps the graph's precision.
         outs = [out if out.is_floating_point() else out.float() for out in outs]
-        return tuple(outs) if self.several else outs[0]
+        return tuple(outs) if len(outs) > 1 else outs[0]
 
 
 def list_output_modules(model: torch.nn.Module, *example_input: torch.Tensor) -> list[tuple[str, tuple[int, ...]]]:
@@ -258,8 +243,8 @@ def _write_onnx(
     exported, which a model handed to others does not carry. ``dynamic``: every axis of every input from
     ``free_from`` on (the spatial axes of ``[N, C, ...]``) is left free, and the graph is checked on other sizes of
     those axes (:func:`_check_free_axes`) before it replaces what ``onnx_path`` held: a graph refused leaves it as it
-    was. ``multiples``: each of those axes, aligned on the last ones, takes the sizes its multiple of them alone (a
-    network's :meth:`downsampling_factor`), one size per axis for every input. ``folded``: the dtype konfai hands the
+    was. ``multiples``: each of those axes, in order, takes the sizes its multiple of them alone (a network's
+    :meth:`downsampling_factor`), one size per axis for every input. ``folded``: the dtype konfai hands the
     stages the compiler folds there, refused where they cast floats to integers (:func:`floats_cast_to_integers`)."""
     onnx = _require("onnx")
     _require("onnxscript")  # required by the torch dynamo ONNX exporter
@@ -269,13 +254,10 @@ def _write_onnx(
     # ``module`` takes its inputs as ``*inputs``: one free shape per example, under that one argument.
     window = {axis: torch.export.Dim(f"window{axis}", min=1) for axis in range(free_from, examples[0].dim())}
 
-    def free_axis(example: torch.Tensor, axis: int) -> Any:
-        if multiples is None:
-            return torch.export.Dim.AUTO
-        at = axis - example.dim() + len(multiples)
-        return (int(multiples[at]) if at >= 0 else 1) * window[axis]
+    def free_axis(axis: int) -> Any:
+        return torch.export.Dim.AUTO if multiples is None else int(multiples[axis - free_from]) * window[axis]
 
-    free = (tuple({axis: free_axis(x, axis) for axis in range(free_from, x.dim())} for x in examples),)
+    free = (tuple({axis: free_axis(axis) for axis in range(free_from, x.dim())} for x in examples),)
     with torch.no_grad():
         program = cast(
             "torch.onnx.ONNXProgram",
@@ -393,31 +375,20 @@ def _heads(outputs: Any) -> list[np.ndarray]:
     return [o.cpu().numpy() if isinstance(o, torch.Tensor) else np.asarray(o) for o in several]
 
 
-def _within(shapes: list[list[int]], bounds: list[list[int]]) -> bool:
-    """Whether each of ``shapes`` holds no more than ``bounds`` along each of its axes."""
-    return all(
-        size <= bound
-        for shape, held in zip(shapes, bounds, strict=True)
-        for size, bound in zip(shape, held, strict=True)
-    )
-
-
 def _stable_instance_norms(model: Any) -> Any:
     """``model``, an ONNX ``ModelProto``, rewritten in place: each ``InstanceNormalization`` as the same normalization
     whose mean and variance are summed in float64, the rest in float32, as KonfAI Edge loads a graph into ONNX Runtime. ONNX
     Runtime's CPU kernel sums a channel in float32: on a smooth input of the example's shape it lands a 3-D nnU-Net 0.57
     off torch, where the float64 sums land it 0.01 off, so the free graph would be refused for the kernel, not for the
-    graph. A graph of an opset before 18 (``ReduceMean`` taking its axes as an attribute), or holding float16 values, which
-    the float32 statistics would mix types with, is left as it is."""
+    graph. A graph holding float16 values, which the float32 statistics would mix types with, is left as it is."""
     from onnx import TensorProto, helper, numpy_helper
 
-    opset = next((o.version for o in model.opset_import if o.domain in ("", "ai.onnx")), 0)
     graph = model.graph
     values = [*graph.input, *graph.output, *graph.value_info]
     half = any(t.data_type == TensorProto.FLOAT16 for t in graph.initializer) or any(
         v.type.tensor_type.elem_type == TensorProto.FLOAT16 for v in values
     )
-    if opset < 18 or half or not any(node.op_type == "InstanceNormalization" for node in graph.node):
+    if half or not any(node.op_type == "InstanceNormalization" for node in graph.node):
         return model
     # A prefix no value of the graph starts with.
     names = {v.name for v in values} | {t.name for t in graph.initializer}
@@ -625,7 +596,15 @@ def _check_free_axes(
         # ponytail: a branch on a size past the window is caught by torch's guards alone (the bounds above).
         shorter = {symbol: max(1, value - 1) for symbol, value in values.items()}
         descending = {symbol: max(1, value - place[symbol] - 1) for symbol, value in values.items()}
-        probes = tuple(p for p in (at(shorter), at(descending), at(mirrored)) if _within(p, shapes))
+        probes = tuple(
+            probe
+            for probe in (at(shorter), at(descending), at(mirrored))
+            if all(
+                size <= bound
+                for shape, held in zip(probe, shapes, strict=True)
+                for size, bound in zip(shape, held, strict=True)
+            )
+        )
     else:
         shorter = {symbol: max(1, value - math.gcd(value, 32)) for symbol, value in values.items()}
         longer = {symbol: value + math.gcd(value, 32) * (spread - place[symbol]) for symbol, value in values.items()}
@@ -734,10 +713,10 @@ def export_case_statistic(statistic: Any, partial_path: Path, finish_path: Path,
 
 
 def export_to_onnx(
-    model: torch.nn.Module,
+    model: Network,
     output_dir: str | Path,
     example_input: torch.Tensor | tuple[torch.Tensor, ...],
-    output_module: str | Sequence[str] | None = None,
+    output_module: list[str] | None = None,
     *,
     opset: int = 18,
     input_name: str = "input",
@@ -750,12 +729,11 @@ def export_to_onnx(
     placement: Placement = "pad",
     patch_stride: list[float] | None = None,
     fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
-    fold_post: list[Callable[[torch.Tensor], torch.Tensor]] | Sequence[Sequence[Callable[..., Any]]] | None = None,
+    fold_post: list[list[Callable[[torch.Tensor], torch.Tensor]]] | None = None,
     extra_manifest: dict[str, Any] | None = None,
     model_filename: str = "model.onnx",
     write_manifest: bool = True,
     dynamic: bool = False,
-    free_window: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
     """Export ``model`` to ``output_dir/model.onnx`` (+ ``manifest.json``).
 
@@ -774,11 +752,10 @@ def export_to_onnx(
         The group the first example holds, or one group per example. The manifest's ``input`` names the first;
         each later one is a ``reads`` entry, in graph order, unless ``extra_manifest`` states its own ``reads``.
     output_module:
-        Dotted name of the inference head to export (see :func:`list_output_modules`).
-        When omitted, :func:`select_inference_head` picks the terminal floating-point head. A list of heads
-        exports one graph that gives each from one forward, as outputs ``<output_name>_<i>``: each of the window's
-        extent, ``fold_post`` then one chain per head, and the manifest's ``outputs`` lists them (``output`` is the
-        first).
+        Dotted names of the inference heads to export (see :func:`list_output_modules`), ``fold_post`` one chain per
+        head. When omitted, :func:`select_inference_head` picks the terminal floating-point head. Several heads
+        export as one graph that gives each from one forward, as outputs ``<output_name>_<i>``: each of the window's
+        extent, and the manifest's ``outputs`` lists them (``output`` is the first).
     patch_overlap:
         Per-axis voxel overlap. None retains KonfAI's case-dependent fixed-patch
         overlap and last-patch assignment. An explicit zero list means disjoint patches.
@@ -788,7 +765,7 @@ def export_to_onnx(
         Per-axis unrounded step between windows under placements ``end`` and ``spread``, which ``patch_overlap``
         rounds; written into the manifest's patch when given.
     opset:
-        ONNX opset (>= 18 recommended; the dynamo exporter implements 18).
+        ONNX opset, 18 or later (the dynamo exporter implements 18).
     model_filename:
         ONNX file name to write (a multi-model ensemble exports one file per fold).
     write_manifest:
@@ -798,8 +775,7 @@ def export_to_onnx(
         Leave every spatial axis free: the graph takes the whole case as one window, which the manifest's
         ``patch.size`` of zeros says, or a smaller one of the network's :meth:`downsampling_factor` multiples, which
         the returned manifest's ``free`` states. The graph is checked on inputs of another shape before it is kept.
-    free_window:
-        Leave each spatial axis of the window free, each a multiple of the network's
+        Otherwise each spatial axis of the window is left free, each a multiple of the network's
         :meth:`downsampling_factor`, where the graph takes them (checked on inputs of another shape): the
         returned manifest's ``free`` states those multiples, absent where the graph keeps the window's size,
         exported as it is otherwise. ``manifest.json`` does not hold it.
@@ -823,10 +799,9 @@ def export_to_onnx(
         raise PredictorError(
             f"{len(examples)} example inputs, {len(groups)} input group(s): give one group per example."
         )
-    if output_module is None:
-        output_module = select_inference_head(model, *examples)
-    several = not isinstance(output_module, str)
-    heads, posts = _heads_and_chains(output_module, fold_post)
+    heads = output_module or [select_inference_head(model, *examples)]
+    posts = fold_post or [[] for _ in heads]
+    several = len(heads) > 1
     available = list_output_modules(model, *examples)
     output_shapes = []
     for head, head_posts in zip(heads, posts, strict=True):
@@ -857,16 +832,16 @@ def export_to_onnx(
     if write_manifest:  # refused before the graph is written over the one beside it
         owned_destination(out_dir / "manifest.json")
 
-    wrapper = _NamedHead(model, output_module, fold_pre=fold_pre, fold_post=fold_post).eval()
+    wrapper = _NamedHead(model, heads, fold_pre=fold_pre, fold_post=posts).eval()
     names = [input_name] + [f"{input_name}_{at}" for at in range(1, len(examples))]
     outputs = [f"{output_name}_{at}" for at in range(len(heads))] if several else [output_name]
     input_shape = tuple(int(s) for s in examples[0].shape)
     spatial = list(input_shape[2:])
     dim = len(spatial)
-    factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
+    factor = model.downsampling_factor() or [1] * dim
     multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
     free: list[int] | None = None
-    if free_window and not dynamic:
+    if not dynamic:
         try:
             _write_onnx(wrapper, examples, onnx_path, names, outputs, opset, True, multiples=multiples)
             free = multiples
@@ -880,7 +855,7 @@ def export_to_onnx(
         "konfai_edge_manifest": MANIFEST_VERSION,
         "model": onnx_path.name,
         "opset": opset,
-        "output_module": output_module,
+        "output_module": heads if several else heads[0],
         "input": {"name": input_name, "group": groups[0], "channels": input_shape[1], "dtype": "f32"},
         "output": {"name": outputs[0], "group": output_group, "channels": int(output_shape[1]), "dtype": "f32"},
         "patch": {
