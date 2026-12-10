@@ -3807,8 +3807,10 @@ def networks_of(
 
     model = _mapping((config.get(root) or {}).get("Model"))
     classpath = str(model.get("classpath", ""))
-    block = model.get(ModelLoader(classpath).block_name())
-    block = {key: clean(value) for key, value in _mapping(block).items() if key not in TRAINING_ARGUMENTS}
+    block = model
+    for key in ModelLoader(classpath).block_name().split("."):  # a dotted key names nested blocks, as konfai binds it
+        block = _mapping(block.get(key))
+    block = {key: clean(value) for key, value in block.items() if key not in TRAINING_ARGUMENTS}
     inputs = input_groups(config, root)
     # ponytail: the graph an app's own Fold enters a mean of models by is no network of the model's class; it waits
     # for a reader that runs such a Fold.

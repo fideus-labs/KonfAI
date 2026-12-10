@@ -3815,21 +3815,27 @@ def test_a_class_of_the_app_s_extension_is_published_by_its_defaults_alone() -> 
         ("segmentation.UNet.UNet", "UNet"),
         ("tiny_networks_block:TinySegNet", "TinySegNet"),
         ("tiny_networks_block:KeyedNet", "Keyed"),
+        ("models/unet.v2.yml", "unet.v2"),
+        ("tiny_networks_block:NestedNet", "Architecture.Variant"),
     ],
 )
 def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(
     classpath: str, block: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A YAML model's arguments under its file's stem, a class's under the key it declares, else its name.
+    # A YAML model's arguments under its file's stem, a class's under the key it declares, else its name; a dotted
+    # one names nested blocks, as konfai binds it.
     from konfai.portable import networks_of
 
     (tmp_path / "tiny_networks_block.py").write_text(
         "from konfai.utils.config import config\n\n\nclass TinySegNet:\n    pass\n\n\n"
-        "@config('Keyed')\nclass KeyedNet:\n    pass\n"
+        "@config('Keyed')\nclass KeyedNet:\n    pass\n\n\n@config('Architecture.Variant')\nclass NestedNet:\n    pass\n"
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     program = {"outputs": [], "models": {}, "checkpoints": {}}
-    config = {"Predictor": {"Model": {"classpath": classpath, block: {"channels": 3}}, "Dataset": {}}}
+    arguments: dict = {"channels": 3}
+    for key in reversed(block.split(".")):
+        arguments = {key: arguments}
+    config = {"Predictor": {"Model": {"classpath": classpath, **arguments}, "Dataset": {}}}
     assert networks_of(program, [], config, [], {})["defaults"][classpath] == {"channels": 3}
 
 
