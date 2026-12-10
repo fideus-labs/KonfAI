@@ -497,7 +497,11 @@ def compile_evaluation(
                     _criterion(criterion, key, output_group, output.parent, own)
                     for criterion, key, own in zip(criteria, keys, owned, strict=True)
                 ]
-                if target_group != "None" and any(isinstance(criterion, _JacobianStatistic) for criterion in criteria):
+                # the runtime's own statistics: the app's extension measures a class of its own with its targets
+                if target_group != "None" and any(
+                    isinstance(criterion, _JacobianStatistic) and own is None
+                    for criterion, own in zip(criteria, owned, strict=True)
+                ):
                     raise EvaluatorError(
                         f"The Jacobian statistics of '{output_group}' are counted within the mask '{target_group}',"
                         " and the portable runtime counts them over the whole field.",
