@@ -24,6 +24,7 @@ export default defineConfig(({ mode }) => ({
         },
   server: {
     port: 5173,
+    fs: { allow: [".", "../../site/design"] }, // the family's fonts, served beside the tokens Studio imports
     proxy: {
       "/api": BFF,
       "/files": BFF,

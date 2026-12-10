@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-@import "./design/fonts.css";
+@import "../../../site/design/fonts.css";
 @import "../../../site/design/tokens.css";
 @import "../../../site/design/scan.css";
 
@@ -62,13 +62,13 @@
   --verdict-defective: var(--err);
   --verdict-acceptable: var(--good);
   --verdict-insufficient: var(--warn);
-  /* The family's faces, served by Studio itself (design/fonts.css): Plex Sans for the interface, Plex Mono for
+  /* The family's faces, served by Studio itself (site/design/fonts.css): Plex Sans for the interface, Plex Mono for
      data and labels, Archivo set wide for titles. */
   --fsans: var(--k-sans);
   --fmono: var(--k-mono);
   --fdisplay: var(--k-display);
   /* One type scale, one spacing scale, three radii: every new rule reads from here. */
-  --fs-0: 10.5px; /* labels (mono, uppercase) */
+  --fs-0: var(--k-fs-0); /* labels (mono, uppercase) */
   --fs-1: 12.5px; /* captions, data */
   --fs-2: 14px; /* body */
   --fs-3: 15.5px; /* lead text */
@@ -80,8 +80,8 @@
   --s-4: 16px;
   --s-5: 24px;
   --r-1: 7px; /* rows, small controls */
-  --r-2: 10px; /* buttons, inputs, cards inside a pane */
-  --r-3: 14px; /* panes, dialogs */
+  --r-2: var(--k-r-2); /* buttons, inputs, cards inside a pane */
+  --r-3: var(--k-r-3); /* panes, dialogs */
   --gap: 8px; /* the ground that shows between two panes */
   --ctl: 32px; /* the height of every bar control; 40px where a finger does the pointing */
   /* One clock for the whole interface: a state settles in 150ms with a hard ease-out, an arrival takes 400ms. */
@@ -91,8 +91,8 @@
   color-scheme: dark;
 }
 /* The light theme is cool paper: the same roles, the ink turned around, the blue at its full depth. Orange is a
-   fill there and never text, where it is too faint to read. A page can pin either with data-theme on <html>;
-   otherwise the system decides. */
+   fill there and never text, where it is too faint to read. A page pins the dark one with data-theme on
+   <html> (the demo); otherwise the system decides. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --bg: #f4f5f8;
@@ -126,38 +126,6 @@
     --glow: 0.5;
     color-scheme: light;
   }
-}
-:root[data-theme="light"] {
-  --bg: #f4f5f8;
-  --chrome: #eceef3;
-  --panel: #ffffff;
-  --panel-2: #f7f8fb;
-  --inset: #edeff4;
-  --ink: #0d1017;
-  --ink-2: #2a303c;
-  --muted: #535b6a;
-  --faint: #6f7684;
-  --line: #e1e4eb;
-  --line-2: #cfd4de;
-  --accent: #1d2330;
-  --accent-ink: #0d1017;
-  --accent-t: rgb(13 16 23 / 0.05);
-  --accent-solid: #e9ecf2;
-  --blue: #0047ab;
-  --spark: #a25500;
-  --working: #b25c00;
-  --good: #0e7a56;
-  --warn: #8f5f00;
-  --err: #c33f2b;
-  --metal: linear-gradient(#1d2330, #0d1017);
-  --metal-ink: #f4f5f8;
-  --glass: rgb(255 255 255 / 0.78);
-  --glass-line: rgb(13 16 23 / 0.1);
-  --lift: 0 1px 2px rgb(13 16 23 / 0.04), 0 8px 24px -12px rgb(13 16 23 / 0.12);
-  --float: 0 1px 2px rgb(13 16 23 / 0.05), 0 14px 34px -18px rgb(13 16 23 / 0.22);
-  --grid-ink: rgb(13 16 23 / 0.035);
-  --glow: 0.5;
-  color-scheme: light;
 }
 
 * {
@@ -386,15 +354,31 @@ body {
   display: flex;
   flex-direction: column;
 }
+/* One label style: mono, small, uppercase, tracked. Each rule below adds its colour and its place. */
+.rail-head,
+.pane-head,
+.chat-stage,
+.path .step,
+.a .who,
+.suggest-lead,
+.ctab,
+.feed-label,
+.attach-head,
+.eyebrow,
+.route-from,
+.welcome-recent-lead,
+.cbar-k,
+.lab-mark {
+  font: 500 var(--fs-0) var(--fmono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
 .rail-head {
   height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 8px 0 14px;
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--faint);
   flex: none;
 }
@@ -480,6 +464,33 @@ body {
     opacity: 1;
   }
 }
+/* Two control skins: glass for the quiet controls, metal for the one that commits. Each rule below adds its
+   shape and its ink. */
+.rail-new-btn,
+.modal-foot .ghost,
+.titlebar .chip,
+.chip-prompt,
+.composer-bar .cbtn,
+.composer-bar .csend,
+.welcome-recent-item,
+.zoo-deploy,
+.zoo-remove,
+.titlebar .apps-btn,
+.tb-link,
+.validate-job,
+.cbar-sel,
+.titlebar .power-btn {
+  background: var(--accent-t);
+  border: 1px solid var(--glass-line);
+}
+.modal-foot .primary,
+.composer-bar .csend.ready,
+.zoo-use {
+  background: var(--metal);
+  border: 1px solid transparent;
+  color: var(--metal-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);
+}
 .rail-new-btn {
   margin: 0 8px 8px;
   height: 36px;
@@ -487,9 +498,7 @@ body {
   display: flex;
   align-items: center;
   gap: 9px;
-  background: var(--accent-t);
   color: var(--ink);
-  border: 1px solid var(--glass-line);
   border-radius: var(--r-2);
   box-shadow: var(--lift);
   font: 500 13.5px var(--fsans);
@@ -647,17 +656,11 @@ dialog.modal-back::backdrop {
   cursor: pointer;
 }
 .modal-foot .ghost {
-  background: var(--accent-t);
-  border: 1px solid var(--glass-line);
   border-radius: var(--r-2);
   color: var(--ink-2);
 }
 .modal-foot .primary {
-  background: var(--metal);
-  border: 1px solid transparent;
   border-radius: var(--r-2);
-  color: var(--metal-ink);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);
 }
 .modal-foot .primary:disabled {
   opacity: 0.45;
@@ -677,7 +680,6 @@ dialog.modal-back::backdrop {
   border: 1px solid var(--glass-line);
   border-radius: var(--r-3);
   background: var(--glass);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
   backdrop-filter: blur(16px) saturate(140%);
   box-shadow: var(--float);
 }
@@ -704,9 +706,6 @@ dialog.modal-back::backdrop {
     filter: brightness(0.6) saturate(1.3); /* the mark is drawn for a dark bar */
   }
 }
-:root[data-theme="light"] .titlebar .wordmark {
-  filter: brightness(0.6) saturate(1.3);
-}
 .titlebar .studio {
   font: 620 14px var(--fdisplay);
   font-stretch: 110%;
@@ -728,8 +727,6 @@ dialog.modal-back::backdrop {
   font: 12px var(--fmono);
   font-variant-numeric: tabular-nums;
   color: var(--ink-2);
-  background: var(--accent-t);
-  border: 1px solid var(--glass-line);
   border-radius: 999px;
 }
 .titlebar .chip.meter:hover {
@@ -789,9 +786,6 @@ dialog.modal-back::backdrop {
   padding: 0 14px;
   background: var(--chrome);
   border-bottom: 1px solid var(--line);
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--muted);
   white-space: nowrap;
   flex: none;
@@ -823,9 +817,6 @@ dialog.modal-back::backdrop {
 }
 .chat-stage {
   flex: none;
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--faint);
 }
 .chat-stage.live {
@@ -848,9 +839,6 @@ dialog.modal-back::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--faint);
   white-space: nowrap;
 }
@@ -936,9 +924,6 @@ dialog.modal-back::backdrop {
 /* The assistant signs as a label does on a dark band: mono capitals, in the warm colour. */
 .a .who {
   align-self: flex-start;
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
   color: var(--spark);
 }
 .a .text {
@@ -1100,18 +1085,13 @@ dialog.modal-back::backdrop {
   padding: 10px 16px 0;
 }
 .suggest-lead {
-  font: 500 var(--fs-0) var(--fmono);
-  text-transform: uppercase;
-  letter-spacing: 0.12em;
   color: var(--faint);
   margin-right: 4px;
 }
 .chip-prompt {
   height: 32px;
   padding: 4px 12px;
-  background: var(--accent-t);
   color: var(--ink-2);
-  border: 1px solid var(--glass-line);
   border-radius: var(--r-3);
   font: 13px var(--fsans);
   cursor: pointer;
@@ -1199,8 +1179,6 @@ dialog.modal-back::backdrop {
   height: var(--ctl);
   display: grid;
   place-items: center;
-  background: var(--accent-t);
-  border: 1px solid var(--glass-line);
   border-radius: 50%;
   color: var(--muted);
   font-size: 18px;
@@ -1229,9 +1207,7 @@ dialog.modal-back::backdrop {
   }
 }
 .composer-bar .csend {
-  background: var(--accent-t);
   color: var(--faint);
-  border: 1px solid var(--glass-line);
   border-radius: 50%;
   width: 34px;
   height: 34px;
@@ -1248,9 +1224,6 @@ dialog.modal-back::backdrop {
 }
 /* Armed the moment there is something to send: the one primary action is the one piece of light metal. */
 .composer-bar .csend.ready {
-  background: var(--metal);
-  border-color: transparent;
-  color: var(--metal-ink);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.9),
     0 6px 18px -8px rgb(0 0 0 / 0.6);
@@ -1500,9 +1473,6 @@ dialog.modal-back::backdrop {
   border: 0;
   border-radius: var(--r-1);
   color: var(--muted);
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   padding: 0 10px;
   height: 26px;
   cursor: pointer;
@@ -2110,9 +2080,6 @@ dialog.modal-back::backdrop {
   gap: 11px;
 }
 .feed-label {
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--faint);
 }
 .feed-hint {
@@ -2405,9 +2372,6 @@ dialog.modal-back::backdrop {
   font: 12.5px var(--fsans);
 }
 .attach-head {
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--faint);
   padding: 10px 10px 4px;
 }
@@ -2999,9 +2963,6 @@ dialog.modal-back::backdrop {
 }
 /* a label on a dark band: mono capitals in the warm colour */
 .eyebrow {
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
   color: var(--spark);
 }
 .welcome-title {
@@ -3040,7 +3001,6 @@ dialog.modal-back::backdrop {
   border: 1px solid var(--line-2);
   border-radius: var(--r-3);
   box-shadow: var(--lift);
-  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   font-family: var(--fsans);
   cursor: pointer;
@@ -3067,9 +3027,6 @@ dialog.modal-back::backdrop {
 }
 .route-from {
   grid-row: 1 / span 2;
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--blue);
 }
 .route b {
@@ -3125,17 +3082,12 @@ dialog.modal-back::backdrop {
   gap: 6px;
 }
 .welcome-recent-lead {
-  font: 500 var(--fs-0) var(--fmono);
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
   color: var(--faint);
   margin-right: 4px;
 }
 .welcome-recent-item {
   height: 28px;
   padding: 0 11px;
-  background: var(--accent-t);
-  border: 1px solid var(--glass-line);
   border-radius: 999px;
   font: 12px var(--fmono);
   color: var(--ink-2);
@@ -3436,6 +3388,9 @@ dialog.modal-back::backdrop {
   letter-spacing: 0.1em;
   color: color-mix(in srgb, var(--k-hue) 60%, var(--ink));
 }
+.zoo-kind::first-letter {
+  text-transform: uppercase;
+}
 .zoo-tile h3 {
   margin-block: 0;
   font: 680 22px/1.15 var(--fdisplay);
@@ -3460,6 +3415,7 @@ dialog.modal-back::backdrop {
 }
 .zoo-picks button {
   max-width: 100%;
+  text-transform: capitalize;
   overflow: hidden;
   text-overflow: ellipsis;
   padding: 5px 10px;
@@ -3486,11 +3442,7 @@ dialog.modal-back::backdrop {
 }
 .zoo-use {
   height: 32px;
-  background: var(--metal);
-  color: var(--metal-ink);
-  border: 1px solid transparent;
   border-radius: 999px;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.9);
   padding: 0 18px;
   font: 600 13px var(--fsans);
   white-space: nowrap;
@@ -3502,9 +3454,7 @@ dialog.modal-back::backdrop {
 .zoo-deploy,
 .zoo-remove {
   height: 32px;
-  border: 1px solid var(--glass-line);
   color: var(--ink);
-  background: var(--accent-t);
   border-radius: 999px;
   padding: 0 14px;
   font: 500 13px var(--fsans);
@@ -3656,8 +3606,6 @@ dialog.modal-back::backdrop {
   gap: 8px;
   height: 30px;
   padding: 0 13px;
-  background: var(--accent-t);
-  border: 1px solid var(--glass-line);
   border-radius: 999px;
   color: var(--ink);
   font: 500 13px var(--fsans);
@@ -3793,8 +3741,6 @@ dialog.modal-back::backdrop {
 .tb-link,
 .validate-job {
   height: 30px;
-  border: 1px solid var(--glass-line);
-  background: var(--accent-t);
   color: var(--ink);
   border-radius: 999px;
   padding: 0 13px;
@@ -4147,9 +4093,7 @@ dialog.modal-back::backdrop {
   appearance: none;
   height: var(--ctl);
   padding: 0 10px;
-  background: var(--accent-t);
   color: var(--ink-2);
-  border: 1px solid var(--glass-line);
   border-radius: 999px;
   font: 12.5px var(--fsans);
   max-width: 180px; /* fits the longest option ("Anthropic API: unavailable") */
@@ -4163,9 +4107,6 @@ dialog.modal-back::backdrop {
 }
 .cbar-k {
   margin-right: 6px;
-  font: 500 var(--fs-0) var(--fmono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
   color: var(--faint);
 }
 .cbar-model-free {
@@ -4493,8 +4434,6 @@ dialog.modal-back::backdrop {
   place-items: center;
   width: 30px;
   height: 30px;
-  background: var(--accent-t);
-  border: 1px solid var(--glass-line);
   border-radius: 50%;
   color: var(--muted);
   cursor: pointer;
@@ -5580,9 +5519,7 @@ dialog.modal-back::backdrop {
 }
 .lab-mark {
   flex: none;
-  font: 500 var(--fs-0) var(--fmono);
   letter-spacing: 0.06em;
-  text-transform: uppercase;
   white-space: nowrap;
   padding: 3px 8px;
   border-radius: 999px;
