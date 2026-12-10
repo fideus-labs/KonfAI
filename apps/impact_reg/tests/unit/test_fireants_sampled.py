@@ -184,6 +184,26 @@ def test_a_level_far_coarser_than_its_source_reads_bounded_blocks():
     assert np.abs(level.array - expected[0].numpy()).max() < 1e-5
 
 
+def test_a_feature_level_s_mask_is_counted_by_bounded_boxes():
+    """A level of many channels, its mask last, a plane of which holds more than a read may: each box read stays within
+    _TOGETHER values, and the mask's voxels are all counted."""
+    from impact_reg_konfai.models.fireants_sampled import _TOGETHER, _held_voxels
+    from impact_reg_konfai.ooc import TensorSource
+
+    level = torch.zeros(513, 3, 64, 128)
+    level[-1, 1, 10:20, 30:90] = 1
+    source, reads = TensorSource(level), []
+    read = source.read
+
+    def recorded(start, stop):
+        reads.append(level.shape[0] * math.prod(b - a for a, b in zip(start, stop, strict=True)))
+        return read(start, stop)
+
+    source.read = recorded  # type: ignore[method-assign]
+    assert _held_voxels(source, True) == 10 * 60
+    assert 64 * 128 * 513 > _TOGETHER >= max(reads)
+
+
 # Starting off the voxel centres: at an exact centre the trilinear interpolation's derivative is one-sided and float
 # round-off decides which side, so two exact runs would take different gradients there.
 OFF_GRID = torch.tensor([[0.3, -0.2, 0.1]])
@@ -252,6 +272,11 @@ def test_the_moving_image_at_drawn_points_is_grid_sample_s(size):
     flat = _draw(level, 500, int(mask.sum()), True, np.random.default_rng(0))
     values = level.points(flat)
     assert len(flat) == 500 and bool((values[0, 1] == 1).all())
+    # The deformable stage scores distinct voxels: as many as asked, every one of the mask's at most.
+    held = int(mask.sum())
+    for count in (held // 2, held):
+        drawn = _draw(level, count, held, True, np.random.default_rng(0), distinct=True)
+        assert len(drawn) == len(torch.unique(drawn)) == count and bool((level.points(drawn)[0, 1] == 1).all())
     assert torch.equal(values[0, 0], torch.from_numpy(fixed).flatten()[flat])
     dims = len(size)
     matrix = torch.eye(dims + 1, dtype=torch.float64)
@@ -349,18 +374,23 @@ def test_more_iterations_bring_drawn_points_to_the_whole_image_run():
 
 def test_the_information_of_every_point_is_fireants_loss():
     from fireants.losses.mi import GlobalMutualInformationLoss
-    from impact_reg_konfai.models.fireants_sampled import _information, _joint_counts
+    from impact_reg_konfai.models.fireants_sampled import _information, _information_term, _joint_counts
 
     generator = torch.Generator().manual_seed(0)
-    fixed = torch.rand((1, 1, 500, 1, 1), generator=generator)
-    moved = (0.7 * fixed + 0.3 * torch.rand(fixed.shape, generator=generator)).requires_grad_()
+    fixed = torch.rand((1, 1, 500, 1, 1), generator=generator).requires_grad_()  # SyN warps the fixed image too
+    # A few intensities past [0, 1]: FireANTs divides both images by their shared maximum, which one above 1 sets
+    # (it takes a gradient through the division), and clamps those below 0, which hold none.
+    moved = (0.75 * fixed.detach() + 0.3 * torch.rand(fixed.shape, generator=generator) - 0.02).requires_grad_()
     loss = GlobalMutualInformationLoss()
     expected = loss(moved, fixed)
     counts, points = _joint_counts(loss, moved, fixed)
-    ours = _information(loss, counts / points)
+    histogram = (counts / points).requires_grad_()
+    ours = _information(loss, histogram)
     assert points == 500 and torch.allclose(ours, expected, atol=1e-6)
-    gradients = [torch.autograd.grad(value, moved)[0] for value in (ours, expected)]
-    assert torch.allclose(*gradients, atol=1e-7, rtol=1e-4)
+    (weight,) = torch.autograd.grad(ours, histogram)
+    term = _information_term(loss, moved, fixed, None, weight) / points
+    for gradients in zip(*(torch.autograd.grad(value, (moved, fixed)) for value in (term, expected)), strict=True):
+        assert torch.allclose(*gradients, atol=1e-7, rtol=1e-4)
 
 
 @pytest.mark.parametrize("points", [None, 300], ids=["boxes", "points"])
@@ -1110,8 +1140,10 @@ def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypa
         (None, False, np.memmap),  # the finest scale in files
     ):
         monkeypatch.setattr(module, "max_voxels", lambda vram, ram, gpu, host=host: 2**40 if host else 1)
-        if resident is None:  # three quarters of it hold the finest scale's warps of SyN, not the coarser one's
-            monkeypatch.setattr(module, "free_bytes", lambda device: 4 * 3 * 4 * math.prod(SIZE) * 2)
+        # The device's room: none, all, or three quarters of it holding the finest scale's warps of SyN, not the
+        # coarser one's.
+        room = {False: 0, True: 2**40, None: 4 * 3 * 4 * math.prod(SIZE) * 2}[resident]
+        monkeypatch.setattr(module, "free_bytes", lambda device, room=room: room)
         (tmp_path / f"{resident}{host}").mkdir()
         sampled = sampled_deformable_class()(
             fixed_images=HeaderImages(image_of(fixed), 1, "cpu"),
@@ -1123,7 +1155,6 @@ def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypa
             loss_type="cc",
             init_affine=AFFINE.clone(),
             box=16,
-            resident=resident,
             **DEFORMABLE,
         )
         sampled.optimize()
@@ -1138,6 +1169,40 @@ def test_warps_held_on_the_device_step_as_warps_held_in_files(tmp_path, monkeypa
     assert all(np.abs(warps[0][0] - stage).max() < 1e-4 for stage, _ in warps[1:])
     # FireANTs' inverse, an optimisation, takes the rounding of the homes' resizes to thousandths of a voxel.
     assert all(np.abs(warps[0][1] - field).max() < 5e-3 for _, field in warps[1:])
+
+
+def test_boxes_stepped_in_place_read_the_iteration_s_warp(tmp_path):
+    """Boxes step the warp in place, reading the iteration's values through bands: to the bit, a stage that reads a
+    whole copy of the iteration's warp instead."""
+    fixed, moving = texture(), texture((1.3, -0.8, 0.6))
+    registration = sampled_deformable_class()
+
+    class WholeCopy(registration):
+        def _steps(self, boxes, grid, largest, steps):
+            whole = ([0] * len(grid), list(grid))
+            bands = (*(np.array([bound]) for bound in whole), {n: s.bands([whole]) for n, s in self._warps.items()})
+            for box in boxes:
+                self._step(box, grid, largest, steps, bands)
+
+    stages = []
+    for cls in (registration, WholeCopy):
+        (tmp_path / cls.__name__).mkdir()
+        sampled = cls(
+            fixed_images=HeaderImages(image_of(fixed), 1, "cpu"),
+            moving_images=HeaderImages(image_of(moving), 1, "cpu"),
+            fixed=ArraySource(fixed[None], "cpu"),
+            moving=ArraySource(moving[None], "cpu"),
+            scratch=tmp_path / cls.__name__,
+            symmetric=True,
+            loss_type="cc",
+            init_affine=AFFINE.clone(),
+            box=16,
+            **DEFORMABLE,
+        )
+        sampled.optimize()
+        stages.append([np.asarray(sampled._warps[name].arrays["warp"]).copy() for name in ("fwd", "rev")])
+        sampled.close()
+    assert all(np.array_equal(a, b) for a, b in zip(*stages, strict=True))
 
 
 def test_the_syn_inverse_goes_on_the_device_only_where_it_fits_beside_the_warps(tmp_path, monkeypatch):

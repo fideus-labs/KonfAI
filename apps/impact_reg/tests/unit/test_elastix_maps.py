@@ -254,6 +254,19 @@ def test_the_per_layer_rows_hold_one_entry_per_selected_layer() -> None:
     assert "(ImpactLayersWeight0 1 0.5 0.25)" in generated
 
 
+def test_the_patch_is_the_receptive_field_in_jacobian_mode_and_refused_when_it_cannot_be_sized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # PatchSize, one token per model axis: the whole image (0) in Static mode, the receptive field of the deepest
+    # kept layer in Jacobian mode. A model the registry gives no field of view is refused, saying what to change.
+    assert "(ImpactPatchSize0 0 0 0)" in _generate(IMPACT, models=[_ts(2.0, layers_mask="01")])
+    assert "(ImpactPatchSize0 11 11 11)" in _generate(IMPACT, models=[_ts(2.0, layers_mask="01")], mode="Jacobian")
+    monkeypatch.setitem(REGISTRY, "MIND/R1D2_3D.pt", {**REGISTRY["MIND/R1D2_3D.pt"], "fov": None})
+    mind = ModelSpec(ref="VBoussot/impact-torchscript-models:MIND/R1D2_3D.pt", voxel_size=[6.0] * 3, layers_mask="1")
+    with pytest.raises(ValueError, match=r"elastix level 0: mode Jacobian .* cannot be sized: .* Use mode Static"):
+        _generate(IMPACT, models=[mind], mode="Jacobian")
+
+
 def test_models_alone_apply_to_every_resolution_the_map_runs() -> None:
     # Without levels, the map's own resolutions and iterations stand and every one compares the same models.
     generated = _generate(IMPACT, models=[_ts(2.0)])

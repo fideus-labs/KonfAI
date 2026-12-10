@@ -95,28 +95,35 @@ def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
     from ngff_zarr.rfc4 import anatomical_orientation_to_itk_direction
 
     from konfai.utils.dataset.attribute import Attribute
-    from konfai.utils.ome_zarr import _unit_factors
+    from konfai.utils.ome_zarr import _has_displacement_axis, _unit_factors
 
     dims = list(image.dims)
     xyz = [d for d in "xyz" if d in dims]
     n = len(xyz)
     metadata = multiscales.metadata
     intrinsic = getattr(metadata, "intrinsic_coordinate_system", None)
-    is_field = intrinsic is not None and any(a.type == "displacement" for a in intrinsic.axes)
-    declared = list(metadata.coordinateTransformations or [])
-    transforms = [
-        t
-        for t in declared
-        if not (is_field and t.type == "displacements" and t.input is not None and t.input == t.output)
-    ]
+    transforms = list(metadata.coordinateTransformations or [])
     matrix, offset = np.eye(n), np.zeros(n)
     units = {k: v for k, v in (image.axes_units or {}).items() if v}
     orientations = {k: v for k, v in (image.axes_orientations or {}).items() if v}
     recorded = Attribute((multiscales.root_attributes or {}).get("konfai", {}).get("attributes", {}))
+    # RFC-5 marks a field's component axis discrete, and a multiscales transformation has one end at the intrinsic
+    # system, which holds that axis: a field transformation cannot be declared on the field itself.
+    if _has_displacement_axis(image) and (
+        not any(axis.name == "c" and axis.discrete for axis in getattr(intrinsic, "axes", []))
+        or any(t.type in ("displacements", "coordinates") for t in transforms)
+    ):
+        raise DatasetManagerError(
+            "This displacement field is no standard RFC-5 field: its component axis is not marked discrete, or it"
+            " declares a displacements transformation on itself. KonfAI 1.9.0 and earlier wrote fields so, before 1.8.3"
+            " with their components in ITK's order.",
+            "Write the field again with this version: from its source, or from a copy the release that wrote it saves"
+            " in another format (a TRANSFORM to .mha or :itktransform).",
+        )
     # A store written before the standard transformations declared none and kept its grid in the private
-    # record; one written since declares its grid (or, an axis-aligned field, its ``displacements`` entry) and
-    # keeps there only the rungs beneath the grid, so whatever geometry it records is history, not the grid.
-    if not declared and any(key in recorded for key in ("Origin", "Spacing", "Direction")):
+    # record; one written since declares its grid and keeps there only the rungs beneath the grid, so whatever
+    # geometry it records is history, not the grid.
+    if not transforms and any(key in recorded for key in ("Origin", "Spacing", "Direction")):
         raise DatasetManagerError(
             "This OME-Zarr store keeps geometry in private KonfAI attributes.",
             "Rewrite it with RFC-5 coordinate transformations before reading it.",

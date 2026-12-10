@@ -126,7 +126,7 @@ def test_elastix_recovers_a_translation(
     fixed, moving, inside = pair
     monkeypatch.chdir(tmp_path)  # a preset's parameter maps are staged in the working directory
     (tmp_path / "Translation.txt").write_text(_TRANSLATION_MAP)
-    net = RegistrationNet(engine="elastix", parameter_maps=["Translation.txt"], moments_init=moments_init)
+    net = RegistrationNet(parameter_maps=["Translation.txt"], moments_init=moments_init)
     _assert_shift(_field(net.Registration._engine.register(fixed, moving, -1), fixed), inside)
 
 
@@ -178,7 +178,7 @@ def test_elastix_recovers_a_translation_in_2d(
     fixed, moving, inside = flat_pair
     monkeypatch.chdir(tmp_path)
     (tmp_path / "Translation.txt").write_text(_TRANSLATION_MAP)
-    net = RegistrationNet(engine="elastix", parameter_maps=["Translation.txt"])
+    net = RegistrationNet(parameter_maps=["Translation.txt"])
     _assert_shift_2d(_field(net.Registration._engine.register(fixed, moving, -1), fixed), inside)
 
 

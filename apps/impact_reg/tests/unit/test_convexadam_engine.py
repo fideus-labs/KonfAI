@@ -314,18 +314,20 @@ def _box_model(tmp_path: Path) -> str:
     return _saved(torch.jit.script(Box()), tmp_path / "box")
 
 
-def _twins(root: Path, fixed: sitk.Image, moving: sitk.Image) -> list[Path]:
-    """The pair as the region route reads it: the HDF5 twins of its staged images, under ``root``."""
+def _twin(root: Path, name: str, image: sitk.Image, dtype: str = "float32") -> Path:
+    """``image`` as the region route reads it: the HDF5 twin of the staged image, under ``root``."""
     from impact_reg_konfai import impact_reg as reg
     from impact_reg_konfai.native import write_twin
     from konfai.utils.dataset import Dataset
 
-    twins = []
-    for name, image in (("Fixed", fixed), ("Moving", moving)):
-        sitk.WriteImage(image, str(root / f"{name}.mha"))
-        path, _, backend = reg._stage_group(root / "stage", name, {"P000": root / f"{name}.mha"}).rpartition(":")
-        twins.append(write_twin(Dataset(path, backend), name, "P000", root / f"{name}.h5", dtype="float32"))
-    return twins
+    sitk.WriteImage(image, str(root / f"{name}.mha"))
+    path, _, backend = reg._stage_group(root / "stage", name, {"P000": root / f"{name}.mha"}).rpartition(":")
+    return write_twin(Dataset(path, backend), name, "P000", root / f"{name}.h5", dtype=dtype)
+
+
+def _twins(root: Path, fixed: sitk.Image, moving: sitk.Image) -> list[Path]:
+    """The pair as the region route reads it: the HDF5 twins of its staged images, under ``root``."""
+    return [_twin(root, "Fixed", fixed), _twin(root, "Moving", moving)]
 
 
 def _voxelwise(engine) -> None:
@@ -578,7 +580,9 @@ def test_the_region_route_starts_from_the_translation_between_the_centres_too(tm
         )
         _voxelwise(engine["Registration"]._engine)
         result = engine["Registration"]._engine.refine_by_regions(*twins, None, None, -1, 16, case / "DVF.mha")
-        return tuple(sitk.GetArrayFromImage(sitk.ReadImage(str(path))) for path in (result.field, result.control_grid))
+        return tuple(
+            sitk.GetArrayFromImage(sitk.ReadImage(str(path))) for path in (case / "DVF.mha", result.control_grid)
+        )
 
     shift = np.array([18.0, -15.0, 21.0])
     placed, placed_grid = fields(np.zeros(3), "none")
@@ -616,10 +620,11 @@ def test_the_coarse_stage_alone_writes_by_regions_the_field_of_the_whole_run(tmp
     twins = _twins(tmp_path, fixed, moving)
 
     # A field named as the control grid is (an output group may be ControlGrid) keeps its own file.
-    result = engine.refine_by_regions(*twins, None, None, -1, 16, tmp_path / "ControlGrid.mha")
+    field = tmp_path / "ControlGrid.mha"
+    result = engine.refine_by_regions(*twins, None, None, -1, 16, field)
 
-    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(result.field))), -1, 0)
-    assert result.iterations == 0 and result.control_grid.exists() and result.control_grid != result.field
+    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(field))), -1, 0)
+    assert result.iterations == 0 and result.control_grid.exists() and result.control_grid != field
     assert np.allclose(by_regions, engine.register(fixed, moving, -1), atol=1e-3)
 
 
@@ -644,15 +649,15 @@ def test_every_fine_stage_runs_by_regions_as_it_runs_whole(tmp_path: Path, plane
 
     result = engine.refine_by_regions(*twins, None, None, -1, 16, tmp_path / "DVF.mha")
 
-    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(result.field))), -1, 0)
+    by_regions = np.moveaxis(sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "DVF.mha"))), -1, 0)
     assert result.iterations == 2 * 3
     assert np.allclose(by_regions, engine.register(fixed, moving, -1), atol=1e-3)
 
 
 @pytest.mark.slow  # itk-impact runs both stages by regions on the CPU
-def test_samples_are_the_points_every_iteration_reads_over_the_preset_s_iterations(tmp_path: Path) -> None:
-    # --samples N reads N points of the similarity at every iteration, drawn anew, as elastix's metric does: in Static
-    # mode N cells of the control grid. The iterations stay the preset's, whatever N.
+def test_samples_set_the_share_of_cells_every_iteration_draws_over_the_preset_s_iterations(tmp_path: Path) -> None:
+    # --samples N sets the share of the similarity's points every iteration draws anew: in Static mode N over the cells
+    # of the control grid, which itk-impact draws cell by cell, N on average. The iterations stay the preset's.
     import itk
 
     if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
@@ -673,7 +678,54 @@ def test_samples_are_the_points_every_iteration_reads_over_the_preset_s_iteratio
     assert engine._voxel_sampling == 1.0  # the preset's own draw for the next run
 
 
-@pytest.mark.gpu
+@pytest.mark.slow  # the engine loads ITK's modules
+def test_samples_refuse_a_fixed_mask_that_fills_no_cell_before_any_stage(tmp_path: Path) -> None:
+    # Static mode scores the cells of the control grid half in the fixed mask: a mask of one voxel holds none, which
+    # itk-impact refuses after the coarse stage as a mask with no voxel. The draw's count refuses it first, never
+    # drawing among the whole grid's cells.
+    import itk
+    from konfai.utils.errors import ConfigError
+
+    if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
+        convexadam._fine_registration_type().New(), "SetRegionSize"
+    ):
+        pytest.skip("itk-impact 0.2 is not installed")
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="L1")}
+    engine = _net(tmp_path, models=models, iterations=2, stages=["fine"])["Registration"]._engine
+    _voxelwise(engine)
+    fixed = _ct_phantom() + 1000.0
+    twins = _twins(tmp_path, fixed, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0)
+    mask = sitk.Image(fixed.GetSize(), sitk.sitkUInt8)
+    mask.CopyInformation(fixed)
+    mask[10, 10, 10] = 1
+    fixed_mask = _twin(tmp_path, "FixedMask", mask, "uint8")
+
+    with pytest.raises(ConfigError, match="fills no cell of the fine stage's control grid"):
+        engine.refine_by_regions(*twins, fixed_mask, None, -1, 16, tmp_path / "DVF.mha", samples=10)
+
+
+@pytest.mark.slow  # the engine loads ITK's modules
+def test_samples_refuse_a_drawn_lncc_in_the_fixed_mask_before_the_coarse_stage(tmp_path: Path, monkeypatch) -> None:
+    # The preflight leaves a case whose fixed mask the fine stage reads to the count of its cells, once read: a draw
+    # an LNCC cannot score is refused there, before the coarse stage writes its files, and the engine's share is back.
+    import itk
+
+    if not hasattr(itk, "ImpactFineRegistration") or not hasattr(
+        convexadam._fine_registration_type().New(), "SetRegionSize"
+    ):
+        pytest.skip("itk-impact 0.2 is not installed")
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path), distance="LNCC")}
+    engine = _net(tmp_path, models=models, iterations=2, stages=["coarse", "fine"])["Registration"]._engine
+    fixed = _ct_phantom() + 1000.0
+    twins = _twins(tmp_path, fixed, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0)
+    fixed_mask = _twin(tmp_path, "FixedMask", sitk.Cast(fixed > 500, sitk.sitkUInt8), "uint8")
+    monkeypatch.setattr(engine, "_new_coarse", lambda *args: pytest.fail("the coarse stage ran"))
+
+    with pytest.raises(ValueError, match="LNCC"):  # 4 points among the body's cells
+        engine.refine_by_regions(*twins, fixed_mask, None, -1, 16, tmp_path / "DVF.mha", samples=4)
+    assert engine._voxel_sampling == 1.0
+
+
 @pytest.mark.slow  # the engine loads ITK's modules
 def test_boxes_whose_halo_spans_the_image_grow_to_it(tmp_path: Path) -> None:
     # A receptive field of 61 voxels: a box of 16 already reads a 40^3 image whole, which one box then reads once; on
@@ -688,6 +740,18 @@ def test_boxes_whose_halo_spans_the_image_grow_to_it(tmp_path: Path) -> None:
     assert engine.fitting_region("fine", 16, [64, 64, 64]) == 32
 
 
+def test_a_fine_box_grows_only_as_its_cells_are_laid() -> None:
+    # 40 voxels an axis, cells of 5, a halo of 8: a box of 16 is laid as 3 cells (15 voxels) and reads 31; one of 24
+    # would be laid as 5 cells (25) and read 33, past the budget of the box asked for.
+    engine = SimpleNamespace(_grid_shrink=5, region_halo=lambda stage, side: 8)
+    assert convexadam.ConvexAdamEngine.fitting_region(engine, "fine", 16, [40, 40, 40]) == 16
+    # 53 voxels, cells of 8 from the first: a box of 24 is laid as [0, 24) and [24, 53), whose second reads 37 voxels
+    # with its halo, past the 32 of a box of 16.
+    engine = SimpleNamespace(_grid_shrink=8, region_halo=lambda stage, side: 8)
+    assert convexadam.ConvexAdamEngine.fitting_region(engine, "fine", 16, [53, 53, 53]) == 16
+
+
+@pytest.mark.gpu
 def test_the_region_route_keeps_its_pooled_maps_on_a_device_that_holds_them(tmp_path: Path) -> None:
     # Maps of a few kilobytes stay on the device, whatever the installed itk-impact reads of the device's memory.
     import itk

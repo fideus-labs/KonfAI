@@ -17,11 +17,11 @@
 
 """Registration as a KonfAI model: the config -> elastix parameter-map mapping + the ``add_module`` graph.
 
-``RegistrationNet`` wires ``ElastixRegistration`` (fixed = branch 0, moving = branch 1, fixed/moving masks =
-2/3) and emits its ``DisplacementField`` on the fixed grid. This module owns the MAPPING: the IMPACT models
-(``models``, or ``levels`` one per resolution, the schema every engine shares, see ``impact_loss``) turned into
-IMPACT parameter-map lines. The elastix RUNTIME (binary install, model download, subprocess, progress) lives in
-``elastix_engine.py`` and is imported only when the graph is built.
+``RegistrationNet`` wires ``ElastixEngine`` through ``EngineRegistration`` (fixed = branch 0, moving = branch 1,
+fixed/moving masks = 2/3) and emits its ``DisplacementField`` on the fixed grid. This module owns the MAPPING: the
+IMPACT models (``models``, or ``levels`` one per resolution, the schema every engine shares, see ``impact_loss``)
+turned into IMPACT parameter-map lines. The elastix RUNTIME (binary install, model download, subprocess, progress)
+lives in ``elastix_engine.py`` and is imported only when the graph is built.
 
 A UI reads the tuning knobs straight from the TYPES below: ``Literal`` (a fixed set),
 ``Annotated[.., Range]`` (numeric bounds), ``Annotated[str, Choices(...)]`` (a resolver the app owns).
@@ -47,7 +47,7 @@ from .impact_loss import (
     Mode,
     ModelSpec,
     Normalize,
-    check_models,
+    drawn_patches,
     layer_weights,
     level_models,
     per_kept_layer,
@@ -80,15 +80,6 @@ class ElastixLevelSpec:
 
     max_iterations: Annotated[int, Range(1, 100000), "Optimiser iterations spent at this resolution level."]
     models: dict[str, ModelSpec]
-
-
-def _patch_size(mode: str, model: ImpactFeatureModel) -> str:
-    """PatchSize, one token per model axis (2D -> 2 tokens, 3D -> 3): Static -> whole image (all zeros); Jacobian ->
-    the receptive field of the model's deepest kept layer. A 2D+3D mix at a resolution concatenates, e.g.
-    ``29 29 11 11 11`` (SAM 2D + TS 3D), matching IMPACT."""
-    if mode.strip().strip('"').lower() != "jacobian":
-        return " ".join(["0"] * model.dim)
-    return " ".join([str(model.receptive_field)] * model.dim)
 
 
 def _voxel_size(
@@ -198,8 +189,8 @@ def generate_impact_parameter_map(
     impact: list[str] = []
     for k, specs in enumerate(level_models(models, levels, n, "elastix")):
         where = f"elastix level {k}"
-        check_models(specs, where, dense=False)
         loaded = [feature_models[(m.ref, m.layers_mask)] for m in specs]
+        patches = drawn_patches(specs, loaded, mode_clean, where) or [0] * len(loaded)  # 0: the whole image
         voxels = [
             _voxel_size(m, e, mode_clean, native_voxel_size, f"{where} model '{m.ref}'")
             for m, e in zip(specs, loaded, strict=True)
@@ -215,7 +206,7 @@ def generate_impact_parameter_map(
         row("ModelsPath", [f'"{e.model_path}"' for e in loaded])
         row("Dimension", [str(e.dim) for e in loaded])
         row("NumberOfChannels", [str(e.in_channels) for e in loaded])
-        row("PatchSize", [_patch_size(mode_clean, e) for e in loaded])
+        row("PatchSize", [" ".join([str(patch)] * e.dim) for patch, e in zip(patches, loaded, strict=True)])
         row("VoxelSize", [" ".join(_num(v) for v in voxel) for voxel in voxels])
         row("LayersMask", [f'"{m.layers_mask}"' for m in specs])
         row("FeatureNormalization", [f'"{m.feature_normalization}"' for m in specs])
@@ -281,9 +272,6 @@ class RegistrationNet(network.Network):
             "default:ReduceLROnPlateau": network.LRSchedulersLoader(0)
         },
         outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
-        engine: Annotated[
-            str, "Registration backend binary ('elastix'); selects the parameter-map dialect."
-        ] = "elastix",
         parameter_maps: Annotated[
             list[str],
             "elastix parameter-map preset template(s) run in sequence (e.g. rigid then bspline); at least one "
@@ -355,7 +343,8 @@ class RegistrationNet(network.Network):
         # FinalGridSpacingInPhysicalUnits mm, spatial_samples -> NumberOfSpatialSamples, parameter_overrides
         # 'Key=value'). No models = an intensity-only preset (fixed maps + overrides). The elastix runtime is
         # imported here (heavy: torch/sitk/subprocess).
-        from .elastix_engine import ElastixRegistration
+        from .elastix_engine import ElastixEngine
+        from .intensity import EngineRegistration
 
         super().__init__(
             in_channels=1,
@@ -366,23 +355,24 @@ class RegistrationNet(network.Network):
         )
         self.add_module(
             "Registration",
-            ElastixRegistration(
-                engine,
-                parameter_maps,
-                max_iterations,
-                final_grid_spacing,
-                spatial_samples,
-                parameter_overrides,
-                models,
-                levels,
-                mode,
-                normalize,
-                feature_map_update_interval,
-                mixed_precision,
-                voxel_sampling,
-                seed,
-                moments_init,
-                transform_type,
+            EngineRegistration(
+                ElastixEngine(
+                    parameter_maps,
+                    max_iterations,
+                    final_grid_spacing,
+                    spatial_samples,
+                    parameter_overrides,
+                    models,
+                    levels,
+                    mode,
+                    normalize,
+                    feature_map_update_interval,
+                    mixed_precision,
+                    voxel_sampling,
+                    seed,
+                    moments_init,
+                    transform_type,
+                )
             ),
             in_branch=[0, 1, 2, 3],
             out_branch=["registration"],

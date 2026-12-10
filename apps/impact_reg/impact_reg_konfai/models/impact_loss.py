@@ -37,6 +37,7 @@ from typing import Annotated, Literal
 
 from konfai.metric.measure.impact import MODELS_REPO, ImpactFeatureModel, models_registry
 from konfai.utils.config import Choices, Range
+from konfai.utils.errors import MeasureError
 
 
 def registry_choices() -> list[str]:
@@ -230,6 +231,25 @@ def check_models(specs: list[ModelSpec], engine: str, dense: bool) -> None:
                 f"{name}: the LNCC distance correlates windows of a dense feature map, which {engine}, drawing "
                 "random points, does not have. Choose L1, L2, Cosine, L1Cosine, Dice or NCC."
             )
+
+
+def drawn_patches(specs: list[ModelSpec], models: list[ImpactFeatureModel], mode: str, engine: str) -> list[int]:
+    """Each model's patch when ``engine`` draws its points at random (elastix's PatchSize): in Jacobian mode its
+    receptive field, on which it runs around every drawn point; none in Static mode (the maps read at the points).
+    Refuses first what a draw cannot score: an LNCC, a patch that cannot be sized."""
+    check_models(specs, engine, dense=False)
+    if mode != "Jacobian":
+        return []
+    patches = []
+    for spec, model in zip(specs, models, strict=True):
+        try:
+            patches.append(model.receptive_field)
+        except MeasureError as error:
+            raise ValueError(
+                f"{engine}: mode Jacobian runs '{spec.ref}' on the patch of its receptive field around each drawn "
+                f"point, which cannot be sized: {error.args[0]} Use mode Static, which reads the maps at the points."
+            ) from error
+    return patches
 
 
 def level_models(models: dict[str, ModelSpec], levels: dict, count: int, engine: str) -> list[list[ModelSpec]]:

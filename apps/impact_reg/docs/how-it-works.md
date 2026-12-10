@@ -53,10 +53,10 @@ twelve numbers where the same registration as a field weighs megabytes. Both for
 | Size on disk | 24 bytes per fixed voxel (float64), whatever the preset: 175 MB for 240 × 180 × 176 |
 
 `Transform:omezarr` in the preset's output dataset writes the same field as `Output/<case>/Transform.ome.zarr`, an NGFF
-RFC-5 `displacements` store: float32, its components in the axes' order (dz, dy, dx) and in the images' unit. A reader
-such as ngff-zarr applies it, and `NgffScene` puts it with the two images in one OME-Zarr 0.6 store, as it is. On an
-oblique grid the store has no `displacements` entry: RFC-5 places a field by a scale and a translation, and the rotation
-stays in a sidecar only KonfAI reads.
+RFC-5 displacement field: float32, its components in the axes' order (dz, dy, dx) and in the images' unit. A reader
+such as ngff-zarr applies it as the field a `displacements` transformation names, and `NgffScene` puts it with the two
+images in one OME-Zarr 0.6 store, as it is. RFC-5 places a field by a scale and a translation: on an oblique grid, the
+rotation is the store's grid transformation, which only KonfAI applies to a field.
 
 Consequences worth knowing:
 

@@ -88,9 +88,9 @@ def _create_itk_transform_file(path: str, spatial: list[int], attributes: Attrib
 class _ItkTransformDataStream(DataStream):
     """An ITK displacement-transform file written region by region.
 
-    The buffer is ``[z][y][x]`` (``[y][x]`` in 2-D) with the component fastest, so a full-width leading-axis slab
-    is one contiguous span of the parameters. ``spatial`` is the field's shape, its components first. Under a
-    temporary name until the clean exit.
+    The buffer is ``[z][y][x]`` (``[y][x]`` in 2-D) with the component fastest, so a region is, in each plane, one
+    block a row at the stride of a row. ``spatial`` is the field's shape, its components first. Under a temporary
+    name until the clean exit.
     """
 
     def __init__(self, file: Any, parameters: Any, temporary_path: str, final_path: str, spatial: list[int]) -> None:
@@ -102,19 +102,29 @@ class _ItkTransformDataStream(DataStream):
         self._spatial = [int(extent) for extent in spatial]
 
     def write_slice(self, slices: tuple[slice, ...], data: np.ndarray) -> None:
-        channels, leading, *rest = slices
-        full = (channels.start or 0) == 0 and channels.stop in (None, self._spatial[0])
-        for axis, part in enumerate(rest, start=2):
-            full = full and (part.start or 0) == 0 and part.stop in (None, self._spatial[axis])
-        if not full:
+        spatial = self._spatial
+        if len(spatial) == 3:  # a 2-D field ([y][x]) is the one plane of a 3-D buffer, as ``_field_region`` reads it
+            spatial, slices, data = [spatial[0], 1, *spatial[1:]], (slices[0], slice(None), *slices[1:]), data[:, None]
+        spans = [part.indices(extent)[:2] for part, extent in zip(slices, spatial, strict=True)]
+        components, _, height, width = spatial
+        if spans[0] != (0, components):
             raise DatasetManagerError(
-                "A transform file writes full-width leading-axis slabs, and this region is not one.",
-                "This is a bug if it was reached: the streamed write dispatcher finalizes full rows.",
+                f"'{self._final_path}' interleaves the components of its field, and was handed {slices[0]} of them.",
+                "Write a region with every component.",
             )
-        # One buffer: the cast and the transpose are the same pass.
-        block = np.ascontiguousarray(np.moveaxis(data, 0, -1), dtype=np.float64).ravel()
-        offset = self._spatial[0] * int(leading.start or 0) * int(np.prod(self._spatial[2:], dtype=np.int64))
-        self._parameters[offset : offset + block.size] = block
+        if any(stop <= start for start, stop in spans[1:]):  # an empty region writes nothing
+            return
+        (first, _), (top, bottom), (left, right) = spans[1:]
+        row = components * width
+        for plane in range(data.shape[1]):
+            rows = h5py.MultiBlockSlice(
+                start=((first + plane) * height + top) * row + left * components,
+                stride=row,
+                count=bottom - top,
+                block=(right - left) * components,
+            )
+            # One buffer: the cast and the transpose are the same pass.
+            self._parameters[rows] = np.ascontiguousarray(np.moveaxis(data[:, plane], 0, -1), np.float64).ravel()
 
     def _close(self, success: bool) -> None:
         self._h5.close()

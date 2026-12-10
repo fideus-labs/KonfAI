@@ -77,13 +77,8 @@ def presets(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monkey
     return repo
 
 
-def test_region_geometry_counts_cells_and_boxes_as_itk_impact_does() -> None:
-    geometry = convexadam.region_geometry([115, 157, 129], 2, 48)
-    assert geometry["cells"] == [57, 78, 64]
-    # A box of 48 voxels is 24 cells a side, the last one along an axis taking what is left: 3 x 4 x 3 boxes.
-    assert geometry["regions"] == 36
-    # A box of 29 voxels is 15 cells a side, rounded half up: 3 boxes along each axis of 45 cells.
-    assert convexadam.region_geometry([90, 90, 90], 2, 29)["regions"] == 27
+def test_control_cells_count_as_itk_impact_does() -> None:
+    assert convexadam.control_cells([115, 157, 129], 2) == 57 * 78 * 64
 
 
 def test_two_grids_are_one_where_their_voxels_are_a_thousandth_of_a_voxel_apart() -> None:
@@ -390,7 +385,7 @@ def test_sampled_convexadam_registers_a_volume_one_voxel_thick_as_its_plane(
             grid = field.with_name("grid.mha")
             grid.write_bytes(b"")
             return SimpleNamespace(
-                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 
@@ -577,7 +572,7 @@ def test_sampled_convexadam_stages_no_mask_its_stages_do_not_read(
             for path in (field, grid):
                 field_map(path, open_twin(fixed)).flush()
             return SimpleNamespace(
-                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, regions=1, bytes_read=0, streamed=(True, True),
+                control_grid=grid, region_size=16, resident=True, iterations=self._iterations - 1, bytes_read=0, streamed=(True, True),
                 seconds=0.0, device_peak_bytes=0, metric_values=[], coarse=None,
             )  # fmt: skip
 
@@ -689,6 +684,33 @@ def test_sampled_convexadam_probes_its_jacobian_networks_before_the_twins(
     app._native_twins = lambda *args, **kwargs: pytest.fail("the twins were written")  # type: ignore[method-assign]
     with pytest.raises(MeasureError, match="no gradient"):
         app.register(["Convex"], [fixed], [moving], output=tmp_path / "out", out_of_core="sampled", max_voxels=100)
+
+
+def test_sampled_convexadam_refuses_a_drawn_lncc_before_the_twins_unless_a_fixed_mask_holds_the_count(
+    presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # deformable_masked, the default, leaves the count to a fixed mask the fine stage reads: without one the shapes
+    # give it, and a draw an LNCC cannot score is refused before a twin is written or a stage runs.
+    paths = _masked_cohort(tmp_path, "fixed")
+    config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
+    config["Predictor"]["Model"]["RegistrationNet"]["models"]["0"]["distance"] = "LNCC"
+    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
+    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(convexadam, "require_regions", lambda: None)
+
+    class Reached(Exception):
+        pass
+
+    def twins(*args, **kwargs):
+        raise Reached
+
+    app = reg.ImpactRegKonfAIApp()
+    app._native_twins = twins  # type: ignore[method-assign]
+    run = {"output": tmp_path / "out", "out_of_core": "sampled", "max_voxels": 100, "samples": 4}
+    with pytest.raises(ValueError, match="LNCC"):
+        app.register(["Convex"], paths["fixed"], paths["moving"], **run)
+    with pytest.raises(Reached):  # 4 of the 8 control cells, or fewer: counted in the mask once it is read
+        app.register(["Convex"], paths["fixed"], paths["moving"], paths["fixed_mask"], paths["moving_mask"], **run)
 
 
 @pytest.mark.parametrize(
@@ -1506,3 +1528,21 @@ def test_a_sampled_field_is_published_in_the_preset_s_own_form(monkeypatch: pyte
     assert reg._config_output_form("Elastix#rigid", ["max_iterations=3", form]) == (".mha", "mha")
     config["Predictor"]["outputs_dataset"]["Field"]["OutputDataset"]["dataset_filename"] = "Transform.mha"
     assert reg._config_output_form("Elastix#rigid") is None
+
+
+def test_the_static_draw_counts_the_cells_the_fixed_mask_holds_half_of() -> None:
+    # itk-impact draws Static points among the cells of the fixed mask, a cell in it when half of its voxels are: four
+    # voxels of each 2^3 cell hold all 64 cells, where their 256 voxels over 8 would count 32; three hold none, and the
+    # voxels past the last whole cell of an axis belong to no cell.
+    from impact_reg_konfai.native import Mapped, cells_in
+
+    mask = np.zeros((8, 8, 9), dtype=np.uint8)
+    mask[::2] = 1
+    assert int(mask[:, :, :8].sum()) == 256 and cells_in(Mapped(mask, None), 2) == 64
+    mask[::2, ::2, ::2] = 0
+    assert cells_in(Mapped(mask, None), 2) == 0
+    assert cells_in(Mapped(np.ones((5, 7), dtype=np.uint8), None), 2) == 2 * 3
+    # A read of a few voxels at a time, a row of cells cut along the second axis, counts the same cells.
+    mask = np.random.default_rng(0).integers(0, 2, (9, 10, 11)).astype(np.uint8)
+    held = int((2 * mask[:8, :10, :10].reshape(4, 2, 5, 2, 5, 2).sum(axis=(1, 3, 5)) >= 8).sum())
+    assert cells_in(Mapped(mask, None), 2, budget=8) == cells_in(Mapped(mask, None), 2) == held

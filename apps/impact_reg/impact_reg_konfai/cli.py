@@ -224,7 +224,8 @@ convention): resampling the moving image through it gives Moved.""",
         help="Points the similarity of the sampled mode reads at every iteration, drawn anew at each one, over the "
         "preset's iterations, as elastix's metric does: elastix draws that many points; ConvexAdam that many cells of "
         "its control grid (voxels in Jacobian mode), every cell stepping; FireANTs that many voxels, every voxel "
-        "stepping. Default: every point, the whole run's iterations.",
+        "stepping. Left out, each preset samples as it is configured: elastix its sampler, ConvexAdam and FireANTs "
+        "their voxel_sampling.",
     )
     reg.add_argument(
         "--fields-only",

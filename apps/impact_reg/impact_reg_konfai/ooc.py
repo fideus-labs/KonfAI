@@ -71,11 +71,13 @@ class RegionSource:
         raise NotImplementedError(f"{type(self).__name__} is read by boxes, not by points")
 
 
-def tiles(shape: Sequence[int], box: int) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
-    """The boxes of ``box`` voxels a side (the last one along an axis takes what is left) tiling a grid, in C order."""
+def tiles(shape: Sequence[int], box: int | Sequence[int]) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
+    """The boxes of ``box`` voxels a side, or a side an axis (the last one along an axis takes what is left), tiling a
+    grid, in C order."""
+    sides = [box] * len(shape) if isinstance(box, int) else list(box)
     return [
         (tuple(axis.start for axis in target), tuple(axis.stop for axis in target))
-        for target in _sweep_targets(list(shape), [box] * len(shape))
+        for target in _sweep_targets(list(shape), sides)
     ]
 
 
@@ -93,6 +95,11 @@ def resized(tensor: torch.Tensor, size: Sequence[int]) -> torch.Tensor:
     (``align_corners``), as FireANTs resizes a warp."""
     mode = "trilinear" if len(size) == 3 else "bilinear"
     return torch.nn.functional.interpolate(tensor, size=tuple(size), mode=mode, align_corners=True)
+
+
+def new_array(path: Path, shape: Sequence[int]) -> np.memmap:
+    """A new float32 ``.npy`` file of ``shape`` at ``path``, memory mapped for writing."""
+    return np.lib.format.open_memmap(str(path), mode="w+", dtype=np.float32, shape=tuple(shape))
 
 
 def to_device(region: np.ndarray, device: str) -> torch.Tensor:
@@ -201,9 +208,9 @@ def held(sources: Sequence[RegionSource], room: float) -> list[RegionSource]:
     return kept
 
 
-def on_device(source: RegionSource, share: float = 0.1) -> RegionSource:
-    """``source`` kept on its device (``held``) when it takes no more than ``share`` of the device's free memory."""
-    return held([source], free_bytes(source.device) * share)[0]
+def on_device(source: RegionSource) -> RegionSource:
+    """``source`` kept on its device (``held``) when it takes no more than a tenth of the device's free memory."""
+    return held([source], free_bytes(source.device) * 0.1)[0]
 
 
 class StackedSource(RegionSource):
@@ -395,7 +402,7 @@ def _level_array(
             descriptor, name = tempfile.mkstemp(suffix=".npy", prefix="impact_reg_level_", dir=directory)
             os.close(descriptor)
             path = owned = Path(name)
-        array = np.lib.format.open_memmap(str(path), mode="w+", dtype=np.float32, shape=tuple(shape))
+        array = new_array(path, shape)
     try:
         yield array, owned
     except BaseException:

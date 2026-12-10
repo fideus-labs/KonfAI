@@ -65,6 +65,7 @@ runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations b
 
 import functools
 import gc
+import importlib
 import math
 import os
 import shutil
@@ -104,7 +105,7 @@ from konfai.utils.dataset import Attribute, image_to_data
 from konfai.utils.errors import ConfigError, MeasureError
 from konfai.utils.vram import halve_on_oom, out_of_memory_as_torch, peak_bytes
 
-from ..ooc import free_bytes, resized
+from ..ooc import fireants_level_sizes, free_bytes, resized
 from .impact_loss import (
     FeatureMapUpdateInterval,
     LevelSpec,
@@ -115,6 +116,7 @@ from .impact_loss import (
     Normalize,
     VoxelSampling,
     check_models,
+    drawn_patches,
     layer_weights,
     level_models,
 )
@@ -235,12 +237,13 @@ def _box_on_model_grid(
     return sample(moved), sample(fixed), None if mask is None else pick(mask.float())
 
 
+_CC = "Choose deformable_metric: cc, the same similarity without the fused kernels."
+
+
 def _require_fireants() -> None:
     """Fail before any compute when FireANTs' deformable registrations do not import. ``import fireants`` proves
     nothing (the package is empty): scipy, and ``fcntl``, which Windows lacks, are reached by the SyN and greedy
     modules only, which a registration would otherwise first import after minutes of linear stages."""
-    import importlib
-
     try:
         for module in ("fireants.registration.syn", "fireants.registration.greedy"):
             importlib.import_module(module)
@@ -682,7 +685,8 @@ class ImpactFeatureLoss(torch.nn.Module):
                 core.model.voxel_size = [float(v) for v in spec.voxel_size]
             self._cores.append(core)
         self._mode = mode
-        self._patch: list[int] = []
+        self._patch = [0] * len(self._specs)  # each model's patch under a draw, once sized (``drawn_patches``)
+        self._level = -1  # the FireANTs scale running, advanced by set_current_scale_and_iterations
         self._voxel_sampling = float(voxel_sampling)  # the configured share, which every registration starts with
         self.sample(voxel_sampling)
         self._normalize = normalize
@@ -694,7 +698,6 @@ class ImpactFeatureLoss(torch.nn.Module):
         self._generator = torch.Generator().manual_seed(self._seed)
         self._masked = masked
         self._channels: list[list[int]] = []  # Static: each model's kept layers' channels in the volumes
-        self._level = -1  # the FireANTs scale running, advanced by set_current_scale_and_iterations
         self._factors: list[float] | None = None  # each layer's normalization at this level
         self._draw: int | None = None  # the draw every piece of an iteration takes (``draw``)
         self._pooled: dict[int, tuple[torch.Tensor, float, float]] | None = None  # NCC layers' level sums (``pool``)
@@ -720,18 +723,41 @@ class ImpactFeatureLoss(torch.nn.Module):
         self.sample(self._voxel_sampling)
 
     def sample(self, share: float) -> None:
-        """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``)."""
-        if share < 1 and self._mode == "Jacobian" and not self._patch:
-            # Sampled Jacobian: each model's patch, its receptive field, as elastix's PatchSize.
-            for spec, core in zip(self._specs, self.cores, strict=True):
-                try:
-                    self._patch.append(core.model.receptive_field)
-                except MeasureError as error:
-                    raise ValueError(
-                        f"voxel_sampling in Jacobian mode runs '{spec.ref}' on the patch of its receptive field around "
-                        f"each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or voxel_sampling 1."
-                    ) from error
+        """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``): a draw sizes
+        the patches of the running level's models, of every level's before the first (the configured share)."""
+        if share < 1:
+            self.drawn_patches()
         self._sampling = float(share)
+
+    def _level_specs(self, level: int | None = None) -> list[int]:
+        """The indices into ``_specs`` of the models FireANTs level ``level`` reads, the running one by default."""
+        return self._levels[min(max(self._level if level is None else level, 0), len(self._levels) - 1)]
+
+    def drawn_patches(self, level: int | None = None) -> None:
+        """Size the patch of each model FireANTs level ``level`` reads under a draw (``impact_loss.drawn_patches``,
+        none in Static mode), the running level's by default and every level's before the first: refused before
+        anything runs. A level scored whole sizes none."""
+        levels = range(len(self._levels)) if level is None and self._level < 0 else [level]
+        for indices in map(self._level_specs, levels):
+            models = [self.cores[index].model for index in indices]
+            patches = drawn_patches([self._specs[index] for index in indices], models, self._mode, "FireANTs")
+            for index, patch in zip(indices, patches, strict=False):  # none in Static mode
+                self._patch[index] = patch
+
+    def check_whole_by_boxes(self, level: int | None = None) -> None:
+        """Refuse what FireANTs level ``level`` (the running one by default), scored whole box by box, cannot score
+        with its models: a Jacobian NCC layer reduced by PCA takes the basis of the whole fixed map from the boxes'
+        sums, where a 2-D network's is fitted on slices spread over the map, which no box holds."""
+        if self._mode != "Jacobian" or not self._levels:
+            return
+        for index in self._level_specs(level):
+            spec, core = self._specs[index], self.cores[index]
+            if spec.pca > 0 and spec.distance == "NCC" and core.dimension < DIM:
+                raise ConfigError(
+                    f"FireANTs by boxes cannot score '{spec.ref}' in Jacobian mode: a 2-D network's NCC layer with"
+                    f" pca {spec.pca} fits its basis on slices spread over the whole level.",
+                    "Set mode: Static or pca: 0, or choose --out-of-core whole.",
+                )
 
     def draw(self) -> None:
         """An iteration evaluated by pieces of the level begins: every piece takes this draw (the channels a layer
@@ -919,7 +945,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             return False
         if self._mode == "Jacobian":
             return True
-        level = self._levels[min(max(self._level, 0), len(self._levels) - 1)]
+        level = self._level_specs()
         return any(name == "NCC" for index in level for name, _ in self._terms(index))
 
     def stride(self, device: torch.device | str) -> int:
@@ -962,7 +988,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         if self._draw is None:
             self.draw()
         assert self._draw is not None
-        level = self._levels[min(max(self._level, 0), len(self._levels) - 1)]
+        level = self._level_specs()
         read = pieces if callable(pieces) else (lambda: pieces)  # a callable reads them again for a second pass
         self._pooled = {}
         if self._mode == "Jacobian":
@@ -1064,7 +1090,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         """Each kept layer's weight and its distance between the two images, at the current level, over the voxels
         ``region`` holds (``[1, 1, *spatial]``, all when None)."""
         moved, fixed, mask = self._split(moved, fixed, region)
-        level = self._levels[min(max(self._level, 0), len(self._levels) - 1)]
+        level = self._level_specs()
         # One draw per evaluation, the same channels in every patch and in the checkpoints' second pass.
         seed = self._draw if self._draw is not None else int(torch.randint(2**31 - 1, (1,), generator=self._generator))
         weights = [weight for index in level for weight in layer_weights([self._specs[index]])]
@@ -1072,7 +1098,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             values = []
             for index in level:
                 core, terms = self.cores[index], self._terms(index)
-                centres = draw_centres(
+                centres, expected = draw_centres(
                     tuple(moved.shape[2:]),
                     mask,
                     self._reach(index, tuple(moved.shape[2:])),
@@ -1083,11 +1109,14 @@ class ImpactFeatureLoss(torch.nn.Module):
                 if centres is None or len(centres) == 0:  # a mask that keeps no point, or a draw elsewhere
                     values += [moved.sum() * 0.0] * len(terms)
                     continue
-                values += list(
-                    core.sampled_distances(
-                        moved, fixed, centres, self._patch[index], terms, seed + 1000 * index, self._kernel
-                    )
+                # The mean over the points, as their sum over the points the draw holds on average: the stage weighs
+                # a piece by its voxels, and a piece that draws less than a point on average then weighs as much as
+                # its empty draws (0) leave it.
+                share = len(centres) / expected
+                distances = core.sampled_distances(
+                    moved, fixed, centres, self._patch[index], terms, seed + 1000 * index, self._kernel
                 )
+                values += [distance * share for distance in distances]
         elif self._mode == "Jacobian":
             # An NCC layer pooled over the level: the inverse of the stage's weight of this piece, so that its
             # surrogate's gradient is the level's.
@@ -1122,13 +1151,17 @@ class ImpactFeatureLoss(torch.nn.Module):
                     )
                 values += list(distances)
         else:
+            share = 1.0
             if self._sampling < 1:
                 # The same voxels for every layer, compared as [1, C, N]: the mask is already in the draw.
                 # A mask that keeps no voxel stays on the whole maps, where the masked mean is 0.
-                centres = draw_centres(tuple(moved.shape[2:]), mask, 1, self._sampling, self._generator, moved.device)
+                centres, expected = draw_centres(
+                    tuple(moved.shape[2:]), mask, 1, self._sampling, self._generator, moved.device
+                )
                 if centres is not None and len(centres) == 0:  # this piece's share of the draw fell elsewhere
                     return weights, [moved.sum() * 0.0] * len(weights)
                 if centres is not None:
+                    share = len(centres) / expected  # as in Jacobian mode: the sum over the points held on average
                     voxels = centres[:, 0]  # each centre's index in the flattened grid, a plane's or a volume's
                     for axis, extent in enumerate(moved.shape[3:], start=1):
                         voxels = voxels * extent + centres[:, axis]
@@ -1137,6 +1170,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             values = halve_on_oom(
                 lambda: self._static_distances(level, moved, fixed, mask, seed), self.narrow, moved.is_cuda
             )
+            values = [value * share for value in values]
         return weights, values
 
     def latch(self, pieces: "Iterable[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]") -> None:
@@ -1482,6 +1516,28 @@ class FireANTsEngine:
                 reg.save_as_ants_transforms(warp_path)
             return sitk.ReadImage(warp_path, sitk.sitkVectorFloat32)
 
+    def _fireants_loss(self, masked: bool) -> tuple[str, dict]:
+        """FireANTs' name of the deformable metric and its parameters: 'fusedcc' with its own gradient, not ANTs'
+        approximation of it."""
+        metric = self._deformable_metric
+        return ("masked_" if masked else "") + metric, {"use_ants_gradient": False} if metric == "fusedcc" else {}
+
+    def _check_fused(self, device: str, dims: int) -> None:
+        """Refuse 'fusedcc' where FireANTs' fused cross-correlation has no kernel, before any compute."""
+        if self._deformable_metric != "fusedcc" or self._deformable_method == "none":
+            return
+        if not device.startswith("cuda"):
+            raise ConfigError("deformable_metric 'fusedcc' runs fireants_fused_ops' CUDA kernels.", _CC)
+        if dims != 3:
+            raise ConfigError(f"deformable_metric 'fusedcc' has 3-D kernels only, and this pair is {dims}-D.", _CC)
+        try:  # FireANTs falls back to its plain cc when the import fails, which takes no use_ants_gradient
+            importlib.import_module("fireants_fused_ops")
+        except ImportError as error:
+            raise ConfigError(
+                f"deformable_metric 'fusedcc' needs fireants_fused_ops, which does not import: {error}",
+                "Build it from FireANTs' fused_ops against this torch and CUDA, or choose deformable_metric: cc.",
+            ) from error
+
     def register(
         self,
         fixed: sitk.Image,
@@ -1535,6 +1591,7 @@ class FireANTsEngine:
 
         torch.manual_seed(self._seed)
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
+        self._check_fused(device, fixed.GetDimension())
         # Masked metric only when a mask genuinely restricts the region; the plain path is untouched when no
         # real mask is present.
         use_fixed_mask = fixed_mask is not None
@@ -1661,6 +1718,7 @@ class FireANTsEngine:
             # "impact" swaps the analytic metric for a KonfAI IMPACT feature loss on the deformable stage
             # (the linear pre-align keeps its own affine_metric); the fixed mask restricts it too.
             loss_type: str
+            loss_params: dict = {}
             # The masks drive the deformable stage only when the caller asks: a tight mask hides the
             # outline the stage needs to pull an end into place.
             deformable_masked = masked and self._deformable_masked
@@ -1703,9 +1761,7 @@ class FireANTsEngine:
                         feature_loss._masked = deformable_masked  # this registration's masks, not the last one's
                         custom_loss = feature_loss
                     else:
-                        loss_type = (
-                            f"masked_{self._deformable_metric}" if deformable_masked else self._deformable_metric
-                        )
+                        loss_type, loss_params = self._fireants_loss(deformable_masked)
                 restarts = 0
 
                 def run() -> sitk.Image:
@@ -1719,6 +1775,7 @@ class FireANTsEngine:
                         loss_type=loss_type,
                         custom_loss=custom_loss,
                         cc_kernel_size=self._cc_kernel,
+                        loss_params=loss_params,
                         deformation_type="compositive",
                         smooth_warp_sigma=self._smooth_warp_sigma,
                         smooth_grad_sigma=self._smooth_grad_sigma,
@@ -1752,9 +1809,9 @@ class FireANTsEngine:
         dvf_np, _ = image_to_data(field)
         return dvf_np
 
-    def check_sampled(self, fixed_shape, moving_shape) -> None:
-        """Refuse what ``register_sampled`` cannot register, from the pair's voxel shapes ((z, y, x)) alone, before
-        anything is read."""
+    def check_sampled(self, fixed_shape, moving_shape, samples: int | None = None) -> None:
+        """Refuse what ``register_sampled`` cannot register, from the pair's voxel shapes ((z, y, x)) and the points
+        drawn an iteration alone, before anything is read."""
         _require_fireants()
         # A volume one voxel thick along one axis registers as its plane (``register_sampled``), as on the whole pair.
         plane = len(fixed_shape) == 3 and list(fixed_shape).count(1) == 1
@@ -1765,17 +1822,24 @@ class FireANTsEngine:
             )
         if self._deformable_method == "none":
             return
-        if self._deformable_metric == "impact" and self._mode == "Jacobian" and self._voxel_sampling >= 1:
-            # By boxes, a Jacobian NCC layer reduced by PCA takes the basis of the whole fixed map from the boxes'
-            # sums; a 2-D network's is fitted on slices spread over the map, which no box holds.
-            for spec, core in zip(self._impact_loss()._specs, self._impact_loss().cores, strict=True):
-                if spec.pca > 0 and spec.distance == "NCC" and core.dimension < DIM:
-                    raise ConfigError(
-                        f"FireANTs by boxes cannot score '{spec.ref}' in Jacobian mode: a 2-D network's NCC layer with"
-                        f" pca {spec.pca} fits its basis on slices spread over the whole level.",
-                        "Set mode: Static or pca: 0, or choose --out-of-core whole.",
-                    )
-        self._check_thin([extent for extent in fixed_shape if extent != 1] if plane else fixed_shape)
+        # The deformable levels FireANTs lays, MIN_IMG_SIZE voxels an axis at least: a level draws when the count is
+        # under its voxels and is scored whole otherwise. A greedy level drawing in a fixed mask compares the count
+        # with the mask's voxels, which only its read tells: these shapes are the bound.
+        shape = [extent for extent in fixed_shape if extent != 1] if plane else list(fixed_shape)
+        levels = [math.prod(fireants_level_sizes(shape, scale)) for scale in self._scales]
+        whole = [self._voxel_sampling >= 1 if samples is None else samples >= voxels for voxels in levels]
+        drawn = [level for level, held in enumerate(whole) if not held]
+        if self._deformable_metric == "impact" and samples is not None and drawn:
+            for level in drawn:  # drawn points, no window for an LNCC: refused before any model loads
+                check_models(self._impact_levels[min(level, len(self._impact_levels) - 1)], "FireANTs", dense=False)
+            if self._mode == "Jacobian":  # each drawn model's patch, sized before the linear stages
+                for level in drawn:
+                    self._impact_loss().drawn_patches(level)
+        # A masked greedy level whose mask the count covers is scored whole too: the deformable stage checks it again.
+        if self._deformable_metric == "impact" and self._mode == "Jacobian":
+            for level in (level for level, held in enumerate(whole) if held):
+                self._impact_loss().check_whole_by_boxes(level)
+        self._check_thin(shape)
 
     def _check_thin(self, size) -> None:
         """FireANTs sizes its warp no smaller than MIN_IMG_SIZE a side: greedy then scores that warp against a fixed
@@ -1829,14 +1893,23 @@ class FireANTsEngine:
             PlaneHeader,
             field_map,
             lift_plane_field,
-            mapped_centre,
+            mapped_translation,
             mapped_window,
             mmap_image,
             plane_of,
             read_information,
             write_field,
         )
-        from ..ooc import ArraySource, HeaderImages, OnesSource, RegionSource, RescaledSource, StackedSource, tiles
+        from ..ooc import (
+            ArraySource,
+            HeaderImages,
+            OnesSource,
+            RegionSource,
+            RescaledSource,
+            StackedSource,
+            new_array,
+            tiles,
+        )
         from .fireants_sampled import (
             read_through,
             sampled_deformable_class,
@@ -1845,14 +1918,7 @@ class FireANTsEngine:
         )
 
         shape = mmap_image(fixed).array.shape
-        impact = self._deformable_metric == "impact" and self._deformable_method != "none"
-        if impact and samples is not None and samples < math.prod(shape):
-            for specs in self._impact_levels:  # drawn points: no window for an LNCC
-                check_models(specs, "FireANTs", dense=False)
-            # Jacobian mode's patches need each model's receptive field: refused before the linear stages, the
-            # deformable stage's reset taking the loss back to its configured share.
-            self._impact_loss().sample(0.5)
-        self.check_sampled(shape, mmap_image(moving).array.shape)
+        self.check_sampled(shape, mmap_image(moving).array.shape, samples)
         if plane is None and len(shape) == 3 and shape.count(1) == 1:
             flat = scratch / "plane_field.mha"
             scratch.mkdir(parents=True, exist_ok=True)
@@ -1875,6 +1941,7 @@ class FireANTsEngine:
             mapped = {side: plane_of(image, plane, frame) for side, image in mapped.items()}
             masks = {side: None if mask is None else plane_of(mask, plane, frame) for side, mask in masks.items()}
             readers = {side: PlaneHeader(reader, plane, frame) for side, reader in readers.items()}
+        self._check_fused(device, mapped["fixed"].array.ndim)  # a plane runs as the 2-D pair it is
 
         def mask_source(side: str):
             """A side's mask, read by boxes: all ones where it has none (masked mode wants one beside both images)."""
@@ -1902,10 +1969,8 @@ class FireANTsEngine:
             if self._moments_init == "none":
                 init_translation = torch.zeros((1, mapped["fixed"].array.ndim), device=device, dtype=torch.float32)
             elif self._moments_init == "com":
-                centres = [mapped_centre(mapped[side], masks[side], "com") for side in ("moving", "fixed")]
-                init_translation = torch.tensor(np.subtract(*centres), device=device, dtype=torch.float32).reshape(
-                    1, -1
-                )
+                shift = mapped_translation(mapped["fixed"], mapped["moving"], masks["fixed"], masks["moving"], "com")
+                init_translation = torch.tensor(shift, device=device, dtype=torch.float32).reshape(1, -1)
             pair = sources(self._affine_metric, masked)
             affine_matrix = sampled_linear_alignment(
                 readers["fixed"],
@@ -1943,7 +2008,7 @@ class FireANTsEngine:
             extent = _extent(readers["fixed"])
             for core in custom_loss.cores:
                 core.extent = extent
-            loss_type = "custom"
+            loss_type, loss_params = "custom", {}
             if self._mode == "Static":
                 # The loss compares the volumes' channels: twice the radius of a local correlation's window.
                 loss_halo = 2 * ((self._lncc_kernel - 1) // 2)
@@ -1970,7 +2035,7 @@ class FireANTsEngine:
                     except MeasureError:
                         loss_halo = max(loss_halo, box // 2)
         else:
-            loss_type = f"masked_{self._deformable_metric}" if deformable_masked else self._deformable_metric
+            loss_type, loss_params = self._fireants_loss(deformable_masked)
         deformable_started = time.perf_counter()
         iterations = list(self._deformable_iterations)
 
@@ -1986,6 +2051,7 @@ class FireANTsEngine:
                 scratch=scratch,
                 symmetric=self._deformable_method == "syn",
                 loss_type=loss_type,
+                loss_params=loss_params,
                 custom_loss=custom_loss,
                 cc_kernel_size=self._cc_kernel,
                 loss_halo=loss_halo,
@@ -2043,7 +2109,7 @@ class FireANTsEngine:
 
             def read_moved(image, field_so_far: np.ndarray, path: Path, nearest: bool = False) -> ArraySource:
                 """``image`` read through the field so far onto the fixed grid, into a float32 file at ``path``."""
-                out = np.lib.format.open_memmap(str(path), mode="w+", dtype=np.float32, shape=(1, *extents))
+                out = new_array(path, (1, *extents))
                 source = ArraySource(image.array[None], device)
                 read_through(source, image.geometry, field_so_far, fixed_geometry, out, block=box, nearest=nearest)
                 return ArraySource(out, device)
@@ -2180,8 +2246,10 @@ class RegistrationNet(network.Network):
             "A mean (TTA, an ensemble) or a tiled run writes the field whatever the form.",
         ] = "native",
         deformable_metric: Annotated[
-            Literal["cc", "mi", "mse", "impact"],
-            "Similarity metric for the deformable stage; 'impact' uses the IMPACT feature models under 'models'.",
+            Literal["cc", "fusedcc", "mi", "mse", "impact"],
+            "Similarity metric for the deformable stage; 'fusedcc' is 'cc' computed by fireants_fused_ops, faster and "
+            "lighter on the device, on CUDA and in 3-D, with its exact gradient from a FireANTs that has "
+            "rohitrango/FireANTs#117; 'impact' uses the IMPACT feature models under 'models'.",
         ] = "cc",
         deformable_lr: Annotated[float, Range(0.0, 10.0), "Gradient step size of the deformable optimisation."] = 0.25,
         smooth_warp_sigma: Annotated[

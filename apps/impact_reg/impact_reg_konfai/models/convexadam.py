@@ -62,6 +62,7 @@ from .impact_loss import (
     ModelSpec,
     Normalize,
     check_models,
+    drawn_patches,
     feature_model,
     layer_weights,
     level_models,
@@ -280,30 +281,31 @@ class ConvexAdamEngine:
         if "fine" not in self._stages:
             self._voxel_sampling = share
             return
-        if share < 1:
-            # itk-impact refuses it too, but only once the case has been read and the models loaded.
-            lncc = [spec.ref for spec in self._stage_models["fine"] if spec.distance == "LNCC"]
-            if lncc:
-                raise ValueError(
-                    f"A draw of points reads no window, and LNCC ({lncc}) correlates windows of whole maps."
-                )
         patches = [0] * len(self._stage_models["fine"])
-        if share < 1 and self._mode == "Jacobian":
-            for index, (spec, model) in enumerate(
-                zip(self._stage_models["fine"], self._feature_models["fine"], strict=True)
-            ):
-                try:
-                    patches[index] = model.receptive_field
-                except MeasureError as error:
-                    raise ValueError(
-                        f"A draw of points in Jacobian mode runs '{spec.ref}' on the patch of its receptive field "
-                        f"around each drawn point, which cannot be sized: {error.args[0]} Use mode Static, or "
-                        "draw every point."
-                    ) from error
+        if share < 1:  # itk-impact refuses an LNCC too, but only once the case has been read and the models loaded
+            patches = self._drawn_patches() or patches
         if patches != self._patches["fine"]:  # the configurations built on the former patches go
             self._patches["fine"] = patches
             self._configurations = {key: value for key, value in self._configurations.items() if key[0] != "fine"}
         self._voxel_sampling = share
+
+    def _points(self, size: Sequence[int], held: int | None = None) -> int:
+        """The points the fine stage's similarity draws among: ``held``, those of a fixed mask it reads, else the
+        cells of the control grid in Static mode (it reads the pooled maps) and the voxels in Jacobian mode."""
+        return held or (control_cells(size, self._grid_shrink) if self._mode == "Static" else math.prod(size))
+
+    def _drawn_patches(self) -> list[int]:
+        return drawn_patches(
+            self._stage_models["fine"], self._feature_models["fine"], self._mode, "ConvexAdam fine stage"
+        )
+
+    def check_sampled(self, sizes: Sequence[Sequence[int]], samples: int) -> None:
+        """Refuse what a draw of ``samples`` points an iteration cannot score (an LNCC, a model with no receptive
+        field) from the voxel shapes of the fixed images the fine stage reads whole, before anything is read. A fixed
+        mask it reads holds fewer points, counted once read, where ``refine_by_regions`` refuses: its case is not in
+        ``sizes``."""
+        if "fine" in self._stages and samples < max(map(self._points, sizes), default=0):
+            self._drawn_patches()
 
     def check_gradients(self) -> None:
         """Probe the fine stage's networks once for a gradient through every weighted layer, which Jacobian mode
@@ -602,10 +604,22 @@ class ConvexAdamEngine:
         reads it once, where boxes of ``region_size`` read it again each, on as much memory. The result does not
         depend on the boxes."""
 
+        def boxes(side: int, extent: int) -> list[tuple[int, int]]:
+            # The fine stage lays whole control cells, the side rounded to the nearest cell (itk-impact's llround),
+            # each cell pooling ``grid_shrink`` voxels from the first (its UniformPoolWindows), the last box taken to
+            # the image's end; the other stages read the side asked.
+            if stage != "fine":
+                return [(start, min(extent, start + side)) for start in range(0, extent, side)]
+            from ..native import cells_along
+
+            shrink, cells = max(1, self._grid_shrink), cells_along(extent, self._grid_shrink)
+            per = max(1, math.floor(side / shrink + 0.5))
+            return [(c * shrink, extent if c + per >= cells else (c + per) * shrink) for c in range(0, cells, per)]
+
         def read(side: int) -> int:
             halo = self.region_halo(stage, side)
             return math.prod(
-                max(min(extent, start + side + halo) - max(0, start - halo) for start in range(0, extent, side))
+                max(min(extent, stop + halo) - max(0, start - halo) for start, stop in boxes(side, extent))
                 for extent in size
             )
 
@@ -647,9 +661,13 @@ class ConvexAdamEngine:
             fixed_mask = moving_mask = None
         require_regions()
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
-        # The pooled maps stay on the device within half its free memory: itk-impact's own rule, which a build without
-        # the CUDA headers cannot apply (it reads no device memory and keeps nothing there). 0 leaves it its default.
-        resident = torch.cuda.mem_get_info(device_index)[0] // 2 if device_index >= 0 else 0
+
+        def budget() -> int:
+            """Half the device's free memory as a stage starts, which its pooled maps stay on the device within:
+            itk-impact's own rule, which a build without the CUDA headers cannot apply (it reads no device memory and
+            keeps nothing there). 0 leaves it its default."""
+            return torch.cuda.mem_get_info(device_index)[0] // 2 if device_index >= 0 else 0
+
         itk.MultiThreaderBase.SetGlobalDefaultNumberOfThreads(sitk.ProcessObject.GetGlobalDefaultNumberOfThreads())
         readers = []  # ITK images hold their producer weakly: the readers live as long as the filter reads them
 
@@ -680,12 +698,10 @@ class ConvexAdamEngine:
         if self._moments_init != "none":
             # The starting translation, its centres taken by a pass over the twins: the moving image and its mask
             # placed by it (their origin moved as they stream), and the field it leaves added to the written fields.
-            from ..native import hdf5_twin, mapped_centre
+            from ..native import hdf5_twin, mapped_translation
 
             twins = [None if path is None else hdf5_twin(path) for path in (fixed, moving, fixed_mask, moving_mask)]
-            shift = mapped_centre(twins[1], twins[3], self._moments_init) - mapped_centre(
-                twins[0], twins[2], self._moments_init
-            )
+            shift = mapped_translation(*twins, self._moments_init)
 
             def placed(image, image_type):
                 change = itk.ChangeInformationImageFilter[image_type].New(Input=image)
@@ -716,47 +732,54 @@ class ConvexAdamEngine:
 
         size = [int(v) for v in itk.size(fixed_image)]
         regions = {stage: self.fitting_region(stage, region_size, size) for stage in set(self._stages)}
-        coarse_grid, coarse_stats = None, None
-        if "coarse" in self._stages:
-            started = time.monotonic()
-            coarse = self._new_coarse(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
-            coarse.SetRegionSize(regions["coarse"])
-            coarse.SetResidentFeatureBudget(int(resident))
-            coarse.SetRegionHalo(self.region_halo("coarse", regions["coarse"]))
-            coarse.SetScratchDirectory(str(field.parent))
-            coarse_grid = coarse.GetCoarseGridTransform().GetDisplacementField()  # solves, allocating no dense field
-            coarse_stats = (time.monotonic() - started, int(coarse.GetBytesRead()))
-            if "fine" not in self._stages:
-                # The coarse stage alone: its dense field, interpolated from its grid for the regions the writer asks.
-                started = time.monotonic()
-                control_grid = finish(coarse.GetOutput(), coarse_grid)
-                return RegionRefinement(
-                    control_grid=control_grid,
-                    region_size=regions["coarse"],
-                    field=field,
-                    metric_values=[],
-                    bytes_read=coarse_stats[1],
-                    streamed=(True, True),
-                    regions=0,
-                    iterations=0,
-                    seconds=time.monotonic() - started,
-                    device_peak_bytes=None,
-                    resident=False,
-                    coarse=coarse_stats,
-                )
-        geometry = region_geometry(size, self._grid_shrink, regions["fine"])
-        if device_index >= 0:
-            torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialised
-            torch.cuda.reset_peak_memory_stats(device_index)
-        started = time.monotonic()
-        grid, values, bytes_read = coarse_grid, [], 0
         configured = self._voxel_sampling  # the engine's own draw, back once these stages ran
         try:
-            if samples is not None:
-                points = (inside if fixed_mask is not None else None) or math.prod(size)
-                if self._mode == "Static":  # the similarity reads the pooled maps, a point a cell
-                    points = min(math.prod(geometry["cells"]), math.ceil(points / self._grid_shrink**dimension))
-                self._draw(min(1.0, samples / points))
+            if samples is not None and "fine" in self._stages:  # counted and refused before any stage runs
+                held = None
+                if fixed_mask is not None:  # Static mode reads the pooled maps, a point a cell of the fixed mask
+                    from ..native import cells_in, hdf5_twin
+
+                    held = cells_in(hdf5_twin(fixed_mask), self._grid_shrink) if self._mode == "Static" else inside
+                if held == 0:  # an empty fixed mask is no case: voxels that fill no cell to half
+                    raise ConfigError(
+                        f"The fixed mask fills no cell of the fine stage's control grid ({self._grid_shrink} voxels a "
+                        "side) to half, the cells Static mode scores: itk-impact has nothing to register.",
+                        "Lower grid_shrink, or choose mode Jacobian, which counts the mask's voxels.",
+                    )
+                self._draw(min(1.0, samples / self._points(size, held)))  # refuses what the draw cannot score
+            coarse_grid, coarse_stats = None, None
+            if "coarse" in self._stages:
+                started = time.monotonic()
+                coarse = self._new_coarse(fixed_image, moving_image, fixed_mask_image, moving_mask_image, device)
+                coarse.SetRegionSize(regions["coarse"])
+                coarse.SetResidentFeatureBudget(budget())
+                coarse.SetRegionHalo(self.region_halo("coarse", regions["coarse"]))
+                coarse.SetScratchDirectory(str(field.parent))
+                # Solves, allocating no dense field.
+                coarse_grid = coarse.GetCoarseGridTransform().GetDisplacementField()
+                coarse_stats = (time.monotonic() - started, int(coarse.GetBytesRead()))
+                if "fine" not in self._stages:
+                    # The coarse stage alone: its dense field, interpolated from its grid for the regions the writer
+                    # asks.
+                    started = time.monotonic()
+                    control_grid = finish(coarse.GetOutput(), coarse_grid)
+                    return RegionRefinement(
+                        control_grid=control_grid,
+                        region_size=regions["coarse"],
+                        metric_values=[],
+                        bytes_read=coarse_stats[1],
+                        streamed=(True, True),
+                        iterations=0,
+                        seconds=time.monotonic() - started,
+                        device_peak_bytes=None,
+                        resident=False,
+                        coarse=coarse_stats,
+                    )
+            if device_index >= 0:
+                torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialised
+                torch.cuda.reset_peak_memory_stats(device_index)
+            started = time.monotonic()
+            grid, values, bytes_read = coarse_grid, [], 0
             for number in range(self._stages.count("fine")):  # each refines the field the one before left
                 scratch = (
                     field.parent / f"fine_{number}" if number else field.parent
@@ -767,7 +790,11 @@ class ConvexAdamEngine:
                 if grid is not None:
                     fine.SetInitialDisplacementField(grid)  # read as its dense field, whatever its grid
                 fine.SetRegionSize(regions["fine"])
-                fine.SetResidentFeatureBudget(int(resident))
+                room = budget()
+                fine.SetResidentFeatureBudget(room)
+                # A brick of the steps takes what the budget leaves beside the resident maps, not an eighth of it: the
+                # iterations pay a launch per brick, which small bricks leave the device waiting on.
+                fine.SetBrickBytes(room)
                 fine.SetScratchDirectory(str(scratch))
                 fine.SetRegionHalo(self.region_halo("fine", regions["fine"]))
                 grid = fine.GetControlGridTransform().GetDisplacementField()  # solves, allocating no dense field
@@ -781,11 +808,9 @@ class ConvexAdamEngine:
         return RegionRefinement(
             control_grid,
             regions["fine"],
-            field,
             values,
             bytes_read,
             (bool(fine.GetFixedImageStreamed()), bool(fine.GetMovingImageStreamed())),
-            geometry["regions"],
             len(values),
             time.monotonic() - started,
             int(torch.cuda.max_memory_allocated(device_index)) if device_index >= 0 else None,
@@ -964,17 +989,15 @@ class RegistrationNet(network.Network):
 
 @dataclass
 class RegionRefinement:
-    """What ``ConvexAdamEngine.refine_by_regions`` hands back: the file of the field on the control grid, the
-    dense field file, and what the run measured."""
+    """What ``ConvexAdamEngine.refine_by_regions`` hands back: the file of the field on the control grid, and what
+    the run measured."""
 
     control_grid: Path
     #: The side of the fine stage's boxes (``fitting_region``).
     region_size: int
-    field: Path
     metric_values: list[float]
     bytes_read: int
     streamed: tuple[bool, bool]
-    regions: int
     iterations: int
     seconds: float
     device_peak_bytes: int | None
@@ -994,14 +1017,12 @@ def require_regions() -> None:
         )
 
 
-def region_geometry(size_xyz: list[int], grid_shrink: int, region_size: int) -> dict:
-    """The control grid and the boxes the fine stage lays on a fixed grid, as itk-impact counts them, in voxels
-    along every axis: cells ``size // shrink``; a box ``region / shrink`` cells a side, rounded half up as its
-    ``llround`` does, the last one along an axis taking what is left."""
-    shrink = max(1, grid_shrink)
-    cells = [max(1, extent // shrink) for extent in size_xyz]
-    per_box = max(1, (2 * region_size + shrink) // (2 * shrink))
-    return {"cells": cells, "regions": math.prod(math.ceil(count / per_box) for count in cells)}
+def control_cells(size: Sequence[int], grid_shrink: int) -> int:
+    """The cells of the control grid the fine stage lays on a fixed grid of ``size`` voxels, as itk-impact counts
+    them: ``size // shrink`` along every axis."""
+    from ..native import cells_along
+
+    return math.prod(cells_along(extent, grid_shrink) for extent in size)
 
 
 def _write_streamed(output, field: Path, fixed_image) -> None:

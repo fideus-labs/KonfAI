@@ -270,9 +270,7 @@ def test_a_one_plane_store_comes_back_as_a_2d_rfc5_field_and_goes_one_plane_thic
 
     assert _is_flat_field(path) and is_displacement_field(path)
     assert [entry.name for entry in tmp_path.iterdir()] == [path.name]  # nothing left beside it
-    ome = json.loads((path / "zarr.json").read_text(encoding="utf-8"))["attributes"]["ome"]
-    assert ome["multiscales"][0]["coordinateTransformations"][0]["type"] == "displacements"
-    field = ngff_zarr.from_ome_zarr(str(path)).images[0]
+    field = ngff_zarr.from_ome_zarr(str(path), validate=True).images[0]
     assert list(field.dims) == ["c", "y", "x"] and field.data.dtype == np.float32
     assert field.scale["x"] == pytest.approx(500.0) and field.axes_units["y"] == "micrometer"
     assert field.translation["x"] == pytest.approx(3000.0)

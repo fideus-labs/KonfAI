@@ -18,6 +18,8 @@
 physical displacement on the fixed grid, masks that mean a region in every stage and on both sides, and the
 refusals that spare a run the minutes it would otherwise spend before failing."""
 
+import math
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -60,7 +62,8 @@ def _engine(**overrides) -> fireants.FireANTsEngine:
 
 
 def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -> None:
-    # --samples draws points, where an LNCC has no window: refused before anything runs, the linear stages included.
+    # --samples draws points, where an LNCC has no window: refused from the pair's shapes, before the twins are written,
+    # and before anything runs, the linear stages included.
     paths = []
     for name in ("fixed", "moving"):
         paths.append(tmp_path / f"{name}.mha")
@@ -71,8 +74,38 @@ def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -
         impact_levels=[[fireants.ModelSpec(ref="model.pt", distance="LNCC")]],
     )
     with pytest.raises(ValueError, match="LNCC"):
+        engine.check_sampled((40, 40, 40), (40, 40, 40), 64)
+    engine.check_sampled((40, 40, 40), (40, 40, 40))  # every voxel, no draw: the LNCC's windows are whole
+    # FireANTs lays its levels 32 voxels an axis at least: every voxel of a pair 16 thick is half of its level's.
+    with pytest.raises(ValueError, match="LNCC"):
+        engine.check_sampled((16, 64, 64), (16, 64, 64), 16 * 64 * 64)
+    with pytest.raises(ValueError, match="LNCC"):
         engine.register_sampled(*paths, None, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
     assert not (tmp_path / "scratch").exists()
+
+
+def test_drawn_samples_refuse_an_lncc_only_on_the_levels_they_draw(tmp_path) -> None:
+    # A level the count covers is scored whole, where an LNCC has its window: only a level that draws refuses one,
+    # from the shapes before the run and as each level starts.
+    from impact_reg_konfai.ooc import fireants_level_sizes
+
+    path = tmp_path / "one_layer.pt"
+    torch.jit.script(_OneLayer()).save(str(path))
+    lncc, l2 = (fireants.ModelSpec(ref=str(path), distance=distance) for distance in ("LNCC", "L2"))
+    levels = {"scales": [2, 1], "deformable_iterations": [1, 1], "impact_levels": [[lncc], [l2]]}
+    engine = _engine(deformable_method="greedy", deformable_metric="impact", **levels)
+    coarse = math.prod(fireants_level_sizes([32, 64, 64], 2))
+    engine.check_sampled((32, 64, 64), (32, 64, 64), coarse)  # the coarse level whole, the fine one drawing
+    with pytest.raises(ValueError, match="LNCC"):
+        engine.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1)
+    loss = fireants.ImpactFeatureLoss([[lncc], [l2]], "Static", False, 5, 0, 0, False)
+    for scale, share in ((2, 1.0), (1, 0.5)):
+        loss.set_current_scale_and_iterations(scale, 1)
+        loss.sample(share)
+    loss.reset()
+    loss.set_current_scale_and_iterations(2, 1)
+    with pytest.raises(ValueError, match="LNCC"):
+        loss.sample(0.5)
 
 
 def test_an_affine_is_the_linear_stages_result() -> None:
@@ -267,6 +300,64 @@ def test_a_2d_jacobian_ncc_layer_with_pca_is_refused_by_boxes_before_any_read(
             engine.check_sampled((40, 40, 40), (40, 40, 40))
     else:
         engine.check_sampled((40, 40, 40), (40, 40, 40))
+
+
+def test_fusedcc_is_refused_where_its_fused_kernels_do_not_run(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from konfai.utils.errors import ConfigError
+
+    engine = _engine(deformable_method="syn", deformable_metric="fusedcc")
+    with pytest.raises(ConfigError, match="CUDA"):
+        engine._check_fused("cpu", 3)
+    with pytest.raises(ConfigError, match="3-D kernels only"):
+        engine._check_fused("cuda:0", 2)
+    # Installed but built against another torch: FireANTs would fall back to its plain cc, which takes no
+    # use_ants_gradient, past the linear stages.
+    (tmp_path / "fireants_fused_ops.py").write_text("raise ImportError('undefined symbol: _ZN3c10')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "fireants_fused_ops", raising=False)
+    with pytest.raises(ConfigError, match="does not import: undefined symbol"):
+        engine._check_fused("cuda:0", 3)
+    _engine(deformable_method="syn", deformable_metric="cc")._check_fused("cpu", 2)  # cc runs anywhere
+
+
+def test_fusedcc_is_refused_on_a_plane_by_the_sampled_route(tmp_path) -> None:
+    # A volume one voxel thick runs as the 2-D pair it is, where the fused kernels have no 2-D form.
+    from konfai.utils.errors import ConfigError
+
+    paths = []
+    for name in ("fixed", "moving"):
+        paths.append(tmp_path / f"{name}.mha")
+        sitk.WriteImage(sitk.Image([40, 40, 1], sitk.sitkFloat32), str(paths[-1]))
+    engine = _engine(deformable_method="syn", deformable_metric="fusedcc")
+    with pytest.raises(ConfigError, match="3-D kernels only, and this pair is 2-D"):
+        engine.register_sampled(*paths, None, None, 0, tmp_path / "scratch", tmp_path / "field.mha", 16)
+
+
+def test_a_masked_greedy_level_its_samples_cover_refuses_a_2d_jacobian_ncc_layer_with_pca(tmp_path) -> None:
+    """The shapes let 200 samples through, a level of 40^3 voxels drawing them, but greedy draws in the fixed mask,
+    which holds fewer: the level is scored whole by boxes, refused once the deformable stage has counted the mask."""
+    from konfai.utils.errors import ConfigError
+
+    path = tmp_path / "one_layer.pt"
+    torch.jit.script(_OneLayer()).save(str(path))
+    spec = fireants.ModelSpec(ref=str(path), distance="NCC", pca=2)
+    engine = _engine(deformable_method="greedy", deformable_metric="impact", mode="Jacobian", impact_levels=[[spec]])
+    engine._impact_loss().cores[0].dimension = 2  # a local file is a 3-D model to the registry
+    engine._impact_loss().cores[0].model.fov = [3]  # a patch around each point, for the levels that draw
+    inside = np.zeros((40, 40, 40), dtype=np.float32)
+    inside[10:13, 10:13, 10:13] = 1
+    paths = []
+    for name, values in (("fixed", None), ("moving", None), ("fixed_mask", inside), ("moving_mask", inside * 0 + 1)):
+        image = sitk.Cast(_volume(40), sitk.sitkFloat32)
+        if values is not None:
+            mask = sitk.GetImageFromArray(values)
+            mask.CopyInformation(image)
+            image = mask
+        paths.append(tmp_path / f"{name}.mha")
+        sitk.WriteImage(image, str(paths[-1]))
+    engine.check_sampled((40, 40, 40), (40, 40, 40), 200)
+    with pytest.raises(ConfigError, match="--out-of-core whole"):
+        engine.register_sampled(*paths, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=200)
 
 
 class _HeldConstant(torch.nn.Module):
@@ -477,3 +568,36 @@ def test_every_distance_scores_inside_a_partial_mask(
     assert torch.isfinite(loss) and gradient[..., :3].abs().sum() > 0
     # The LNCC's window reaches one voxel past the mask; nothing further does.
     assert gradient[..., 4 if name == "LNCC" else 3 :].abs().sum() == 0
+
+
+def test_only_the_models_of_a_level_scored_whole_are_refused_by_boxes(tmp_path) -> None:
+    """A 2-D NCC layer with PCA serving the fine level alone: the coarse level, scored whole, keeps it out of the
+    check; the fine level, scored whole too, refuses it, from the shapes and at the level alike."""
+    from konfai.utils.errors import ConfigError
+
+    path = tmp_path / "one_layer.pt"
+    torch.jit.script(_OneLayer()).save(str(path))
+    coarse = fireants.ModelSpec(ref=str(path), distance="L2")
+    fine = fireants.ModelSpec(ref=str(path), distance="NCC", pca=2)
+    engine = _engine(
+        scales=[2, 1],
+        affine_iterations=[1, 1],
+        deformable_iterations=[1, 1],
+        deformable_method="greedy",
+        deformable_metric="impact",
+        mode="Jacobian",
+        impact_levels=[[coarse], [fine]],
+    )
+    loss = engine._impact_loss()
+    for core in loss.cores:
+        core.model.fov = [3]  # a patch around each point, for the level that draws
+    loss.cores[loss._specs.index(fine)].dimension = 2  # a local file is a 3-D model to the registry
+    # 80^3 voxels: 64,000 samples cover the coarse level's 40^3, the fine level draws them.
+    engine.check_sampled((80, 80, 80), (80, 80, 80), 64000)
+    with pytest.raises(ConfigError, match="--out-of-core whole"):
+        engine.check_sampled((80, 80, 80), (80, 80, 80))  # every voxel of both levels
+    loss.set_current_scale_and_iterations(2, 1)
+    loss.check_whole_by_boxes()  # the coarse level, as a masked greedy level whose draw covers its mask
+    loss.set_current_scale_and_iterations(1, 1)
+    with pytest.raises(ConfigError, match="--out-of-core whole"):
+        loss.check_whole_by_boxes()

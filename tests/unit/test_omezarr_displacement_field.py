@@ -174,25 +174,25 @@ def _axis_aligned_field_transform() -> "sitk.DisplacementFieldTransform":
 def test_an_axis_aligned_field_is_an_applicable_rfc5_transformation(tmp_path: Path) -> None:
     """The store is not merely labelled, a spec reader can APPLY it.
 
-    ngff-zarr reads the ``displacements`` entry the writer declares, rebuilds a native ITK
-    transform from the store alone -- no KonfAI in the loop -- and that transform maps points
-    exactly as the SimpleITK original. This is the whole meaning of conformance: the mistakes it
-    rules out (component order, value frame) are silent and produce plausible registrations.
+    ngff-zarr validates the store, takes it as the field a ``displacements`` transformation names,
+    rebuilds a native ITK transform from it alone -- no KonfAI in the loop -- and that transform maps
+    points exactly as the SimpleITK original. This is the whole meaning of conformance: the mistakes
+    it rules out (component order, value frame) are silent and produce plausible registrations.
     """
     itk = pytest.importorskip("itk")
     import dataclasses
 
     import ngff_zarr
+    from ngff_zarr.v06.zarr_metadata import Displacements
 
     original = _axis_aligned_field_transform()
     _store(tmp_path).write("case", "DVF", original)
     store = next(tmp_path.rglob("*.ome.zarr"))
 
-    multiscales = ngff_zarr.from_ngff_zarr(str(store))
-    entries = multiscales.metadata.coordinateTransformations or []
-    assert [entry.type for entry in entries] == ["displacements"]
-
-    wasm = ngff_zarr.ngff_displacement_field_to_itk_transform(entries[0], multiscales, ["z", "y", "x"])
+    multiscales = ngff_zarr.from_ngff_zarr(str(store), validate=True)
+    # The transformation is declared by the image the field moves, so the reader brings it.
+    entry = Displacements(path=store.name, interpolation="linear")
+    wasm = ngff_zarr.ngff_displacement_field_to_itk_transform(entry, multiscales, ["z", "y", "x"])
     native = itk.transform_from_dict(dataclasses.asdict(wasm[0]))
     native = native[0] if isinstance(native, (list, tuple)) else native
     for point in ((9.0, -1.0, 12.0), (7.5, -2.5, 11.0), (10.0, 0.0, 14.0)):
@@ -233,11 +233,81 @@ def test_a_conformant_store_holds_spec_ordered_components(tmp_path: Path) -> Non
     np.testing.assert_array_equal(one[0], values[0], err_msg="a partial component read must remap too")
 
 
-def test_an_oriented_field_keeps_the_label_only_layout(tmp_path: Path) -> None:
-    """A rotated field carries its grid as RFC-5 geometry and keeps the typed component layout.
+@pytest.mark.parametrize("layout", ["before-1.8.3", "1.8.3-to-1.9.0"])
+def test_a_field_in_an_earlier_layout_is_refused_by_name(tmp_path: Path, layout: str) -> None:
+    """Before 1.8.3 KonfAI declared nothing on a field, left its component axis unmarked as discrete
+    and held its components in ITK's order; from 1.8.3 to 1.9.0 it declared an axis-aligned field a
+    ``displacements`` transformation of a ``physical`` system onto itself, which NGFF 0.6 refuses.
+    Neither is read, so no field comes back with its components reversed: both are refused with the
+    way to write them again."""
+    import zarr
+    from konfai.utils.ome_zarr import read_ome_zarr_data_slice
 
-    No applicable displacement entry is promised: that entry indexes an axis-aligned field grid.
-    """
+    _store(tmp_path).write("case", "DVF", _axis_aligned_field_transform())
+    store = next(tmp_path.rglob("*.ome.zarr"))
+    group = zarr.open_group(str(store), mode="r+")
+    ome = group.attrs["ome"]
+    multiscales = ome["multiscales"][0]
+    intrinsic = multiscales["coordinateSystems"][0]
+    multiscales["coordinateSystems"] = [intrinsic]
+    del multiscales["coordinateTransformations"]
+    if layout == "before-1.8.3":
+        del intrinsic["axes"][0]["discrete"]
+    else:
+        spatial = [axis for axis in intrinsic["axes"] if axis["type"] == "space"]
+        multiscales["coordinateSystems"].append({"name": "physical", "axes": spatial})
+        multiscales["coordinateTransformations"] = [
+            {
+                "type": "displacements",
+                "input": {"name": "physical"},
+                "output": {"name": "physical"},
+                "path": multiscales["datasets"][0]["path"],
+                "interpolation": "linear",
+            }
+        ]
+    group.attrs["ome"] = ome
+    clear_ome_zarr_cache()
+
+    assert is_displacement_field(store)
+    with pytest.raises(DatasetManagerError, match="no standard RFC-5 field"):
+        read_ome_zarr_data_slice(store, (slice(None),) * 4)
+
+
+def test_a_field_ngff_zarr_converts_from_itk_reads_back_as_that_field(tmp_path: Path) -> None:
+    """ngff-zarr's own bridge writes a standard RFC-5 field, which declares nothing beyond its typed
+    component axis: KonfAI reads it back as the ITK field it was made from, components and grid."""
+    import ngff_zarr
+    from itkwasm import FloatTypes, Transform, TransformParameterizations, TransformType
+    from konfai.utils.ITK import read_displacement_field
+
+    original = _axis_aligned_field_transform()
+    fixed, parameters = np.asarray(original.GetFixedParameters()), np.asarray(original.GetParameters())
+    kind = TransformType(
+        transformParameterization=TransformParameterizations.DisplacementField,
+        parametersValueType=FloatTypes.Float64,
+        inputDimension=3,
+        outputDimension=3,
+    )
+    wasm = Transform(
+        transformType=kind,
+        numberOfFixedParameters=len(fixed),
+        numberOfParameters=len(parameters),
+        fixedParameters=fixed,
+        parameters=parameters,
+    )
+    _, field = ngff_zarr.itk_displacement_field_to_ngff_transform(wasm, ["z", "y", "x"], path="DVF")
+    store = tmp_path / "DVF.ome.zarr"
+    ngff_zarr.to_ngff_zarr(str(store), ngff_zarr.to_multiscales(field, scale_factors=[]), version="0.6")
+
+    restored, before = read_displacement_field(store), original.GetDisplacementField()
+    assert restored.GetSpacing() == pytest.approx(SPACING)
+    assert restored.GetOrigin() == pytest.approx(ORIGIN)
+    np.testing.assert_allclose(sitk.GetArrayFromImage(restored), sitk.GetArrayFromImage(before))
+
+
+def test_an_oriented_field_shares_the_field_layout(tmp_path: Path) -> None:
+    """A rotated field declares its grid as RFC-5 geometry, as every store does, and holds the same
+    typed, spec-ordered components as an axis-aligned one."""
     import ngff_zarr
     import zarr
 
@@ -245,7 +315,7 @@ def test_an_oriented_field_keeps_the_label_only_layout(tmp_path: Path) -> None:
     _store(tmp_path).write("case", "DVF", original)
     store = next(tmp_path.rglob("*.ome.zarr"))
 
-    multiscales = ngff_zarr.from_ngff_zarr(str(store))
+    multiscales = ngff_zarr.from_ngff_zarr(str(store), validate=True)
     assert [t.type for t in multiscales.metadata.coordinateTransformations] == ["sequence"]
     assert is_displacement_field(store)
     stored = zarr.open_group(str(store), mode="r")["scale0/image"][...]
@@ -256,8 +326,8 @@ def test_an_oriented_field_keeps_the_label_only_layout(tmp_path: Path) -> None:
 @pytest.mark.parametrize("oriented", [False, True], ids=["axis-aligned", "oriented"])
 def test_appending_levels_keeps_the_field_a_field(tmp_path: Path, oriented: bool) -> None:
     """A pyramid grafted onto a field store rewrites the multiscales document, which is where the
-    typed component axis and the ``displacements`` entry live. Both must survive, or the store
-    comes back an ordinary 3-channel image and nothing says so."""
+    typed component axis and the grid's transformation live. Both must survive, or the store comes
+    back an ordinary 3-channel image and nothing says so."""
     import ngff_zarr
 
     transform = _displacement_field_transform() if oriented else _axis_aligned_field_transform()
@@ -268,10 +338,8 @@ def test_appending_levels_keeps_the_field_a_field(tmp_path: Path, oriented: bool
     append_ome_zarr_levels(store, [2])
     clear_ome_zarr_cache()
 
-    after = ngff_zarr.from_ngff_zarr(str(store)).metadata
+    after = ngff_zarr.from_ngff_zarr(str(store), validate=True).metadata
     assert [dataset.path for dataset in after.datasets] == ["scale0/image", "scale1/image"]
     assert is_displacement_field(store)
-    # The entry an axis-aligned field declares keeps naming level 0, which the append never
-    # rewrites; an oriented one has none to keep.
     assert (after.coordinateTransformations or []) == (before.coordinateTransformations or [])
     assert {system.name for system in after.coordinateSystems} == {system.name for system in before.coordinateSystems}
