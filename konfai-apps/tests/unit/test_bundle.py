@@ -380,7 +380,7 @@ def test_transform_manifest_reads_canonical_and_before_reduction_post():
         }
     }
     manifest, _folds, per_copy = transform_manifest(config, "Predictor")
-    assert {"op": "canonical", "id": "Canonical"} in manifest["preprocessing"]
+    assert {"op": "canonical", "orientation": "RAS", "id": "Canonical"} in manifest["preprocessing"]
     assert per_copy == 2  # the per-fold argmax runs on every copy, before the merge
     # The per-fold ops come first, then the inverses of the input chain in reverse order.
     assert manifest["postprocessing"] == [

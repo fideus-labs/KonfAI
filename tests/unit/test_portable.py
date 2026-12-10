@@ -603,7 +603,7 @@ def test_canonical_compiles_to_an_op_that_carries_its_grid() -> None:
     # A canonical reorientation moves the voxels and the header together: the op is portable only because the
     # runtime's grid travels with the values, as konfai's own Canonical writes it.
     ops, _ = steps({"Canonical": {}, "Write": {"dataset": "./Out:mha"}}, "CT")
-    assert ops == [{"op": "canonical"}]
+    assert ops == [{"op": "canonical", "orientation": "RAS"}]
 
 
 @pytest.mark.parametrize("dims", [None, "2", "0|2", "2|0|1"])

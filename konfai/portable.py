@@ -277,7 +277,7 @@ def _op_canonical(p: dict[str, Any]) -> dict[str, Any]:
         "op": "canonical",
         # resample: false permutes and flips an oblique case onto its nearest axes rather than resample it.
         **({"resample": False} if clean(p.get("resample", True)) is False else {}),
-        **({"orientation": orientation} if orientation != "RAS" else {}),
+        "orientation": orientation,
     }
 
 
@@ -2532,6 +2532,10 @@ INVERTIBLE_OPS = (
 # Preprocessing ops whose inverse only picks and moves rows. An index selection commutes with an
 # elementwise reduction, so it may stay per copy, where each buffer is still on the smaller grid.
 INDEX_SELECTIONS = ("pad", "canonical", "flip", "permute", "crop")
+# Preprocessing ops whose inverse past the reduction no buffer op performs: the program replays it, and every other
+# inverse past it, from what the models' input chain recorded on the case. An app's own class lands each step on
+# the grid it read, which past the class is not the caller's; a reorientation's axes have no buffer op.
+REPLAYED_INVERSES = ("extension", "canonical")
 
 
 def _op_of(preprocessing: list[dict[str, Any]]) -> dict[Any, Any]:
@@ -2573,12 +2577,7 @@ def hoist_ensemble_tail(
     op_of = _op_of(preprocessing)
     undone = {step["id"]: step for step in preprocessing if "id" in step}
     split = per_copy if stacked else split_post(post, preprocessing, per_copy)
-    # An app's own class is undone from what the models' input chain recorded on the case, what it measured
-    # included, and so is every other step undone past the reduction: each lands on the grid it read, which past
-    # the class is not the caller's. A reorientation undone past the reduction is replayed alike: no buffer op puts
-    # the axes back.
-    replays = ("extension", "canonical")
-    replayed = any(step["op"] == "inverse" and op_of.get(step.get("of")) in replays for step in post[split:])
+    replayed = any(step["op"] == "inverse" and op_of.get(step.get("of")) in REPLAYED_INVERSES for step in post[split:])
 
     tail: list[dict[str, Any]] = []
     for step in post[split:]:
