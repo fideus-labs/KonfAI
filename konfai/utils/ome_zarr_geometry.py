@@ -107,18 +107,16 @@ def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
     units = {k: v for k, v in (image.axes_units or {}).items() if v}
     orientations = {k: v for k, v in (image.axes_orientations or {}).items() if v}
     recorded = Attribute((multiscales.root_attributes or {}).get("konfai", {}).get("attributes", {}))
-    # A field this version writes declares the transformation of its grid: one that does not is an older layout,
-    # whose component order nothing states.
-    if _has_displacement_axis(image) and not any(
-        t.type not in ("displacements", "coordinates")
-        and t.input is not None
-        and t.input.name == getattr(intrinsic, "name", None)
-        for t in transforms
+    # RFC-5 marks a field's component axis discrete, and a multiscales transformation has one end at the intrinsic
+    # system, which holds that axis: a field transformation cannot be declared on the field itself.
+    if _has_displacement_axis(image) and (
+        not any(axis.name == "c" and axis.discrete for axis in getattr(intrinsic, "axes", []))
+        or any(t.type in ("displacements", "coordinates") for t in transforms)
     ):
         raise DatasetManagerError(
-            "This displacement field declares no transformation of its grid: a layout KonfAI 1.9.0 or earlier wrote,"
-            " which this version does not read (its components in ITK's order, or a displacements transformation of"
-            " the field itself).",
+            "This displacement field is no standard RFC-5 field: its component axis is not marked discrete, or it"
+            " declares a displacements transformation on itself. KonfAI 1.9.0 and earlier wrote fields so, before 1.8.3"
+            " with their components in ITK's order.",
             "Write the field again with this version: from its source, or from a copy the release that wrote it saves"
             " in another format (a TRANSFORM to .mha or :itktransform).",
         )
