@@ -65,6 +65,7 @@ runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations b
 
 import functools
 import gc
+import importlib.util
 import math
 import os
 import shutil
@@ -236,50 +237,13 @@ def _box_on_model_grid(
     return sample(moved), sample(fixed), None if mask is None else pick(mask.float())
 
 
-@functools.cache
-def _fused_cc(device: str, kernel: int, dims: int) -> bool:
-    """Whether FireANTs' fused local cross-correlation runs on ``device`` with the gradient of its plain one: it
-    needs fireants_fused_ops, and a FireANTs whose fused backward is not scaled (rohitrango/FireANTs#117). Checked
-    once on a small random pair; where it fails, the plain one, with a warning."""
-    reason = "it runs on CUDA devices only"
-    if device.startswith("cuda"):
-        try:
-            from fireants.losses.cc import LocalNormalizedCrossCorrelationLoss
-            from fireants.losses.fusedcc import FusedLocalNormalizedCrossCorrelationLoss
-        except ImportError:
-            reason = "fireants_fused_ops is not installed"
-        else:
-            generator = torch.Generator(device=device).manual_seed(0)
-            fixed = torch.rand((1, 1, *[24] * dims), generator=generator, device=device)
-            moved = 0.6 * fixed + 0.4 * torch.rand(fixed.shape, generator=generator, device=device)
-            gradients = []
-            for loss in (LocalNormalizedCrossCorrelationLoss, FusedLocalNormalizedCrossCorrelationLoss):
-                values = moved.clone().requires_grad_()
-                exact = {"use_ants_gradient": False} if loss is FusedLocalNormalizedCrossCorrelationLoss else {}
-                try:
-                    loss(spatial_dims=dims, kernel_size=kernel, **exact)(values, fixed).backward()
-                except (RuntimeError, ValueError) as error:  # built for another device, or no kernel in 2-D
-                    if loss is LocalNormalizedCrossCorrelationLoss:
-                        raise
-                    reason = f"its fused operations fail ({error})"
-                    break
-                gradients.append(values.grad)
-            # Their windows' sums differ by rounding (a few thousandths); FireANTs' scaled gradient by a factor of 125
-            # or more, ANTs' approximation of it by half.
-            if len(gradients) == 2:
-                if (gradients[1] - gradients[0]).abs().max() <= 0.05 * gradients[0].abs().max():
-                    return True
-                reason = "this FireANTs scales its gradient (rohitrango/FireANTs#117)"
-    print(f"[FireANTs] deformable_metric 'fusedcc' runs as 'cc': {reason}.", flush=True)
-    return False
+_CC = "Choose deformable_metric: cc, the same similarity without the fused kernels."
 
 
 def _require_fireants() -> None:
     """Fail before any compute when FireANTs' deformable registrations do not import. ``import fireants`` proves
     nothing (the package is empty): scipy, and ``fcntl``, which Windows lacks, are reached by the SyN and greedy
     modules only, which a registration would otherwise first import after minutes of linear stages."""
-    import importlib
-
     try:
         for module in ("fireants.registration.syn", "fireants.registration.greedy"):
             importlib.import_module(module)
@@ -294,10 +258,6 @@ def _require_fireants() -> None:
             "requirements_no_deps); with KONFAI_APPS_INSTALL_REQUIREMENTS=0, install 'fireants' with pip --no-deps and "
             "the preset's requirements.txt yourself."
         ) from error
-    # With fireants_fused_ops installed, FireANTs downsamples a level through the FFT, whose samples lie at j * N / n and
-    # not at the j * (N - 1) / (n - 1) its warps assume: SyN's fixed image, alone resampled, sits up to a level voxel off.
-    abstract = importlib.import_module("fireants.registration.abstract")
-    abstract.downsample = functools.partial(abstract.downsample, use_fft=False)
 
 
 def _patch_distances(
@@ -1548,13 +1508,25 @@ class FireANTsEngine:
                 reg.save_as_ants_transforms(warp_path)
             return sitk.ReadImage(warp_path, sitk.sitkVectorFloat32)
 
-    def _fireants_loss(self, masked: bool, device: str, dims: int) -> tuple[str, dict]:
-        """FireANTs' name of the deformable metric on images of ``dims`` dimensions and its parameters: 'fusedcc' only
-        where it gives 'cc''s gradient, its own gradient then and not ANTs' approximation of it."""
+    def _fireants_loss(self, masked: bool) -> tuple[str, dict]:
+        """FireANTs' name of the deformable metric and its parameters: 'fusedcc' with its own gradient, not ANTs'
+        approximation of it."""
         metric = self._deformable_metric
-        if metric == "fusedcc" and not _fused_cc(device, self._cc_kernel, dims):
-            metric = "cc"
         return ("masked_" if masked else "") + metric, {"use_ants_gradient": False} if metric == "fusedcc" else {}
+
+    def _check_fused(self, device: str, dims: int) -> None:
+        """Refuse 'fusedcc' where FireANTs' fused cross-correlation has no kernel, before any compute."""
+        if self._deformable_metric != "fusedcc" or self._deformable_method == "none":
+            return
+        if not device.startswith("cuda"):
+            raise ConfigError("deformable_metric 'fusedcc' runs fireants_fused_ops' CUDA kernels.", _CC)
+        if dims != 3:
+            raise ConfigError(f"deformable_metric 'fusedcc' has 3-D kernels only, and this pair is {dims}-D.", _CC)
+        if importlib.util.find_spec("fireants_fused_ops") is None:
+            raise ConfigError(
+                "deformable_metric 'fusedcc' needs fireants_fused_ops, which is not installed.",
+                "Build it from FireANTs' fused_ops for this CUDA, or choose deformable_metric: cc.",
+            )
 
     def register(
         self,
@@ -1609,6 +1581,7 @@ class FireANTsEngine:
 
         torch.manual_seed(self._seed)
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
+        self._check_fused(device, fixed.GetDimension())
         # Masked metric only when a mask genuinely restricts the region; the plain path is untouched when no
         # real mask is present.
         use_fixed_mask = fixed_mask is not None
@@ -1778,7 +1751,7 @@ class FireANTsEngine:
                         feature_loss._masked = deformable_masked  # this registration's masks, not the last one's
                         custom_loss = feature_loss
                     else:
-                        loss_type, loss_params = self._fireants_loss(deformable_masked, device, fixed.GetDimension())
+                        loss_type, loss_params = self._fireants_loss(deformable_masked)
                 restarts = 0
 
                 def run() -> sitk.Image:
@@ -1945,6 +1918,7 @@ class FireANTsEngine:
         torch.manual_seed(self._seed)
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
         mapped = {"fixed": mmap_image(fixed), "moving": mmap_image(moving)}
+        self._check_fused(device, mapped["fixed"].array.ndim)
         masks = {
             side: mmap_image(path) if path is not None else None
             for side, path in (("fixed", fixed_mask), ("moving", moving_mask))
@@ -2049,7 +2023,7 @@ class FireANTsEngine:
                     except MeasureError:
                         loss_halo = max(loss_halo, box // 2)
         else:
-            loss_type, loss_params = self._fireants_loss(deformable_masked, device, mapped["fixed"].array.ndim)
+            loss_type, loss_params = self._fireants_loss(deformable_masked)
         deformable_started = time.perf_counter()
         iterations = list(self._deformable_iterations)
 
@@ -2262,8 +2236,8 @@ class RegistrationNet(network.Network):
         deformable_metric: Annotated[
             Literal["cc", "fusedcc", "mi", "mse", "impact"],
             "Similarity metric for the deformable stage; 'fusedcc' is 'cc' computed by fireants_fused_ops, faster and "
-            "lighter on the device ('cc' where they are missing or give another gradient); 'impact' uses the IMPACT "
-            "feature models under 'models'.",
+            "lighter on the device, on CUDA and in 3-D, with its exact gradient from a FireANTs that has "
+            "rohitrango/FireANTs#117; 'impact' uses the IMPACT feature models under 'models'.",
         ] = "cc",
         deformable_lr: Annotated[float, Range(0.0, 10.0), "Gradient step size of the deformable optimisation."] = 0.25,
         smooth_warp_sigma: Annotated[

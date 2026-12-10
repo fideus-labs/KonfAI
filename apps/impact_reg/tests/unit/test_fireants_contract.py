@@ -276,6 +276,22 @@ def test_a_2d_jacobian_ncc_layer_with_pca_is_refused_by_boxes_before_any_read(
         engine.check_sampled((40, 40, 40), (40, 40, 40))
 
 
+def test_fusedcc_is_refused_where_its_fused_kernels_do_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib.util
+
+    from konfai.utils.errors import ConfigError
+
+    engine = _engine(deformable_method="syn", deformable_metric="fusedcc")
+    with pytest.raises(ConfigError, match="CUDA"):
+        engine._check_fused("cpu", 3)
+    with pytest.raises(ConfigError, match="3-D kernels only"):
+        engine._check_fused("cuda:0", 2)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *args: None)
+    with pytest.raises(ConfigError, match="needs fireants_fused_ops"):
+        engine._check_fused("cuda:0", 3)
+    _engine(deformable_method="syn", deformable_metric="cc")._check_fused("cpu", 2)  # cc runs anywhere
+
+
 def test_a_masked_greedy_level_its_samples_cover_refuses_a_2d_jacobian_ncc_layer_with_pca(tmp_path) -> None:
     """The shapes let 200 samples through, a level of 40^3 voxels drawing them, but greedy draws in the fixed mask,
     which holds fewer: the level is scored whole by boxes, refused once the deformable stage has counted the mask."""
