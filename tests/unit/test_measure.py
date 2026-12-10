@@ -1715,6 +1715,40 @@ def test_impact_synth_given_one_target_is_a_designed_refusal() -> None:
         )
 
 
+def test_a_metric_tuned_checkpoint_gives_the_extractor_all_its_weights(tmp_path) -> None:
+    """SAM_Perceptual's metric runs the raw TorchScript extractor with the ``.safetensors`` of ImpactSynth: its trunk's
+    weights (under ``model.``), its position embeddings (plain attributes of the trunk) and each layer's channel
+    weights."""
+    from konfai.metric.measure.impact import _MetricTuned
+    from safetensors.torch import save_file
+
+    class Extractor(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = torch.nn.Conv2d(1, 2, 1)
+            self.pos_embed, self.pos_embed_window = torch.zeros(1), torch.zeros(1)
+
+        def forward(self, x: torch.Tensor, nb_layers: torch.Tensor) -> list[torch.Tensor]:
+            y = self.conv(x) + self.pos_embed + self.pos_embed_window
+            return [y, y[:, :, ::2, ::2]]
+
+    tuned = {
+        "model.conv.weight": torch.rand(2, 1, 1, 1),
+        "model.conv.bias": torch.rand(2),
+        "model.pos_embed": torch.ones(1),
+        "model.pos_embed_window": torch.full((1,), 2.0),
+        "channel_weights_0": torch.tensor([1.0, 3.0]),
+        "channel_weights_1": torch.tensor([2.0, 0.5]),
+    }
+    save_file(tuned, tmp_path / "tuned.safetensors")
+    network = _MetricTuned(torch.jit.script(Extractor()), str(tmp_path / "tuned.safetensors"), torch.device("cpu"))
+    x = torch.rand(1, 1, 4, 4)
+    y = F.conv2d(x, tuned["model.conv.weight"], tuned["model.conv.bias"]) + 3
+    scales = [tuned[f"channel_weights_{index}"].view(1, -1, 1, 1) for index in range(2)]
+    for layer, want in zip(network(x, torch.tensor([2])), [y * scales[0], y[:, :, ::2, ::2] * scales[1]], strict=True):
+        torch.testing.assert_close(layer, want)
+
+
 def test_dice_refuses_logits_on_its_first_call_and_scores_probabilities() -> None:
     """A multi-channel output is read as probabilities: logits (no Softmax) are refused by their
     range on the first call, a softmax passes and is scored."""
@@ -1765,6 +1799,9 @@ def test_an_impact_model_is_downloaded_at_the_release_tag(
     monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: download)
     monkeypatch.setattr(importlib.metadata, "version", lambda name: version)
 
-    assert impact._download_model("IMPACT", "VBoussot/x", "M.pt") == "/cache/models--x/snapshots/abc123/M.pt"
+    assert impact._download_model("IMPACT", "VBoussot/x", "M.pt") == (
+        "/cache/models--x/snapshots/abc123/M.pt",
+        "VBoussot/x@abc123:M.pt",
+    )
     assert asked == revisions
     assert said in capsys.readouterr().out

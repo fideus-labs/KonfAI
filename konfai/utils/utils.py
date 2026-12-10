@@ -54,6 +54,12 @@ def owned_destination(path: Path) -> Path:
     return path
 
 
+def published_checkpoint(name: str) -> str:
+    """The file an app publishes its checkpoint ``name`` as, beside its app.json: a run's ``.pt`` as ``.safetensors``
+    weights, any other as it is named."""
+    return name.removesuffix(".pt") + ".safetensors" if name.endswith(".pt") else name
+
+
 def env_flag(name: str, default: bool) -> bool:
     """A ``KONFAI_*`` switch: ``0``/``false`` is off, anything else set is on, unset is ``default``."""
     value = os.environ.get(name)

@@ -318,10 +318,12 @@ def test_a_run_records_what_it_ran(tmp_path: Path) -> None:
     assert record["set"] == ["grid_spacing=3", "iterations=150", "iterations=200"]  # in the order applied
 
 
-def test_a_hub_app_s_revision_is_the_snapshot_it_runs_from(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cache", ["hub", "snapshots/hub"])
+def test_a_hub_app_s_revision_is_the_snapshot_it_runs_from(tmp_path: Path, cache: str) -> None:
+    # The cache may lie under a folder named snapshots of its own.
     info = object.__new__(app_repository_module.LocalAppRepositoryFromHF)
-    info._repo_id = "VBoussot/ImpactReg"
-    snapshot = tmp_path / "hub" / "models--VBoussot--ImpactReg" / "snapshots" / "09d2a191" / "ConvexAdam" / "app.json"
+    info._repo_id, info._app_name = "VBoussot/ImpactReg", "ConvexAdam"
+    snapshot = tmp_path / cache / "models--VBoussot--ImpactReg" / "snapshots" / "09d2a191" / "ConvexAdam" / "app.json"
     info._download = lambda filename: snapshot  # type: ignore[method-assign]
     assert info.get_revision() == "09d2a191"
 

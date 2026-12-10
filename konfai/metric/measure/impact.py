@@ -42,7 +42,7 @@ from konfai.metric.measure.base import CriterionWithAttribute, _require_optional
 from konfai.utils.config import apply_config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import MeasureError
-from konfai.utils.utils import get_module, module_attribute
+from konfai.utils.utils import get_module, module_attribute, published_checkpoint
 from konfai.utils.vram import halve_on_oom
 
 
@@ -75,10 +75,10 @@ def _release_tag() -> str | None:
     return None if ".dev" in version or "+" in version else f"v{version}"
 
 
-def _download_model(criterion: str, repo_id: str, filename: str) -> str:
+def _download_model(criterion: str, repo_id: str, filename: str) -> tuple[str, str]:
     """``filename`` of the Hugging Face ``repo_id`` at the tag of this konfai release when the
-    repository carries it, else at ``main``. The commit resolved is printed, so a run says which
-    weights it scored with."""
+    repository carries it, else at ``main``, and the file at the commit resolved, ``<repo>@<commit>:<filename>``,
+    which a portable program names it by. The commit is printed, so a run says which weights it scored with."""
     download = _hf_hub_download(criterion)
     errors = _require_optional("huggingface_hub", criterion=criterion, extra="all").errors
     tag = _release_tag()
@@ -90,10 +90,10 @@ def _download_model(criterion: str, repo_id: str, filename: str) -> str:
             tag = None  # not published under this release (or not downloaded, offline): main
     if path is None:
         path = download(repo_id=repo_id, filename=filename, repo_type="model", revision=None)  # nosec B615
-    parts = Path(path).parts
-    commit = parts[parts.index("snapshots") + 1] if "snapshots" in parts else "unknown"
+    # <cache>/models--<owner>--<name>/snapshots/<commit>/<filename>
+    commit = Path(path).parts[-len(Path(filename).parts) - 1]
     print(f"[KonfAI] {criterion}: {repo_id}/{filename} at {tag or 'main'}, commit {commit}.", flush=True)
-    return path
+    return path, f"{repo_id}@{commit}:{filename}"
 
 
 def _load_frozen(model_path: str, device: torch.device) -> torch.nn.Module:
@@ -105,6 +105,31 @@ def _load_frozen(model_path: str, device: torch.device) -> torch.nn.Module:
     for parameter in model.parameters():
         parameter.requires_grad_(False)
     return model
+
+
+class _MetricTuned(torch.nn.Module):
+    """A SAM2 extractor with the weights of a checkpoint tuned for a metric (``VBoussot/ImpactSynth``'s
+    ``.safetensors``): the trunk's, which it holds under ``model.``, and ``channel_weights_<i>``, which scale the
+    channels of the network's ``i``-th layer. The position embeddings are plain attributes of the TorchScript trunk,
+    which ``load_state_dict`` leaves alone."""
+
+    def __init__(self, network: torch.nn.Module, checkpoint: str, device: torch.device) -> None:
+        super().__init__()
+        from safetensors.torch import load_file
+
+        state = load_file(checkpoint, device=str(device))
+        count = sum(name.startswith("channel_weights_") for name in state)
+        self.scales = torch.nn.ParameterList(
+            torch.nn.Parameter(state.pop(f"channel_weights_{index}"), requires_grad=False) for index in range(count)
+        )
+        for name in ("pos_embed", "pos_embed_window"):
+            setattr(network, name, state.pop(f"model.{name}"))
+        network.load_state_dict({name.removeprefix("model."): tensor for name, tensor in state.items()})
+        self.network = network
+
+    def forward(self, image: torch.Tensor, *rest) -> list[torch.Tensor]:
+        layers = self.network(image, *rest)
+        return [layer * scale.view(1, -1, 1, 1) for layer, scale in zip(layers, self.scales, strict=False)]
 
 
 def _check_feature_model(
@@ -1016,7 +1041,7 @@ class ImpactFeatureModel:
     """An IMPACT TorchScript feature extractor and what its inputs need: the channel count it expects
     (a narrower input is repeated to it), the per-layer weights, the tile it is fed (``None`` = the
     whole tensor) and whether a standardized input is mapped back to intensities first. The model is
-    loaded on first use."""
+    loaded on first use, with the weights of ``tuned`` when one is named (``_MetricTuned``)."""
 
     def __init__(
         self,
@@ -1026,8 +1051,10 @@ class ImpactFeatureModel:
         shape: list[int] | None,
         dim: int,
         denormalize: bool = False,
+        tuned: str | None = None,
     ) -> None:
         self.model_path = model_path
+        self.tuned = tuned
         self.in_channels = in_channels
         self.weights = weights
         self.shape = shape
@@ -1068,7 +1095,7 @@ class ImpactFeatureModel:
     ) -> "ImpactFeatureModel":
         """The model ``filename`` of the HuggingFace ``repo_id``, probed once on the CPU. ``shape`` is the
         tile, its length the dimension; an entry ``<= 0`` scores the whole tensor instead."""
-        model_path = _download_model("IMPACT", repo_id, filename)
+        model_path, _ = _download_model("IMPACT", repo_id, filename)
         tile = shape if all(s > 0 for s in shape) else None
         _check_feature_model(model_path, in_channels, tile or [224] * len(shape), weights)
         return cls(model_path, in_channels, weights, tile, len(shape), denormalize)
@@ -1191,8 +1218,16 @@ class ImpactFeatureModel:
         """The network on ``device``, its file mapped there: loaded at its first use, and again when the device
         changes, since what the trace baked in does not follow ``.to()``. A network handed in is only moved."""
         if self.model is None or self._mapped not in (None, device):
-            self.model, self._mapped = _load_frozen(self.model_path, device), device
+            model = _load_frozen(self.model_path, device)
+            self.model = model if self.tuned is None else _MetricTuned(model, self.tuned, device)
+            self._mapped = device
         return self.model.to(device)
+
+    def extractor(self, device: torch.device) -> tuple[torch.nn.Module, list[torch.Tensor]]:
+        """The TorchScript extractor on ``device``, and the scales a metric-tuned checkpoint multiplies the channels of
+        each layer it outputs by (``_MetricTuned``), none without one."""
+        model = self._on(device)
+        return (model.network, list(model.scales)) if isinstance(model, _MetricTuned) else (model, [])
 
     def network(self, device: torch.device) -> torch.nn.Module:
         """The TorchScript network on ``device``, in float16 there with ``half``; a 2-D one swept over a volume's slices
@@ -1537,10 +1572,11 @@ class IMPACTSynth(CriterionWithAttribute):
 class SAM_Perceptual(CriterionWithAttribute):
     """SAM-feature perceptual criterion usable both as a metric and as a training loss.
 
-    With ``train=False`` (a **metric**) it uses the metric-tuned model
-    ``VBoussot/ImpactSynth/<model_name>`` over all feature layers. With ``train=True`` (a **loss**) it
-    uses the raw feature extractor ``VBoussot/impact-torchscript-models`` / ``SAM2.1/<model_name>`` and
-    applies per-layer ``weights`` (e.g. ``[0, 1, 1, 0]``); a weight of ``0`` skips that layer.
+    Both run the feature extractor ``VBoussot/impact-torchscript-models`` / ``SAM2.1/<model_name>``. With
+    ``train=False`` (a **metric**) it takes the weights of the metric-tuned checkpoint
+    ``VBoussot/ImpactSynth/<model_name>`` as ``.safetensors``, over all feature layers. With ``train=True`` (a
+    **loss**) it keeps the extractor's own and applies per-layer ``weights`` (e.g. ``[0, 1, 1, 0]``); a weight of
+    ``0`` skips that layer.
     """
 
     batch_mean = True
@@ -1553,13 +1589,14 @@ class SAM_Perceptual(CriterionWithAttribute):
     ) -> None:
         super().__init__()
         self.loss = torch.nn.L1Loss()
-        if train:
-            repo_id, filename = "VBoussot/impact-torchscript-models", f"SAM2.1/{model_name}"
-        else:
-            repo_id, filename = "VBoussot/ImpactSynth", model_name
-        self.model_ref = f"{repo_id}:{filename}"
-        model_path = _download_model("SAM_Perceptual", repo_id, filename)
-        self.model = ImpactFeatureModel(model_path, 3, [1.0] * 4 if weights is None else weights, [512, 512], 2)
+        model_path, _ = _download_model("SAM_Perceptual", MODELS_REPO, f"SAM2.1/{model_name}")
+        name = published_checkpoint(model_name)
+        self.model_ref = f"{MODELS_REPO}:SAM2.1/{model_name}" if train else f"VBoussot/ImpactSynth:{name}"
+        tuned, checkpoint = (None, None) if train else _download_model("SAM_Perceptual", "VBoussot/ImpactSynth", name)
+        # Where the metric-tuned weights were read: ``<repo>@<commit>:<file>``.
+        self.checkpoint = checkpoint
+        layer_weights = [1.0] * 4 if weights is None else weights
+        self.model = ImpactFeatureModel(model_path, 3, layer_weights, [512, 512], 2, tuned=tuned)
 
     def forward(  # type: ignore[override]  # the added keyword is CriterionWithAttribute's contract
         self, output: torch.Tensor, *targets: torch.Tensor, attributes: list[list[Attribute]]

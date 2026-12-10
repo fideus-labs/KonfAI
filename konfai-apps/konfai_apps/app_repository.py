@@ -45,6 +45,7 @@ import requests
 from huggingface_hub import HfApi, constants, hf_hub_download, snapshot_download
 from huggingface_hub.hf_api import RepoFolder
 from konfai import RemoteServer
+from konfai.portable import declared_defaults
 from konfai.utils.config import Choices, Range, _coerce_config_value, _unescape_key_component
 from konfai.utils.errors import ConfigError
 from konfai.utils.utils import SUPPORTED_FORMATS, is_windows_absolute_path, split_format_level, split_path_spec
@@ -72,21 +73,6 @@ def _plain(value: Any) -> Any:
     if isinstance(value, list):
         return [_plain(item) for item in value]
     return value
-
-
-def _is_plain(value: Any) -> bool:
-    """Whether ``value`` is JSON-clean as it is (scalars, and lists or string-keyed dicts of them)."""
-    if isinstance(value, dict):
-        return all(isinstance(key, str) and _is_plain(item) for key, item in value.items())
-    if isinstance(value, (list, tuple)):
-        return all(_is_plain(item) for item in value)
-    return value is None or isinstance(value, (bool, int, float, str))
-
-
-def _defaults_of_class(cls: type) -> dict[str, Any]:
-    """The arguments of ``cls.__init__`` that have a default, with it."""
-    parameters = inspect.signature(cls.__init__).parameters.items()  # type: ignore[misc]
-    return {name: param.default for name, param in parameters if param.default is not inspect.Parameter.empty}
 
 
 def _constraint_of_annotation(annotation: Any) -> dict[str, Any] | None:
@@ -1324,8 +1310,8 @@ class LocalAppRepository(AppRepositoryInfo):
             except Exception:  # constraints are an optional UI hint: a load/inspect failure just omits them
                 constraints = {}
             # The model's other arguments, at their defaults: --set reaches them as it reaches the listed ones.
-            for name, default in _defaults_of_class(model_class).items():
-                if name not in structural and name not in values and _is_plain(default):
+            for name, default in declared_defaults(model_class).items():
+                if name not in structural and name not in values:
                     values[name] = default
         for name, path in self._parameters.items():
             value, annotation = _declared_parameter(data, name, path, model_class, stage_class)
@@ -1979,9 +1965,11 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
         return user_presets_file(self._repo_id.partition("@")[0], self._app_name)
 
     def get_revision(self) -> str | None:
-        parts = Path(self._download("app.json")).parts  # .../snapshots/<commit>/<app>/app.json in the hub cache
-        if "snapshots" in parts:
-            return parts[parts.index("snapshots") + 1]
+        # .../snapshots/<commit>/<app>/app.json in the hub cache, counted from the file: the cache's own path may hold
+        # a folder named snapshots too
+        snapshot = Path(self._download("app.json")).parents[len(PurePosixPath(self._app_name).parts)]
+        if snapshot.parent.name == "snapshots":
+            return snapshot.name
         return self._split_repo_reference(self._repo_id)[1]
 
     @staticmethod

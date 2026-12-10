@@ -34,8 +34,15 @@ from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from konfai.portable import aux_mask_groups, compile_output, config_environment, tta_passes, warn_unportable_keys
-from konfai.utils.utils import owned_destination
+from konfai.portable import (
+    aux_mask_groups,
+    compile_output,
+    config_environment,
+    declared_defaults,
+    tta_passes,
+    warn_unportable_keys,
+)
+from konfai.utils.utils import owned_destination, published_checkpoint
 
 from .errors import AppMetadataError
 
@@ -169,11 +176,6 @@ def _check_file_layout(files: dict[str, Any]) -> None:
                 raise AppMetadataError(f"Bundle paths collide: {parent.as_posix()!r} is both a file and a directory.")
 
 
-def _published(name: str) -> str:
-    """The bundle filename of a checkpoint: a ``.pt`` is published as ``.safetensors`` weights."""
-    return name.removesuffix(".pt") + ".safetensors" if name.endswith(".pt") else name
-
-
 def _konfai_scalar_globals() -> list[Any]:
     """The non-tensor types a KonfAI run pickles into its checkpoint (epoch counters as numpy scalars, config
     floats as ruamel scalars): let through the weights-only unpickler, which holds no code of its own."""
@@ -254,7 +256,7 @@ def assemble_bundle(
         raise AppMetadataError(f"app.json is missing required keys: {', '.join(missing)}")
 
     # A run's .pt is published as weights only (.safetensors), under its own stem.
-    checkpoint_names = [_published(Path(c).name) for c in checkpoints]
+    checkpoint_names = [published_checkpoint(Path(c).name) for c in checkpoints]
     config_names = [Path(c).name for c in configs]
     for kind, names in (("checkpoints", checkpoint_names), ("configs", config_names)):
         colliding = sorted({item for item in names if names.count(item) > 1})
@@ -263,7 +265,7 @@ def assemble_bundle(
                 f"Two {kind} would land under the same bundle filename {colliding} and overwrite each other. "
                 "Rename them (fold0_best.pt, fold1_best.pt) before packaging."
             )
-    declared = [_published(str(m)) for m in metadata.get("models", [])]
+    declared = [published_checkpoint(str(m)) for m in metadata.get("models", [])]
     if declared and sorted(declared) != sorted(checkpoint_names):
         raise AppMetadataError(
             f"app.json 'models' {declared} does not match the provided checkpoints {checkpoint_names}",
@@ -554,10 +556,13 @@ def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
 
 def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Path) -> dict[str, Any]:
     """Resolve the app a ``KonfAIInference`` references (``repo_id:model_name``), export its single-model
-    onnx + manifest, copy the onnx into the main bundle as ``<group>.onnx``, and return ``{id, manifest}``
-    for the program. The nested model's own transforms (resample / argmax / inverse) live in its manifest."""
+    onnx + manifest, copy the onnx into the main bundle as ``<group>.onnx``, and return ``{id, manifest,
+    checkpoint, defaults}`` for the program: the checkpoint as the app publishes it, ``<repo>@<commit>:<path>`` at the
+    commit it was read at, and the arguments ``KonfAIInference`` declares a default for. The nested model's own
+    transforms (resample / argmax / inverse) live in its manifest."""
 
     from konfai_apps.app import KonfAIApp
+    from konfai_apps.transforms import KonfAIInference
 
     # Its graph lands beside the configs as <group>.onnx: a group naming a path would land elsewhere.
     if group_name in ("", ".", "..") or {Path(group_name).name, PureWindowsPath(group_name).name} != {group_name}:
@@ -573,14 +578,29 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
             "runtime supports a single-checkpoint nested model (a mask/condition producer) only.",
         )
 
-    app = KonfAIApp(f"{inference['repo_id']}:{inference['model_name']}", True, False)
+    repo_id, model_name = str(inference["repo_id"]), inference["model_name"]
+    repository = KonfAIApp(f"{repo_id}:{model_name}", False, False).app_repository
+    if (commit := repository.get_revision()) is None:
+        raise AppMetadataError(
+            f"nested model '{group_name}': {repository.get_name()} is read from no Hugging Face commit, which a"
+            " portable program names its weights at.",
+        )
+    # Every file the export reads is read at that commit, which a branch moving on the Hub meanwhile does not move:
+    # the weights exported are the ones the checkpoint names.
+    repository = KonfAIApp(f"{repo_id.partition('@')[0]}@{commit}:{model_name}", True, False).app_repository
     with tempfile.TemporaryDirectory() as tmp:
         # Materialise the whole bundle, checkpoints included, under its real filenames (the HF cache stores blobs
         # under content hashes, but the config's bundle-relative classpaths need the real names): download_app
         # keeps to the files the cache holds, which a first resolution leaves without the checkpoints.
         nested_dir = Path(tmp)
-        app.app_repository.export_app(nested_dir)
-        artifact = export_portable_into_bundle(nested_dir, checkpoints=nested_checkpoints)
+        repository.export_app(nested_dir)
+        weights = _bundle_checkpoint(nested_dir, published_checkpoint(nested_checkpoints[0]))
+        if weights.suffix != ".safetensors" or not weights.is_file():
+            raise AppMetadataError(
+                f"nested model '{group_name}': {repository.get_name()} publishes no '{weights.stem}.safetensors', the"
+                " weights a portable program reads.",
+            )
+        artifact = export_portable_into_bundle(nested_dir, checkpoints=[weights.name])
         # Test-time copies or a mask of its own make the nested export a program, which this step cannot nest.
         # The export's result says so: the app may publish a program.json of its own.
         if artifact.name == "program.json":
@@ -590,7 +610,13 @@ def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Pat
             )
         shutil.copy(artifact, owned_destination(out_dir / f"{group_name}.onnx"))
         manifest = json.loads((nested_dir / "manifest.json").read_text(encoding="utf-8"))
-    return {"id": group_name, "manifest": manifest}
+    repo, _, folder = repository.get_name().rpartition(":")
+    return {
+        "id": group_name,
+        "manifest": manifest,
+        "checkpoint": f"{repo.partition('@')[0]}@{commit}:{folder}/{weights.name}",
+        "defaults": declared_defaults(KonfAIInference),
+    }
 
 
 def export_portable_into_bundle(
@@ -692,7 +718,7 @@ def _bundle_checkpoint(bundle: Path, name: str) -> Path:
     if path.exists():
         return path
     if path.name.endswith(WEIGHTS):
-        return bundle / _published(path.name)
+        return bundle / published_checkpoint(path.name)
     candidates = [path.with_name(path.name + suffix) for suffix in WEIGHTS]
     return next((candidate for candidate in candidates if candidate.exists()), candidates[0])
 

@@ -62,6 +62,12 @@ def _evaluation(
     return config
 
 
+def _nested(group: str, manifest: dict) -> dict:
+    """What konfai-apps' exporter makes of a nested app: its graph and manifest, the weights it reads, pinned, and the
+    defaults of its stage."""
+    return {"id": group, "manifest": manifest, "checkpoint": f"r@c:{group}.safetensors", "defaults": {}}
+
+
 def _compile(tmp_path: Path, metrics: str, **more: str) -> dict:
     from konfai.portable_evaluation import compile_evaluation
 
@@ -430,7 +436,7 @@ def test_a_class_of_the_app_s_past_a_nested_model_is_probed_on_what_the_model_ha
     inference = {"repo_id": "a", "model_name": "b", "per_channel": per_channel}
     chain = {"KonfAIInference": inference, "AfterNested:Labels": {"channels": 2 if per_channel else 1}}
     steps = _group_steps(
-        "Seg", chain, tmp_path, {}, lambda group, _params, _out: {"id": group, "manifest": manifest}, True, (2, 3, 1)
+        "Seg", chain, tmp_path, {}, lambda group, _params, _out: _nested(group, manifest), True, (2, 3, 1)
     )
     assert steps[-1]["op"] == "extension"
 
@@ -469,7 +475,7 @@ def test_a_class_of_the_app_s_in_an_evaluation_chain_is_probed_in_the_dtype_it_i
         {**before, "EvaluatedLabels:Odd": {"dtype": handed}},
         tmp_path,
         {},
-        lambda group, _params, _out: {"id": group, "manifest": manifest},
+        lambda group, _params, _out: _nested(group, manifest),
         True,
         (1, 2, 1),
     )
@@ -604,7 +610,7 @@ def test_a_class_of_the_app_s_past_a_nested_model_is_probed_in_the_dtype_the_mod
         {"KonfAIInference": {"repo_id": "a", "model_name": "b"}, "NestedChain:Bytes": {}},
         tmp_path,
         {},
-        lambda group, _params, _out: {"id": group, "manifest": nested},
+        lambda group, _params, _out: _nested(group, nested),
         True,
         (1, 3, 1),
     )
@@ -639,7 +645,7 @@ def test_a_class_of_the_app_s_past_a_nested_model_undoing_its_cast_is_probed_in_
     chain = {"KonfAIInference": {"repo_id": "a", "model_name": "b"}, "UndoneNested:Floats": {}}
     if handed:
         chain = {"TensorCast": {"dtype": handed}, **chain}
-    build = lambda group, _params, _out: {"id": group, "manifest": nested}  # noqa: E731
+    build = lambda group, _params, _out: _nested(group, nested)  # noqa: E731
     if handed:
         with pytest.raises((ConfigError, EvaluatorError), match="takes no volume"):
             _group_steps("Seg", chain, tmp_path, {}, build, True, (1, 3, None))
@@ -699,7 +705,7 @@ def test_a_nested_app_needs_the_exporter_that_resolves_it(tmp_path: Path) -> Non
 
     def exporter(group: str, params: dict, out: Path) -> dict:
         exported.append(group)
-        return {"id": group, "manifest": {"model": f"{group}.onnx"}}
+        return _nested(group, {"model": f"{group}.onnx"})
 
     nested: dict = {}
     for group in ("Output_seg", "Reference_seg"):
@@ -715,7 +721,7 @@ def test_a_group_running_two_nested_apps_exports_each_under_its_own_name(tmp_pat
     from konfai.portable_evaluation import _group_steps
 
     def exporter(group: str, params: dict, out: Path) -> dict:
-        return {"id": group, "manifest": {"model": params["model_name"]}}
+        return _nested(group, {"model": params["model_name"]})
 
     chain = {
         "KonfAIInference": {"repo_id": "a", "model_name": "b"},
@@ -740,7 +746,7 @@ def test_a_crop_after_a_stage_moving_the_values_is_refused_in_an_evaluation_chai
     assert [step["op"] for step in steps] == ["statistics", "cast", "crop"]
     with pytest.raises(EvaluatorError, match=r"(?s)'Crop' follows 'Clip'.*konfai EVALUATION"):
         _group_steps("Output", {"Clip": {"min_value": 0.0, "max_value": 400.0}, "Crop": {}}, tmp_path, {}, None)
-    exporter = lambda group, _params, _out: {"id": group, "manifest": {}}  # noqa: E731
+    exporter = lambda group, _params, _out: _nested(group, {})  # noqa: E731
     with pytest.raises(EvaluatorError, match="'Crop' follows 'KonfAIInference'"):
         _group_steps("Output", {"KonfAIInference": {"repo_id": "a"}, "Crop": {}}, tmp_path, {}, exporter)
 
@@ -769,16 +775,21 @@ def test_sam_perceptual_names_its_graph_after_the_network_it_loads(tmp_path: Pat
     import konfai.portable_evaluation as portable_evaluation
     from konfai.metric.measure import impact
 
-    monkeypatch.setattr(impact, "_download_model", lambda _criterion, repo_id, filename: f"/cache/{repo_id}/{filename}")
+    snapshot = "/cache/models--VBoussot--ImpactSynth/snapshots/abc123"
+    monkeypatch.setattr(
+        impact,
+        "_download_model",
+        lambda _criterion, repo_id, filename: (f"{snapshot}/{filename}", f"{repo_id}@abc123:{filename}"),
+    )
     written: list[Path] = []
     monkeypatch.setattr(portable_evaluation, "export_sam_perceptual", lambda _model, _tile, path: written.append(path))
-    steps = [
-        portable_evaluation._sam_perceptual(impact.SAM_Perceptual(train=train), "Output", tmp_path)
-        for train in (False, True)
-    ]
-    # The metric-tuned network and the raw extractor are two networks under one file name, `SAM2.1_Small.pt`.
-    assert steps[0]["model"] != steps[1]["model"] and len(set(written)) == 2
-    assert all(step["model"] == path.stem and path.suffix == ".onnx" for step, path in zip(steps, written, strict=True))
+    step = portable_evaluation._sam_perceptual(impact.SAM_Perceptual(), "Output", tmp_path)
+    assert [step["model"]] == [path.stem for path in written] and written[0].suffix == ".onnx"
+    # The graph's weights, the metric-tuned checkpoint, at the commit read.
+    assert step["checkpoint"] == "VBoussot/ImpactSynth@abc123:SAM2.1_Small.safetensors"
+    # The raw extractor's repository publishes its weights as TorchScript only.
+    with pytest.raises(EvaluatorError, match="train: true"):
+        portable_evaluation._sam_perceptual(impact.SAM_Perceptual(train=True), "Output", tmp_path)
 
 
 def test_impact_reg_prices_the_encoder_by_its_blocks(tmp_path: Path) -> None:
@@ -877,7 +888,7 @@ def test_an_uncertainty_compiles_the_member_folds_the_mean_and_a_nested_app_per_
     jsonschema.validate(program, program_schema())
 
     def exporter(group: str, params: dict, out: Path) -> dict:
-        return {"id": group, "manifest": {"model": f"{group}.onnx"}}
+        return _nested(group, {"model": f"{group}.onnx"})
 
     steps = _group_steps(
         "Comformity",

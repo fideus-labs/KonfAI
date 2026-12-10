@@ -2083,29 +2083,43 @@ def test_the_published_mrseg_program_fixture_is_what_the_compiler_emits(tmp_path
 
 
 def _nested_app(tmp_path, monkeypatch, files: dict[str, bytes]):
-    """A nested app whose bundle holds ``files``, as ``export_app`` writes the whole of it."""
+    """The nested app ``r:m`` whose bundle holds ``files``: ``export_app`` writes the whole of it, read from the
+    Hugging Face commit ``abc123`` once the app is opened there."""
     from types import SimpleNamespace
 
     def export_app(path):
         for name, content in files.items():
             (path / name).write_bytes(content)
 
-    repository = SimpleNamespace(export_app=export_app)
-    monkeypatch.setattr(
-        "konfai_apps.app.KonfAIApp", lambda ref, install, quiet: SimpleNamespace(app_repository=repository)
-    )
+    def app(ref, install, quiet):
+        # only the app opened at that commit exports: a branch the Hub moves would hand another commit's weights
+        pinned = ref.startswith("r@abc123:")
+        repository = SimpleNamespace(
+            export_app=export_app if pinned else None, get_revision=lambda: "abc123", get_name=lambda: ref.split("#")[0]
+        )
+        return SimpleNamespace(app_repository=repository)
+
+    monkeypatch.setattr("konfai_apps.app.KonfAIApp", app)
     out = tmp_path / "out"
     out.mkdir()
     return out
 
 
 @pytest.mark.parametrize(
-    ("weights", "resolved"),
-    [(["fold_0.safetensors", "fold_0.pt"], "fold_0.safetensors"), (["fold_0.pt"], "fold_0.pt")],
+    ("names", "weights", "resolved"),
+    [
+        (None, ["fold_0.safetensors", "fold_0.pt"], "fold_0.safetensors"),
+        (None, ["fold_0.safetensors"], "fold_0.safetensors"),
+        (["fold_0.pt"], ["fold_0.safetensors", "fold_0.pt"], "fold_0.safetensors"),
+        (["fold.v2"], ["fold.v2.safetensors"], "fold.v2.safetensors"),
+    ],
 )
-def test_a_nested_app_s_default_fold_resolves_to_its_checkpoint_file(tmp_path, monkeypatch, weights, resolved) -> None:
+@pytest.mark.parametrize("model", ["m", "m#fast"])
+def test_a_nested_app_s_default_fold_resolves_to_its_checkpoint_file(
+    tmp_path, monkeypatch, names, weights, resolved, model
+) -> None:
     # konfai-apps finds the checkpoint 'fold_0' as the bundle's weights, .safetensors before an older .pt: the
-    # export must load that file's weights.
+    # export must load the file the program names, a dotted name kept whole, in the app's folder whatever its preset.
     from konfai_apps import bundle
 
     config = json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}).encode()
@@ -2119,8 +2133,10 @@ def test_a_nested_app_s_default_fold_resolves_to_its_checkpoint_file(tmp_path, m
         return [], [out_dir / "model.onnx"], {}
 
     monkeypatch.setattr(bundle, "compile_output", compile_output)
-    bundle.export_nested_model("G", {"repo_id": "r", "model_name": "m"}, out)
+    inference = {"repo_id": "r", "model_name": model, **({"checkpoints_name": names} if names else {})}
+    result = bundle.export_nested_model("G", inference, out)
     assert [(path.name, exists) for path, exists in seen] == [(resolved, True)]
+    assert result["checkpoint"] == f"r@abc123:m/{resolved}"
 
 
 @pytest.mark.parametrize("artifact", ["model.onnx", "program.json"])
@@ -2128,7 +2144,7 @@ def test_a_nested_export_is_judged_by_what_it_returns(tmp_path, monkeypatch, art
     # The nested app may publish a program.json of its own: only the export's own result says it compiled to one.
     from konfai_apps import bundle
 
-    out = _nested_app(tmp_path, monkeypatch, {"program.json": b"{}", "fold_0.pt": b"weights"})
+    out = _nested_app(tmp_path, monkeypatch, {"program.json": b"{}", "fold_0.safetensors": b"weights"})
 
     def export(nested_dir, checkpoints=None):
         (nested_dir / "model.onnx").write_bytes(b"onnx")
@@ -2141,8 +2157,19 @@ def test_a_nested_export_is_judged_by_what_it_returns(tmp_path, monkeypatch, art
             bundle.export_nested_model("G", {"repo_id": "r", "model_name": "m"}, out)
         return
     result = bundle.export_nested_model("G", {"repo_id": "r", "model_name": "m"}, out)
-    assert result == {"id": "G", "manifest": {"model": "model.onnx"}}
+    # its weights as the app publishes them, at the commit they were read at, and its stage's defaults
+    assert result.pop("defaults")["checkpoints_name"] == ["fold_0"]
+    assert result == {"id": "G", "manifest": {"model": "model.onnx"}, "checkpoint": "r@abc123:m/fold_0.safetensors"}
     assert (out / "G.onnx").read_bytes() == b"onnx"
+
+
+def test_a_nested_app_without_safetensors_weights_is_refused(tmp_path, monkeypatch):
+    # A portable program reads a nested model's weights from the .safetensors its app publishes, never a .pt.
+    from konfai_apps import bundle
+
+    out = _nested_app(tmp_path, monkeypatch, {"fold_0.pt": b"weights"})
+    with pytest.raises(AppMetadataError, match=r"publishes no 'fold_0\.safetensors'"):
+        bundle.export_nested_model("G", {"repo_id": "r", "model_name": "m"}, out)
 
 
 def test_multi_checkpoint_nested_model_is_refused(tmp_path):

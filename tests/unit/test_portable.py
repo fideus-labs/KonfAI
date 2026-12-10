@@ -36,7 +36,9 @@ from konfai.portable import (
     _CHAIN_OPS,
     OP_MAP,
     _literal_group,
+    _program_buffers,
     assemble_program,
+    averaged_per_patch,
     base_name,
     chain_items,
     derive_overlap,
@@ -1533,13 +1535,14 @@ def test_every_file_a_compile_writes_lands_on_nothing_but_a_file_of_its_own(
         "a program named as a graph",
         "an extension named as a graph",
         "a link at the second model's graph",
+        "a link at the networks file",
     ],
 )
 def test_a_compile_refuses_its_destinations_before_it_writes_a_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: str
 ) -> None:
-    # The program, the extension it carries, the manifest an export writes beside the graph and a statistic's second
-    # graph: each is refused before a graph is written over the one a previous compile left.
+    # The program, the extension it carries, the networks file, the manifest an export writes beside the graph and a
+    # statistic's second graph: each is refused before a graph is written over the one a previous compile left.
     pytest.importorskip("onnxscript")
     import torch
     from konfai.export import export_case_statistic, export_to_onnx
@@ -1554,8 +1557,10 @@ def test_a_compile_refuses_its_destinations_before_it_writes_a_graph(
     (out / "model.onnx").write_bytes(b"the previous graph")
     (tmp_path / "elsewhere.json").write_text("not the program's")
     extension = None
-    if planted == "a link at the program":
-        (out / "prediction.json").symlink_to(tmp_path / "elsewhere.json")
+    if planted in ("a link at the program", "a link at the networks file"):
+        (out / ("prediction.json" if planted == "a link at the program" else "networks.json")).symlink_to(
+            tmp_path / "elsewhere.json"
+        )
     elif planted in ("a link at the manifest", "a link at a statistic's finish graph"):
         (out / ("manifest.json" if planted == "a link at the manifest" else "finish.onnx")).symlink_to(
             tmp_path / "elsewhere.json"
@@ -2185,6 +2190,18 @@ def test_models_konfai_averages_before_a_per_copy_chain_fold_first(copies: str) 
     assert not models_fold_first(config, "Predictor", 1)
 
 
+@pytest.mark.parametrize(("combine", "flips"), [("Mean", 0), ("Concat", 0), ("Mean", 1)])
+def test_the_mean_is_a_buffer_exactly_where_the_models_are_averaged_on_each_patch(combine: str, flips: int) -> None:
+    # Models averaged on each patch run as one named as theirs without the index; concatenated, or on several passes,
+    # each keeps its own buffer and that name is free for a nested model's group.
+    config = _prediction({}, {}, combine, flips)
+    passes = tta_passes(config, "Predictor")
+    buffers = _program_buffers(config, "Predictor", {"H": ["model_0", "model_1"]}, passes)
+    assert {"model_0", "model_1"} <= buffers
+    assert ("model" in buffers) is averaged_per_patch(config, "Predictor", 2, passes, "H")
+    assert combine == "Mean" or "model" not in buffers
+
+
 def test_models_folded_first_into_one_copy_keep_their_members() -> None:
     # konfai averages the models before a per-copy cast; on one pass that mean is the whole program, and the
     # members a runtime selects by are the models' buffers, not the fold's.
@@ -2412,6 +2429,8 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert json.loads((tmp_path / "out" / "prediction.json").read_text()) == program
     assert program["models"] == {"model_0": "model_0.onnx", "model_1": "model_1.onnx"}
     assert all((tmp_path / "out" / name).is_file() for name in program["models"].values())
+    # Each model's weights, read from the checkpoint the app publishes beside its app.json: a run's .pt as .safetensors.
+    assert program["checkpoints"] == {"model_0": "fold_0.safetensors", "model_1": "fold_1.safetensors"}
     assert program["cases"] == ["CASE_000", "CASE_001"] and program["input_group"] == "MR"
     # konfai's float16 forward is the program's to carry, for a runtime that has float16.
     assert program["autocast"] is True
@@ -2425,6 +2444,26 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert [step["op"] for step in steps[2:]] == ["mean", "argmax", "cast"]
     assert [step["manifest"]["patch"]["placement"] for step in steps[:2]] == ["end"] * 2
     assert [step["manifest"]["patch"]["stride"] for step in steps[:2]] == [[16, 16]] * 2
+    # Beside it, what KonfAI Edge reads the config with in place of the program: each network with the values its
+    # export froze (its model's block, nothing training alone reads; its window; its module), what the export says of
+    # its graph, and the checkpoint it serves when each checkpoint has a graph of its own.
+    networks = json.loads((tmp_path / "out" / "networks.json").read_text())
+    assert networks["konfai_edge_networks"] == 1
+    assert [(n["file"], n["checkpoint"]) for n in networks["networks"]] == [
+        ("model_0.onnx", "fold_0.safetensors"),
+        ("model_1.onnx", "fold_1.safetensors"),
+    ]
+    first = networks["networks"][0]
+    assert first["frozen"]["model"]["classpath"] == "TinySeg:TinySegNet"
+    assert networks["defaults"] == {"TinySeg:TinySegNet": first["frozen"]["model"]["block"]}
+    assert not {"optimizer", "schedulers", "outputs_criterions"} & first["frozen"]["model"]["block"].keys()
+    manifest = steps[0]["manifest"]
+    assert (first["frozen"]["patch_size"], first["frozen"]["output_module"]) == (
+        manifest["patch"]["size"],
+        manifest["output_module"],
+    )
+    assert first["graph"]["model"] == manifest["model"] and "group" not in first["graph"]["input"]
+    assert networks["stages"] == [] and "extension" not in networks
 
 
 def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
@@ -3598,18 +3637,28 @@ def test_a_prediction_looks_a_resample_s_stored_transforms_up_in_its_datasets() 
         OP_MAP["Resample"]({"spacing": [1.5, 1.5, 1.5], "transforms": {"reg": False}})
 
 
-def test_an_overlap_without_a_patch_combine_is_refused_by_name() -> None:
-    # konfai owns such an overlap with Trim (output.py `self._patch_combine or "Trim"`), which no runtime op does.
+def test_an_overlap_without_a_patch_combine_is_assembled_by_trim() -> None:
+    # konfai owns such an overlap with Trim (output.py `self._patch_combine or "Trim"`); a manifest naming no blend
+    # would be blended by Cosinus.
     from konfai.portable import check_blend
 
     for blend in (None, "Overwrite"):
-        with pytest.raises(KonfAIError, match="Trim"):
-            check_blend([16, 16, 16], blend)
-    check_blend([0, 0, 0], None)
-    check_blend(None, "Overwrite")
-    check_blend([16, 16, 16], "Gaussian")
+        assert check_blend([16, 16, 16], blend) == "Trim"
+    assert check_blend([0, 0, 0], None) is None
+    assert check_blend(None, "Overwrite") == "Overwrite"
+    assert check_blend([16, 16, 16], "Gaussian") == "Gaussian"
     with pytest.raises(KonfAIError, match="patch_combine 'mypkg:MyBlend' is no blend the portable runtime runs"):
         check_blend([16, 16, 16], "mypkg:MyBlend")
+
+
+def test_a_model_read_named_input_past_its_first_is_refused_by_name() -> None:
+    # The case's first group is read into the program's buffer 'input': a further group of that name would be it.
+    from konfai.portable import _model_inputs
+
+    manifest = {"input": {"group": "CT"}, "reads": [{"group": "MR"}]}
+    assert _model_inputs(manifest) == ["input", "MR"]
+    with pytest.raises(ConfigError, match="named 'input'"):
+        _model_inputs({**manifest, "reads": [{"group": "input"}]})
 
 
 def test_an_output_mirroring_another_group_than_the_first_input_is_refused_by_name() -> None:
@@ -3666,6 +3715,235 @@ def test_a_nested_model_no_output_masks_by_is_left_out_of_the_prediction() -> No
 
     assert read_nested_groups(config({}), "Predictor", ["H"]) == {}
     assert set(read_nested_groups(config({"Mask": {"path": "MASK"}}), "Predictor", ["H"])) == {"MASK"}
+
+
+def test_the_networks_file_keeps_what_each_compile_of_the_app_published(tmp_path: Path) -> None:
+    # One file per app: its prediction's networks, and the stages its prediction and its evaluation published, once.
+    from konfai.portable import write_networks
+
+    def stage(name: str) -> dict:
+        return {"frozen": {"class": name, "params": {}}, "step": {"op": name}}
+
+    networks = {"konfai_edge_networks": 1, "defaults": {"a": {"k": 1}}, "networks": [{"file": "model.onnx"}]}
+    write_networks(tmp_path / "prediction.json", {}, networks | {"stages": [stage("a")]})
+    evaluation = {"extension": "e.wasm"}
+    write_networks(
+        tmp_path / "evaluation.json", evaluation, {"stages": [stage("a"), stage("b")], "defaults": {"b": {"k": 2}}}
+    )
+    held = json.loads((tmp_path / "networks.json").read_text())
+    assert held["networks"] == [{"file": "model.onnx"}]
+    assert held["stages"] == [stage("a"), stage("b")]
+    assert held["defaults"] == {"a": {"k": 1}, "b": {"k": 2}}
+    # The app's extension, which the program it is written beside carries.
+    assert held["extension"] == "e.wasm"
+
+
+@pytest.mark.parametrize("held", ["", "{", "[]", "\udcff"])
+def test_a_networks_file_holding_no_json_object_is_refused_before_a_graph_is_written(tmp_path: Path, held: str) -> None:
+    # The compile adds to it after writing the graphs and the program: refused then, it would leave them unindexed.
+    from konfai.portable import compile_destinations
+
+    (tmp_path / "networks.json").write_text(held, errors="surrogateescape")
+    with pytest.raises(ConfigError, match="holds no JSON object"):
+        compile_destinations(tmp_path / "prediction.json", None)
+
+
+def test_two_checkpoints_published_under_one_name_are_refused_before_a_graph_is_written(tmp_path: Path) -> None:
+    # The program names each checkpoint as its app publishes it beside its app.json, where two of one name collide.
+    from konfai.portable import compile_prediction
+
+    with pytest.raises(ConfigError, match="published under one name"):
+        compile_prediction(
+            tmp_path / "Prediction.yml",
+            [tmp_path / "A/best.pt", tmp_path / "B/best.pt"],
+            output=tmp_path / "prediction.json",
+        )
+
+
+def test_the_networks_file_keeps_another_config_s_arguments_to_the_same_network(tmp_path: Path) -> None:
+    # Two evaluations score with one SAM model, by other per-layer weights: one graph, a record each. A graph written
+    # again from other weights, or a statistic's, replaces the record naming it.
+    from konfai.portable import write_networks
+
+    def sam(weights: list[float], checkpoint: str = "r@c:SAM.safetensors") -> dict:
+        step = {"metric": "sam_perceptual", "file": "sam.onnx", "checkpoint": checkpoint, "weights": weights}
+        return {"frozen": {"class": "SAM_Perceptual", "params": {"weights": weights}}, "step": step}
+
+    def statistic(percentile: float) -> dict:
+        step = {"op": "case_statistic", "partial": "p.onnx", "finish": "f.onnx"}
+        return {"frozen": {"class": "CaseStatistic", "params": {"percentile": percentile}}, "step": step}
+
+    write_networks(tmp_path / "a.json", {}, {"stages": [sam([1, 1]), statistic(1)]})
+    write_networks(tmp_path / "b.json", {}, {"stages": [sam([0, 1]), statistic(2)]})
+    held = json.loads((tmp_path / "networks.json").read_text())
+    assert held["stages"] == [sam([1, 1]), sam([0, 1]), statistic(2)]
+    write_networks(tmp_path / "b.json", {}, {"stages": [sam([0, 1], "r@d:SAM.safetensors")]})
+    held = json.loads((tmp_path / "networks.json").read_text())
+    assert held["stages"] == [statistic(2), sam([0, 1], "r@d:SAM.safetensors")]
+
+
+def test_a_run_of_several_folded_stages_publishes_each_stage_s_defaults(tmp_path: Path, monkeypatch) -> None:
+    # KonfAI Edge completes each stage's arguments before it looks the run up, as it does a run of one.
+    pytest.importorskip("onnxruntime")  # a class folds where its graph exports and checks
+    from konfai.portable import _publishing, compile_pipeline
+
+    (tmp_path / "PlainRun.py").write_text(
+        "from konfai.data.transform import LocalityKind, Transform\n\n"
+        "class Scale(Transform):\n"
+        "    locality = LocalityKind.POINTWISE\n\n"
+        "    def __init__(self, factor: float = 2.0) -> None:\n"
+        "        super().__init__()\n"
+        "        self.factor = factor\n\n"
+        "    def __call__(self, name, tensor, cache_attribute):\n"
+        "        return tensor * self.factor\n\n"
+        "class Shift(Scale):\n"
+        "    def __init__(self, offset: float = 1.0) -> None:\n"
+        "        super().__init__(offset)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    fold = {"op": "onnx", "model": "post.onnx", "channels": 1, "dtype": "float32"}
+    with _publishing() as (published, declared):
+        compile_pipeline({"PlainRun:Scale": {}, "PlainRun:Shift": {}}, fold_out=lambda *_: fold, extension=True)
+    assert [entry["frozen"]["class"] for entry in published] == [["PlainRun:Scale", "PlainRun:Shift"]]
+    assert declared == {"PlainRun:Scale": {"factor": 2.0}, "PlainRun:Shift": {"offset": 1.0}}
+
+
+def test_a_class_of_the_app_s_extension_is_published_by_its_defaults_alone() -> None:
+    # The extension describes the step of its class to KonfAI Edge; what konfai binds the class with stays published.
+    from konfai.portable import _publish, _publishing
+
+    own = {"op": "extension", "class": "model:Box", "params": {"inverse": True}, "whole": True}
+    statistic = {"op": "case_statistic", "partial": "p.onnx", "finish": "f.onnx"}
+    with _publishing() as (published, declared):
+        _publish("model:Box", {"inverse": True}, own, {"inverse": True})
+        _publish("Stat", {"percentile": "None"}, statistic)
+    assert published == [{"frozen": {"class": "Stat", "params": {"percentile": None}}, "step": statistic}]
+    assert declared == {"model:Box": {"inverse": True}}
+
+
+@pytest.mark.parametrize(
+    ("classpath", "block"),
+    [
+        ("default|UNet.yml", "UNet"),
+        ("models/Custom.yaml", "Custom"),
+        ("segmentation.UNet.UNet", "UNet"),
+        ("tiny_networks_block:TinySegNet", "TinySegNet"),
+        ("tiny_networks_block:KeyedNet", "Keyed"),
+        ("models/unet.v2.yml", "unet.v2"),
+        ("tiny_networks_block:NestedNet", "Architecture.Variant"),
+    ],
+)
+def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(
+    classpath: str, block: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A YAML model's arguments under its file's stem, a class's under the key it declares, else its name; a dotted
+    # one names nested blocks, as konfai binds it.
+    from konfai.portable import networks_of
+
+    (tmp_path / "tiny_networks_block.py").write_text(
+        "from konfai.utils.config import config\n\n\nclass TinySegNet:\n    pass\n\n\n"
+        "@config('Keyed')\nclass KeyedNet:\n    pass\n\n\n@config('Architecture.Variant')\nclass NestedNet:\n    pass\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    program = {"outputs": [], "models": {}, "checkpoints": {}}
+    arguments: dict = {"channels": 3}
+    for key in reversed(block.split(".")):
+        arguments = {key: arguments}
+    config = {"Predictor": {"Model": {"classpath": classpath, **arguments}, "Dataset": {}}}
+    assert networks_of(program, [], config, [], {})["defaults"][classpath] == {"channels": 3}
+
+
+def test_a_published_stage_s_defaults_are_what_konfai_binds_a_config_leaving_them_out() -> None:
+    # KonfAI Edge completes a stage's arguments with them before it looks its publication up, as konfai binds them.
+    from konfai.portable import declared_defaults
+
+    class Stage:
+        def __init__(self, given: int, overrides: dict | None = None, shape: tuple = (1, 2), at: object = object()):
+            pass
+
+    assert declared_defaults(Stage) == {"overrides": None, "shape": [1, 2]}
+
+
+def test_a_nested_group_and_its_masks_compile_where_the_program_builds_them() -> None:
+    # The program runs a nested model on the group as stored, resamples what it builds once, and masks the folded copies.
+    from konfai.portable import aux_mask_groups, mask_specs
+
+    def config(transforms: dict, before: dict) -> dict:
+        built = {"is_input": False, "transforms": transforms}
+        groups = {"Volume_0": {"groups_dest": {"MASK": built, "Volume": {"is_input": True}}}}
+        outputs = {"H": {"OutputDataset": {"before_reduction_transforms": before}}}
+        return {"Predictor": {"Dataset": {"groups_src": groups}, "outputs_dataset": outputs}}
+
+    inference = {"konfai_apps.transforms:KonfAIInference": {"repo_id": "R/S", "model_name": "body"}}
+    mask = {"Mask": {"path": "MASK"}}
+    assert (
+        aux_mask_groups(config({**inference, "Dilate": {"dilate": 2}}, mask), "Predictor")["MASK"]["source"]
+        == "Volume_0"
+    )
+    before = {"Resample": {"spacing": [1, 1, 1]}, **inference}
+    twice = {**inference, "Resample": {"spacing": [2, 2, 2]}, "Resample#2": {"spacing": [1, 1, 1]}}
+    for transforms in (before, twice):
+        with pytest.raises(ConfigError, match="no step in the masked"):
+            aux_mask_groups(config(transforms, mask), "Predictor")
+    second = {**inference, "konfai_apps.transforms:KonfAIInference#2": {"repo_id": "R/S", "model_name": "lungs"}}
+    with pytest.raises(ConfigError, match="no step in the masked"):
+        aux_mask_groups(config(second, mask), "Predictor")
+    with pytest.raises(ConfigError, match="follows a Mask"):
+        mask_specs(config(inference, {**mask, "Softmax": {"dim": 0}}), "Predictor", "H")
+    # konfai masks each copy before it undoes the input chain: an inverse a copy keeps would run before the mask.
+    flipped = {
+        "preprocessing": [{"op": "flip", "axes": [0], "id": "Flip"}],
+        "postprocessing": [{"op": "inverse", "of": "Flip"}],
+    }
+    aux = {"MASK": {"id": "MASK", "manifest": {"preprocessing": [], "postprocessing": []}, "ops": []}}
+    with pytest.raises(ConfigError, match="index selections before the Mask"):
+        assemble_program(
+            [{"id": "m", "manifest": flipped}], reduce="mean", aux=aux, masks=[{"group": "MASK", "value_outside": 0}]
+        )
+    # A Save past the Mask hands its input on.
+    assert (
+        mask_specs(config(inference, {**mask, "Save": {"dataset": "./Out:mha"}}), "Predictor", "H")[0]["group"]
+        == "MASK"
+    )
+
+
+def test_a_nested_group_named_as_a_buffer_is_refused_before_its_graph_is_written() -> None:
+    # Its graph is written as <group>.onnx: exported first, a group 'model' would replace the program's model.onnx.
+    from konfai.portable import _nested_models
+
+    nested = {"is_input": False, "transforms": {"KonfAIInference": {"repo_id": "R/S", "model_name": "body"}}}
+    groups = {"Volume_0": {"groups_dest": {"model": nested, "Volume": {"is_input": True}}}}
+    outputs = {"H": {"OutputDataset": {"before_reduction_transforms": {"Mask": {"path": "model"}}}}}
+    config = {"Predictor": {"Dataset": {"groups_src": groups}, "outputs_dataset": outputs}}
+
+    def exporter(name: str, params: dict, out: Path) -> dict:
+        raise AssertionError(f"'{name}' exported before the refusal")
+
+    with pytest.raises(ConfigError, match="group 'model' a nested model builds is named as a buffer"):
+        _nested_models(config, "Predictor", ["H"], exporter, Path("."), {"model"})
+
+
+def test_a_nested_model_is_published_under_its_stage() -> None:
+    # KonfAI Edge resolves no app: it reads the nested model the compile exported from the networks file.
+    from konfai.portable import _nested_models, _publishing
+
+    inference = {"repo_id": "R/S", "model_name": "body"}
+    nested = {"is_input": False, "transforms": {"konfai_apps.transforms:KonfAIInference": inference}}
+    groups = {"Volume_0": {"groups_dest": {"MASK": nested, "Volume": {"is_input": True}}}}
+    outputs = {"H": {"OutputDataset": {"before_reduction_transforms": {"Mask": {"path": "MASK"}}}}}
+    config = {"Predictor": {"Dataset": {"groups_src": groups}, "outputs_dataset": outputs}}
+    made = {
+        "id": "MASK",
+        "manifest": {"model": "model.onnx"},
+        "checkpoint": "R/S@c:body/Body.safetensors",
+        "defaults": {"number_of_tta": 0},
+    }
+    with _publishing() as (published, declared):
+        _nested_models(config, "Predictor", ["H"], lambda name, params, out: made, Path("."), set())
+    step = {"model": "MASK", "file": "MASK.onnx", "checkpoint": made["checkpoint"], "manifest": made["manifest"]}
+    assert published == [{"frozen": {"class": "KonfAIInference", "params": inference}, "step": step}]
+    # The defaults of the stage's class, which konfai-apps' exporter declares.
+    assert declared == {"KonfAIInference": {"number_of_tta": 0}}
 
 
 @pytest.mark.parametrize("value", [None, "None"])
