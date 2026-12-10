@@ -3908,9 +3908,11 @@ def compile_prediction(
                 "Mark the group the model reads with is_input: true.",
             )
         passes = tta_passes(resolved, root, extension is not None)
-        aux = _nested_models(resolved, root, list(predictor.outputs_dataset), nested_exporter, output.parent)
         # A model without checkpoints (a parameter-free one) is exported once, as it builds.
         weights: list[Path | None] = [*checkpoints] or [None]
+        # every head's buffers, which a nested model's group must not name, refused before its graph is written
+        taken = _program_buffers(resolved, root, _head_models(predictor.outputs_dataset, len(weights)), passes)
+        aux = _nested_models(resolved, root, list(predictor.outputs_dataset), nested_exporter, output.parent, taken)
         exported, written, checkpoints_of = _compile_heads(
             resolved, root, predictor.outputs_dataset, weights, passes, aux, output.parent, extension is not None
         )
@@ -4071,10 +4073,11 @@ def _nested_models(
     outputs: list[str],
     nested_exporter: Callable[[str, dict[str, Any], Path], dict[str, Any]] | None,
     out_dir: Path,
+    taken: Collection[str],
 ) -> dict[str, dict[str, Any]]:
     """The nested models a ``Mask`` of one of ``outputs`` reads, exported into ``out_dir``, each with the ops
     that build its buffer. They are read before anything is exported, so a chain the program cannot run is
-    refused first."""
+    refused first, and a group named as a buffer the program writes (``taken``)."""
     groups = read_nested_groups(config, root, outputs)
     if not groups:
         return {}
@@ -4090,12 +4093,28 @@ def _nested_models(
             f" model its input buffer, the case's group '{first}'.",
             _or_konfai("Build the group from the input group", _PREDICT),
         )
+    # A nested model's buffer is named by its group, which a model's or the program's own must not be: a model's, the
+    # case's, the fold's, the tail's (``t0``), or one the program derives (``<buffer>__<n>``).
+    if clash := next((name for name in groups if name in taken or "__" in name or re.fullmatch(r"t\d+", name)), None):
+        raise ConfigError(
+            f"the group '{clash}' a nested model builds is named as a buffer of the program.",
+            _or_konfai("Rename the group", _PREDICT),
+        )
     nested = {}
     for name, group in groups.items():
         made = nested_exporter(name, group["inference"], out_dir)
         _publish_nested(group["inference"], made, {"model": made["id"], "manifest": made["manifest"]})
         nested[name] = {**made, "ops": group["ops"]}
     return nested
+
+
+def _head_models(heads: Collection[str], count: int) -> dict[str, list[str]]:
+    """The model ids of each of ``heads``, one per checkpoint of ``count``: ``model`` for one head of one."""
+    return {
+        head: [f"{prefix}model"] if count == 1 else [f"{prefix}model_{at}" for at in range(count)]
+        for head in heads
+        for prefix in ["" if len(heads) == 1 else f"{_file_stem(head)}_"]
+    }
 
 
 def _program_buffers(
@@ -4131,19 +4150,7 @@ def _compile_heads(
     exported: list[dict[str, Any]] = []
     written: list[dict[str, Any]] = []
     checkpoints_of: dict[str, str] = {}
-    named = {
-        head: [f"{prefix}model"] if len(checkpoints) == 1 else [f"{prefix}model_{at}" for at in range(len(checkpoints))]
-        for head in heads
-        for prefix in ["" if len(heads) == 1 else f"{_file_stem(head)}_"]
-    }
-    # A nested model's buffer is named by its group, which a model's or the program's own must not be.
-    taken = _program_buffers(config, root, named, passes)
-    # A model's, the case's, the fold's, the tail's (``t0``), or one the program derives (``<buffer>__<n>``).
-    if clash := next((name for name in aux if name in taken or "__" in name or re.fullmatch(r"t\d+", name)), None):
-        raise ConfigError(
-            f"the group '{clash}' a nested model builds is named as a buffer of the program.",
-            _or_konfai("Rename the group", _PREDICT),
-        )
+    named = _head_models(heads, len(checkpoints))
     # Every model's graph is checked before the first is written over the one a previous compile left.
     for model_id in (model_id for ids in named.values() for model_id in ids):
         owned_destination(out_dir / f"{model_id}.onnx")

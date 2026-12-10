@@ -3907,6 +3907,22 @@ def test_a_nested_group_and_its_masks_compile_where_the_program_builds_them() ->
     )
 
 
+def test_a_nested_group_named_as_a_buffer_is_refused_before_its_graph_is_written() -> None:
+    # Its graph is written as <group>.onnx: exported first, a group 'model' would replace the program's model.onnx.
+    from konfai.portable import _nested_models
+
+    nested = {"is_input": False, "transforms": {"KonfAIInference": {"repo_id": "R/S", "model_name": "body"}}}
+    groups = {"Volume_0": {"groups_dest": {"model": nested, "Volume": {"is_input": True}}}}
+    outputs = {"H": {"OutputDataset": {"before_reduction_transforms": {"Mask": {"path": "model"}}}}}
+    config = {"Predictor": {"Dataset": {"groups_src": groups}, "outputs_dataset": outputs}}
+
+    def exporter(name: str, params: dict, out: Path) -> dict:
+        raise AssertionError(f"'{name}' exported before the refusal")
+
+    with pytest.raises(ConfigError, match="group 'model' a nested model builds is named as a buffer"):
+        _nested_models(config, "Predictor", ["H"], exporter, Path("."), {"model"})
+
+
 def test_a_nested_model_is_published_under_its_stage() -> None:
     # KonfAI Edge resolves no app: it reads the nested model the compile exported from the networks file.
     from konfai.portable import _nested_models, _publishing
@@ -3923,7 +3939,7 @@ def test_a_nested_model_is_published_under_its_stage() -> None:
         "defaults": {"number_of_tta": 0},
     }
     with _publishing() as (published, declared):
-        _nested_models(config, "Predictor", ["H"], lambda name, params, out: made, Path("."))
+        _nested_models(config, "Predictor", ["H"], lambda name, params, out: made, Path("."), set())
     step = {"model": "MASK", "file": "MASK.onnx", "checkpoint": made["checkpoint"], "manifest": made["manifest"]}
     assert published == [{"frozen": {"class": "KonfAIInference", "params": inference}, "step": step}]
     # The defaults of the stage's class, which konfai-apps' exporter declares.
