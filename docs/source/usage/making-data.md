@@ -102,10 +102,11 @@ transforms:
   Write:  {dataset: ./Augmented:omezarr}
 ```
 
-An image chain and its mask chain produce matching copies when they draw from the
-same seed (the same `Expand.seed`, or none and the same `manual_seed`) and list the
-same spatial draws, with the same parameters, in the same order: copy `k` of the mask
-then carries copy `k` of the image's rotation. Each draw is derived from the seed,
+An image chain and its mask chain produce matching copies when they start from the
+same grid, apply the same spatial stages before `Expand` (a `Crop` in one chain only
+breaks it), use the same `Expand` (`nb`, `pattern`, and the same `seed` or none with
+the same `manual_seed`) and list the same spatial draws with the same parameters in
+the same order: copy `k` of the mask then carries copy `k` of the image's rotation. Each draw is derived from the seed,
 the case's name and its rank among the chain's draws, so a case keeps its
 copies whatever subset of the cohort the run covers.
 

@@ -3547,7 +3547,7 @@ dialog.modal-back::backdrop {
   font-size: 12px;
   line-height: 1.45;
 }
-.zoo-silent {
+.zoo-source {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3555,7 +3555,7 @@ dialog.modal-back::backdrop {
   font-size: 12px;
   color: var(--muted);
 }
-.zoo-silent code {
+.zoo-source code {
   overflow: hidden;
   text-overflow: ellipsis;
 }

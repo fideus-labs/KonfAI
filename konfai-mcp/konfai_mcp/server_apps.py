@@ -605,9 +605,13 @@ class AppService:
         self._require_trust(ref, allow_untrusted_code, verb)
         if kind == "hf_app":
             return ref
-        # made absolute, not resolved: past a link, ``<folder>#<preset>`` could name another folder that exists
-        folder, preset = _import_app_repository().split_preset(ref)
-        return str(Path(folder).expanduser().absolute()) + (f"#{preset}" if preset else "")
+        split = _import_app_repository().split_preset
+        folder, preset = split(ref)
+        folder = str(Path(folder).expanduser().resolve())  # the folder judged, whatever a link points to later
+        run = folder + (f"#{preset}" if preset else "")
+        if split(run) != (folder, preset):
+            raise ValueError(f"{run!r} is a folder of its own, not {folder!r} with its preset {preset!r}: rename one.")
+        return run
 
     def _registration_preset(self, ref: str) -> tuple[str, str] | None:
         """``(repo, preset)`` when ``ref`` is a registration app (``task: registration``), else None.

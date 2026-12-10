@@ -152,10 +152,10 @@ export default function AppZoo({
       .sort((a, b) => +!!b.preview - +!!a.preview); // the app with a picture speaks for its repository
     return left.length ? [{ repo, apps: left, hue: HUES[n % HUES.length] }] : [];
   });
-  // an added source is removable from its card, whatever the filter hides, or from the tile when it shows no app
+  // every added source is removable from the tile, two of one repository included; its card offers the first
   const shows = (ref: string, repo: string) => ref === repo || (cards.get(repo) ?? []).some((a) => a.ref === ref);
   const ownOf = (repo: string) => added.find((ref) => shows(ref, repo));
-  const silent = added.filter((ref) => ![...cards.keys()].some((repo) => shows(ref, repo)));
+  const silent = (ref: string) => ![...cards.keys()].some((repo) => shows(ref, repo));
 
   return (
     <div className="modal-back" onClick={onClose}>
@@ -228,9 +228,10 @@ export default function AppZoo({
               <input ref={source} aria-label="App source" placeholder="owner/repository or /path/to/app" />
               <button className="zoo-use">Add</button>
               <small>Its apps run their own code and install their requirements here. Add a source you trust.</small>
-              {silent.map((ref) => (
-                <p key={ref} className="zoo-silent">
-                  <code>{ref}</code> shows no app
+              {added.map((ref) => (
+                <p key={ref} className="zoo-source">
+                  <code>{ref}</code>
+                  {silent(ref) && " shows no app"}
                   <button type="button" className="zoo-remove" onClick={() => onRemove(ref)}>
                     Remove
                   </button>
