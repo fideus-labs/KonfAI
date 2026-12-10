@@ -434,6 +434,22 @@ def test_an_edge_fill_reaches_the_resample_and_its_inverse() -> None:
     assert resample["fill"] == inverse["fill"] == "edge"
 
 
+def test_a_nan_fill_is_written_nan_wherever_a_step_states_one() -> None:
+    # JSON has no NaN: a resample's inverse_fill, a Crop's fill and a Fill's value are written "nan", which the
+    # schema admits for each.
+    import jsonschema
+    from konfai.portable import _OPS
+    from konfai.portable_schema import CHAIN_OPS
+
+    manifest = _undone_resample({}, {"inverse_fill": float("nan")})
+    (inverse,) = [step for step in manifest["postprocessing"] if step["op"] == "inverse"]
+    assert inverse["fill"] == "nan"
+    for stage, params in (("Crop", {"fill": float("nan")}), ("Fill", {"value": float("nan")})):
+        step = _OPS[stage](params)
+        assert step["fill"] == "nan"
+        jsonschema.validate(step["fill"], CHAIN_OPS[step["op"]][0]["fill"])
+
+
 def test_a_linear_inverse_of_an_intensity_integer_reads_linear() -> None:
     # int16 is how scanners store intensities: konfai's Resample reads it linearly and casts the blend
     # back, which the runtime does from the dtype the cast leaves.
@@ -797,7 +813,7 @@ def test_a_resample_onto_a_reference_names_where_konfai_looks_it_up(tmp_path: Pa
 
 def test_only_a_transform_program_resamples_onto_a_reference() -> None:
     # A prediction program has no dataset to look the reference image up in.
-    with pytest.raises(TransformError, match="only a TRANSFORM program looks up"):
+    with pytest.raises(TransformError, match="only a TRANSFORM or an evaluation program looks up"):
         OP_MAP["Resample"]({"reference": "ATLAS", "reference_group": "CT"})
 
 
@@ -1208,6 +1224,7 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
     },
     "Padding": {"padding": [2, 2, 2, 2, 2, 2], "mode": "constant:3", "inverse": False},
     "Dilate": {"dilate": 3},
+    "Fill": {"value": 2.5},
     "Flip": {"dims": "0", "inverse": False},
     "Permute": {"dims": "2|0|1", "inverse": False},
     "Standardize": {"mean": 3.0, "std": 2.0, "mask": "MASK", "inverse": False, "nonzero": True},
@@ -3512,9 +3529,10 @@ def test_a_prediction_reads_a_resample_s_field_beside_the_case() -> None:
 
 
 def test_a_resample_s_field_a_prediction_cannot_read_or_undo_is_refused_by_name() -> None:
-    # A store of its own is looked up by path, which only a TRANSFORM program does; a warp on the case's own grid
-    # has no inverse in konfai (`Resample.inverse`), and konfai's predictor undoes the stage unless told not to.
-    with pytest.raises(TransformError, match="only a TRANSFORM program looks up"):
+    # A store of its own is looked up by path, which only a TRANSFORM or an evaluation program does; a warp on the
+    # case's own grid has no inverse in konfai (`Resample.inverse`), and konfai's predictor undoes the stage unless
+    # told not to.
+    with pytest.raises(TransformError, match="only a TRANSFORM or an evaluation program looks up"):
         OP_MAP["Resample"]({"field": "./Fields:mha", "field_group": "DVF"})
     with pytest.raises(ConfigError, match="no inverse for a Resample through a field"):
         transform_manifest(_prediction({"Resample": {"field_group": "DVF"}}, {}), "Predictor")

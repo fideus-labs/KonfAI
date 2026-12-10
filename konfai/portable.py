@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import random
 import re
 import shutil
@@ -141,12 +142,12 @@ def _op_resample(
             step["align"] = align
     step.update(field)
     step.update(stored)
-    # `edge` reads the source's edge pixel past it, a number fills with it.
+    # `edge` reads the source's edge pixel past it, a number fills with it, NaN spelled "nan" (JSON has no NaN).
     fill = clean(p.get("fill"))
     if fill == "edge":
         step["fill"] = fill
     elif float(fill or 0.0):
-        step["fill"] = float(fill)
+        step["fill"] = _number(float(fill))
     if (antialias := clean(p.get("antialias"))) is not None:
         step["antialias"] = str(antialias)
     interpolation = clean(p.get("interpolation"))
@@ -156,18 +157,24 @@ def _op_resample(
     return step
 
 
+def _number(value: float) -> float | str:
+    """A fill as the program writes it: the number, NaN spelled ``"nan"``, which JSON has no number for."""
+    return "nan" if math.isnan(value) else value
+
+
 def _fill(stated: Any, forward: Any) -> Any:
     """The fill an inverse writes: ``stated`` (``edge`` or a number) when given, else the forward's; ``None`` for
     konfai's 0, which the program leaves unsaid."""
     if stated is None:
         return forward
-    return stated if stated == "edge" else (float(stated) or None)
+    return stated if stated == "edge" else (_number(float(stated)) or None)
 
 
 def _field(p: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
     """Where konfai reads a Resample's displacement field, the case's entry of its group
     (``_DisplacementSource``): ``field_group`` beside the case, or the group of the store ``field`` names, its
-    only one when ``field_group`` names none, which only a TRANSFORM program looks up. ``{}`` for no field."""
+    only one when ``field_group`` names none, which only a TRANSFORM or an evaluation program looks up. ``{}`` for
+    no field."""
     field, group = clean(p.get("field")), clean(p.get("field_group"))
     if field is not None and not str(field).strip():
         field = None
@@ -175,7 +182,8 @@ def _field(p: dict[str, Any], datasets: list[str] | None) -> dict[str, Any]:
         return {} if group is None else {"field_group": _literal_group(str(group), TransformError)}
     if datasets is None:
         raise TransformError(
-            f"'Resample' reads its fields from the store '{field}', which only a TRANSFORM program looks up.",
+            f"'Resample' reads its fields from the store '{field}', which only a TRANSFORM or an evaluation program"
+            " looks up.",
             _or_konfai("Store the fields beside the cases and name their group alone (field_group)", _PREDICT),
         )
     from konfai.data.transform.resample import _DisplacementSource
@@ -209,7 +217,8 @@ def _reference(p: dict[str, Any], entry: str, datasets: list[str] | None) -> dic
     each with the group holding the image. The entry keeps ``{case}``, which the runtime resolves per case."""
     if datasets is None:
         raise TransformError(
-            f"'Resample' adopts the grid of the reference '{entry}', which only a TRANSFORM program looks up.",
+            f"'Resample' adopts the grid of the reference '{entry}', which only a TRANSFORM or an evaluation"
+            " program looks up.",
             _or_konfai("Resample onto a spacing or a shape"),
         )
     from konfai.data.transform.resample import _ReferenceGrid
@@ -271,7 +280,7 @@ def _op_crop(p: dict[str, Any]) -> dict[str, Any]:
     if margin := float(clean(p.get("margin_mm")) or 0.0):
         step["margin_mm"] = margin
     if (fill := clean(p.get("fill"))) is not None:
-        step["fill"] = float(fill)
+        step["fill"] = _number(float(fill))
     if clean(p.get("empty")) == "fill":
         step["empty"] = "fill"
     if clean(p.get("nonzero")):
@@ -544,6 +553,8 @@ _OPS: dict[str, Callable[..., dict[str, Any]]] = {
     "Resample": _op_resample,
     "Padding": _op_pad,
     "Dilate": lambda p: {"op": "dilate", "radius": int(p.get("dilate", _default("Dilate", "dilate")))},
+    "Fill": lambda p: {"op": "fill", "fill": _number(float(p.get("value", _default("Fill", "value"))))},
+    "WorldCoordinates": lambda _p: {"op": "world_coordinates"},
     # Canonical reorients from the volume's own direction cosines at runtime onto RAS, and refuses another
     # orientation, which no runtime op reads yet.
     "Canonical": _op_canonical,
@@ -587,6 +598,12 @@ _CHAIN_OPS = {
     "Mask": _built_as_konfai("Mask", _op_mask),
     "Brightness": _built_as_konfai("Brightness", _op_brightness),
 }
+
+
+def _chain_step(stage: str, params: Any, datasets: list[str] | None) -> dict[str, Any]:
+    """The op of a chain stage; a ``Resample`` looks its field, its reference and its stored transforms up in
+    ``datasets``."""
+    return _CHAIN_OPS[stage](params, datasets, datasets) if stage == "Resample" else _CHAIN_OPS[stage](params)
 
 
 def moves_the_volume(step: dict[str, Any]) -> bool:
@@ -689,7 +706,19 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         return "uint8"
     if op == "points_on_grid":
         return "float64"
-    if op in ("one_hot", "brightness", "norm", "magnitude", "case_statistic", "std", "draw_prompts", *_MEMBER_FOLD_OPS):
+    if op in (
+        "one_hot",
+        "brightness",
+        "norm",
+        "magnitude",
+        "case_statistic",
+        "std",
+        "draw_prompts",
+        "fill",
+        "transform_to_field",
+        "world_coordinates",
+        *_MEMBER_FOLD_OPS,
+    ):
         return "float32"
     if op == "standardize":
         return "float32" if step.get("nonzero") or dtype not in (None, "float64") else dtype
@@ -1402,7 +1431,7 @@ def compile_chain(
             )
         refuse_a_late_crop(name, moved, TransformError, params=params)
         refuse_a_prompt_after_a_measured_crop(name, measured, TransformError, params)
-        step = _CHAIN_OPS[stage](params, datasets, datasets) if stage == "Resample" else _CHAIN_OPS[stage](params)
+        step = _chain_step(stage, params, datasets)
         moved = moved or (name if moves_the_volume(step) else None)
         measured = measured or (name if settles_its_grid(step) else None)
         steps.append(step)
@@ -3312,6 +3341,8 @@ def _channels_after(
         return held * made if step.get("per_channel") else made
     if step["op"] in ("argmax", "magnitude", "threshold_labels", "segmentation_disagreement"):
         return 1
+    if step["op"] in ("transform_to_field", "world_coordinates"):  # one per spatial axis
+        return rank
     if step["op"] in ("variance", "standard_deviation"):
         return held // members if members else 1
     if step["op"] == "gradient" and step["per_dim"]:

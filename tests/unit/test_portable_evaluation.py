@@ -109,6 +109,278 @@ def test_an_evaluation_compiles_its_groups_criteria_and_maps_under_konfais_keys(
     jsonschema.validate(program, program_schema())
 
 
+def test_a_registration_s_segmentation_evaluation_compiles(tmp_path: Path) -> None:
+    # A registration's moving segmentation, pulled onto the fixed one through the transform it is scored by: the
+    # reference and the transform are looked up in the evaluation's own datasets, as the run reads them, and the
+    # overlap and surface criteria keep their labels and tolerance.
+    import jsonschema
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    config = _evaluation(
+        tmp_path,
+        "            Jaccard: {}\n            VolumeDifference: {labels: [1, 2]}\n            HD95: {}\n"
+        "            ASSD: {}\n            SurfaceDice: {tolerance: 2.0}\n",
+        chain="              Resample:\n                reference: '{case}'\n                reference_group: Reference_0\n"
+        "                transforms: {Transform_0: false}\n                interpolation: nearest\n",
+    )
+    for case in ("P000", "P001"):
+        sitk.WriteTransform(sitk.Euler3DTransform(), str(tmp_path / "Dataset" / case / "Transform_0.itk.txt"))
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    dataset = {"root": str(tmp_path / "Dataset"), "format": "mha"}
+    (resample,) = program["groups"][0]["steps"]
+    assert resample["reference"] == {"entry": "{case}", "datasets": [{**dataset, "group": "Reference_0"}]}
+    assert resample["transforms"] == {"groups": [{"group": "Transform_0", "invert": False}], "datasets": [dataset]}
+    assert resample["interpolation"] == "nearest"
+    criteria = [{k: v for k, v in c.items() if k != "key"} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [
+        {"maximize": True, "metric": "jaccard", "labels": None},
+        {"maximize": False, "metric": "volume_difference", "labels": [1, 2]},
+        {"maximize": False, "metric": "hd95", "labels": None},
+        {"maximize": False, "metric": "assd", "labels": None},
+        {"maximize": True, "metric": "surface_dice", "labels": None, "tolerance": 2.0},
+    ]
+    jsonschema.validate(program, program_schema())
+
+
+def test_a_registration_s_image_evaluation_compiles(tmp_path: Path) -> None:
+    # The moving image against the fixed one (NMI, NCC, LNCC), and the share of the fixed grid the registration sends
+    # outside the moving image: an image filled with 0, resampled with 1 outside it.
+    import jsonschema
+    from konfai.portable_schema import program_schema
+
+    program = _compile(
+        tmp_path,
+        "            NMI: {bins: 32, target_range: [0, 4]}\n            NCC: {}\n            LNCC: {kernel: 5}\n",
+        chain="              Fill: {value: 0}\n              TensorCast: {dtype: float32}\n",
+    )
+    assert program["groups"][0]["steps"] == [{"op": "fill", "fill": 0.0}, {"op": "cast", "dtype": "float32"}]
+    criteria = [{k: v for k, v in c.items() if k not in ("key", "maximize")} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [
+        {"metric": "nmi", "bins": 32, "target_range": [0.0, 4.0]},
+        {"metric": "ncc"},
+        {"metric": "lncc", "kernel": 5},
+    ]
+    jsonschema.validate(program, program_schema())
+
+
+def _field_evaluation(tmp_path: Path, target: str, criteria: str) -> Path:
+    """An Evaluation.yml scoring ``criteria`` on each case's transform sampled on the fixed image's grid, against
+    ``target``: TransformToField samples it there, the transform and that grid looked up in the evaluation's datasets
+    as a Resample looks them up."""
+    import numpy as np
+
+    sitk = pytest.importorskip("SimpleITK")
+    for case in ("P000", "P001"):
+        (tmp_path / "Dataset" / case).mkdir(parents=True)
+        sitk.WriteTransform(sitk.Euler3DTransform(), str(tmp_path / "Dataset" / case / "Volume_0.itk.txt"))
+        sitk.WriteImage(
+            sitk.GetImageFromArray(np.zeros((6, 7, 8), np.float32)),
+            str(tmp_path / "Dataset" / case / "Reference_0.mha"),
+        )
+    config = tmp_path / "Evaluation.yml"
+    config.write_text(
+        f"Evaluator:\n  train_name: T\n  metrics:\n    Transform:\n      targets_criterions:\n        {target}:\n"
+        f"          criterions_loader:\n{criteria}"
+        "  Dataset:\n    groups_src:\n      Volume_0:\n        groups_dest:\n          Transform:\n            transforms:\n"
+        "              TransformToField: {group: Volume_0, reference_group: Reference_0}\n"
+        + ("" if target == "None" else f"      {target}:\n        groups_dest:\n          {target}: {{}}\n")
+        + f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    return config
+
+
+def test_a_class_of_the_app_s_past_a_sampled_transform_is_probed_on_the_field(tmp_path: Path, monkeypatch) -> None:
+    # A transform stored as text reads as its parameters; TransformToField hands on three channels on the fixed grid.
+    from konfai.portable_evaluation import compile_evaluation
+
+    (tmp_path / "OnField.py").write_text(
+        "from konfai.data.transform import LocalityKind, Transform\n\n"
+        "class Check(Transform):\n"
+        "    locality = LocalityKind.WHOLE_VOLUME\n\n"
+        "    def __call__(self, name, tensor, cache_attribute):\n"
+        "        if tensor.dim() != 4 or tensor.shape[0] != 3:\n"
+        "            raise ValueError(f'a 3D field, not {list(tensor.shape)}')\n"
+        "        return tensor\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    config = _field_evaluation(tmp_path, "None", "            JacobianFolding: {}\n")
+    sampled = "TransformToField: {group: Volume_0, reference_group: Reference_0}\n"
+    config.write_text(config.read_text().replace(sampled, f"{sampled}              OnField:Check: {{}}\n"))
+    extension = tmp_path / "own.wasm"
+    extension.write_bytes(b"\0asm")
+    program = compile_evaluation(
+        config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json", extension=extension
+    )
+    assert [step["op"] for step in program["groups"][0]["steps"]] == ["transform_to_field", "extension"]
+
+
+def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> None:
+    # How plausible a transform is, read alone.
+    import jsonschema
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    config = _field_evaluation(
+        tmp_path,
+        "None",
+        "            JacobianFolding: {}\n            JacobianMin: {}\n            JacobianLogStd: {}\n"
+        "            BendingEnergy: {}\n            Displacement: {statistic: p95}\n",
+    )
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    dataset = {"root": str(tmp_path / "Dataset"), "format": "mha"}
+    assert program["groups"][0]["steps"] == [
+        {
+            "op": "transform_to_field",
+            "transforms": {"groups": [{"group": "Volume_0", "invert": False}], "datasets": [dataset]},
+            "reference": {"entry": "{case}", "datasets": [{**dataset, "group": "Reference_0"}]},
+        }
+    ]
+    criteria = [{k: v for k, v in c.items() if k not in ("key", "maximize")} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [
+        {"metric": "jacobian_folding"},
+        {"metric": "jacobian_min"},
+        {"metric": "jacobian_log_std"},
+        {"metric": "bending_energy"},
+        {"metric": "displacement", "statistic": "p95"},
+    ]
+    assert program["metrics"][0]["criteria"][-1]["key"] == "Transform:None:DisplacementP95"
+    jsonschema.validate(program, program_schema())
+
+
+@pytest.mark.parametrize(
+    ("target", "criterion", "refusal"),
+    [
+        ("None", "JacobianLogStd: {offset: 3, margin: 2}", "offset 3.0 and margin 2"),
+        ("Reference_0", "JacobianFolding: {}", "within the mask 'Reference_0'"),
+    ],
+)
+def test_a_jacobian_statistic_the_runtime_counts_otherwise_is_refused(
+    tmp_path: Path, target: str, criterion: str, refusal: str
+) -> None:
+    # The portable runtime takes the log of the determinant itself, over the whole field: Learn2Reg's offset and
+    # margin, or a mask, would score another value than konfai's.
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.utils.errors import EvaluatorError
+
+    config = _field_evaluation(tmp_path, target, f"            {criterion}\n")
+    with pytest.raises(EvaluatorError, match=refusal):
+        compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+
+
+def test_a_registration_s_inverse_consistency_compiles(tmp_path: Path) -> None:
+    # Each fixed voxel sent through the forward map, then the backward one: its world coordinates resampled through both
+    # stored transforms, against where it started.
+    import jsonschema
+    import numpy as np
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    for case in ("P000", "P001"):
+        (tmp_path / "Dataset" / case).mkdir(parents=True)
+        for group in ("Volume_0", "Reference_0"):
+            sitk.WriteTransform(sitk.Euler3DTransform(), str(tmp_path / "Dataset" / case / f"{group}.itk.txt"))
+        sitk.WriteImage(
+            sitk.GetImageFromArray(np.zeros((6, 7, 8), np.float32)),
+            str(tmp_path / "Dataset" / case / "Reference_1.mha"),
+        )
+    config = tmp_path / "Evaluation.yml"
+    config.write_text(
+        "Evaluator:\n  train_name: T\n  metrics:\n    RoundTrip:\n      targets_criterions:\n        Start:\n"
+        "          criterions_loader:\n            PointDistance: {statistic: p95, name: InverseConsistencyP95}\n"
+        "  Dataset:\n    groups_src:\n      Reference_1:\n        groups_dest:\n          Start:\n            transforms:\n"
+        "              WorldCoordinates: {}\n          RoundTrip:\n            transforms:\n"
+        "              WorldCoordinates: {}\n              Resample:\n                reference: '{case}'\n"
+        "                reference_group: Reference_1\n                transforms: {Reference_0: false, Volume_0: false}\n"
+        "                interpolation: linear\n                fill: .nan\n"
+        f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    start, round_trip = program["groups"]
+    assert start["steps"] == [{"op": "world_coordinates"}]
+    world, resample = round_trip["steps"]
+    assert world == {"op": "world_coordinates"} and resample["fill"] == "nan"  # JSON has no NaN
+    assert [g["group"] for g in resample["transforms"]["groups"]] == ["Reference_0", "Volume_0"]
+    (criterion,) = program["metrics"][0]["criteria"]
+    assert (criterion["key"], criterion["metric"], criterion["statistic"]) == (
+        "RoundTrip:Start:InverseConsistencyP95",
+        "point_distance",
+        "p95",
+    )
+    jsonschema.validate(program, program_schema())
+
+
+def test_an_ensemble_s_registration_uncertainty_compiles(tmp_path: Path) -> None:
+    # An ensemble's stack of fields: its spread, its quantile, and landmarks pushed through every member.
+    import jsonschema
+    from konfai.portable_evaluation import compile_uncertainty
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    fcsv = "# Markups fiducial file version = 4.11\n# CoordinateSystem = LPS\n# columns = id,x,y,z\n"
+    case = tmp_path / "Dataset" / "P000"
+    case.mkdir(parents=True)
+    np = pytest.importorskip("numpy")
+    stack = sitk.GetImageFromArray(np.zeros((4, 5, 6, 6), np.float32), isVector=True)
+    stack.SetMetaData("konfai_members", "2")
+    sitk.WriteImage(stack, str(case / "Volume_0.mha"))
+    for group in ("Reference_0", "Reference_1"):
+        (case / f"{group}.fcsv").write_text(fcsv + "1,1.5,2.5,3.5\n2,4.0,5.0,6.0\n3,1.0,1.0,1.0\n")
+    config = tmp_path / "Uncertainty.yml"
+    config.write_text(
+        "Evaluator:\n  train_name: T\n  metrics:\n    Uncertainty:\n      targets_criterions:\n        None:\n"
+        "          criterions_loader:\n            Quantile: {q: 0.95, name: P95}\n"
+        "    MemberFid:\n      targets_criterions:\n        None:\n          criterions_loader:\n"
+        "            PointSpread: {}\n        MovingFid:\n          criterions_loader:\n            SpreadCalibration: {}\n"
+        "  Dataset:\n    groups_src:\n      Volume_0:\n        groups_dest:\n          Uncertainty:\n"
+        "            transforms:\n              StandardDeviation: {}\n              Magnitude: {}\n"
+        "      Reference_0:\n        groups_dest:\n          MemberFid:\n            transforms:\n"
+        "              TransformPoints: {transforms: {Volume_0: false}}\n      Reference_1:\n        groups_dest:\n"
+        "          MovingFid:\n            transforms: None\n"
+        f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    program = compile_uncertainty(config, tmp_path / "Uncertainties", tmp_path / "program" / "uncertainty.json")
+    assert program["groups"][0]["steps"] == [{"op": "standard_deviation"}, {"op": "magnitude"}]
+    criteria = [
+        {k: v for k, v in c.items() if k not in ("key", "maximize")} for m in program["metrics"] for c in m["criteria"]
+    ]
+    assert criteria == [{"metric": "quantile", "q": 0.95}, {"metric": "point_spread"}, {"metric": "spread_calibration"}]
+    jsonschema.validate(program, program_schema())
+
+
+def test_a_registration_s_landmark_evaluation_compiles(tmp_path: Path) -> None:
+    # The fixed landmarks pushed through the registration, against the moving ones (the TRE).
+    import jsonschema
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    fcsv = "# Markups fiducial file version = 4.11\n# CoordinateSystem = LPS\n# columns = id,x,y,z\n"
+    for case in ("P000", "P001"):
+        (tmp_path / "Dataset" / case).mkdir(parents=True)
+        sitk.WriteTransform(sitk.Euler3DTransform(), str(tmp_path / "Dataset" / case / "Volume_0.itk.txt"))
+        for group in ("Reference_0", "Reference_1"):
+            (tmp_path / "Dataset" / case / f"{group}.fcsv").write_text(fcsv + "1,1.5,2.5,3.5\n2,4.0,5.0,6.0\n")
+    config = tmp_path / "Evaluation.yml"
+    config.write_text(
+        "Evaluator:\n  train_name: T\n  metrics:\n    FixedFid:\n      targets_criterions:\n        MovingFid:\n"
+        "          criterions_loader:\n            TRE: {}\n            TRE#2: {percentile: 95}\n"
+        "  Dataset:\n    groups_src:\n      Reference_0:\n        groups_dest:\n          FixedFid:\n            transforms:\n"
+        "              TransformPoints: {transforms: {Volume_0: false}}\n      Reference_1:\n        groups_dest:\n"
+        "          MovingFid:\n            transforms: None\n"
+        f"    dataset_filenames: ['{tmp_path / 'Dataset'}:mha']\n    validation: None\n"
+    )
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    dataset = {"root": str(tmp_path / "Dataset"), "format": "mha"}
+    stored = {"groups": [{"group": "Volume_0", "invert": False}], "datasets": [dataset]}
+    assert program["groups"][0]["steps"] == [{"op": "transform_points", "transforms": stored}]
+    criteria = [{k: v for k, v in c.items() if k not in ("key", "maximize")} for c in program["metrics"][0]["criteria"]]
+    assert criteria == [{"metric": "tre"}, {"metric": "tre", "percentile": 95.0}]
+    jsonschema.validate(program, program_schema())
+
+
 def test_a_class_of_the_app_s_is_probed_on_what_its_chain_hands_it_of_the_case(tmp_path: Path, monkeypatch) -> None:
     # A OneHot hands the class two channels, of a case of two axes: it is probed on them, not on one channel of three.
     from konfai.portable_evaluation import compile_evaluation
@@ -507,6 +779,45 @@ def test_sam_perceptual_names_its_graph_after_the_network_it_loads(tmp_path: Pat
     # The metric-tuned network and the raw extractor are two networks under one file name, `SAM2.1_Small.pt`.
     assert steps[0]["model"] != steps[1]["model"] and len(set(written)) == 2
     assert all(step["model"] == path.stem and path.suffix == ".onnx" for step, path in zip(steps, written, strict=True))
+
+
+def test_impact_reg_prices_the_encoder_by_its_blocks(tmp_path: Path) -> None:
+    torch = pytest.importorskip("torch")
+    from konfai.portable_evaluation import impact_reg_activations
+
+    class Normalize(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.register_buffer("mean", torch.tensor([-370.0]))
+            self.register_buffer("std", torch.tensor([436.6]))
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return (x - self.mean) / self.std
+
+    class Block(torch.nn.Module):
+        def __init__(self, channels: int, stride: int) -> None:
+            super().__init__()
+            self.Conv_0 = torch.nn.Conv3d(max(channels // 2, 1), channels, 3, stride=stride, padding=1)
+            self.Conv_1 = torch.nn.Conv3d(channels, channels, 3, padding=1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.Conv_1(self.Conv_0(x))
+
+    class Encoder(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.normalize, self.down = Normalize(), torch.nn.ModuleList([Block(2, 1), Block(4, 2)])
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            x = self.normalize(x)
+            for block in self.down:
+                x = block(x)
+            return x
+
+    path = tmp_path / "Encoder.pt"
+    torch.jit.save(torch.jit.script(Encoder()), str(path))
+    # four of the widest layer (2 a pixel), the kept one (4 over 8 pixels), the two inputs
+    assert impact_reg_activations(path, [0, 1]) == 4 * 2 + 0.5 + 2
 
 
 def test_a_remote_map_root_is_refused_as_konfai_refuses_it() -> None:

@@ -28,7 +28,7 @@ actually bitten**, and the **release gate**. Use it to decide whether a framewor
 2. **Identify which invariant the diff touches** using [references/review-checklist.md](references/review-checklist.md): it maps each subsystem to the invariant a change most easily breaks, and lists the confirmed traps.
 3. **Keep the diff one logical change**, no unrelated reformats, and honour the conventions in AGENTS.md §8
    (120 cols, SPDX header on new files, `utils/errors` classes, import-guarded optional deps, Conventional
-   Commits, **no AI-authorship trailers**, no `--no-verify`).
+   Commits, **an agent's co-author trailer**, no `--no-verify`).
 
 ## What a green suite does *not* prove
 

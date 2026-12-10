@@ -115,8 +115,8 @@ Never commit directly to `main`. Create a focused feature branch for every chang
 git switch -c fix/short-description
 ```
 
-Use a Conventional Commit message such as `fix(config): improve YAML validation errors`. Commit messages must not
-contain generated-by/generated-with branding or automated authorship trailers. The `commit-msg` hook validates
+Use a Conventional Commit message such as `fix(config): improve YAML validation errors`. A commit an agent
+writes carries its co-author trailer, as `AGENTS.md` describes. The `commit-msg` hook validates
 the Conventional Commit structure.
 
 Before pushing, run `pixi run format`, `pixi run check`, and `pre-commit run --all-files`. Push the feature branch,
