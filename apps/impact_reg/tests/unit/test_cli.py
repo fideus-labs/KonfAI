@@ -174,7 +174,7 @@ def test_the_preset_repo_reaches_konfai_apps_with_its_revision(override: str | N
     # A release pins the presets by setting PRESETS_REVISION; konfai-apps must read it back as the revision of
     # every Hugging Face call, and KONFAI_IMPACTREG_REPO must still win. A fresh interpreter: the constant is
     # read from the environment at import.
-    from konfai_apps.app_repository import LocalAppRepositoryFromHF
+    from konfai_apps.app_repository import split_repo_reference
 
     env = {key: value for key, value in os.environ.items() if key != "KONFAI_IMPACTREG_REPO"}
     if override:
@@ -186,7 +186,7 @@ def test_the_preset_repo_reaches_konfai_apps_with_its_revision(override: str | N
         text=True,
         check=True,
     ).stdout.strip()
-    assert LocalAppRepositoryFromHF._split_repo_reference(repo) == expected
+    assert split_repo_reference(repo) == expected
 
 
 def _failing_app(error: BaseException) -> type:

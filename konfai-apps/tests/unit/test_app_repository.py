@@ -249,7 +249,7 @@ def test_an_unpinned_hf_app_takes_the_bundle_tagged_for_this_release(
     monkeypatch.setattr(app_repository_module.importlib.metadata, "version", lambda name: version)
     refs = SimpleNamespace(tags=[SimpleNamespace(name=tag) for tag in tags])
     monkeypatch.setattr(app_repository_module, "HfApi", lambda: SimpleNamespace(list_repo_refs=lambda repo_id: refs))
-    split = app_repository_module.LocalAppRepositoryFromHF._split_repo_reference
+    split = app_repository_module.split_repo_reference
 
     assert split("org/demo") == ("org/demo", expected)
     assert split("org/demo@refs/pr/1") == ("org/demo", "refs/pr/1")
@@ -264,7 +264,7 @@ def test_offline_an_unpinned_hf_app_takes_the_release_tag_a_run_cached(
     monkeypatch.setattr(app_repository_module.importlib.metadata, "version", lambda name: "1.9.0")
     monkeypatch.setattr(app_repository_module, "HfApi", lambda: SimpleNamespace(list_repo_refs=offline))
     monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path))
-    split = app_repository_module.LocalAppRepositoryFromHF._split_repo_reference
+    split = app_repository_module.split_repo_reference
 
     assert split("org/demo") == ("org/demo", None)
     app_repository_module._release_tag.cache_clear()  # a new process

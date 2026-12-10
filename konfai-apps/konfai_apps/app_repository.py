@@ -44,6 +44,7 @@ import numpy as np
 import requests
 from huggingface_hub import HfApi, constants, hf_hub_download, snapshot_download
 from huggingface_hub.hf_api import RepoFolder
+from huggingface_hub.repocard import metadata_load
 from konfai import RemoteServer
 from konfai.portable import declared_defaults
 from konfai.utils.config import Choices, Range, _coerce_config_value, _unescape_key_component
@@ -267,24 +268,28 @@ def _cached_snapshot(repo_id: str, revision: str | None) -> Path | None:
     return snapshot if commit and snapshot.is_dir() else None
 
 
-def _cached_apps(repo_id: str, revision: str | None) -> list[str] | None:
-    """The folders whose ``app.json`` the local cache holds at ``revision``, or ``None`` when it holds no snapshot."""
-    snapshot = _cached_snapshot(repo_id, revision)
-    if snapshot is None:
-        return None
+def split_repo_reference(repo_id: str) -> tuple[str, str | None]:
+    """The repository and its revision: the one after ``@`` (``main`` is the default one), else the release tag of
+    this konfai-apps."""
+    base_repo_id, _, revision = repo_id.partition("@")
+    if revision:
+        return base_repo_id, revision if revision != "main" else None
+    return base_repo_id, _release_tag(base_repo_id)
+
+
+def _cached_apps(snapshot: Path) -> list[str]:
+    """The folders whose ``app.json`` a cached snapshot holds."""
     return sorted(path.name for path in snapshot.iterdir() if (path / "app.json").is_file())
 
 
 def get_card_of_hf_repo(repo_id: str) -> dict[str, str]:
     """The ``title`` and the ``short_description`` the README of a listed Hugging Face repository opens with."""
-    snapshot = _cached_snapshot(*LocalAppRepositoryFromHF._split_repo_reference(repo_id))
+    snapshot = _cached_snapshot(*split_repo_reference(repo_id))
     try:
-        readme = (snapshot / "README.md").read_text(encoding="utf-8") if snapshot else ""
-        front = re.match(r"---\s*\n(.*?)\n---", readme, re.DOTALL)
-        card = YAML(typ="safe").load(front[1]) if front else None
-    except (OSError, UnicodeDecodeError, YAMLError):  # no README, or one that does not open as a card
+        card = metadata_load(snapshot / "README.md") if snapshot else None
+    except Exception:  # no README, or one that does not open as a card
         card = None
-    card = card if isinstance(card, dict) else {}
+    card = card or {}
     return {key: str(card[key]) for key in ("title", "short_description") if card.get(key)}
 
 
@@ -306,8 +311,10 @@ def get_available_apps_on_hf_repo(repo_id: str, force_update: bool = False) -> l
     The Hub is asked once, for the repository's file list at the resolved revision. Offline, or when the Hub
     cannot be reached, the apps the local cache holds are listed. ``force_update`` requires the Hub.
     """
-    base_repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo_id)
+    base_repo_id, revision = split_repo_reference(repo_id)
     failure: Exception | None = None
+    apps: list[str] | None = None
+    snapshot: Path | None = None
     if not constants.HF_HUB_OFFLINE:
         try:
             info = HfApi().model_info(base_repo_id, revision=revision, files_metadata=True)
@@ -336,24 +343,26 @@ def get_available_apps_on_hf_repo(repo_id: str, force_update: bool = False) -> l
                     repo_id=base_repo_id, repo_type="model", revision=revision, allow_patterns=small + kept
                 )  # nosec B615
                 snapshot = _cached_snapshot(base_repo_id, revision)
-            return [app for app in apps if not (snapshot and is_legacy(snapshot / app / "app.json"))]
         except Exception as exc:
-            failure = exc
-    snapshot = None if force_update else _cached_snapshot(base_repo_id, revision)
-    if snapshot is None:
-        raise AppRepositoryError(
-            f"Failed to inspect Hugging Face repository '{repo_id}'. Check that the repository exists, that you "
-            "have access to it and that your internet connection is working; offline, only cached apps are listed.\n"
-            f"Original error: {failure or 'HF_HUB_OFFLINE is set and nothing is cached'}",
-            _HUB_ACCESS_HINT,
-        ) from failure
-    return [app for app in _cached_apps(base_repo_id, revision) or [] if not is_legacy(snapshot / app / "app.json")]
+            failure, apps = exc, None
+    if apps is None:
+        snapshot = None if force_update else _cached_snapshot(base_repo_id, revision)
+        if snapshot is None:
+            raise AppRepositoryError(
+                f"Failed to inspect Hugging Face repository '{repo_id}'. Check that the repository exists, that you "
+                "have access to it and that your internet connection is working; offline, only cached apps are listed.\n"
+                f"Original error: {failure or 'HF_HUB_OFFLINE is set and nothing is cached'}",
+                _HUB_ACCESS_HINT,
+            ) from failure
+        apps = _cached_apps(snapshot)
+    return [app for app in apps if not (snapshot and is_legacy(snapshot / app / "app.json"))]
 
 
 def get_downloaded_apps_on_hf_repo(repo_id: str) -> dict[str, str]:
     """The apps of a Hugging Face repository the local cache holds, each with the reference that resolves it."""
-    base_repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo_id)
-    names = _cached_apps(base_repo_id, revision) or []
+    base_repo_id, revision = split_repo_reference(repo_id)
+    snapshot = _cached_snapshot(base_repo_id, revision)
+    names = _cached_apps(snapshot) if snapshot else []
     return {name: f"{base_repo_id}@{revision or 'main'}:{name}" for name in names}
 
 
@@ -2106,20 +2115,11 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
         snapshot = Path(self._download("app.json")).parents[len(PurePosixPath(self._app_name).parts)]
         if snapshot.parent.name == "snapshots":
             return snapshot.name
-        return self._split_repo_reference(self._repo_id)[1]
-
-    @staticmethod
-    def _split_repo_reference(repo_id: str) -> tuple[str, str | None]:
-        """The repository and its revision: the one after ``@`` (``main`` is the default one), else the release
-        tag of this konfai-apps."""
-        base_repo_id, _, revision = repo_id.partition("@")
-        if revision:
-            return base_repo_id, revision if revision != "main" else None
-        return base_repo_id, _release_tag(base_repo_id)
+        return split_repo_reference(self._repo_id)[1]
 
     @staticmethod
     def _list_repo_tree(repo_id: str, app_name: str, recursive: bool = False) -> list[Any]:
-        base_repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo_id)
+        base_repo_id, revision = split_repo_reference(repo_id)
         api = HfApi()
         return list(
             api.list_repo_tree(
@@ -2168,7 +2168,7 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
                     _HUB_ACCESS_HINT,
                 ) from exc
         try:
-            base_repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo_id)
+            base_repo_id, revision = split_repo_reference(repo_id)
             app_json_path = hf_hub_download(
                 repo_id=base_repo_id,
                 filename=f"{app_name}/app.json",
@@ -2184,7 +2184,7 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
     @staticmethod
     def get_cached_filenames(repo_id: str, app_name: str) -> list[str]:
         try:
-            base_repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo_id)
+            base_repo_id, revision = split_repo_reference(repo_id)
             app_json_path = hf_hub_download(
                 repo_id=base_repo_id,
                 filename=f"{app_name}/app.json",
@@ -2213,7 +2213,7 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
 
     @staticmethod
     def download(repo_id: str, filename: str, force_update: bool) -> Path:
-        base_repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo_id)
+        base_repo_id, revision = split_repo_reference(repo_id)
         if force_update:
             try:
                 filename_path = PurePosixPath(filename)

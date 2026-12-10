@@ -1102,6 +1102,7 @@ def _app_web_file(ref: str, path: str) -> Path:
             LocalAppRepositoryFromDirectory,
             LocalAppRepositoryFromHF,
             get_app_repository_info,
+            split_repo_reference,
         )
     except ImportError as exc:  # pragma: no cover - konfai-apps not installed
         raise HTTPException(503, "konfai-apps is not installed") from exc
@@ -1114,7 +1115,7 @@ def _app_web_file(ref: str, path: str) -> Path:
             if not target.is_relative_to(root):
                 raise HTTPException(400, f"'{path}' is not a path inside the app's web/ folder")
         elif isinstance(repo, LocalAppRepositoryFromHF):
-            repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo._repo_id)
+            repo_id, revision = split_repo_reference(repo._repo_id)
             target = Path(hf_hub_download(repo_id=repo_id, filename=f"web/{path}", revision=revision))  # nosec B615
         else:  # a remote server's app holds no files to hand over
             raise HTTPException(404, _NO_WEB)
