@@ -126,7 +126,6 @@ _DISPLACEMENT_AXIS_TYPE = "displacement"
 #: The spatial coordinate system an affine store maps onto itself.
 _PHYSICAL_CS = "physical"
 
-_RFC5_VERSION = "0.6"
 _DEFAULT_VERSION = "0.6"
 #: The layout a store written before the 0.5 default carries. Levels appended to one join it there.
 _V2_VERSION = "0.4"
@@ -1155,17 +1154,15 @@ def create_ome_zarr_store(
 
     data = dask.array.zeros(tuple(shape), dtype=np.dtype(dtype), chunks=chunks)
     image = ngff_zarr.to_ngff_image(data, dims=dims, scale=scale, translation=translation, axes_units=units)
-    version = _DEFAULT_VERSION
     if displacement_field:
-        # Typing the component axis (NGFF RFC-5, so version 0.6) declares the channels a field.
+        # Typing the component axis (NGFF RFC-5) declares the channels a field.
         image.axes_types = {"c": _DISPLACEMENT_AXIS_TYPE}
-        version = _RFC5_VERSION
     multiscales = ngff_zarr.to_multiscales(image, scale_factors=[], chunks=chunks, cache=False)
     declare_geometry(multiscales, attributes)
     if stored_attributes := private_record(attributes):
         multiscales.root_attributes = {_KONFAI_ATTR_KEY: {"attributes": stored_attributes}}
     compression = {} if displacement_field else {"compressor": _COMPRESSOR}
-    _write_skeleton(store_path, multiscales, version, **compression)
+    _write_skeleton(store_path, multiscales, _DEFAULT_VERSION, **compression)
 
     # The level-0 key comes from the metadata: ngff-zarr builds it from the image name.
     import zarr
@@ -1264,7 +1261,7 @@ def append_ome_zarr_levels(
         str(store),
         derived,
         overwrite=False,
-        version=_V2_VERSION if layout.get("zarr_format") == 2 else (_RFC5_VERSION if field else _DEFAULT_VERSION),
+        version=_V2_VERSION if layout.get("zarr_format") == 2 else _DEFAULT_VERSION,
         start_level=1,
         **({"compressor": compressor} if compressor else compression),
     )

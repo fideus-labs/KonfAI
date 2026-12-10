@@ -233,6 +233,43 @@ def test_a_conformant_store_holds_spec_ordered_components(tmp_path: Path) -> Non
     np.testing.assert_array_equal(one[0], values[0], err_msg="a partial component read must remap too")
 
 
+@pytest.mark.parametrize("layout", ["undeclared", "self-declared"])
+def test_a_field_in_an_earlier_layout_is_refused_by_name(tmp_path: Path, layout: str) -> None:
+    """Before 1.8.3 KonfAI declared nothing on a field and held its components in ITK's order; from
+    1.8.3 to 1.9.0 it declared an axis-aligned field a ``displacements`` transformation of a
+    ``physical`` system onto itself, which NGFF 0.6 refuses. Neither is read, so no field comes back
+    with its components reversed: both are refused with the way to write them again."""
+    import zarr
+    from konfai.utils.ome_zarr import read_ome_zarr_data_slice
+
+    _store(tmp_path).write("case", "DVF", _axis_aligned_field_transform())
+    store = next(tmp_path.rglob("*.ome.zarr"))
+    group = zarr.open_group(str(store), mode="r+")
+    ome = group.attrs["ome"]
+    multiscales = ome["multiscales"][0]
+    intrinsic = multiscales["coordinateSystems"][0]
+    multiscales["coordinateSystems"] = [intrinsic]
+    del multiscales["coordinateTransformations"]
+    if layout == "self-declared":
+        spatial = [axis for axis in intrinsic["axes"] if axis["type"] == "space"]
+        multiscales["coordinateSystems"].append({"name": "physical", "axes": spatial})
+        multiscales["coordinateTransformations"] = [
+            {
+                "type": "displacements",
+                "input": {"name": "physical"},
+                "output": {"name": "physical"},
+                "path": multiscales["datasets"][0]["path"],
+                "interpolation": "linear",
+            }
+        ]
+    group.attrs["ome"] = ome
+    clear_ome_zarr_cache()
+
+    assert is_displacement_field(store)
+    with pytest.raises(DatasetManagerError, match=r"a layout KonfAI 1\.9\.0 or earlier wrote"):
+        read_ome_zarr_data_slice(store, (slice(None),) * 4)
+
+
 def test_an_oriented_field_shares_the_field_layout(tmp_path: Path) -> None:
     """A rotated field declares its grid as RFC-5 geometry, as every store does, and holds the same
     typed, spec-ordered components as an axis-aligned one."""

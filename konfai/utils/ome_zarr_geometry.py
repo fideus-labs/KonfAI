@@ -95,7 +95,7 @@ def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
     from ngff_zarr.rfc4 import anatomical_orientation_to_itk_direction
 
     from konfai.utils.dataset.attribute import Attribute
-    from konfai.utils.ome_zarr import _unit_factors
+    from konfai.utils.ome_zarr import _has_displacement_axis, _unit_factors
 
     dims = list(image.dims)
     xyz = [d for d in "xyz" if d in dims]
@@ -107,6 +107,21 @@ def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
     units = {k: v for k, v in (image.axes_units or {}).items() if v}
     orientations = {k: v for k, v in (image.axes_orientations or {}).items() if v}
     recorded = Attribute((multiscales.root_attributes or {}).get("konfai", {}).get("attributes", {}))
+    # A field this version writes declares the transformation of its grid: one that does not is an older layout,
+    # whose component order nothing states.
+    if _has_displacement_axis(image) and not any(
+        t.type not in ("displacements", "coordinates")
+        and t.input is not None
+        and t.input.name == getattr(intrinsic, "name", None)
+        for t in transforms
+    ):
+        raise DatasetManagerError(
+            "This displacement field declares no transformation of its grid: a layout KonfAI 1.9.0 or earlier wrote,"
+            " which this version does not read (its components in ITK's order, or a displacements transformation of"
+            " the field itself).",
+            "Write the field again with this version: from its source, or from a copy the release that wrote it saves"
+            " in another format (a TRANSFORM to .mha or :itktransform).",
+        )
     # A store written before the standard transformations declared none and kept its grid in the private
     # record; one written since declares its grid and keeps there only the rungs beneath the grid, so whatever
     # geometry it records is history, not the grid.
