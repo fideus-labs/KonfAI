@@ -3427,7 +3427,9 @@ def export_checkpoints(
             # The output the forward writes a box of, allocated at that value on the grid it is handed (box_fill).
             fill = clean(output_spec(config, root, output).get("box_fill"))
             params = _model_block(config, root)[1]
-            forward = {"class": classpath, "params": params, "graphs": files} | (
+            # The run's seed, which the runtime draws each case's from and hands the forward (konfai's case_seed).
+            seed = int(clean(config[root].get("manual_seed")) or 0)
+            forward = {"class": classpath, "params": params, "graphs": files, "manual_seed": seed} | (
                 {} if fill is None else {"fill": float(fill)}
             )
             manifest |= {"konfai_edge_manifest": FORWARD_VERSION, "forward": forward}

@@ -52,7 +52,9 @@ from konfai.utils.runtime import (
     DistributedObject,
     NullSummaryWriter,
     description,
+    drawn_seed,
 )
+from konfai.utils.runtime.distributed import CASE_SEED
 
 #: Batches between two refreshes of the progress bar's status, an NVML query plus two psutil calls.
 _DESCRIPTION_EVERY = 10
@@ -115,6 +117,10 @@ class _Predictor:
         batch_cap (int | None): The largest batch a measured one may take, after one ran out of memory.
         device (int | None): The CUDA device the model runs on, ``None`` off CUDA: a configured batch is
             weighed beside the resident ensemble members on this device.
+        manual_seed (int): The run's seed, which a forward running one case draws that case's seed from
+            (:func:`konfai.utils.runtime.case_seed`).
+        case_names (dict[str, str] | None): The case each of the run's names stands for, where the run stages
+            cases under names of its own (a session's): the case's seed is drawn from the case's.
     """
 
     def __init__(
@@ -131,8 +137,12 @@ class _Predictor:
         measure_batch_on: int | None = None,
         batch_cap: int | None = None,
         device: int | None = None,
+        manual_seed: int = 0,
+        case_names: dict[str, str] | None = None,
     ) -> None:
         self.world_size = world_size
+        self.manual_seed = manual_seed
+        self.case_names = case_names or {}
         self.global_rank = global_rank
         self.local_rank = local_rank
 
@@ -316,6 +326,9 @@ class _Predictor:
             self._sizes_run.add(patches)
             if self._on_cuda:
                 torch.cuda.empty_cache()
+        # A forward running one case alone has that case's seed.
+        names = {self.case_names.get(name, name) for name in next(iter(batch_sample.values())).name}
+        seeded = CASE_SEED.set(drawn_seed(self.manual_seed, *names) if len(names) == 1 else None)
         try:
             with PREDICTION_CLOCK.phase("forward"):
                 outputs = self.model_composite(
@@ -329,6 +342,8 @@ class _Predictor:
             if why is None:
                 raise
             return self._leave_out(index, item.name[0], why)
+        finally:
+            CASE_SEED.reset(seeded)
         self._on_cuda = any(output.is_cuda for _, _, output in outputs)
         if device is not None:
             spent = torch.cuda.max_memory_allocated(device) - before

@@ -19,7 +19,6 @@
 """A chain stage as the patch engine sees it: its locality, its halo, its pull maps, its draw."""
 
 import contextlib
-import hashlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeGuard, cast
@@ -34,7 +33,7 @@ from konfai.data.transform import (
     RegionContext,
 )
 from konfai.utils.dataset import Attribute
-from konfai.utils.runtime import preserved_rng, seed_all
+from konfai.utils.runtime import drawn_seed, preserved_rng, seed_all
 
 # How far a halo may reach, as a fraction of the patch it surrounds. See DatasetManager._affords_halo.
 _MAX_HALO_FRACTION = 0.5
@@ -93,12 +92,10 @@ def _is_draw(stage: object) -> TypeGuard[DataAugmentation]:
 
 @contextlib.contextmanager
 def _drawn_from(*key: object) -> Iterator[None]:
-    """Seed the global RNGs (random, numpy, torch on every device) from ``key`` for the duration, then
-    restore them. Two chains of one case derive the same copies from the same key. ``blake2b``, not
-    ``hash()``: string hashing is salted per process."""
-    digest = hashlib.blake2b("|".join(str(part) for part in key).encode(), digest_size=4).digest()
+    """Seed the global RNGs (random, numpy, torch on every device) from ``key`` (``drawn_seed``) for the
+    duration, then restore them. Two chains of one case derive the same copies from the same key."""
     with preserved_rng():
-        seed_all(int.from_bytes(digest, "big"))
+        seed_all(drawn_seed(*key))
         yield
 
 

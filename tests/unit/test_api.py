@@ -1335,6 +1335,33 @@ def test_a_prediction_session_sizes_its_patch_afresh_for_each_run(
                 np.testing.assert_allclose(np.moveaxis(values, 0, -1), expected, rtol=0, atol=1e-6, err_msg=case)
 
 
+def test_a_session_s_forward_draws_the_seed_of_the_case_it_is_handed_on_every_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A forward's case seed is drawn from the case's name the session is handed, not from the name a run stages it
+    under: the same on every run of the case, as KonfAI Edge draws it."""
+    from konfai.utils.dataset.attribute import image_to_data
+    from konfai.utils.runtime import case_seed, drawn_seed
+
+    monkeypatch.chdir(tmp_path)
+    seeds = []
+
+    class Seeded(torch.nn.Conv2d):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            seeds.append(case_seed())
+            return super().forward(x)
+
+    model = torch.nn.Sequential(Seeded(1, 2, 3, padding=1))
+    _write_case(tmp_path / "Raw" / "CT.mha", np.random.default_rng(0).normal(size=(2, 8, 8)).astype(np.float32))
+    image = image_to_data(sitk.ReadImage(str(tmp_path / "Raw" / "CT.mha")))
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        with api.PredictionSession([checkpoint], _session_tree(token), predictions_dir=tmp_path / "Session") as session:
+            for _ in range(2):
+                session.run({"O0000": {"CT": image}})
+    assert seeds and set(seeds) == {drawn_seed(0, "O0000")}
+
+
 def test_a_prediction_session_runs_case_after_case_in_memory_as_predict_writes_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
