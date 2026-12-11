@@ -33,6 +33,9 @@ jobs:
           npm ci
           npm run build:demo
           test -f ../../site/demo/demo.html
+      # Pages caches each file for ten minutes: a version on every local stylesheet and script, so a new page never
+      # meets the previous deploy's copy of them.
+      - run: sed -i -E "s#((href|src)=\"|from \"\./)([^\":]+\.(css|js))\"#\1\3?v=${GITHUB_SHA::8}\"#g" site/*.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

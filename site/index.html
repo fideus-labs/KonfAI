@@ -51,6 +51,17 @@
   </nav>
 </section>
 
+<section class="sec wrap why" id="why" aria-labelledby="why-t">
+  <div class="head k-reveal"><h2 id="why-t">Why KonfAI<small>The paper is published. The method rarely follows.</small></h2><a href="https://www.arxiv.org/abs/2508.09823">The KonfAI paper ↗</a></div>
+  <ol class="cards four">
+    <li class="k-card k-reveal hue-scout"><span class="k-kicker">The problem</span><h3>Every team has its own method</h3><p>Settings live in code, scattered across scripts, so a published score is hard to check and harder to build on. At MIDL, 22 % of the papers accepted from 2018 to 2022 had a repository judged repeatable (<a href="https://proceedings.mlr.press/v227/simko24a.html">Simkó et al., 2024</a>).</p></li>
+    <li class="k-card k-reveal hue-engine"><span class="k-kicker">1 · Reproducible</span><h3>Declare everything in a text file</h3><p>The whole method is a file anyone can read, run again and change by one line. Work adds up instead of starting over.</p></li>
+    <li class="k-card k-reveal hue-mcp"><span class="k-kicker">2 · Compared fairly</span><h3>See what a method really does</h3><p>Same cases, same scoring, for every method. A gain is the method's own, not a seed's or a setup's, so the field knows what works.</p></li>
+    <li class="k-card k-reveal hue-edge"><span class="k-kicker">3 · Autonomous</span><h3>Now an agent can act, and be trusted</h3><p>A language model is stochastic by nature. On a deterministic substrate, in a harness it cannot game, its work can be checked, so the search for a better method can be handed over.</p></li>
+  </ol>
+  <p class="idea k-reveal">What is easy to verify can be automated. A method that runs again and is scored fairly is one an agent can improve.</p>
+</section>
+
 <section class="sec wrap" id="start" aria-labelledby="start-t">
   <div class="head k-reveal"><h2 id="start-t">Where to start<small>Three ways in. None of them needs the rest of this page.</small></h2><a href="https://konfai.readthedocs.io/en/latest/">All the documentation ↗</a></div>
   <div class="cards">
@@ -61,12 +72,12 @@
 </section>
 
 <section class="sec wrap loop" id="loop" aria-labelledby="loop-t">
-  <div class="head k-reveal"><h2 id="loop-t">The whole life of a method<small>Follow one from its first image, or come in at the stage you are at.</small></h2></div>
+  <div class="head k-reveal"><h2 id="loop-t">The whole life of a method<small>Follow one from its first file, or come in at the stage you are at.</small></h2></div>
   <div class="loopmap" id="loopmap">
     <ol class="stages">
-      <li class="stage hue-engine"><span class="node"></span><span class="k-kicker">Data</span><h3><a href="#data">Your images</a></h3><code class="call">./Dataset:mha</code></li>
+      <li class="stage hue-engine"><span class="node"></span><span class="k-kicker">Data</span><h3><a href="https://konfai.readthedocs.io/en/latest/usage/making-data.html">Your images</a></h3><code class="call">./Dataset:mha</code></li>
       <li class="stage hue-engine"><span class="node"></span><span class="k-kicker">Build</span><h3><a href="#build">KonfAI</a></h3><code class="call">Config.yml</code></li>
-      <li class="stage hue-studio"><span class="node"></span><span class="k-kicker">Train</span><h3><a href="#train">KonfAI</a></h3><code class="call">konfai TRAIN</code></li>
+      <li class="stage hue-studio"><span class="node"></span><span class="k-kicker">Run</span><h3><a href="#train">KonfAI</a></h3><code class="call">konfai TRAIN</code></li>
       <li class="stage hue-scout"><span class="node"></span><span class="k-kicker">Inspect</span><h3><a href="#inspect">Scout</a></h3><code class="call">konfai-scout inspect</code></li>
       <li class="stage hue-mcp"><span class="node"></span><span class="k-kicker">Score</span><h3><a href="#score">FidOpt</a></h3><code class="call">fidopt run</code></li>
       <li class="back hue-mcp"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M87.5 0 V38 Q87.5 56 84 56 H16 Q12.5 56 12.5 38 V8"/></svg><div class="stage"><span class="node"></span><span class="k-kicker">Improve</span><h3><a href="fidlab.html">FidLab</a><small>Soon</small></h3><p>Not better yet? An agent changes the method, trains it and scores it again, round after round.</p></div></li>
@@ -79,14 +90,8 @@
 
 <div class="tale wrap" id="tale">
   <span class="thread" aria-hidden="true"><i></i></span>
-  <section class="ch hue-engine full" id="data" aria-labelledby="data-t">
-    <div class="tell k-reveal"><span class="k-kicker">Data</span><h2 id="data-t">It starts with an image too large to open</h2><p>So the image stays on storage. A patch is read, predicted and written back. Here 0.50 MiB is in memory at a time, out of a 1.98 GiB volume. An image that fits takes the fastest route instead.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html">Images of any size ↗</a></p></div>
-    <div class="show k-reveal">
-      <div class="viz ooc"><canvas id="ooc" role="img" aria-label="A real 1.98 GiB microscopy volume kept on storage. A window moves across it: only the chunks under it are read, memory holds that one 0.50 MiB patch at full resolution, and each result is written back in its place."></canvas></div>
-    </div>
-  </section>
   <section class="ch hue-engine" id="build" aria-labelledby="build-t">
-    <div class="tell k-reveal"><span class="k-kicker">Build</span><h2 id="build-t">One file says what to learn from it</h2><p>Model, data, losses and training are one YAML file. KonfAI builds the objects from it and writes the resolved file back. The file is the experiment.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">How a config reads ↗</a></p></div>
+    <div class="tell k-reveal"><span class="k-kicker">Build</span><h2 id="build-t">One file describes the whole method</h2><p>Model, data, losses and training are one YAML file. KonfAI builds the objects from it and writes the resolved file back. The file is the experiment.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">How a config reads ↗</a></p></div>
     <div class="show k-reveal">
       <div class="viz yaml" role="img" aria-label="A Config.yml typed line by line: its model, losses, optimizer, data and training loop are built from it, and the defaults it left out are written back."><span style="--i:0">Trainer:</span><i style="--i:0"></i><span style="--i:1">  Model:</span><i style="--i:1"></i><span style="--i:2">    classpath: UNet.yml</span><i style="--i:2">UNet graph</i><span style="--i:3">    UNet:</span><i style="--i:3"></i><span style="--i:4">      outputs_criterions: …</span><i style="--i:4">two losses</i><span style="--i:5">      optimizer:</span><i style="--i:5"></i><span style="--i:6">        name: AdamW</span><i style="--i:6">AdamW</i><span style="--i:7" class="wb">        eps: 1e-08</span><i style="--i:7" class="wb">written back</i><span style="--i:8">  Dataset:</span><i style="--i:8"></i><span style="--i:9">    groups_src: …</span><i style="--i:9">CT · SEG</i><span style="--i:10">    Patch: …</span><i style="--i:10">lazy patches</i><span style="--i:11">  epochs: 5</span><i style="--i:11">training loop</i></div>
       <div class="also">
@@ -100,7 +105,7 @@
     </div>
   </section>
   <section class="ch hue-studio" id="train" aria-labelledby="train-t">
-    <div class="tell k-reveal"><span class="k-kicker">Train</span><h2 id="train-t">It learns, and you can still change its course</h2><p>Lower the learning rate or shorten the run without restarting it. Each change is recorded with its iteration and who sent it.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/studio.html">Follow a run in Studio ↗</a></p></div>
+    <div class="tell k-reveal"><span class="k-kicker">Run</span><h2 id="train-t">Train a network. Run any method.</h2><p><code>TRAIN</code> fits a network, and you can still change its course: lower the learning rate or shorten the run without restarting it. <code>PREDICTION</code> turns inputs into outputs with any method, a network or an algorithm that needs no training.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/studio.html">Follow a run in Studio ↗</a></p></div>
     <div class="show k-reveal">
       <svg class="viz steer" viewBox="0 0 340 208" role="img" aria-label="The training loss of a real run over its 156 iterations. At iteration 60 the learning rate is lowered from 0.01 to 0.001 from the panel, at iteration 120 the run is shortened from 60 epochs to 3, and the run goes on without restarting."><path class="tick" d="M130.7 22V148"/><path class="tick" d="M231.3 22V148"/><path class="tick" d="M332.0 22V148"/><text x="2" y="50.5">loss</text><text x="2" y="138">lr</text><g class="plot"><path class="curve" d="M68.7 55.5H107.4V40.3H130.7V103.6H146.2V36.7H184.9V76.6H223.6V88.7H231.3V89.7H262.3V96.9H301.0V75.0H332.0"/><path class="curve lr" d="M30.0 128H146.2V142H332.0"/><g class="mark"><path d="M146.2 22V148"/><circle cx="146.2" cy="128" r="3.5"/><text x="152.2" y="32">lr 0.01 → 0.001</text></g><g class="mark"><path d="M262.3 22V148"/><circle cx="262.3" cy="96.9" r="3.5"/><text x="268.3" y="124">3 epochs</text></g></g><text class="rec r1" x="2" y="176">#1 · panel · iteration 60 · lr 0.01 → 0.001</text><text class="rec r2" x="2" y="196">#2 · panel · iteration 120 · epochs 60 → 3</text></svg>
       <figure class="steps"><ol class="viz flow">
@@ -145,7 +150,7 @@
       </div>
     </div>
   </section>
-  <p class="credit">Volume: AIND ExaSPIM specimen 822175, CC BY 4.0. Model, loss and changes: one run on the public demo dataset. Inspection: a recorded Scout report on that dataset. Datasets: fidopt.io on 2026-12-01. Deployment: the app's output on one CT of the demo dataset.</p>
+  <p class="credit">Model, loss and changes: one run on the public demo dataset. Inspection: a recorded Scout report on that dataset. Datasets: fidopt.io on 2026-12-01. Deployment: the app's output on one CT of the demo dataset.</p>
 </div>
 
 <section class="sec hue-apps" id="see" aria-labelledby="see-t">
@@ -168,6 +173,16 @@
   </div>
   <dialog id="zoom" closedby="any" aria-label="Screen, full size"><form method="dialog"><button aria-label="Close">×</button></form></dialog>
 </section>
+
+<div class="wrap">
+  <section class="ch alone hue-engine full" id="large" aria-labelledby="large-t">
+    <div class="tell k-reveal"><span class="k-kicker">Out of core</span><h2 id="large-t">More and more images no longer fit in memory</h2><p>Every workflow can stream by patches, so the image stays on storage: here 0.50 MiB is in memory at a time, out of a 1.98 GiB volume. Memory is a budget, not a size, and KonfAI takes the fastest route that fits it.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html">Images of any size ↗</a></p></div>
+    <div class="show k-reveal">
+      <div class="viz ooc"><canvas id="ooc" role="img" aria-label="A real 1.98 GiB microscopy volume kept on storage. A window moves across it: only the chunks under it are read, memory holds that one 0.50 MiB patch at full resolution, and each result is written back in its place."></canvas></div>
+    </div>
+    <p class="credit">Volume: AIND ExaSPIM specimen 822175, CC BY 4.0.</p>
+  </section>
+</div>
 
 <section class="sec wrap" id="proof" aria-labelledby="proof-t">
   <div class="head k-reveal"><h2 id="proof-t">Put to the test<small>In challenges, against the original, and in print.</small></h2></div>
