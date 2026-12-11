@@ -1362,6 +1362,36 @@ def test_a_session_s_forward_draws_the_seed_of_the_case_it_is_handed_on_every_ru
     assert seeds and set(seeds) == {drawn_seed(0, "O0000")}
 
 
+def test_a_forward_of_the_app_s_own_runs_one_case_whatever_the_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model naming its sub-networks (``Model.graphs``) runs its forward on one case at a time, as KonfAI Edge runs
+    it: a batch holding patches of two cases is cut between them, and each forward draws its own case's seed."""
+    from konfai.utils.dataset.attribute import image_to_data
+    from konfai.utils.runtime import case_seed, drawn_seed
+
+    monkeypatch.chdir(tmp_path)
+    seeds: list[tuple[int, int]] = []
+
+    class Seeded(torch.nn.Conv2d):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            seeds.append((case_seed(), x.shape[0]))
+            return super().forward(x)
+
+    model = torch.nn.Sequential(Seeded(1, 2, 3, padding=1))
+    _write_case(tmp_path / "Raw" / "CT.mha", np.random.default_rng(0).normal(size=(2, 8, 8)).astype(np.float32))
+    image = image_to_data(sitk.ReadImage(str(tmp_path / "Raw" / "CT.mha")))
+    with api._registered_live_model(model) as token:
+        tree = _session_tree(token)
+        tree["Predictor"]["Model"]["graphs"] = ["Model:0"]
+        tree["Predictor"]["Dataset"]["batch_size"] = 3  # two patches a case: [A, A, B] then [B]
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        with api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session:
+            session.run({"A": {"CT": image}, "B": {"CT": image}})
+    a, b = drawn_seed(0, "A"), drawn_seed(0, "B")
+    assert seeds == [(a, 2), (b, 1), (b, 1)]
+
+
 def test_a_prediction_session_runs_case_after_case_in_memory_as_predict_writes_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -397,6 +397,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 device,
                 self.manual_seed or 0,
                 self.case_names,
+                one_case=bool(self._model_loader.graphs),
             )
             try:
                 with predictor:

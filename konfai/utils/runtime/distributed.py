@@ -185,7 +185,12 @@ def case_seed() -> int:
         KonfAIError: outside a prediction's forward, or in a forward running several cases at once."""
     seed = CASE_SEED.get()
     if seed is None:
-        raise KonfAIError("Case seed", "Only a prediction's forward running one case has a case seed.")
+        raise KonfAIError(
+            "Case seed",
+            "Only a prediction's forward running one case has a case seed.",
+            "A forward drawing from its case's seed runs one case at a time: name the sub-networks it calls under"
+            " Model.graphs, as an app's own forward does, or set the Dataset's batch_size to 1.",
+        )
     return seed
 
 

@@ -638,6 +638,7 @@ def _loop_doubles(batches: int) -> tuple[_Predictor, Any, dict[str, Any], Any]:
     predictor_any.set_aside = {}
     predictor_any.manual_seed = 0
     predictor_any.case_names = {}
+    predictor_any.one_case = False
     return predictor, dataset, outputs_dataset, model_composite
 
 

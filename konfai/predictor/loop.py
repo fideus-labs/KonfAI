@@ -86,6 +86,13 @@ def _patches(batch_sample: BatchSample) -> int:
     return next(iter(batch_sample.values())).tensor.shape[0]
 
 
+def _by_case(batch_sample: BatchSample) -> list[BatchSample]:
+    """The batch cut where its patches pass from one case to the next."""
+    cases = [int(index) for index in next(iter(batch_sample.values())).x]
+    cuts = [at for at in range(1, len(cases)) if cases[at] != cases[at - 1]]
+    return [slice_batch(batch_sample, start, stop) for start, stop in zip([0, *cuts], [*cuts, len(cases)], strict=True)]
+
+
 def _host_cap(batch_sample: BatchSample) -> int:
     """The patches a quarter of the rank's host budget holds: the loader prefetches batches of them, and
     a merged batch holds each patch twice, its copy and the merged tensor, beside the cases the loader
@@ -121,6 +128,8 @@ class _Predictor:
             (:func:`konfai.utils.runtime.case_seed`).
         case_names (dict[str, str] | None): The case each of the run's names stands for, where the run stages
             cases under names of its own (a session's): the case's seed is drawn from the case's.
+        one_case (bool): Each forward runs one case's patches, a batch cut where it passes from one case to the
+            next: a forward of the app's own (``Model.graphs``) runs a case, as KonfAI Edge runs it.
     """
 
     def __init__(
@@ -139,10 +148,12 @@ class _Predictor:
         device: int | None = None,
         manual_seed: int = 0,
         case_names: dict[str, str] | None = None,
+        one_case: bool = False,
     ) -> None:
         self.world_size = world_size
         self.manual_seed = manual_seed
         self.case_names = case_names or {}
+        self.one_case = one_case
         self.global_rank = global_rank
         self.local_rank = local_rank
 
@@ -276,7 +287,10 @@ class _Predictor:
                         if not patches:
                             progress.update(unreadable)
                             continue
-                        if not pending and patches == self.batch:
+                        if self.one_case:
+                            for case in _by_case(batch_sample):
+                                self._step(case)
+                        elif not pending and patches == self.batch:
                             self._step(batch_sample)
                         else:
                             # A loader batch is a view of its cases: a merged one holds copies, so the
