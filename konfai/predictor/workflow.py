@@ -198,6 +198,16 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 list(self.dataset.datasets.values()),
                 dataset_groups,
             )
+        # A case records one answered box (konfai.network.prompted.boxed: the last answer's), which each output
+        # declared a box of the case on its group would put its own answer back by.
+        boxed: dict[str, str] = {}
+        for name, output_dataset in self.outputs_dataset.items():
+            if output_dataset._placed is not None and boxed.setdefault(output_dataset.group_dest, name) != name:
+                raise PredictorError(
+                    f"Outputs '{boxed[output_dataset.group_dest]}' and '{name}' are both declared a box of their case"
+                    f" (box_fill) on group '{output_dataset.group_dest}', whose case records one box, the last answer's.",
+                    "Declare box_fill on one output of the group.",
+                )
 
         if len(self.outputs_dataset) == 0 and not any(
             network.measure is not None for network in self.model.get_networks().values()

@@ -604,6 +604,24 @@ def test_a_network_s_answer_as_a_box_of_its_case_is_put_back_in_the_case(
             api.predict([], boxed_tree(patch), quiet=True, overwrite=True)
 
 
+def test_two_outputs_declared_boxes_of_one_group_are_refused_its_case_recording_one_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    twice = 'self.add_module("Above", Above(), in_branch=[0])\n        self.add_module("Again", Above(), in_branch=[0])'
+    (tmp_path / "boxed_twice.py").write_text(BOXED.replace('self.add_module("Above", Above(), in_branch=[0])', twice))
+    (tmp_path / "Dataset" / "CASE").mkdir(parents=True)
+    image = sitk.GetImageFromArray(np.zeros((4, 5, 6), np.float32))
+    sitk.WriteImage(image, str(tmp_path / "Dataset" / "CASE" / "IMAGE.mha"))
+    tree = boxed_tree([0, 0, 0])
+    tree["Predictor"]["Model"]["classpath"] = "boxed_twice:Net"
+    outputs = tree["Predictor"]["outputs_dataset"]
+    outputs["Again"] = {"OutputDataset": outputs["Above"]["OutputDataset"] | {"group": "AGAIN"}}
+    with pytest.raises(KonfAIError, match="'Above' and 'Again' are both declared a box of their case"):
+        api.predict([], tree, quiet=True, overwrite=True)
+
+
 def test_a_box_answered_again_replaces_the_one_before_and_leaves_the_case_s_geometry() -> None:
     header = Attribute({"Origin": "[1. 2. 3.]"})
     prompted.boxed(None, None, (4, 5, 6), header)  # a run started again after its network answered answers once more
