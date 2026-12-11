@@ -997,6 +997,20 @@ def _need_chain(app_id: str) -> list[str]:
     return [*chain, app_id]
 
 
+def read_volume(path: Path, level: int = 0) -> tuple[np.ndarray, Attribute]:
+    """A volume's values and attributes: its file, or its folder (a DICOM series, an OME-Zarr store at pyramid
+    ``level``) through the backend infer stages it for."""
+    from konfai.utils.dataset import image_to_data
+
+    if path.is_dir():
+        from konfai.utils.dataset.backend import File
+        from konfai.utils.dataset.staging import entry_backend
+
+        with File(str(path.parent), True, entry_backend(path), level) as volume:
+            return volume.file_to_data("", path.name)
+    return image_to_data(sitk.ReadImage(str(path)))
+
+
 class AppSession:
     """An app's prediction kept from one input to the next (:meth:`KonfAIApp.session`)."""
 
@@ -1058,13 +1072,7 @@ class AppSession:
         path = Path(self._caller_dir, item)
         if path.suffix == ".fcsv":
             return points_entry(*read_landmarks(path))
-        if path.is_dir():  # a DICOM series or an OME-Zarr store: through the backend infer stages it for
-            from konfai.utils.dataset.backend import File
-            from konfai.utils.dataset.staging import entry_backend
-
-            with File(str(path.parent), True, entry_backend(path), self._level) as volume:
-                return volume.file_to_data("", path.name)
-        return image_to_data(sitk.ReadImage(str(path)))
+        return read_volume(path, self._level)
 
     def predict(self, cases: Mapping[str, Sequence[Any]]) -> dict[str, dict[str, sitk.Image]]:
         """Predict ``cases``, named by the caller (an object of an interactive tool: ``{"lesion_1": [image, (points,

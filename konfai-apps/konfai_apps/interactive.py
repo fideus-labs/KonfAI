@@ -1308,14 +1308,14 @@ def replay(
 
 
 def _compare(before: Path, after: Path) -> dict:
-    """Two output files that may differ (:func:`_differ`)."""
-    import SimpleITK as sitk
-    from konfai.utils.dataset import image_to_data
+    """Two output files, or folders (an OME-Zarr store), that may differ (:func:`_differ`)."""
+    from konfai.utils.errors import KonfAIError
+
+    from .app import read_volume
 
     try:
-        a = image_to_data(sitk.ReadImage(str(before)))
-        b = image_to_data(sitk.ReadImage(str(after)))
-    except RuntimeError as error:  # gone (a client lets go of what it showed), or a store SimpleITK does not read
+        a, b = read_volume(before), read_volume(after)
+    except (RuntimeError, OSError, KonfAIError) as error:  # gone (a client lets go of what it showed), or unread
         return {"identical": False, "unread": " ".join(str(error).split())}
     return _differ(a, b)
 

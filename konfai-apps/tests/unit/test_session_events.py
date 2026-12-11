@@ -232,6 +232,20 @@ def test_an_output_gone_since_is_reported_as_differing_not_a_crash(tmp_path: Pat
     assert compared["identical"] is False and "shown-and-deleted.mha" in compared["unread"]
 
 
+def test_two_output_stores_are_compared_through_their_backend(tmp_path: Path) -> None:
+    """A replay compares an OME-Zarr output, a folder SimpleITK does not read, as KonfAI reads it."""
+    from konfai.utils.dataset import Dataset
+
+    geometry = Attribute({"Origin": np.zeros(3), "Spacing": np.ones(3), "Direction": np.eye(3).flatten()})
+    mask = np.zeros((1, 3, 3, 3), np.uint8)
+    for run, value in (("a", 1), ("b", 1), ("c", 0)):
+        mask[0, 1] = value
+        Dataset(str(tmp_path / run), "omezarr").write("seg", "P000", mask, geometry)
+    a, b, c = (next((tmp_path / run).rglob("*.ome.zarr")) for run in "abc")
+    assert _compare(a, b) == {"identical": True}
+    assert _compare(a, c) == {"identical": False, "dice": 0.0}
+
+
 def test_a_batch_run_journals_its_cases_by_signature_this_run_alone(tmp_path: Path) -> None:
     """A batch infer's journal: each case its Image, Object and Prediction, the files named by their signature (no
     data held); a .fcsv of prompts in clear, landmarks as their file; a case's store (P000.h5) found; an earlier run's
