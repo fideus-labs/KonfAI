@@ -209,6 +209,19 @@ def test_a_change_between_two_stages_stays_inside_its_support_there(chain: str, 
         assert not (moved & ~covered).any(), f"the change at stage {level} reached a voxel outside its support"
 
 
+def test_the_plan_walks_the_geometry_a_flip_writes_on_the_whole_case() -> None:
+    # A stage after it (a Resample onto a reference grid) reads its source's grid off the walk: the flipped origin is
+    # the far side of the whole case, not of the planner's one-voxel probe.
+    attribute = geometry()
+    output, stages, state = _pipe([], [Flip("0")], attribute, _values(np.random.default_rng(0)))
+    assert state is not None
+    walked = Attribute(attribute)
+    for stage in stages:
+        output = stage(NAME, output, walked)
+    for key in ("Origin", "Direction"):
+        np.testing.assert_allclose(state.attributes[-1].get_np_array(key), walked.get_np_array(key))
+
+
 def test_the_support_of_a_small_change_is_a_small_box() -> None:
     # On a grid of 64 tiles, a two-voxel change behind a flip reaches the one tile its mirror falls in.
     def pull(target: tuple[slice, ...]) -> list[slice]:

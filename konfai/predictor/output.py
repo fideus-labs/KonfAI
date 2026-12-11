@@ -333,6 +333,16 @@ def _records_oom(method: Callable[..., Any]) -> Callable[..., Any]:
     return recording
 
 
+def _oriented(
+    stage: _FinalizeStage, name: str, block: torch.Tensor, attribute: Attribute, shape: list[int]
+) -> torch.Tensor:
+    """An orientation stage (flip, permute) on ``block``, a slab or a probe of the case of ``shape``: the tensor action
+    on a throwaway scope, which would record the block's extent, and the case's geometry written from ``shape``."""
+    result = stage(name, block, Attribute(attribute))
+    cast(TransformInverse, stage.transform).write_stream_cache_attribute(attribute, shape, name)
+    return result
+
+
 @config("OutputDataset")
 class OutputDataset(Dataset, NeedDevice):
     """The sink of one model output: accumulates a case's patches across its copies and models,
@@ -1216,7 +1226,11 @@ class OutputDataset(Dataset, NeedDevice):
                         out = stage.transform.transform_shape(self.group_src, name, list(shape), Attribute(walking))
                     shapes.append([int(extent) for extent in out])
                     # The stage's attribute transition on the probe: a crop's tensor answer is dropped, its pops kept.
-                    result = stage(name, probe, walking)
+                    result = (
+                        _oriented(stage, name, probe, walking, shape)
+                        if locality.kind is LocalityKind.ORIENTATION and not stage.inverted
+                        else stage(name, probe, walking)
+                    )
                     if locality.kind is not LocalityKind.CROP:
                         probe = result
                 else:
@@ -1363,11 +1377,7 @@ class OutputDataset(Dataset, NeedDevice):
                 stage.transform.write_stream_cache_attribute(attribute, in_shape, name)
             return result
         if kind is LocalityKind.ORIENTATION and not stage.inverted:
-            # Run the tensor action on a throwaway scope so it does not record the SLAB's extent, then
-            # write the case geometry from the full ``in_shape``.
-            result = stage(name, block, Attribute(attribute))
-            cast(TransformInverse, stage.transform).write_stream_cache_attribute(attribute, in_shape, name)
-            return result
+            return _oriented(stage, name, block, attribute, in_shape)
         result = stage.stream_region(name, block, context, attribute)
         if kind is LocalityKind.HALO:
             lead = (slice(None),) * (result.dim() - len(target))
