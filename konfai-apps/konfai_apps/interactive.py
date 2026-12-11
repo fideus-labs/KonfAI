@@ -1189,7 +1189,8 @@ def replay(
     of another app or setting on the same interactions), its outputs and journal in ``output``, and compare each
     Prediction with the journal's of the same cause: the same hash (identical), else a Dice (a mask) or the largest
     difference (an image). Whether an identical result was to be expected: the same app revision, KonfAI and device,
-    and a run seeded (``manual_seed``)."""
+    and a run seeded (``manual_seed``). A journal another runtime wrote (its Session's ``runtime``: KonfAI Edge's
+    ``konfai-edge``) is replayed here without the options only that runtime takes, and never expected identical."""
     import contextlib
     import inspect
 
@@ -1207,6 +1208,8 @@ def replay(
         if app is None and "app" not in ran:
             raise AppRepositoryError("An ensemble's journal names no one app to replay.", "Name one with --app.")
         options = ran.get("options", {})
+        if "runtime" in ran:  # another runtime's run: its own options (a backend, a precision) are not konfai-apps'
+            options = {key: value for key, value in options.items() if key in taken}
         if set(options) - set(taken):  # a batch's -uncertainty: another config, which a session does not run
             raise AppRepositoryError(
                 f"The run took {', '.join(sorted(set(options) - set(taken)))}, which a session does not.",
@@ -1390,12 +1393,12 @@ def rebuild(events: list[dict], folder: Path, causes: set[str]) -> dict[str, dic
 
 
 def _comparable(events: list[dict], after: dict, folder: Path) -> dict:
-    """Whether the two sessions could give identical results: the same app revision, KonfAI and device; a run seeded
-    (its Prediction.yml's ``Predictor.manual_seed``)."""
+    """Whether the two sessions could give identical results: the same runtime, app revision, KonfAI and device; a run
+    seeded (its Prediction.yml's ``Predictor.manual_seed``)."""
     from ruamel.yaml import YAML
 
     before = events[0]["data"]
-    same = {key: before.get(key) == after["data"].get(key) for key in ("app", "versions", "device")}
+    same = {key: before.get(key) == after["data"].get(key) for key in ("runtime", "app", "versions", "device")}
     digest = next(
         (e["data"]["records"]["Prediction.yml"] for e in events if "Prediction.yml" in e["data"].get("records", {})),
         None,

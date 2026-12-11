@@ -222,7 +222,8 @@ def test_a_run_is_seeded_when_its_record_holds_a_seed(tmp_path: Path, seed: str,
     (tmp_path / "records" / "d.yml").write_text(f"Predictor:\n  manual_seed:{seed}\n")  # KonfAI writes None bare
     opened = event("Session", "add", "/session", {"app": {"app": "a"}})
     events = [opened, event("Prediction", "add", "/p", {"records": {"Prediction.yml": "d"}})]
-    assert _comparable(events, opened, tmp_path) == {"app": True, "versions": True, "device": True, "seeded": seeded}
+    expected = {"runtime": True, "app": True, "versions": True, "device": True, "seeded": seeded}
+    assert _comparable(events, opened, tmp_path) == expected
 
 
 def test_an_output_gone_since_is_reported_as_differing_not_a_crash(tmp_path: Path) -> None:
@@ -327,6 +328,38 @@ def test_a_replay_runs_each_session_of_a_journal_with_its_own_app(
     assert ran == [("first", ["a=1", "b=2"]), ("second", ["b=2"])] and report["app"] == "first"
     landmarks = [entry for entry in read_journal(tmp_path / "replay" / JOURNAL) if entry["path"].endswith("objects/p")]
     assert [entry["data"]["inputs"][1]["file"][-5:] for entry in landmarks] == [".fcsv"] * 2  # kept as its file
+
+
+def test_a_journal_another_runtime_wrote_replays_without_its_own_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KonfAI Edge's journal names its runtime and the options only it takes: konfai-apps replays the app without
+    them, and never expects the results identical. A journal of konfai-apps' own with such an option is refused."""
+    import konfai_apps.interactive as interactive
+    from konfai_apps.errors import AppRepositoryError
+
+    sitk.WriteImage(sitk.Image([4, 4, 4], sitk.sitkFloat32), str(tmp_path / "image.mha"))
+    taken = []
+
+    def runner(name: str, gpu: list[int], options: dict, output: Path) -> _Runner:
+        taken.append({key: value for key, value in options.items() if key != "config_overrides"})
+        return _Runner(tmp_path)
+
+    monkeypatch.setattr(interactive, "LocalRunner", runner)
+    ran = {"app": {"app": "fake"}, "options": {"tta": 2, "backend": "burn-wgpu"}, "versions": {"konfai_edge": "0.0.0"}}
+    lines = [
+        event("Session", "add", "/session", {**ran, "runtime": "konfai-edge"}),
+        event("Image", "add", "/images/i", {"uri": str(tmp_path / "image.mha")}),
+        event("Object", "add", "/images/i/objects/o", {"inputs": [{"image": "i"}]}),
+    ]
+    (tmp_path / JOURNAL).write_text("".join(json.dumps(line) + "\n" for line in lines))
+    report = replay(tmp_path / JOURNAL, tmp_path / "replay", [])
+    assert taken == [{"tta": 2}] and report["exact_expected"]["runtime"] is False
+
+    lines[0] = event("Session", "add", "/session", ran)
+    (tmp_path / JOURNAL).write_text("".join(json.dumps(line) + "\n" for line in lines))
+    with pytest.raises(AppRepositoryError, match="backend"):
+        replay(tmp_path / JOURNAL, tmp_path / "again", [])
 
 
 #: The outputs' grid: a rotation, an anisotropic spacing

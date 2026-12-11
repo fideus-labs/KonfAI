@@ -17,7 +17,8 @@
     {"if": {"properties": {"type": {"const": "Session"}}},
      "then": {"properties": {"kind": {"const": "add"}, "path": {"const": "/session"}, "data": {"properties": {"schema": {"const": 1},
        "incremental": {"type": "boolean", "description": "Sent by the client: it applies boxes; the session keeps each object's outputs and says them as the boxes where they moved."},
-       "batch": {"type": "boolean", "description": "Written by a batch infer: its cases are each on their own, and a replay goes on past one that fails."}}}}}},
+       "batch": {"type": "boolean", "description": "Written by a batch infer: its cases are each on their own, and a replay goes on past one that fails."},
+       "runtime": {"type": "string", "description": "Written by the session when a runtime other than konfai-apps runs the app (KonfAI Edge: konfai-edge): its options are that runtime's, and a replay by konfai-apps leaves out those a session does not take."}}}}}},
     {"if": {"properties": {"type": {"const": "Resync"}}},
      "then": {"required": ["data"], "properties": {"kind": {"const": "add"}, "path": {"const": "/session"}, "data": {"required": ["since"], "properties": {
        "since": {"type": "integer", "minimum": 0, "description": "The revision the client holds."},
