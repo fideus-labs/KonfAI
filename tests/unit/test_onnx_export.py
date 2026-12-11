@@ -147,7 +147,7 @@ def test_any_module_exposing_named_forward_exports(tmp_path):
 
     from konfai.export import export_to_onnx
 
-    class Plain(_Routed):
+    class Plain(torch.nn.Module):
         def __init__(self) -> None:
             super().__init__()
             self.conv = torch.nn.Conv2d(1, 2, 3, padding=1)
@@ -177,7 +177,7 @@ def test_a_python_float_is_a_constant_of_the_graph_s_own_precision(tmp_path, dty
     from konfai.export import export_to_onnx
     from onnx import numpy_helper
 
-    class Scale(_Routed):
+    class Scale(torch.nn.Module):
         def named_forward(self, x):
             yield "scaled", x * 0.95
 
@@ -197,7 +197,7 @@ def test_a_float16_blend_is_written_at_the_manifest_version_that_carries_it(tmp_
 
     from konfai.export import export_to_onnx
 
-    class Head(_Routed):
+    class Head(torch.nn.Module):
         def named_forward(self, x):
             yield "head", torch.tanh(x)
 
@@ -205,14 +205,7 @@ def test_a_float16_blend_is_written_at_the_manifest_version_that_carries_it(tmp_
     assert manifest["konfai_edge_manifest"] == version
 
 
-class _Routed(torch.nn.Module):
-    """A routed graph as the export takes one: a network that never downsamples."""
-
-    def downsampling_factor(self):
-        return None
-
-
-class _Head(_Routed):
+class _Head(torch.nn.Module):
     """``forward`` as the one head of a routed graph."""
 
     def named_forward(self, x):
@@ -301,7 +294,7 @@ def test_a_window_is_left_free_in_the_multiples_its_network_takes(tmp_path):
     assert "free" not in fixed and fixed["patch"]["size"] == [8, 8, 8]
 
 
-class _TwoHeads(_Routed):  # two heads of the window's extent, and one of half of it
+class _TwoHeads(torch.nn.Module):  # two heads of the window's extent, and one of half of it
     def __init__(self) -> None:
         super().__init__()
         self.a = torch.nn.Conv3d(1, 2, 3, padding=1)
@@ -554,7 +547,7 @@ def test_a_branch_on_a_tie_is_refused_on_whichever_tied_axis_torch_takes_moved_a
     from konfai.export import export_to_onnx
     from konfai.utils.errors import PredictorError
 
-    class Sliced(_Routed):
+    class Sliced(torch.nn.Module):
         def named_forward(self, x, z):
             yield "head", x + (z if z.shape[-1] == x.shape[-1] else z[..., : x.shape[-1]])
 
@@ -607,7 +600,7 @@ def test_the_shapes_a_model_of_many_inputs_is_checked_on_grow_with_the_rank_alon
 
     seen: list[int] = []
 
-    class Means(_Routed):
+    class Means(torch.nn.Module):
         def named_forward(self, *inputs):
             if not torch.compiler.is_compiling():  # the checks' own calls, not the trace's
                 seen.extend(x.numel() for x in inputs)
@@ -656,7 +649,7 @@ def test_a_model_reading_two_groups_at_sizes_it_ties_is_checked_at_sizes_that_ke
     traced, held = export._traced_sizes, []
     monkeypatch.setattr(export, "_traced_sizes", lambda *args: held.append(traced(*args)) or held[-1])
 
-    class Tied(_Routed):
+    class Tied(torch.nn.Module):
         def named_forward(self, x, y):
             yield "head", x + torch.nn.functional.interpolate(y, scale_factor=2)
 
@@ -826,7 +819,7 @@ def test_a_model_reading_two_groups_names_each_in_its_manifest_and_keeps_a_state
 
     from konfai.export import export_to_onnx
 
-    class Masked(_Routed):
+    class Masked(torch.nn.Module):
         def named_forward(self, x, mask):
             yield "masked", torch.tanh(x) * mask
 

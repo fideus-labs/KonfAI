@@ -838,7 +838,7 @@ def export_to_onnx(
     input_shape = tuple(int(s) for s in examples[0].shape)
     spatial = list(input_shape[2:])
     dim = len(spatial)
-    factor = model.downsampling_factor() or [1] * dim
+    factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim  # a plain module never downsamples
     multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
     free: list[int] | None = None
     if not dynamic:
