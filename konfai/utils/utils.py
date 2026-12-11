@@ -107,7 +107,7 @@ def get_module(classpath: str, default_classpath: str) -> tuple[ModuleType, str]
     return module, name
 
 
-def _closest(name: str, candidates: list[str]) -> str:
+def closest(name: str, candidates: list[str]) -> str:
     close = difflib.get_close_matches(name, candidates, n=3)
     return f" (closest: {', '.join(repr(match) for match in close)})" if close else ""
 
@@ -117,7 +117,7 @@ def _closest_submodules(missing: str) -> str:
     package_name, _, leaf = missing.rpartition(".")
     package = importlib.import_module(package_name) if package_name else None
     paths = getattr(package, "__path__", None)
-    return _closest(leaf, [module.name for module in pkgutil.iter_modules(paths)]) if paths else ""
+    return closest(leaf, [module.name for module in pkgutil.iter_modules(paths)]) if paths else ""
 
 
 def module_attribute(module: ModuleType, name: str) -> Any:
@@ -128,7 +128,7 @@ def module_attribute(module: ModuleType, name: str) -> Any:
     except AttributeError:
         public = [attribute for attribute in dir(module) if not attribute.startswith("_")]
         raise ConfigError(
-            f"Module '{module.__name__}' has no '{name}'{_closest(name, public)}.",
+            f"Module '{module.__name__}' has no '{name}'{closest(name, public)}.",
             "Check the class name the classpath ends with.",
         ) from None
 

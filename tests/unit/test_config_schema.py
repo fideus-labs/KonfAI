@@ -116,6 +116,14 @@ def test_a_misspelled_key_blocks_only_beside_the_key_it_would_default() -> None:
     assert [mistake.unread for mistake in config_errors(beside, filename)] == [True]
 
 
+def test_a_model_s_graphs_are_a_list_of_module_paths() -> None:
+    tree = _segmentation()
+    tree["Trainer"]["Model"]["graphs"] = ["UNetBlock_0:Head"]
+    assert _errors(tree) == []
+    tree["Trainer"]["Model"]["graphs"] = [{"UNetBlock_0": "Head"}]
+    assert [path for path, _ in _errors(tree)] == ["Trainer.Model.graphs"]
+
+
 def test_the_spellings_the_binder_accepts_are_valid() -> None:
     tree = _segmentation()
     chain = _ct_chain(tree)

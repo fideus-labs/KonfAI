@@ -30,7 +30,8 @@ import math
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -51,6 +52,9 @@ MANIFEST_VERSION = 5  # 5: patch.stride under the end and spread placements
 #: A manifest blending by GaussianFloat16 or by a patch combine of the app's extension: a runtime reading version 5
 #: alone refuses it rather than blend it as Cosinus.
 FLOAT16_BLEND_VERSION = 6
+#: A manifest whose network is a forward of the app's extension calling graphs of its own (``forward``): a runtime
+#: reading an earlier version alone refuses it rather than look for one graph.
+FORWARD_VERSION = 7
 #: The bytes one ONNX file holds: protobuf's limit for a message, its weights inline.
 ONE_FILE = 2**31 - 1
 
@@ -236,6 +240,7 @@ def _write_onnx(
     free_from: int = 2,
     folded: str | None = None,
     multiples: Sequence[int] | None = None,
+    axes: list[dict[int, Any]] | None = None,
 ) -> None:
     """Write ``module``, traced on ``examples``, as one self-contained ONNX file at ``onnx_path``: the weights go
     inline, also past the 1.5 GiB torch moves to a file beside the graph, up to :data:`ONE_FILE`, past which the
@@ -245,7 +250,9 @@ def _write_onnx(
     those axes (:func:`_check_free_axes`) before it replaces what ``onnx_path`` held: a graph refused leaves it as it
     was. ``multiples``: each of those axes, in order, takes the sizes its multiple of them alone (a network's
     :meth:`downsampling_factor`), one size per axis for every input. ``folded``: the dtype konfai hands the
-    stages the compiler folds there, refused where they cast floats to integers (:func:`floats_cast_to_integers`)."""
+    stages the compiler folds there, refused where they cast floats to integers (:func:`floats_cast_to_integers`).
+    ``axes``: for each input, the axes left free beside the others, which the trace must keep free
+    (``Dim.DYNAMIC``)."""
     onnx = _require("onnx")
     _require("onnxscript")  # required by the torch dynamo ONNX exporter
     from onnx_ir import serde  # shipped with the dynamo exporter
@@ -268,7 +275,7 @@ def _write_onnx(
                 input_names=input_names,
                 output_names=output_names,
                 dynamo=True,
-                dynamic_shapes=free if dynamic else None,
+                dynamic_shapes=free if dynamic else (tuple(axes),) if axes and any(axes) else None,
                 verbose=False,  # its progress, ✅ and ❌ that no code page holds, not one of konfai's lines
                 custom_translation_table={torch.ops.aten.scalar_tensor.default: _scalar_tensor},
             ),
@@ -712,6 +719,74 @@ def export_case_statistic(statistic: Any, partial_path: Path, finish_path: Path,
     _write_onnx(_Function(statistic.finish).eval(), (total,), finish_path, ["total"], ["statistic"], opset)
 
 
+def model_manifest(
+    model: str | None,
+    shapes: list[tuple[int, ...]],
+    groups: list[str],
+    output_channels: int,
+    output_module: str | list[str],
+    *,
+    opset: int = 18,
+    input_name: str = "input",
+    output_name: str = "output",
+    output_group: str = "output",
+    outputs: list[dict[str, Any]] | None = None,
+    patch_overlap: list[int] | None = None,
+    extend_slice: int = 0,
+    pad_value: float | str | None = None,
+    placement: Placement = "pad",
+    patch_stride: list[float] | None = None,
+    extra_manifest: dict[str, Any] | None = None,
+    dynamic: bool = False,
+) -> dict[str, Any]:
+    """The manifest of the graph file ``model`` (``None``: a forward of the app's extension, which the caller names),
+    which reads one input of ``shapes`` per group of ``groups`` and ends on ``output_module``'s ``output_channels``
+    (each head's, ``outputs``, for a graph giving several); the other keys as :func:`export_to_onnx` takes them."""
+    input_shape = shapes[0]
+    spatial = list(input_shape[2:])
+    dim = len(spatial)
+    manifest: dict[str, Any] = {
+        "konfai_edge_manifest": MANIFEST_VERSION,
+        **({} if model is None else {"model": model}),
+        "opset": opset,
+        "output_module": output_module,
+        "input": {"name": input_name, "group": groups[0], "channels": input_shape[1], "dtype": "f32"},
+        "output": {"name": output_name, "group": output_group, "channels": output_channels, "dtype": "f32"},
+        "patch": {
+            # Zeros: one window per case, the whole of it.
+            "size": [0] * len(spatial) if dynamic else spatial,
+            "overlap": patch_overlap,
+            "dim": dim,
+            "extend_slice": extend_slice,
+            # What pads a patch past the volume (after it under placement pad, on both sides otherwise): 0 unless
+            # the config pins a value, "edge" for the volume's edge voxel, or "min" for the minimum of the window read.
+            "pad_value": pad_value if isinstance(pad_value, str) else float(pad_value or 0.0),
+            # Where the windows of an axis sit, konfai's Patch.placement: pad, end or spread
+            # (konfai.utils.utils.get_patch_slices_from_shape). Under end a Gaussian blend's weight is floored at
+            # its min_weight, 1e-3.
+            "placement": placement,
+        },
+        "geometry": {"mode": "preserve_from_input"},
+    }
+    if outputs is not None:
+        manifest["outputs"] = outputs
+    if patch_stride is not None:
+        manifest["patch"]["stride"] = patch_stride
+    if len(shapes) > 1:
+        manifest["reads"] = [
+            {"group": group, "channels": shape[1], "preprocessing": []}
+            for group, shape in zip(groups[1:], shapes[1:], strict=True)
+        ]
+    if extra_manifest:
+        manifest.update(extra_manifest)
+    if patch_overlap is None:
+        manifest.setdefault("blend", "Overwrite")
+    # A patch combine of the app's extension is named by its classpath.
+    if manifest.get("blend") == "GaussianFloat16" or ":" in manifest.get("blend", ""):
+        manifest["konfai_edge_manifest"] = FLOAT16_BLEND_VERSION
+    return manifest
+
+
 def export_to_onnx(
     model: Network,
     output_dir: str | Path,
@@ -835,9 +910,7 @@ def export_to_onnx(
     wrapper = _NamedHead(model, heads, fold_pre=fold_pre, fold_post=posts).eval()
     names = [input_name] + [f"{input_name}_{at}" for at in range(1, len(examples))]
     outputs = [f"{output_name}_{at}" for at in range(len(heads))] if several else [output_name]
-    input_shape = tuple(int(s) for s in examples[0].shape)
-    spatial = list(input_shape[2:])
-    dim = len(spatial)
+    dim = examples[0].dim() - 2
     factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim  # a plain module never downsamples
     multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
     free: list[int] | None = None
@@ -851,50 +924,158 @@ def export_to_onnx(
         _write_onnx(wrapper, examples, onnx_path, names, outputs, opset, dynamic)
         # a graph of the whole case takes a smaller window too, of the network's multiples
         free = multiples if dynamic else None
-    manifest: dict[str, Any] = {
-        "konfai_edge_manifest": MANIFEST_VERSION,
-        "model": onnx_path.name,
-        "opset": opset,
-        "output_module": heads if several else heads[0],
-        "input": {"name": input_name, "group": groups[0], "channels": input_shape[1], "dtype": "f32"},
-        "output": {"name": outputs[0], "group": output_group, "channels": int(output_shape[1]), "dtype": "f32"},
-        "patch": {
-            # Zeros: one window per case, the whole of it.
-            "size": [0] * len(spatial) if dynamic else spatial,
-            "overlap": patch_overlap,
-            "dim": dim,
-            "extend_slice": extend_slice,
-            # What pads a patch past the volume (after it under placement pad, on both sides otherwise): 0 unless
-            # the config pins a value, "edge" for the volume's edge voxel, or "min" for the minimum of the window read.
-            "pad_value": pad_value if isinstance(pad_value, str) else float(pad_value or 0.0),
-            # Where the windows of an axis sit, konfai's Patch.placement: pad, end or spread
-            # (konfai.utils.utils.get_patch_slices_from_shape). Under end a Gaussian blend's weight is floored at
-            # its min_weight, 1e-3.
-            "placement": placement,
-        },
-        "geometry": {"mode": "preserve_from_input"},
-    }
-    if several:
-        manifest["outputs"] = [
+    manifest = model_manifest(
+        onnx_path.name,
+        [tuple(int(size) for size in example.shape) for example in examples],
+        groups,
+        int(output_shape[1]),
+        heads if several else heads[0],
+        opset=opset,
+        input_name=input_name,
+        output_name=outputs[0],
+        output_group=output_group,
+        outputs=[
             {"name": name, "module": head, "group": output_group, "channels": int(shape[1]), "dtype": "f32"}
             for name, head, shape in zip(outputs, heads, output_shapes, strict=True)
         ]
-    if patch_stride is not None:
-        manifest["patch"]["stride"] = patch_stride
-    if len(examples) > 1:
-        manifest["reads"] = [
-            {"group": group, "channels": int(example.shape[1]), "preprocessing": []}
-            for group, example in zip(groups[1:], examples[1:], strict=True)
-        ]
-    if extra_manifest:
-        manifest.update(extra_manifest)
-    if patch_overlap is None:
-        manifest.setdefault("blend", "Overwrite")
-    # A patch combine of the app's extension is named by its classpath.
-    if manifest.get("blend") == "GaussianFloat16" or ":" in manifest.get("blend", ""):
-        manifest["konfai_edge_manifest"] = FLOAT16_BLEND_VERSION
+        if several
+        else None,
+        patch_overlap=patch_overlap,
+        extend_slice=extend_slice,
+        pad_value=pad_value,
+        placement=placement,
+        patch_stride=patch_stride,
+        extra_manifest=extra_manifest,
+        dynamic=dynamic,
+    )
     if write_manifest:
         owned_destination(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     if free is not None:
         manifest["free"] = free
     return onnx_path, manifest
+
+
+@contextmanager
+def captured_calls(model: torch.nn.Module, paths: list[str]) -> Iterator[dict[str, list[dict[str, Any]]]]:
+    """The calls of each sub-network ``paths`` names (``Model.graphs``) while the block runs, in order. Each is its
+    arguments ``(args, kwargs)`` flattened: ``names``, each leaf by its place (``0``, ``image_embeddings``,
+    ``points.0``), and ``form``, a tensor's shape or the value of any other leaf; the first call keeps its ``spec``,
+    its ``tensors`` on the host and the names of the tensors it answered (``outputs``: ``output``, ``output.0``), whose
+    shapes each call keeps (``answered``). The
+    hooks sit on ``model``'s modules, and on a copy of it made in the block."""
+    from torch.utils._pytree import tree_flatten_with_path, tree_leaves
+
+    from konfai.network.network.model import graph_module
+
+    def named(keys: tuple[Any, ...]) -> str:
+        return ".".join(str(getattr(key, "key", getattr(key, "idx", key))) for key in keys)
+
+    calls: dict[str, list[dict[str, Any]]] = {path: [] for path in paths}
+
+    def hook(path: str) -> Callable[..., None]:
+        def record(_module: torch.nn.Module, args: tuple, kwargs: dict, output: Any) -> None:
+            flat, spec = tree_flatten_with_path((args, kwargs))
+            call = {
+                "names": [named(keys[1:]) for keys, _ in flat],
+                "form": [tuple(leaf.shape) if isinstance(leaf, torch.Tensor) else leaf for _, leaf in flat],
+                "answered": [tuple(leaf.shape) for leaf in tree_leaves(output) if isinstance(leaf, torch.Tensor)],
+            }
+            if not calls[path]:
+                answered = tree_flatten_with_path(output)[0]
+                call |= {
+                    "spec": spec,
+                    "tensors": [leaf.detach().cpu() for _, leaf in flat if isinstance(leaf, torch.Tensor)],
+                    "outputs": [
+                        f"output.{named(keys)}" if keys else "output"
+                        for keys, leaf in answered
+                        if isinstance(leaf, torch.Tensor)
+                    ],
+                }
+            calls[path].append(call)
+
+        return record
+
+    handles = [graph_module(model, path).register_forward_hook(hook(path), with_kwargs=True) for path in paths]
+    try:
+        yield calls
+    finally:
+        for handle in handles:
+            handle.remove()
+
+
+class _Called(torch.nn.Module):
+    """A sub-network called as its first call called it (:func:`captured_calls`), handed that call's tensors in
+    order, answering the tensors it answered."""
+
+    def __init__(self, module: torch.nn.Module, call: dict[str, Any]) -> None:
+        super().__init__()
+        self.module, self.spec, self.form = module, call["spec"], call["form"]
+
+    def forward(self, *tensors: torch.Tensor) -> tuple[torch.Tensor, ...]:
+        from torch.utils._pytree import tree_leaves, tree_unflatten
+
+        handed = iter(tensors)
+        leaves = [next(handed) if isinstance(value, tuple) else value for value in self.form]
+        args, kwargs = tree_unflatten(leaves, self.spec)
+        return tuple(leaf for leaf in tree_leaves(self.module(*args, **kwargs)) if isinstance(leaf, torch.Tensor))
+
+
+def export_graphs(
+    model: torch.nn.Module,
+    calls: dict[str, list[dict[str, Any]]],
+    out_dir: Path,
+    stem: str,
+    case: str,
+    opset: int = 18,
+) -> dict[str, str]:
+    """Each sub-network of ``model`` the forward called on ``case`` (``calls``, :func:`captured_calls`) as a graph of
+    its own, traced on its first call, ``<stem>.<path>.onnx`` in ``out_dir`` with the ``:`` of the path written ``.``,
+    which no module's name holds. An axis the calls handed sizes apart is left free, which the trace must keep; the
+    others are as traced. Returns each path's graph by its file's stem, the program's name for it."""
+    from konfai.network.network.model import graph_module
+
+    def same_form(first: list[Any], other: list[Any]) -> bool:
+        """A tensor of the same rank where ``first`` has one, the same value anywhere else."""
+        return all(
+            len(a) == len(b) if isinstance(a, tuple) and isinstance(b, tuple) else a == b
+            for a, b in zip(first, other, strict=True)
+        )
+
+    graphs: dict[str, str] = {}
+    for path, seen in calls.items():
+        if not seen:
+            raise ConfigError(
+                f"Model.graphs names '{path}', which the model's forward never calls on case '{case}'.",
+                "Name in Model.graphs the sub-networks the forward calls.",
+            )
+        first = seen[0]
+        if odd := next(
+            (call for call in seen if call["names"] != first["names"] or not same_form(first["form"], call["form"])),
+            None,
+        ):
+            raise ConfigError(
+                f"The model's forward calls '{path}' on case '{case}' with arguments of two forms ({', '.join(first['names'])}"
+                f" then {', '.join(odd['names'])}, or other values than tensors), and one graph takes one form.",
+                "Call each sub-network Model.graphs names with the same arguments, tensors whose sizes alone change.",
+            )
+        at = [index for index, value in enumerate(first["form"]) if isinstance(value, tuple)]
+        free = [
+            {
+                axis: torch.export.Dim.DYNAMIC
+                for axis in range(len(first["form"][index]))
+                if len({call["form"][index][axis] for call in seen}) > 1
+            }
+            for index in at
+        ]
+        name = f"{stem}.{path.replace(':', '.')}"
+        _write_onnx(
+            _Called(graph_module(model, path), first).eval(),
+            tuple(first["tensors"]),
+            out_dir / f"{name}.onnx",
+            [first["names"][index] for index in at],
+            first["outputs"],
+            opset,
+            axes=free,
+        )
+        graphs[path] = name
+    return graphs

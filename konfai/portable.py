@@ -1028,8 +1028,8 @@ def _extension_step(
     ``HALO`` one a block with the ``halo`` it declares, whose grid and channels it keeps; any other (``WHOLE_VOLUME``,
     ``REGRID``, ...) the case (``whole``), which may leave another grid and be undone, or other channels and not be.
     The class is run on ``probe``, the channels and rank its place in the chain hands it, in the dtype ``handed`` (the
-    stored one, the first it takes where only the run knows it). With ``groups`` (the final chain), a whole class may
-    read groups of the case beside its volume, which the step names."""
+    stored one, the first it takes where only the run knows it). With ``groups`` (an input group's chain, or the final
+    chain), a whole class may read groups of the case beside its volume, which the step names."""
     import numpy as np
 
     from konfai.data.transform import LocalityKind, TransformInverse
@@ -1106,8 +1106,8 @@ def _extension_step(
         if not groups or "whole" not in reads:
             raise ConfigError(
                 f"transform '{name}' reads the case's groups {read}, which KonfAI Edge hands a WHOLE_VOLUME class of"
-                " the app's at the end of the final_transforms, where the program runs it.",
-                _or_konfai("Read the groups in a WHOLE_VOLUME class closing the final_transforms", _RUN),
+                " the app's in an input group's chain or at the end of the final_transforms.",
+                _or_konfai("Read the groups in a WHOLE_VOLUME class of one of those chains", _RUN),
             )
         step["groups"] = read
     _publish(classpath, kwargs, step, declared_defaults(type(stage)))
@@ -2089,7 +2089,9 @@ def compile_pipeline(
                 )
             if own:
                 probed = probe(steps, dtype) if probe else _VOLUME_PROBE
-                step = _extension_step(name, params, probed, groups, on_grid, _dtype_after(steps, dtype))
+                # An input group's chain is handed the groups its stages read beside the case (`_named_beside`).
+                beside = groups or invertible or on_grid
+                step = _extension_step(name, params, probed, beside, on_grid, _dtype_after(steps, dtype))
             else:
                 step = _admitted(OP_MAP[base](params, roots=roots) if base == "Resample" else OP_MAP[base](params))
             # A Crop past the app's own transform finds its box in the values it changed.
@@ -2476,6 +2478,8 @@ def _named_beside(steps: Iterable[dict[str, Any]]) -> Iterator[tuple[str, str]]:
         for key in (*keys, "field_group"):
             if group := step.get(key):
                 yield key, group
+        # The groups a class of the app's reads, handed it whole.
+        yield from (("groups", group) for group in step.get("groups", []))
 
 
 def _a_stages_alone(read: dict[str, Any], named: Collection[str]) -> bool:
@@ -3229,14 +3233,20 @@ def export_checkpoints(
     masked: bool = False,
     output: str | None = None,
     extension: bool = False,
+    calls: tuple[str, dict[str, list[dict[str, Any]]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Path], int]:
     """Export the config's model once per checkpoint to ``<out_dir>/<id>.onnx``, in the ``KONFAI_*`` environment
     the caller set; return each model as ``{id, manifest}``, the files written and how many post ops run per
     copy. ``patch_size`` and ``in_channels`` (one count per group the model reads) override the config; a
-    ``None`` checkpoint is the weights the model builds with; ``masked``: the caller applies the Masks."""
+    ``None`` checkpoint is the weights the model builds with; ``masked``: the caller applies the Masks.
+
+    A model naming sub-networks (``Model.graphs``) exports each as a graph of its own instead, from ``calls``: the
+    case KonfAI predicted and what its forward called them and the head with (:func:`_graph_calls`). Its manifest's
+    ``forward`` names them and the forward the app's extension runs, the Model's classpath, and the output's
+    ``box_fill`` as ``fill``."""
     import torch
 
-    from konfai.export import export_to_onnx, select_inference_head
+    from konfai.export import FORWARD_VERSION, export_graphs, export_to_onnx, model_manifest, select_inference_head
 
     derived_patch, derived_channels, extend_slice, pad_value = derive_onnx_params(config, root)
     patch_size = patch_size or derived_patch
@@ -3255,6 +3265,13 @@ def export_checkpoints(
     placement = derive_placement(patch)
     stride = None if placement == "pad" or whole else derive_stride(patch, patch_size)
     classpath = config[root]["Model"]["classpath"]
+    graphs = list(clean(config[root]["Model"].get("graphs")) or [])
+    head = heads[0] if heads else None  # the head a forward of the app's own answers
+    if graphs and (calls is None or head is None):
+        raise ConfigError(
+            "Model.graphs names sub-networks, which are exported as the model's forward calls them on a case.",
+            "Compile the prediction with compile_prediction, which predicts the first case of its dataset.",
+        )
     # The input channel count is intrinsic to the architecture when the config does not state it: the chain is
     # probed with it as the model is exported with it.
     channels = channels or getattr(_loaded_model(classpath, None), "in_channels", None)
@@ -3264,9 +3281,11 @@ def export_checkpoints(
     fold = app_fold(config, root, output)
 
     def head_channels() -> int:
-        """The channels of the head the graph ends on."""
+        """The channels of the head the graph ends on, as the forward answered on the case under ``graphs``."""
         from konfai.export import list_output_modules
 
+        if calls is not None and head is not None:
+            return int(calls[1][head][0]["answered"][0][1])
         model = _loaded_model(classpath, checkpoints[0])
         count = channels or getattr(model, "in_channels", None) or 1
         examples = tuple(torch.randn(1, n, *traced) for n in [count, *others])
@@ -3357,6 +3376,12 @@ def export_checkpoints(
         # The app's Fold enters each patch in the graph: voxel by voxel, so the batch is one more axis to it. The
         # runtime's buffers are float32. What checkpoints name is entered by a graph of its own (`compile_output`).
         fold_post = [[lambda tensor: fold.enter(tensor.transpose(0, 1)).transpose(0, 1).float()]]
+    if graphs and (folds or fold_post):
+        raise ConfigError(
+            "a stage of the chain folds into the model's graph, and a model naming its sub-networks (Model.graphs) has"
+            " none: its forward is the app's extension's.",
+            _or_konfai("Run the stage in the forward, or leave out Model.graphs", _PREDICT),
+        )
     # The stages the compiler folds into the model's graph before the network are traced alone first: a cast of
     # floats to integers is no fold of a graph (`export_folds`). The app's Fold enters each patch as it states.
     if folds:
@@ -3382,6 +3407,31 @@ def export_checkpoints(
         examples = tuple(torch.randn(1, count, *traced) for count in [channels, *others])
         # konfai blends a float32 output in float16 unless the model keeps it full (`full_precision_outputs`).
         precision = "float32" if getattr(model, "full_precision_outputs", False) else "float16"
+        if calls is not None and head is not None:
+            case, called = calls
+            files = export_graphs(model, {path: called[path] for path in graphs}, out_dir, model_id, case)
+            manifest = model_manifest(
+                None,
+                [tuple(example.shape) for example in examples],
+                [group for group, _ in inputs] or ["Volume_0"],
+                head_channels(),
+                head,
+                patch_overlap=overlap,
+                extend_slice=extend_slice,
+                pad_value=pad_value,
+                placement=placement,
+                patch_stride=stride,
+                extra_manifest=extra | {"accumulation_dtype": precision},
+                dynamic=whole,
+            )
+            # The output the forward writes a box of, allocated at that value on the grid it is handed (box_fill).
+            fill = clean(output_spec(config, root, output).get("box_fill"))
+            forward = {"class": classpath, "graphs": files} | ({} if fill is None else {"fill": float(fill)})
+            manifest |= {"konfai_edge_manifest": FORWARD_VERSION, "forward": forward}
+            manifest["patch"]["batch"] = batch
+            models.append({"id": model_id, "manifest": manifest})
+            written += [out_dir / f"{name}.onnx" for name in files.values()]
+            continue
         path, manifest = export_to_onnx(
             model,
             out_dir,
@@ -3639,11 +3689,13 @@ def compile_output(
     in_channels: int | None = None,
     write_manifest: bool = False,
     extension: bool = False,
+    calls: tuple[str, dict[str, list[dict[str, Any]]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Path], dict[str, Any]]:
     """One output of the config, compiled: its checkpoints exported to ``<out_dir>/<id>.onnx`` and the program
     that runs them with the nested models of ``aux``. ``head`` is the module output the graph ends on and
     ``output`` the config output whose chains the program runs (``None``: the default, the only one). The
-    konfai-apps bundle export reads it too, so a bundle carries the program a PREDICTION program does."""
+    konfai-apps bundle export reads it too, so a bundle carries the program a PREDICTION program does. ``calls``:
+    what the forward called its sub-networks with (:func:`export_checkpoints`)."""
     masks = mask_specs(config, root, output) if aux else []
     models, written, per_copy = export_checkpoints(
         config,
@@ -3658,6 +3710,7 @@ def compile_output(
         masked=bool(aux),
         output=output,
         extension=extension,
+        calls=calls,
     )
     names = [c.name for c in checkpoints if c is not None]
     models, group_tail = _split_group_tail(
@@ -3968,13 +4021,19 @@ def compile_prediction(
         ) as (built, resolved),
     ):
         predictor = cast(Predictor, built)
+        graphs = list(clean(((resolved.get(root) or {}).get("Model") or {}).get("graphs")) or [])
+        if graphs and extension is None:
+            raise ConfigError(
+                "Model.graphs hands the model's forward to the app's extension, and none is given.",
+                _or_konfai("Pass the extension that runs it (extension=...)", _PREDICT),
+            )
         # A module reading the case's attributes (its geometry) runs Python on the case, which an exported graph,
-        # handed tensors alone, cannot carry: refused before anything runs.
+        # handed tensors alone, cannot carry: refused before anything runs, unless the forward is the extension's.
         reader = next(
             (name for name, module in predictor.model.named_modules() if getattr(module, "accepts_attributes", False)),
             None,
         )
-        if reader is not None:
+        if reader is not None and not graphs:
             raise ConfigError(
                 f"the model's module '{reader}' reads the case's attributes, which an exported graph is never handed:"
                 " it runs Python on the case rather than a network the portable runtime carries.",
@@ -4001,8 +4060,15 @@ def compile_prediction(
         # every head's buffers, which a nested model's group must not name, refused before its graph is written
         taken = _program_buffers(resolved, root, _head_models(predictor.outputs_dataset, len(weights)), passes)
         aux = _nested_models(resolved, root, list(predictor.outputs_dataset), nested_exporter, output.parent, taken)
+        calls = None
+        if graphs:
+            predictor.dataset.prepare()
+            case = predictor.dataset.case_names[0]
+            _refuse_one_prompt(predictor, case)
+            paths = list(dict.fromkeys([*graphs, *predictor.outputs_dataset]))
+            calls = (case, _graph_calls(resolved, root, checkpoints, paths, case))
         exported, written, checkpoints_of = _compile_heads(
-            resolved, root, predictor.outputs_dataset, weights, passes, aux, output.parent, extension is not None
+            resolved, root, predictor.outputs_dataset, weights, passes, aux, output.parent, extension is not None, calls
         )
         predictor.dataset.prepare()
         # What each case is read from: the model's first input group, then every group the manifest names and
@@ -4014,6 +4080,13 @@ def compile_prediction(
             for step in program["steps"]:
                 ins = step.get("in", [])
                 reads += [group for group in ([ins] if isinstance(ins, str) else ins) if group not in made | {*reads}]
+        ids_of = {
+            model["id"]: list(model["manifest"]["forward"]["graphs"].values())
+            if "forward" in model["manifest"]
+            else [model["id"]]
+            for model in [*aux.values(), *exported]
+            if not isinstance(model["manifest"].get("output_module"), list)
+        }
         prediction = {
             "konfai_edge_prediction": PREDICTION_PROGRAM_VERSION,
             "name": predictor.name,
@@ -4023,13 +4096,16 @@ def compile_prediction(
             "sources": [source_of(entry) for entry in dataset_section.get("dataset_filenames") or []],
             "cases": list(predictor.dataset.case_names),
             "input_group": [inputs[0], *reads] if reads else inputs[0],
-            # the graph of several heads, which no program runs, is the networks file's alone
-            "models": {
-                model["id"]: f"{model['id']}.onnx"
-                for model in [*aux.values(), *exported]
-                if not isinstance(model["manifest"].get("output_module"), list)
+            # the graph of several heads, which no program runs, is the networks file's alone; a model whose forward is
+            # the extension's is the graphs it calls, each read from the model's checkpoint
+            "models": {name: f"{name}.onnx" for names in ids_of.values() for name in names},
+            "checkpoints": {
+                name: checkpoint
+                for model_id, checkpoint in (
+                    checkpoints_of | {model["id"]: model["checkpoint"] for model in aux.values()}
+                ).items()
+                for name in ids_of.get(model_id, [model_id])
             },
-            "checkpoints": checkpoints_of | {model["id"]: model["checkpoint"] for model in aux.values()},
             "outputs": written,
         }
         from_output = {
@@ -4101,6 +4177,59 @@ def _artifacts(stage: dict[str, Any]) -> set[str]:
     """The files a published step names: a graph, a statistic's graphs, the graph that enters an app's own ``Fold``."""
     named = stage["step"] | (stage["step"].get("enter") or {})
     return {value for key, value in named.items() if key in ("model", "file", "partial", "finish")}
+
+
+def _refuse_one_prompt(predictor: Any, case: str) -> None:
+    """Refuse ``case`` when a group of prompts it holds (a point set, its kinds under ``Labels``) holds fewer than two:
+    a sub-network's axis is left free only where the forward's calls hand it sizes apart, and the number of prompts
+    is such an axis."""
+    for group in predictor.dataset.groups_src:
+        holder = next(
+            (dataset for dataset in predictor.dataset.datasets.values() if dataset.is_dataset_exist(group, case)), None
+        )
+        attribute = holder.get_infos(group, case)[1] if holder is not None else {}
+        if "Labels" in attribute and len(json.loads(attribute["Labels"])) < 2:
+            raise ConfigError(
+                f"Case '{case}', the one the compile predicts to export the sub-networks of Model.graphs, holds"
+                f" {len(json.loads(attribute['Labels']))} prompt in '{group}': an axis of a sub-network is left free"
+                " where the forward's calls hand it sizes apart, which one prompt never does.",
+                "Compile on a dataset whose first case holds at least 2 prompts.",
+            )
+
+
+def _graph_calls(
+    config: dict[str, Any], root: str, checkpoints: list[Path], paths: list[str], case: str
+) -> dict[str, list[dict[str, Any]]]:
+    """What the model's forward calls each module of ``paths`` with on ``case`` (:func:`konfai.export.captured_calls`):
+    KonfAI predicts the case once, in this process, on the CPU, its outputs held in memory and its records in a
+    folder dropped after, so the run leaves no file."""
+    import copy
+    import tempfile
+    import uuid
+
+    from konfai.api import _workflow_scope
+    from konfai.export import captured_calls
+    from konfai.predictor.workflow import build_predict
+    from konfai.utils.dataset.memory_file import drop
+    from konfai.utils.runtime import execute_distributed_object
+
+    tree = copy.deepcopy(config)
+    predictor = tree[root]
+    predictor["Dataset"] |= {"subset": [case], "num_workers": 0}
+    predictor["torch_compile"] = False  # the hooks run eagerly
+    for index, loaders in enumerate((predictor.get("outputs_dataset") or {}).values()):
+        for kind in list(loaders or {}):
+            store = f"konfai-compile-{uuid.uuid4().hex}/output_{index}"
+            loaders[kind] = {**(loaders[kind] or {}), "dataset_filename": f"{store}:memory"}
+    with tempfile.TemporaryDirectory() as scratch, _workflow_scope(1):
+        workflow = build_predict(models=checkpoints, prediction_file=tree, predictions_dir=scratch)
+        try:
+            with captured_calls(workflow.model, paths) as calls:
+                execute_distributed_object(workflow, gpu=[], cpu=1, overwrite=True, quiet=True)
+        finally:
+            for output in workflow.outputs_dataset.values():
+                drop(output.filename)
+    return calls
 
 
 def compile_destinations(output: str | Path, extension: str | Path | None) -> tuple[Path, Path | None]:
@@ -4277,6 +4406,7 @@ def _compile_heads(
     aux: dict[str, dict[str, Any]],
     out_dir: Path,
     extension: bool = False,
+    calls: tuple[str, dict[str, list[dict[str, Any]]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
     """One program per output sink of ``heads``: each names the head it reads, its own models and its own
     destination. Returns every model exported, every output as its program and its write target, and the checkpoint
@@ -4294,7 +4424,7 @@ def _compile_heads(
     # that runs such a Fold on one head of several.
     shared = (
         _numbered("model-heads", len(checkpoints))
-        if len(heads) > 1 and all(app_fold(config, root, head) is None for head in heads)
+        if len(heads) > 1 and calls is None and all(app_fold(config, root, head) is None for head in heads)
         else []
     )
     # Every model's graph is checked before the first is written over the one a previous compile left.
@@ -4303,7 +4433,17 @@ def _compile_heads(
     for head, sink in heads.items():
         ids = named[head]
         models, _files, program = compile_output(
-            config, root, checkpoints, out_dir, ids, passes=passes, aux=aux, head=head, output=head, extension=extension
+            config,
+            root,
+            checkpoints,
+            out_dir,
+            ids,
+            passes=passes,
+            aux=aux,
+            head=head,
+            output=head,
+            extension=extension,
+            calls=calls,
         )
         exported += models
         checkpoints_of |= {

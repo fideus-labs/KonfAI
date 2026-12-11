@@ -107,6 +107,7 @@ Model:
 | `dim` | 2 or 3. |
 | `allow_head_resize` | Let a checkpoint with a different number of classes initialise the part that matches. |
 | `pretrained_from` | Start from another framework's weights ({doc}`../reference/components/models`). |
+| `graphs` | Sub-networks a compiled program runs apart, its forward handed to the app's extension ({doc}`../reference/components/models`); training ignores it. |
 
 On a GPU the optimizer uses its fused step when torch has one; `fused: false` keeps the default one.
 

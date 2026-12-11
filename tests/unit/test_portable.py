@@ -2773,6 +2773,172 @@ def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
     assert folds == [("vote", ["model_0", "model_1"]), ("concat", ["model_0", "model_1"])]
 
 
+_PROMPTED = """import json
+
+import torch
+import torch.nn.functional as F
+from konfai.network import network
+from konfai.network.prompted import boxed
+
+
+class Encoder(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = torch.nn.Conv3d(1, 4, 2, stride=2)
+
+    def forward(self, image):
+        return self.conv(image)
+
+
+class Decoder(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.query = torch.nn.Linear(3, 4)
+
+    def forward(self, embedding, points, masks=None):
+        query = self.query(points[0]) * points[1][..., None]
+        return torch.einsum("bnc,bcxyz->bxyz", query, embedding)[:, None] + masks
+
+
+class Prompted(torch.nn.Module):
+    accepts_attributes = True
+
+    def __init__(self):
+        super().__init__()
+        self.encoder, self.decoder, self.spare = Encoder(), Decoder(), torch.nn.Identity()
+
+    def forward(self, image, points, attributes):
+        clicks = len(json.loads(attributes[1][0]["Labels"]))
+        embedding, logits = self.encoder(image), torch.zeros(1, 1, 4, 4, 4)
+        for n in range(1, clicks + 1):  # the clicks so far, one decoding each
+            logits = self.decoder(embedding, points=[points[:, :n].float(), torch.ones(1, n)], masks=logits)
+        mask = (F.interpolate(logits, scale_factor=2.0) > 0)[0, 0].to(torch.uint8)
+        return boxed(mask[:4, :4, :4], [slice(0, 4)] * 3, image.shape[2:], attributes[0][0])[None, None]
+
+
+class PromptedNet(network.Network):
+    full_precision_outputs = True
+
+    def __init__(self, outputs_criterions={"default": network.TargetCriterionsLoader()}):
+        super().__init__(in_channels=1, outputs_criterions=outputs_criterions, dim=3)
+        self.add_module("Segmentation", Prompted(), in_branch=[0, 1])
+"""
+
+
+def test_a_model_naming_its_sub_networks_compiles_them_as_its_forward_calls_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Model.graphs: KonfAI predicts the first case, each sub-network is exported as its forward called it, an axis its
+    # calls handed sizes apart left free; the forward is the extension's, named by the Model's classpath, and the output
+    # it writes a box of is allocated at box_fill. The run leaves no file.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    onnxruntime = pytest.importorskip("onnxruntime")
+    import numpy as np
+    import torch
+    from konfai.data.transform.prompts import NEGATIVE, POSITIVE
+    from konfai.portable import compile_prediction
+    from konfai.utils.dataset import Attribute, Dataset
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "Prompted.py").write_text(_PROMPTED)
+    dataset = Dataset(str(tmp_path / "Dataset"), "mha")
+    points = Attribute()
+    points["Labels"] = json.dumps([POSITIVE, POSITIVE, NEGATIVE])
+    dataset.write("MR", "CASE_000", np.random.default_rng(0).random((1, 8, 8, 8), dtype=np.float32), Attribute())
+    dataset.write("PROMPT", "CASE_000", np.array([[1.0, 2.0, 3.0], [2.0, 2.0, 2.0], [4.0, 1.0, 0.0]]), points)
+    group = {"transforms": "None", "patch_transforms": "None", "is_input": True}
+    config = tmp_path / "Prediction.yml"
+    graphs = ["Segmentation:encoder", "Segmentation:decoder"]
+    tree = {
+        "Predictor": {
+            "Model": {
+                "classpath": "Prompted:PromptedNet",
+                "graphs": graphs,
+                "PromptedNet": {"outputs_criterions": "None"},
+            },
+            "Dataset": {
+                "groups_src": {"MR": {"groups_dest": {"MR": group}}, "PROMPT": {"groups_dest": {"PROMPT": group}}},
+                "augmentations": "None",
+                "Patch": {"patch_size": [0, 0, 0], "overlap": 0},
+                "dataset_filenames": ["./Dataset:a:mha"],
+                "num_workers": 0,
+            },
+            "outputs_dataset": {
+                "Segmentation": {
+                    "OutputDataset": {
+                        "before_reduction_transforms": "None",
+                        "after_reduction_transforms": "None",
+                        "final_transforms": "None",
+                        "dataset_filename": "Predictions:mha",
+                        "group": "SEG",
+                        "same_as_group": "MR:MR",
+                        "box_fill": 0,
+                    }
+                }
+            },
+        }
+    }
+    config.write_text(json.dumps(tree))
+    from Prompted import PromptedNet
+
+    checkpoint = tmp_path / "model.pt"
+    torch.save({"Model": PromptedNet().network_states()}, checkpoint)
+    out = tmp_path / "out" / "prediction.json"
+    with pytest.raises(KonfAIError, match="hands the model's forward to the app's extension, and none is given"):
+        compile_prediction(config, [checkpoint], tmp_path / "Predictions", out)
+    extension = tmp_path / "prompted.wasm"
+    extension.write_bytes(b"\0asm")
+
+    def files() -> list[Path]:
+        return sorted(path for path in tmp_path.rglob("*") if out.parent not in (path, *path.parents))
+
+    before = files()
+
+    program = compile_prediction(config, [checkpoint], tmp_path / "Predictions", out, extension=extension)
+
+    assert files() == before
+    named = {path: f"model.{path.replace(':', '.')}" for path in graphs}
+    assert program["models"] == {name: f"{name}.onnx" for name in named.values()}
+    (step,) = program["outputs"][0]["program"]["steps"]
+    manifest = step["manifest"]
+    assert manifest["forward"] == {"class": "Prompted:PromptedNet", "graphs": named, "fill": 0.0}
+    assert "model" not in manifest and manifest["konfai_edge_manifest"] == 7 and manifest["output"]["channels"] == 1
+    decoder = onnxruntime.InferenceSession(str(out.parent / "model.Segmentation.decoder.onnx"))
+    shapes = {handed.name: handed.shape for handed in decoder.get_inputs()}
+    assert set(shapes) == {"0", "points.0", "points.1", "masks"} and isinstance(shapes["points.0"][1], str)
+    model = PromptedNet().eval()
+    model.load(torch.load(checkpoint), init=False)
+    embedding, clicks = torch.rand(1, 4, 4, 4, 4), torch.rand(1, 5, 3)  # more clicks than the case held
+    handed = {"0": embedding, "points.0": clicks, "points.1": torch.ones(1, 5), "masks": torch.zeros(1, 1, 4, 4, 4)}
+    (got,) = decoder.run(None, {name: tensor.numpy() for name, tensor in handed.items()})
+    decoded = model.Segmentation.decoder(embedding, points=[clicks, torch.ones(1, 5)], masks=handed["masks"])
+    assert np.allclose(got, decoded.detach().numpy(), atol=1e-5)
+
+    # A sub-network the forward never calls, then a case of one prompt, are refused by name.
+    config.write_text(
+        json.dumps(
+            tree
+            | {
+                "Predictor": tree["Predictor"]
+                | {"Model": tree["Predictor"]["Model"] | {"graphs": [*graphs, "Segmentation:spare"]}}
+            }
+        )
+    )
+    with pytest.raises(
+        KonfAIError, match="'Segmentation:spare', which the model's forward never calls on case 'CASE_000'"
+    ):
+        compile_prediction(config, [checkpoint], tmp_path / "Predictions", out, extension=extension)
+    config.write_text(json.dumps(tree))
+    points["Labels"] = json.dumps([POSITIVE])
+    dataset.write("PROMPT", "CASE_000", np.array([[1.0, 2.0, 3.0]]), points)
+    with pytest.raises(
+        KonfAIError, match=r"Case 'CASE_000', the one the compile predicts .* holds 1 prompt in 'PROMPT'"
+    ):
+        compile_prediction(config, [checkpoint], tmp_path / "Predictions", out, extension=extension)
+
+
 def test_an_apps_own_classes_compile_to_the_steps_its_extension_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2949,6 +3115,68 @@ def test_a_final_chain_reading_groups_of_the_case_closes_the_program(
     }
     assert mask == {"op": "mask", "value_outside": -1.0, "in": ["t0", "BODY"], "out": "t1"}
     assert argmax == {"op": "argmax", "in": ["t1"], "out": "output"}
+
+
+def test_an_input_chain_s_class_reading_groups_of_the_case_is_handed_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A class of the app's in the input group's chain reads another group of the case as stored: its step names the
+    # group, read with the case beside the model's input and handed the class whole.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    import numpy as np
+    import torch
+    from konfai.portable import compile_prediction
+    from konfai.utils.dataset import Attribute, Dataset
+
+    config = _tiny_prediction(tmp_path, monkeypatch, "TinySeg:TinySegNet", "Head:Softmax")
+    from TinySeg import TinySegNet
+
+    for case in ("CASE_000", "CASE_001"):
+        Dataset(str(tmp_path / "Dataset"), "mha").write("BODY", case, np.ones((1, 1, 16, 16), np.uint8), Attribute())
+    (tmp_path / "OwnInput.py").write_text(
+        "from konfai.data.transform import LocalityKind, PatchLocality, Transform\n\n\n"
+        "class Weigh(Transform):\n"
+        "    def __init__(self, reference_group: str = 'BODY') -> None:\n"
+        "        super().__init__()\n"
+        "        self.reference_group = reference_group\n\n"
+        "    def __call__(self, name, tensor, cache_attribute):\n"
+        "        return tensor * float(self.read_companion(self.reference_group, name).sum() + 1)\n\n\n"
+        "class WeighEach(Weigh):\n"
+        "    def patch_locality(self, cache_attribute):\n"
+        "        return PatchLocality(LocalityKind.POINTWISE)\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    resolved = json.loads(config.read_text())
+    resolved["Predictor"]["Dataset"]["groups_src"]["MR"]["groups_dest"]["MR"]["transforms"] = {
+        "OwnInput:Weigh": {"reference_group": "BODY"}
+    }
+    config.write_text(json.dumps(resolved))
+    checkpoint = tmp_path / "fold_0.pt"
+    torch.save({"Model": TinySegNet().network_states()}, checkpoint)
+    extension = tmp_path / "own.wasm"
+    extension.write_bytes(b"\0asm")
+
+    program = compile_prediction(
+        config, [checkpoint], tmp_path / "Predictions", tmp_path / "out" / "prediction.json", extension=extension
+    )
+
+    assert program["input_group"] == ["MR", "BODY"]
+    manifest = program["outputs"][0]["program"]["steps"][0]["manifest"]
+    (weigh,) = [step for step in manifest["preprocessing"] if step["op"] == "extension"]
+    assert weigh["class"] == "OwnInput:Weigh" and weigh["whole"] and weigh["groups"] == ["BODY"]
+    assert manifest["reads"] == [{"group": "BODY", "channels": 1, "preprocessing": []}]
+    # A class handed the volume voxel by voxel is handed no group.
+    resolved["Predictor"]["Dataset"]["groups_src"]["MR"]["groups_dest"]["MR"]["transforms"] = {
+        "OwnInput:WeighEach": {"reference_group": "BODY"}
+    }
+    config.write_text(json.dumps(resolved))
+    with pytest.raises(
+        KonfAIError, match=r"reads the case's groups \['BODY'\], which KonfAI Edge hands a WHOLE_VOLUME"
+    ):
+        compile_prediction(
+            config, [checkpoint], tmp_path / "Predictions", tmp_path / "out" / "prediction.json", extension=extension
+        )
 
 
 def test_an_own_class_that_moves_the_grid_is_undone_by_the_extension(

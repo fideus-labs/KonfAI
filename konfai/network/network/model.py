@@ -23,6 +23,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+import torch
+
 from konfai import konfai_root
 from konfai.data.data_manager import BatchSample
 from konfai.data.patching import ModelPatch
@@ -32,22 +34,29 @@ from konfai.utils.clock import SweepClock
 from konfai.utils.config import apply_config, config
 from konfai.utils.errors import ConfigError
 from konfai.utils.pretrained import PretrainedFrom
-from konfai.utils.utils import get_module, module_attribute
+from konfai.utils.utils import closest, get_module, module_attribute
 
 
 @config("Model")
 class ModelLoader:
-    """Instantiate the root model graph declared in the active configuration."""
+    """Instantiate the root model graph declared in the active configuration.
+
+    ``graphs`` names sub-networks of the model by their module path, as ``outputs_criterions`` does
+    (``Segmentation:image_encoder``): a portable runtime runs each as a graph of its own, and the app's extension runs
+    the forward that calls them (:func:`konfai.portable.compile_prediction`). KonfAI itself runs the forward as it is.
+    """
 
     def __init__(
         self,
         classpath: str = "default|segmentation.UNet.UNet",
         allow_head_resize: bool = False,
         pretrained_from: PretrainedFrom | None = None,
+        graphs: list[str] | None = None,
     ) -> None:
         self.classpath = classpath
         self.allow_head_resize = allow_head_resize
         self.pretrained_from = pretrained_from
+        self.graphs = graphs or []
 
     def _apply_options(self, model: Network) -> Network:
         # The loader can only ENABLE the head resize: a model class that opted in through its own
@@ -59,6 +68,8 @@ class ModelLoader:
         # Consumed by Network.load: a fresh (checkpoint-less) TRAIN load seeds the initialised graph
         # from the reference; a checkpoint's own weights always win over it.
         model.pretrained_source = self.pretrained_from
+        for path in self.graphs:  # a path that names no module is refused before anything runs
+            graph_module(model, path)
         return model
 
     def _yaml_path(self) -> Path | None:
@@ -155,6 +166,19 @@ class ModelLoader:
             model.set_name(name)
 
         return self._apply_options(model)
+
+
+def graph_module(model: torch.nn.Module, path: str) -> torch.nn.Module:
+    """The sub-network a ``Model.graphs`` path names, its module path as ``outputs_criterions`` writes it
+    (``Segmentation:image_encoder``); refused naming the closest paths when it names none."""
+    try:
+        return model.get_submodule(path.replace(":", "."))
+    except AttributeError:
+        paths = [name.replace(".", ":") for name, _ in model.named_modules() if name]
+        raise ConfigError(
+            f"Model.graphs names '{path}', which is no module of the model{closest(path, paths)}.",
+            "Name each sub-network by its module path, its parents' names joined with ':'.",
+        ) from None
 
 
 class Model:
