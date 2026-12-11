@@ -22,6 +22,7 @@ spellings of the same run."""
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -212,6 +213,80 @@ def test_a_calls_memory_budget_does_not_reach_the_next_call(
     )
     assert sitk.ReadImage(str(tmp_path / "OutNext" / "P001" / "CT.mha")).GetSize() == (16, 18, 14)
     assert per_rank_budget_bytes() is None  # the caller's process is left as found
+
+
+_PROBE = """
+import multiprocessing
+import resource
+from pathlib import Path
+
+import torch
+from konfai.data.transform import Transform
+from konfai.utils.budget import host_limited
+
+
+def _report(queue):
+    queue.put(resource.getrlimit(resource.RLIMIT_DATA)[0])
+
+
+class Probe(Transform):
+    \"\"\"Records the data limit of the run and of a process it starts.\"\"\"
+
+    def __init__(self, record: str = "") -> None:
+        super().__init__()
+        self.record = record
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute) -> torch.Tensor:
+        queue = multiprocessing.SimpleQueue()
+        child = multiprocessing.Process(target=_report, args=(queue,))
+        child.start()
+        child.join()
+        with Path(self.record).open("a") as record:
+            record.write(f"{host_limited()} {queue.get()}\\n")
+        return tensor
+
+    def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute) -> list[int]:
+        return shape
+"""
+
+_TWO_RUNS = """
+import multiprocessing
+import sys
+
+from konfai import api
+from konfai.data.transform import Write
+from probe import Probe
+
+if __name__ == "__main__":
+    multiprocessing.set_start_method("forkserver")
+    for budget in ("1GiB", "2GiB"):
+        api.transform(
+            budget,
+            "./Raw:mha",
+            {"CT": {"CT": [Probe(record=sys.argv[1]), Write(dataset=f"./Out{budget}:mha")]}},
+            memory_budget=budget,
+            transforms_dir="./Transforms",
+            quiet=True,
+        )
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
+def test_a_later_run_s_processes_never_hold_an_earlier_run_s_host_limit(tmp_path: Path) -> None:
+    """Two runs in one process, each held to its own budget on the host: a forkserver the first starts would hold
+    that run's limit for every process it starts later, the second run's included."""
+    import subprocess  # nosec B404
+
+    _write_case(tmp_path / "Raw" / "P001" / "CT.mha", np.zeros((4, 8, 8), dtype=np.float32))
+    (tmp_path / "probe.py").write_text(_PROBE)
+    (tmp_path / "two_runs.py").write_text(_TWO_RUNS)
+    record = tmp_path / "limits.txt"
+    environment = os.environ | {"CUDA_VISIBLE_DEVICES": ""}
+    subprocess.run(  # nosec B603
+        [sys.executable, "two_runs.py", str(record)], cwd=tmp_path, env=environment, check=True, timeout=300
+    )
+    (first, _), (second, started) = [tuple(map(int, line.split())) for line in record.read_text().splitlines()]
+    assert first != second and started != first
 
 
 def test_a_quiet_run_prints_nothing(

@@ -278,6 +278,7 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
     stack = resource.getrlimit(resource.RLIMIT_STACK)[0]
     stacks = threads * (stack if stack != resource.RLIM_INFINITY else 8 << 20)
     limit = _under(soft, mapped + max(int(work_bytes), MINIMUM_DECLARED_BUDGET_BYTES) + stacks)
+    _start_forkserver()
     files = _file_mapped_bytes()
     _set_data_limit(limit)
     _host_limits = (limit, soft, limit - files)
@@ -292,6 +293,18 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
             os.environ.pop(_REPLACED_LIMIT, None)
         else:
             os.environ[_REPLACED_LIMIT] = replaced
+
+
+def _start_forkserver() -> None:
+    """Start the forkserver, where processes start by it, before a limit binds this process: started under one, it
+    would hold that limit for every process it starts later, a later run's under its own budget included."""
+    import multiprocessing
+
+    method = multiprocessing.get_start_method(allow_none=True) or multiprocessing.get_all_start_methods()[0]
+    if method == "forkserver":
+        from multiprocessing import forkserver
+
+        forkserver.ensure_running()
 
 
 def _limits() -> tuple[int, int, int] | None:
