@@ -1018,13 +1018,36 @@ def test_a_sub_network_called_in_another_dtype_or_container_is_refused_before_it
     assert not list(tmp_path.iterdir())
 
 
+def test_a_bundle_s_graphs_are_all_kept_when_one_of_them_is_refused(tmp_path):
+    # A recompiled bundle whose decoder is refused keeps its encoder too: the program names the two together.
+    pytest.importorskip("onnxscript")
+    pytest.importorskip("onnx")
+    from konfai.export import captured_calls, export_graphs
+    from konfai.utils.errors import ConfigError
+
+    model, points = _Decoding(), torch.rand(1, 2, 3)
+    model.encoder = _Doubled()
+    for path in ("encoder", "decoder"):
+        (tmp_path / f"model.{path}.onnx").write_bytes(b"the bundle's own")
+    with captured_calls(model, ["encoder", "decoder"]) as calls:
+        model.encoder(points)
+        model.decoder(points)
+        model.decoder(points.double())
+    with pytest.raises(ConfigError, match="with arguments of two forms"):
+        export_graphs(model, calls, tmp_path, "model", "CASE")
+    assert sorted(file.name for file in tmp_path.iterdir()) == ["model.decoder.onnx", "model.encoder.onnx"]
+    assert {file.read_bytes() for file in tmp_path.iterdir()} == {b"the bundle's own"}
+
+
 def test_a_sub_network_is_traced_on_a_call_whose_free_axes_are_not_of_size_1(tmp_path, monkeypatch):
     # Torch before 2.8 fixes an axis its example holds at 1: of 1, 2 and 3 points, the graph is traced on 2.
     import konfai.export as export
 
     traced: dict = {}
     monkeypatch.setattr(
-        export, "_write_onnx", lambda module, examples, *_, axes, **__: traced.update(shapes=examples, axes=axes)
+        export,
+        "_write_onnx",
+        lambda module, examples, path, *_, axes, **__: (traced.update(shapes=examples, axes=axes), path.touch()),
     )
     model = _Decoding()
     with export.captured_calls(model, ["decoder"]) as calls:

@@ -1060,55 +1060,64 @@ def export_graphs(
         )
 
     graphs: dict[str, str] = {}
-    for path, seen in calls.items():
-        if not seen:
-            raise ConfigError(
-                f"Model.graphs names '{path}', which the model's forward never calls on case '{case}'.",
-                "Name in Model.graphs the sub-networks the forward calls.",
+    # Every graph exported and checked before one replaces what out_dir held: a refused one leaves the bundle whole
+    staging = Path(tempfile.mkdtemp(prefix=f".{stem}.", suffix=".partial", dir=out_dir))
+    try:
+        for path, seen in calls.items():
+            if not seen:
+                raise ConfigError(
+                    f"Model.graphs names '{path}', which the model's forward never calls on case '{case}'.",
+                    "Name in Model.graphs the sub-networks the forward calls.",
+                )
+            first = seen[0]
+            if odd := next(
+                (
+                    call
+                    for call in seen
+                    if any(call[key] != first[key] for key in ("names", "spec", "dtypes"))
+                    or not same_form(first["form"], call["form"])
+                ),
+                None,
+            ):
+                raise ConfigError(
+                    f"The model's forward calls '{path}' on case '{case}' with arguments of two forms ({', '.join(first['names'])}"
+                    f" then {', '.join(odd['names'])}, or other containers, dtypes or values than tensors), and one graph"
+                    " takes one form.",
+                    "Call each sub-network Model.graphs names with the same arguments, tensors whose sizes alone change.",
+                )
+            at = [index for index, value in enumerate(first["form"]) if isinstance(value, tuple)]
+            free = [
+                {
+                    axis: torch.export.Dim.DYNAMIC
+                    for axis in range(len(first["form"][index]))
+                    if len({call["form"][index][axis] for call in seen}) > 1
+                }
+                for index in at
+            ]
+            example = next(
+                (
+                    call
+                    for call in seen
+                    if "tensors" in call
+                    and all(
+                        call["form"][index][axis] != 1 for index, axes in zip(at, free, strict=True) for axis in axes
+                    )
+                ),
+                first,
             )
-        first = seen[0]
-        if odd := next(
-            (
-                call
-                for call in seen
-                if any(call[key] != first[key] for key in ("names", "spec", "dtypes"))
-                or not same_form(first["form"], call["form"])
-            ),
-            None,
-        ):
-            raise ConfigError(
-                f"The model's forward calls '{path}' on case '{case}' with arguments of two forms ({', '.join(first['names'])}"
-                f" then {', '.join(odd['names'])}, or other containers, dtypes or values than tensors), and one graph"
-                " takes one form.",
-                "Call each sub-network Model.graphs names with the same arguments, tensors whose sizes alone change.",
+            name = f"{stem}.{path.replace(':', '.')}"
+            _write_onnx(
+                _Called(graph_module(model, path), example).eval(),
+                tuple(example["tensors"]),
+                staging / f"{name}.onnx",
+                [first["names"][index] for index in at],
+                first["outputs"],
+                opset,
+                axes=free,
             )
-        at = [index for index, value in enumerate(first["form"]) if isinstance(value, tuple)]
-        free = [
-            {
-                axis: torch.export.Dim.DYNAMIC
-                for axis in range(len(first["form"][index]))
-                if len({call["form"][index][axis] for call in seen}) > 1
-            }
-            for index in at
-        ]
-        example = next(
-            (
-                call
-                for call in seen
-                if "tensors" in call
-                and all(call["form"][index][axis] != 1 for index, axes in zip(at, free, strict=True) for axis in axes)
-            ),
-            first,
-        )
-        name = f"{stem}.{path.replace(':', '.')}"
-        _write_onnx(
-            _Called(graph_module(model, path), example).eval(),
-            tuple(example["tensors"]),
-            out_dir / f"{name}.onnx",
-            [first["names"][index] for index in at],
-            first["outputs"],
-            opset,
-            axes=free,
-        )
-        graphs[path] = name
+            graphs[path] = name
+        for name in graphs.values():
+            (staging / f"{name}.onnx").replace(owned_destination(out_dir / f"{name}.onnx"))
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
     return graphs
