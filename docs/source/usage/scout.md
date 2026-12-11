@@ -41,9 +41,10 @@ are saved beside the report, and `report.json` holds the same content for a prog
 | `mock` | A heuristic, to try the loop without a model | No |
 
 Images of the case reach a hosted model only when you pass `--allow-cloud-images`. A `--base-url` on this
-machine is local. At any other address the images go to that machine: Scout asks for `--allow-cloud-images`, or
-for `--local-provider` when you know the server is yours. The model does not see the case's name, unless you pass
-`--no-blind`.
+machine is local. At any other address the images go to that machine, and Scout asks for `--allow-cloud-images`
+first. `--local-provider` lifts that check: it declares the server yours, and the images then leave this machine
+without the flag. Pass it only for a server you control and trust. The model does not see the case's name, unless
+you pass `--no-blind`.
 
 ## The three tasks
 
