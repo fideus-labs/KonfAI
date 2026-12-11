@@ -541,6 +541,7 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 .chips button:hover { color: var(--ink); }
 .chips button[aria-pressed="true"] { color: var(--ink); border-color: color-mix(in srgb, var(--k-hue) 60%, var(--line)); background: color-mix(in srgb, var(--k-hue) 14%, transparent); }
 .credit { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
+.credit a { border-bottom: 1px solid var(--line-2); } .credit a:hover { color: var(--ink); }
 .papers ul { display: grid; align-content: space-between; gap: 10px; height: 100%; margin: 0; padding: 0; list-style: none; }
 .papers li + li { padding-top: 12px; border-top: 1px solid var(--line-2); }
 .papers h3 { margin: 4px 0; font-size: var(--k-fs-3); line-height: 1.3; letter-spacing: -0.01em; }
