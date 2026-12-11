@@ -97,7 +97,8 @@ class _AsyncWriter:
     """A background thread owning one output dataset's disk writes, in submission order.
 
     The queue is bounded, so a slow destination back-pressures the loop. The first failure is kept and
-    re-raised at the next submission and at ``close``; later operations drain unexecuted.
+    raised once, at the next submission or at ``close``; every later operation drains unexecuted, raised or not: a
+    sink's close queued behind its failed block would publish the entry without it.
     """
 
     _CAPACITY = 4
@@ -105,6 +106,7 @@ class _AsyncWriter:
     def __init__(self) -> None:
         self._queue: queue.Queue[Callable[[], None] | None] = queue.Queue(maxsize=self._CAPACITY)
         self._error: BaseException | None = None
+        self._raised = False
         self._thread = threading.Thread(target=self._run, name="konfai-writer", daemon=True)
         self._thread.start()
 
@@ -133,9 +135,9 @@ class _AsyncWriter:
         self._raise_pending()
 
     def _raise_pending(self) -> None:
-        if self._error is not None:
-            error, self._error = self._error, None
-            raise error
+        if self._error is not None and not self._raised:
+            self._raised = True
+            raise self._error
 
 
 def _corner_context(shape: list[int]) -> RegionContext:
