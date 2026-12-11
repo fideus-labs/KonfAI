@@ -261,6 +261,58 @@ def test_a_window_of_a_case_and_its_mirrors_are_prepared_once_and_put_back_by_bl
     np.testing.assert_array_equal(sitk.GetArrayFromImage(by_parts), sitk.GetArrayFromImage(reference))
 
 
+def test_a_case_in_one_block_its_final_stages_make_many_times_larger_is_put_back_by_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one-block shortcut is sized on what the way back writes, not on the case it is handed: a padding to three
+    times each side is written by blocks, as a whole write of it would hold it all."""
+    sitk = pytest.importorskip("SimpleITK")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "net.py").write_text(NET)
+    image = sitk.GetImageFromArray(np.random.RandomState(0).rand(8, 16, 16).astype(np.float32))
+    (tmp_path / "Dataset" / "CASE").mkdir(parents=True)
+    sitk.WriteImage(image, str(tmp_path / "Dataset" / "CASE" / "IMAGE.mha"))
+    group = {"transforms": None, "patch_transforms": None, "is_input": True}
+    flips = {"Flip": {"f_prob": [0.5, 0.5, 0.5], "prob": 1}}  # mirrored along the slabs: the case is assembled whole
+    padded = {"Padding": {"padding": [16, 16, 16, 16, 8, 8], "inverse": False}}
+    output = {"dataset_filename": "Dataset:mha", "group": "PRED", "same_as_group": "IMAGE:IMAGE", "reduction": "Mean"}
+    tree = {
+        "Predictor": {
+            "train_name": "PADDED",
+            "Model": {"classpath": "net:Net"},
+            "Dataset": {
+                "dataset_filenames": ["./Dataset:a:mha"],
+                "groups_src": {"IMAGE": {"groups_dest": {"IMAGE": group}}},
+                "Patch": {"patch_size": [8, 16, 16], "overlap": 0},
+                "batch_size": 1,
+                "num_workers": 0,
+                "augmentations": {"DataAugmentation_0": {"data_augmentations": flips, "nb": 3}},
+            },
+            "outputs_dataset": {"Sums": {"OutputDataset": output | {"final_transforms": padded}}},
+        }
+    }
+    blocks: list[int] = []
+    write = OutputDataset._write_stream_block
+
+    def block(self, index, target, values, attribute):
+        blocks.append(values.numel())
+        write(self, index, target, values, attribute)
+
+    monkeypatch.setattr(OutputDataset, "_write_stream_block", block)
+    stored, slab = 2 * 8 * 16 * 16, 1 << 13
+    monkeypatch.setattr(output_module, "SLAB_VOXELS", slab)
+    workspace = api.predict([], tree, quiet=True, overwrite=True)
+    assert stored <= slab and blocks and max(blocks) <= slab and sum(blocks) == 2 * 24 * 48 * 48
+    by_blocks = sitk.GetArrayFromImage(sitk.ReadImage(str(workspace / "Dataset" / "CASE" / "PRED.mha")))
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", "0")
+    monkeypatch.setattr(DatasetManager, "landing", lambda self: None)
+    blocks.clear()
+    workspace = api.predict([], tree, quiet=True, overwrite=True)
+    whole = sitk.GetArrayFromImage(sitk.ReadImage(str(workspace / "Dataset" / "CASE" / "PRED.mha")))
+    assert not blocks
+    np.testing.assert_array_equal(by_blocks, whole)
+
+
 # --------------------------------------------------------------------------------------
 # The gate: slab-parallelism is read from the augmentation's own declarations.
 # --------------------------------------------------------------------------------------

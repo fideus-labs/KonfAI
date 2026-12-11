@@ -1440,7 +1440,13 @@ class OutputDataset(Dataset, NeedDevice):
         self._submit_final_write(index, name, result, attribute)
 
     def _stream_tail(
-        self, index: int, plan: _StreamPlan, buffer: torch.Tensor, attribute: Attribute, spatial: list[int]
+        self,
+        index: int,
+        plan: _StreamPlan,
+        buffer: torch.Tensor,
+        attribute: Attribute,
+        spatial: list[int],
+        whole_in_one_block: bool = False,
     ) -> bool:
         """Stream the tail from the buffer, on the accumulator's ``spatial`` grid, into the sink when its stages are region
         or per-voxel ones and all it waited for is the buffer: whole along the slab axis (the faces grid resampling another
@@ -1448,7 +1454,8 @@ class OutputDataset(Dataset, NeedDevice):
         seeded for that stage alone.
         The tail runs as a region pipe along the first axis it streams along, the slab axis first, and the finalized
         case is never held whole. A later stage wanting a statistic of its own input keeps the tail whole
-        (``_make_pipe_state`` refuses it). Whether it streamed."""
+        (``_make_pipe_state`` refuses it). ``whole_in_one_block``: a tail whose widest grid fits one block is left to
+        the whole write. Whether it streamed."""
         localities = [stage.locality(Attribute(attribute)) for stage in plan.stages[plan.tail_start :]]
         if not localities or localities[0].stat_keys not in (frozenset(), frozenset(RANGE_KEYS)):
             return False
@@ -1477,17 +1484,19 @@ class OutputDataset(Dataset, NeedDevice):
             axis, state = plan.axis, self._make_pipe_state(index, tail, spatial, buffer, seed, whole=True)
         if state is None:
             return False
+        # A slab completes what its rows become through the pipe, which an inverse onto a finer grid makes many times
+        # larger: sized on the pipe's largest grid, in every channel of its widest stage.
+        widest = state.widest * max(int(np.prod(shape)) for shape in state.shapes)
+        if whole_in_one_block and widest <= SLAB_VOXELS:
+            return False
         self._report_once(
             f"tail along {axis}",
             f"streaming: case '{self.names[index]}' streams its tail from the buffer along axis {axis}.",
         )
         self._region_states[index] = state
         stream = cast(SlabRegionStream, state.stream)
-        # A slab completes what its rows become through the pipe, which an inverse onto a finer grid makes many times
-        # larger: sized on the pipe's largest grid, in every channel of its widest stage.
         extent = spatial[axis]
-        per_row = state.widest * max(int(np.prod(shape)) for shape in state.shapes) // extent
-        rows = max(1, SLAB_VOXELS // max(1, per_row))
+        rows = max(1, SLAB_VOXELS // max(1, widest // extent))
         for first in range(0, extent, rows):
             region = slice(first, min(first + rows, extent))
             for target, block in stream.push(region, buffer[(slice(None), *_slab(region, spatial, axis))]):
@@ -1500,11 +1509,9 @@ class OutputDataset(Dataset, NeedDevice):
         """Write a case assembled whole, its copies reduced (on the accumulator's grid, ``spatial``), by the blocks
         its way back makes of it: a window put back in its case, or a map brought onto a finer grid, is many times what the
         accumulator held, whatever kept the case off the slabs (a copy mirrored along them). Whether it did: not a
-        case written in one block, nor a session's, which keeps the case written to compare the next one with."""
+        case whose way back fits one block at its widest, sized on the grids it makes and not the one it is handed, nor
+        a session's, which keeps the case written to compare the next one with."""
         if not self._streaming_enabled or self.revisions is not None:
-            return False
-        written = int(np.prod(dataset.get_dataset_from_index(self.group_dest, index).base_shape[1:]))
-        if written * result.shape[0] <= SLAB_VOXELS:
             return False
         stages = self._way_back(dataset)
         attribute = Attribute(self.attributes[index][0][0])
@@ -1512,7 +1519,8 @@ class OutputDataset(Dataset, NeedDevice):
             drop_native_form(attribute)  # as a whole write does (``_submit_final_write``)
         self._post_prefix_attributes[index] = attribute
         try:
-            streamed = self._stream_tail(index, _StreamPlan(stages, None, 0, to_sink=False), result, attribute, spatial)
+            plan = _StreamPlan(stages, None, 0, to_sink=False)
+            streamed = self._stream_tail(index, plan, result, attribute, spatial, whole_in_one_block=True)
         except BaseException as error:
             with suppress(Exception):
                 self._close_stream(index, error)
