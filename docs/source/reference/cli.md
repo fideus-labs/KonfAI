@@ -182,8 +182,8 @@ to be expected: the same app revision, KonfAI and device, and a seeded run (`Pre
 or `--set`, it replays the same interactions with another app or setting, a benchmark of the two.
 
 A batch `infer` writes the same journal beside its outputs: the app as it ran, then each case as the `Image` of each
-input file, the `Object` of its inputs and the `Prediction` of its outputs. `replay` takes it too, each case on its
-own: one that fails there ends no other.
+input file, the `Object` of its inputs and the `Prediction` of its outputs (of its refusal, for a case the run set
+aside). `replay` takes it too, each case on its own: one that fails there ends no other.
 
 ### Tuning an app without editing it
 
