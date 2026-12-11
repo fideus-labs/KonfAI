@@ -200,7 +200,8 @@ def test_an_app_run_by_reference_and_its_inspection_are_facts_too(tmp_path: Path
     root = workspace(tmp_path)
     run = root / "AppOutputs" / "app_body-1f2e"
     (run / "Body").mkdir(parents=True)
-    (run / "konfai-run.json").write_text('{"app": "Owner/Seg:body"}', encoding="utf-8")
+    session = {"type": "Session", "data": {"app": {"app": "Owner/Seg:body"}}}
+    (run / "konfai-session.jsonl").write_text(json.dumps(session) + "\n", encoding="utf-8")
     (run / "Body" / "Prediction.yml").write_text("Predictor: {}\n", encoding="utf-8")
 
     predicted = state(root, [job("done", kind="infer")])

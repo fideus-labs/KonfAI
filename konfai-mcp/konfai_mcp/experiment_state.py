@@ -440,15 +440,16 @@ def _app_runs(workspace: Path) -> tuple[list[str], list[str]]:
     """The apps this experiment ran by reference, newest first, and the predictions they wrote.
 
     Such a run imports nothing under ``Apps/`` and writes outside ``Predictions/``. What it leaves is its
-    record at the root of its output, and beside the record one folder per run, each holding the
-    ``Prediction.yml`` it resolved."""
+    journal at the root of its output, whose first event (Session) names the app, and beside the journal one
+    folder per run, each holding the ``Prediction.yml`` it resolved."""
     refs: list[str] = []
     runs: list[str] = []
-    records = [(path.stat().st_mtime, path) for path in workspace.glob("**/konfai-run.json")]
+    records = [(path.stat().st_mtime, path) for path in workspace.glob("**/konfai-session.jsonl")]
     for _, record in sorted(records, reverse=True):
         try:
-            ref = json.loads(record.read_text(encoding="utf-8")).get("app")
-        except (OSError, ValueError, AttributeError):
+            with record.open(encoding="utf-8") as events:
+                ref = json.loads(next(events, "null"))["data"]["app"]["app"]
+        except (OSError, ValueError, KeyError, TypeError):
             ref = None
         if isinstance(ref, str) and ref and ref not in refs:
             refs.append(ref)
