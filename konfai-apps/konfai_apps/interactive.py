@@ -1441,6 +1441,8 @@ class Worker:
             answer = ask(stdin, stdout, asked, self.log)
         finally:
             ask(stdin, stdout, event("Image", "remove", f"/images/{image}", {}), self.log)
+            # its journal's copy of each input given as a file: no one replays a worker's, and it lives with the session
+            shutil.rmtree(self.output / "inputs", ignore_errors=True)
         if "refused" in answer:
             raise RuntimeError(f"'{self.app}': {answer['reason']}")
         self.last = self.output / answer["path"].rsplit("/", 1)[1]

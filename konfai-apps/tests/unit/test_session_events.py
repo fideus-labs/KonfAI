@@ -246,6 +246,31 @@ def test_two_output_stores_are_compared_through_their_backend(tmp_path: Path) ->
     assert _compare(a, c) == {"identical": False, "dice": 0.0}
 
 
+def test_a_needed_app_s_worker_keeps_no_copy_of_the_files_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker of an app a session needs lives as long as the session: the copy its journal keeps of each file it
+    is given (``out/inputs``) goes once it has answered."""
+    import collections
+    import types
+
+    import konfai_apps.interactive as interactive
+
+    def ask(stdin: object, stdout: object, sent: dict, log: object) -> dict:
+        if sent["type"] != "Object":
+            return {}
+        (tmp_path / "out" / "inputs").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "out" / "inputs" / "kept.mha").write_bytes(b"a copy")  # as the worker's _keep does
+        return {"path": "/images/i/objects/o/predictions/p", "data": {"outputs": {}}}
+
+    monkeypatch.setattr(interactive, "ask", ask)
+    worker = interactive.Worker.__new__(interactive.Worker)
+    worker.proc, worker.output = types.SimpleNamespace(stdin=None, stdout=None), tmp_path / "out"
+    worker.app, worker.log, worker.last = "needed", collections.deque(), None
+    assert worker.predict(["image.mha", "mask.mha"]) == {}
+    assert not (tmp_path / "out" / "inputs").exists()
+
+
 def test_a_batch_run_journals_its_cases_by_signature_this_run_alone(tmp_path: Path) -> None:
     """A batch infer's journal: each case its Image, Object and Prediction, the files named by their signature (no
     data held); a .fcsv of prompts in clear, landmarks as their file; a case's store (P000.h5) found; an earlier run's
