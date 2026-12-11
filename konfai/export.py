@@ -252,7 +252,7 @@ def _write_onnx(
     :meth:`downsampling_factor`), one size per axis for every input. ``folded``: the dtype konfai hands the
     stages the compiler folds there, refused where they cast floats to integers (:func:`floats_cast_to_integers`).
     ``axes``: for each input, the axes left free beside the others, which the trace must keep free
-    (``Dim.DYNAMIC``)."""
+    (``Dim.DYNAMIC``): a graph that fixes one is refused before it is written."""
     onnx = _require("onnx")
     _require("onnxscript")  # required by the torch dynamo ONNX exporter
     from onnx_ir import serde  # shipped with the dynamo exporter
@@ -287,6 +287,19 @@ def _write_onnx(
             f"The exported graph holds {proto.ByteSize() / 2**30:.2f} GiB, past the 2 GiB one ONNX file holds.",
             "Export a smaller network, or one part of it per head.",
         )
+    if axes and not dynamic:
+        # torch before 2.8 fixes an axis its example holds at 1, ``Dim.DYNAMIC`` or not
+        dims = {value.name: value.type.tensor_type.shape.dim for value in proto.graph.input}
+        if fixed := [
+            f"'{name}' axis {axis}"
+            for name, free in zip(input_names, axes, strict=True)
+            for axis in free
+            if dims[name][axis].HasField("dim_value")
+        ]:
+            raise ConfigError(
+                f"The graph traced for {onnx_path.name} fixes {', '.join(fixed)}, which its calls handed sizes apart.",
+                "Export with torch 2.8 or later, or hand that axis a size other than 1 in one of the calls.",
+            )
     # A folder of its own (another export to the destination stages beside it), the file made as any the user makes.
     staging = Path(tempfile.mkdtemp(prefix=f".{onnx_path.name}.", suffix=".partial", dir=onnx_path.parent))
     staged = staging / onnx_path.name
@@ -959,10 +972,10 @@ def export_to_onnx(
 def captured_calls(model: torch.nn.Module, paths: list[str]) -> Iterator[dict[str, list[dict[str, Any]]]]:
     """The calls of each sub-network ``paths`` names (``Model.graphs``) while the block runs, in order. Each is its
     arguments ``(args, kwargs)`` flattened: ``names``, each leaf by its place (``0``, ``image_embeddings``,
-    ``points.0``), and ``form``, a tensor's shape or the value of any other leaf; the first call keeps its ``spec``,
-    its ``tensors`` on the host and the names of the tensors it answered (``outputs``: ``output``, ``output.0``), whose
-    shapes each call keeps (``answered``). The
-    hooks sit on ``model``'s modules, and on a copy of it made in the block."""
+    ``points.0``), ``form``, a tensor's shape or the value of any other leaf, its tensors' ``dtypes`` and the
+    ``spec`` that rebuilds its containers; a call of a form no call before had keeps its ``tensors`` on the host, the
+    first the names of the tensors it answered (``outputs``: ``output``, ``output.0``), whose shapes each call keeps
+    (``answered``). The hooks sit on ``model``'s modules, and on a copy of it made in the block."""
     from torch.utils._pytree import tree_flatten_with_path, tree_leaves
 
     from konfai.network.network.model import graph_module
@@ -975,22 +988,24 @@ def captured_calls(model: torch.nn.Module, paths: list[str]) -> Iterator[dict[st
     def hook(path: str) -> Callable[..., None]:
         def record(_module: torch.nn.Module, args: tuple, kwargs: dict, output: Any) -> None:
             flat, spec = tree_flatten_with_path((args, kwargs))
+            tensors = [leaf for _, leaf in flat if isinstance(leaf, torch.Tensor)]
             call = {
                 "names": [named(keys[1:]) for keys, _ in flat],
                 "form": [tuple(leaf.shape) if isinstance(leaf, torch.Tensor) else leaf for _, leaf in flat],
+                "dtypes": [leaf.dtype for leaf in tensors],
+                "spec": spec,
                 "answered": [tuple(leaf.shape) for leaf in tree_leaves(output) if isinstance(leaf, torch.Tensor)],
             }
+            # one example of each form: the graph is traced on one whose free axes are not of size 1
+            # ponytail: one copy per form, as many as the case's prompts; keep the forms' sizes alone if that weighs
+            if all(kept["form"] != call["form"] for kept in calls[path] if "tensors" in kept):
+                call["tensors"] = [leaf.detach().cpu() for leaf in tensors]
             if not calls[path]:
-                answered = tree_flatten_with_path(output)[0]
-                call |= {
-                    "spec": spec,
-                    "tensors": [leaf.detach().cpu() for _, leaf in flat if isinstance(leaf, torch.Tensor)],
-                    "outputs": [
-                        f"output.{named(keys)}" if keys else "output"
-                        for keys, leaf in answered
-                        if isinstance(leaf, torch.Tensor)
-                    ],
-                }
+                call["outputs"] = [
+                    f"output.{named(keys)}" if keys else "output"
+                    for keys, leaf in tree_flatten_with_path(output)[0]
+                    if isinstance(leaf, torch.Tensor)
+                ]
             calls[path].append(call)
 
         return record
@@ -1029,9 +1044,12 @@ def export_graphs(
     opset: int = 18,
 ) -> dict[str, str]:
     """Each sub-network of ``model`` the forward called on ``case`` (``calls``, :func:`captured_calls`) as a graph of
-    its own, traced on its first call, ``<stem>.<path>.onnx`` in ``out_dir`` with the ``:`` of the path written ``.``,
-    which no module's name holds. An axis the calls handed sizes apart is left free, which the trace must keep; the
-    others are as traced. Returns each path's graph by its file's stem, the program's name for it."""
+    its own, ``<stem>.<path>.onnx`` in ``out_dir`` with the ``:`` of the path written ``.``, which no module's name
+    holds. The calls must agree on all but their tensors' sizes (names, containers, dtypes, other values). An axis
+    the calls handed sizes apart is left free, which the trace must keep: it is traced on the first call of size
+    other than 1 on each such axis (torch before 2.8 fixes an axis its example holds at 1), and a graph that fixes
+    one anyway is refused. The others are as traced. Returns each path's graph by its file's stem, the program's
+    name for it."""
     from konfai.network.network.model import graph_module
 
     def same_form(first: list[Any], other: list[Any]) -> bool:
@@ -1050,12 +1068,18 @@ def export_graphs(
             )
         first = seen[0]
         if odd := next(
-            (call for call in seen if call["names"] != first["names"] or not same_form(first["form"], call["form"])),
+            (
+                call
+                for call in seen
+                if any(call[key] != first[key] for key in ("names", "spec", "dtypes"))
+                or not same_form(first["form"], call["form"])
+            ),
             None,
         ):
             raise ConfigError(
                 f"The model's forward calls '{path}' on case '{case}' with arguments of two forms ({', '.join(first['names'])}"
-                f" then {', '.join(odd['names'])}, or other values than tensors), and one graph takes one form.",
+                f" then {', '.join(odd['names'])}, or other containers, dtypes or values than tensors), and one graph"
+                " takes one form.",
                 "Call each sub-network Model.graphs names with the same arguments, tensors whose sizes alone change.",
             )
         at = [index for index, value in enumerate(first["form"]) if isinstance(value, tuple)]
@@ -1067,10 +1091,19 @@ def export_graphs(
             }
             for index in at
         ]
+        example = next(
+            (
+                call
+                for call in seen
+                if "tensors" in call
+                and all(call["form"][index][axis] != 1 for index, axes in zip(at, free, strict=True) for axis in axes)
+            ),
+            first,
+        )
         name = f"{stem}.{path.replace(':', '.')}"
         _write_onnx(
-            _Called(graph_module(model, path), first).eval(),
-            tuple(first["tensors"]),
+            _Called(graph_module(model, path), example).eval(),
+            tuple(example["tensors"]),
             out_dir / f"{name}.onnx",
             [first["names"][index] for index in at],
             first["outputs"],
