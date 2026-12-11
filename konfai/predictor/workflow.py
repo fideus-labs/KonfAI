@@ -409,7 +409,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 set_aside = [name for name, _ in predictor.set_aside.values()]
                 unread = list(self.dataset.unreadable[0]) if global_rank == 0 else []
                 if set_aside or unread:
-                    raise CaseReadError.of_prediction(set_aside + unread, len(cases) + len(unread))
+                    raise CaseReadError.of_prediction(set_aside + unread, len(cases) + len(unread), self.records)
                 return
             except torch.cuda.OutOfMemoryError:
                 restarts += 1
@@ -487,7 +487,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         ] + [(name, 0) for name in self.dataset.unreadable[0]]
         set_aside = [name for name, flag in run if not flag]
         if set_aside:
-            raise CaseReadError.of_prediction(set_aside, len(run))
+            raise CaseReadError.of_prediction(set_aside, len(run), self.records)
 
     @property
     def records(self) -> list[Path]:

@@ -2072,7 +2072,7 @@ class KonfAIApp(AbstractKonfAIApp):
                     predictions_dir=result_dir,
                 ).records
             except CaseReadError as error:  # raised once every case it could read is written
-                refused = error
+                refused, records = error, list(error.records)
         self._collect_result(output, tmp_dir, "Predictions")
         refusal = merged_refusal([needs_refused, refused])
         set_aside = refusal.cases if refusal is not None else ()

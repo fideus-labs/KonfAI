@@ -18,6 +18,7 @@
 """Shared exception types used across the KonfAI runtime and datasets."""
 
 from collections.abc import Iterable
+from pathlib import Path
 
 
 class KonfAIWarning(UserWarning):
@@ -75,13 +76,16 @@ class DatasetManagerError(NamedKonfAIError):
 class CaseReadError(DatasetManagerError):
     """Stored entries of one case or more could not be read or decoded: the files are at fault, not the configuration."""
 
-    #: The cases a prediction left without one (:meth:`of_prediction`), among the ``total`` it was given.
+    #: The cases a prediction left without one (:meth:`of_prediction`), among the ``total`` it was given, and the
+    #: records it wrote of its run.
     cases: tuple[str, ...] = ()
     total = 0
+    records: tuple[Path, ...] = ()
 
     @classmethod
-    def of_prediction(cls, set_aside: Iterable[str], total: int) -> "CaseReadError":
-        """The refusal of a prediction that left ``set_aside``, among its ``total`` cases, without a prediction."""
+    def of_prediction(cls, set_aside: Iterable[str], total: int, records: Iterable[Path] = ()) -> "CaseReadError":
+        """The refusal of a prediction that left ``set_aside``, among its ``total`` cases, without a prediction, having
+        written ``records``."""
         names = sorted(set(set_aside))
         if len(names) == total:  # a wrong tree or an unreadable disk more often than a bad file
             error = cls(
@@ -93,7 +97,7 @@ class CaseReadError(DatasetManagerError):
                 f"{len(names)} of {total} case(s) could not be read and have no prediction: {', '.join(names)}.",
                 "The others are written; the warnings say why each case could not be read.",
             )
-        error.cases, error.total = tuple(names), total
+        error.cases, error.total, error.records = tuple(names), total, tuple(records)
         return error
 
 

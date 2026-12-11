@@ -1235,6 +1235,36 @@ def test_a_run_whose_needed_apps_set_every_case_aside_predicts_nothing_and_is_re
     assert raised.value.cases == ("P000",)
 
 
+def test_a_refused_run_journals_the_records_it_wrote(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import konfai.predictor
+
+    from konfai_apps.interactive import JOURNAL, read_journal
+
+    for name in ("a", "b"):
+        _write_volume(tmp_path / f"{name}.mha")
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "Prediction.yml").write_text("Predictor: {train_name: Run}\n")  # as installed
+    record = tmp_path / "Prediction.yml"
+    record.write_text("Predictor: {}\n")
+    app = _app_with_inputs({})
+    app.app_repository.install_inference = lambda *_, **__: []  # type: ignore[attr-defined]
+    app.app_repository.record = lambda _: {}  # type: ignore[attr-defined]
+    monkeypatch.setattr(app, "_run_needs", lambda *_: None)
+    monkeypatch.setattr(app, "_fill_optional_inputs", lambda *_: None)
+    monkeypatch.setattr(app, "_declare_dataset_roots", lambda *_: None)
+
+    def predict(*_, **__):
+        raise CaseReadError.of_prediction(["P001"], 2, [record])
+
+    monkeypatch.setattr(konfai.predictor, "predict", predict)
+
+    with pytest.raises(CaseReadError):
+        app.infer([[tmp_path / "a.mha", tmp_path / "b.mha"]], tmp_path / "Out", tmp_dir=tmp_path / "work", quiet=True)
+
+    predictions = [event for event in read_journal(tmp_path / "Out" / JOURNAL) if event["type"] == "Prediction"]
+    assert set(predictions[0]["data"]["records"]) == {"Prediction.yml"}  # P000's, written before the refusal
+
+
 def test_a_run_and_the_apps_it_needs_are_refused_naming_every_case_they_set_aside() -> None:
     refusal = app_module.merged_refusal(
         [CaseReadError.of_prediction(["P001"], 3), None, CaseReadError.of_prediction(["P002", "P001"], 3)]
