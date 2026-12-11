@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <strong>The medical-imaging AI framework where the config is the experiment.</strong><br>
-  Segment, synthesize and register scans of any size, then check, score and ship the result.
+  <strong>From reproducible methods to autonomous discovery.</strong><br>
+  Medical-imaging AI: one method, built once, then checked, scored, improved and shipped.
 </p>
 
 <p align="center">
@@ -43,9 +43,13 @@
 **KonfAI describes a medical-imaging method in YAML files and runs it.** One file per workflow trains a model,
 predicts with it, scores it or prepares a dataset, for segmentation, synthesis and registration, on images of any
 size. The method is a network KonfAI trains, or an algorithm that needs no training, such as an elastix
-registration. Around that engine: published models you run in one command, 3D Slicer extensions, an assistant in
-your browser, an agent that inspects results, tools for any MCP client, and an open benchmark that scores every
-method the same way.
+registration.
+
+Today a method is usually rewritten at every stage: research code to build it, a viewer to check its results one
+by one, a spreadsheet to compare it with others, a new implementation for each place it runs. KonfAI keeps one
+description of the method, and one record of what ran, from the first stage to the last. Around the engine:
+published models you run in one command, 3D Slicer extensions, an assistant in your browser, an agent that
+inspects results, tools for any MCP client, and an open benchmark that scores every method the same way.
 
 ## Where to start
 
@@ -115,7 +119,7 @@ in MetaImage, NIfTI, NRRD, DICOM, HDF5 or OME-Zarr.
 | Command | File | It does |
 | --- | --- | --- |
 | `konfai TRAIN` | `Config.yml` | Fits the model and keeps its checkpoints (`RESUME` continues it) |
-| `konfai PREDICTION` | `Prediction.yml` | Runs one or several checkpoints and writes the outputs |
+| `konfai PREDICTION` | `Prediction.yml` | Turns inputs into outputs with any method: a checkpoint, an ensemble, or an algorithm with no training |
 | `konfai EVALUATION` | `Evaluation.yml` | Scores the outputs against references, case by case |
 | `konfai TRANSFORM` | `Transform.yml` | Prepares a dataset: reads it, runs a chain on each case, writes the result |
 
@@ -145,8 +149,9 @@ Trainer:
 ```
 
 **Out of core by construction.** Images stay on storage: every workflow reads them as patches and writes its
-result back patch by patch, blending the overlaps. A volume larger than memory is trained on, predicted and
-prepared all the same.
+result back patch by patch, blending the overlaps. Memory follows the patch, not the volume, so a volume larger
+than memory is trained on, predicted and prepared all the same. A stage that needs a whole volume says so before
+the run.
 
 ### Quickstart
 
@@ -204,6 +209,9 @@ See [Adopt from PyTorch or MONAI](https://konfai.readthedocs.io/en/latest/usage/
 
 ## Built on the engine
 
+**You drive, or an agent does.** Every stage runs from the command line, from Python or from 3D Slicer. It runs
+from a conversation too: a chat in KonfAI Studio, or your own AI assistant through KonfAI MCP.
+
 <table>
   <tr>
     <td width="50%"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/studio-viewer.webp" alt="KonfAI Studio: the assistant checks a pelvis CT dataset against a published app on the left; a CT beside its coloured label map on the right." /></td>
@@ -211,7 +219,7 @@ See [Adopt from PyTorch or MONAI](https://konfai.readthedocs.io/en/latest/usage/
   </tr>
   <tr>
     <td><strong>KonfAI Studio</strong>: say what you want; the assistant writes the configs, runs them on your machine and shows the result.</td>
-    <td><strong>KonfAI Scout</strong>: reads one result like a person at a viewer, measures what it suspects and reports where it is wrong.</td>
+    <td><strong>KonfAI Scout</strong>: a score says how good a result is. Scout reads it like a person at a viewer and says where it is wrong, and why.</td>
   </tr>
   <tr>
     <td><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/site/assets/slicer-inference.webp" alt="3D Slicer with the KonfAI Apps panel: IMPACT-Seg has run on a pelvis CT, and its structures are drawn over three slices and in 3D." /></td>
@@ -231,8 +239,13 @@ See [Adopt from PyTorch or MONAI](https://konfai.readthedocs.io/en/latest/usage/
 | **KonfAI MCP** | The whole loop as tools for Claude Code, Codex or any MCP client | `pip install konfai-mcp` |
 | **KonfAI Scout** | Visual inspection of one result, with located defects and their measurements | `pip install konfai-scout` |
 | **FidOpt** | The open benchmark: public datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
+| **KonfAI Edge** | The same apps in a browser tab, on your GPU, with no server | coming |
+| **FidLab** | An agent that improves a method round after round, scored by FidOpt | coming |
 
-## Research at scale
+**Reproducible methods today, autonomous discovery next.** KonfAI, its apps, Studio, MCP, Scout and FidOpt are
+here today. Edge and FidLab are coming.
+
+## Research, from craft to scale
 
 By hand, a method is scored on a benchmark of its own, with metrics of its own, after its settings were tuned to
 that one dataset. The tools around KonfAI take each of the three to scale:
@@ -243,9 +256,10 @@ that one dataset. The tools around KonfAI take each of the three to scale:
 | Metrics of your own | One scoring per task, the same for every method and every case (TRE, Dice, HD95 and folding for a registration) |
 | Settings tuned to one dataset | [**FidLab**](https://fideus-labs.github.io/KonfAI/fidlab.html) (coming): an agent searches across datasets, and a gain counts only if it beats a rerun |
 
-A score that becomes the target stops being a good measure (Goodhart's law). Several metrics, good references and
-many datasets make a score harder to game, and [KonfAI Scout](https://konfai.readthedocs.io/en/latest/usage/scout.html)
-looks at what no metric says.
+**When the score becomes the target**, it stops being a good measure (Goodhart's law): a method developed for a
+metric can win a benchmark and stop being a good method. Four things push back: several metrics read together,
+good ground truth, many datasets, and [KonfAI Scout](https://konfai.readthedocs.io/en/latest/usage/scout.html), which says what the
+metrics do not.
 
 ## Put to the test
 

@@ -15,8 +15,8 @@
 <link rel="icon" href="assets/konfai-logo.png">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://fideus-labs.github.io/KonfAI/">
-<meta property="og:title" content="KonfAI: medical-imaging AI, from the dataset to the browser">
-<meta property="og:description" content="One declarative engine to build a medical-imaging method, and the pieces to inspect it, score it and ship it.">
+<meta property="og:title" content="KonfAI: from reproducible methods to autonomous discovery">
+<meta property="og:description" content="Medical-imaging AI: one method, built once, then checked, scored, improved and shipped.">
 <meta property="og:image" content="https://fideus-labs.github.io/KonfAI/assets/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -39,8 +39,8 @@
 <main>
 <section class="hero home">
   <canvas id="volume" aria-hidden="true"></canvas>
-  <h1>Medical-imaging AI, from the dataset <em>to the browser</em></h1>
-  <p class="lead">Build a method once. Check it, score it against the others, and run it wherever the images are.</p>
+  <h1>From reproducible methods <em>to autonomous discovery</em></h1>
+  <p class="lead">Medical-imaging AI: one method, built once, then checked, scored, improved and shipped.</p>
   <div class="ctas"><a class="k-btn fill" href="#start">Start here</a><a class="k-btn ghost" href="#loop">Follow a method</a></div>
   <nav class="tools" aria-label="The applications">
     <a class="k-card tool hue-edge" href="edge.html" data-edge=""><span class="tag">Soon</span><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Edge</b><p>Run an app in your browser tab.</p><span class="go" data-live="Open KonfAI Edge →">Choose an app →</span></a>
@@ -80,7 +80,7 @@
 <div class="tale wrap" id="tale">
   <span class="thread" aria-hidden="true"><i></i></span>
   <section class="ch hue-engine full" id="data" aria-labelledby="data-t">
-    <div class="tell k-reveal"><span class="k-kicker">Data</span><h2 id="data-t">It starts with an image too large to open</h2><p>So the image stays on storage. A patch is read, predicted and written back. Here 0.50 MiB is in memory at a time, out of a 1.98 GiB volume.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html">Images of any size ↗</a></p></div>
+    <div class="tell k-reveal"><span class="k-kicker">Data</span><h2 id="data-t">It starts with an image too large to open</h2><p>So the image stays on storage. A patch is read, predicted and written back: memory follows the patch, not the volume. Here 0.50 MiB is in memory at a time, out of a 1.98 GiB volume.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html">Images of any size ↗</a></p></div>
     <div class="show k-reveal">
       <div class="viz ooc"><canvas id="ooc" role="img" aria-label="A real 1.98 GiB microscopy volume kept on storage. A window moves across it: only the chunks under it are read, memory holds that one 0.50 MiB patch at full resolution, and each result is written back in its place."></canvas></div>
     </div>
@@ -112,7 +112,7 @@
     </div>
   </section>
   <section class="ch hue-scout" id="inspect" aria-labelledby="inspect-t">
-    <div class="tell k-reveal"><span class="k-kicker">Inspect</span><h2 id="inspect-t">Then someone has to look at the result</h2><p>Scout reads it slice after slice, as a person would, and boxes what is wrong. Here it found two hips with the same name.</p><p class="links"><a class="go" href="scout.html">KonfAI Scout →</a></p></div>
+    <div class="tell k-reveal"><span class="k-kicker">Inspect</span><h2 id="inspect-t">Then someone has to look at the result</h2><p>A score says how good a result is. Scout says where it is wrong: it reads the result slice after slice, as a person would, and boxes what it finds. Here it found two hips with the same name.</p><p class="links"><a class="go" href="scout.html">KonfAI Scout →</a></p></div>
     <div class="show k-reveal">
       <div class="viz look">
         <div role="img" aria-label="One slice of a pelvis CT with a model's segmentation over it. Scout has boxed the right hip, which carries the left hip's label, and the bladder, labelled as a muscle."><img src="assets/scout-hips.webp" alt="" width="700" height="400" loading="lazy" decoding="async"><i style="left: 5.3%; top: 20.8%; width: 36.3%; height: 68.4%"></i><i style="left: 33.5%; top: 8%; width: 27%; height: 44.8%"></i></div>

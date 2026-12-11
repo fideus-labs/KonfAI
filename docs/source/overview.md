@@ -1,33 +1,39 @@
 # The big picture
 
-KonfAI is an engine that runs medical-image deep learning from YAML files, and a family of tools built on
-that engine. This page is the map: what each piece is, how they follow one another, and where its guide is.
+*From reproducible methods to autonomous discovery.*
+
+KonfAI is an engine that describes a medical-imaging method in YAML files and runs it, and a family of tools
+built on that engine. A method is built once, then checked, scored, improved and shipped without being rewritten.
+This page is the map: what each piece is, how they follow one another, and where its guide is.
 
 ## The life of a method
 
 A method goes through the same stages whatever its task: segmentation, synthesis or registration. You drive
-each stage from the command line, from Python, from 3D Slicer, or from a conversation.
+each stage, or an agent does: from the command line, from Python, from 3D Slicer, from a chat in KonfAI Studio, or
+from your own AI assistant through KonfAI MCP.
 
 ```{mermaid}
 flowchart LR
-    D[Data<br/>your images]:::cfg --> B([Build<br/>train and predict]):::cmd
-    B --> S([Score<br/>evaluate]):::cmd
-    S --> I([Inspect<br/>Scout]):::cmd
-    I --> A[Ship<br/>an app]:::out
-    I -. not good enough yet .-> B
+    D[Data<br/>your images]:::cfg --> B([Build<br/>one YAML file]):::cmd
+    B --> R([Run<br/>train and predict]):::cmd
+    R --> I([Inspect<br/>Scout]):::cmd
+    I --> S([Score<br/>evaluate]):::cmd
+    S --> A[Ship<br/>an app]:::out
+    S -. not better yet .-> B
 ```
 
 | Stage | What happens | With | Guide |
 | --- | --- | --- | --- |
 | Data | Your images are read where they are, in their own format. A cohort can be resampled or converted first. | `konfai TRANSFORM` | {doc}`usage/making-data` |
-| Build | One YAML file trains a model, a second one predicts with it. The model can be an algorithm that needs no training, such as a registration engine. | `konfai TRAIN`, `konfai PREDICTION` | {doc}`quickstart` |
+| Build | One YAML file describes the method: its data, and a network to train or an algorithm to run as it is, such as a registration engine. | `Config.yml`, `Prediction.yml` | {doc}`config_guide/index` |
+| Run | `TRAIN` fits a network. `PREDICTION` turns inputs into outputs with any method. | `konfai TRAIN`, `konfai PREDICTION` | {doc}`quickstart` |
+| Inspect | A score says how good a result is. Scout reads one result like a person at a viewer and says where it is wrong. | `konfai-scout inspect` | {doc}`usage/scout` |
 | Score | Predictions are compared with references, case by case. [FidOpt](https://fidopt.io/) scores a method on public datasets, with the same rules for everyone. | `konfai EVALUATION` | {doc}`config_guide/evaluation` |
-| Inspect | An agent reads one result like a person at a viewer and reports where it is wrong. | `konfai-scout inspect` | {doc}`usage/scout` |
+| Improve | Not better yet? Change the method, run it and score it again. FidLab, not released yet, lets an agent do it round after round. | | |
 | Ship | The trained model is packaged once, then run from a terminal, a server or 3D Slicer. | `konfai-apps infer` | {doc}`usage/apps` |
 
-One score on one dataset says little, and a method tuned for a score stops being measured by it. Score several
-metrics on several datasets, which FidOpt does with the same rules for everyone, and let Scout look at what no
-metric says.
+When a score becomes the target, it stops being a good measure. So score several metrics on several datasets,
+which FidOpt does with the same rules for everyone, and let Scout say what the metrics do not.
 
 ## The engine in four ideas
 
@@ -40,7 +46,7 @@ a dataset. Each command reads one YAML file.
 | Command | File | It does |
 | --- | --- | --- |
 | `konfai TRAIN` / `RESUME` | `Config.yml` | Fits the model and keeps its checkpoints |
-| `konfai PREDICTION` | `Prediction.yml` | Runs one or several checkpoints and writes the outputs |
+| `konfai PREDICTION` | `Prediction.yml` | Turns inputs into outputs with any method: a checkpoint, an ensemble, or an algorithm with no training |
 | `konfai EVALUATION` | `Evaluation.yml` | Scores the outputs against references |
 | `konfai TRANSFORM` | `Transform.yml` | Reads a dataset, runs a chain on each case and writes the result |
 
@@ -92,6 +98,8 @@ See {doc}`usage/large-images`.
 | KonfAI Scout | An agent that inspects one result and reports located defects. | {doc}`usage/scout` |
 | 3D Slicer | [SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) runs the apps on the volumes of a scene. | {doc}`usage/apps` |
 | KonfAI Edge | A workflow compiled to run without Python, natively or in a browser. Not released yet. | {doc}`usage/portable` |
+| FidOpt | The open benchmark: public datasets, the same cases and the same scoring for every method. | [fidopt.io](https://fidopt.io/) |
+| FidLab | An agent that improves a method round after round, scored by FidOpt. Not released yet. | |
 
 ## Where to start
 
