@@ -1370,11 +1370,12 @@ class OutputDataset(Dataset, NeedDevice):
     ) -> list[torch.Tensor]:
         """Split an ensemble layer into per-model chunk views and tag the attribute with the layout; a
         layer whose channels do not match the ensemble layout stays whole."""
-        if self._models_apart > 1:
-            number_of_channels_per_model = [layer.shape[0] // self._models_apart] * self._models_apart
-        if number_of_channels_per_model and layer.shape[0] == sum(number_of_channels_per_model):
-            attribute["number_of_channels_per_model_0"] = torch.tensor(number_of_channels_per_model)
-            return list(torch.split(layer, number_of_channels_per_model, dim=0))
+        sizes = number_of_channels_per_model
+        if self._models_apart > 1:  # what an app's per-model Fold left of each; the models' classes stay theirs
+            sizes = [layer.shape[0] // self._models_apart] * self._models_apart
+        if sizes and layer.shape[0] == sum(sizes):
+            attribute["number_of_channels_per_model_0"] = torch.tensor(number_of_channels_per_model or sizes)
+            return list(torch.split(layer, sizes, dim=0))
         return [layer]
 
     def _reduce_copies(self, copies: list[torch.Tensor]) -> torch.Tensor:
