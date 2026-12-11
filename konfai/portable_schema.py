@@ -575,9 +575,17 @@ def program_schema() -> dict[str, Any]:
                 "checkpoints": {"type": "object", "additionalProperties": _STRING},
                 # The app's extension of KonfAI Edge, a WebAssembly module beside the program.
                 "extension": _STRING,
+                # A session's: each input group a case not handed it reads from the outputs the session keeps.
+                "from_output": {"type": "object", "additionalProperties": _STRING},
                 "outputs": _array(
                     _object(
-                        {"program": _ref("program"), "write": _ref("destination"), "stack": _ref("destination")},
+                        {
+                            "program": _ref("program"),
+                            "write": _ref("destination"),
+                            "stack": _ref("destination"),
+                            # A session keeps it for the case's next run and does not return it.
+                            "state": {"const": True},
+                        },
                         ["program", "write"],
                     )
                 ),

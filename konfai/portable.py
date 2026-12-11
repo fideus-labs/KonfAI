@@ -3940,7 +3940,12 @@ def compile_prediction(
     nested app (a ``KonfAIInference`` group a ``Mask`` reads) needs ``nested_exporter``, which resolves that
     app and writes its ONNX: only konfai-apps resolves an app. ``extension`` is the app's extension of KonfAI Edge, the
     WebAssembly module that implements each ``patch_combine`` the config names by a classpath of the app's own; it
-    is copied beside the program."""
+    is copied beside the program.
+
+    What a prediction session keeps from one run to the next is named for a runtime's session: ``from_output``, each
+    input group a case not handed it reads from the session's outputs (``GroupPrediction``'s ``from_output``), and
+    ``state`` on an output the session keeps for the case's next run and does not return. A run outside a session
+    reads those groups and writes those outputs as any other."""
     from konfai.predictor.workflow import Predictor, build_predict
     from konfai.utils.utils import published_checkpoint
 
@@ -4027,6 +4032,11 @@ def compile_prediction(
             "checkpoints": checkpoints_of | {model["id"]: model["checkpoint"] for model in aux.values()},
             "outputs": written,
         }
+        from_output = {
+            group: source.from_output for group, source in predictor.dataset.groups_src.items() if source.from_output
+        }
+        if from_output:
+            prediction["from_output"] = from_output
         # What KonfAI Edge reads the config with in place of the program: the networks and what the compile ran of
         # the app, the model's block found where the build found the model (its config's directory, a link followed).
         networks = networks_of(prediction, exported, resolved, published, declared, root)
@@ -4302,7 +4312,11 @@ def _compile_heads(
             if checkpoint is not None
         }
         destination = _destination(_portable_root(sink.filename), sink.file_format, sink.group)
-        written.append({"program": program, "write": destination} | _stack_write(config, root, head, sink))
+        written.append(
+            {"program": program, "write": destination}
+            | _stack_write(config, root, head, sink)
+            | ({"state": True} if sink.state else {})
+        )
     if shared:
         try:
             models, _files, _ = export_checkpoints(

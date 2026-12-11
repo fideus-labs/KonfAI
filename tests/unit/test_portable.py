@@ -2600,6 +2600,33 @@ def test_several_heads_of_one_network_compile_one_graph_that_gives_each(
     assert [o.name for o in session.get_outputs()] == [o["name"] for o in both["graph"]["outputs"]]
 
 
+def test_a_session_s_kept_outputs_and_the_groups_read_from_them_are_named_in_the_program(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A runtime's session keeps a state output and hands it back as the group that reads it; a run outside a
+    # session reads and writes them as any other. A program that names neither carries neither key.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    import torch
+    from konfai.portable import compile_prediction
+
+    config = _tiny_prediction(tmp_path, monkeypatch, "TinySeg:TinySegNet", "Head:Softmax")
+    from TinySeg import TinySegNet
+
+    torch.save({"Model": TinySegNet().network_states()}, tmp_path / "fold_0.pt")
+    plain = compile_prediction(config, [tmp_path / "fold_0.pt"], tmp_path / "Predictions", tmp_path / "a" / "p.json")
+    assert "from_output" not in plain and "state" not in plain["outputs"][0]
+
+    resolved = json.loads(config.read_text())
+    resolved["Predictor"]["Dataset"]["groups_src"]["LAST"] = {"groups_dest": {}, "from_output": "SEG"}
+    resolved["Predictor"]["outputs_dataset"]["Head:Softmax"]["OutputDataset"]["state"] = True
+    config.write_text(json.dumps(resolved))
+    program = compile_prediction(config, [tmp_path / "fold_0.pt"], tmp_path / "Predictions", tmp_path / "b" / "p.json")
+
+    assert program["from_output"] == {"LAST": "SEG"}
+    assert program["outputs"][0]["state"] is True and program["outputs"][0]["write"]["group"] == "SEG"
+
+
 def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
