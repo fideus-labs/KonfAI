@@ -1473,7 +1473,7 @@ function TuneControls({ session, run, running }: { session: string; run: RunFeed
     setSent(null);
     setNote("Sending…");
     try {
-      const d = await postJson("/api/job/tunables", { session, ...request });
+      const d = await postJson("/api/job/tunables", { session, run: run.run, ...request }); // this run, not a later one
       if (!d.ok) return setNote(d.detail || "Not sent");
       setNote("");
       setSent(d.revision);

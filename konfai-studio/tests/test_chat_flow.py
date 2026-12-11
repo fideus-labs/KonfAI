@@ -196,6 +196,26 @@ def test_a_backend_change_keeps_only_a_model_the_new_backend_lists(
     assert client.post("/api/llm", json={"brain": "openai"}).json()["model"] == ""
 
 
+def test_a_live_request_reaches_only_the_training_the_page_showed(
+    studio: tuple[TestClient, _ScriptedAgent, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request confirmed for a training that ended is not applied to the one that started meanwhile."""
+    client, _, session = studio
+    record_job(session, job_id="job-2", run_name="B", status="running", created_at=2.0)
+    sent: list[dict[str, Any]] = []
+
+    async def control(name: str, tool: str, args: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        sent.append(args)
+        return True, "", {"ok": True, "revision": 1}
+
+    monkeypatch.setattr(bff, "_mcp_json", control)
+    request = {"session": "exp", "stop_after_epoch": True}
+    refused = client.post("/api/job/tunables", json={**request, "run": "A"}).json()
+    assert refused["ok"] is False and "'A'" in refused["detail"] and sent == []
+    assert client.post("/api/job/tunables", json={**request, "run": "B"}).json()["ok"] is True
+    assert sent == [{"job_id": "job-2", "source": "studio-panel", "stop_after_epoch": True}]
+
+
 def test_a_launched_job_is_reported_as_open_not_as_a_result(
     studio: tuple[TestClient, _ScriptedAgent, Path],
 ) -> None:

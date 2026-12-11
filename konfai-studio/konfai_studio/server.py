@@ -123,6 +123,7 @@ class DeleteRun(BaseModel):
 
 class SetTunables(BaseModel):
     session: str = "default"
+    run: str | None = None  # the training the page showed when the request was made
     lr: float | None = None
     it_validation: int | None = None
     stop_after_epoch: bool = False
@@ -1188,12 +1189,15 @@ async def delete_run(req: DeleteRun) -> dict[str, Any]:
     return await _mcp_detail(_sane_session(req.session), "delete_run", {"run_name": req.run_name, "kind": req.kind})
 
 
-def _require_train_job(name: str) -> tuple[str | None, dict[str, Any] | None]:
-    """The active training job's id, or an error payload when there is no running training job."""
+def _require_train_job(name: str, run: str | None = None) -> tuple[str | None, dict[str, Any] | None]:
+    """The active training job's id, or an error payload when there is no running training job, or when it is
+    not the run the request names."""
     job = _latest_job(name)
     job_id = job.get("job_id") if job else None
-    if not job_id or (job or {}).get("kind") != "train":
+    if not job or not job_id or job.get("kind") != "train":
         return None, {"ok": False, "detail": "no running training job"}
+    if run is not None and run != (job.get("run_name") or "train"):
+        return None, {"ok": False, "detail": f"'{run}' is no longer the training under way"}
     return job_id, None
 
 
@@ -1214,10 +1218,10 @@ async def set_tunables(req: SetTunables) -> dict[str, Any]:
     konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request at its
     next poll boundary with a line of its log, which the live feed carries as a ``control`` event."""
     name = _sane_session(req.session)
-    job_id, error = _require_train_job(name)
+    job_id, error = _require_train_job(name, req.run)
     if error is not None:
         return error
-    asked = req.model_dump(exclude={"session"}, exclude_defaults=True)
+    asked = req.model_dump(exclude={"session", "run"}, exclude_defaults=True)
     args = {"job_id": job_id, "source": "studio-panel", **asked}  # the source is kept in the run's record
     ok, text, sent = await _mcp_json(name, "control_training", args)
     # The request's number is what the page matches the trainer's answer to.
