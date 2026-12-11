@@ -249,6 +249,7 @@ class AppService:
         hf_repos = [ref for ref in entries if kinds[ref] == "hf_repo"]
         if include_summary:
             hf_repos += [ref.partition(":")[0] for ref in entries if kinds[ref] == "hf_app"]
+        hf_repos = list(dict.fromkeys(hf_repos))  # two listings of one repository would share its cache
 
         def hf_listing(repo: str) -> list[str] | Exception:
             try:
