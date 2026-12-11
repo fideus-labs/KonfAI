@@ -8,7 +8,7 @@ export function finishedRun(run: string, kind: string): RunFeed {
 }
 
 export function idleStream(runs: RunFeed[] = []): JobStream {
-  return { lines: [], runs, activeRun: "", run: "", status: "", kind: "", metricNonce: 0, doneNonce: 0 };
+  return { lines: [], runs, activeRun: "", run: "", job: "", status: "", kind: "", metricNonce: 0, doneNonce: 0 };
 }
 
 // The test page with one component rendered: `query` is the address's, as a link from outside would give it.

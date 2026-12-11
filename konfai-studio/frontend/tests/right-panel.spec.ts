@@ -109,7 +109,7 @@ test("a live change reads as sent until the trainer answers it, then as what it 
   const run = { ...finishedRun("trial-a", "train"), status: "running", series };
   const mount = (run: object, status = "running") =>
     page.evaluate((stream) => (window as any).__mount("PanelProbe", { stream }), {
-      ...idleStream([run as never]), activeRun: "trial-a train", run: "trial-a", status, kind: "train" });
+      ...idleStream([run as never]), activeRun: "trial-a train", run: "trial-a", job: "job-7", status, kind: "train" });
   await mount(run);
 
   // The value in force is the one the field shows before anything is typed.
@@ -118,7 +118,7 @@ test("a live change reads as sent until the trainer answers it, then as what it 
   await rate.fill("0.0005");
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Sent.");
-  expect(posted).toEqual({ session: "S", run: "trial-a", lr: 0.0005 });
+  expect(posted).toEqual({ session: "S", job: "job-7", lr: 0.0005 });
   await expect(page.locator(".ctl-log li")).toHaveCount(0);
 
   const answer = { revision: 3, source: "studio-panel", it: 240, changes: [{ key: "lr", from: 0.001, to: 0.0005 }],
@@ -133,7 +133,7 @@ test("a live change reads as sent until the trainer answers it, then as what it 
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "End after this epoch" }).click();
   await expect(page.getByRole("status")).toContainText("Sent.");
-  expect(posted).toEqual({ session: "S", run: "trial-a", stop_after_epoch: true });
+  expect(posted).toEqual({ session: "S", job: "job-7", stop_after_epoch: true });
   await mount({ ...run, status: "done", controls: [answer] }, "done");
   await expect(page.getByRole("status")).toHaveText("Not applied: the run ended first");
 });

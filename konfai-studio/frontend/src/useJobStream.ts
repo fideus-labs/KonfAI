@@ -86,6 +86,7 @@ export type JobStream = {
   runs: RunFeed[]; // every run of the experiment, newest first, one tab each
   activeRun: string; // key of the latest job's run (the tab to default to)
   run: string; // latest job's run name, for the header badge
+  job: string; // latest job's id: a RESUME is another job under the same run name
   status: string;
   kind: string;
   metricNonce: number; // bumps the first time a metric arrives
@@ -108,6 +109,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
   const [runs, setRuns] = useState<RunFeed[]>([]);
   const [activeRun, setActiveRun] = useState("");
   const [run, setRun] = useState("");
+  const [job, setJob] = useState("");
   const [status, setStatus] = useState("");
   const [kind, setKind] = useState("");
   const [metricNonce, setMetricNonce] = useState(0);
@@ -123,6 +125,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
     setRuns([]);
     setActiveRun("");
     setRun("");
+    setJob("");
     setStatus("");
     setKind("");
     sawMetric.current = false;
@@ -221,6 +224,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
           activeKeyRef.current = rkey(ev.run || "", ev.kind || "");
           setActiveRun(activeKeyRef.current);
           setRun(ev.run);
+          setJob(ev.job_id || "");
           setKind(ev.kind || "");
           setStatus(ev.status || "running");
           // The console is per-job, and this event also carries later status changes of the SAME job:
@@ -338,5 +342,5 @@ export function useJobStream(session: string, runNonce: number): JobStream {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, runNonce]);
 
-  return { lines, runs, activeRun, run, status, kind, metricNonce, doneNonce };
+  return { lines, runs, activeRun, run, job, status, kind, metricNonce, doneNonce };
 }

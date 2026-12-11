@@ -199,8 +199,10 @@ def test_a_backend_change_keeps_only_a_model_the_new_backend_lists(
 def test_a_live_request_reaches_only_the_training_the_page_showed(
     studio: tuple[TestClient, _ScriptedAgent, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A request confirmed for a training that ended is not applied to the one that started meanwhile."""
+    """A request confirmed for a training that ended is not applied to the one that started meanwhile, a RESUME
+    of the same run included: the page names the job the live feed gave it."""
     client, _, session = studio
+    record_job(session, job_id="job-1", run_name="B", status="done", created_at=1.0)
     record_job(session, job_id="job-2", run_name="B", status="running", created_at=2.0)
     sent: list[dict[str, Any]] = []
 
@@ -210,9 +212,9 @@ def test_a_live_request_reaches_only_the_training_the_page_showed(
 
     monkeypatch.setattr(bff, "_mcp_json", control)
     request = {"session": "exp", "stop_after_epoch": True}
-    refused = client.post("/api/job/tunables", json={**request, "run": "A"}).json()
-    assert refused["ok"] is False and "'A'" in refused["detail"] and sent == []
-    assert client.post("/api/job/tunables", json={**request, "run": "B"}).json()["ok"] is True
+    refused = client.post("/api/job/tunables", json={**request, "job": "job-1"}).json()
+    assert refused["ok"] is False and "no longer" in refused["detail"] and sent == []
+    assert client.post("/api/job/tunables", json={**request, "job": "job-2"}).json()["ok"] is True
     assert sent == [{"job_id": "job-2", "source": "studio-panel", "stop_after_epoch": True}]
 
 

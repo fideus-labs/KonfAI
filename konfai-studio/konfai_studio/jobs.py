@@ -590,6 +590,7 @@ async def live(session: str = Query("default")) -> StreamingResponse:
                     yield _sse(
                         {
                             "type": "job",
+                            "job_id": latest.get("job_id"),  # what a live request of the page names
                             "run": latest.get("run_name") or latest.get("kind") or "job",
                             "kind": _job_kind(latest),
                             "status": status,

@@ -705,6 +705,7 @@ def test_a_status_change_re_announces_the_job_without_wiping_its_console(
 
     assert [event["status"] for event in announcements] == ["running", "error"]
     assert [event["console_reset"] for event in announcements] == [True, False]
+    assert {event["job_id"] for event in announcements} == {"job-1"}  # what a live request of the page names
     # The failed job carries its error and its reading, the cause and the fix, not the raw log alone.
     assert announcements[0]["diagnosis"] is None
     assert announcements[1]["error"] == "[Config] 'Trainer.Dataset' is empty."

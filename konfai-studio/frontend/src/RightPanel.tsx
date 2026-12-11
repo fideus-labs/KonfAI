@@ -1460,7 +1460,7 @@ function controlText(c: Control): string {
 
 // Steering a training while it runs. A request is sent, then answered by the trainer at its next poll: the
 // note says which of the two it is, and what the answer was, so a change is never taken for done before it is.
-function TuneControls({ session, run, running }: { session: string; run: RunFeed; running: boolean }) {
+function TuneControls({ session, job, run, running }: { session: string; job: string; run: RunFeed; running: boolean }) {
   const [lr, setLr] = useState("");
   const [iv, setIv] = useState("");
   const [sent, setSent] = useState<number | null>(null); // the request whose answer the note waits for
@@ -1473,7 +1473,7 @@ function TuneControls({ session, run, running }: { session: string; run: RunFeed
     setSent(null);
     setNote("Sending…");
     try {
-      const d = await postJson("/api/job/tunables", { session, run: run.run, ...request }); // this run, not a later one
+      const d = await postJson("/api/job/tunables", { session, job, ...request }); // this job, not a later one
       if (!d.ok) return setNote(d.detail || "Not sent");
       setNote("");
       setSent(d.revision);
@@ -2006,7 +2006,7 @@ export default function RightPanel({
                     {stage === "validation" ? "Validating…" : validating ? "Requested…" : "Validate now"}
                   </button>
                 )}
-                {isActiveSel && sel.kind === "train" && <TuneControls key={sel.key} session={session} run={sel} running={running} />}
+                {isActiveSel && sel.kind === "train" && <TuneControls key={sel.key} session={session} job={stream.job} run={sel} running={running} />}
                 {/* Stopping is session-scoped (it cancels the job), so it lives once in the panel header. */}
                 {!running && deletable(sel.base) && (
                   <button
