@@ -1039,6 +1039,25 @@ def test_a_bundle_s_graphs_are_all_kept_when_one_of_them_is_refused(tmp_path):
     assert {file.read_bytes() for file in tmp_path.iterdir()} == {b"the bundle's own"}
 
 
+def test_a_bundle_s_graphs_are_all_kept_when_a_later_destination_is_refused(tmp_path, monkeypatch):
+    # The decoder's file shared with another path: the encoder's, checked first, is not replaced either.
+    import konfai.export as export
+    from konfai.utils.errors import ConfigError
+
+    monkeypatch.setattr(export, "_write_onnx", lambda module, examples, path, *_, **__: path.write_bytes(b"new"))
+    model, points = _Decoding(), torch.rand(1, 2, 3)
+    model.encoder = _Doubled()
+    (tmp_path / "model.encoder.onnx").write_bytes(b"the bundle's own")
+    (tmp_path / "elsewhere.onnx").write_bytes(b"another file")
+    (tmp_path / "model.decoder.onnx").hardlink_to(tmp_path / "elsewhere.onnx")
+    with export.captured_calls(model, ["encoder", "decoder"]) as calls:
+        model.encoder(points)
+        model.decoder(points)
+    with pytest.raises(ConfigError, match="shared with another path"):
+        export.export_graphs(model, calls, tmp_path, "model", "CASE")
+    assert (tmp_path / "model.encoder.onnx").read_bytes() == b"the bundle's own"
+
+
 def test_a_sub_network_is_traced_on_a_call_whose_free_axes_are_not_of_size_1(tmp_path, monkeypatch):
     # Torch before 2.8 fixes an axis its example holds at 1: of 1, 2 and 3 points, the graph is traced on 2.
     import konfai.export as export

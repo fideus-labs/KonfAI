@@ -1116,8 +1116,16 @@ def export_graphs(
                 axes=free,
             )
             graphs[path] = name
-        for name in graphs.values():
-            (staging / f"{name}.onnx").replace(owned_destination(out_dir / f"{name}.onnx"))
+        names = list(graphs.values())
+        if len({name.lower() for name in names}) < len(names):  # one file where a file system tells no case apart
+            raise ConfigError(
+                f"Two of the graphs Model.graphs names differ only in case: {', '.join(names)}.",
+                "Name each sub-network so that its path differs from the others' in more than case.",
+            )
+        # every destination checked before the first is replaced: a refusal leaves the bundle as it was
+        targets = [owned_destination(out_dir / f"{name}.onnx") for name in names]
+        for name, target in zip(names, targets, strict=True):
+            (staging / f"{name}.onnx").replace(target)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return graphs
