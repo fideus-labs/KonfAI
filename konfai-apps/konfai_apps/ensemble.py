@@ -73,7 +73,7 @@ def _token(path: Path) -> str:
     return backend if backend != "mha" else format_token(form)
 
 
-def _group(path: Path) -> str:
+def group_of(path: Path) -> str:
     """The group a file or store holds: its name without its form (``InferenceStack`` of ``InferenceStack.ome.zarr``)."""
     form = storage_form(path)
     return path.name.removesuffix(form) if form else path.stem
@@ -81,12 +81,12 @@ def _group(path: Path) -> str:
 
 def is_stack(path: Path) -> bool:
     """Whether ``path`` is an ensemble's stack, in whatever form."""
-    return _group(path) == STACK
+    return group_of(path) == STACK
 
 
 def _entry(path: Path, token: str | None = None) -> tuple[Dataset, str, str]:
     """``path`` (``<root>/<case>/<group>.<ext>``) as the dataset that holds it, its group and its case."""
-    return Dataset(str(path.parent.parent), token or _token(path)), _group(path), path.parent.name
+    return Dataset(str(path.parent.parent), token or _token(path)), group_of(path), path.parent.name
 
 
 def _geometry(header: Attribute) -> np.ndarray | None:
@@ -115,7 +115,7 @@ def members_of(run: Path) -> dict[tuple[str, str, str], tuple[Path, Path]]:
         for path in files:
             if path is stack:
                 continue
-            found[(case_dir.parent.name, case_dir.name, _group(path))] = (path, stack or path)
+            found[(case_dir.parent.name, case_dir.name, group_of(path))] = (path, stack or path)
     return found
 
 

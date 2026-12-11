@@ -824,6 +824,51 @@ def test_a_session_reads_an_input_from_the_output_it_holds_and_shares_one_defaul
     assert "Volume_1" not in session._groups([image], "c") and "Volume_1" in session._groups([image], "d")
 
 
+def test_a_session_s_write_names_its_own_file_and_publishes_before_another_prediction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``write``: the file of its group, never ``seg.v1.mha`` beside it, whatever order the folder lists them in;
+    and the case written and hashed before the session takes another prediction."""
+    import threading
+    import types
+
+    from konfai.utils.dataset import Dataset
+    from konfai_apps import app as app_module
+    from konfai_apps.errors import AppRepositoryError
+
+    values, image = np.ones((1, 2, 3, 4), np.uint8), {"Origin": np.zeros(3), "Spacing": np.ones(3)}
+    image["Direction"] = np.eye(3).ravel()
+    session = app_module.AppSession.__new__(app_module.AppSession)
+    session._core = types.SimpleNamespace(run=lambda held: {case: {"seg": (values, Attribute(image))} for case in held})
+    session._written, session._caller_dir, session.incremental = {"seg": ("Out", "mha")}, str(tmp_path), False
+    session._predicting, session._closed = threading.Lock(), False
+    session._groups = lambda inputs, case: {}  # type: ignore[method-assign]
+    glob = Path.glob
+    monkeypatch.setattr(Path, "glob", lambda self, pattern, **kw: sorted(glob(self, pattern, **kw), reverse=True))
+    (tmp_path / "Out" / "c").mkdir(parents=True)
+    (tmp_path / "Out" / "c" / "seg.v1.mha").write_bytes(b"an older one")
+    assert session.write({"c": []}, Path("."))["c"]["seg"][0] == tmp_path / "Out" / "c" / "seg.mha"
+
+    inside, go, write = threading.Event(), threading.Event(), Dataset.write
+
+    def held(*args: object, **kwargs: object) -> None:
+        if not inside.is_set():
+            inside.set()
+            assert go.wait(10)
+        write(*args, **kwargs)
+
+    monkeypatch.setattr(Dataset, "write", held)
+    first = threading.Thread(target=session.write, args=({"d": []}, Path(".")))
+    first.start()
+    try:
+        assert inside.wait(10)
+        with pytest.raises(AppRepositoryError, match="already predicting"):
+            session.write({"d": []}, Path("."))
+    finally:
+        go.set()
+        first.join(10)
+
+
 def test_a_dense_session_keeps_each_objects_state_under_its_own_case_until_it_goes(tmp_path: Path) -> None:
     """A dense session of an app that keeps a state (``from_output``): each object predicts under a case of its own,
     the same from one prediction to the next; its state goes with it, and every one with its image."""

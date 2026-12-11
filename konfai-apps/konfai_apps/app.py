@@ -1083,21 +1083,33 @@ class AppSession:
         (:func:`konfai_apps.interactive.content_hash`)."""
         from konfai.utils.dataset import Dataset
 
+        from .ensemble import group_of
         from .interactive import content_hash
 
         self._dense("write")
         output = Path(self._caller_dir, output)  # the caller's, not the session's workspace (removed at its end)
-        written: dict[str, dict[str, tuple[Path, str]]] = {case: {} for case in cases}  # a case of states: none
-        for case, groups in self._run(cases).items():
-            for group, (values, attributes) in groups.items():
-                root, file_format = self._written[group]
-                dataset = Dataset(str(Path(output) / root), file_format)
-                dataset.write(group, case, values, attributes)
-                base = Path(output) / root  # <case>/<group>.<ext>, a DICOM <case>/<group>/, an h5 <case>.h5, one store
-                found = [*(base / case).glob(f"{group}.*"), base / case / group, *base.glob(f"{case}.*")]
-                path = next((file for file in found if file.exists()), dataset.path_on_disk)
-                written.setdefault(case, {})[group] = (path, content_hash(values, attributes))
-        return written
+
+        def publish(outputs: dict) -> dict[str, dict[str, tuple[Path, str]]]:
+            written: dict[str, dict[str, tuple[Path, str]]] = {case: {} for case in cases}  # a case of states: none
+            for case, groups in outputs.items():
+                for group, (values, attributes) in groups.items():
+                    root, file_format = self._written[group]
+                    dataset = Dataset(str(Path(output) / root), file_format)
+                    dataset.write(group, case, values, attributes)
+                    # <case>/<group>.<ext>, a DICOM <case>/<group>/, an h5 <case>.h5, one store; named whole, so that
+                    # seg.v1.mha beside it is not seg's
+                    base = Path(output) / root
+                    found = [
+                        *(file for file in (base / case).glob(f"{group}.*") if group_of(file) == group),
+                        base / case / group,
+                        *(file for file in base.glob(f"{case}.*") if group_of(file) == case),
+                    ]
+                    path = next((file for file in found if file.exists()), dataset.path_on_disk)
+                    written.setdefault(case, {})[group] = (path, content_hash(values, attributes))
+            return written
+
+        # published under the run's lock: a second write of the case would put its own data under the hash of this one
+        return self._run(cases, publish)
 
     def update(self, cases: Mapping[str, Sequence[Any]]) -> list:
         """Predict ``cases`` as :meth:`predict` does, in an incremental session (``app.session(incremental=True)``):
@@ -1134,8 +1146,9 @@ class AppSession:
         with self._predicting:
             self._closed = True
 
-    def _run(self, cases: Mapping[str, Sequence[Any]]) -> Any:
-        """Each case's outputs by group: its values and attributes; an incremental session's writes."""
+    def _run(self, cases: Mapping[str, Sequence[Any]], then: Callable[[Any], Any] | None = None) -> Any:
+        """Each case's outputs by group: its values and attributes; an incremental session's writes. ``then`` takes
+        them before another prediction may start."""
         if not self._predicting.acquire(blocking=False):  # before the needed apps and MinimalLog's console
             raise AppRepositoryError("This session is already predicting.", "Predict one set of cases at a time.")
         try:
@@ -1143,7 +1156,8 @@ class AppSession:
                 raise AppRepositoryError("This session is closed.", "Open another with app.session().")
             held = {case: self._groups(inputs, case) for case, inputs in cases.items()}
             with MinimalLog():
-                return self._core.run(held)
+                outputs = self._core.run(held)
+            return outputs if then is None else then(outputs)
         finally:
             self._predicting.release()
 
