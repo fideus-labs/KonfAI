@@ -30,6 +30,7 @@ from konfai.network.network.loaders import build_configured_criterions as build_
 from konfai.network.network.measure import Measure as Measure
 from konfai.network.network.model import Model as Model
 from konfai.network.network.model import ModelLoader as ModelLoader
+from konfai.network.network.model import graph_module as graph_module
 from konfai.network.network.network import MinimalModel as MinimalModel
 from konfai.network.network.network import ModuleArgsDict as ModuleArgsDict
 from konfai.network.network.network import Network as Network
@@ -54,5 +55,6 @@ __all__ = [
     "TargetCriterionsLoader",
     "batched_step",
     "build_configured_criterions",
+    "graph_module",
     "place_graph",
 ]
