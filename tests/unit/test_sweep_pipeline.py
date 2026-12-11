@@ -571,6 +571,53 @@ def test_a_region_the_device_cannot_hold_halves_the_rest_and_the_bytes_stand(
     assert "4 -> 2" in SWEEP_CLOCK.regions_line()
 
 
+def test_on_the_host_a_chain_past_its_limit_halves_and_a_write_past_it_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside ``host_memory_limit`` a host allocation that fails in a region's chain halves the rest as a device's
+    does, the output byte for byte; one that fails in a write belongs to a region before ``current`` and stops the
+    sweep rather than skip it."""
+    from konfai.data.patching.sweep import _WriteBehind
+
+    monkeypatch.setattr("konfai.data.patching.budget.SWEEP_SLAB_ROWS", 4)
+    monkeypatch.setattr("konfai.data.patching.sweep._sweep_pipeline_depth", lambda: 0)
+    monkeypatch.setattr("konfai.utils.vram.host_limited", lambda: 1 << 40)
+    monkeypatch.setattr("konfai.data.patching.budget.host_limited", lambda: 1 << 40)
+    volume = (np.random.default_rng(0).random((1, 14, 10, 8)) * 100).astype(np.float32)
+    source = Dataset(tmp_path / "src", "mha")
+    source.write("CT", "CASE_000", volume, _attributes())
+    heights: list[int] = []
+    apply = DatasetManager._apply_streamed_region
+
+    def failing_once(self, source_, spans, tensor, *args, **kwargs):  # type: ignore[no-untyped-def]
+        heights.append(spans[-1][0].stop - spans[-1][0].start)
+        if heights.count(4) == 2 and heights[-1] == 4:
+            raise MemoryError("Unable to allocate 1.0 GiB for an array (simulated)")
+        return apply(self, source_, spans, tensor, *args, **kwargs)
+
+    monkeypatch.setattr(DatasetManager, "_apply_streamed_region", failing_once)
+    halved = _manager(source, [Clip(min_value=10.0, max_value=90.0), Save(f"{tmp_path / 'halved'}:h5")], tmp_path)
+    assert CaseMaterializer(halved).materialize() is Verdict.STREAM
+    written = Dataset(tmp_path / "halved", "h5").read_data("CT", "CASE_000")[0]
+    np.testing.assert_array_equal(written, np.clip(volume, 10.0, 90.0))
+    assert heights[:3] == [4, 4, 2]
+
+    monkeypatch.setattr(DatasetManager, "_apply_streamed_region", apply)
+    writes: list[int] = []
+    write = _WriteBehind.write
+
+    def failing_write(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        writes.append(1)
+        if len(writes) == 2:
+            raise RuntimeError("[enforce fail at alloc_cpu.cpp:121] DefaultCPUAllocator: can't allocate memory")
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(_WriteBehind, "write", failing_write)
+    stopped = _manager(source, [Clip(min_value=10.0, max_value=90.0), Save(f"{tmp_path / 'stopped'}:h5")], tmp_path)
+    with pytest.raises(RuntimeError, match="can't allocate memory"):
+        CaseMaterializer(stopped).materialize()
+
+
 def test_the_regions_line_counts_the_heights_of_a_cohort() -> None:
     from konfai.utils.clock import SweepClock
 

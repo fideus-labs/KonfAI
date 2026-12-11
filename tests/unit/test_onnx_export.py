@@ -69,7 +69,7 @@ def test_catalog_model_exports_with_parity(yml, tmp_path):
     assert manifest["patch"]["dim"] == int(params.get("dim", 2))
 
     with torch.no_grad():
-        reference = _NamedHead(model, head)(example).numpy()
+        reference = _NamedHead(model, [head])(example).numpy()
     session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     produced = session.run(None, {"input": example.numpy().astype(np.float32)})[0]
 
@@ -91,7 +91,7 @@ def test_explicit_head_overrides_auto_selection(tmp_path):
     head = "UNetBlock_0.Head.Softmax"
     assert head in heads, f"expected full-res head among {heads[-5:]}"
 
-    export_to_onnx(model, tmp_path, example, head, opset=18)
+    export_to_onnx(model, tmp_path, example, [head], opset=18)
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert manifest["output_module"] == head
     assert manifest["patch"]["overlap"] is None
@@ -107,7 +107,7 @@ def test_the_exported_graph_names_no_path_of_the_machine_that_exported_it(tmp_pa
     from konfai.models.python.segmentation.UNet import UNet
 
     model = UNet(dim=2, channels=[1, 8, 16], nb_class=2).eval()
-    export_to_onnx(model, tmp_path, torch.randn(1, 1, 64, 64), "UNetBlock_0.Head.Softmax", opset=18)
+    export_to_onnx(model, tmp_path, torch.randn(1, 1, 64, 64), ["UNetBlock_0.Head.Softmax"], opset=18)
     graph = str(onnx.load(str(tmp_path / "model.onnx")))
     for installed in (konfai, torch):
         assert str(Path(installed.__file__).resolve().parent) not in graph, installed.__name__
@@ -129,10 +129,10 @@ def test_fold_pre_bakes_a_custom_pointwise_op_into_the_graph(tmp_path):
         return torch.clamp(t, -0.5, 0.5) * 2.0 + 1.0
 
     head = select_inference_head(model, example)
-    onnx_path, _ = export_to_onnx(model, tmp_path, example, head, fold_pre=[custom])
+    onnx_path, _ = export_to_onnx(model, tmp_path, example, [head], fold_pre=[custom])
 
     with torch.no_grad():
-        reference = _NamedHead(model, head, fold_pre=[custom])(example).numpy()  # custom -> model head
+        reference = _NamedHead(model, [head], fold_pre=[custom])(example).numpy()  # custom -> model head
     session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
     produced = session.run(None, {"input": example.numpy().astype(np.float32)})[0]
 
@@ -181,7 +181,7 @@ def test_a_python_float_is_a_constant_of_the_graph_s_own_precision(tmp_path, dty
         def named_forward(self, x):
             yield "scaled", x * 0.95
 
-    export_to_onnx(Scale(), tmp_path, torch.rand(1, 1, 8, 8, dtype=dtype), "scaled")
+    export_to_onnx(Scale(), tmp_path, torch.rand(1, 1, 8, 8, dtype=dtype), ["scaled"])
     graph = onnx.load(str(tmp_path / "model.onnx")).graph
     assert [node.op_type for node in graph.node] == ["Mul"]
     [initializer] = [numpy_helper.to_array(tensor) for tensor in graph.initializer]
@@ -201,7 +201,7 @@ def test_a_float16_blend_is_written_at_the_manifest_version_that_carries_it(tmp_
         def named_forward(self, x):
             yield "head", torch.tanh(x)
 
-    _, manifest = export_to_onnx(Head(), tmp_path, torch.randn(1, 1, 16, 16), "head", extra_manifest={"blend": blend})
+    _, manifest = export_to_onnx(Head(), tmp_path, torch.randn(1, 1, 16, 16), ["head"], extra_manifest={"blend": blend})
     assert manifest["konfai_edge_manifest"] == version
 
 
@@ -248,17 +248,89 @@ def test_a_model_exported_whole_keeps_its_axes_free_and_one_that_fixes_them_is_r
             return self.conv(self.conv(x)[:, :1].tanh() * (self.conv(x).argmax(1, keepdim=True) == 1))
 
     example = torch.randn(1, 1, 8, 10, 12)
-    path, manifest = export_to_onnx(_Conv().eval(), tmp_path / "free", example, "head", dynamic=True)
-    assert manifest["patch"]["size"] == [0, 0, 0]
+    path, manifest = export_to_onnx(_Conv().eval(), tmp_path / "free", example, ["head"], dynamic=True)
+    assert manifest["patch"]["size"] == [0, 0, 0] and manifest["free"] == [1, 1, 1]
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     assert session.run(None, {"input": np.zeros((1, 1, 5, 7, 9), np.float32)})[0].shape == (1, 2, 5, 7, 9)
     with pytest.raises(PredictorError, match="answers for the example's shape alone"):
-        export_to_onnx(_Fixed().eval(), tmp_path / "fixed", example, "head", dynamic=True)
+        export_to_onnx(_Fixed().eval(), tmp_path / "fixed", example, ["head"], dynamic=True)
     # Traced on 12 voxels along x, under its floor of 32, which torch takes past.
     with pytest.raises(PredictorError, match=r"at most 31 voxels.*answers for the example's shape alone"):
-        export_to_onnx(Floored().eval(), tmp_path / "floored", example, "head", dynamic=True)
+        export_to_onnx(Floored().eval(), tmp_path / "floored", example, ["head"], dynamic=True)
     # Checked on a smooth input, against the gap at the example's own shape: a hard decision is not a fixed shape.
-    export_to_onnx(Decided().eval(), tmp_path / "decided", example, "head", dynamic=True)
+    export_to_onnx(Decided().eval(), tmp_path / "decided", example, ["head"], dynamic=True)
+
+
+class _Down(_Head):  # an encoder-decoder whose skip connection holds where each axis divides by 2
+    def __init__(self) -> None:
+        super().__init__()
+        self.down = torch.nn.Conv3d(1, 2, 3, stride=2, padding=1)
+        self.up = torch.nn.ConvTranspose3d(2, 1, 2, stride=2)
+
+    def forward(self, x):
+        return torch.cat([x, self.up(self.down(x))], 1)
+
+    def downsampling_factor(self):
+        return [2, 2, 2]
+
+
+def test_a_window_is_left_free_in_the_multiples_its_network_takes(tmp_path):
+    # The graph runs at any window whose axes are multiples of the network's downsampling factor, which the returned
+    # manifest states beside the window it was traced on; one that fixes an axis keeps the window's size.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import export_to_onnx
+
+    example, model = torch.randn(1, 1, 8, 8, 8), _Down().eval()
+    path, manifest = export_to_onnx(model, tmp_path / "free", example, ["head"])
+    assert manifest["patch"]["size"] == [8, 8, 8] and manifest["free"] == [2, 2, 2]
+    assert "free" not in json.loads((tmp_path / "free" / "manifest.json").read_text())
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = torch.randn(1, 1, 6, 10, 12)
+    with torch.no_grad():
+        np.testing.assert_allclose(session.run(None, {"input": x.numpy()})[0], model(x).numpy(), atol=1e-5)
+    _, fixed = export_to_onnx(_Fixed().eval(), tmp_path / "fixed", example, ["head"])
+    assert "free" not in fixed and fixed["patch"]["size"] == [8, 8, 8]
+
+
+class _TwoHeads(torch.nn.Module):  # two heads of the window's extent, and one of half of it
+    def __init__(self) -> None:
+        super().__init__()
+        self.a = torch.nn.Conv3d(1, 2, 3, padding=1)
+        self.b = torch.nn.Conv3d(1, 3, 1)
+
+    def named_forward(self, x):
+        yield "a", self.a(x)
+        yield "b", self.b(x).tanh()
+        yield "low", torch.nn.functional.avg_pool3d(x, 2)
+
+
+def test_several_heads_export_as_one_graph_that_gives_each(tmp_path):
+    # One forward gives every head, each an output of its own, as konfai's prediction takes each of its outputs from one
+    # forward; a head off the window's extent is assembled on no window and is refused by name.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import export_to_onnx
+    from konfai.utils.errors import PredictorError
+
+    model, example = _TwoHeads().eval(), torch.randn(1, 1, 8, 8, 8)
+    path, manifest = export_to_onnx(model, tmp_path / "two", example, ["a", "b"])
+    assert [(o["name"], o["module"], o["channels"]) for o in manifest["outputs"]] == [
+        ("output_0", "a", 2),
+        ("output_1", "b", 3),
+    ]
+    assert manifest["output"]["channels"] == 2 and manifest["output_module"] == ["a", "b"]
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = torch.randn(1, 1, 6, 10, 12)  # another window: each head as torch gives it
+    got = session.run(None, {"input": x.numpy()})
+    with torch.no_grad():
+        want = dict(model.named_forward(x))
+    for value, head in zip(got, ["a", "b"], strict=True):
+        np.testing.assert_allclose(value, want[head].numpy(), atol=1e-5)
+    with pytest.raises(PredictorError, match="extent"):
+        export_to_onnx(model, tmp_path / "low", example, ["a", "low"])
 
 
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):
@@ -271,10 +343,10 @@ def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):
     from konfai.utils.errors import PredictorError
 
     example = torch.randn(1, 1, 8, 10, 12)
-    path, _ = export_to_onnx(_Conv().eval(), tmp_path, example, "head", dynamic=True)
+    path, _ = export_to_onnx(_Conv().eval(), tmp_path, example, ["head"], dynamic=True)
     kept = path.read_bytes()
     with pytest.raises(PredictorError, match="answers for the example's shape alone"):
-        export_to_onnx(_Fixed().eval(), tmp_path, example, "head", dynamic=True)
+        export_to_onnx(_Fixed().eval(), tmp_path, example, ["head"], dynamic=True)
     assert path.read_bytes() == kept and sorted(p.name for p in tmp_path.iterdir()) == ["manifest.json", "model.onnx"]
 
 
@@ -288,7 +360,7 @@ def test_an_export_prints_nothing_a_code_page_cannot_hold(tmp_path, monkeypatch)
     from konfai.export import export_to_onnx
 
     monkeypatch.setattr("sys.stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
-    export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), "head")
+    export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), ["head"])
 
 
 def test_two_exports_to_one_destination_stage_their_graphs_apart(tmp_path, monkeypatch):
@@ -303,11 +375,11 @@ def test_two_exports_to_one_destination_stage_their_graphs_apart(tmp_path, monke
     def checked(*args):
         if not nested:
             nested.append(True)
-            export.export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), "head", dynamic=True)
+            export.export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), ["head"], dynamic=True)
         return check(*args)
 
     monkeypatch.setattr(export, "_check_free_axes", checked)
-    export.export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), "head", dynamic=True)
+    export.export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), ["head"], dynamic=True)
     assert sorted(path.name for path in tmp_path.iterdir()) == ["manifest.json", "model.onnx"]
 
 
@@ -322,7 +394,7 @@ def test_the_check_of_the_free_axes_reads_the_trace_through_no_deprecated_name(t
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), "head", dynamic=True)
+        export_to_onnx(_Conv().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), ["head"], dynamic=True)
     assert not [str(w.message) for w in caught if "var_to_val" in str(w.message)]
 
 
@@ -355,7 +427,7 @@ def test_weights_past_torchs_limit_for_one_file_stay_inline_in_the_one_file_the_
     example = torch.randn(1, 1, 8, 10, 12)
     bundle = tmp_path / "bundle"
     for _ in range(2):
-        export_to_onnx(_Wide().eval(), bundle, example, "head", dynamic=dynamic)
+        export_to_onnx(_Wide().eval(), bundle, example, ["head"], dynamic=dynamic)
     assert sorted(path.name for path in bundle.iterdir()) == ["manifest.json", "model.onnx"]
     graph = onnx.load(str(bundle / "model.onnx"), load_external_data=False)
     assert not [t.name for t in graph.graph.initializer if t.external_data]
@@ -376,11 +448,11 @@ def test_a_graph_past_what_one_onnx_file_holds_is_refused_and_leaves_the_bundle_
     from konfai.utils.errors import PredictorError
 
     example = torch.randn(1, 1, 8, 10, 12)
-    export.export_to_onnx(_Conv().eval(), tmp_path, example, "head")
+    export.export_to_onnx(_Conv().eval(), tmp_path, example, ["head"])
     before = (tmp_path / "model.onnx").read_bytes()
     monkeypatch.setattr(export, "ONE_FILE", 1600)  # between the conv's graph (1297 bytes) and the wider one's (1969)
     with pytest.raises(PredictorError, match="past the 2 GiB one ONNX file holds"):
-        export.export_to_onnx(_Wide().eval(), tmp_path, example, "head")
+        export.export_to_onnx(_Wide().eval(), tmp_path, example, ["head"])
     assert sorted(path.name for path in tmp_path.iterdir()) == ["manifest.json", "model.onnx"]
     assert (tmp_path / "model.onnx").read_bytes() == before
 
@@ -406,8 +478,8 @@ def test_a_nonfinite_value_the_graph_moves_is_refused_and_one_it_keeps_is_not(tm
 
     example = torch.randn(1, 1, 8, 10, 12)
     with pytest.raises(PredictorError, match="nonfinite"):
-        export_to_onnx(Moved().eval(), tmp_path / "moved", example, "head", dynamic=True)
-    export_to_onnx(Kept().eval(), tmp_path / "kept", example, "head", dynamic=True)
+        export_to_onnx(Moved().eval(), tmp_path / "moved", example, ["head"], dynamic=True)
+    export_to_onnx(Kept().eval(), tmp_path / "kept", example, ["head"], dynamic=True)
 
 
 def test_a_graph_off_torch_at_the_example_s_own_shape_is_refused_before_it_sets_the_tolerance(tmp_path):
@@ -428,8 +500,8 @@ def test_a_graph_off_torch_at_the_example_s_own_shape_is_refused_before_it_sets_
             return self.conv(x) * 3000.0
 
     with pytest.raises(PredictorError, match="at the example's own shape"):
-        export_to_onnx(Off().eval(), tmp_path / "off", torch.randn(1, 1, 8, 10, 12), "head", dynamic=True)
-    export_to_onnx(Large().eval(), tmp_path / "large", torch.randn(1, 1, 8, 10, 12), "head", dynamic=True)
+        export_to_onnx(Off().eval(), tmp_path / "off", torch.randn(1, 1, 8, 10, 12), ["head"], dynamic=True)
+    export_to_onnx(Large().eval(), tmp_path / "large", torch.randn(1, 1, 8, 10, 12), ["head"], dynamic=True)
 
 
 def test_a_branch_on_a_free_size_the_example_never_takes_is_refused(tmp_path):
@@ -446,7 +518,7 @@ def test_a_branch_on_a_free_size_the_example_never_takes_is_refused(tmp_path):
             return self.conv(x) if x.shape[-1] >= 8 else self.conv(x) + 1
 
     with pytest.raises(PredictorError, match=r"8 voxels or more.*answers for the example's shape alone"):
-        export_to_onnx(Below().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), "head", dynamic=True)
+        export_to_onnx(Below().eval(), tmp_path, torch.randn(1, 1, 8, 10, 12), ["head"], dynamic=True)
 
 
 def test_a_branch_on_sizes_the_trace_ties_is_refused_where_torch_takes_them_untied(tmp_path):
@@ -463,7 +535,7 @@ def test_a_branch_on_sizes_the_trace_ties_is_refused_where_torch_takes_them_unti
             return self.conv(x) if x.shape[-1] == x.shape[-2] else self.conv(x) + 1
 
     with pytest.raises(PredictorError, match=r"tied.*answers for the example's shape alone"):
-        export_to_onnx(Square().eval(), tmp_path, torch.randn(1, 1, 8, 12, 12), "head", dynamic=True)
+        export_to_onnx(Square().eval(), tmp_path, torch.randn(1, 1, 8, 12, 12), ["head"], dynamic=True)
 
 
 def test_a_branch_on_a_tie_is_refused_on_whichever_tied_axis_torch_takes_moved_alone(tmp_path):
@@ -481,7 +553,7 @@ def test_a_branch_on_a_tie_is_refused_on_whichever_tied_axis_torch_takes_moved_a
 
     examples = (torch.randn(1, 1, 8, 8), torch.randn(1, 1, 8, 8))
     with pytest.raises(PredictorError, match=r"tied.*answers for the example's shape alone"):
-        export_to_onnx(Sliced().eval(), tmp_path, examples, "head", input_group=["A", "B"], dynamic=True)
+        export_to_onnx(Sliced().eval(), tmp_path, examples, ["head"], input_group=["A", "B"], dynamic=True)
 
 
 def test_an_example_of_axes_of_one_voxel_is_no_other_shape_to_check_on(tmp_path):
@@ -497,7 +569,7 @@ def test_an_example_of_axes_of_one_voxel_is_no_other_shape_to_check_on(tmp_path)
             return x.reshape(1, 1, 1, 1) * 2
 
     with pytest.raises(PredictorError, match="torch takes none"):
-        export_to_onnx(One().eval(), tmp_path, torch.randn(1, 1, 1, 1), "head", dynamic=True)
+        export_to_onnx(One().eval(), tmp_path, torch.randn(1, 1, 1, 1), ["head"], dynamic=True)
 
 
 @pytest.mark.parametrize("example", [(1, 1, 8, 12, 12), (1, 1, 8, 16, 8)], ids=["square", "oblong"])
@@ -515,7 +587,7 @@ def test_a_branch_on_the_order_of_two_sizes_is_checked_on_shapes_that_reverse_it
             return self.conv(x) if x.shape[-2] >= x.shape[-1] else self.conv(x) + 1
 
     with pytest.raises(PredictorError, match="answers for the example's shape alone"):
-        export_to_onnx(Tall().eval(), tmp_path, torch.randn(*example), "head", dynamic=True)
+        export_to_onnx(Tall().eval(), tmp_path, torch.randn(*example), ["head"], dynamic=True)
 
 
 def test_the_shapes_a_model_of_many_inputs_is_checked_on_grow_with_the_rank_alone(tmp_path):
@@ -535,7 +607,7 @@ def test_the_shapes_a_model_of_many_inputs_is_checked_on_grow_with_the_rank_alon
             yield "head", inputs[0] + sum(x.mean() for x in inputs[1:])
 
     examples = tuple(torch.randn(1, 1, 8, 8, 8) for _ in range(4))
-    export_to_onnx(Means().eval(), tmp_path, examples, "head", input_group=["A", "B", "C", "D"], dynamic=True)
+    export_to_onnx(Means().eval(), tmp_path, examples, ["head"], input_group=["A", "B", "C", "D"], dynamic=True)
     assert max(seen) <= 4**3 * 8**3, max(seen)
 
 
@@ -558,12 +630,12 @@ def test_a_model_taking_blocks_of_32_voxels_is_checked_on_shapes_it_takes(tmp_pa
         def forward(self, x):
             return x.reshape(1, 1, 64, 64) * 2
 
-    path, _ = export_to_onnx(Blocks().eval(), tmp_path / "blocks", torch.randn(1, 1, 64, 64), "head", dynamic=True)
+    path, _ = export_to_onnx(Blocks().eval(), tmp_path / "blocks", torch.randn(1, 1, 64, 64), ["head"], dynamic=True)
     case = torch.randn(1, 1, 96, 160)
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(None, {"input": case.numpy()})[0]
     np.testing.assert_allclose(got, Blocks()(case).numpy(), atol=1e-6)
     with pytest.raises(PredictorError, match="torch takes none"):
-        export_to_onnx(Exact().eval(), tmp_path / "exact", torch.randn(1, 1, 64, 64), "head", dynamic=True)
+        export_to_onnx(Exact().eval(), tmp_path / "exact", torch.randn(1, 1, 64, 64), ["head"], dynamic=True)
 
 
 def test_a_model_reading_two_groups_at_sizes_it_ties_is_checked_at_sizes_that_keep_the_tie(tmp_path, monkeypatch):
@@ -582,7 +654,7 @@ def test_a_model_reading_two_groups_at_sizes_it_ties_is_checked_at_sizes_that_ke
             yield "head", x + torch.nn.functional.interpolate(y, scale_factor=2)
 
     examples = (torch.randn(1, 1, 64, 64), torch.randn(1, 1, 32, 32))
-    export_to_onnx(Tied().eval(), tmp_path, examples, "head", input_group=["A", "B"], dynamic=True)
+    export_to_onnx(Tied().eval(), tmp_path, examples, ["head"], input_group=["A", "B"], dynamic=True)
     [(sizes, values)] = held
     assert [str(size) for size in sizes[1][2:]] == [str(symbol) for symbol in values] and set(values.values()) == {32}
 
@@ -618,7 +690,7 @@ def test_a_model_on_a_device_is_checked_on_that_device(tmp_path):
     from konfai.export import export_to_onnx
 
     example = torch.randn(1, 1, 8, 10, 12, device="cuda")
-    export_to_onnx(_Conv().cuda().eval(), tmp_path, example, "head", dynamic=True)
+    export_to_onnx(_Conv().cuda().eval(), tmp_path, example, ["head"], dynamic=True)
 
 
 def test_a_cast_of_floats_to_integers_is_found_in_a_branch_of_the_graph(tmp_path):
@@ -787,7 +859,7 @@ def test_export_unknown_head_raises(tmp_path):
 
     model = UNet(dim=2, channels=[1, 8, 16], nb_class=2).eval()
     with pytest.raises(PredictorError):
-        export_to_onnx(model, tmp_path, torch.randn(1, 1, 64, 64), "Does.Not.Exist")
+        export_to_onnx(model, tmp_path, torch.randn(1, 1, 64, 64), ["Does.Not.Exist"])
 
 
 def test_a_model_patch_cutting_the_example_into_several_patches_is_refused(tmp_path):
@@ -882,3 +954,39 @@ def test_a_nested_model_patch_is_refused_only_when_the_head_sees_one_patch(tmp_p
         with torch.no_grad():
             expected = dict(model.named_forward(example))["Post"].numpy()
         np.testing.assert_allclose(produced, expected, atol=1e-5)
+
+
+def test_a_free_graph_is_checked_with_its_normalizations_summed_in_float64():
+    # ONNX Runtime's CPU InstanceNormalization sums a channel in float32: on an offset activation of a million voxels it
+    # lands far from torch, the rewrite the free-axes check runs lands within torch's own rounding, its values named
+    # apart from the graph's own (an input named as its first choice would be).
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import _stable_instance_norms
+    from onnx import TensorProto, helper, numpy_helper
+
+    channels = 2
+    graph = helper.make_graph(
+        [helper.make_node("InstanceNormalization", ["stableflat", "scale", "bias"], ["y"], epsilon=1e-5)],
+        "norm",
+        [helper.make_tensor_value_info("stableflat", TensorProto.FLOAT, [1, channels, None, None, None])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, channels, None, None, None])],
+        [
+            numpy_helper.from_array(np.array([1.5, 0.5], dtype=np.float32), "scale"),
+            numpy_helper.from_array(np.array([0.1, -0.2], dtype=np.float32), "bias"),
+        ],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    x = (np.random.default_rng(0).standard_normal((1, channels, 100, 100, 100)) * 0.01 + 100).astype(np.float32)
+    want = torch.nn.functional.instance_norm(
+        torch.from_numpy(x).double(), weight=torch.tensor([1.5, 0.5]).double(), bias=torch.tensor([0.1, -0.2]).double()
+    ).numpy()
+
+    def off(proto):
+        session = ort.InferenceSession(proto.SerializeToString(), providers=["CPUExecutionProvider"])
+        return float(np.abs(session.run(None, {"stableflat": x})[0] - want).max())
+
+    kernel = off(model)
+    stable = _stable_instance_norms(model)
+    onnx.checker.check_model(stable)
+    assert off(stable) < 1e-3 < kernel

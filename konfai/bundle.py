@@ -193,7 +193,7 @@ def export_bundle(
     root = Path(out)
     (root / "models").mkdir(parents=True, exist_ok=True)
     (root / "configs").mkdir(parents=True, exist_ok=True)
-    wrapped = _NamedHead(model, head).eval()
+    wrapped = _NamedHead(model, [head]).eval()
     with torch.no_grad():
         traced = torch.jit.trace(wrapped, example_input)
         output = wrapped(example_input)

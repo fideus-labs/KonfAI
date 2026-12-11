@@ -50,7 +50,17 @@ with suppress(ImportError):
 from konfai import (
     cuda_visible_devices,
 )
-from konfai.utils.budget import MemoryBudget, available_cpus, node_local_ranks, set_per_rank_budget
+from konfai.utils.budget import (
+    MemoryBudget,
+    available_cpus,
+    format_bytes,
+    host_limited,
+    host_memory_limit,
+    host_out_of_memory,
+    node_local_ranks,
+    per_rank_budget_bytes,
+    set_per_rank_budget,
+)
 from konfai.utils.clock import StartupClock, restart_startup_clock, startup_clock
 from konfai.utils.errors import ConfigError, KonfAIError
 from konfai.utils.runtime.environment import ClusterKwargs, nvml_ready
@@ -316,8 +326,14 @@ class DistributedObject(ABC):
         self._bound_allocator()
         from konfai.utils.dataset.decompressed import run_scope
 
+        # device_count as well: a CUDA runtime that latched before CUDA_VISIBLE_DEVICES was narrowed
+        # keeps is_available() True while the count reads 0.
+        on_cuda = torch.cuda.is_available() and 0 <= local_rank < torch.cuda.device_count()
+        # A rank on the host is held to its budget as a device holds one: past it, an allocation fails and the
+        # rank is refused by name, where the kernel would end it without a word.
+        limit = host_memory_limit(None if on_cuda else per_rank_budget_bytes(), torch.get_num_threads() + itk_threads())
         # The launcher's scope when it has one; a cluster task has none, and scopes its loader workers here.
-        with run_scope(), Log(self.name, global_rank):
+        with run_scope(), Log(self.name, global_rank), limit:
             if nvml_ready():
                 pynvml.nvmlInit()
             if self.run_seed is not None:
@@ -326,14 +342,23 @@ class DistributedObject(ABC):
                 self.manual_seed, self.cudnn_benchmark
             )
             dataloaders = self.rank_dataloaders(global_rank)
-            # device_count as well: a CUDA runtime that latched before CUDA_VISIBLE_DEVICES was narrowed
-            # keeps is_available() True while the count reads 0.
-            if torch.cuda.is_available() and 0 <= local_rank < torch.cuda.device_count():
+            if on_cuda:
                 torch.cuda.set_device(local_rank)
             if global_rank == 0 and self.startup_clock is not None and (startup := self.startup_clock.report()):
                 print(startup)
             try:
                 self.run_process(world_size, global_rank, local_rank, dataloaders)
+            except (RuntimeError, MemoryError) as error:
+                limited = host_limited()
+                if limited is None or not (isinstance(error, torch.cuda.OutOfMemoryError) or host_out_of_memory(error)):
+                    raise
+                raise KonfAIError(
+                    "Runtime",
+                    f"Rank {global_rank} needed more memory than its budget leaves it on the host (the process may map"
+                    f" {format_bytes(limited)}): {(str(error) or type(error).__name__).splitlines()[0]}",
+                    "Free memory on the machine or run on a GPU. A memory_budget declared above what the machine has"
+                    " free lets the kernel's out-of-memory killer end the run instead.",
+                ) from error
             finally:
                 cleanup()
                 if nvml_ready():
@@ -712,6 +737,15 @@ def apply_cpu_thread_budget(world_size: int | None = None) -> None:
         pass
     # Marked applied only once it is: a raise above leaves the next call free to retry.
     _cpu_budget_applied = True
+
+
+def itk_threads() -> int:
+    """The threads ITK starts at every filter (:func:`apply_cpu_thread_budget` sizes them), 0 without SimpleITK."""
+    try:
+        import SimpleITK as sitk
+    except ImportError:
+        return 0
+    return sitk.ProcessObject.GetGlobalDefaultNumberOfThreads()
 
 
 @contextmanager

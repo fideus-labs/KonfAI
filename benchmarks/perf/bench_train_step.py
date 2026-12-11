@@ -75,7 +75,7 @@ def build(
     example = torch.zeros(*shape)
     if isinstance(model, Network):
         head = select_inference_head(model.eval(), example)
-        net = _NamedHead(model, head).to(device).train()
+        net = _NamedHead(model, [head]).to(device).train()
     else:
         head, net = type(model).__name__, model.to(device).train()
     with torch.no_grad():

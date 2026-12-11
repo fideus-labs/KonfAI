@@ -20,6 +20,7 @@
 
 import atexit
 import builtins
+import contextlib
 import os
 import pickle  # nosec B403 - only its error class is named
 import shutil
@@ -42,6 +43,7 @@ from konfai import (
     cuda_visible_devices,
 )
 from konfai.utils import State
+from konfai.utils.budget import host_limit_beside_files
 from konfai.utils.errors import ConfigError, KonfAIError
 
 
@@ -357,21 +359,24 @@ def safe_torch_load(path_or_url: str | Path, map_location: Any, *, mmap: bool = 
         return _load_weights(source, map_location)
     # Windows refuses to replace or delete a mapped file.
     load_options = {"mmap": True} if mmap and sys.platform != "win32" and is_zipfile(source) else {}
-    try:
-        return torch.load(source, map_location=map_location, weights_only=True, **load_options)
-    except Exception:
+
+    # A mapped checkpoint is the file's, read on demand: beside a rank's host limit, not charged to its budget.
+    with host_limit_beside_files(os.path.getsize(source)) if load_options else contextlib.nullcontext():
         try:
-            return torch.load(source, map_location=map_location, weights_only=False, **load_options)  # nosec B614
-        except Exception as exc:
-            # Only what says the bytes are no checkpoint, a pickle that will not load or an archive cut short:
-            # anything else, the memory running out included, is raised as it is.
-            if not (isinstance(exc, pickle.UnpicklingError | EOFError) or _cut_short(source)):
-                raise
-            raise KonfAIError(
-                "Checkpoint",
-                f"'{source}' is not a readable checkpoint: {exc}",
-                "Pass a complete .pt written by a KonfAI run: a truncated copy or another file is refused here.",
-            ) from exc
+            return torch.load(source, map_location=map_location, weights_only=True, **load_options)
+        except Exception:
+            try:
+                return torch.load(source, map_location=map_location, weights_only=False, **load_options)  # nosec B614
+            except Exception as exc:
+                # Only what says the bytes are no checkpoint, a pickle that will not load or an archive cut short:
+                # anything else, the memory running out included, is raised as it is.
+                if not (isinstance(exc, pickle.UnpicklingError | EOFError) or _cut_short(source)):
+                    raise
+                raise KonfAIError(
+                    "Checkpoint",
+                    f"'{source}' is not a readable checkpoint: {exc}",
+                    "Pass a complete .pt written by a KonfAI run: a truncated copy or another file is refused here.",
+                ) from exc
 
 
 def is_interactive_session() -> bool:

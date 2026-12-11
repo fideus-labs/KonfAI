@@ -1277,10 +1277,13 @@ def test_a_fold_is_judged_against_the_share_its_height_was_solved_for(tmp_path: 
     assert TransformPlan.ceiling_for(plan, Verdict.WHOLE_VOLUME) == budget
 
 
-def test_a_region_the_device_cannot_fold_is_folded_again_at_half_the_height(tmp_path: Path) -> None:
+def test_a_region_the_device_cannot_fold_is_folded_again_at_half_the_height(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The fold's answer to an OutOfMemoryError: the same region again at half the height, the rest
     at that height, every row folded once. Driven without a card: the chain device is only read
-    for its type, and the host gets no such signal (the kernel kills)."""
+    for its type. The host gets no such signal (the kernel kills) unless it is held to its budget
+    (``host_memory_limit``), where a failed host allocation halves the region as a device's does."""
     engine = _engine_at(tmp_path, float(1 << 30), 8)
     for manager in engine.managers:
         manager._chain_device = torch.device("cuda")  # read for its type only: no card is touched
@@ -1306,6 +1309,23 @@ def test_a_region_the_device_cannot_fold_is_folded_again_at_half_the_height(tmp_
     host._fold = lambda region: (_ for _ in ()).throw(torch.cuda.OutOfMemoryError("simulated"))  # type: ignore[method-assign]
     with pytest.raises(torch.cuda.OutOfMemoryError):
         list(host._folds([100, 10, 6]))
+
+    monkeypatch.setattr("konfai.utils.vram.host_limited", lambda: 1 << 40)
+    monkeypatch.setattr("konfai.data.patching.budget.host_limited", lambda: 1 << 40)
+    limited = _engine_at(tmp_path / "limited", float(1 << 30), 8)
+    walked.clear()
+    tripped["done"] = False
+
+    def host_fold(region):  # type: ignore[no-untyped-def]
+        if region[0].stop - region[0].start == 8 and not tripped["done"]:
+            tripped["done"] = True
+            raise MemoryError("Unable to allocate 1.0 GiB for an array (simulated)")
+        return fold(region)
+
+    limited._fold = host_fold  # type: ignore[method-assign]
+    limited._open_meter = lambda: HeldMeter(lambda: 1 << 40, 0)  # type: ignore[method-assign]
+    list(limited._folds([100, 10, 6]))
+    assert walked[:3] == [4, 4, 4] and sum(walked) == 100
 
 
 def test_sum_adds_the_members() -> None:

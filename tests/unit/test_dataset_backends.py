@@ -15,6 +15,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -150,6 +151,51 @@ def test_an_out_of_memory_in_a_read_is_not_a_read_error(tmp_path: "Path", monkey
     monkeypatch.setattr(SitkFile, "file_to_data", no_memory)
     with pytest.raises(MemoryError):
         Dataset(str(tmp_path / "Dataset"), "mha").read_data("CT", "CASE_000")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
+@pytest.mark.parametrize("corrupt", [False, True])
+@pytest.mark.parametrize("started_under_it", [False, True])
+def test_an_entry_unreadable_only_under_the_host_limit_is_the_budgets_failure(
+    tmp_path: "Path", monkeypatch: pytest.MonkeyPatch, corrupt: bool, started_under_it: bool
+) -> None:
+    """Under the host's limit a failed allocation can read as a corrupt entry (HDF5's filter failure): read again,
+    once what the failed read allocated is freed, with the limit raised to what the machine has free, never lifted,
+    an entry that reads is the budget's MemoryError, one that fails again stays unreadable. So in a process started
+    under the limit (a loader worker spawned rather than forked), which inherits the limit and not its record."""
+    import resource
+    import weakref
+
+    import numpy as np
+    from konfai.utils import budget
+    from konfai.utils.budget import host_limited, host_memory_limit
+    from konfai.utils.dataset import Dataset
+    from konfai.utils.dataset.sitk_file import SitkFile
+    from konfai.utils.errors import CaseReadError
+
+    pytest.importorskip("SimpleITK")
+    _one_case(tmp_path / "Dataset", "mha")
+    read = SitkFile.file_to_data
+
+    limits, buffers = [], []
+
+    def fails_under_the_limit(self, group, name):
+        limits.append(resource.getrlimit(resource.RLIMIT_DATA)[0])
+        assert all(buffer() is None for buffer in buffers), "the failed read's buffer is still held"
+        if corrupt or limits[-1] == host_limited():
+            data = np.empty(1 << 20, np.uint8)  # what the read allocated before it failed
+            buffers.append(weakref.ref(data))
+            raise OSError("Can't synchronously read data (filter returned failure during read)")
+        return read(self, group, name)
+
+    monkeypatch.setattr(SitkFile, "file_to_data", fails_under_the_limit)
+    dataset = Dataset(str(tmp_path / "Dataset"), "mha")
+    expected = (CaseReadError, "cannot be read") if corrupt else (MemoryError, "reads only past the host's budget")
+    with host_memory_limit(256 << 20), pytest.raises(expected[0], match=expected[1]):
+        if started_under_it:
+            budget._host_limits = None
+        dataset.read_data("CT", "CASE_000")
+    assert len(limits) == 2 and limits[0] < limits[1] != resource.RLIM_INFINITY
 
 
 @pytest.mark.parametrize("file_format", ["mha", "h5", "omezarr", "itktransform"])
