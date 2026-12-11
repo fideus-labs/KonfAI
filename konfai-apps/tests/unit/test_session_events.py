@@ -500,14 +500,18 @@ def _check_said(said: list[dict], folder: Path) -> None:
     import konfai_apps
     from konfai.data.geometry import Grid
 
-    jsonschema = pytest.importorskip("jsonschema")
+    try:
+        import jsonschema
+    except ImportError:  # the schema left unchecked, not what the events say: a skip would drop the test's checks
+        jsonschema = None  # type: ignore[assignment]
     schema = json.loads((Path(konfai_apps.__file__).parent / "session.schema.json").read_text())
     described: dict[str, dict] = {}
     sequences: dict[str, list[int]] = {}
     for message in said:
         if "refused" in message:
             continue
-        jsonschema.validate(message, schema)
+        if jsonschema is not None:
+            jsonschema.validate(message, schema)
         if "sequence" in message["data"]:
             sequences.setdefault(message["data"]["cause"], []).append(message["data"]["sequence"])
         if message["type"] == "OutputDescription":
