@@ -871,6 +871,24 @@ def test_a_session_reads_an_input_from_the_output_it_holds_and_shares_one_defaul
     assert "Volume_1" not in session._groups([image], "c") and "Volume_1" in session._groups([image], "d")
 
 
+def test_a_session_reads_a_transform_file_as_infer_stages_it(tmp_path: Path) -> None:
+    """A transform input (a ``.tfm``, a ``.h5`` no image reader takes) is read through the transform backend, as
+    infer's staging reads it, not refused by the image reader."""
+    from konfai.utils.dataset import Dataset
+    from konfai_apps import app as app_module
+
+    (tmp_path / "P000").mkdir()
+    transform = sitk.Euler3DTransform((1.0, 2.0, 3.0), 0.1, 0.2, 0.3, (4.0, 5.0, 6.0))
+    session = app_module.AppSession.__new__(app_module.AppSession)
+    session._caller_dir, session._level = str(tmp_path), 0
+    for suffix in ("tfm", "h5"):
+        sitk.WriteTransform(transform, str(tmp_path / "P000" / f"Rigid.{suffix}"))
+        staged = Dataset(str(tmp_path), "itktransform").read_data("Rigid", "P000")
+        held = session.image(tmp_path / "P000" / f"Rigid.{suffix}")
+        assert np.array_equal(held.data, staged[0]), suffix
+        (tmp_path / "P000" / f"Rigid.{suffix}").unlink()
+
+
 def test_a_session_s_write_names_its_own_file_and_publishes_before_another_prediction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -998,17 +998,20 @@ def _need_chain(app_id: str) -> list[str]:
 
 
 def read_volume(path: Path, level: int = 0) -> tuple[np.ndarray, Attribute]:
-    """A volume's values and attributes: its file, or its folder (a DICOM series, an OME-Zarr store at pyramid
-    ``level``) through the backend infer stages it for."""
+    """A volume's values and attributes, read through the backend infer stages it for: an image file through
+    SimpleITK, a folder (a DICOM series, an OME-Zarr store at pyramid ``level``) or a transform file (``.tfm``, a
+    ``.h5`` no image reader takes) through its own."""
     from konfai.utils.dataset import image_to_data
+    from konfai.utils.dataset.backend import File
+    from konfai.utils.dataset.staging import entry_backend
+    from konfai.utils.utils import storage_form
 
-    if path.is_dir():
-        from konfai.utils.dataset.backend import File
-        from konfai.utils.dataset.staging import entry_backend
-
-        with File(str(path.parent), True, entry_backend(path), level) as volume:
-            return volume.file_to_data("", path.name)
-    return image_to_data(sitk.ReadImage(str(path)))
+    backend = entry_backend(path)
+    if backend == "mha":
+        return image_to_data(sitk.ReadImage(str(path)))
+    name = path.name if path.is_dir() else path.name.removesuffix(storage_form(path))  # a file: the backend's form
+    with File(str(path.parent), True, backend, level) as volume:
+        return volume.file_to_data("", name)
 
 
 class AppSession:
