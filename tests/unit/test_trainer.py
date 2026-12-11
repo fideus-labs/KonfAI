@@ -32,6 +32,7 @@ from konfai.metric.schedulers import PolyLRScheduler
 from konfai.network.network import Network
 from konfai.trainer import EarlyStopping, EarlyStoppingBase, Trainer, _Trainer
 from konfai.utils.errors import ConfigError, TrainerError
+from konfai.utils.live_control import parse_answer
 from konfai.utils.runtime import State
 from torch import nn
 from torch.optim.swa_utils import AveragedModel
@@ -719,6 +720,57 @@ def test_apply_tunables_clamps_it_validation_to_at_least_one(tmp_path: Path, mon
     trainer._apply_tunables({"it_validation": 0})
 
     assert trainer.it_validation == 1  # a 0 interval would ZeroDivisionError the loop's modulo check
+
+
+def test_a_live_request_is_answered_in_the_log_applied_refused_or_unchanged(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
+    trainer.it = 40
+
+    trainer._live_control.revision = 1
+    sent = ["studio-panel", "2026-12-06T16:21:27+01:00"]
+    trainer._apply_live_tunables({"it_validation": 5, "source": sent})
+    # A value that cannot be one changes nothing, the other key of its request included.
+    trainer._live_control.revision = 2
+    trainer._apply_live_tunables({"lr": 0, "it_validation": 9})
+    trainer._live_control.revision = 3
+    trainer._apply_live_tunables({"stop_after_epoch": True})  # the only epoch is already the last
+
+    told = [parse_answer(line) for line in capsys.readouterr().out.splitlines()]
+    assert [(t["revision"], t["source"], t["sent"], t["changes"], t["refused"]) for t in told] == [
+        (1, *sent, [{"key": "it_validation", "from": 1, "to": 5}], None),
+        (2, None, None, [], "lr must be positive, not 0.0"),
+        (3, None, None, [], None),  # nothing to change
+    ]
+    assert trainer.it_validation == 5
+    # The record names the request that caused the change and who sent it.
+    assert trainer._interventions == [
+        {"it": 40, "key": "it_validation", "from": 1, "to": 5, "revision": 1, "source": sent}
+    ]
+
+
+def test_a_live_stop_ends_the_run_at_the_end_of_the_epoch_under_way(tmp_path: Path, monkeypatch) -> None:
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
+    dataset = SimpleNamespace(load=lambda *_: None, reset_augmentation=lambda *_: None)
+    trainer.dataloader_training = cast(Any, SimpleNamespace(dataset=dataset))
+    trainer.epochs = 5
+    epochs: list[int] = []
+
+    def train() -> None:
+        epochs.append(trainer.epoch)
+        if trainer.epoch == 1:
+            trainer._apply_live_tunables({"stop_after_epoch": True})
+        trainer._epoch_complete = True
+
+    monkeypatch.setattr(trainer, "train", train)
+    monkeypatch.setattr(trainer, "_save_epoch_boundary", lambda: epochs.append(-1))
+
+    trainer.run()
+
+    assert epochs == [0, -1, 1, -1]  # the epoch it was asked in ends on its own boundary save
+    assert not trainer.early_stopping.is_stopped()  # a RESUME goes on from there
+    assert trainer._interventions == [{"it": 0, "key": "epochs", "from": 5, "to": 2, "revision": 0}]
 
 
 def test_resume_with_override_restarts_polylr_from_value() -> None:

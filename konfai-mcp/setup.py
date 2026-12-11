@@ -81,9 +81,9 @@ setup(
     install_requires=[
         _sibling("konfai", _version),
         _sibling("konfai-apps", _version),
-        # 4: the tool fields the tests read (input_schema, read_only_hint); stateless
-        # streamable HTTP (MCP spec rev 2025-03-26) has been there since 2.10.2.
-        "fastmcp>=4",
+        # 4.2: the Skills extension (SEP-2640) the served skill rides on; 4 already gave the tool fields
+        # the tests read (input_schema, read_only_hint).
+        "fastmcp>=4.2",
         "ruamel.yaml",
         # 2.0, as konfai declares it: konfai_apps.bundle reads np._core and np.dtypes.
         "numpy>=2",

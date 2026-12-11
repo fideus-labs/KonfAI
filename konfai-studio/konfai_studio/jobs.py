@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
 import os
 import time
 from collections import Counter
@@ -19,8 +18,15 @@ from typing import Any, NamedTuple
 
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
+from konfai.utils.live_control import parse_answer
 from konfai_mcp.experiment_state import job_diagnosis
-from konfai_mcp.live_parse import parse_host_stats, parse_live_metric_line, parse_live_progress, progress_label
+from konfai_mcp.live_parse import (
+    parse_host_stats,
+    parse_live_metric_line,
+    parse_live_progress,
+    progress_label,
+)
+from konfai_mcp.server_support import finite
 
 from .paths import _sane_session, _session_dir, _session_jobs_dir
 
@@ -54,24 +60,9 @@ _RUN_ROOT_KIND = {
 _APP_RUN_KIND = {"infer": "prediction", "evaluate": "evaluation", "finetune": "train"}
 
 
-def _finite(value: Any) -> Any:
-    """The same value, with non-finite floats replaced by null.
-
-    A metric can be NaN for ordinary reasons: a Dice against an empty prediction is 0/0, and a diverged
-    loss is inf. ``json.dumps`` spells those ``NaN`` / ``Infinity``, which JSON does not define and
-    ``JSON.parse`` refuses: the browser throws on that frame and loses every frame behind it, so one NaN
-    took the whole live feed down. Null is what the value actually is: absent."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {key: _finite(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_finite(item) for item in value]
-    return value
-
-
 def _sse(event: dict[str, Any]) -> str:
-    return f"data: {json.dumps(_finite(event))}\n\n"
+    """A frame of the live feed. ``JSON.parse`` refuses a NaN, and the browser loses every frame behind it."""
+    return f"data: {json.dumps(finite(event))}\n\n"
 
 
 def _all_jobs(session: str) -> list[dict[str, Any]]:
@@ -245,6 +236,14 @@ def _tail_start(path: Path, backfill: int = _LOG_BACKFILL) -> int:
         return handle.tell() if partial.endswith(b"\n") else size
 
 
+def _written_ms(path: Path) -> int | None:
+    """When ``path`` was last written, in milliseconds since the epoch; None once it is gone."""
+    try:
+        return int(path.stat().st_mtime * 1000)
+    except OSError:
+        return None
+
+
 def _tail_lines(path: Path, pos: int, buf: str, limit: int = _TICK_BYTES) -> tuple[list[str], int, str]:
     """Complete new lines appended to ``path`` since byte ``pos``, at most ``limit`` bytes of them per
     call (the rest waits for the next pass). ``buf`` carries an incomplete trailing line between reads
@@ -309,8 +308,15 @@ def _discover_run_logs(job: dict[str, Any]) -> list[tuple[Path, str, str]]:
 
 def _runtime_events(line: str, run: str, kind: str, step: int) -> tuple[list[dict[str, Any]], int]:
     """The structured SSE events for one runtime-log line, tagged with its run + kind: a ``metric``
-    (per-model values + learning rate + host memory/CPU), or a ``progress`` for a metric-less phase
-    (caching, plain inference). Returns (events, new step). The step is a per-run counter."""
+    (per-model values + learning rate + host memory/CPU), a ``progress`` for a metric-less phase
+    (caching, plain inference), or a ``control`` for the trainer's answer to a live request. Returns
+    (events, new step). The step is a per-run counter."""
+    told = parse_answer(line)
+    if told is not None:
+        event = {"type": "control", "run": run, "kind": kind, **told}
+        with suppress(TypeError, ValueError):  # a change is dated by its request, when the line says it
+            event["at"] = int(datetime.fromisoformat(told["sent"]).timestamp() * 1000)
+        return [event], step
     entry = parse_live_metric_line(line)
     if entry is not None:
         step += 1
@@ -584,6 +590,7 @@ async def live(session: str = Query("default")) -> StreamingResponse:
                     yield _sse(
                         {
                             "type": "job",
+                            "job_id": latest.get("job_id"),  # what a live request of the page names
                             "run": latest.get("run_name") or latest.get("kind") or "job",
                             "kind": _job_kind(latest),
                             "status": status,
@@ -660,10 +667,13 @@ async def live(session: str = Query("default")) -> StreamingResponse:
                 old_pos = feed["pos"]
                 lines, feed["pos"], feed["buf"] = _tail_lines(feed["path"], old_pos, feed["buf"], limit=limit)
                 remaining_bytes -= feed["pos"] - old_pos if feed["pos"] >= old_pos else limit
+                # A value is dated by its log's last write, not by the clock of the page that reads it: a run
+                # opened after it ended shows when it ran. An event that says its own time keeps it.
+                written = _written_ms(feed["path"]) if lines else None
                 for line in lines:
                     events, feed["step"] = _runtime_events(line, feed["run"], feed["kind"], feed["step"])
                     for event in events:
-                        yield _sse(event)
+                        yield _sse(event if written is None else {"at": written, **event})
             await asyncio.sleep(0.6)
 
     return StreamingResponse(gen(), media_type="text/event-stream")

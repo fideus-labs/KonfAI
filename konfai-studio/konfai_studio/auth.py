@@ -26,7 +26,15 @@ from pydantic import BaseModel
 _COOKIE_NAME = "ks_session"
 # The app shell + login surface are reachable without a session; everything else needs one.
 _PUBLIC_PATHS = frozenset(
-    {"/", "/index.html", "/api/auth", "/api/login", "/api/health", "/konfai-logo.png", "/favicon.ico"}
+    {
+        "/",
+        "/index.html",
+        "/api/auth",
+        "/api/login",
+        "/api/health",
+        "/konfai-logo.png",
+        "/favicon.ico",
+    }
 )
 _LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 

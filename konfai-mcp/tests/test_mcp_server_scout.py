@@ -87,6 +87,12 @@ def test_an_inspection_runs_as_a_job_and_its_report_reads_back(
     )
     assert report["observations"][0]["views"] and report["views"] and "px_to_mm" not in report["views"][0]
     assert Path(report["report_md"]).exists() and report["case"]["labels"] == {"1": "sphere", "2": "cube"}
+    # the report an agent reads names what it would look up; tile maps, hashes and requests stay in report.json
+    assert report["case"]["inputs"]["image"] == str(case.inputs["image"])
+    assert "extra" not in report["views"][0] and report["views"][0]["path"] and report["views"][0]["plane"]
+    assert all("values" in m and "request" not in m for m in report["measurements"])
+    stored = json.loads(Path(report["report_json"]).read_text())
+    assert len(json.dumps(report)) < len(json.dumps(stored)) / 2 and "extra" in stored["views"][0]
     with pytest.raises(ToolError, match="read_scout_report"):
         _call(server, "read_scout_report", name="nope")
     with pytest.raises(ToolError):
@@ -121,10 +127,16 @@ FAKE_FIDOPT = """#!/usr/bin/env python3
 import json, sys
 from pathlib import Path
 args = sys.argv[1:]
-if args[:1] == ["table"]:
+if args[:2] == ["table", "NOPE"]:
+    sys.exit("usage: fidopt table [DATASET ...]\\nfidopt table: error: no dataset 'NOPE': fidopt datasets lists them")
+elif args[:1] == ["table"]:
     print(json.dumps({args[1]: [{"method": "identity", "machine": "none", "dice": 0.5}]}))
+elif args[1] == "broken":
+    sys.exit("broken: no run.sh")
 else:
     Path("fidopt_called.json").write_text(json.dumps(args))
+    print("\\r 50%|#####     | 1/2\\r100%|##########| 2/2")
+    print("deeds, 3D: error in mm as written 0.07\\nOK")
 """
 
 FAKE_CORPUS = """
@@ -177,32 +189,48 @@ def test_fidopt_is_read_through_its_own_code_and_run_only_when_allowed(
     datasets = _call(server, "fidopt_catalog")
     assert isinstance(datasets, dict) and [d["name"] for d in datasets["datasets"]] == ["AMOS_CTCT", "WAWTACE"]
     assert datasets["datasets"][0]["cases"] == 2 and datasets["datasets"][1]["task"] == "segmentation"
+    assert datasets["method_names"] == {"registration": ["deeds"]}  # two tasks in play: names are enough
     only = _call(server, "fidopt_catalog", task="segmentation")
-    assert isinstance(only, dict) and [d["name"] for d in only["datasets"]] == ["WAWTACE"]
+    assert isinstance(only, dict) and [d["name"] for d in only["datasets"]] == ["WAWTACE"] and only["methods"] == []
+    methods = _call(server, "fidopt_catalog", task="registration")["methods"]
+    assert methods[0]["name"] == "deeds" and methods[0]["variants"] == ["v2"] and methods[0]["summary"] == "discrete"
     described = _call(server, "fidopt_catalog", dataset="AMOS_CTCT")
     assert (
         isinstance(described, dict)
         and described["dataset"]["anatomy"] == "abdomen"
         and described["dataset"]["task"] == "registration"
+        and described["dataset"]["cases"] == ["a", "b"]
     )
-    methods = _call(server, "fidopt_catalog")
-    assert (
-        isinstance(methods, dict)
-        and methods["methods"][0]["name"] == "deeds"
-        and methods["methods"][0]["variants"] == ["v2"]
-    )
+    # a catalogue too long to read is counted, not listed, and a descriptor's long lists are cut
+    monkeypatch.setattr(server, "_FIDOPT_LISTED", 1)
+    overview = _call(server, "fidopt_catalog")
+    assert isinstance(overview, dict) and "datasets" not in overview and overview["matching"] == 2
+    assert overview["tasks"] == {
+        "registration": {"datasets": 1, "anatomies": {"abdomen": 1}, "methods": ["deeds"]},
+        "segmentation": {"datasets": 1, "anatomies": {"liver": 1}, "methods": []},
+    }
+    assert "datasets" in _call(server, "fidopt_catalog", anatomy="LIVER")
+    assert server._head({"cases": list(range(40))}, limit=3) == {"cases": [0, 1, 2, "... 37 more"]}
     table = _call(server, "fidopt_table", dataset="AMOS_CTCT")
     assert isinstance(table, dict) and table["table"]["AMOS_CTCT"][0]["method"] == "identity"
+    with pytest.raises(ToolError, match=r"tool 'fidopt_table': fidopt table: error: no dataset.*fidopt_catalog"):
+        _call(server, "fidopt_table", dataset="NOPE")  # the cause, and the tool that lists them here
     with pytest.raises(ToolError, match="not allowed"):
         _call(server, "fidopt_run", operation="run", method="deeds", dataset="AMOS_CTCT")
     with pytest.raises(ToolError):
         _call(server, "fidopt_catalog", dataset="../x")
+    with pytest.raises(ToolError, match="not a method"):
+        _call(server, "fidopt_run", operation="check", method="identity")
     payload = _call(
         server, "fidopt_run", operation="check", method="deeds", dataset="AMOS_CTCT", cases=["a"], scout="mock"
     )
     assert isinstance(payload, dict) and payload["kind"] == "fidopt"
     done = _wait(server, payload["job_id"])
     assert done["status"] == "done", done
+    # FidOpt's verdict comes with the status: no progress bar, and no second call to read the log
+    assert done["outputs"]["report"] == ["deeds, 3D: error in mm as written 0.07", "OK"]
+    failed = _wait(server, _call(server, "fidopt_run", operation="check", method="broken")["job_id"])
+    assert failed["status"] == "error" and failed["outputs"]["report"] == ["broken: no run.sh"]
     called = json.loads(
         (Path(os.environ["KONFAI_MCP_WORKSPACES_ROOT"]) / "sessions" / "default" / "fidopt_called.json").read_text()
     )
@@ -224,6 +252,39 @@ def test_the_adapter_says_when_fidopt_is_not_there(tmp_path: Path, monkeypatch: 
     assert adapter.allowed == ("check",)
     with pytest.raises(ValueError, match="KONFAI_MCP_FIDOPT"):
         adapter.list_datasets()
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_scouts_own_model_holds_the_gpu_it_is_given(
+    tmp_path: Path, load_mcp_server: Callable[[], ModuleType], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from konfai_mcp.runner import run_scout_inspection_api
+    from konfai_scout.synthetic import segmentation_case
+
+    case, _ = segmentation_case(tmp_path / "seg")
+    server = load_mcp_server()
+    inputs = {role: str(path) for role, path in case.inputs.items()}
+    with pytest.raises(ToolError, match="24 GB"):
+        _call(server, "run_scout_inspection", task="segmentation", inputs=inputs, provider="scout")
+    monkeypatch.setenv("PATH", str(tmp_path))  # no vLLM on it: refused before a job starts
+    with pytest.raises(ToolError, match="uv tool install vllm"):
+        _call(server, "run_scout_inspection", task="segmentation", inputs=inputs, provider="scout", gpu=[0])
+    (tmp_path / "vllm").write_text("#!/bin/sh\n")
+    (tmp_path / "vllm").chmod(0o755)
+    spec = server.SCOUT_SERVICE.prepare_inspection(task="segmentation", inputs=inputs, provider="scout", gpu=[1, 0])
+    assert spec["kwargs"]["gpu"] == [1] and "devices" not in spec  # the job registers the GPU, not the CPU
+    assert json.loads(Path(spec["kwargs"]["config"]).read_text())["provider"] == "scout"
+    seen: list[str | None] = []
+    done = SimpleNamespace(error=None, summary=dict)
+    fake = SimpleNamespace(
+        InspectionCase=SimpleNamespace(load=str),
+        ScoutConfig=SimpleNamespace(load=str),
+        inspect=lambda *_: seen.append(os.environ.get("CUDA_VISIBLE_DEVICES")) or done,
+    )
+    monkeypatch.setitem(sys.modules, "konfai_scout", fake)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    run_scout_inspection_api(case="c", config="k", output="o", gpu=[1])
+    assert seen == ["1"] and os.environ["CUDA_VISIBLE_DEVICES"] == "0,1"
 
 
 def test_a_failed_inspection_fails_its_job(monkeypatch: pytest.MonkeyPatch) -> None:

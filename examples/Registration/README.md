@@ -1,35 +1,29 @@
 # Registration Example
 
-This example provides a **simple deformable image registration baseline** for KonfAI.
+This example trains a small deformable registration baseline and measures how much of a known
+deformation it recovers. It shows how KonfAI wires a two-input model and scores its warped output
+against a reference.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/fideus-labs/KonfAI/blob/main/examples/Registration/Registration_demo.ipynb)
 
-**Fastest way to run it:** open `Registration_demo.ipynb` and run every cell. It builds the dataset,
+**To run it**, open `Registration_demo.ipynb` and run every cell. It builds the dataset,
 trains, predicts, evaluates and plots the before/after, in about 3 minutes on a GPU.
 
-It is intentionally small and self-contained, and is meant to be:
-
-- easy to read
-- easy to adapt
-- easy to use as a first registration template
-
-The current baseline uses:
+The baseline uses:
 
 - the built-in diffeomorphic `VoxelMorph` model (`konfai/models/python/registration/`)
 - a 2D slice-wise setup
 - patch-based training
 - an `MSE` image-similarity loss during training
 - `MAE` / `MSE` evaluation, comparing the registered image against the fixed image
-- **real pelvis CT slices**, prepared by `make_dataset.py` from the public demo subset
+- real pelvis CT slices, prepared by `make_dataset.py` from the public demo subset
 
-The task is deliberately transparent: each `MOVING` image is its `FIXED` slice pushed through a
-**known** smooth displacement field, so the registered `MOVED` image can be checked numerically
-against `FIXED`. The anatomy is real; the deformation is the part we choose, which is what makes the
-check exact.
+Each `MOVING` image is its `FIXED` slice pushed through a known smooth displacement field, so you
+can check the registered `MOVED` image numerically against `FIXED`.
 
-> For registration between **two different patients**, a genuine anatomical difference with no
-> ground-truth field at all, scored by propagating one patient's reference labels, see
-> [`examples/ImpactReg`](https://github.com/fideus-labs/KonfAI/tree/main/examples/ImpactReg).
+To register two different patients, where there is no ground-truth field and the score comes from
+propagating one patient's reference labels, see
+[`examples/ImpactReg`](https://github.com/fideus-labs/KonfAI/tree/main/examples/ImpactReg).
 
 ## What you will find in this folder
 
@@ -51,29 +45,26 @@ examples/Registration/
 
 ## How the model is wired
 
-`VoxelMorph` takes **two inputs** and the order of the input groups is load-bearing:
+`VoxelMorph` takes two inputs, and the order of the input groups matters:
 
 - the first `is_input` group (`FIXED`) is branch `0`
 - the second `is_input` group (`MOVING`) is branch `1`
 
-Internally it concatenates the two images, runs a small UNet, predicts a **diffeomorphic
-deformation field**, and warps `MOVING` with it. The warped image is exposed by the module
-`MovingImageResample`, which is:
+The model predicts a diffeomorphic deformation field and warps `MOVING` with it. The module
+`MovingImageResample` exposes the warped image, which is:
 
-- the target of the training loss (`MovingImageResample` vs `FIXED`)
+- the output the training loss compares with `FIXED`
 - the model output saved at prediction time (as the `MOVED` group)
 
 ### Model form: Python by necessity
 
-The Segmentation example ships its UNet in both a YAML and a Python form; `VoxelMorph`,
-by contrast, is a **built-in Python model with no YAML twin**. Its scaling-and-squaring
-integration of the velocity field and its spatial-transformer warp are a custom `forward`,
-which the declarative YAML builder (a feed-forward `add_module` graph over curated block
-types) cannot express. Custom-`forward` models (registration warps, diffusion samplers,
-adversarial loops) stay in Python; standard feed-forward graphs can be YAML.
+The Segmentation example ships its UNet in both a YAML and a Python form. `VoxelMorph` is a
+built-in Python model with no YAML form: its velocity-field integration and its warp need a custom
+`forward`, which the YAML model builder cannot express. A model with a custom `forward` stays in
+Python; a standard feed-forward graph can be YAML.
 
-> This example is slice-wise (`dim: 2`); `VoxelMorph` also registers volumes with `dim: 3` and a
-> three-axis `shape`. Keep `shape` equal to the spatial size of the training patch, `(Y, X)` here.
+This example is slice-wise (`dim: 2`). `VoxelMorph` also registers volumes with `dim: 3` and a
+three-axis `shape`. Keep `shape` equal to the spatial size of the training patch, `(Y, X)` here.
 
 ## Dataset
 
@@ -81,9 +72,9 @@ adversarial loops) stay in Python; standard feed-forward graphs can be YAML.
 (`VBoussot/konfai-demo`, cached by the Hub after the first run), windows them to `[0, 1]`, and crops
 each to `256x256` around the body.
 
-It reads and writes `.mha` through SimpleITK (the `itk` extra), fetches the CT with `huggingface_hub` and
-applies the displacement field with `scipy`; the base install carries none of the three. `../..[itk]`
-installs KonfAI from this checkout, so the package and the example are the same revision.
+The script needs SimpleITK (the `itk` extra), `huggingface_hub` and `scipy`, which the base install
+does not include. `../..[itk]` installs KonfAI from this checkout, so the package and the example are
+at the same revision.
 
 Run all commands from this directory:
 
@@ -110,8 +101,8 @@ examples/Registration/
 - `FIXED`: the CT slice as acquired
 - `MOVING`: the same slice pushed through a known smooth field of up to `AMPLITUDE` voxels (default 8)
 
-The crop size is also the `shape` `VoxelMorph` is built with and the training patch size, so change one
-and you change all three, in both `Config.yml` and `Prediction.yml`. A mismatch surfaces as a
+The crop size is also the `shape` `VoxelMorph` is built with and the training patch size. If you
+change one, change all three, in both `Config.yml` and `Prediction.yml`. A mismatch shows up as a
 `state_dict` load error at PREDICTION, not as a configuration error.
 
 ## Quick start
@@ -125,19 +116,16 @@ run every command from this directory:
 konfai TRAIN -y --gpu 0 --config Config.yml
 ```
 
-If you do not have a GPU available, use `--cpu 1` instead of `--gpu 0`.
+Without a GPU, use `--cpu 1` instead of `--gpu 0`.
 
-It trains 400 epochs (`StepLR` with `step_size: 150` to match) and holds out 25% of the 30 cases for
-validation. This creates:
-
-- `Checkpoints/REG_BASELINE/`
-- `Statistics/REG_BASELINE/`
+The run trains 400 epochs (`StepLR` with `step_size: 150` to match) and holds out 25% of the 30 cases
+for validation. It creates `Checkpoints/REG_BASELINE/` and `Statistics/REG_BASELINE/`.
 
 ### 2. Predict
 
-Checkpoints are named after the moment they were written, and this example keeps only the best one, so
-a glob on the date resolves to exactly one file (`resume_latest.pt` beside it is a training continuation,
-not a model to predict with):
+A checkpoint is named after the moment it was written, and this example keeps only the best one, so
+a glob on the date matches exactly one file. `resume_latest.pt` beside it is a training continuation,
+not a model to predict with.
 
 ```bash
 konfai PREDICTION -y --gpu 0 --config Prediction.yml --models Checkpoints/REG_BASELINE/[0-9]*.pt
@@ -156,8 +144,7 @@ This creates `Evaluations/REG_BASELINE/Metric_TRAIN.json`.
 
 ## Reading the metrics
 
-`Evaluation.yml` computes two comparisons against `FIXED` so the improvement is visible in a single
-JSON file:
+`Evaluation.yml` compares both images with `FIXED`, so a single JSON file shows the improvement:
 
 - `MOVING:FIXED:MAE` / `MOVING:FIXED:MSE`: the error **before** registration (baseline)
 - `MOVED:FIXED:MAE` / `MOVED:FIXED:MSE`: the error **after** registration
@@ -170,23 +157,13 @@ A successful run shows the `MOVED` error clearly below the `MOVING` error. On th
 | MAE    | ~0.069                       | ~0.031                     |
 | MSE    | ~0.017                       | ~0.0038                    |
 
-So a little over 2x on MAE and 4x on MSE. Real anatomy is a much harder target than a synthetic
-phantom, and 400 epochs over 22 training slices is a demo, not a trained model; raise `epochs` and
-add cases before reading anything into the numbers.
-
-## Why training uses MSE here
-
-This example optimizes only an image-similarity term (`MSE`) on purpose:
-
-- the diffeomorphic velocity-field integration in `VoxelMorph` already regularizes the deformation
-- keeping a single similarity loss makes the example easy to read and stable to train
-
-For real deformable registration you will usually add a **smoothness regularizer** on the
-deformation field (and often switch the similarity term to normalized cross-correlation).
+That is a little over 2x on MAE and 4x on MSE. 400 epochs over 22 training slices is a demo, not a
+trained model: raise `epochs` and add cases before you read anything into the numbers.
 
 ## What to adapt first
 
-For a real project, you will usually want to update:
+The training loss is a single `MSE` image-similarity term. For your own project, you will usually
+change:
 
 1. `dataset_filenames`
 2. `train_name`
@@ -195,11 +172,3 @@ For a real project, you will usually want to update:
 5. batch size
 6. preprocessing transforms (normalization for real intensities)
 7. the similarity loss and, ideally, a deformation-field regularizer
-
-## Recommended usage
-
-Use this example when you want to:
-
-- bootstrap a new registration experiment quickly
-- understand the minimal KonfAI structure for image registration
-- see how a two-input model is wired and how its warped output is scored against a reference

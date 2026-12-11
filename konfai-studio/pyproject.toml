@@ -14,8 +14,8 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 
 [project.optional-dependencies]
-anthropic = ["anthropic>=0.66"]  # Claude API with a metered key / OAuth token
-openai = ["openai>=1.40"]  # OpenAI-compatible local servers (vLLM / Ollama / LM Studio)
+anthropic = ["anthropic>=0.77"]  # Claude API with a metered key / OAuth token
+openai = ["openai>=1.58"]  # OpenAI-compatible local servers (vLLM / Ollama / LM Studio)
 
 [project.scripts]
 konfai-studio = "konfai_studio.cli:main"

@@ -1,8 +1,11 @@
 # Package and fine-tune an app
 
-An app holds the configuration, checkpoints and any custom code needed to run a
-workflow. Install `konfai-apps` as described in {doc}`apps`. Start with the completed {doc}`CPU quickstart <../quickstart>` and stay
-in its `konfai-first-run` directory.
+This guide packages the quickstart model as an app, checks it, publishes it on
+Hugging Face and fine-tunes it. An app holds the configuration, checkpoints and any
+custom code needed to run a workflow.
+
+Install `konfai-apps` as described in {doc}`apps`. Start with the completed
+{doc}`CPU quickstart <../quickstart>` and stay in its `konfai-first-run` directory.
 
 ## Package the quickstart
 
@@ -67,13 +70,17 @@ konfai-apps bundle CT_SEG \
 The result is `dist/CT_SEG/`. Each checkpoint is written as a `.safetensors` file
 holding the model weights only: the optimizer state and the training counters stay in
 the run's `.pt`. An app still reads the `.pt` weights of an older bundle, and takes the
-`.safetensors` when both are there. The quickstart uses the shipped YAML model, so there
-is no custom Python file to include. For your own model, add `--model-py Model.py`.
-Use `--support-file DESTINATION=SOURCE` with `--support-root` for helper files. A helper
-file cannot end in `.pt` or `.safetensors`: an app reserves those for its models.
-Where the bundle holds no `requirements.txt` (passed with `--requirements`, a
-support file, or one it keeps), the command drafts one from the imports of its
-`Model.py`: check it before distributing the app.
+`.safetensors` when both are there.
+
+The quickstart uses the shipped YAML model, so there is no custom Python file to
+include. For your own model:
+
+- Add `--model-py Model.py`.
+- Use `--support-file DESTINATION=SOURCE` with `--support-root` for helper files. A
+  helper file cannot end in `.pt` or `.safetensors`: an app reserves those for its models.
+- Where the bundle holds no `requirements.txt` (passed with `--requirements`, a
+  support file, or one it keeps), the command drafts one from the imports of its
+  `Model.py`. Check it before distributing the app.
 
 ## Check the packaged result
 
@@ -94,31 +101,77 @@ Log in once with `hf auth login`, using a token that can write, then:
 konfai-apps publish ./dist/CT_SEG your-name/my-apps
 ```
 
+Every file of the folder is uploaded, whatever a `.gitignore` says: remove anything
+private first.
+
 The command first loads the folder as an app: an `app.json` that does not load, or a
-missing checkpoint, stops it before anything is sent. It creates the repository when
-needed, private with `--private`, uploads the folder as `CT_SEG/`, removing there
-the files an earlier publish left that the folder no longer holds, and sets
-`library_name: konfai` in the repository's model card. Hugging Face then shows the
-KonfAI library on the model page, with the commands to list and run its apps. Every file
-of the folder is uploaded, whatever a `.gitignore` says: remove anything private first.
+missing checkpoint, stops it before anything is sent. Then it:
+
+- creates the repository when needed, private with `--private`;
+- uploads the folder as `CT_SEG/`, and removes there the files an earlier publish left
+  that the folder no longer holds;
+- sets `library_name: konfai` in the repository's model card. Hugging Face then shows
+  the KonfAI library on the model page, with the commands to list and run its apps.
+
 Anyone who can read the repository runs it with
 `konfai-apps infer your-name/my-apps@main:CT_SEG -i ./Dataset/CASE_000/CT.mha`.
-
-An app can ship `Prediction_uncertainty.yml` alongside `Prediction.yml` when recording uncertainty needs a
-different prediction pipeline. `konfai-apps infer -uncertainty` uses that file when available. An explicit
-`--prediction-file` with a different filename takes precedence. `Uncertainty.yml` reads the resulting
-inference stack.
 `@main` reads what you just published even where the repository carries a release tag,
 and `--force-update` fetches it again over an earlier download.
 
-An app can read another app's output. Declare it in `app.json` as `"needs": {"body": "CT_BODY_SEG"}`:
-before it predicts, the app runs the needed app on the same inputs (as many as that app declares) and
-stages its output for each case as the group `body`, beside `Volume_0`. A stage of the config then reads it,
-for example `Crop: {source: body, labels: [10, 11], margin_mm: 20}`. A bare name is a sibling of the app (the
-same folder, or the same Hugging Face repository); `repo_id:app_name` or a path names any other.
+## How it appears
 
-`--set NAME=VALUE` reaches the model's parameters by name. To expose another key of the prediction config, such as
-an argument of a transform stage, map a name to its dotted path from the config root in `app.json`:
+The [Apps page](https://fideus-labs.github.io/KonfAI/apps.html), KonfAI Edge and KonfAI Studio draw a card from the
+files of the repository. No app is written in them, so yours looks like the others as soon as it is published.
+
+```{figure} ../_static/apps/contract.webp
+:alt: The files of VBoussot/ImpactSynth beside the card drawn from them. Numbers link each file or key to what it shows.
+:width: 100%
+
+A repository is a card, and each app folder in it is a button.
+```
+
+| On the card | Comes from | Without it |
+| --- | --- | --- |
+| The picture | `preview.webp` (or `.png`) in the app folder | The app's name, in colours |
+| The other side of the light | `preview_input.webp` (or `.png`) | The same picture, in grey |
+| The sentence | `short_description` in `app.json` | Required |
+| The kind | `task` in `app.json`: `segmentation`, `synthesis` or `registration` | "App" |
+| The scans it reads | `display_name` of the inputs, such as `Image (CT or MR)` | The tags of the repository |
+| Evaluation, uncertainty | An `Evaluation.yml`, an `Uncertainty.yml` in the app folder | Not offered |
+| The title and the line under it | `title` and `short_description` at the top of the repository's `README.md` | The repository's name |
+
+**One picture or two.** A segmentation needs one: its structures show in colour on one side of the light, and in grey
+on the other. A synthesis needs two, the result and what it started from, framed the same way. A registration needs
+two as well: the moving image once moved, with a grid the field bends, and the fixed image.
+
+**A good picture** is a real result on a transparent ground, 800 pixels high or so, with no text and no margin. One
+more than twice as wide as it is high, such as a whole body lying down, gets a wide card and passes under the light.
+Use a scan you may publish, and credit it in the `README.md`.
+
+The page lists the public repositories whose card declares `library_name: konfai`, which `konfai-apps publish` sets.
+A search finds an app by its words, the scans it reads and the structures its `terminology` names.
+
+**Retire an app.** Set `"legacy": true` in its `app.json` and publish it again. The app stays on Hugging Face and still
+runs by its reference, and the page, Studio, 3D Slicer and `konfai-apps list` no longer show it. Say in its
+`short_description` what replaces it.
+
+## Extend the app
+
+**Uncertainty.** An app can ship `Prediction_uncertainty.yml` alongside `Prediction.yml` when recording
+uncertainty needs a different prediction pipeline. `konfai-apps infer -uncertainty` uses that file when available.
+An explicit `--prediction-file` with a different filename takes precedence. `Uncertainty.yml` reads the resulting
+inference stack.
+
+**Another app's output.** To have the app read another app's output, declare it in `app.json` as
+`"needs": {"body": "CT_BODY_SEG"}`. Before it predicts, the app runs the needed app on the same inputs (as many
+as that app declares) and stages its output for each case as the group `body`, beside `Volume_0`. A stage of the
+config then reads it, for example `Crop: {source: body, labels: [10, 11], margin_mm: 20}`. A bare name is a
+sibling of the app (the same folder, or the same Hugging Face repository); `repo_id:app_name` or a path names
+any other.
+
+**Parameters.** `--set NAME=VALUE` reaches the model's parameters by name. To expose another key of the
+prediction config, such as an argument of a transform stage, map a name to its dotted path from the config root in
+`app.json`:
 `"parameters": {"crop_shape": "Predictor.Dataset.groups_src.Volume_0.groups_dest.Volume.transforms.model:CentreCrop.shape"}`.
 `konfai-apps show` and a UI's parameters dialog then list `crop_shape` with its value and the constraints the
 stage's types declare, and `--set crop_shape=[160,192,160]` writes that key. A name the model already takes, or a

@@ -42,6 +42,11 @@ _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 _FIDOPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@/-]{0,99}")
 
 
+#: What ``read_scout_report`` keeps of a view and of a measurement.
+_VIEW_KEYS = ("id", "kind", "plane", "index", "position_mm", "box_mm", "mode", "path")
+_MEASUREMENT_KEYS = ("id", "kind", "reference", "box_measured", "values", "error")
+
+
 class ScoutService:
     """Inspections under the session's ``Scout/`` folder."""
 
@@ -60,16 +65,26 @@ class ScoutService:
         labels: dict[str, str] | None = None,
         evaluation: list[str] | None = None,
         notes: str = "",
+        gpu: list[int] | None = None,
         **options: Any,
     ) -> dict[str, Any]:
         """The job spec of one inspection: the case and config JSON written, the privacy gate passed. ``options``
-        are ``ScoutConfig`` fields; the ``Budget`` ones (``max_*``) go to its budget."""
+        are ``ScoutConfig`` fields; the ``Budget`` ones (``max_*``) go to its budget. ``gpu`` is where Scout's own
+        model is served (provider ``scout``); no other provider holds one."""
         try:
             from konfai_scout.case import CaseError, InspectionCase
             from konfai_scout.config import Budget, ScoutConfig
             from konfai_scout.providers import ProviderError, check_privacy
+            from konfai_scout.providers.scout import require_vllm
         except ImportError as exc:
             raise ValueError("KonfAI Scout is not installed beside this server: pip install konfai-scout") from exc
+        own_model = options.get("provider") == "scout"
+        served_on = (gpu or [])[:1] if own_model else []  # its server starts on the first one
+        if own_model and not served_on:
+            raise ValueError(
+                "KonfAI Scout's own model takes a GPU of 24 GB and this inspection is given none: name it "
+                "(gpu=[0]), or have another provider inspect."
+            )
         run_name = self.workspace_layout.sanitize_name(
             name or f"{task}_{Path(next(iter(inputs.values()), 'case')).stem}"
         )
@@ -92,6 +107,8 @@ class ScoutService:
             budget = {key: options.pop(key) for key in tuple(options) if key in budget_keys}
             config = ScoutConfig(budget=Budget(**budget), **options)
             check_privacy(config)
+            if own_model:
+                require_vllm()  # refused here: the job could only fail
         except (CaseError, ProviderError, ValueError) as exc:
             raise ValueError(str(exc)) from exc
         output = self.root() / run_name
@@ -112,9 +129,15 @@ class ScoutService:
                 "--out",
                 str(output),
             ],
-            "kwargs": {"case": str(output / "case.json"), "config": str(output / "config.json"), "output": str(output)},
+            "kwargs": {
+                "case": str(output / "case.json"),
+                "config": str(output / "config.json"),
+                "output": str(output),
+                # a model behind an API or a server of its own holds no GPU here: the job reserves cpu, where
+                # KonfAI Eval measures
+                "gpu": served_on,
+            },
             "output": str(output),
-            "devices": ["cpu"],  # the model is an API or its own server, and KonfAI Eval measures with cpu=1
         }
 
     def list_reports(self) -> list[dict[str, Any]]:
@@ -156,16 +179,23 @@ class ScoutService:
         if not path.is_file():
             raise ValueError(f"No report named {name!r} in this session (read_scout_report without a name lists them).")
         data = json.loads(path.read_text(encoding="utf-8"))
-        views = [{k: v for k, v in view.items() if k not in ("px_to_mm", "sha256")} for view in data.get("views") or []]
+        # what a reader of the findings uses; report.json keeps the rest (tile maps, hashes, requests, geometry)
+        case = dict(data.get("case") or {})
+        case["inputs"] = {
+            role: entry.get("path") if isinstance(entry, dict) else entry
+            for role, entry in (case.get("inputs") or {}).items()
+        }
+        views = [{key: view.get(key) for key in _VIEW_KEYS} for view in data.get("views") or []]
+        measurements = [{key: m.get(key) for key in _MEASUREMENT_KEYS} for m in data.get("measurements") or []]
         return {
             "name": name,
             "report_json": str(path),
             "report_md": str(folder / "report.md"),
             "schema_version": data.get("schema_version"),
-            "case": data.get("case"),
+            "case": case,
             "conclusion": data.get("conclusion"),
             "observations": data.get("observations"),
-            "measurements": data.get("measurements"),
+            "measurements": measurements,
             "views": views,
             "usage": data.get("usage"),
             "budget": data.get("budget"),
@@ -280,7 +310,11 @@ class FidoptAdapter:
 
     def table(self, dataset: str, research: bool = False) -> dict[str, Any]:
         self._check_name(dataset, "dataset")
-        text = self._cli("table", dataset, "--json", *(["--research"] if research else []))
+        try:
+            text = self._cli("table", dataset, "--json", *(["--research"] if research else []))
+        except ValueError as error:
+            # argparse's last line is the cause; it names FidOpt's own CLI for the list, which here is a tool
+            raise ValueError(f"{str(error).splitlines()[-1]} (through this server: fidopt_catalog)") from None
         return json.loads(text)
 
     def prepare_run(
@@ -299,6 +333,11 @@ class FidoptAdapter:
                 f"fidopt {operation!r} is not allowed on this server (KONFAI_MCP_FIDOPT_ALLOWED={','.join(self.allowed)})."
             )
         self.available()
+        if operation == "check" and method.partition("@")[0] == "identity":
+            raise ValueError(
+                "identity is the unregistered pair, not a method: there is nothing of it to check. It is a row of "
+                "fidopt run."
+            )
         # where a dataset's cases live is FidOpt's to resolve (a derived dataset reads its source's folder, tune its
         # development corpus): a missing corpus is FidOpt's own error in the job log
         args = [operation, self._check_name(method, "method")]

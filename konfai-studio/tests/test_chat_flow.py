@@ -23,6 +23,7 @@ a turn, what is derived from what the turn actually achieved, and what comes bac
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -127,6 +128,29 @@ def record_job(session: Path, **fields: Any) -> None:
 TEXT_ONLY = [{"type": "text", "text": "ok"}, {"type": "done"}]
 
 
+def test_the_chosen_effort_reaches_the_agent_and_never_outlives_its_backend(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
+    monkeypatch.setenv("KONFAI_STUDIO_LLM", "claude-code")
+    registry = _Registry()
+    monkeypatch.setattr(bff, "_reg", registry)
+    built: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "konfai_studio.registry.make_agent", lambda name, **options: built.append(options) or _ScriptedAgent()
+    )
+    with TestClient(bff.app) as client:
+        assert client.post("/api/llm", json={"effort": "max"}).json()["effort"] == "max"
+        asyncio.run(registry.agent("exp"))
+        assert built[-1]["effort"] == "max"
+
+        assert client.post("/api/llm", json={"effort": "ultra"}).status_code == 400
+        # The API assistants stop at high: an effort they do not offer is dropped with the backend change.
+        assert client.post("/api/llm", json={"brain": "openai"}).json()["effort"] == ""
+        asyncio.run(registry.agent("exp"))
+        assert built[-1]["effort"] is None
+
+
 def test_a_fresh_experiment_is_told_to_start_at_the_data(studio: tuple[TestClient, _ScriptedAgent, Path]) -> None:
     client, agent, _ = studio
     agent.script = TEXT_ONLY
@@ -157,6 +181,41 @@ def test_the_next_turn_carries_what_the_last_one_achieved_not_what_it_said(
     assert "[now] Validate the config" in second
     assert "set up a segmentation" not in second  # the previous turn is never replayed
     assert len(second.splitlines()[0]) < 200
+
+
+def test_a_backend_change_keeps_only_a_model_the_new_backend_lists(
+    studio: tuple[TestClient, _ScriptedAgent, Path],
+) -> None:
+    """Decided by the server, so every answer of /api/llm holds a model of its backend, whichever the page reads."""
+    client, _, _ = studio
+    assert client.post("/api/llm", json={"model": "llama3"}).json()["model"] == "llama3"
+    assert client.post("/api/llm", json={"brain": "anthropic"}).json()["model"] == ""
+    listed = bff._CLAUDE_MODELS[1]["id"]
+    assert client.post("/api/llm", json={"model": listed}).json()["model"] == listed
+    assert client.post("/api/llm", json={"brain": "claude-code"}).json()["model"] == listed
+    assert client.post("/api/llm", json={"brain": "openai"}).json()["model"] == ""
+
+
+def test_a_live_request_reaches_only_the_training_the_page_showed(
+    studio: tuple[TestClient, _ScriptedAgent, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request confirmed for a training that ended is not applied to the one that started meanwhile, a RESUME
+    of the same run included: the page names the job the live feed gave it."""
+    client, _, session = studio
+    record_job(session, job_id="job-1", run_name="B", status="done", created_at=1.0)
+    record_job(session, job_id="job-2", run_name="B", status="running", created_at=2.0)
+    sent: list[dict[str, Any]] = []
+
+    async def control(name: str, tool: str, args: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        sent.append(args)
+        return True, "", {"ok": True, "revision": 1}
+
+    monkeypatch.setattr(bff, "_mcp_json", control)
+    request = {"session": "exp", "stop_after_epoch": True}
+    refused = client.post("/api/job/tunables", json={**request, "job": "job-1"}).json()
+    assert refused["ok"] is False and "no longer" in refused["detail"] and sent == []
+    assert client.post("/api/job/tunables", json={**request, "job": "job-2"}).json()["ok"] is True
+    assert sent == [{"job_id": "job-2", "source": "studio-panel", "stop_after_epoch": True}]
 
 
 def test_a_launched_job_is_reported_as_open_not_as_a_result(
@@ -531,3 +590,37 @@ def test_a_transcript_is_resumed_only_by_the_backend_that_wrote_it(tmp_path: Pat
 
     path.write_text("{ not json", encoding="utf-8")
     assert _saved_history(path, "anthropic") is None
+
+
+def test_the_newest_message_carries_the_cache_breakpoint_and_the_stored_history_none() -> None:
+    """The Claude API rereads a conversation from its cache up to a breakpoint: one on the newest block covers
+    everything before it. Left in the stored history they would pile up past the four a request takes."""
+    from konfai_studio.agent import _with_cache_breakpoint
+
+    marker = {"type": "ephemeral"}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": "{}"}
+    history = [
+        {"role": "user", "content": "segment these CT volumes"},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "list_apps", "input": {}}]},
+        {"role": "user", "content": [result]},
+    ]
+
+    sent = _with_cache_breakpoint(history)
+    assert sent[:2] == history[:2]
+    assert sent[2]["content"] == [{**result, "cache_control": marker}]
+    assert "cache_control" not in json.dumps(history)
+
+    opening = _with_cache_breakpoint(history[:1])
+    assert opening[0]["content"] == [{"type": "text", "text": "segment these CT volumes", "cache_control": marker}]
+
+
+def test_the_claude_code_brain_names_the_built_in_tools_it_keeps() -> None:
+    """A list of refused tools goes stale as Claude Code adds some. The ones Studio names read, and never write
+    or run: the file or the paper's page a user attaches still reaches the assistant."""
+    pytest.importorskip("claude_agent_sdk")
+    from konfai_studio.agent import ClaudeCodeAgent
+
+    tools = set(ClaudeCodeAgent("default")._client.options.tools)
+
+    assert {"Read", "WebFetch"} <= tools
+    assert not tools & {"Bash", "Write", "Edit", "NotebookEdit", "Agent", "Task", "ToolSearch"}

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Find what you see in the headings; each entry gives the likely cause and the fix.
+Find your symptom in the headings. Each entry gives the likely cause and the fix.
 
 ## Installation problems
 
@@ -25,7 +25,8 @@ Both come from the standalone `konfai-apps` package:
 python -m pip install konfai-apps
 ```
 
-`konfai-cluster` comes with `konfai`; submitting jobs needs `pip install "konfai[cluster]"`.
+Running the server also needs `pip install "konfai-apps[server]"`.
+`konfai-cluster` comes with `konfai`. Submitting jobs needs `pip install "konfai[cluster]"`.
 
 ### GPU works in Python but not in KonfAI
 
@@ -50,6 +51,20 @@ config uses `CT` and `SEG`, each case directory must contain `CT.<ext>` and
 `SEG.<ext>`.
 
 Start from one of the shipped examples before renaming groups.
+
+### DICOM series is not detected
+
+Use the `dicom` dataset token and the layout
+`<root>/<case>/<group>/*.dcm`. The `dcm` token is a single-file SimpleITK path.
+Extensionless Part-10 files are detected by their `DICM` marker; non-Part-10
+extensionless exports may need conversion or explicit filenames.
+
+### OME-Zarr metadata or geometry is rejected
+
+Verify that each case/group store is valid OME-NGFF, that the selected pyramid
+level exists, and that scale/translation metadata dimensionality matches the
+array. Start with level 0, then consult
+{doc}`reference/components/storage-backends` before selecting another level.
 
 ### `classpath` cannot import my module
 
@@ -86,7 +101,7 @@ expensive part once with `Save` and stream from the saved copy.
 
 ### Patch inference is slow
 
-Look at, one change at a time on the same cases:
+Change one of these at a time, on the same cases:
 
 - patch size and overlap (overlap repeats reads and forward passes);
 - OME-Zarr chunk shape, DICOM decoding;
@@ -114,19 +129,19 @@ before training starts. Run it on a normal machine.
 
 ### Live logs do not match TensorBoard exactly
 
-That is expected: the console shows running values, TensorBoard the validation summaries. Compare finished
-runs with the evaluation JSON files.
+The console shows running values, TensorBoard the validation summaries. Compare finished runs with the
+evaluation JSON files.
 
 ### Evaluation refuses: a group not found, or no case in common
 
-EVALUATION stops before it writes a metric file when its groups do not meet:
+EVALUATION stops before it writes a metric file when a group is missing or the groups share no case:
 
 ```text
 [DatasetManager] Group source 'PRED' not found in any dataset.
 [DatasetManager] No data was found for groups ['PRED', 'SEG']: although each group contains data from a dataset, there are no common dataset names shared across all groups, the intersection is empty.
 ```
 
-The first lists the groups each dataset holds. Check:
+The first message lists the groups each dataset holds. Check:
 
 - that `Prediction.yml` wrote outputs into the expected `Predictions/<train_name>/`
   folder, and that `Evaluation.yml` points to the same `train_name`
@@ -151,22 +166,8 @@ Check:
 
 - server host and port
 - firewall rules
-- whether `konfai-apps-server` is actually running
+- whether `konfai-apps-server` is running
 - whether `/health` is reachable
-
-### DICOM series is not detected
-
-Use the `dicom` dataset token and the layout
-`<root>/<case>/<group>/*.dcm`. The `dcm` token is a single-file SimpleITK path.
-Extensionless Part-10 files are detected by their `DICM` marker; non-Part-10
-extensionless exports may need conversion or explicit filenames.
-
-### OME-Zarr metadata or geometry is rejected
-
-Verify that each case/group store is valid OME-NGFF, that the selected pyramid
-level exists, and that scale/translation metadata dimensionality matches the
-array. Start with level 0, then consult
-{doc}`reference/components/storage-backends` before selecting another level.
 
 ## Next steps
 

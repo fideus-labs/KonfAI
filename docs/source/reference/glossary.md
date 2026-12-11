@@ -33,7 +33,7 @@ reduction sense is what a `Reduction` does: combine N tensors into one, the
 copies of one case at prediction time, or the cases of a cohort under the
 TRANSFORM `Reduce` stage.
 
-**Group.** Under `groups_src` and in a criterion's targets, a *group* is a named
+**Group.** Two things. Under `groups_src` and in a criterion's targets, a *group* is a named
 volume of each case (`CT`, `SEG`, `MASK`), and `OutputDataset`'s `group` is the
 name the prediction is written under. Under a criterion
 (`criterions_loader.<Criterion>.group`), `group` is an unrelated integer: the
@@ -51,9 +51,9 @@ The CLI also calls a CPU rank a *worker*, as in `Running on CPU (4 workers)`.
 without loading the rest. See {doc}`../usage/large-images`.
 
 **TRAIN.** The command that trains a model. In an evaluation, `Metric_TRAIN.json`
-reports the evaluated cases a `validation` selector does not set apart (all of
-them without one), whether or not a model was trained on them, and
-`Metric_VALIDATION.json` the cases it sets apart.
+reports the cases a `validation` selector does not set apart (every case when
+there is no selector), whether or not a model was trained on them.
+`Metric_VALIDATION.json` reports the cases it sets apart.
 
 **`train_name`.** The name a model workflow's outputs are keyed by:
 `Checkpoints/`, `Statistics/`, `Predictions/` and `Evaluations/` each hold a

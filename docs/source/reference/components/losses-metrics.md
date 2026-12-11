@@ -79,7 +79,7 @@ reduction, a criterion from another library) are averaged per batch instead.
 | `FocalLoss` | Focal loss; `alpha` weights each label. | `gamma=2.0, alpha=None, reduction="mean"` |
 | `Accuracy` | Classification accuracy. | |
 | `DiceSaveMap` | Dice that also writes the error map. | `labels=None, dataset=None, group=None` |
-| `Jaccard`, `VolumeDifference` | Per label, as Dice: intersection over union; relative volume difference `abs(V_out - V_ref) / V_ref`. Stream. | `labels=None` |
+| `Jaccard`, `VolumeDifference` | Per label, as Dice: intersection over union; relative volume difference `abs(V_out - V_ref) / V_ref`. Both stream. | `labels=None` |
 | `HD95`, `ASSD` | Per label, in the reference's spacing (mm): the 95th percentile Hausdorff distance; the average symmetric surface distance. A label the output lacks scores the grid's diagonal. | `labels=None` |
 | `SurfaceDice` | Per label, the share of both surfaces within `tolerance` mm of the other (normalised surface distance). | `tolerance=1.0, labels=None` |
 | `MissingLabels` | How many labels of the reference the output lacks: the structures a segmentation did not find, or those a registration's warp lost. Metric only. | `labels=None` |
@@ -99,7 +99,7 @@ reduction, a criterion from another library) are averaged per batch instead.
 | Name | Purpose | Key arguments (defaults) |
 | --- | --- | --- |
 | `TRE` | Target registration error: the distance between paired landmarks, their mean and each landmark's own; with `percentile`, that percentile of a case's landmark errors as one value. | `percentile=None` |
-| `JacobianFolding`, `JacobianMin`, `JacobianLogStd` | How regular a displacement field (the output, read with its geometry) is: the fraction of voxels where its Jacobian determinant is at most 0, the minimum, the standard deviation of its log. A target is a mask on the field's grid: the statistic is over the voxels inside it; `None` is the whole field. `JacobianLogStd` takes Learn2Reg's SDlogJ as `offset=3, margin=2`: 3 added to the determinant, 2 voxels left out at each face. | `offset=0.0, margin=0` (`JacobianLogStd`) |
+| `JacobianFolding`, `JacobianMin`, `JacobianLogStd` | How regular a displacement field is (the output, read with its geometry): the fraction of voxels where its Jacobian determinant is at most 0, the minimum, the standard deviation of its log. A target is a mask on the field's grid, and the statistic is over the voxels inside it; `None` is the whole field. For Learn2Reg's SDlogJ, give `JacobianLogStd` `offset=3, margin=2`: 3 is added to the determinant and 2 voxels are left out at each face. | `offset=0.0, margin=0` (`JacobianLogStd`) |
 | `BendingEnergy` | The mean squared second derivative of a displacement field (the output, read with its geometry), in 1/mm^2: 0 for an affine map. The target is not read. | |
 | `Displacement` | The length of a displacement field's vectors: their `mean`, `p95` or `max`. The target is not read. | `statistic="mean", name=None` |
 | `PointDistance` | The distance between the output's and the target's vectors, voxel by voxel: `mean`, `p95` or `max`, NaN left out. On two `WorldCoordinates` images, a round trip's error. | `statistic="mean", name=None` |

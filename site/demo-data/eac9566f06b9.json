@@ -1,0 +1,1 @@
+{"sessions":["experiment-2","experiment-1"],"titles":{"experiment-1":"Pelvis CT TotalSegmentator Analysis","experiment-2":"Train From Scratch GPU"},"datasets":{"experiment-1":"/home/demo/datasets/pelvis-ct/Dataset","experiment-2":"/home/demo/datasets/pelvis-ct/Dataset"}}

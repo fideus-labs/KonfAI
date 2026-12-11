@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The plane of light over a result: in its colours behind the plane, the scan or the grey of it ahead. --x is where
+   the plane stands, --r the ratio of the picture, as a plain number. */
+@property --x { syntax: "<percentage>"; inherits: true; initial-value: 50%; }
+.scan { position: relative; overflow: hidden; --x: 56%; container-type: size; }
+.scan i { position: absolute; inset: 0; margin: auto; aspect-ratio: var(--r); height: min(90cqh, 92cqw / var(--r)); font-style: normal; }
+.scan i > :not(input) { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; border: 0; border-radius: 0; clip-path: inset(0 calc(100% - var(--x)) 0 0); }
+.scan i > :not(input) + :not(input) { clip-path: inset(0 0 0 var(--x)); }
+.scan:not(.both) i > :not(input) + :not(input) { filter: grayscale(1) brightness(0.4); }
+.scan i::after { content: ""; position: absolute; z-index: 1; inset: -2% auto -2% var(--x); width: 2px; margin-left: -1px; border-radius: 2px; background: var(--k-hue-ink); box-shadow: 0 0 18px 3px var(--k-hue), -26px 0 60px 12px color-mix(in srgb, var(--k-hue) 45%, transparent); }
+.scan b { position: absolute; left: 10px; top: 10px; padding: 4px 8px; border-radius: 6px; background: color-mix(in srgb, var(--k-night) 70%, transparent); font: 500 12px/1.2 var(--k-mono); color: var(--k-ink); }
+.scan b + b { left: auto; right: 10px; color: var(--k-muted); }
+.scan input { position: absolute; z-index: 2; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.scan:has(input:focus-visible) i::after { outline: 2px solid var(--k-hue-ink); outline-offset: 4px; }
+/* an app without a picture: its name, in the colours of its structures */
+.scan i.word { aspect-ratio: auto; width: 86cqw; height: 70cqh; }
+.word span { display: grid; place-items: center; font: 700 clamp(24px, 130cqw / var(--n), 84px) / 1.1 var(--k-display); letter-spacing: -0.03em; text-align: center; overflow-wrap: anywhere; color: transparent; background: linear-gradient(90deg, var(--tones, var(--k-hue-ink), var(--k-hue))) text; background-clip: text; }
+/* a whole body lies on the scanner's couch: it passes, and the plane stays in the middle */
+.couch { mask-image: linear-gradient(90deg, transparent, #000 10% 90%, transparent); }
+.couch i { inset: 0 auto 0 50%; height: 80cqh; translate: calc(var(--x) * -1) 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .scan:not(.held) { animation: scan 9s cubic-bezier(0.45, 0, 0.55, 1) infinite alternate; }
+  .couch:not(.held) { animation: couch 34s -9s linear infinite; }
+  .couch:not(.held) i { opacity: calc(min(var(--x) - 0%, 100% - var(--x)) / 4%); }
+}
+@keyframes scan { 0%, 6% { --x: 0%; } 86%, 100% { --x: 100%; } }
+@keyframes couch { from { --x: 0%; } to { --x: 100%; } }

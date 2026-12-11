@@ -58,23 +58,20 @@ Thresholds are keyed by KonfAI's result names (`DEFAULT_THRESHOLDS` in `evaluati
 
 A criterion whose scale is the data's (MAE, PSNR, SSIM, displacement lengths, bending energy) has no default: it
 confirms nothing until a site sets one (`{"MAE": {"above": 100}}` for a CT in HU). A non-finite statistic of a
-field is an error by definition; an empty value (`None`, a box outside the truth or the mask) proves nothing. A
+field is an error by definition. An empty value (`None`, a box outside the truth or the mask) proves nothing. A
 perfect Dice cited against a "confirmed" error leaves a suspicion.
 
 Without a truth, no reference metric exists: nothing is confirmed from appearance, and the report says so.
 
 ### The rules `note` enforces
 
-A model can be wrong in two ways: it can see something that is not there, and it can write something it did not see.
-The second is caught mechanically; `note` refuses the call and tells the model why, so it can look again or cite
-properly:
+A model can write something it did not see. `note` catches that mechanically: it refuses the call and tells the
+model why, so the model can look again or cite properly. The rules:
 
 - an error (suspected or confirmed) cites at least one view, and when it has a box, one of the cited views shows
-  that box: a slice or a zoom whose extent intersects it, or a montage with a tile through it. A defect "seen" where
-  no cited image looks is not recorded;
+  that box: a slice or a zoom whose extent intersects it, or a montage with a tile through it;
 - a `measured_property` cites the measurement (`measure` or `region_stats`) that holds its figures, and every figure
-  it states with a unit or a metric name is found in a cited measurement, to the precision written. A number that
-  no tool returned does not enter the report as a measurement;
+  it states with a unit or a metric name is found in a cited measurement, to the precision written;
 - a confirmation rests on a measurement of the region it describes: a `confirmed_error` whose cited measurements
   were all taken outside its box is refused. A measurement taken elsewhere may be cited beside one of the region,
   as context; a note says which;
@@ -98,50 +95,55 @@ Softer rules check, downgrade or mark instead of refusing:
 The Markdown rendition shows every note in italics under its observation.
 
 A reader scans a report, so `note` refuses a description over 70 words (what, where, how bad, the view or
-measurement that shows it) and `conclude` a summary over 50 (the verdict and the observation ids it rests on, not
-their descriptions again). `report.md` opens with the verdict, the summary and a table of the errors, worst first,
-built by Scout from the record; then each observation with its notes and the images it cites, the leads, and the
-measurements the observations cite, once each. Every other view, measurement and call is in `report.json`.
+measurement that shows it) and `conclude` refuses a summary over 50 (the verdict and the observation ids it rests
+on). `report.md` opens with the verdict, the summary and a table of the errors, worst first, built by Scout from
+the record. Then come each observation with its notes and the images it cites, the leads, and the measurements the
+observations cite, once each. Every other view, measurement and call is in `report.json`.
 
 ### The leads, and what `conclude` asks
 
-Before the model's first turn a deterministic survey of the case lists leads, each a box and the reason it stands
-out, on the case card. Segmentation: stretches of a label's boundary where the image has almost no edge (a cut
-through a homogeneous lesion, a hole, a leak into tissue that does not differ, a component on nothing), each with how
-much the label differs from just outside it there against the same along its whole border; components whose
-contrast against their surroundings is unlike the main component's; and with a truth the clusters of disagreement.
-Registration: folded voxels, and cells of about 16 mm where the edges of the warped and fixed images correlate much
-less than elsewhere in the case (edges, so that two modalities compare; voxels the warp read outside the moving
-image, which it fills with the moving image's minimum, are left out). Synthesis with a target: clusters where the error, smoothed inside the mask, is
-several times the case's typical error and at least 3 % of the target's range, off the target's strongest edges. A
-lead is not a finding and its figures are not measurements; the model looks and judges.
+Before the model's first turn a deterministic survey of the case lists leads on the case card, each a box and the
+reason it stands out:
+
+- **Segmentation**: stretches of a label's boundary where the image has almost no edge (a cut through a homogeneous
+  lesion, a hole, a leak into tissue that does not differ, a component on nothing), each with how much the label
+  differs from just outside it there against the same along its whole border; components whose contrast against
+  their surroundings is unlike the main component's; and with a truth the clusters of disagreement.
+- **Registration**: folded voxels, and cells of about 16 mm where the edges of the warped and fixed images correlate
+  much less than elsewhere in the case (edges, so that two modalities compare; voxels the warp read outside the
+  moving image are left out).
+- **Synthesis with a target**: clusters where the error, smoothed inside the mask, is several times the case's
+  typical error and at least 3 % of the target's range, off the target's strongest edges.
+
+A lead is not a finding and its figures are not measurements. The model looks and judges.
 
 In active mode `conclude` refuses until every lead has been looked at through a slice of its box (a montage tile
-does not count), unless the budget is spent: then the unseen leads are named in the conclusion's `reason`. It also
-keeps the verdict in line with the observations: it is `defective` when, and only when, an error of severity major
-or critical is noted at confidence 0.5 or more (Scout's own conclusion, when the model gives none, follows the same
-rule). Minor and moderate errors are recorded and leave the verdict to `acceptable` or `insufficient_evidence`.
+does not count). When the budget is spent it accepts, and the unseen leads are named in the conclusion's `reason`.
+
+`conclude` also keeps the verdict in line with the observations: it is `defective` when, and only when, an error of
+severity major or critical is noted at confidence 0.5 or more. Scout's own conclusion, when the model gives none,
+follows the same rule. Minor and moderate errors are recorded and leave the verdict to `acceptable` or
+`insufficient_evidence`.
 
 ### A reference can be wrong
 
 A segmentation given with its reference is surveyed for where the two disagree (leads `result_only` and
 `reference_only`). A model told which contour is the reference tends to side with it, so before the inspection a
-fresh session reads each of these leads blind: the slice of the lead where the two differ most, alone and with the
-two contours drawn as A and B (mode `contours`), which is which drawn from the case and the lead and not told. Its
-answer (the result's contour is the better one, the reference's, or it cannot tell) joins the lead's reason; the
-model still decides, and writes a `reference_error` where the result follows the image and the reference does not.
-These views are not sent to the inspecting model and do not count as its look at the lead.
+fresh session reads each of these leads blind. It sees the slice of the lead where the two differ most, alone and
+with the two contours drawn as A and B (mode `contours`). Which contour is A is drawn from the case and the lead,
+and not told. Its answer (the result's contour is the better one, the reference's, or it cannot tell) joins the
+lead's reason. The model still decides, and writes a `reference_error` where the result follows the image and the
+reference does not. These views are not sent to the inspecting model and do not count as its look at the lead.
 
 ### The blind second reading
 
 With `second_reading` (CLI `--second-reading`), a fresh session of the same model re-reads every error observation
-that has a box: it receives crops of that box (twice its size, at least a dozen voxels) in two or three modes, on the
-slice the first reader cited when one shows the box (the centre slice of a large box may miss what it holds), the
-claim as written, and nothing else: not the method, not the history, not the measurements. It answers `VISIBLE`,
-`NOT_VISIBLE` or `UNSURE` with one sentence, recorded on the observation as `second_reading` and summed up in the
-report's `second_reading` field. Nothing is removed or re-judged: a confirmation stands on its measurement, and a
-reader can see which suspicions a second pair of eyes did not reproduce. Its transcripts are in
-`second_reading.json`, its crops among the views.
+that has a box. It receives the claim as written and crops of that box (twice its size, at least a dozen voxels) in
+two or three modes, on the slice the first reader cited when one shows the box. It receives nothing else: not the
+method, not the history, not the measurements. It answers `VISIBLE`, `NOT_VISIBLE` or `UNSURE` with one sentence,
+recorded on the observation as `second_reading` and summed up in the report's `second_reading` field. Nothing is
+removed or re-judged: a confirmation stands on its measurement, and a reader can see which suspicions a second pair
+of eyes did not reproduce. Its transcripts are in `second_reading.json`, its crops among the views.
 
 Defect types per task:
 

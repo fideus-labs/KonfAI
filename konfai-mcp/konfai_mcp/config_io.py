@@ -26,18 +26,16 @@ from typing import Any
 
 from ruamel.yaml import YAML
 
-YAML_SAFE = YAML(typ="safe")
-YAML_DUMP = YAML()
-YAML_DUMP.default_flow_style = False
-YAML_DUMP.width = 4096
+
+def load_yaml(content: str) -> Any:
+    """Parse YAML content, with a parser of its own: the tools run in several threads, and a parser keeps state."""
+    return YAML(typ="safe").load(content)
 
 
 def validate_yaml_content(content: str, filename: str, expected_root: str | None = None) -> dict[str, Any]:
     """Parse YAML content and optionally enforce one top-level root key."""
-    # A fresh parser per call: a ruamel.yaml instance keeps mutable state, so a shared one is unsafe under
-    # concurrent (SSE/HTTP) requests.
     try:
-        data = YAML(typ="safe").load(content)
+        data = load_yaml(content)
     except Exception as exc:  # pragma: no cover - parser exceptions vary
         raise ValueError(f"{filename} is not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
@@ -49,7 +47,7 @@ def validate_yaml_content(content: str, filename: str, expected_root: str | None
 
 def yaml_dump_content(data: dict[str, Any]) -> str:
     """Serialize a mapping into normalized YAML content."""
-    emitter = YAML()  # fresh per call: the shared emitter's mutable state is unsafe under concurrency
+    emitter = YAML()  # of its own, as load_yaml's parser
     emitter.default_flow_style = False
     emitter.width = 4096
     stream = StringIO()

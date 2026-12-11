@@ -14,7 +14,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pure parsing of KonfAI runtime-log lines: metrics and tqdm progress.
+"""Pure parsing of KonfAI runtime-log lines: metrics, tqdm progress and the answers to live requests.
 
 The single source of truth for reading a live training/validation log line. It carries no dependency
 beyond ``re``, so any co-located consumer (the MCP ``read_live_metrics`` tool, KonfAI Studio's live feed)

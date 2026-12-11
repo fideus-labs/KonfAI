@@ -52,8 +52,8 @@ def test_serves_the_built_frontend() -> None:
         pytest.skip("frontend not built in this tree (run `npm --prefix frontend run build`)")
     with TestClient(app) as client:
         response = client.get("/")
-    assert response.status_code == 200
-    assert "text/html" in response.headers.get("content-type", "")
+        assert response.status_code == 200
+        assert "text/html" in response.headers.get("content-type", "")
 
 
 def test_an_unbuilt_front_names_the_build_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,10 +101,23 @@ def test_an_empty_tls_flag_is_refused_not_downgraded(monkeypatch: pytest.MonkeyP
         main()
 
 
-def test_an_hf_app_icon_comes_from_what_the_catalogue_downloaded(
+def test_a_catalogue_that_could_not_be_read_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An App Zoo with no app and a konfai-mcp that did not answer are two different screens."""
+    import konfai_studio.server as server
+
+    async def unreachable(*_: object) -> tuple[bool, str]:
+        return False, "[Errno 2] No such file or directory: 'konfai-mcp'"
+
+    monkeypatch.setattr(server, "call_mcp_tool", unreachable)
+    with TestClient(app) as client:
+        answer = client.get("/api/apps").json()
+    assert answer["ok"] is False and answer["apps"] == [] and "konfai-mcp" in answer["detail"]
+
+
+def test_an_hf_app_picture_comes_from_what_the_catalogue_downloaded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Studio serves each icon in its own process: a Hugging Face app's icon is read from what the catalogue
+    """Studio serves each picture in its own process: a Hugging Face app's is read from what the catalogue
     downloaded, never downloaded itself, even when the Hub does not answer."""
     import importlib.metadata
     import json
@@ -141,15 +154,17 @@ def test_an_hf_app_icon_comes_from_what_the_catalogue_downloaded(
     commit = "0123abcd" * 5
     snapshot = tmp_path / "hub" / "models--org--seg" / "snapshots" / commit
     manifest = {"display_name": "CT", "description": "CT", "short_description": "CT", "tta": 0, "mc_dropout": 0}
-    for name, text in {"CT/app.json": json.dumps(manifest), "CT/icon.png": "png"}.items():
+    for name, text in {"CT/app.json": json.dumps(manifest), "CT/preview.webp": "webp"}.items():
         (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
         (snapshot / name).write_text(text, encoding="utf-8")
     (snapshot.parent.parent / "refs").mkdir()
     (snapshot.parent.parent / "refs" / "main").write_text(commit, encoding="utf-8")
 
     with TestClient(app) as client:
-        response = client.get("/api/apps/icon", params={"ref": "org/seg:CT"})
-    assert (response.status_code, response.content) == (200, b"png")
+        response = client.get("/api/apps/picture", params={"ref": "org/seg:CT"})
+        outside = client.get("/api/apps/picture", params={"ref": "org/seg:CT", "name": "app.json"})
+    assert (response.status_code, response.content) == (200, b"webp")
+    assert outside.status_code == 404  # the pictures of the contract, not the files of the app
     assert "hf_hub_download" not in calls and "snapshot_download" not in calls
 
 

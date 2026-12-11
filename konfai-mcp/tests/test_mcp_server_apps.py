@@ -77,6 +77,29 @@ def _service(tmp_path: Path, default_catalog: list[str] | None = None) -> AppSer
     return AppService(workspace_layout=layout, default_catalog_path=default_path)
 
 
+def test_describe_app_hands_the_model_text_and_label_names(tmp_path: Path) -> None:
+    """An app.json is written for a viewer: HTML descriptions, a colour per label. A model reads neither."""
+    app_dir = _write_local_app(tmp_path)
+    manifest = json.loads((app_dir / "app.json").read_text(encoding="utf-8"))
+    cite = "<br><br><b>How to cite:</b><br><cite>J. Doe, <i>A Title</i>, 2023.</cite>"
+    manifest["short_description"] = (
+        "<b>Description:</b><br>Adaptation of <a href='https://example.org/ts'>TotalSeg</a> at <b>3 mm</b>, CT &amp; MR."
+        + cite
+    )
+    manifest["description"] = "<b>Capabilities:</b><br>\u2022 118 structures" + cite
+    manifest["terminology"] = {"1": {"name": "spleen", "color": "#4B79EA"}, "2": {"name": "liver", "color": "#A8EA4B"}}
+    (app_dir / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    payload = _service(tmp_path).describe_app(str(app_dir))
+
+    # the reference stays in the description, which is where the short one would have repeated it
+    assert (
+        payload["short_description"] == "Description: Adaptation of TotalSeg (https://example.org/ts) at 3 mm, CT & MR."
+    )
+    assert payload["description"] == "Capabilities: \u2022 118 structures How to cite: J. Doe, A Title, 2023."
+    assert payload["terminology"] == {"1": "spleen", "2": "liver"}
+
+
 def test_describe_app_reads_local_manifest(tmp_path: Path) -> None:
     app_dir = _write_local_app(tmp_path)
     payload = _service(tmp_path).describe_app(str(app_dir))
@@ -211,7 +234,7 @@ def test_register_and_unregister_roundtrip(tmp_path: Path) -> None:
     service = _service(tmp_path, default_catalog=[])
     path = service.workspace_layout.apps_catalog_path()
 
-    added = service.register_app_source("org/MyRepo")
+    added = service.register_app_source("org/MyRepo", allow_untrusted_code=True)
     assert added["added"] is True
     assert added["apps"] == ["org/MyRepo"]
     assert json.loads(path.read_text(encoding="utf-8"))["apps"] == ["org/MyRepo"]
@@ -225,6 +248,34 @@ def test_register_and_unregister_roundtrip(tmp_path: Path) -> None:
     assert removed["removed"] is True
     assert removed["apps"] == []
     assert json.loads(path.read_text(encoding="utf-8"))["apps"] == []
+
+
+def test_a_source_is_accepted_once_and_its_apps_then_run_without_the_flag(tmp_path: Path) -> None:
+    app_dir = _write_local_app(tmp_path)
+    service = _service(tmp_path, default_catalog=["org/Repo", "org/Other:One"])
+    inputs = _dummy_inputs(tmp_path)
+
+    # Adding a source accepts its code for every later run: the one moment the flag is asked for.
+    with pytest.raises(ValueError, match="allow_untrusted_code=True"):
+        service.register_app_source(str(app_dir))
+    with pytest.raises(ValueError, match="no source of the catalogue"):
+        service.prepare_infer(ref=str(app_dir), inputs=inputs)
+    service.register_app_source(str(app_dir), allow_untrusted_code=True)
+    assert service.prepare_infer(ref=str(app_dir), inputs=inputs)["kind"] == "infer"
+    assert service._trusted(f"{app_dir}#Fast")
+    # A remote server keeps its code on its own machine.
+    assert service.register_app_source("localhost:8000")["added"] is True
+
+    # A repository covers its apps at any branch, tag and preset; a source that is one app covers that app alone.
+    for ref in ("org/Repo:App", "org/Repo@v1.9.0:App#Fast", "org/Other:One", "org/Other@main:One"):
+        assert service._trusted(ref), ref
+    # Anyone can open a pull request: its ref, and a commit id that may be one of its commits, are not the source's.
+    for ref in ("org/Repo@refs/pr/1:App", f"org/Repo@{'a1' * 20}:App", "org/Other@refs/pr/7:One#Fast"):
+        assert not service._trusted(ref), ref
+    # Nothing is matched by prefix, and a copy of an accepted folder is another folder.
+    copy = _write_local_app(tmp_path / "exported")
+    for ref in ("org/Repo2:App", "org/Other:Two", "org/Other", "other/Repo:App", str(copy)):
+        assert not service._trusted(ref), ref
 
 
 def test_read_catalog_file_rejects_malformed(tmp_path: Path) -> None:
@@ -252,7 +303,7 @@ def test_import_app_gates_local_and_rejects_remote(tmp_path: Path, monkeypatch: 
         service.import_app(str(app_dir))
 
     # A remote server keeps its code remote and cannot be imported into the session.
-    with pytest.raises(ValueError, match="cannot be imported"):
+    with pytest.raises(ValueError, match="Importing is only supported for local"):
         service.import_app("localhost:8000:MyApp", allow_untrusted_code=True)
 
     # With the gate confirmed, it dispatches to the spawn-subprocess import API (never in-process).
@@ -393,12 +444,12 @@ def test_package_from_session_builds_bundle(tmp_path: Path, nested_run: bool) ->
     (checkpoint_dir / "resume_latest.pt").write_bytes(b"continuation-only")
     (workspace / "Prediction.yml").write_text("Predictor: {}\n", encoding="utf-8")
 
-    result = AppService(workspace_layout=layout).package_from_session(
-        name="MyBundle", display_name="My App", description="does useful things"
-    )
+    service = AppService(workspace_layout=layout)
+    result = service.package_from_session(name="MyBundle", display_name="My App", description="does useful things")
 
     bundle = Path(result["bundle_path"])
     assert bundle.is_dir()
+    assert service._trusted(str(bundle))  # the session's own model runs with no further question
     assert (bundle / "app.json").exists()
     assert (bundle / "Prediction.yml").exists()
     assert (bundle / "model.safetensors").exists()
@@ -438,9 +489,9 @@ def test_package_from_session_normalizes_prediction_config_and_refreshes_support
     result = service.package_from_session(name="Norm", display_name="N", description="n")
     bundle = Path(result["bundle_path"])
 
-    from konfai_mcp.server_support import YAML_SAFE
+    from konfai_mcp.server_support import load_yaml
 
-    data = YAML_SAFE.load((bundle / "Prediction.yml").read_text(encoding="utf-8"))
+    data = load_yaml((bundle / "Prediction.yml").read_text(encoding="utf-8"))
     dataset = data["Predictor"]["Dataset"]
     # The bundle must read the staged app inputs, never the session's training dataset.
     assert dataset["dataset_filenames"] == ["./Dataset/:a:mha"]
@@ -456,7 +507,7 @@ def test_package_from_session_normalizes_prediction_config_and_refreshes_support
 
 
 def test_normalize_bundled_prediction_config_preserves_windows_drive_path(tmp_path: Path) -> None:
-    from konfai_mcp.server_support import YAML_SAFE, yaml_dump_content
+    from konfai_mcp.server_support import load_yaml, yaml_dump_content
 
     bundle = tmp_path / "bundle"
     bundle.mkdir()
@@ -466,7 +517,7 @@ def test_normalize_bundled_prediction_config_preserves_windows_drive_path(tmp_pa
 
     _app_service(tmp_path)._normalize_bundled_prediction_configs(bundle, ["Prediction.yml"])
 
-    data = YAML_SAFE.load((bundle / "Prediction.yml").read_text(encoding="utf-8"))
+    data = load_yaml((bundle / "Prediction.yml").read_text(encoding="utf-8"))
     # The staged root replaces the path; the ':a:mha' accessor/format token survives uncorrupted.
     assert data["Predictor"]["Dataset"]["dataset_filenames"] == ["./Dataset/:a:mha"]
 
@@ -913,6 +964,30 @@ def test_app_tools_launch_tracked_app_jobs(tmp_path: Path, monkeypatch: pytest.M
         sys.modules.pop("konfai_mcp.server", None)
 
 
+def test_a_client_is_asked_about_an_apps_code_when_it_adds_the_source_not_at_each_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    load_mcp_server: Callable[[], ModuleType],
+) -> None:
+    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path / "workspaces"))
+    mcp_server = load_mcp_server()
+    app_dir = _write_local_app(tmp_path / "apps")
+    source = {"action": "add", "ref": str(app_dir)}
+    parameters = {"ref": str(app_dir), "parameters": True}
+
+    async def scenario() -> dict[str, Any]:
+        async with fastmcp.Client(mcp_server.mcp) as client:
+            with pytest.raises(Exception, match="no source of the catalogue"):
+                await client.call_tool("describe_app", parameters)
+            with pytest.raises(Exception, match="the user's decision"):
+                await client.call_tool("app_sources", source)
+            added = await client.call_tool("app_sources", {**source, "allow_untrusted_code": True})
+            assert added.structured_content["added"] is True
+            return (await client.call_tool("describe_app", parameters)).structured_content
+
+    assert asyncio.run(scenario())["parameters"]["source"] == "local"
+
+
 def test_app_execution_tool_schemas_reach_the_client(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -927,7 +1002,7 @@ def test_app_execution_tool_schemas_reach_the_client(
 
     async def scenario() -> dict[str, dict]:
         async with fastmcp.Client(mcp_server.mcp) as client:
-            return {tool.name: (tool.inputSchema or {}) for tool in await client.list_tools()}
+            return {tool.name: (tool.input_schema or {}) for tool in await client.list_tools()}
 
     schemas = asyncio.run(scenario())
     expected = {
@@ -1036,7 +1111,7 @@ def test_package_from_session_finds_a_quoted_model_yaml(tmp_path: Path) -> None:
 def test_package_from_session_makes_a_companion_mask_an_input_and_renames_its_references(tmp_path: Path) -> None:
     """A mask a Clip reads (is_input: false) is a file the app must be given: it was advertised as
     an output, and when it was a network input the rename to Volume_i left ``Clip.mask: MASK``."""
-    from konfai_mcp.server_support import YAML_SAFE, yaml_dump_content
+    from konfai_mcp.server_support import load_yaml, yaml_dump_content
 
     layout, workspace, checkpoints = _packaging_session(tmp_path)
     config = {
@@ -1058,7 +1133,7 @@ def test_package_from_session_makes_a_companion_mask_an_input_and_renames_its_re
     )
 
     assert result["inputs"] == ["MASK", "MR"] and result["outputs"] == ["PRED"]
-    dataset = YAML_SAFE.load((Path(result["bundle_path"]) / "Prediction.yml").read_text(encoding="utf-8"))["Predictor"]
+    dataset = load_yaml((Path(result["bundle_path"]) / "Prediction.yml").read_text(encoding="utf-8"))["Predictor"]
     assert list(dataset["Dataset"]["groups_src"]) == ["Volume_0", "Volume_1"]
     assert dataset["Dataset"]["groups_src"]["Volume_0"]["groups_dest"]["MR"]["transforms"]["Clip"]["mask"] == "Volume_1"
     assert dataset["outputs_dataset"]["Head"]["OutputDataset"]["same_as_group"] == "Volume_0:MR"
@@ -1092,7 +1167,7 @@ def test_a_repackaged_bundle_serves_the_newly_declared_checkpoint(tmp_path: Path
 @pytest.mark.parametrize("chain", ["before_reduction_transforms", "after_reduction_transforms", "final_transforms"])
 @pytest.mark.parametrize("ordered", [False, True])
 def test_packaging_renames_output_companion_references(tmp_path: Path, chain: str, ordered: bool) -> None:
-    from konfai_mcp.server_support import YAML_SAFE, yaml_dump_content
+    from konfai_mcp.server_support import load_yaml, yaml_dump_content
 
     layout, workspace, checkpoints = _packaging_session(tmp_path)
     stage = {"Mask": {"path": "MASK", "value_outside": -1024}}
@@ -1121,7 +1196,7 @@ def test_packaging_renames_output_companion_references(tmp_path: Path, chain: st
     result = AppService(workspace_layout=layout).package_from_session(
         name="OutputCompanion", display_name="out", description="out", checkpoints=[str(checkpoints / "first.pt")]
     )
-    predictor = YAML_SAFE.load((Path(result["bundle_path"]) / "Prediction.yml").read_text())["Predictor"]
+    predictor = load_yaml((Path(result["bundle_path"]) / "Prediction.yml").read_text())["Predictor"]
     output = predictor["outputs_dataset"]["Head"]["OutputDataset"]
     rewritten = output[chain][0] if ordered else output[chain]
     assert rewritten["Mask"]["path"] == "Volume_1"
@@ -1211,7 +1286,7 @@ class _FakeHub:
         from huggingface_hub import constants
         from konfai_apps import app_repository
 
-        self.repos, self.tags, self.display = repos, list(tags), {}
+        self.repos, self.tags, self.display, self.legacy = repos, list(tags), {}, set()
         self.calls: list[tuple[str, ...]] = []
         self.cache = tmp_path / "hf" / "hub"
         monkeypatch.setattr(constants, "HF_HUB_CACHE", str(self.cache))
@@ -1257,7 +1332,8 @@ class _FakeHub:
 
         def model_info(repo_id, revision=None, **kwargs):
             hub("info", repo_id, revision)
-            return SimpleNamespace(siblings=[SimpleNamespace(rfilename=path) for path in self.repos[repo_id]])
+            files = [SimpleNamespace(rfilename=path, lfs=None, blob_id=None) for path in self.repos[repo_id]]
+            return SimpleNamespace(sha=self._commit(revision), siblings=files)
 
         api = SimpleNamespace(list_repo_tree=list_repo_tree, list_repo_refs=list_repo_refs, model_info=model_info)
         monkeypatch.setattr(app_repository, "HfApi", lambda: api)
@@ -1265,9 +1341,13 @@ class _FakeHub:
         monkeypatch.setattr(app_repository, "hf_hub_download", hf_hub_download)
         monkeypatch.setattr(app_repository, "snapshot_download", snapshot_download)
 
+    @staticmethod
+    def _commit(revision: str | None) -> str:
+        return hashlib.sha1((revision or "main").encode()).hexdigest()
+
     def _store(self, repo_id: str, revision: str | None, paths: list[str]) -> Path:
         repo = self.cache / f"models--{repo_id.replace('/', '--')}"
-        commit = hashlib.sha1((revision or "main").encode()).hexdigest()
+        commit = self._commit(revision)
         (repo / "refs").mkdir(parents=True, exist_ok=True)
         (repo / "refs" / (revision or "main")).write_text(commit, encoding="utf-8")
         snapshot = repo / "snapshots" / commit
@@ -1277,12 +1357,15 @@ class _FakeHub:
         return snapshot
 
     def _content(self, repo_id: str, path: str) -> str:
+        if path == "README.md":
+            return f"---\ntitle: {repo_id}\nlibrary_name: konfai\n---\n# Card"
         app, _, name = path.partition("/")
         if name == "app.json":
             slot = {"display_name": "Image", "volume_type": "VOLUME", "required": True}
             return json.dumps(
                 {
                     "display_name": self.display.get(f"{repo_id}/{app}", f"{app} app"),
+                    "legacy": f"{repo_id}/{app}" in self.legacy,
                     "description": f"{app} from {repo_id}",
                     "short_description": app,
                     "task": "segmentation",
@@ -1300,11 +1383,11 @@ class _FakeHub:
         return "x"
 
 
-#: Three repositories: apps with and without an icon, a train config, a checkpoint; files outside any app.
+#: Three repositories: apps with and without a picture, a train config, a checkpoint; files outside any app.
 _HF_CATALOGUE = {
     "org/seg": [
         "CT/app.json",
-        "CT/icon.png",
+        "CT/preview.webp",
         "CT/Prediction.yml",
         "CT/Config.yml",
         "CT/model.safetensors",
@@ -1313,7 +1396,7 @@ _HF_CATALOGUE = {
         "MR/fold_0.safetensors",
         "README.md",
     ],
-    "org/reg": ["Rigid/app.json", "Rigid/icon.png", "Rigid/Prediction.yml", "Rigid/params.txt"],
+    "org/reg": ["Rigid/app.json", "Rigid/preview.png", "Rigid/Prediction.yml", "Rigid/params.txt"],
     "org/syn": ["CBCT/app.json", "CBCT/Prediction.yml", "CBCT/Uncertainty.yml", "CBCT/model.safetensors", "SAM2.1.pt"],
 }
 
@@ -1330,16 +1413,33 @@ def _release(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
 
 def _summaries(listing: dict[str, Any]) -> dict[str, tuple[Any, ...]]:
     return {
-        app["ref"]: (app.get("display_name"), app.get("has_icon", False), app.get("summary_error"))
-        for app in listing["apps"]
+        app["ref"]: (app.get("display_name"), app.get("previews"), app.get("summary_error")) for app in listing["apps"]
     }
+
+
+def test_a_legacy_app_the_catalogue_names_is_not_listed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Named on its own, from the Hub or a folder; an app that does not exist keeps its error."""
+    _release(monkeypatch, "1.9.0")
+    hub = _FakeHub(monkeypatch, tmp_path, _HF_CATALOGUE)
+    hub.legacy.add("org/seg/MR")
+    folder = tmp_path / "Old"
+    folder.mkdir()
+    (folder / "app.json").write_text('{"legacy": true}', encoding="utf-8")
+
+    listing = _service(tmp_path).list_apps(
+        repos=["org/seg:CT", "org/seg:MR", "org/seg:None", str(folder)], include_summary=True
+    )
+
+    assert [app["ref"] for app in listing["apps"]] == ["org/seg:CT", "org/seg:None"]
+    assert listing["count"] == 2 and "summary_error" in listing["apps"][1]
 
 
 def test_studios_catalogue_reads_each_hf_repository_once_and_no_checkpoint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Studio's catalogue is list_apps(include_summary=True): each repository's file list is read, its app files but
-    the checkpoints downloaded once, and a later catalogue only reads the file lists again."""
+    """Studio's catalogue is list_apps(include_summary=True): each repository's file list is read, its card and its app
+    files but the checkpoints downloaded once, and a later catalogue only reads the file lists again, until the
+    repository holds a file the first one lacked."""
     _release(monkeypatch, "1.9.0")
     hub = _FakeHub(monkeypatch, tmp_path, _HF_CATALOGUE, tags=["v1.8.6"])
     service = _service(tmp_path, default_catalog=sorted(_HF_CATALOGUE))
@@ -1347,11 +1447,12 @@ def test_studios_catalogue_reads_each_hf_repository_once_and_no_checkpoint(
     listing = service.list_apps(include_summary=True)
 
     assert listing["errors"] == []
+    assert [app.get("repo_card") for app in listing["apps"]] == [{}, {"title": "org/seg"}, {"title": "org/seg"}, {}]
     assert _summaries(listing) == {
-        "org/reg:Rigid": ("Rigid app", True, None),
-        "org/seg:CT": ("CT app", True, None),
-        "org/seg:MR": ("MR app", False, None),
-        "org/syn:CBCT": ("CBCT app", False, None),
+        "org/reg:Rigid": ("Rigid app", ["preview"], None),
+        "org/seg:CT": ("CT app", ["preview"], None),
+        "org/seg:MR": ("MR app", None, None),
+        "org/syn:CBCT": ("CBCT app", None, None),
     }
     assert not list(hub.cache.rglob("*.safetensors"))
     reads = sorted(call[:2] for call in hub.calls if call[0] != "refs")  # the release tag is looked up aside
@@ -1360,6 +1461,9 @@ def test_studios_catalogue_reads_each_hf_repository_once_and_no_checkpoint(
     hub.calls.clear()
     assert _summaries(service.list_apps(include_summary=True)) == _summaries(listing)
     assert sorted(call[0] for call in hub.calls) == ["info"] * len(_HF_CATALOGUE)
+
+    hub.repos = {**_HF_CATALOGUE, "org/syn": [*_HF_CATALOGUE["org/syn"], "CBCT/preview.webp"]}
+    assert _summaries(service.list_apps(include_summary=True))["org/syn:CBCT"] == ("CBCT app", ["preview"], None)
 
 
 def _registration_app(tmp_path: Path) -> Path:

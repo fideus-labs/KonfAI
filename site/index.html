@@ -5,17 +5,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>KonfAI</title>
-<meta name="description" content="KonfAI: a declarative medical-imaging execution engine and its family: published apps for the command line, 3D Slicer and Hugging Face, KonfAI Edge in the browser, Studio and MCP for conversations and agents, Scout to inspect results and FidOpt to score them on 311 datasets.">
+<meta name="description" content="KonfAI: a declarative medical-imaging execution engine and its family: published apps for the command line, 3D Slicer and Hugging Face, KonfAI Edge in the browser, Studio and MCP for conversations and agents, Scout to inspect results and FidOpt to score them on 415 datasets.">
 <meta name="theme-color" content="#080b12">
 <link rel="stylesheet" href="design/fonts.css">
 <link rel="stylesheet" href="design/tokens.css">
 <link rel="stylesheet" href="design/components.css">
+<link rel="stylesheet" href="design/scan.css">
 <link rel="stylesheet" href="landing.css">
 <link rel="icon" href="assets/konfai-logo.png">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://fideus-labs.github.io/KonfAI/">
-<meta property="og:title" content="KonfAI: medical-imaging AI, from the dataset to the browser">
-<meta property="og:description" content="One declarative engine to build a medical-imaging method, and the pieces to inspect it, score it and ship it.">
+<meta property="og:title" content="KonfAI: from reproducible methods to autonomous discovery">
+<meta property="og:description" content="Medical-imaging AI: one method, built once, then checked, scored, improved and shipped.">
 <meta property="og:image" content="https://fideus-labs.github.io/KonfAI/assets/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -26,112 +27,281 @@
 <header class="bar">
   <div class="bar-in">
     <a class="brand" href="index.html"><img src="assets/konfai-logo.png" alt="KonfAI" width="170" height="51"></a>
-    <nav aria-label="Sections">
-      <a href="docs/get-started.html">Engine</a><a href="apps.html">Apps</a><a href="docs/edge.html">Edge</a><a href="studio.html">Studio</a><a href="mcp.html">MCP</a><a href="scout.html">Scout</a><a href="docs/index.html">Docs</a>
-    </nav>
+    <nav aria-label="The KonfAI family"><a href="apps.html">Apps</a><a href="edge.html">Edge</a><a href="studio.html">Studio</a><a href="scout.html">Scout</a><a href="fidlab.html">FidLab</a><a href="https://fidopt.io/">FidOpt</a><a href="https://konfai.readthedocs.io/en/latest/">Docs</a></nav>
     <div class="search" role="search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="q" type="search" aria-expanded="false" placeholder="Search a page, a tool, an app" aria-label="Search a page, a docs page, an MCP tool or an app" autocomplete="off" aria-controls="results">
       <div id="results" class="results" role="listbox" aria-label="Results"></div>
     </div>
     <a class="gh" href="https://github.com/fideus-labs/KonfAI"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
-    <button id="menu" class="menu" type="button" aria-label="Sections" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   </div>
 </header>
 <main>
 <section class="hero home">
   <canvas id="volume" aria-hidden="true"></canvas>
-  <p class="eyebrow"><b class="hue-engine">Engine</b><i>·</i><b class="hue-apps">Apps</b><i>·</i><b class="hue-edge">Edge</b><i>·</i><b class="hue-studio">Agents</b><i>·</i><b class="hue-scout">Scout</b><i>·</i><b class="hue-mcp">FidOpt</b></p>
-  <h1>Medical-imaging AI, from the dataset <em>to the browser</em></h1>
-  <p class="lead">One declarative engine to build a medical-imaging method, and the pieces to inspect it, score it and ship it.</p>
-  <div class="ctas"><a class="k-btn fill" href="docs/get-started.html">Get started</a><a class="k-btn ghost" href="#loop">See the whole loop</a></div>
-  <button type="button" class="install" data-copy='pip install "konfai[imaging]"' aria-label='Copy: pip install "konfai[imaging]"'><span class="p">$</span> pip install "konfai[imaging]"<span class="copy">Copy</span></button>
-  <p class="links"><a href="https://github.com/fideus-labs/KonfAI">Code</a><span>·</span><a href="docs/index.html">Docs</a><span>·</span><a href="https://huggingface.co/VBoussot">Hugging Face</a><span>·</span><a href="https://www.arxiv.org/abs/2508.09823">Paper</a></p>
+  <h1>From reproducible methods <em>to autonomous discovery</em></h1>
+  <p class="lead">Medical-imaging AI: one method, built once, then checked, scored, improved and shipped.</p>
+  <div class="ctas"><a class="k-btn fill" href="#start">Start here</a><a class="k-btn ghost" href="#loop">Follow a method</a></div>
+  <nav class="tools" aria-label="The applications">
+    <a class="k-card tool hue-edge" href="edge.html" data-edge=""><span class="tag">Soon</span><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Edge</b><p>Run an app in your browser tab.</p><span class="go" data-live="Open KonfAI Edge →">Choose an app →</span></a>
+    <a class="k-card tool hue-studio" href="studio.html#try" data-studio=""><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Studio</b><p>Ask in plain words, on your machine.</p><span class="go">Open my Studio →</span></a>
+    <a class="k-card tool hue-scout" href="scout.html#try" data-studio="?app=scout"><b><img src="assets/konfai-scout-logo-night.webp" alt="KonfAI Scout" width="90" height="26"></b><p>Inspect a result, error by error.</p><span class="go">Open my Scout →</span></a>
+    <a class="k-card tool hue-mcp" href="fidlab.html" data-studio="?app=fidlab"><span class="tag">Soon</span><b><img src="assets/fidlab-logo.png" alt="FidLab" width="76" height="28"></b><p>An agent improves your method, round by round.</p><span class="go">Watch a run →</span></a>
+    <a class="k-card tool hue-mcp" href="https://fidopt.io/"><b><img src="assets/fidopt-mark.webp" alt="" width="28" height="28"> FidOpt</b><p>Compare methods on public data.</p><span class="go">Open FidOpt ↗</span></a>
+  </nav>
+</section>
+
+<section class="sec wrap" id="start" aria-labelledby="start-t">
+  <div class="head k-reveal"><h2 id="start-t">Where to start<small>Three ways in. None of them needs the rest of this page.</small></h2><a href="https://konfai.readthedocs.io/en/latest/">All the documentation ↗</a></div>
+  <div class="cards">
+    <a class="k-card k-reveal hue-apps" href="apps.html"><span class="k-kicker">I have scans and want a result</span><h3>Run a published app</h3><p>Segmentation, synthesis or registration in one command. No training.</p><span class="go">See the apps →</span></a>
+    <a class="k-card k-reveal hue-engine" href="https://konfai.readthedocs.io/en/latest/quickstart.html"><span class="k-kicker">I want to train my own model</span><h3>Get started with KonfAI</h3><p>Install it and run the first example from start to finish.</p><span class="go">Get started ↗</span></a>
+    <a class="k-card k-reveal hue-studio" href="studio.html"><span class="k-kicker">I would rather ask in plain words</span><h3>Open KonfAI Studio</h3><p>An assistant does it with you, on your machine.</p><span class="go">Get Studio →</span></a>
+  </div>
 </section>
 
 <section class="sec wrap loop" id="loop" aria-labelledby="loop-t">
-  <div class="head k-reveal"><h2 id="loop-t">The whole life of a method<small>You drive every stage; so can an agent.</small></h2></div>
+  <div class="head k-reveal"><h2 id="loop-t">The whole life of a method<small>Follow one from its first image, or come in at the stage you are at.</small></h2></div>
   <div class="loopmap" id="loopmap">
-    <p class="agentband hue-studio"><span class="k-kicker">Your way</span><span>The command line, Python, 3D Slicer or a chat in <a href="studio.html">KonfAI Studio</a>; agents through <a href="mcp.html">KonfAI MCP</a>.</span></p>
     <ol class="stages">
-      <li class="stage data"><span class="node"></span><span class="k-kicker">Data</span><h3>Your images</h3><p>ITK, DICOM, HDF5, OME-Zarr, read by region.</p><code class="call">./Dataset:mha</code></li>
-      <li class="stage hue-engine"><span class="node"></span><span class="k-kicker">Build</span><h3>KonfAI</h3><p>A YAML per workflow: train, predict, evaluate.</p><code class="art">Config.yml</code><code class="call">konfai TRAIN</code></li>
-      <li class="stage hue-scout"><span class="node"></span><span class="k-kicker">Inspect</span><h3>Scout</h3><p>Reads the result like a person and boxes what is wrong.</p><code class="art">verdict + boxes</code><code class="call">konfai-scout inspect</code></li>
-      <li class="stage hue-mcp"><span class="node"></span><span class="k-kicker">Score</span><h3>FidOpt</h3><p>Same held-out cases, same rules, every method.</p><code class="art">the board</code><code class="call">fidopt run</code></li>
-      <li class="back" aria-label="Not better yet: tune, retrain and score again"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M83.3 0 V58 Q83.3 88 76 88 H24 Q16.7 88 16.7 58 V8"/></svg><span>not better yet: tune, retrain, score again</span></li>
-      <li class="stage hue-apps"><span class="node"></span><span class="k-kicker">Ship</span><h3>KonfAI Apps</h3><p>Packaged once, run anywhere.</p><code class="art">app.json</code><code class="call">konfai-apps infer</code></li>
-      <li class="stage hue-edge"><span class="node"></span><span class="soon">soon</span><span class="k-kicker">Anywhere</span><h3>KonfAI Edge</h3><p>The same app in a browser tab, no server.</p><code class="art">&lt;konfai-app&gt;</code><code class="call">open a page</code></li>
+      <li class="stage hue-engine"><span class="node"></span><span class="k-kicker">Data</span><h3><a href="#data">Your images</a></h3><code class="call">./Dataset:mha</code></li>
+      <li class="stage hue-engine"><span class="node"></span><span class="k-kicker">Build</span><h3><a href="#build">KonfAI</a></h3><code class="call">Config.yml</code></li>
+      <li class="stage hue-studio"><span class="node"></span><span class="k-kicker">Train</span><h3><a href="#train">KonfAI</a></h3><code class="call">konfai TRAIN</code></li>
+      <li class="stage hue-scout"><span class="node"></span><span class="k-kicker">Inspect</span><h3><a href="#inspect">Scout</a></h3><code class="call">konfai-scout inspect</code></li>
+      <li class="stage hue-mcp"><span class="node"></span><span class="k-kicker">Score</span><h3><a href="#score">FidOpt</a></h3><code class="call">fidopt run</code></li>
+      <li class="back hue-mcp"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path d="M87.5 0 V38 Q87.5 56 84 56 H16 Q12.5 56 12.5 38 V8"/></svg><div class="stage"><span class="node"></span><span class="k-kicker">Improve</span><h3><a href="fidlab.html">FidLab</a><small>Soon</small></h3><p>Not better yet? An agent changes the method, trains it and scores it again, round after round.</p></div></li>
+      <li class="stage hue-apps"><span class="node"></span><span class="k-kicker">Ship</span><h3><a href="#ship">Apps and Edge</a></h3><code class="call">konfai-apps bundle</code></li>
     </ol>
     <span class="trail" aria-hidden="true"></span><span class="pulse" aria-hidden="true"></span>
   </div>
+  <p class="agentband hue-studio"><span class="k-kicker">You drive, or an agent does</span><span>The command line, Python, <a href="https://github.com/vboussot/SlicerKonfAI">3D Slicer</a> or a chat in <a href="studio.html">KonfAI Studio</a>. Your own AI assistant can drive it too, through <a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">KonfAI MCP</a>.</span></p>
 </section>
 
-<section class="sec mosaic" aria-labelledby="mosaic-t">
-  <div class="wrap head k-reveal"><h2 id="mosaic-t">Measured on real data<small>A sample of FidOpt's corpus, its truth drawn by experts.</small></h2><a href="https://fidopt.io/">The boards on fidopt.io ↗</a></div>
-  <div class="row"><div class="track"><div class="set"><figure><img src="https://fidopt.io/thumbs/ADHDChildrenMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Pediatric T1 MRI with and without previous ADHD diagnosis</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/L2R_LungCT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Learn2Reg 2021, LungCT, validation</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CryoETPombe.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>DeePiCt S. pombe cryo-electron tomograms</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MyocardialSPECT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Myocardial perfusion SPECT</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ProstateMRUS.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Prostate-MRI-US-Biopsy</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CTORG_Reg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CT-ORG, pairs of patients</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/HandMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>PIANO hand MRI</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ColorectalTMAStains.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Colorectal cancer TMA cores, H&amp;E to CD44</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ISIC2018.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ISIC 2018, skin lesions outlined on dermoscopy</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/SNEMI3D.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>SNEMI3D sections, known in-plane deformation</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/TOM500Orbit.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>TOM500 orbital MRI</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ATM22.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ATM22</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CPTACUCECLesions.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CPTAC-UCEC-Tumor-Annotations</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/InnerEarCT_Seg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Human inner ear CT, fluid spaces</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MouseMicroCT_Seg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Mouse whole-body micro-CT, ten organs</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PsCBCTThorax_Seg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Simulated thoracic CBCT, four clinical contours</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ICASSPCBCT_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ICASSP-2024 3D-CBCT challenge, simulated low-dose CBCT to CT</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PelvicReference_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Pelvic-Reference-Data, CBCT to CT</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/QINProstateRepeat.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>QIN-PROSTATE-Repeatability</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ISPY2_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>I-SPY 2 DCE MR, pre-contrast to early post-contrast</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PsCBCTThorax_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Simulated CBCT to planning CT, LCTSC</b>synthesis</figcaption></figure></div><div class="set" aria-hidden="true"><figure><img src="https://fidopt.io/thumbs/ADHDChildrenMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Pediatric T1 MRI with and without previous ADHD diagnosis</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/L2R_LungCT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Learn2Reg 2021, LungCT, validation</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CryoETPombe.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>DeePiCt S. pombe cryo-electron tomograms</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MyocardialSPECT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Myocardial perfusion SPECT</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ProstateMRUS.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Prostate-MRI-US-Biopsy</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CTORG_Reg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CT-ORG, pairs of patients</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/HandMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>PIANO hand MRI</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ColorectalTMAStains.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Colorectal cancer TMA cores, H&amp;E to CD44</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ISIC2018.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ISIC 2018, skin lesions outlined on dermoscopy</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/SNEMI3D.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>SNEMI3D sections, known in-plane deformation</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/TOM500Orbit.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>TOM500 orbital MRI</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ATM22.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ATM22</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CPTACUCECLesions.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CPTAC-UCEC-Tumor-Annotations</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/InnerEarCT_Seg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Human inner ear CT, fluid spaces</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MouseMicroCT_Seg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Mouse whole-body micro-CT, ten organs</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PsCBCTThorax_Seg.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Simulated thoracic CBCT, four clinical contours</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ICASSPCBCT_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ICASSP-2024 3D-CBCT challenge, simulated low-dose CBCT to CT</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PelvicReference_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Pelvic-Reference-Data, CBCT to CT</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/QINProstateRepeat.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>QIN-PROSTATE-Repeatability</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ISPY2_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>I-SPY 2 DCE MR, pre-contrast to early post-contrast</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PsCBCTThorax_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Simulated CBCT to planning CT, LCTSC</b>synthesis</figcaption></figure></div></div></div>
-  <div class="row rev"><div class="track"><div class="set"><figure><img src="https://fidopt.io/thumbs/AMOS_CTCT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AMOS CT/CT</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CervixMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CC-Tumor-Heterogeneity</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CSXA.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CSXA cervical radiographs</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AarizCeph.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Aariz cephalograms</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/BreastNACT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Breast-MRI-NACT-Pilot</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PsCBCTThorax.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>LCTSC CT and simulated CBCT, known deformation</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/TongueMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Tongue musculature MRI</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/HC18.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>HC18, the fetal head as a sonographer measured it</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/KvasirSEG.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Kvasir-SEG, colonoscopy polyps outlined by hand</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/SarcomaLimbMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Soft-tissue-Sarcoma</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AneurysmTOF.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Lausanne TOF-MRA aneurysms</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AorticTreeCTA.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AVT aortic vessel tree</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/BioSR_Actin_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>BioSR wide-field to linear SIM, F-actin, 2D</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MSD_Prostate.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>MSD Prostate</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/BUSBRA.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>BUS-BRA, breast ultrasound tumours outlined by hand</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AMOS_MRMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AMOS MR/MR</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ACRIN6668_CTPET_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ACRIN 6668, CT to FDG-PET</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PigCardiacCT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Cardiac CT of growing pigs (A heart for pigs)</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AINDSmartSPIM.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AIND SmartSPIM whole mouse brains, two channels</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MayoLDCT_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Mayo LDCT-and-Projection-data, low-dose to full-dose CT</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/L2R_NLST.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>NLST (Learn2Reg 2022-23), validation</b>registration</figcaption></figure></div><div class="set" aria-hidden="true"><figure><img src="https://fidopt.io/thumbs/AMOS_CTCT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AMOS CT/CT</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CervixMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CC-Tumor-Heterogeneity</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/CSXA.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>CSXA cervical radiographs</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AarizCeph.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Aariz cephalograms</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/BreastNACT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Breast-MRI-NACT-Pilot</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PsCBCTThorax.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>LCTSC CT and simulated CBCT, known deformation</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/TongueMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Tongue musculature MRI</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/HC18.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>HC18, the fetal head as a sonographer measured it</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/KvasirSEG.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Kvasir-SEG, colonoscopy polyps outlined by hand</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/SarcomaLimbMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Soft-tissue-Sarcoma</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AneurysmTOF.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Lausanne TOF-MRA aneurysms</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AorticTreeCTA.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AVT aortic vessel tree</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/BioSR_Actin_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>BioSR wide-field to linear SIM, F-actin, 2D</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MSD_Prostate.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>MSD Prostate</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/BUSBRA.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>BUS-BRA, breast ultrasound tumours outlined by hand</b>segmentation</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AMOS_MRMR.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AMOS MR/MR</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/ACRIN6668_CTPET_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>ACRIN 6668, CT to FDG-PET</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/PigCardiacCT.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Cardiac CT of growing pigs (A heart for pigs)</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/AINDSmartSPIM.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>AIND SmartSPIM whole mouse brains, two channels</b>registration</figcaption></figure><figure><img src="https://fidopt.io/thumbs/MayoLDCT_Syn.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>Mayo LDCT-and-Projection-data, low-dose to full-dose CT</b>synthesis</figcaption></figure><figure><img src="https://fidopt.io/thumbs/L2R_NLST.webp" alt="" loading="lazy" decoding="async" width="512" height="512"><figcaption><b>NLST (Learn2Reg 2022-23), validation</b>registration</figcaption></figure></div></div></div>
-  <div class="wrap figures">
-    <div class="hue-mcp k-reveal"><b data-count="311">311</b><span>datasets</span></div>
-    <div class="hue-mcp k-reveal"><b data-count="3353">3,353</b><span>test cases, truth kept hidden</span></div>
-    <div class="hue-mcp k-reveal"><b data-count="2960">2,960</b><span>development cases, truth included</span></div>
-    <div class="hue-mcp k-reveal"><b data-count="3">3</b><span>tasks: registration, segmentation, synthesis</span></div>
-  </div>
-</section>
-
-<section class="sec wrap">
-  <div class="head k-reveal"><h2>The pieces<small>Each one stands alone.</small></h2></div>
-  <div class="cards">
-    <a class="k-card k-reveal hue-engine" href="docs/get-started.html"><span class="k-kicker">Engine</span><h3>KonfAI</h3><p>Patch-native training and inference, one YAML per workflow, with the PyTorch and MONAI parts you already use. Six MICCAI 2025 challenge results.</p><span class="go">Get started →</span></a>
-    <a class="k-card k-reveal hue-apps" href="apps.html"><span class="k-kicker">Apps</span><h3>KonfAI Apps</h3><p>TotalSegmentator, MRSegmentator, ImpactSynth, ImpactSeg and IMPACT-Reg, behind one contract: local, on Hugging Face or over HTTP.</p><span class="go">See the apps →</span></a>
-    <a class="k-card k-reveal hue-scout" href="scout.html"><span class="k-kicker">Inspection</span><h3>KonfAI Scout</h3><p>Inspects a segmentation, a registration or a synthesis like a person at a viewer, and shows where it is wrong.</p><span class="go">How it reads a result →</span></a>
-    <a class="k-card k-reveal full hue-studio" href="studio.html"><span class="txt"><span class="k-kicker">Studio</span><h3>KonfAI Studio</h3><p>A chat over your dataset: inspect, train, evaluate and look at the volumes, with your own model endpoint.</p><span class="go">Open Studio →</span></span><img class="shot" src="assets/studio-screenshot.png" alt="KonfAI Studio: the conversation beside the workspace and the viewer" loading="lazy" width="1600" height="900"></a>
-    <a class="k-card k-reveal hue-mcp" href="mcp.html"><span class="k-kicker">Agents</span><h3>KonfAI MCP</h3><p>Fifty tools, one per object, for Claude Code, Codex or any MCP client.</p><span class="go">The fifty tools →</span></a>
-    <a class="k-card k-reveal hue-edge" href="docs/edge.html"><span class="tag">coming to this site</span><span class="k-kicker">Edge</span><h3>KonfAI Edge</h3><p>The Rust runtime that runs the apps in a browser tab, as Web Components another page embeds.</p><span class="go">What it is →</span></a>
-    <a class="k-card k-reveal hue-mcp" href="https://fidopt.io/"><span class="k-kicker">Benchmark</span><h3>FidOpt</h3><p>The open benchmark for registration, segmentation and synthesis: same cases, same rules, every method.</p><span class="go">fidopt.io ↗</span></a>
-  </div>
-</section>
-
-<section class="sec wrap how" aria-labelledby="how-t">
-  <div class="head k-reveal"><h2 id="how-t">How it works<small>One config, one command, one app.</small></h2></div>
-  <div class="how-grid">
-    <div class="how-steps">
-      <button type="button" class="how-step hue-engine" aria-pressed="true"><span class="k-kicker">1 · One config</span><b>A YAML per workflow</b><span>Config.yml, Prediction.yml, Evaluation.yml, Transform.yml. The resolved file records the run.</span></button>
-      <button type="button" class="how-step hue-engine" aria-pressed="false"><span class="k-kicker">2 · One command</span><b>Train, predict, evaluate</b><span>Batching, test-time augmentation, ensembles, overlap and geometry are handled for you.</span></button>
-      <button type="button" class="how-step hue-apps" aria-pressed="false"><span class="k-kicker">3 · One app</span><b>Package and run anywhere</b><span>Package it; run it from the CLI, 3D Slicer, Hugging Face or an agent.</span></button>
+<div class="tale wrap" id="tale">
+  <span class="thread" aria-hidden="true"><i></i></span>
+  <section class="ch hue-engine full" id="data" aria-labelledby="data-t">
+    <div class="tell k-reveal"><span class="k-kicker">Data</span><h2 id="data-t">It starts with an image too large to open</h2><p>So the image stays on storage. A patch is read, predicted and written back. Here 0.50 MiB is in memory at a time, out of a 1.98 GiB volume. An image that fits takes the fastest route instead.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html">Images of any size ↗</a></p></div>
+    <div class="show k-reveal">
+      <div class="viz ooc"><canvas id="ooc" role="img" aria-label="A real 1.98 GiB microscopy volume kept on storage. A window moves across it: only the chunks under it are read, memory holds that one 0.50 MiB patch at full resolution, and each result is written back in its place."></canvas></div>
     </div>
-    <div class="tty k-reveal"><div class="tty-bar" aria-hidden="true"><i></i><i></i><i></i><span>~/experiment</span></div><pre aria-hidden="true"><code id="tty"><span class="c"># examples/Registration/Config.yml, in part</span>
-Trainer:
-  Model:
-    classpath: registration.registration.VoxelMorph
-    VoxelMorph:
-      dim: 2
-      int_steps: 7
-<span class="p">$</span> pip install "konfai[imaging]"
-<span class="p">$</span> konfai TRAIN -c Config.yml --gpu 0
-<span class="p">$</span> konfai PREDICTION -c Prediction.yml --models Checkpoints/&lt;run&gt;/&lt;checkpoint&gt;.pt --gpu 0
-<span class="p">$</span> konfai EVALUATION -c Evaluation.yml
-<span class="p">$</span> pip install konfai-apps
-<span class="p">$</span> konfai-apps infer VBoussot/TotalSegmentator-KonfAI:total -i ct.nii.gz -o out/</code></pre><p class="vh">The commands, in order: pip install "konfai[imaging]"; konfai TRAIN -c Config.yml --gpu 0; konfai PREDICTION -c Prediction.yml --models Checkpoints/&lt;run&gt;/&lt;checkpoint&gt;.pt --gpu 0; konfai EVALUATION -c Evaluation.yml; pip install konfai-apps; konfai-apps infer VBoussot/TotalSegmentator-KonfAI:total -i ct.nii.gz -o out/.</p></div>
+  </section>
+  <section class="ch hue-engine" id="build" aria-labelledby="build-t">
+    <div class="tell k-reveal"><span class="k-kicker">Build</span><h2 id="build-t">One file says what to learn from it</h2><p>Model, data, losses and training are one YAML file. KonfAI builds the objects from it and writes the resolved file back. The file is the experiment.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">How a config reads ↗</a></p></div>
+    <div class="show k-reveal">
+      <div class="viz yaml" role="img" aria-label="A Config.yml typed line by line: its model, losses, optimizer, data and training loop are built from it, and the defaults it left out are written back."><span style="--i:0">Trainer:</span><i style="--i:0"></i><span style="--i:1">  Model:</span><i style="--i:1"></i><span style="--i:2">    classpath: UNet.yml</span><i style="--i:2">UNet graph</i><span style="--i:3">    UNet:</span><i style="--i:3"></i><span style="--i:4">      outputs_criterions: …</span><i style="--i:4">two losses</i><span style="--i:5">      optimizer:</span><i style="--i:5"></i><span style="--i:6">        name: AdamW</span><i style="--i:6">AdamW</i><span style="--i:7" class="wb">        eps: 1e-08</span><i style="--i:7" class="wb">written back</i><span style="--i:8">  Dataset:</span><i style="--i:8"></i><span style="--i:9">    groups_src: …</span><i style="--i:9">CT · SEG</i><span style="--i:10">    Patch: …</span><i style="--i:10">lazy patches</i><span style="--i:11">  epochs: 5</span><i style="--i:11">training loop</i></div>
+      <div class="also">
+        <figure><svg class="viz graph" viewBox="0 0 340 208" role="img" aria-label="The model of a real run as a graph: four encoder stages, a bottleneck, four decoder stages and a head. A signal passes through each named module, then cross entropy attaches to Head:Conv and Dice to Head:Softmax."><path class="skip" d="M30 43H276"/><path class="skip" d="M62 53H244"/><path class="skip" d="M94 63H212"/><path class="skip" d="M126 72H180"/><path class="skip" d="M296 86H312"/><g style="--i:0"><rect x="10" y="36" width="20" height="100" rx="5"/><text class="cap" x="2" y="14">Encoder0 · 32 features</text></g><g style="--i:1"><rect x="42" y="46" width="20" height="80" rx="5"/><text class="cap" x="2" y="14">Encoder1 · 64 features</text></g><g style="--i:2"><rect x="74" y="56" width="20" height="60" rx="5"/><text class="cap" x="2" y="14">Encoder2 · 128 features</text></g><g style="--i:3"><rect x="106" y="65" width="20" height="42" rx="5"/><text class="cap" x="2" y="14">Encoder3 · 256 features</text></g><g style="--i:4"><rect x="143" y="73" width="20" height="26" rx="5"/><text class="cap" x="2" y="14">Bottleneck · 320 features</text></g><g style="--i:5"><rect x="180" y="65" width="20" height="42" rx="5"/><text class="cap" x="2" y="14">Decoder0 · 256 features</text></g><g style="--i:6"><rect x="212" y="56" width="20" height="60" rx="5"/><text class="cap" x="2" y="14">Decoder1 · 128 features</text></g><g style="--i:7"><rect x="244" y="46" width="20" height="80" rx="5"/><text class="cap" x="2" y="14">Decoder2 · 64 features</text></g><g style="--i:8"><rect x="276" y="36" width="20" height="100" rx="5"/><text class="cap" x="2" y="14">Decoder3 · 32 features</text></g><g style="--i:9"><rect x="312" y="66" width="18" height="18" rx="4"/><text class="cap" x="2" y="14">Head:Conv · 41 classes</text></g><g style="--i:10"><rect x="312" y="88" width="18" height="18" rx="4"/><text class="cap" x="2" y="14">Head:Softmax</text></g><text class="loss" style="--i:9" x="336" y="176"><tspan>Head:Conv</tspan> ← CrossEntropyLoss</text><text class="loss" style="--i:10" x="336" y="196"><tspan>Head:Softmax</tspan> ← Dice</text></svg><figcaption><b>Every layer has a name.</b> A loss, a metric or a saved output attaches to any module. <a class="go" href="https://konfai.readthedocs.io/en/latest/reference/components/models.html">The model catalogue ↗</a></figcaption></figure>
+        <figure><div class="viz slot" role="img" aria-label="The engine's stages around a model you bring: patches are read, your model runs, overlaps are blended, the output is written by region and the run is recorded. The model can be a MONAI network, a PyTorch module, a MONAI Bundle, a network started from nnU-Net weights or a YAML model.">
+        <span>read patches</span>
+        <b><small class="k-kicker">your model</small><i style="--i:0">monai.networks.nets:UNet</i><i style="--i:1">a torch.nn.Module</i><i style="--i:2">a MONAI Bundle</i><i style="--i:3">nnU-Net weights</i><i style="--i:4">UNet.yml</i></b>
+        <div><span>blend</span><span>streamed write</span><span>run record</span></div>
+      </div><figcaption><b>Or bring your own model.</b> PyTorch or MONAI, it trains and predicts in two calls. <a class="go" href="https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html">Bring your model ↗</a></figcaption></figure>
+      </div>
+    </div>
+  </section>
+  <section class="ch hue-studio" id="train" aria-labelledby="train-t">
+    <div class="tell k-reveal"><span class="k-kicker">Train</span><h2 id="train-t">It learns, and you can still change its course</h2><p>Lower the learning rate or shorten the run without restarting it. Each change is recorded with its iteration and who sent it.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/studio.html">Follow a run in Studio ↗</a></p></div>
+    <div class="show k-reveal">
+      <svg class="viz steer" viewBox="0 0 340 208" role="img" aria-label="The training loss of a real run over its 156 iterations. At iteration 60 the learning rate is lowered from 0.01 to 0.001 from the panel, at iteration 120 the run is shortened from 60 epochs to 3, and the run goes on without restarting."><path class="tick" d="M130.7 22V148"/><path class="tick" d="M231.3 22V148"/><path class="tick" d="M332.0 22V148"/><text x="2" y="50.5">loss</text><text x="2" y="138">lr</text><g class="plot"><path class="curve" d="M68.7 55.5H107.4V40.3H130.7V103.6H146.2V36.7H184.9V76.6H223.6V88.7H231.3V89.7H262.3V96.9H301.0V75.0H332.0"/><path class="curve lr" d="M30.0 128H146.2V142H332.0"/><g class="mark"><path d="M146.2 22V148"/><circle cx="146.2" cy="128" r="3.5"/><text x="152.2" y="32">lr 0.01 → 0.001</text></g><g class="mark"><path d="M262.3 22V148"/><circle cx="262.3" cy="96.9" r="3.5"/><text x="268.3" y="124">3 epochs</text></g></g><text class="rec r1" x="2" y="176">#1 · panel · iteration 60 · lr 0.01 → 0.001</text><text class="rec r2" x="2" y="196">#2 · panel · iteration 120 · epochs 60 → 3</text></svg>
+      <figure class="steps"><ol class="viz flow">
+        <li style="--i:0"><code>konfai TRANSFORM</code><b>Prepare</b><p>Read a dataset, run a chain on each case, write the result by region.</p><span>Transform.yml<i>your dataset</i></span></li>
+        <li style="--i:1"><code>konfai TRAIN · RESUME</code><b>Train</b><p>The model, its losses and its data, built from one file. RESUME goes on from a checkpoint.</p><span>Config.yml<i>Checkpoints/</i></span></li>
+        <li style="--i:2"><code>konfai PREDICTION</code><b>Predict</b><p>By patches, with ensembles and test-time augmentation. A network, or an algorithm with no training.</p><span>Prediction.yml<i>Predictions/</i></span></li>
+        <li style="--i:3"><code>konfai EVALUATION</code><b>Evaluate</b><p>Each case against its reference, then the cohort. An ensemble's uncertainty too.</p><span>Evaluation.yml<i>Evaluations/</i></span></li>
+      </ol><figcaption><b>Four workflows, one engine.</b> Each is one YAML file, and what one writes, the next reads. <a class="go" href="https://konfai.readthedocs.io/en/latest/reference/cli.html">The commands ↗</a></figcaption></figure>
+    </div>
+  </section>
+  <section class="ch hue-scout" id="inspect" aria-labelledby="inspect-t">
+    <div class="tell k-reveal"><span class="k-kicker">Inspect</span><h2 id="inspect-t">Then someone has to look at the result</h2><p>A score says how good a result is. Scout says where it is wrong: it reads the result slice after slice, as a person would, and boxes what it finds. Here it found two hips with the same name.</p><p class="links"><a class="go" href="scout.html">KonfAI Scout →</a></p></div>
+    <div class="show k-reveal">
+      <div class="viz look">
+        <div role="img" aria-label="One slice of a pelvis CT with a model's segmentation over it. Scout has boxed the right hip, which carries the left hip's label, and the bladder, labelled as a muscle."><img src="assets/scout-hips.webp" alt="" width="700" height="400" loading="lazy" decoding="async"><i style="left: 5.3%; top: 20.8%; width: 36.3%; height: 68.4%"></i><i style="left: 33.5%; top: 8%; width: 27%; height: 44.8%"></i></div>
+        <ul><li><b>Critical</b>The right hip is labelled left hip<code>overlap 0.008 of 1 (Dice)</code></li><li><b>Major</b>The bladder is labelled iliopsoas<code>overlap 0.000 of 1 (Dice)</code></li><li><b>Verdict</b>Defective, after 39 views<code>confidence 0.98</code></li></ul>
+      </div>
+    </div>
+  </section>
+  <section class="ch hue-mcp" id="score" aria-labelledby="score-t">
+    <div class="tell k-reveal"><span class="k-kicker">Score</span><h2 id="score-t">Is it better than the others?</h2><p>FidOpt gives every method the same test cases and the same scoring. One score can be gamed, so it reads several, on many datasets, and <a href="scout.html">Scout</a> looks at what none of them says. Not better yet? <a href="#build">Build it again</a>, or soon let FidLab's agent do it.</p><p class="links"><a class="go" href="https://fidopt.io/">FidOpt ↗</a><a class="go" href="fidlab.html">FidLab →</a></p></div>
+    <div class="show k-reveal">
+      <div class="viz corpus">
+        <p><b data-count="415">415</b> datasets, one dot each</p>
+        <div><svg viewBox="0 0 779 209" aria-hidden="true"><path class="seg" d="M10 10h760.1M10 29h760.1M10 48h760.1M10 67h760.1M10 86h760.1M10 105h95.1"/><path class="reg" d="M124 105h646.1M10 124h760.1M10 143h760.1M10 162h494.1"/><path class="syn" d="M523 162h247.1M10 181h760.1M10 200h76.1"/></svg></div>
+        <ul><li class="seg">Segmentation <b>211</b></li><li class="reg">Registration <b>144</b></li><li class="syn">Synthesis <b>60</b></li></ul>
+      </div>
+    </div>
+  </section>
+  <section class="ch hue-apps full" id="ship" aria-labelledby="ship-t">
+    <div class="tell k-reveal"><span class="k-kicker">Ship</span><h2 id="ship-t">When it is ready, it leaves in one folder</h2><p><code>konfai-apps bundle</code> packs the config, the weights and the code as an app, and <code>publish</code> puts it on Hugging Face. Every place then runs that same app.</p><p class="links"><a class="go" href="apps.html#every-published-app">The published apps →</a><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/packaging-apps.html">Package your own ↗</a></p></div>
+    <div class="show k-reveal">
+      <div class="viz ship" role="img" aria-label="One app, VBoussot/TotalSegmentator-KonfAI:total, made of a config, its weights and its code, packed by konfai-apps bundle. It leaves for a terminal, a GPU server, 3D Slicer, an agent and a browser tab with KonfAI Edge, and the same segmentation of one pelvis CT comes out in each.">
+        <div class="pack"><small class="k-kicker">One app</small><b>VBoussot/TotalSegmentator-KonfAI:total</b><span>app.json</span><span>Prediction.yml</span><span>weights · code</span><code>konfai-apps bundle</code></div>
+        <ol class="targets">
+          <li style="--i:0"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2M12 15h5"/></svg><b>A terminal</b><code>konfai-apps infer</code><i class="out"></i></li>
+          <li style="--i:1"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><b>A GPU server</b><code>--host gpu-box</code><i class="out"></i></li>
+          <li style="--i:2"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 3v18M3 12h18"/></svg><b>3D Slicer</b><code>SlicerKonfAI</code><i class="out"></i></li>
+          <li style="--i:3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg><b>An agent</b><code>run_app</code><i class="out"></i></li>
+          <li style="--i:4" class="hue-edge"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6 6.5h.01M9 6.5h.01"/></svg><b>A browser tab</b><code>KonfAI Edge</code><i class="out"></i><em>soon</em></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+  <p class="credit">Volume: AIND ExaSPIM specimen 822175, CC BY 4.0. Model, loss and changes: one run on the public demo dataset. Inspection: a recorded Scout report on that dataset. Datasets: fidopt.io on 2026-12-01. Deployment: the app's output on one CT of the demo dataset.</p>
+</div>
+
+<section class="sec hue-apps" id="see" aria-labelledby="see-t">
+  <div class="wrap head k-reveal"><h2 id="see-t">See it running<small>Eight real screens. Swipe, pick one, click it to read it full size.</small></h2></div>
+  <div class="reel k-reveal" id="reel" role="group" aria-label="Screens of the applications" tabindex="0">
+    <figure class="window hue-studio"><button type="button" aria-label="KonfAI Studio's start page, full size"><img src="assets/studio-start.webp" alt="KonfAI Studio's start page: use a published model, refine one on your data, or train your own." width="1920" height="1080" loading="lazy" decoding="async"></button><figcaption><b>KonfAI Studio</b> Start from what you have: a published model, a few annotated cases, or a dataset. <a href="studio.html">Get Studio →</a></figcaption></figure>
+    <figure class="window hue-studio"><button type="button" aria-label="KonfAI Studio's viewer, full size"><img src="assets/studio-viewer.webp" alt="KonfAI Studio: the assistant checks a pelvis CT dataset against a published app on the left; a CT beside its coloured label map on the right." width="1920" height="1080" loading="lazy" decoding="async"></button><figcaption><b>KonfAI Studio</b> The assistant checks a dataset against a published app. A CT sits beside its label map. <a href="studio.html">Get Studio →</a></figcaption></figure>
+    <figure class="window hue-studio"><button type="button" aria-label="A training run in KonfAI Studio, full size"><img src="assets/studio-run.webp" alt="KonfAI Studio: the conversation on the left, a training run on the right with its progress, losses and curves." width="1920" height="1080" loading="lazy" decoding="async"></button><figcaption><b>KonfAI Studio</b> A training run, its losses and curves live beside the conversation that launched it. <a href="studio.html">Get Studio →</a></figcaption></figure>
+    <figure class="window hue-scout"><button type="button" aria-label="A KonfAI Scout verdict, full size"><img src="assets/scout-verdict.webp" alt="KonfAI Studio's Scout tab: the verdict on a pelvis CT segmentation, with its confidence and the errors found." width="1920" height="1080" loading="lazy" decoding="async"></button><figcaption><b>KonfAI Scout</b> The verdict on a segmentation, with its confidence and the errors behind it. <a href="scout.html">KonfAI Scout →</a></figcaption></figure>
+    <figure class="window hue-scout"><button type="button" aria-label="A KonfAI Scout error, full size"><img src="assets/scout-report.webp" alt="KonfAI Studio's Scout tab: a confirmed label confusion, its Dice measurements and three views of the CT with the label drawn over it." width="1920" height="1080" loading="lazy" decoding="async"></button><figcaption><b>KonfAI Scout</b> Each error is located, shown on the image and measured. <a href="scout.html">KonfAI Scout →</a></figcaption></figure>
+    <figure class="window hue-apps"><button type="button" aria-label="A KonfAI app in 3D Slicer, full size"><img src="assets/slicer-inference.webp" alt="3D Slicer with the KonfAI Apps panel on the left: IMPACT-Seg has run on a pelvis CT, and its structures are drawn over three slices and rendered in 3D on the right." width="1600" height="900" loading="lazy" decoding="async"></button><figcaption><b>3D Slicer</b> A published app run from Slicer, its result over the volume. <a href="https://github.com/vboussot/SlicerKonfAI">SlicerKonfAI ↗</a></figcaption></figure>
+    <figure class="window hue-edge"><button type="button" aria-label="A segmentation in KonfAI Edge, full size"><img src="assets/edge-segmentation.webp" alt="KonfAI Edge in a browser: TotalSegmentator has run on a CT of the trunk, and the 75 structures it found are in colour over three slices and in 3D." width="1920" height="1080" loading="lazy" decoding="async"></button><figcaption><b>KonfAI Edge</b> TotalSegmentator has run in the browser tab, on the visitor's own GPU. <a href="edge.html">KonfAI Edge →</a></figcaption></figure>
+    <figure class="window hue-edge"><button type="button" aria-label="A synthetic CT in KonfAI Edge, full size"><img src="assets/edge-synthesis.webp" alt="KonfAI Edge in a browser: a head MR chosen on the left, the synthetic CT made from it on the right, seen from the side." width="1920" height="1080" loading="lazy" decoding="async"></button><figcaption><b>KonfAI Edge</b> A synthetic CT made from a head MR. The scan never left the machine. <a href="edge.html">KonfAI Edge →</a></figcaption></figure>
+  </div>
+  <div class="wrap strip k-reveal" id="strip">
+    <p class="hue-studio"><span class="k-kicker">KonfAI Studio</span><button type="button" aria-label="Start page" aria-current="true"><img src="assets/studio-start-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button><button type="button" aria-label="Viewer"><img src="assets/studio-viewer-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button><button type="button" aria-label="Training run"><img src="assets/studio-run-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button></p>
+    <p class="hue-scout"><span class="k-kicker">KonfAI Scout</span><button type="button" aria-label="Verdict"><img src="assets/scout-verdict-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button><button type="button" aria-label="Located error"><img src="assets/scout-report-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button></p>
+    <p class="hue-apps"><span class="k-kicker">3D Slicer</span><button type="button" aria-label="A published app in 3D Slicer"><img src="assets/slicer-inference-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button></p>
+    <p class="hue-edge"><span class="k-kicker">KonfAI Edge</span><button type="button" aria-label="A segmentation in the browser"><img src="assets/edge-segmentation-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button><button type="button" aria-label="A synthetic CT in the browser"><img src="assets/edge-synthesis-s.webp" alt="" width="320" height="180" loading="lazy" decoding="async"></button></p>
+  </div>
+  <dialog id="zoom" closedby="any" aria-label="Screen, full size"><form method="dialog"><button aria-label="Close">×</button></form></dialog>
+</section>
+
+<section class="sec wrap" id="proof" aria-labelledby="proof-t">
+  <div class="head k-reveal"><h2 id="proof-t">Put to the test<small>In challenges, against the original, and in print.</small></h2></div>
+  <div class="figures">
+    <a class="k-card k-reveal hue-studio" href="https://github.com/fideus-labs/KonfAI#the-engine"><b><span data-count="6">6</span></b><p>top-ranking results at MICCAI 2025 challenges were built with it.</p><span class="go">Which ones ↗</span></a>
+    <a class="k-card k-reveal hue-apps" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html#patch-streaming"><b><span data-count="3.9">3.9</span>×</b><p>faster than the original TotalSegmentator at best, using up to 4.8× less memory.</p><span class="go">The measurements ↗</span></a>
+    <article class="k-card paper k-reveal hue-engine"><h3>KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging</h3><p>V. Boussot, J.-L. Dillenseger. arXiv:2508.09823, 2025.</p><p class="go"><a href="https://arxiv.org/abs/2508.09823">Read it on arXiv ↗</a> <a href="https://github.com/fideus-labs/KonfAI#citation">Cite it ↗</a></p></article>
   </div>
 </section>
 
-<section class="sec wrap vision" aria-labelledby="vision-t">
-  <div class="head k-reveal"><h2 id="vision-t">Where it goes</h2></div>
-  <blockquote class="k-reveal"><p>An agent that develops a method should be able to ask a trusted service how good it is, and iterate, the way a person submits to a challenge, but in a loop.</p><cite><a href="https://fidopt.io/">FidOpt</a></cite></blockquote>
-  <p class="next k-reveal">Every stage above runs today. Next, FidLab closes the loop: an agent tunes or writes a method, FidOpt scores each version, and KonfAI Edge puts what wins in a browser tab.</p>
+<section class="sec wrap hue-apps" id="impact" aria-labelledby="impact-t">
+  <div class="head k-reveal"><h2 id="impact-t">Home of IMPACT<small>Reasoning on anatomy, not on intensities, for three tasks.</small></h2><a href="apps.html">The IMPACT apps →</a></div>
+  <p class="idea k-reveal">A network trained to segment builds internal representations of anatomy. Its first layers stay close to the image. Its deep layers hold structures and their borders, whatever the modality. IMPACT works in that space.</p>
+  <p class="chips case k-reveal" role="group" aria-label="The scan the pictures are drawn from"><small>Shown on</small><button type="button" aria-pressed="true" data-case="head">Head</button><button type="button" aria-pressed="false" data-case="pelvis" data-says="The two scans, before the network|Layer 1 · 32 features every 2 mm · CT to MR distance 0.80|Layer 2 · 64 features every 4 mm · CT to MR distance 0.92 · the presets' layer for CT and CBCT|Layer 3 · 128 features every 8 mm · CT to MR distance 0.78|Layer 4 · 256 features every 16 mm · CT to MR distance 0.71|Layer 5 · 320 features every 32 mm · CT to MR distance 0.36|Layer 6 · 320 features every 64 mm · CT to MR distance 0.08|Layer 7, decoder · 32 features every 2 mm · CT to MR distance 0.35 · the presets' layer for MR and CT" data-curves="0,54.3 5,57.9 10,61.6 15,65.9 20,69.7 25,73.3 30,76.8 35,80.7 40,83.7 45,85.9 50,87.0 55,86.4 60,84.3 65,81.5 70,78.3 75,75.0 80,71.5 85,67.7 90,64.0 95,60.8 100,57.3;0,86.7 5,86.9 10,87.0 15,87.0 20,87.0 25,87.4 30,87.8 35,88.3 40,88.3 45,87.4 50,87.0 55,87.8 60,88.8 65,88.5 70,87.7 75,87.1 80,87.0 85,87.0 90,87.1 95,87.1 100,87.1;0,95.7 5,95.7 10,95.7 15,95.2 20,94.4 25,93.5 30,92.2 35,90.7 40,89.3 45,87.8 50,87.0 55,87.5 60,88.9 65,90.1 70,91.1 75,92.0 80,92.7 85,93.4 90,94.2 95,95.0 100,95.5">Pelvis</button></p>
+  <div class="cards inside">
+    <article class="k-card k-reveal" style="--i: 7">
+      <div class="viz maps">
+        <div role="img" aria-label="One slice of the scan chosen, in CT and in MR. Each place takes the colour of what the chosen layer of a segmentation network makes of it. Under each scan, four of that layer's features.">
+          <b>CT</b><b>MR</b><i></i><i></i>
+          <p><i style="--c: 0"></i><i style="--c: 1"></i><i style="--c: 2"></i><i style="--c: 3"></i></p>
+          <p><i style="--c: 0"></i><i style="--c: 1"></i><i style="--c: 2"></i><i style="--c: 3"></i></p>
+        </div>
+        <div class="walk">
+          <span><i style="--s: 0"></i>Image</span><span><i style="--s: 1"></i>1</span><span><i style="--s: 2"></i>2</span><span><i style="--s: 3"></i>3</span><span><i style="--s: 4"></i>4</span><span><i style="--s: 5"></i>5</span><span><i style="--s: 6"></i>6</span><span><i style="--s: 7"></i>7</span>
+          <small>Encoder, coarser at each layer</small><small>Decoder</small>
+          <input type="range" min="0" max="7" value="7" aria-label="Layer of the network" data-says="The two scans, before the network|Layer 1 · 32 features every 1 mm · CT to MR distance 0.48|Layer 2 · 64 features every 2 mm · CT to MR distance 0.68 · the presets' layer for CT and CBCT|Layer 3 · 128 features every 4 mm · CT to MR distance 0.69|Layer 4 · 256 features every 8 mm · CT to MR distance 0.71|Layer 5 · 320 features every 16 mm · CT to MR distance 0.35|Layer 6 · 320 features every 32 mm · CT to MR distance 0.13|Layer 7, decoder · 32 features every 1 mm · CT to MR distance 0.33 · the presets' layer for MR and CT">
+        </div>
+      </div>
+      <p class="says">Layer 7, decoder · 32 features every 1 mm · CT to MR distance 0.33 · the presets' layer for MR and CT</p>
+      <span class="k-kicker">Representations</span>
+      <h3>A network learns the anatomy</h3>
+      <p>A colour is what a layer makes of a place: two places drawn alike are represented alike. Walk from the image to the deep layers, and the CT and the MR of one patient become the same picture.</p>
+    </article>
+    <article class="k-card k-reveal" style="--mm: 8">
+      <div class="viz pair">
+        <div role="img" aria-label="Left, the CT in orange and the MR in blue, one over the other: they add up to grey where they line up. Right, where the features of the two differ at layer 7, brighter as the MR moves away.">
+          <b>CT + MR <span>+8 mm</span></b><b>Distance, layer 7</b>
+          <div class="fuse"><i></i><i></i></div><i class="differ"></i>
+        </div>
+        <div class="valley">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="fall" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0.3"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+            <polygon points="0,59.7 5,62.5 10,65.0 15,67.2 20,72.3 25,77.7 30,80.3 35,83.7 40,85.8 45,88.3 50,87.0 55,82.9 60,74.3 65,67.4 70,62.2 75,55.4 80,45.2 85,37.5 90,31.0 95,25.5 100,17.0 100,100 0,100"/>
+            <path d="M0 87H100M50 0V100"/>
+            <polyline points="0,59.7 5,62.5 10,65.0 15,67.2 20,72.3 25,77.7 30,80.3 35,83.7 40,85.8 45,88.3 50,87.0 55,82.9 60,74.3 65,67.4 70,62.2 75,55.4 80,45.2 85,37.5 90,31.0 95,25.5 100,17.0"/>
+            <polyline points="0,66.6 5,67.4 10,68.3 15,69.2 20,70.2 25,71.2 30,72.7 35,74.1 40,77.0 45,82.7 50,87.0 55,82.3 60,77.0 65,74.5 70,72.6 75,71.0 80,70.1 85,69.2 90,68.3 95,67.3 100,66.5"/>
+            <polyline points="0,79.7 5,80.9 10,81.7 15,82.9 20,85.0 25,87.6 30,89.7 35,90.1 40,88.8 45,87.7 50,87.0 55,87.5 60,88.0 65,89.0 70,87.8 75,84.4 80,81.7 85,80.1 90,78.6 95,76.9 100,75.6"/>
+          </svg>
+          <i></i><i></i><i></i>
+          <input type="range" min="-20" max="20" step="2" value="8" aria-label="Where the MR sits against the CT">
+        </div>
+        <p class="axis"><span>−20 mm</span><span>MR in place</span><span>+20 mm</span></p>
+      </div>
+      <p class="keys"><span>Layer 7 <b>×1.28</b></span><span>Layer 2 <b>×1.17</b></span><span>Intensities <b>×0.99</b></span></p>
+      <span class="k-kicker">From features to a loss</span>
+      <h3>Features say when the anatomy lines up</h3>
+      <p>Slide the MR over the CT. In the last layer, the distance between their features rises on every side of the right place, from far. An early layer and the difference of intensities point to it less, or not at all. That distance is the loss IMPACT optimises.</p>
+    </article>
+  </div>
+  <div class="cards impact">
+    <article class="k-card k-reveal">
+      <div class="viz scan both wide" style="--r: 1.655"><i><img src="assets/impact/impactseg-ct.webp" alt="One plane of a pelvis: the structures IMPACT-Seg found on the CT, left of the plane of light, and on the MR, right of it." width="1092" height="660" loading="lazy" decoding="async"><img src="assets/impact/impactseg-mr.webp" alt="" width="1092" height="660" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the CT to the MR"></i><b>CT</b><b>MR</b></div>
+      <span class="k-kicker">Segmentation · IMPACT-Seg</span>
+      <h3>One network, every modality</h3>
+      <p>The network behind those representations also names them: 126 structures on CT, CBCT and MR. This pelvis's CT and MR were segmented apart, and the outlines meet at the plane.</p>
+    </article>
+    <article class="k-card k-reveal">
+      <div class="viz scan both" style="--r: 0.611"><i><img src="assets/impact/synth.webp" alt="A head cut down the middle: the CT IMPACT-Synth made from its MR, with the bones in 3D behind the cut." width="550" height="900" loading="lazy" decoding="async"><img src="assets/impact/synth-mr.webp" alt="" width="550" height="900" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the MR to the CT"></i><b>Synthetic CT</b><b>MR</b></div>
+      <p class="chips" role="group" aria-label="Beside the MR">
+        <button type="button" aria-pressed="true" data-src="assets/impact/synth.webp">Synthetic CT</button>
+        <button type="button" aria-pressed="false" data-src="assets/impact/synth-ref.webp">Reference CT</button>
+      </p>
+      <span class="k-kicker">Synthesis · IMPACT-Synth</span>
+      <h3>The anatomy stays, the look changes</h3>
+      <p>An MR or a CBCT becomes a synthetic CT. Those representations hold the patient's anatomy while the appearance moves to CT.</p>
+    </article>
+    <article class="k-card papers k-reveal" aria-label="The papers">
+      <ul>
+        <li><span class="k-kicker">IMPACT-Reg · arXiv 2503.24121, 2025</span><h3><a href="https://arxiv.org/abs/2503.24121">IMPACT: A Generic Semantic Loss for Multimodal Medical Image Registration ↗</a></h3><p>V. Boussot, C. Hémon, J.-C. Nunes, J. Dowling, S. Rouzé, C. Lafond, A. Barateau, J.-L. Dillenseger.</p></li>
+        <li><span class="k-kicker">IMPACT-Synth · arXiv 2609.29387, 2026</span><h3><a href="https://arxiv.org/abs/2609.29387">When Misalignment Becomes Supervision: Structured Label Noise in Supervised Synthetic CT Generation ↗</a></h3><p>V. Boussot, C. Hémon, C. Lafond, J.-C. Nunes, J.-L. Dillenseger.</p></li>
+        <li><span class="k-kicker">IMPACT-Seg · arXiv 2611.32903, 2026</span><h3><a href="https://arxiv.org/abs/2611.32903">IMPACT-Seg: Consistent Anatomical Segmentation and Representation Learning Across CT, CBCT, and MRI ↗</a></h3><p>C. Hémon, V. Boussot, M. McCormick, L. Zimmermann, C. Kurz, G. Landry.</p></li>
+      </ul>
+    </article>
+  </div>
+  <p class="credit">Features and distances: TotalSegmentator's MR network on one head of the public demo dataset and one pelvis of SynthRAD2023. Segmentation: IMPACT-Seg's fine-3d app on that pelvis, run on its CT and on its MR alone. Synthesis: the app's output on another head of that dataset, computed in a browser tab by KonfAI Edge. The pelvis is CC BY-NC 4.0.</p>
 </section>
+
+<section class="sec wrap hue-apps" id="large-pairs" aria-labelledby="large-pairs-t">
+  <div class="head k-reveal"><h2 id="large-pairs-t">Registration, out of core<small>A pair of any size, at native resolution, by one of three routes.</small></h2><a href="https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/large-images.md">Large images ↗</a></div>
+  <div class="cards routes">
+    <article class="k-card k-reveal">
+      <div class="viz whole" role="img" aria-label="The MR, in blue, slides onto the CT, in orange, in one pass over the whole pair.">
+        <div><div class="fuse"><i></i><i></i></div><i></i></div>
+        <p><span>One pass over the native pair</span><i></i></p>
+      </div>
+      <span class="k-kicker">Route · whole</span>
+      <h3>The pair fits the device</h3>
+      <p>The preset runs in one piece. Nothing to set: this is the route of a pair that fits.</p>
+    </article>
+    <article class="k-card k-reveal">
+      <div class="viz tiled" role="img" aria-label="A first pass over a coarse copy of the pair brings the MR over the CT, still bent out of place here and there. Then six tiles that overlap are refined in turn, and the MR falls into place tile after tile.">
+        <svg width="0" height="0"><filter id="bent" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.014" seed="7" result="field"/><feDisplacementMap in="SourceGraphic" in2="field" scale="64" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+        <div><div class="fuse"><i></i><i></i></div><div class="fuse"><i></i><i></i></div><i></i><i style="--k: 0; --c: 0; --r: 0"></i><i style="--k: 1; --c: 1; --r: 0"></i><i style="--k: 2; --c: 2; --r: 0"></i><i style="--k: 3; --c: 0; --r: 1"></i><i style="--k: 4; --c: 1; --r: 1"></i><i style="--k: 5; --c: 2; --r: 1"></i></div>
+        <p><span>A coarse pass, then 6 native tiles</span><span><i></i><i style="--k: 0"></i><i style="--k: 1"></i><i style="--k: 2"></i><i style="--k: 3"></i><i style="--k: 4"></i><i style="--k: 5"></i></span></p>
+      </div>
+      <span class="k-kicker">Route · tiled</span>
+      <h3>A coarse pass, then tiles that deform</h3>
+      <p>The whole preset on a copy coarse enough to fit brings the pair together. Its deformable stage then refines each native tile, 20 % shared with the next and blended.</p>
+    </article>
+    <article class="k-card k-reveal">
+      <div class="viz sampled" role="img" aria-label="At each iteration 64 places are drawn anew over the pair, the loss is read there alone, and the MR moves: it slides into place while the loss falls.">
+        <div><div class="fuse"><i></i><i></i></div><canvas width="640" height="640"></canvas></div>
+        <p><span>Iteration <b>0</b> · 64 places</span><span>loss <b>0.650</b></span><svg viewBox="0 0 60 100" preserveAspectRatio="none"><polygon/><polyline/><polyline/></svg></p>
+      </div>
+      <span class="k-kicker">Route · sampled</span>
+      <h3>One pass, a few places at a time</h3>
+      <p>Native resolution, never resampled, never held whole. An iteration reads places drawn anew, and the loss still falls. This is the route of a pair that does not fit.</p>
+    </article>
+  </div>
+  <p class="credit">The routes are shown on the scan chosen above, small enough to follow. The sampled loss is computed by this page on its measured feature distances, along one axis. The whole and tiled passes are drawn.</p>
+</section>
+
 </main>
 <footer class="foot">
-  <div class="term"><i></i><i></i><i></i> konfai · site/ · written from the repository's own READMEs and docs · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
+  <div class="term"><i></i><i></i><i></i> konfai · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
   <div class="cols">
     <div><img src="assets/konfai-logo.png" alt="KonfAI"><p>A declarative medical-imaging execution engine, its apps, its agents and its browser runtime.</p></div>
-    <div><h4>Engine</h4><a href="docs/get-started.html">Get started</a><a href="docs/configuration.html">Configuration</a><a href="docs/workflows.html">Workflows</a><a href="docs/datasets.html">Datasets</a></div>
-    <div><h4>Apps</h4><a href="apps.html">Published apps</a><a href="docs/edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
-    <div><h4>Agents</h4><a href="mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a></div>
-    <div><h4>About</h4><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Full reference</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
+    <div><h2>Engine</h2><a href="https://konfai.readthedocs.io/en/latest/quickstart.html">Get started</a><a href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">Configuration</a><a href="https://konfai.readthedocs.io/en/latest/overview.html#one-file-per-workflow">Workflows</a><a href="https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html">Datasets</a></div>
+    <div><h2>Apps</h2><a href="apps.html">Published apps</a><a href="edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
+    <div><h2>Agents</h2><a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a><a href="fidlab.html">FidLab</a></div>
+    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
   </div>
 </footer>
-<script src="landing.js" defer></script>
+<script type="module" src="landing.js"></script>
 <script type="module">import { mountVolumeHero } from "./design/volume-hero.js"; mountVolumeHero(document.getElementById("volume"));</script>
 </body>
 </html>

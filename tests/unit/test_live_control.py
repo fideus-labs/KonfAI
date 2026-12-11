@@ -19,7 +19,7 @@
 import json
 from pathlib import Path
 
-from konfai.utils.live_control import LiveControl
+from konfai.utils.live_control import LiveControl, parse_answer
 
 
 def _write(path: Path, payload: dict) -> None:
@@ -57,6 +57,39 @@ def test_a_stale_or_equal_revision_is_ignored(tmp_path: Path) -> None:
     _write(control, {"revision": 2, "it_validation": 9})  # lower than last seen
 
     assert live.take() is None
+
+
+def test_a_request_a_run_answered_is_not_taken_by_the_next_run_of_its_name(tmp_path: Path) -> None:
+    control = tmp_path / "control.json"
+    _write(control, {"revision": 4, "stop_after_epoch": True})
+    first = LiveControl(control)
+    assert first.take() == {"stop_after_epoch": True}  # sent while the run was starting: taken at the first poll
+    first.answer(20, [], None, {})
+
+    resumed = LiveControl(control)  # a RESUME shares the run directory
+
+    assert resumed.take() is None
+    _write(control, {"revision": 5, "lr": 1e-4})
+    assert resumed.take() == {"lr": 1e-4}
+
+
+def test_an_answer_is_one_log_line_that_reads_back_whole(tmp_path: Path) -> None:
+    live = LiveControl(tmp_path / "control.json")
+    _write(live.control_path, {"revision": 3, "lr": 1e-4})
+    sent = ["studio-panel", "2026-12-06T16:21:27+01:00"]
+    pending = live.take() | {"source": sent}
+    changes = [{"it": 240, "key": "lr", "from": 0.001, "to": 1e-4}]
+
+    assert parse_answer("\x1b[2K" + live.answer(240, changes, None, pending) + "\n") == {
+        "revision": 3,
+        "source": "studio-panel",
+        "sent": "2026-12-06T16:21:27+01:00",
+        "it": 240,
+        "changes": [{"key": "lr", "from": 0.001, "to": 1e-4}],
+        "refused": None,
+    }
+    assert parse_answer(live.answer(240, [], "lr must be positive", {}))["refused"] == "lr must be positive"
+    assert parse_answer("Training : 12%| 3/25") is None
 
 
 def test_malformed_or_non_dict_content_is_nothing_pending(tmp_path: Path) -> None:

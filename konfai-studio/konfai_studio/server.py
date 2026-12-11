@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from .agent import call_mcp_tool, suggest_title
 from .auth import _AuthGate
 from .auth import router as auth_router
+from .fidlab import router as fidlab_router
 from .jobs import _all_jobs, _job_created, _latest_job, _runtime_log, _sse, _status_for
 from .jobs import router as jobs_router
 from .paths import (
@@ -75,6 +76,7 @@ app.include_router(auth_router)
 app.include_router(terminal_router)
 app.include_router(tensorboard_router)
 app.include_router(jobs_router)
+app.include_router(fidlab_router)
 
 
 class ChatRequest(BaseModel):
@@ -89,6 +91,7 @@ class DatasetPath(BaseModel):
 class LLMChoice(BaseModel):
     brain: str = ""
     model: str | None = None
+    effort: str | None = None
     anthropic_api_key: str | None = None  # for the Anthropic API brain
     base_url: str | None = None  # for any OpenAI-compatible server (vLLM / Ollama / LM Studio)
     local_api_key: str | None = None
@@ -120,8 +123,10 @@ class DeleteRun(BaseModel):
 
 class SetTunables(BaseModel):
     session: str = "default"
+    job: str | None = None  # the training the page showed when the request was made
     lr: float | None = None
     it_validation: int | None = None
+    stop_after_epoch: bool = False
 
 
 class BundleRequest(BaseModel):
@@ -374,12 +379,7 @@ async def bundle_session(req: BundleRequest) -> dict[str, Any]:
             "output": req.output,
         },
     )
-    # A fresh bundle is only useful if you can find it: register it into the KonfAI Apps catalogue.
-    registered = False
-    if ok:
-        bundle = str(Path(req.output).expanduser() / slug)
-        registered, _ = await call_mcp_tool("apps", "app_sources", {"action": "add", "ref": bundle})
-    return {"ok": ok, "result": text, "registered": registered}
+    return {"ok": ok, "result": text}
 
 
 @app.post("/api/sessions/export")
@@ -472,11 +472,22 @@ async def remember_file(req: DatasetPath) -> dict[str, list[str]]:
 
 # Claude model choices for the subscription/API backends; the local backend takes any name.
 _CLAUDE_MODELS = [
-    {"id": "", "label": "Default"},
+    {"id": "", "label": "Default model"},
     {"id": "claude-opus-5-5", "label": "Opus 5.5"},
     {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5"},
     {"id": "claude-haiku-5-5", "label": "Haiku 5.5"},
 ]
+
+
+# How hard the model works on a turn: more effort reads and checks more, and costs more time and tokens.
+# The API backends stop at high: past it a reply needs more output than MAX_TOKENS allows.
+_EFFORTS = [
+    {"id": "", "label": "Default effort"},
+    {"id": "low", "label": "Low effort"},
+    {"id": "medium", "label": "Medium effort"},
+    {"id": "high", "label": "High effort"},
+]
+_CLAUDE_CODE_EFFORTS = [*_EFFORTS, {"id": "xhigh", "label": "Extra high effort"}, {"id": "max", "label": "Max effort"}]
 
 
 #: What the LLM panel can set, and the variable each brain already reads. Saved credentials are put
@@ -513,7 +524,7 @@ def _save_credentials(values: dict[str, str]) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(json.dumps(saved))
-    path.chmod(0o600)  # a file created by an older version may still carry the umask mode
+    path.chmod(0o600)  # the mode above only applies to a file it creates
     for field, variable in _CREDENTIALS.items():
         if field in values:
             os.environ[variable] = values[field]
@@ -535,6 +546,7 @@ def _brain_catalog() -> list[dict[str, Any]]:
             "detail": "your subscription",
             "available": installed("claude_agent_sdk"),
             "models": _CLAUDE_MODELS,
+            "efforts": _CLAUDE_CODE_EFFORTS,
         },
         {
             "id": "anthropic",
@@ -545,6 +557,7 @@ def _brain_catalog() -> list[dict[str, Any]]:
             else "pip install anthropic",
             "available": installed("anthropic") and has_key,
             "models": _CLAUDE_MODELS,
+            "efforts": _EFFORTS,
         },
         {
             "id": "openai",
@@ -552,12 +565,13 @@ def _brain_catalog() -> list[dict[str, Any]]:
             "detail": base_url if installed("openai") else "pip install openai",
             "available": installed("openai"),
             "models": [],  # whatever the local server hosts: free text in the UI
+            "efforts": _EFFORTS,
         },
     ]
 
 
 def _llm_state() -> dict[str, Any]:
-    return {"current": _reg.brain(), "model": _reg.model(), "options": _brain_catalog()}
+    return {"current": _reg.brain(), "model": _reg.model(), "effort": _reg.effort(), "options": _brain_catalog()}
 
 
 @app.get("/api/llm")
@@ -574,9 +588,20 @@ async def set_llm(req: LLMChoice) -> dict[str, Any]:
     if req.brain:
         if req.brain not in {b["id"] for b in _brain_catalog()}:
             raise HTTPException(400, "unknown LLM backend")
+        # A model pinned for another backend does not carry over, unless this one lists it too.
+        models = {m["id"] for b in _brain_catalog() if b["id"] == req.brain for m in b["models"]}
+        if req.brain != _reg.brain() and _reg.model() not in models:
+            _reg.set_model("")
         _reg.set_brain(req.brain)
     if req.model is not None:
         _reg.set_model(req.model.strip())
+    # An effort the backend does not offer is refused when asked for, and dropped when the backend changed
+    # under it.
+    offered = {e["id"] for b in _brain_catalog() if b["id"] == _reg.brain() for e in b["efforts"]}
+    if req.effort is not None and req.effort not in offered:
+        raise HTTPException(400, "this backend does not offer that effort")
+    effort = _reg.effort() if req.effort is None else req.effort
+    _reg.set_effort(effort if effort in offered else "")
     typed = {field: getattr(req, field).strip() for field in _CREDENTIALS if getattr(req, field) is not None}
     if typed:
         _save_credentials(typed)
@@ -946,27 +971,22 @@ class AppRef(BaseModel):
     session: str = "apps"
 
 
-def _parse_apps(data: Any) -> list[dict[str, Any]]:
-    """The ``apps`` list from a parsed ``list_apps`` payload (empty when unshaped)."""
-    apps = data.get("apps") if isinstance(data, dict) else None
-    return apps if isinstance(apps, list) else []
-
-
 @app.get("/api/apps")
 async def apps(session: str = Query("apps")) -> dict[str, Any]:
     """The konfai-mcp app catalogue (shipped + registered sources): a direct MCP call, no LLM.
 
-    Bundle metadata maps onto what the App Zoo renders: an app with its own ``icon.png`` gets a
-    ``logo`` URL (served below), and its declared ``task`` becomes the grouping ``theme``.
+    The pictures an app ships (``preview``, ``preview_input``) become URLs, served below. ``added`` holds the sources
+    the user added, the only ones they can remove.
     """
-    ok, _text, data = await _mcp_json(_sane_session(session), "list_apps", {"include_summary": True})
-    listed = _parse_apps(data)
+    ok, text, data = await _mcp_json(_sane_session(session), "list_apps", {"include_summary": True})
+    data = data if isinstance(data, dict) else {}
+    listed = data.get("apps") or []
     for entry in listed:
-        if entry.get("has_icon") and entry.get("ref"):
-            entry["logo"] = f"/api/apps/icon?ref={quote(str(entry['ref']), safe='')}"
-        if entry.get("task") and not entry.get("theme"):
-            entry["theme"] = str(entry["task"]).capitalize()
-    return {"ok": ok, "apps": listed}
+        for name in entry.pop("previews", []):
+            entry[name] = f"/api/apps/picture?ref={quote(str(entry['ref']), safe='')}&name={name}"
+    added = data.get("catalog", {}).get("workspace", {}).get("apps", [])
+    # a catalogue that could not be read says why: the front shows that, not an empty gallery
+    return {"ok": ok, "apps": listed, "added": added, "detail": None if ok else text[-400:]}
 
 
 #: Tasks kept alive across their own await. The loop holds only a weak reference to a bare
@@ -1041,9 +1061,9 @@ async def quit_server(request: Request) -> dict[str, bool]:
     return {"ok": True}
 
 
-@app.get("/api/apps/icon")
-async def app_icon(ref: str = Query(...)) -> FileResponse:
-    """The app's own bundle icon (its ``icon.png`` / ``app.json``-declared icon file)."""
+@app.get("/api/apps/picture")
+async def app_picture(ref: str = Query(...), name: str = Query("preview")) -> FileResponse:
+    """A picture the app's bundle ships: ``preview``, a result, or ``preview_input``, the scan it came from."""
     try:
         from konfai_apps.app_repository import (
             AppRepositoryError,
@@ -1054,17 +1074,16 @@ async def app_icon(ref: str = Query(...)) -> FileResponse:
         raise HTTPException(503, "konfai-apps is not installed") from exc
     try:
         resolved: str | None = ref
-        repo, _, name = ref.partition(":")
+        repo, _, app_name = ref.partition(":")
         if ref.count(":") == 1 and "/" in repo and not Path(ref).expanduser().exists():
             # A Hugging Face app, as the catalogue downloaded it: never read from the Hub in this route.
-            resolved = get_downloaded_apps_on_hf_repo(repo).get(name)
-        icon_path = get_app_repository_info(resolved, force_update=False).get_icon_path() if resolved else None
+            resolved = get_downloaded_apps_on_hf_repo(repo).get(app_name)
+        picture = get_app_repository_info(resolved, force_update=False).get_previews().get(name) if resolved else None
     except (AppRepositoryError, FileNotFoundError, OSError, ValueError) as exc:
-        raise HTTPException(404, f"app '{ref}' has no icon") from exc
-    if icon_path is None or not Path(icon_path).is_file():
-        raise HTTPException(404, f"app '{ref}' has no icon")
-    # No media_type: app.json may name a .svg or .webp, so let the response infer it from the path.
-    return FileResponse(icon_path)
+        raise HTTPException(404, f"app '{ref}' has no {name}") from exc
+    if picture is None or not picture.is_file():
+        raise HTTPException(404, f"app '{ref}' has no {name}")
+    return FileResponse(picture)
 
 
 #: The in-browser build of an app: the ``web/`` folder beside the apps of its repository, whose ``catalog.json``
@@ -1088,6 +1107,7 @@ def _app_web_file(ref: str, path: str) -> Path:
             LocalAppRepositoryFromDirectory,
             LocalAppRepositoryFromHF,
             get_app_repository_info,
+            split_repo_reference,
         )
     except ImportError as exc:  # pragma: no cover - konfai-apps not installed
         raise HTTPException(503, "konfai-apps is not installed") from exc
@@ -1100,7 +1120,7 @@ def _app_web_file(ref: str, path: str) -> Path:
             if not target.is_relative_to(root):
                 raise HTTPException(400, f"'{path}' is not a path inside the app's web/ folder")
         elif isinstance(repo, LocalAppRepositoryFromHF):
-            repo_id, revision = LocalAppRepositoryFromHF._split_repo_reference(repo._repo_id)
+            repo_id, revision = split_repo_reference(repo._repo_id)
             target = Path(hf_hub_download(repo_id=repo_id, filename=f"web/{path}", revision=revision))  # nosec B615
         else:  # a remote server's app holds no files to hand over
             raise HTTPException(404, _NO_WEB)
@@ -1134,10 +1154,12 @@ def app_web_file(ref: str = Query(...), path: str = Query(...)) -> FileResponse:
 
 
 async def _apps_after(session: str, action: str, ref: str) -> dict[str, Any]:
-    """Add or remove an app source (konfai-mcp's ``app_sources``), then return that outcome with the refreshed catalogue."""
-    ok, text = await call_mcp_tool(session, "app_sources", {"action": action, "ref": ref})
-    _, _listed, data = await _mcp_json(session, "list_apps", {"include_summary": True})
-    return {"ok": ok, "result": text, "apps": _parse_apps(data)}
+    """Add or remove an app source (konfai-mcp's ``app_sources``), then return that outcome with the refreshed catalogue.
+
+    The request is the user's own gesture in the Apps window, which says what adding a source accepts.
+    """
+    ok, text = await call_mcp_tool(session, "app_sources", {"action": action, "ref": ref, "allow_untrusted_code": True})
+    return {**await apps(session), "ok": ok, "result": text}
 
 
 @app.post("/api/apps/register")
@@ -1167,12 +1189,15 @@ async def delete_run(req: DeleteRun) -> dict[str, Any]:
     return await _mcp_detail(_sane_session(req.session), "delete_run", {"run_name": req.run_name, "kind": req.kind})
 
 
-def _require_train_job(name: str) -> tuple[str | None, dict[str, Any] | None]:
-    """The active training job's id, or an error payload when there is no running training job."""
+def _require_train_job(name: str, asked: str | None = None) -> tuple[str | None, dict[str, Any] | None]:
+    """The active training job's id, or an error payload when there is no running training job, or when it is
+    not the job the request names: a RESUME is another job under the same run name."""
     job = _latest_job(name)
     job_id = job.get("job_id") if job else None
     if not job_id or (job or {}).get("kind") != "train":
         return None, {"ok": False, "detail": "no running training job"}
+    if asked is not None and asked != job_id:
+        return None, {"ok": False, "detail": "that training is no longer the one under way"}
     return job_id, None
 
 
@@ -1189,18 +1214,18 @@ async def request_validation(req: CancelJob) -> dict[str, Any]:
 
 @app.post("/api/job/tunables")
 async def set_tunables(req: SetTunables) -> dict[str, Any]:
-    """Change a running training's lr / it_validation mid-run: proxies konfai-mcp's ``control_training``,
-    which drops a jailed control file the trainer applies at its next poll boundary."""
+    """Change a running training's lr / it_validation mid-run, or end it after the epoch under way: proxies
+    konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request at its
+    next poll boundary with a line of its log, which the live feed carries as a ``control`` event."""
     name = _sane_session(req.session)
-    job_id, error = _require_train_job(name)
+    job_id, error = _require_train_job(name, req.job)
     if error is not None:
         return error
-    args: dict[str, Any] = {"job_id": job_id}
-    if req.lr is not None:
-        args["lr"] = req.lr
-    if req.it_validation is not None:
-        args["it_validation"] = req.it_validation
-    return await _mcp_detail(name, "control_training", args)
+    asked = req.model_dump(exclude={"session", "job"}, exclude_defaults=True)
+    args = {"job_id": job_id, "source": "studio-panel", **asked}  # the source is kept in the run's record
+    ok, text, sent = await _mcp_json(name, "control_training", args)
+    # The request's number is what the page matches the trainer's answer to.
+    return {"ok": ok and bool(sent.get("ok")), "revision": sent.get("revision"), "detail": sent.get("detail") or text}
 
 
 @app.get("/assets/{file_path:path}")
@@ -1218,7 +1243,8 @@ async def assets(file_path: str) -> FileResponse:
 
 @app.get("/")
 async def index() -> FileResponse:
-    """The one file that must never be cached: it is what names the fingerprinted bundle.
+    """The front, which is also Scout's page and FidLab's: the one file that must never be cached, since it is what
+    names the fingerprinted bundle.
 
     Served without cache headers the browser applies its own heuristic, keeps a stale index, and so
     keeps loading the previous build's assets: an updated Studio silently serving the old front until

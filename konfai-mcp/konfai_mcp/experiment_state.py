@@ -34,6 +34,7 @@ and action buttons, one definition, no second opinion.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,7 +43,7 @@ from typing import Any, Literal, get_args
 from konfai.utils.uri import is_uri
 from ruamel.yaml.error import YAMLError
 
-from .config_io import YAML_SAFE
+from .config_io import load_yaml
 from .workflows import WORKFLOW_SPECS
 from .workspace import WORKFLOW_CONFIG_FILES, WORKFLOW_ROOT_KEYS
 
@@ -110,9 +111,15 @@ STAGE_ACTIONS: dict[str, list[str]] = {
     "running": ["get_job_status", "read_live_metrics", "cancel_job"],
     "failed": ["read_job_log", "check_config", "get_job_status"],
     "checkpoint_selection": ["run_prediction", "read_training_curves", "package_app_from_session"],
-    "prediction": ["run_evaluation", "preview_volume", "package_app_from_session"],
+    "prediction": ["run_evaluation", "preview_volume", "run_scout_inspection", "package_app_from_session"],
     "evaluation": ["get_run_metrics", "leaderboard", "compare_runs"],
-    "result_review": ["package_app_from_session", "compare_runs", "export_run_record", "leaderboard"],
+    "result_review": [
+        "package_app_from_session",
+        "read_scout_report",
+        "compare_runs",
+        "export_run_record",
+        "leaderboard",
+    ],
     "completed": ["summarize_session", "package_app_from_session", "leaderboard"],
 }
 
@@ -159,6 +166,15 @@ DIAGNOSES: tuple[tuple[Diagnosis, tuple[str, ...]], ...] = (
         ("out of memory", "outofmemoryerror", "memoryerror", "cuda oom"),
     ),
     (
+        Diagnosis(
+            "missing_checkpoint",
+            "the model has trainable weights and the run it is configured for has no checkpoint",
+            "train that run first, or pass the checkpoint of another run (run_prediction(models=[...]))",
+            True,
+        ),
+        ("no model checkpoint available",),
+    ),
+    (
         Diagnosis("disk_full", "the disk is full", "free space or move the workspace to a larger volume", False),
         ("no space left", "disk quota exceeded"),
     ),
@@ -187,7 +203,7 @@ DIAGNOSES: tuple[tuple[Diagnosis, tuple[str, ...]], ...] = (
             "map the dataset groups onto the expected ones (prepare_dataset_aliases), or pick a fitting app",
             True,
         ),
-        ("missing group", "requires group", "input group", "groups_src", "not paired"),
+        ("missing group", "requires group", "input group", "groups_src", "not paired", "not found in any dataset"),
     ),
     (
         Diagnosis(
@@ -253,6 +269,7 @@ _JOB_KIND_STAGE: dict[str, str] = {
     "evaluate": "evaluation",
     "pipeline": "evaluation",
     "uncertainty": "completed",
+    "scout": "result_review",
     # A transformed dataset is an input for the next run, not a result to review.
     "transform": "action_selection",
 }
@@ -282,6 +299,7 @@ class Facts:
     predictions: list[str] = field(default_factory=list)
     evaluations: list[str] = field(default_factory=list)
     metrics: list[str] = field(default_factory=list)
+    inspections: list[str] = field(default_factory=list)  # KonfAI Scout reports
     run: str = ""
     job_id: str = ""
     job_kind: str = ""
@@ -311,7 +329,7 @@ def derive_stage(facts: Facts) -> str:
         if expected is not None and not getattr(facts, expected):
             return "failed"
         return _JOB_KIND_STAGE[facts.job_kind]
-    if facts.metrics or facts.evaluations:
+    if facts.metrics or facts.evaluations or facts.inspections:
         return "result_review"
     if facts.predictions:
         return "prediction"
@@ -338,6 +356,8 @@ def stage_actions(stage: str, facts: Facts) -> list[str]:
         blocked.add("package_app_from_session")
     if not facts.metrics:
         blocked |= {"leaderboard", "compare_runs", "get_run_metrics"}
+    if not facts.inspections:
+        blocked.add("read_scout_report")
     present = set(facts.configs)
     if stage in _LAUNCH_STAGES:
         # Only here does a launcher describe what the session HAS. Elsewhere it names the step that
@@ -416,6 +436,27 @@ def _scan_dataset(path: Path) -> tuple[list[str], int]:
     return seen[1]
 
 
+def _app_runs(workspace: Path) -> tuple[list[str], list[str]]:
+    """The apps this experiment ran by reference, newest first, and the predictions they wrote.
+
+    Such a run imports nothing under ``Apps/`` and writes outside ``Predictions/``. What it leaves is its
+    journal at the root of its output, whose first event (Session) names the app, and beside the journal one
+    folder per run, each holding the ``Prediction.yml`` it resolved."""
+    refs: list[str] = []
+    runs: list[str] = []
+    records = [(path.stat().st_mtime, path) for path in workspace.glob("**/konfai-session.jsonl")]
+    for _, record in sorted(records, reverse=True):
+        try:
+            with record.open(encoding="utf-8") as events:
+                ref = json.loads(next(events, "null"))["data"]["app"]["app"]
+        except (OSError, ValueError, KeyError, TypeError):
+            ref = None
+        if isinstance(ref, str) and ref and ref not in refs:
+            refs.append(ref)
+        runs += [str(config.parent.relative_to(workspace)) for config in record.parent.glob("*/Prediction.yml")]
+    return refs[:50], sorted(runs)[:50]
+
+
 def _newest(*roots: Path) -> str:
     """The most recently written run directory across these roots, which run an experiment with no job
     history is about. An imported workspace, or one whose records were cleaned, still names its run."""
@@ -430,7 +471,7 @@ def _dataset_from_config(path: Path, workflow: str = "train") -> tuple[str, list
     rewrites it on disk, and a state probe must leave the experiment exactly as it found it.
     """
     try:
-        data = YAML_SAFE.load(path.read_text(encoding="utf-8"))
+        data = load_yaml(path.read_text(encoding="utf-8"))
     except (OSError, YAMLError):
         return "", []
     root = data.get(WORKFLOW_ROOT_KEYS.get(workflow, "Trainer")) if isinstance(data, dict) else None
@@ -484,6 +525,9 @@ def collect_facts(
     if dataset and not groups:  # a path is not knowledge of the data: read its structure
         groups, scanned_cases = _scan_dataset(Path(dataset).expanduser())
         cases = cases or scanned_cases
+    imported = _names(workspace / "Apps", "*", dirs=True)
+    run_apps, app_predictions = _app_runs(workspace)
+    session_predictions = sorted({path.name for path in workspace.glob("**/Predictions/*") if path.is_dir()})
     return Facts(
         session=session,
         workspace=str(workspace),
@@ -492,11 +536,12 @@ def collect_facts(
         cases=cases,
         configs=[name for name in sorted(WORKFLOW_CONFIG_FILES.values()) if (workspace / name).is_file()],
         # An imported app lands in the workspace as its own directory, so it is a fact like any other.
-        apps=_names(workspace / "Apps", "*", dirs=True),
+        apps=[*imported, *(ref for ref in run_apps if ref not in imported)],
         checkpoints=_names(workspace / "Checkpoints", "*", dirs=True),
-        predictions=sorted({path.name for path in workspace.glob("**/Predictions/*") if path.is_dir()})[:50],
+        predictions=[*session_predictions, *app_predictions][:50],
         evaluations=_names(workspace / "Evaluations", "*", dirs=True),
         metrics=sorted({path.name for path in workspace.glob("**/Metric_*.json")})[:50],
+        inspections=sorted(path.parent.name for path in workspace.glob("Scout/*/report.json"))[:50],
         run=str(job.get("run_name") or "") or _newest(workspace / "Checkpoints", workspace / "Predictions"),
         job_id=str(job.get("job_id") or ""),
         job_kind=str(job.get("kind") or ""),
@@ -547,6 +592,7 @@ def experiment_state(facts: Facts) -> dict[str, Any]:
         "checkpoints": len(facts.checkpoints),
         "predictions": len(facts.predictions),
         "metrics": len(facts.metrics),
+        "inspections": len(facts.inspections),
         "attempts": facts.attempts,
         "next_actions": stage_actions(stage, facts),
     }
@@ -573,7 +619,7 @@ def state_line(state: dict[str, Any]) -> str:
             parts.append(f"{key}={state[key]}")
     if state.get("groups"):
         parts.append("groups=" + "/".join(str(group) for group in state["groups"][:6]))
-    for key in ("cases", "checkpoints", "predictions", "metrics"):
+    for key in ("cases", "checkpoints", "predictions", "metrics", "inspections"):
         if state.get(key):
             parts.append(f"{key}={state[key]}")
     diagnosis = state.get("diagnosis")

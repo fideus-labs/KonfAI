@@ -1,10 +1,11 @@
 # Transform: the workflow that makes a dataset
 
 `konfai TRANSFORM` reads a dataset, applies a chain of transforms, and writes a
-dataset: it is the dataset-preparation workflow. `EVALUATION` measures, this
-one is the workflow you reach for when the thing you need is *data*.
+dataset: it is the dataset-preparation workflow. Reach for it when what you
+need is data rather than a prediction or a score.
 
-Two configs here, one per direction the cardinality can change.
+This example has two configs, one for each direction in which the number of
+cases can change.
 
 | File | Shape | What it builds |
 | --- | --- | --- |
@@ -26,24 +27,22 @@ konfai TRANSFORM --config Transform.yml           # ./Template/template/CT_templ
 konfai TRANSFORM --config Transform_expand.yml    # ./Augmented/<case>_r01..r04/
 ```
 
-`--plan` writes none of the deliverable, but it is not read-only: it opens a real region-write on
+`--plan` does not write the dataset, but it is not read-only: it opens a region write on
 each destination and removes it, so the output store itself may be created.
 
 ## What the cohort looks like, and why that matters
 
-`make_dataset.py` writes six volumes that agree about nothing: extents differ by
-a few voxels, spacings by up to 30%, origins by more than a voxel. That is the
-ordinary state of a cohort as acquired (an acquisition's stage coordinates are
-not an anatomical frame), and it is why `Reduce` refuses it as stored:
+`make_dataset.py` writes six volumes that agree on nothing: extents differ by
+a few voxels, spacings by up to 30%, origins by more than a voxel. A cohort as
+acquired usually looks like that, and `Reduce` refuses it as stored:
 
 ```text
 case 'CASE_001' lands on extent [44, 60, 52] where 'CASE_000' lands on [48, 56, 56]
 ```
 
-`Resample: {reference: ...}` is what makes the agreement true rather than waived. It
-puts every member on one named member's grid (extent, spacing, origin and
-direction), so `grid: strict` passes because the cohort really is on one grid,
-not because the check was relaxed.
+`Resample: {reference: ...}` puts every member on one named member's grid
+(extent, spacing, origin and direction). `grid: strict` then passes because the
+cohort really is on one grid, not because the check was relaxed.
 
 ```{warning}
 `grid: shape_only` and `grid: reference:<case>` will happily average volumes
@@ -51,7 +50,7 @@ that do not overlap. The result still looks like a volume. Put the cohort on one
 grid first.
 ```
 
-## Read the plan before you read anything else
+## Read the plan first
 
 `--plan` prints the route and its estimated working set, then stops before
 producing the dataset. For the supplied configuration:
@@ -72,9 +71,8 @@ The plan also reports how much of the reference each member actually covers:
 NOTE: case 'CASE_005' covers 76.4% of reference 'CASE_000'; the rest of what it writes is fill (0)
 ```
 
-That is worth reading. A member covering 60% of the reference is contributing
-fill to nearly half the template, and nothing about the written volume would
-look wrong.
+Read that note. A member that covers 60% of the reference contributes fill to
+nearly half the template, and nothing in the written volume would look wrong.
 
 ## Where the cardinality changes
 
@@ -94,8 +92,8 @@ that reads the written template back.
 
 `Transform_expand.yml` is the mirror image: `Expand` marks where one case
 becomes four, and the draws go **after** it. A draw declared before the marker
-is applied once per case, which is a random transform rather than an
-augmentation, and the run refuses it and says so.
+would be applied once per case, which is a random transform rather than an
+augmentation, so the run refuses it.
 
 Because `Brightness` is pointwise, the four copies share a single read pass over
 the source: the plan says `4 STREAM (shared read pass), 0 STREAM (own pass)`. A draw that moves voxels
@@ -103,13 +101,16 @@ around (`Rotate`, `Flip`) cannot share it, and each copy gets its own pass.
 
 ## Reproducibility
 
-`manual_seed` in `Transform_expand.yml` is what makes an image chain and its mask
-chain draw the *same* copies. The two chains never meet: each derives its draws
+`manual_seed` in `Transform_expand.yml` makes an image chain and its mask chain
+draw the *same* copies when both start from the same grid with the same spatial
+stages before `Expand`, use the same `Expand` (`nb`, `pattern`, and the same `seed`
+or none) and list the same spatial draws with the same parameters in the same order. Each chain derives its draws
 from `(seed, the case's name, the draw's class and its rank among the draws of
-that class)`, so they agree without coordinating, and a case keeps its copies
-whatever subset of the cohort a run covers. A mask rotated by a different angle
-than its image is a silently ruined dataset, not an error, which is why the seed
-is not optional in practice.
+that class)`, so the two agree, and a case keeps its copies
+whatever subset of the cohort a run covers.
+
+Always set the seed. A mask rotated by a different angle than its image ruins
+the dataset without raising an error.
 
 ## Next
 

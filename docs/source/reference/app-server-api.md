@@ -1,32 +1,31 @@
 # App server HTTP API
 
-The `konfai-apps-server` command, installed with the `server` extra
-(`pip install "konfai-apps[server]"`), launches a FastAPI server
-(`konfai_apps.app_server:app`) that exposes packaged apps as **remote,
-asynchronous jobs**. This page is the complete endpoint contract. Start the
-server with {doc}`cli` and drive it with the {doc}`../usage/python-api` (`KonfAIAppClient`)
-or plain HTTP.
+`konfai-apps-server` serves packaged apps as remote, asynchronous jobs. It comes
+with the `server` extra (`pip install "konfai-apps[server]"`) and runs the FastAPI
+app `konfai_apps.app_server:app`. This page lists every endpoint. Start the server
+with the options in {doc}`cli`, then drive it with `KonfAIAppClient`
+({doc}`../usage/python-api`) or plain HTTP.
 
 ## Authentication
 
-Every route (including `/health`) is behind a bearer-token dependency:
+Every route, `/health` included, checks a bearer token:
 
-- The server reads the token from the env var **`KONFAI_API_TOKEN`**.
-- If it is **unset or empty, authentication is disabled** and all endpoints are
-  open. (`konfai-apps-server --auth off` explicitly clears it.)
-- If set, every request needs `Authorization: Bearer <token>`; a missing or
+- The server reads the token from the environment variable `KONFAI_API_TOKEN`.
+- If it is unset or empty, authentication is off and every endpoint is open.
+  `konfai-apps-server --auth off` clears it.
+- If it is set, every request needs `Authorization: Bearer <token>`. A missing or
   non-bearer header returns **401 "Missing bearer token"**, a wrong value **401
   "Invalid token"**.
 - Set it whenever anyone but the server's owner can reach the server: a job's
   `config_overrides` can point the app's config at any path the server process
-  can read or write (see Job submission below).
+  can read or write ([Job submission](#job-submission)).
 
 ```{warning}
-Without `--ssl-certfile` and `--ssl-keyfile` the server speaks **plain HTTP**: the
-token and the uploaded medical volumes travel unencrypted. Serve HTTPS (or put a TLS
-reverse proxy in front) before exposing it beyond localhost, and keep the `--apps` allowlist tightly scoped (it is the trust
-boundary that stops a token holder from making the resolver fetch arbitrary
-repos). See {doc}`../usage/python-api`.
+Without `--ssl-certfile` and `--ssl-keyfile`, the server speaks plain HTTP: the
+token and the uploaded volumes travel unencrypted. Serve HTTPS, or put a TLS
+reverse proxy in front, before exposing it beyond localhost. Keep the `--apps`
+allowlist short: it is what stops a token holder from making the server fetch
+any repository. See {doc}`../usage/python-api`.
 ```
 
 ## Endpoints
@@ -35,9 +34,9 @@ repos). See {doc}`../usage/python-api`.
 
 | Method | Path | Params | Response |
 | --- | --- | --- | --- |
-| `GET` | `/health` |: | `{"status":"ok"}` |
-| `GET` | `/available_devices` |: | `{"devices_index":[int], "devices_name":[str]}` |
-| `GET` | `/ram` |: | `{"used_gb":float, "total_gb":float}` |
+| `GET` | `/health` | | `{"status":"ok"}` |
+| `GET` | `/available_devices` | | `{"devices_index":[int], "devices_name":[str]}` |
+| `GET` | `/ram` | | `{"used_gb":float, "total_gb":float}` |
 | `GET` | `/vram` | `devices` (repeated int, required) | `{"used_gb":float, "total_gb":float}` |
 
 ### App repository
@@ -50,7 +49,7 @@ repos). See {doc}`../usage/python-api`.
 
 ### Job submission
 
-All seven accept a **multipart form** and return the same job envelope:
+All seven take a multipart form and return the same job envelope:
 
 | Method | Path | Runs |
 | --- | --- | --- |
@@ -72,51 +71,57 @@ All seven accept a **multipart form** and return the same job envelope:
 }
 ```
 
-`accepted_options` is always present, empty list included: its presence is how the
-client knows the tunables it sent were applied. A server too old to send it makes
-`KonfAIAppClient` abort the job rather than let the overrides be ignored.
+`accepted_options` is always present, even as an empty list: it tells the client
+that the tunables it sent were applied. `KonfAIAppClient` aborts a job on a server
+too old to send it, so its overrides are never ignored.
 
-**Multipart fields** (files via `File`, scalars via `Form`; `*_groups` are CSV
-group-size lists used to re-split the flat file list into per-group folders; each
-size is a positive integer and they add up to the files sent, else **422**):
+**Multipart fields**, with their defaults in parentheses. A `*_groups` field is a
+CSV list of group sizes, used to split the flat file list back into one folder per
+group. Each size is a positive integer and they add up to the files sent, else
+**422**.
 
 - **infer**: `inputs` (files, required), `inputs_groups`, `ensemble` (0),
   `ensemble_models` (CSV), `tta` (0), `mc` (0), `uncertainty` (false),
-  `prediction_file` (`Prediction.yml`), `gpu` (CSV), `cpu` (1), `quiet` (false).
+  `prediction_file` (`Prediction.yml`), `dense_transforms` (false), `gpu` (CSV), `cpu` (1), `quiet` (false).
 - **evaluate**: `inputs`, `gt` (files, required), `mask` (files), the matching
   `*_groups`, `evaluation_file` (`Evaluation.yml`), `gpu`/`cpu`/`quiet`.
 - **uncertainty**: `inputs`, `inputs_groups`, `uncertainty_file`
   (`Uncertainty.yml`), `gpu`/`cpu`/`quiet`.
 - **inspect**: `inputs` (files, required: what the app read, then what it wrote), `gt`
   (files: the reference), `mask` (files), the matching `*_groups`, `gpu`/`cpu`/`quiet`. Its `options`
-  carry `provider` (`scout` or `mock`, what stays on the server: a cloud model reads
-  from the client's machine), `depth` and `labels`; the result is a report for each case.
-- **pipeline**: union of infer, evaluate and uncertainty; here `gt` is **required** and
+  carry `provider` (`scout` or `mock`, the ones that stay on the server: a cloud model reads
+  from the client's machine), `depth` and `labels`. The result is a report for each case.
+- **pipeline**: the fields of infer, evaluate and uncertainty. Here `gt` is **required** and
   `uncertainty` defaults to **true**.
-- **fine_tune**: `dataset` (single zip, required: extracted with zip-slip
-  protection and bounded by `KONFAI_APPS_MAX_DATASET_BYTES`, see the limits below),
+- **fine_tune**: `dataset` (one zip, required, bounded by
+  `KONFAI_APPS_MAX_DATASET_BYTES`, see the limits below),
   `name` (`Finetune`), `epochs` (10), `it_validation` (1000), `models` (CSV),
   `config_file` (`Config.yml`), `lr` (optional), `gpu`/`cpu`/`quiet`.
 - **run**: `runner` (required), `inputs` (files, required), `inputs_groups`,
   `runner_args` (repeated `NAME=VALUE` strings), `gpu`/`cpu`/`quiet`. `runner` names
-  an entry point of the group `konfai_apps.runners` a package installed on the server
-  registers (IMPACT-Reg's `impact_reg_sampled` runs the sampled route for `--host`); an
-  unknown name is **404**, and a runner is never a module the client names. Each
-  `runner_args` entry reaches it as `--arg NAME=VALUE`; one starting with `-` is **422**.
+  an entry point that a package installed on the server registers in the group
+  `konfai_apps.runners` (IMPACT-Reg's `impact_reg_sampled` runs the sampled route for
+  `--host`). An unknown name is **404**. Each `runner_args` entry reaches the runner as
+  `--arg NAME=VALUE`; one starting with `-` is **422**.
 
-Every one of them also takes **`options`** (a JSON object, default `"{}"`): the
-only channel for the tunables the plain form fields cannot carry: `patch_size` on
-`infer`/`pipeline`, `batch_size` on those two and on `fine_tune` (where it writes the
-training `Trainer.Dataset.batch_size`), `config_overrides` on all three, and
-`provider`, `depth` and `labels` on `inspect`, `inspect` (who reads, as `provider`) on `pipeline`. An unknown key, or a malformed value, is rejected
-with **422**.
+Every route also takes **`options`**, a JSON object (default `"{}"`) for the tunables
+the form fields cannot carry. An unknown key or a malformed value is rejected with
+**422**.
+
+| Key | Routes |
+| --- | --- |
+| `patch_size` | `infer`, `pipeline` |
+| `max_voxels` | `infer`, `pipeline` |
+| `batch_size` | `infer`, `pipeline`, and `fine_tune` (where it writes the training `Trainer.Dataset.batch_size`) |
+| `config_overrides` | `infer`, `pipeline`, `fine_tune` |
+| `provider`, `depth`, `labels` | `inspect` |
+| `inspect` (who reads, as `provider`) | `pipeline` |
 
 `config_overrides` is a list of `NAME=VALUE` strings, the `--set` of `konfai-apps`.
-A bare `NAME` is a parameter of the app's model; a dotted `NAME` is a path from the
+A bare `NAME` is a parameter of the app's model. A dotted `NAME` is a path from the
 config root and reaches any key the app's config holds, dataset paths, the model
-classpath and output paths included. Whoever can submit a job can therefore make the server read and
-write wherever its process can. That is why `KONFAI_API_TOKEN` should be set
-whenever the server is reachable by anyone but its owner.
+classpath and output paths included. So whoever can submit a job can make the server
+read and write wherever its process can ([Authentication](#authentication)).
 
 The config-file fields (`prediction_file`, `evaluation_file`, `uncertainty_file`,
 `config_file`) name a file of the app, installed in the job workspace: each must be
@@ -134,7 +139,7 @@ start with `-`. Either mistake is rejected with **422** naming the field.
 
 **SSE log stream**: each event is `data: <line>\n\n`; a `: keepalive` comment is
 sent every 15 s of silence. Terminal markers are `__DONE__` and `__ERROR__ <msg>`.
-Admission control: at most one stream per job (else 429), and a global cap of 200.
+The server allows one stream per job (else 429) and 200 streams in all.
 
 ### Interactive sessions
 
@@ -172,8 +177,8 @@ kept while the session holds the image, until its `Image` remove or a `Session` 
 | Interactive sessions | 4 open at once, set `KONFAI_APPS_MAX_SESSIONS` to change it; closed after 900 s without a request, set `KONFAI_APPS_SESSION_IDLE_SECONDS` | **429** beyond the limit |
 | Result retention | 600 s after completion, renewed by every download that starts; set `KONFAI_APPS_RESULT_RETENTION` (seconds) to change it | workspace and job are then removed: **download promptly** |
 
-Jobs run in an isolated temp workspace; the command is built as an argv list and
-launched with `subprocess.Popen` (no shell), so there is no shell injection.
+Each job runs in its own temporary workspace, and its command is launched without a
+shell.
 
 ## curl example
 
@@ -197,6 +202,6 @@ curl -X POST -H "Authorization: Bearer $TOKEN" $BASE/jobs/$JOB/kill
 
 ## Next steps
 
-- {doc}`../usage/python-api`: `KonfAIAppClient` wraps all of this for you
-- {doc}`cli`: `konfai-apps-server` options
-- {doc}`../usage/apps`: what an app is and how to run the server day-to-day
+- {doc}`../usage/python-api`: `KonfAIAppClient`, which wraps this API.
+- {doc}`cli`: the `konfai-apps-server` options.
+- {doc}`../usage/apps`: what an app is, and how to run the server day to day.

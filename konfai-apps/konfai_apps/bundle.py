@@ -240,7 +240,7 @@ def assemble_bundle(
     refused before anything is written: a flat copy kept the last one and the manifest named both.
 
     The export is assembled in a staging directory beside the bundle before its files are replaced. An
-    existing bundle keeps the files the export does not write (a user's notes, an icon), except the
+    existing bundle keeps the files the export does not write (a user's notes, a picture), except the
     checkpoints its previous ``app.json`` declared and the new export does not: those are the
     previous export's, and left in place they were what the default inference picked up.
     ``support_files`` explicitly maps bundle-relative destinations to files/directories below

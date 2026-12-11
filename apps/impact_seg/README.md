@@ -46,7 +46,8 @@ repository and passed as the first positional argument.
 |-------|------------|--------|---------|---------|
 | `fine-3d` | CBCT · MR · CT | 126 | 3D, patch 128 × 128 × 128 at 1.5 × 1.5 × 2 mm | 5 folds |
 | `fine-2.5d` | CBCT · MR · CT | 126 | 2.5D, 5 slices of 288 × 288 at 1.5 × 1.5 × 2 mm | 5 folds |
-| `coarse` | CBCT · MR · CT | 11 | 3D, patch 128 × 128 × 128 at 3 mm | 1 model |
+| `coarse-3d` | CBCT · MR · CT | 11 | 3D, patch 128 × 128 × 128 at 3 mm | 1 model |
+| `coarse-2.5d` | CBCT · MR · CT | 11 | 2.5D, 5 slices of 144 × 144 at 3 mm | 1 model |
 
 The models are [IMPACT-Seg](https://github.com/HEMONCedric/IMPACTSeg)'s, with its network and preprocessing; its
 patch fusion, the label of the surest patch at each voxel, is the apps' own `patch_combine`, a class of their bundle for
@@ -58,7 +59,7 @@ great vessels, every vertebra and rib by level, pelvic and limb bones, trunk mus
 `--ensemble 1` runs a single fold, five times faster. The label names are in the `terminology` of each app's
 `app.json`.
 
-The **`coarse`** model predicts **11 anatomical labels** spanning soft tissues, cavities, bones, and central
+The **coarse** models predict **11 anatomical labels** spanning soft tissues, cavities, bones, and central
 structures:
 
 | # | Label | # | Label |
@@ -108,13 +109,13 @@ Run anatomical segmentation on an input volume:
 ```bash
 impact-seg-konfai segment fine-3d -i path/to/image.nii.gz -o ./Output/ --gpu 0
 impact-seg-konfai segment fine-3d -i path/to/image.nii.gz -o ./Output/ --gpu 0 --ensemble 1   # one fold
-impact-seg-konfai segment coarse -i path/to/image.nii.gz -o ./Output/
+impact-seg-konfai segment coarse-3d -i path/to/image.nii.gz -o ./Output/
 ```
 
 Evaluate against a reference, or run everything at once:
 
 ```bash
-impact-seg-konfai eval coarse -i image.nii.gz --gt reference_mask.nii.gz -o ./Output/
+impact-seg-konfai eval coarse-3d -i image.nii.gz --gt reference_mask.nii.gz -o ./Output/
 impact-seg-konfai pipeline fine-3d -i image.nii.gz --gt reference_mask.nii.gz --mask eval_mask.nii.gz --gpu 0 -uncertainty
 ```
 
@@ -164,7 +165,6 @@ The models on a whole-body CT (512 × 512 × 531, 1.5 × 1.5 × 2 mm), single
 
 | Model | Folds | Time | Peak RAM | Peak VRAM |
 |:--|:--:|:--|:--|:--|
-| `coarse` | 1 | **6 s** | 2.6 GB | 1.7 GB |
 | `fine-2.5d` | 1 | **26 s** | 3.0 GB | 4.6 GB |
 | `fine-2.5d` | 5 | **123 s** | 3.8 GB | 5.5 GB |
 | `fine-3d` | 1 | **48 s** | 4.0 GB | 5.7 GB |

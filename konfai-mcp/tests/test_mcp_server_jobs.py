@@ -1038,6 +1038,14 @@ def test_a_weightless_model_is_not_blocked_for_want_of_a_checkpoint(
 
     assert session.resolve_prediction_models() == []  # nothing to block on
     assert session._workflow_status("prediction")["missing_models"] == ["<checkpoint>"]  # still advised
+    # another run's checkpoint is not this run's: the advice follows the run the config names, as the launch does
+    (session.workspace_dir() / "Prediction.yml").write_text("Predictor:\n  train_name: B\n")
+    (session.workspace_dir() / "Checkpoints" / "A").mkdir(parents=True)
+    (session.workspace_dir() / "Checkpoints" / "A" / "a.pt").write_bytes(b"")
+    assert session._workflow_status("prediction")["missing_models"] == ["<checkpoint>"]
+    (session.workspace_dir() / "Checkpoints" / "B").mkdir()
+    (session.workspace_dir() / "Checkpoints" / "B" / "b.pt").write_bytes(b"")
+    assert session._workflow_status("prediction")["ready"]
 
 
 def test_a_failed_stdio_detach_is_said_in_the_sink(tmp_path: Path) -> None:

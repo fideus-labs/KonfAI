@@ -30,6 +30,15 @@ STARTUP = 3600.0  # seconds a start may take: the model's download, once, on a s
 _SERVERS: dict[str, tuple[subprocess.Popen, str, str | None]] = {}
 
 
+def require_vllm() -> None:
+    """Refuses where vLLM is not installed: the server of Scout's own model cannot start."""
+    if shutil.which("vllm") is None:
+        raise ProviderError(
+            f"Scout's own model is served by vLLM: install it in an environment of its own "
+            f"(`uv tool install vllm=={VLLM}`) so that `vllm` is on the PATH."
+        )
+
+
 def served(repository: str) -> str:
     """The adapter of ``repository`` behind an address of this machine: started at the first call, reused while it
     runs on the GPUs this process sees (one that has stopped, or runs on others, is started again) and stopped with
@@ -47,11 +56,7 @@ def served(repository: str) -> str:
             server.wait()
     if devices == "":
         raise ProviderError("Scout's own model takes a GPU of 24 GB, and this process is given none.")
-    if shutil.which("vllm") is None:
-        raise ProviderError(
-            f"Scout's own model is served by vLLM: install it in an environment of its own "
-            f"(`uv tool install vllm=={VLLM}`) so that `vllm` is on the PATH."
-        )
+    require_vllm()
     try:
         from huggingface_hub import snapshot_download
     except ImportError as error:

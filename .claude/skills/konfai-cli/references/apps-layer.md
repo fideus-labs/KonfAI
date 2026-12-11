@@ -77,7 +77,7 @@ layers on `konfai` + `konfai-apps` (excluded from the `konfai` wheel):
 | Bundle | Task | Entry / usage |
 |---|---|---|
 | `impact_synth` | Synthesis (e.g. MR→CT) | `pip install impact-synth-konfai` → `impact-synth-konfai synthesize MR -i input.nii.gz -o ./Output/` |
-| `impact_seg` | Segmentation | `pip install impact-seg-konfai` → `impact-seg-konfai segment body -i image.nii.gz -o ./Output/` |
+| `impact_seg` | Segmentation | `pip install impact-seg-konfai` → `impact-seg-konfai segment coarse-3d -i image.nii.gz -o ./Output/` |
 | `impact_reg` | Registration | IMPACT-Reg orchestrator (`KONFAI_IMPACTREG_REPO`) |
 | `mrsegmentator` | MR segmentation | thin wrapper over `konfai-apps` |
 | `totalsegmentator` | CT segmentation | thin wrapper over `konfai-apps` |

@@ -548,12 +548,18 @@ def run_registration_evaluate_api(
         )
 
 
-def run_scout_inspection_api(*, case: str, config: str, output: str, cwd: str | None = None) -> None:
+def run_scout_inspection_api(
+    *, case: str, config: str, output: str, gpu: list[int] | None = None, cwd: str | None = None
+) -> None:
     """Child entrypoint that runs a KonfAI Scout inspection: the case JSON and the ScoutConfig JSON the tool wrote,
-    the report under ``output``. Images reach a cloud model only when the config says so (checked by Scout itself)."""
+    the report under ``output``. Images reach a cloud model only when the config says so (checked by Scout itself).
+    ``gpu`` is the one Scout's own model is served on: its server reads ``CUDA_VISIBLE_DEVICES``."""
     import json
 
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
+    with _runtime_context(
+        cwd=Path(cwd).resolve() if cwd is not None else None,
+        env_updates={"CUDA_VISIBLE_DEVICES": str(gpu[0])} if gpu else None,
+    ):
         try:
             from konfai_scout import InspectionCase, ScoutConfig, inspect
         except ImportError as exc:
@@ -593,11 +599,13 @@ def run_finetune_api(
     force_update: bool = False,
     quiet: bool = False,
     cwd: str | None = None,
+    catalog: str | None = None,
 ) -> None:
     """Child entrypoint that fine-tunes a KonfAI app on the user's dataset, producing a bundle.
 
     Resolving the app imports its Python code and pip-installs its requirements (gated in the parent
-    tool). Local and HuggingFace apps only.
+    tool). Local and HuggingFace apps only. The bundle joins the catalogue file ``catalog``: it is the
+    accepted app trained further, so running it asks nothing more.
     """
     with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
         _ensure_local_imports()
@@ -621,6 +629,10 @@ def run_finetune_api(
         if cpu is not None:
             common["cpu"] = cpu
         app.fine_tune(**common, config_overrides=config_overrides)
+        if catalog is not None:
+            from .server_apps import AppService
+
+            AppService.add_source(Path(catalog), str(common["output"]))
 
 
 def app_parameters_api(*, ref: str, force_update: bool = False) -> dict[str, Any]:

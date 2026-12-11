@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080b12">
+<title>KonfAI Edge</title>
+<meta name="description" content="KonfAI Edge: KonfAI apps in a browser tab, no server. Under construction.">
+<link rel="stylesheet" href="design/fonts.css">
+<link rel="stylesheet" href="design/tokens.css">
+<link rel="stylesheet" href="design/components.css">
+<link rel="stylesheet" href="design/scan.css">
+<link rel="stylesheet" href="landing.css">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="assets/konfai-logo.png">
+</head>
+<body class="landing inner wide hue-edge">
+<header class="bar">
+  <div class="bar-in">
+    <a class="brand" href="index.html"><img src="assets/konfai-logo.png" alt="KonfAI" width="170" height="51"></a>
+    <nav aria-label="The KonfAI family"><a href="apps.html">Apps</a><a href="edge.html" aria-current="page">Edge</a><a href="studio.html">Studio</a><a href="scout.html">Scout</a><a href="fidlab.html">FidLab</a><a href="https://fidopt.io/">FidOpt</a><a href="https://konfai.readthedocs.io/en/latest/">Docs</a></nav>
+    <div class="search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" type="search" aria-expanded="false" placeholder="Search a page, a tool, an app" aria-label="Search a page, a docs page, an MCP tool or an app" autocomplete="off" aria-controls="results">
+      <div id="results" class="results" role="listbox" aria-label="Results"></div>
+    </div>
+    <a class="gh" href="https://github.com/fideus-labs/KonfAI"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
+  </div>
+</header>
+<main>
+
+<section class="hero home">
+  <canvas id="volume" aria-hidden="true"></canvas>
+  <p class="mark"><img src="assets/konfai-logo.png" alt="KonfAI" width="113" height="34"> Edge<span data-edge=""><span class="k-kicker tag">Soon</span></span></p>
+  <h1>Medical-imaging apps, <em>in your browser</em></h1>
+  <p class="lead">The model runs on the machine that opens the page. No server, and the images stay on it.</p>
+</section>
+
+<section id="bench" aria-label="Run an app" hidden>
+  <div class="tabs" role="group" aria-label="Method"></div>
+  <p class="address"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v6.5h-9z"/></svg><code></code><span>Stays on this machine</span></p>
+  <div class="stage">
+    <figure class="screen"></figure>
+    <form>
+      <fieldset class="app"><legend class="k-kicker">App</legend><div class="opts"></div><small></small></fieldset>
+      <fieldset class="inputs"><legend class="k-kicker">Your image</legend><div></div></fieldset>
+      <fieldset class="preset" hidden><legend class="k-kicker">Preset</legend><div class="opts"></div><small></small></fieldset>
+      <fieldset class="then" hidden><legend class="k-kicker">After the run</legend><div class="opts"></div><small></small></fieldset>
+      <div class="run"><button type="button" class="k-btn" disabled>Run in this tab<small>Soon</small></button><button type="button" class="k-btn fill">Copy the command</button></div>
+    </form>
+  </div>
+</section>
+<noscript><p>The choices need JavaScript. <a href="apps.html">The gallery of apps</a> gives each command.</p></noscript>
+
+</main>
+<footer class="foot">
+  <div class="term"><i></i><i></i><i></i> konfai · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
+  <div class="cols">
+    <div><img src="assets/konfai-logo.png" alt="KonfAI"><p>A declarative medical-imaging execution engine, its apps, its agents and its browser runtime.</p></div>
+    <div><h2>Engine</h2><a href="https://konfai.readthedocs.io/en/latest/quickstart.html">Get started</a><a href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">Configuration</a><a href="https://konfai.readthedocs.io/en/latest/overview.html#one-file-per-workflow">Workflows</a><a href="https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html">Datasets</a></div>
+    <div><h2>Apps</h2><a href="apps.html">Published apps</a><a href="edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
+    <div><h2>Agents</h2><a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a><a href="fidlab.html">FidLab</a></div>
+    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
+  </div>
+</footer>
+<script type="module" src="landing.js"></script>
+<script type="module">import { mountVolumeHero } from "./design/volume-hero.js"; mountVolumeHero(document.getElementById("volume"));</script>
+</body>
+</html>

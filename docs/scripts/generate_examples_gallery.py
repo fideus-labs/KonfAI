@@ -108,7 +108,7 @@ def dice_scores(report: Path) -> np.ndarray:
 def segmentation_panels(example: Path) -> None:
     """A real ImpactSeg prediction over its input CT."""
     ct = middle_slice(example / "Dataset" / "1PC006" / "CT.mha")
-    prediction = middle_slice(example / "Output" / "ImpactSeg-Body" / "Output" / "P000" / "Output.mha")
+    prediction = middle_slice(example / "Output" / "ImpactSeg-coarse-3d" / "Output" / "P000" / "Output.mha")
     save(to_rgb(ct), "seg-input.png")
     save(overlay_labels(to_rgb(ct), prediction.astype(np.int32)), "seg-output.png")
     print(f"  labels predicted: {sorted(int(v) for v in np.unique(prediction) if v)}")

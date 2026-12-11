@@ -1,20 +1,18 @@
 # KonfAI Apps
 
-`konfai-apps` is the standalone package for **packaged KonfAI workflows**.
+`konfai-apps` runs **packaged KonfAI workflows**, called apps. Use it when a
+KonfAI workflow is stable and you want to:
 
-It is the layer you use when a low-level KonfAI workflow is already stable and
-you want a cleaner interface for:
+- run inference and evaluation locally
+- package the workflow as a reusable app
+- run it remotely through a FastAPI server
+- call it from external tools such as 3D Slicer or lightweight clients
 
-- local inference and evaluation
-- reusable app packaging
-- remote execution through a FastAPI server
-- integration in external tools such as 3D Slicer or lightweight clients
-
-In the KonfAI repository, the split is intentional:
+In the KonfAI repository:
 
 - `konfai` = the low-level workflow engine
 - `konfai-apps` = the packaged app runtime
-- [`apps/`](../apps) = a collection of concrete published apps
+- [`apps/`](https://github.com/fideus-labs/KonfAI/tree/main/apps) = a collection of concrete published apps
 
 ## What This Package Provides
 
@@ -23,9 +21,6 @@ In the KonfAI repository, the split is intentional:
 - `konfai-apps` for local or remote app execution
 - `konfai-apps-server` for hosting apps behind an HTTP API
 - the Python API under `konfai_apps`
-
-This package depends on the core `konfai` framework, but it is versioned and
-tested as a separate runtime surface.
 
 ## Installation
 
@@ -59,7 +54,7 @@ konfai-apps-server --help
 
 ## App Identifiers
 
-The `app` argument accepted by `konfai-apps` supports three main forms:
+The `app` argument of `konfai-apps` takes three forms:
 
 - Hugging Face app: `repo_id:app_name`
 - local app directory: `/path/to/my_app`
@@ -79,7 +74,7 @@ konfai-apps infer VBoussot/ImpactSynth:CBCT --host 127.0.0.1 --port 8000 ...
 
 ## Quick Start
 
-> ⚠️ **Trust model.** Resolving an app **copies and imports its `.py` files**, so it
+> **Trust model.** Resolving an app **copies and imports its `.py` files**, so it
 > **runs arbitrary code**, and it **pip-installs its `requirements.txt` by default**
 > (only missing or mismatched packages; core packages like `torch`/`konfai` are never
 > touched; opt out with `KONFAI_APPS_INSTALL_REQUIREMENTS=0`). **Only resolve apps
@@ -107,10 +102,10 @@ konfai-apps eval VBoussot/ImpactSynth:CBCT \
 
 ### Inspection
 
-[KonfAI Scout](../konfai-scout) (`pip install "konfai-scout[scout]"`) looks at a result as a reader does at a viewer and
-writes a report of what is wrong, and where. `-i` takes what the app read, then what it wrote; `--gt` the reference,
-when there is one. `--provider` is who reads: `scout`, Scout's own model on this machine (the default), a model of
-yours (`codex`, `claude-code`, `anthropic`, `openai`), or `mock`, a heuristic.
+[KonfAI Scout](https://github.com/fideus-labs/KonfAI/tree/main/konfai-scout) (`pip install "konfai-scout[scout]"`) looks at a result as a reader does at a viewer and
+writes a report of what is wrong, and where. `-i` takes what the app read, then what it wrote. `--gt` takes the
+reference, when there is one. `--provider` chooses who reads: `scout` (the default, Scout's own model on this
+machine), a model of yours (`codex`, `claude-code`, `anthropic`, `openai`), or `mock` (a heuristic).
 
 ```bash
 konfai-apps inspect VBoussot/ImpactSynth:CBCT \
@@ -144,7 +139,7 @@ konfai-apps fine-tune my_app MyCustomApp \
 
 ## Main Commands
 
-The CLI is organized around the packaged workflows available inside an app:
+The CLI has one command per workflow packaged in an app:
 
 - `infer`
 - `eval`
@@ -208,7 +203,7 @@ client = KonfAIAppClient(
 
 `konfai-apps-server` exposes packaged apps through a FastAPI service (the `server` extra).
 
-Minimal example, `apps.json` listing the apps the server exposes:
+A minimal example, where `apps.json` lists the apps the server exposes:
 
 ```bash
 echo '{"apps": ["VBoussot/ImpactSynth:CBCT"]}' > apps.json
@@ -219,8 +214,7 @@ konfai-apps-server \
   --apps apps.json
 ```
 
-Once the server is running, the client switches to remote mode as soon as
-`--host` is provided:
+Once the server is running, pass `--host` and the client runs the app on it:
 
 ```bash
 konfai-apps infer VBoussot/ImpactSynth:CBCT \
@@ -232,7 +226,7 @@ konfai-apps infer VBoussot/ImpactSynth:CBCT \
   --cpu 1
 ```
 
-The remote flow is:
+A remote run goes through five steps:
 
 1. upload inputs and parameters
 2. schedule the job on the server
@@ -263,19 +257,16 @@ my_app/
 - MC-dropout capability
 - optional UI-oriented metadata
 
-The exact app authoring model is documented in the main repository under
-[`apps/`](../apps) and in the Sphinx docs.
+To write an app of your own, see [`apps/`](https://github.com/fideus-labs/KonfAI/tree/main/apps) in the main repository
+and the documentation linked below.
 
 ## Repository Layout
 
 Inside this monorepo:
 
-- [`konfai-apps/konfai_apps`](./konfai_apps) contains the package runtime
-- [`konfai-apps/tests`](./tests) contains package-specific tests
-- [`apps/`](../apps) contains published packaged workflows built on top of this runtime
-
-This is why the folder is named `konfai-apps` and not just `apps`:
-the package is the **runtime**, while `apps/` is the **catalog of concrete apps**.
+- [`konfai-apps/konfai_apps`](https://github.com/fideus-labs/KonfAI/tree/main/konfai-apps/konfai_apps) contains the package runtime
+- [`konfai-apps/tests`](https://github.com/fideus-labs/KonfAI/tree/main/konfai-apps/tests) contains package-specific tests
+- [`apps/`](https://github.com/fideus-labs/KonfAI/tree/main/apps) contains published packaged workflows built on top of this runtime
 
 ## Development
 
@@ -292,32 +283,22 @@ Run the package test suite:
 pytest konfai-apps/tests
 ```
 
-The tests are split into:
-
-- `konfai-apps/tests/unit`
-- `konfai-apps/tests/integration`
-
-GitHub Actions also separates the package from the core repository workflow:
-
-- `.github/workflows/konfai_ci.yml`
-- `.github/workflows/konfai_apps_ci.yml`
+The unit tests are in `konfai-apps/tests/unit` and the integration tests in
+`konfai-apps/tests/integration`. CI runs the core in
+`.github/workflows/konfai_ci.yml` and this package in
+`.github/workflows/konfai_apps_ci.yml`.
 
 ## Related Documentation
 
 Useful entry points in the main repository:
 
-- [`../README.md`](../README.md)
-- [`../apps/README.md`](../apps/README.md)
-- [`../docs/source/usage/apps.md`](../docs/source/usage/apps.md)
-- [`../docs/source/reference/app-server-api.md`](../docs/source/reference/app-server-api.md)
-- [`../docs/source/reference/cli.md`](../docs/source/reference/cli.md)
+- [`README.md`](https://github.com/fideus-labs/KonfAI/blob/main/README.md)
+- [`apps/README.md`](https://github.com/fideus-labs/KonfAI/blob/main/apps/README.md)
+- [`docs/source/usage/apps.md`](https://github.com/fideus-labs/KonfAI/blob/main/docs/source/usage/apps.md)
+- [`docs/source/reference/app-server-api.md`](https://github.com/fideus-labs/KonfAI/blob/main/docs/source/reference/app-server-api.md)
+- [`docs/source/reference/cli.md`](https://github.com/fideus-labs/KonfAI/blob/main/docs/source/reference/cli.md)
 
 ## Current Scope
 
-`konfai-apps` is intentionally focused on packaged workflow execution.
-
-It is not meant to replace the low-level `konfai` workflow authoring interface
-
-Its job is narrower and more operational:
-turn a mature KonfAI workflow into a reproducible, distributable application
-surface.
+`konfai-apps` runs and distributes workflows that are already mature. You still
+author a workflow with `konfai` itself.

@@ -1,61 +1,119 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from "react";
+import { type CSSProperties, useRef, useState } from "react";
 
+// What an app's folder says of it: "How it appears" in the docs (usage/packaging-apps). Nothing here knows an app.
 export type StudioApp = {
   ref: string;
   source?: string;
+  repo?: string;
   app_name?: string;
   display_name?: string;
   short_description?: string;
-  description?: string;
-  theme?: string;
-  logo?: string;
+  task?: string;
+  preview?: string; // a picture of its result, and of the scan it came from
+  preview_input?: string;
+  repo_card?: { title?: string; short_description?: string };
 };
 
-// app.json short descriptions carry HTML (<b>, <br>, <cite>…): show them as plain text.
-function plain(html: string | undefined): string {
-  if (!html) return "";
-  return html
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+const HUES = ["teal", "amber", "violet", "steel", "coral", "sage"];
+const nameOf = (app: StudioApp) => app.app_name || app.ref;
+const taskOf = (app: StudioApp) => app.task || "app";
+
+// The apps of one repository in one card, as the site's gallery draws it: the picture of the one picked under a plane
+// of light, what it does, and what to do with it.
+function Card({
+  apps,
+  hue,
+  onUse,
+  onDeploy,
+  onRemove,
+}: {
+  apps: StudioApp[];
+  hue: string;
+  onUse: (ref: string) => void;
+  onDeploy: (app: StudioApp) => void;
+  onRemove?: () => void;
+}) {
+  const first = apps[0];
+  const [picked, setPicked] = useState(first.ref);
+  const [ratio, setRatio] = useState(1.4);
+  const [lost, setLost] = useState(""); // a picture that does not load
+  const [plane, setPlane] = useState<number>(); // where the user holds it
+  const app = apps.find((a) => a.ref === picked) ?? first; // a search may leave the picked one out
+  const shown = app.preview ? app : first;
+  const owner = app.source === "hf" ? app.repo!.split("/")[0] : app.source;
+  const title = app.repo_card?.title || app.repo?.split("/").pop() || nameOf(app);
+  const pictured = shown.preview && shown.preview !== lost;
+  const wide = pictured && ratio > 2; // a whole body
+  const look = ["scan", pictured && shown.preview_input && "both", wide && "couch", plane != null && "held"];
+  const style = {
+    "--r": ratio,
+    "--n": Math.max(6, nameOf(app).length),
+    ...(plane != null && { "--x": `${plane}%` }),
+  } as CSSProperties;
+  return (
+    <article
+      className={wide ? "zoo-tile wide" : "zoo-tile"}
+      style={{ "--k-hue": `var(--k-${hue})`, "--k-hue-ink": `var(--k-${hue}-ink)` } as CSSProperties}
+    >
+      <div className={look.filter(Boolean).join(" ")} style={style}>
+        {pictured ? (
+          <i>
+            <img
+              src={shown.preview}
+              alt={`A result of ${title}`}
+              onLoad={(e) => setRatio(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+              onError={() => setLost(shown.preview!)}
+            />
+            <img src={shown.preview_input || shown.preview} alt="" />
+            <input
+              type="range"
+              aria-label="Move the plane of light"
+              value={plane ?? 56}
+              onChange={(e) => setPlane(+e.target.value)}
+            />
+          </i>
+        ) : (
+          <i className="word" aria-hidden="true">
+            <span>{nameOf(app)}</span>
+            <span>{nameOf(app)}</span>
+          </i>
+        )}
+      </div>
+      <div className="zoo-kind">{[taskOf(app), owner].filter(Boolean).join(" · ")}</div>
+      <h3>{title}</h3>
+      {app.repo_card?.short_description && <p>{app.repo_card.short_description}</p>}
+      <div className="zoo-picks" role="group" aria-label={`${title}: choose an app`}>
+        {apps.map((a) => (
+          <button key={a.ref} aria-pressed={a === app} onClick={() => setPicked(a.ref)}>
+            {nameOf(a)}
+          </button>
+        ))}
+      </div>
+      {app.short_description && <p>{app.short_description}</p>}
+      <div className="zoo-actions">
+        <button className="zoo-use" onClick={() => onUse(app.ref)} title={app.ref}>
+          Use →
+        </button>
+        <button className="zoo-deploy" onClick={() => onDeploy(app)} title="Run it in this tab: the images stay here">
+          Deploy
+        </button>
+        {onRemove && (
+          <button className="zoo-remove" onClick={onRemove}>
+            Remove
+          </button>
+        )}
+      </div>
+    </article>
+  );
 }
 
-function initials(a: StudioApp): string {
-  const s = (a.app_name || a.ref.split(":").pop() || a.ref).replace(/[^A-Za-z0-9]/g, "");
-  return (s.slice(0, 2) || "AP").toUpperCase();
-}
-
-function hue(ref: string): number {
-  let h = 0;
-  for (let i = 0; i < ref.length; i++) h = (h * 31 + ref.charCodeAt(i)) % 360;
-  return h;
-}
-
-// Not hardcoded per app: a real `theme` field wins; else the display_name prefix ("Synthesis: MR"
-// → "Synthesis") that the app.json descriptions already carry; else a keyword guess on the ref.
-function themeOf(a: StudioApp): string {
-  if (a.theme) return a.theme;
-  const dn = a.display_name || "";
-  if (dn.includes(":")) {
-    const prefix = dn.split(":")[0].trim();
-    if (prefix) return prefix;
-  }
-  const s = `${a.ref} ${a.app_name || ""}`.toLowerCase();
-  if (s.includes("synth")) return "Synthesis";
-  if (s.includes("reg")) return "Registration";
-  if (s.includes("seg")) return "Segmentation";
-  return "Other";
-}
-
-const THEME_ORDER = ["Synthesis", "Registration", "Segmentation", "Other"];
-
-// The App Zoo: a model gallery in its own window. Browse by theme, register/remove sources, and
-// start an experiment from an app (the agent then runs it on your dataset).
+// The KonfAI Apps window: the gallery of the site on the user's own catalogue. Pick an app to start an experiment with
+// it, add or remove a source.
 export default function AppZoo({
   apps,
+  added,
   loading,
   error,
   onRetry,
@@ -66,6 +124,7 @@ export default function AppZoo({
   onClose,
 }: {
   apps: StudioApp[];
+  added: string[]; // the sources the user added
   loading?: boolean;
   error?: string;
   onRetry: () => void;
@@ -76,32 +135,51 @@ export default function AppZoo({
   onClose: () => void;
 }) {
   const [q, setQ] = useState("");
+  const [task, setTask] = useState("");
+  const source = useRef<HTMLInputElement>(null);
   const query = q.trim().toLowerCase();
-  const matches = apps.filter((a) =>
-    query ? `${a.ref} ${a.app_name || ""} ${a.source || ""} ${themeOf(a)}`.toLowerCase().includes(query) : true,
-  );
-  const groups = new Map<string, StudioApp[]>();
-  for (const a of matches) {
-    const t = themeOf(a);
-    (groups.get(t) || groups.set(t, []).get(t)!).push(a);
-  }
-  const themes = [...groups.keys()].sort((a, b) => THEME_ORDER.indexOf(a) - THEME_ORDER.indexOf(b));
+  const tasks = [...new Set(apps.map(taskOf))].sort();
+  const cards = new Map<string, StudioApp[]>(); // by repository
+  for (const a of apps) cards.set(a.repo || a.ref, [...(cards.get(a.repo || a.ref) ?? []), a]);
+  const found = [...cards].flatMap(([repo, all], n) => {
+    const left = all
+      .filter(
+        (a) =>
+          (!task || taskOf(a) === task) &&
+          [a.ref, a.repo_card?.title, a.short_description, taskOf(a)].join(" ").toLowerCase().includes(query),
+      )
+      .sort((a, b) => +!!b.preview - +!!a.preview); // the app with a picture speaks for its repository
+    return left.length ? [{ repo, apps: left, hue: HUES[n % HUES.length] }] : [];
+  });
+  // every added source is removable from the tile, two of one repository included; its card offers the first
+  const shows = (ref: string, repo: string) => ref === repo || (cards.get(repo) ?? []).some((a) => a.ref === ref);
+  const ownOf = (repo: string) => added.find((ref) => shows(ref, repo));
+  const silent = (ref: string) => ![...cards.keys()].some((repo) => shows(ref, repo));
 
   return (
     <div className="modal-back" onClick={onClose}>
-      <div className="zoo" onClick={(e) => e.stopPropagation()}>
+      <div className="zoo gallery" onClick={(e) => e.stopPropagation()}>
         <div className="zoo-head">
           <span className="zoo-title">
             KonfAI Apps <span className="zoo-count">{apps.length}</span>
           </span>
-          <input className="zoo-search" placeholder="Search apps…" value={q} onChange={(e) => setQ(e.target.value)} />
-          <button
-            className="zoo-addbtn"
-            onClick={() => {
-              const r = window.prompt("Add an app source: a HuggingFace repo (owner/name[:app]) or a local path:");
-              if (r && r.trim()) onAdd(r.trim());
-            }}
-          >
+          <input
+            className="zoo-search"
+            aria-label="Search apps"
+            placeholder="Search apps…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          {tasks.length > 1 && (
+            <div className="zoo-picks" role="group" aria-label="Show">
+              {["", ...tasks].map((t) => (
+                <button key={t} aria-pressed={t === task} onClick={() => setTask(t)}>
+                  {t || "All"}
+                </button>
+              ))}
+            </div>
+          )}
+          <button className="zoo-addbtn" onClick={() => source.current?.focus()}>
             + Add source
           </button>
           <button className="zoo-close" onClick={onClose} aria-label="Close">
@@ -117,51 +195,49 @@ export default function AppZoo({
           {!loading && error && (
             <div className="zoo-empty" role="alert">
               {apps.length ? "Showing the last catalogue read: " : "Could not read the app sources: "}
-              {error}{" "}
-              <button onClick={onRetry}>Retry</button>
+              {error} <button onClick={onRetry}>Retry</button>
             </div>
           )}
-          {!loading && !(error && apps.length === 0) && matches.length === 0 && (
-            <div className="zoo-empty">
-              {apps.length === 0 ? "No app sources yet. Add one to browse published models." : `No apps match “${q}”.`}
-            </div>
-          )}
-          {themes.map((t) => (
-            <section key={t} className="zoo-theme">
-              <div className="zoo-theme-head">
-                {t} <span className="zoo-theme-count">{groups.get(t)!.length}</span>
-              </div>
-              <div className="zoo-grid">
-                {groups.get(t)!.map((a) => (
-                  <div key={a.ref} className="zoo-tile">
-                    {a.logo ? (
-                      <img className="zoo-logo" src={a.logo} alt="" />
-                    ) : (
-                      <span className="zoo-mono" style={{ background: `hsl(${hue(a.ref)} 32% 42%)` }}>
-                        {initials(a)}
-                      </span>
-                    )}
-                    <div className="zoo-name" title={a.ref}>
-                      {a.display_name || a.app_name || a.ref.split("/").pop()}
-                    </div>
-                    <div className="zoo-ref">{a.ref}</div>
-                    {plain(a.short_description) && <div className="zoo-desc">{plain(a.short_description)}</div>}
-                    <div className="zoo-actions">
-                      <button className="zoo-use" onClick={() => onUse(a.ref)}>
-                        Use →
-                      </button>
-                      <button className="zoo-deploy" onClick={() => onDeploy(a)} title="Run in-tab (zero egress)">
-                        Deploy
-                      </button>
-                      <button className="zoo-remove" onClick={() => onRemove(a.ref)} title="Remove from catalogue">
-                        Remove
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ))}
+          {apps.length > 0 && found.length === 0 && <div className="zoo-empty">No apps match “{q}”.</div>}
+          <div className="zoo-grid">
+            {found.map(({ repo, apps: left, hue }) => {
+              const own = ownOf(repo);
+              return (
+                <Card
+                  key={repo}
+                  apps={left}
+                  hue={hue}
+                  onUse={onUse}
+                  onDeploy={onDeploy}
+                  onRemove={own ? () => onRemove(own) : undefined}
+                />
+              );
+            })}
+            <form
+              className="zoo-tile yours"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const ref = source.current!.value.trim();
+                if (ref) onAdd(ref);
+                e.currentTarget.reset();
+              }}
+            >
+              <h3>Yours</h3>
+              <p>A Hugging Face repository or a folder of this machine. Its card comes from its own files.</p>
+              <input ref={source} aria-label="App source" placeholder="owner/repository or /path/to/app" />
+              <button className="zoo-use">Add</button>
+              <small>Its apps run their own code and install their requirements here. Add a source you trust.</small>
+              {added.map((ref) => (
+                <p key={ref} className="zoo-source">
+                  <code>{ref}</code>
+                  {silent(ref) && " shows no app"}
+                  <button type="button" className="zoo-remove" onClick={() => onRemove(ref)}>
+                    Remove
+                  </button>
+                </p>
+              ))}
+            </form>
+          </div>
         </div>
       </div>
     </div>

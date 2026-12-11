@@ -347,7 +347,7 @@ def _tool_result_text(result: Any, limit: int | None = _MODEL_RESULT_LIMIT) -> s
 
     if getattr(result, "data", None) is not None:
         try:
-            return capped(json.dumps(result.data, default=str))
+            return capped(json.dumps(result.data, default=str, separators=(",", ":"), ensure_ascii=False))
         except (TypeError, ValueError):
             pass
     parts: list[str] = []
@@ -358,16 +358,32 @@ def _tool_result_text(result: Any, limit: int | None = _MODEL_RESULT_LIMIT) -> s
     return capped("\n".join(parts) or "(empty result)")
 
 
+_EPHEMERAL = {"type": "ephemeral"}
+# Tools render before the system prompt: a breakpoint here caches both, the same bytes on every request.
+_CACHED_SYSTEM = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": _EPHEMERAL}]
+
+
+def _with_cache_breakpoint(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``history`` with a cache breakpoint on its newest block, so the next request rereads the conversation
+    up to here from the cache. The stored history carries none: a request takes four breakpoints at most."""
+    *earlier, last = history
+    content = last["content"]
+    blocks = [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
+    blocks[-1] = {**blocks[-1], "cache_control": _EPHEMERAL}
+    return [*earlier, {**last, "content": blocks}]
+
+
 class AnthropicBackend:
     """Claude API brain (metered key, subscription OAuth token, or Bedrock/Vertex)."""
 
-    def __init__(self, mcp_tools: list[Any], call_tool: ToolFn, model: str) -> None:
+    def __init__(self, mcp_tools: list[Any], call_tool: ToolFn, model: str, effort: str | None = None) -> None:
         import anthropic
 
         self._llm = anthropic.AsyncAnthropic()
         self._tools = _mcp_tools_to_anthropic(mcp_tools)
         self._call = call_tool
         self._model = model
+        self._effort: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
         self._history: list[dict[str, Any]] = []
 
     async def send(self, user_message: str) -> AsyncIterator[dict[str, Any]]:
@@ -383,9 +399,10 @@ class AnthropicBackend:
                 async with self._llm.messages.stream(
                     model=self._model,
                     max_tokens=MAX_TOKENS,
-                    system=SYSTEM_PROMPT,
+                    system=cast(Any, _CACHED_SYSTEM),
                     tools=cast(Any, self._tools),
-                    messages=cast(Any, self._history),
+                    messages=cast(Any, _with_cache_breakpoint(self._history)),
+                    **self._effort,
                 ) as stream:
                     async for text in stream.text_stream:
                         yield {"type": "text", "text": text}
@@ -417,7 +434,7 @@ class AnthropicBackend:
 class OpenAIBackend:
     """Any OpenAI-compatible server: vLLM / Ollama / LM Studio, on-prem, no per-token bill."""
 
-    def __init__(self, mcp_tools: list[Any], call_tool: ToolFn, model: str) -> None:
+    def __init__(self, mcp_tools: list[Any], call_tool: ToolFn, model: str, effort: str | None = None) -> None:
         from openai import AsyncOpenAI
 
         base_url = os.environ.get("KONFAI_STUDIO_LLM_BASE_URL", "http://localhost:8000/v1")
@@ -426,6 +443,7 @@ class OpenAIBackend:
         self._tools = _mcp_tools_to_openai(mcp_tools)
         self._call = call_tool
         self._model = model
+        self._effort: dict[str, Any] = {"reasoning_effort": effort} if effort else {}
         self._history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
 
     async def send(self, user_message: str) -> AsyncIterator[dict[str, Any]]:
@@ -443,6 +461,7 @@ class OpenAIBackend:
                         messages=cast(Any, self._history),
                         tools=cast(Any, self._tools or None),
                         stream=True,
+                        **self._effort,
                     ),
                 )
                 async for chunk in stream:
@@ -523,6 +542,7 @@ class StudioAgent:
         brain: str | None = None,
         model: str | None = None,
         history_file: Path | None = None,
+        effort: str | None = None,
     ) -> None:
         from fastmcp.client.transports import StdioTransport
 
@@ -531,6 +551,7 @@ class StudioAgent:
         self._client = Client(StdioTransport(command, mcp_args or [], env=env, keep_alive=True))
         self._brain = brain
         self._model = model
+        self._effort = effort
         self._history_file = history_file  # persist the transcript so a restart resumes it
         self._kind = ""  # which backend wrote that transcript: the two message schemas do not mix
         self._backend: AnthropicBackend | OpenAIBackend | None = None
@@ -548,9 +569,9 @@ class StudioAgent:
         backend = (self._brain or os.environ.get("KONFAI_STUDIO_LLM") or "anthropic").lower()
         model = self._model or os.environ.get("KONFAI_STUDIO_MODEL") or DEFAULT_MODEL
         if backend in {"openai", "local", "vllm", "ollama"}:
-            self._kind, self._backend = "openai", OpenAIBackend(mcp_tools, self._call_tool, model)
+            self._kind, self._backend = "openai", OpenAIBackend(mcp_tools, self._call_tool, model, self._effort)
         else:
-            self._kind, self._backend = "anthropic", AnthropicBackend(mcp_tools, self._call_tool, model)
+            self._kind, self._backend = "anthropic", AnthropicBackend(mcp_tools, self._call_tool, model, self._effort)
         resumed = _saved_history(self._history_file, self._kind)
         if resumed is not None:
             self._backend._history = resumed
@@ -604,6 +625,9 @@ def _workspace_cwd() -> str:
     return root
 
 
+_BUILTIN_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch", "ListMcpResourcesTool", "ReadMcpResourceTool"]
+
+
 class ClaudeCodeAgent:
     """Brain = the Claude Agent SDK, authenticated by the user's Claude Code subscription.
 
@@ -620,6 +644,7 @@ class ClaudeCodeAgent:
         model: str | None = None,
         resume: str | None = None,
         on_session_id: Callable[[str], None] | None = None,
+        effort: str | None = None,
     ) -> None:
         from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
@@ -630,18 +655,16 @@ class ClaudeCodeAgent:
             mcp_servers={"konfai": {"type": "stdio", "command": command, "args": mcp_args or [], "env": env}},
             strict_mcp_config=True,
             permission_mode="bypassPermissions",
-            # Studio's safety posture is that the assistant drives KonfAI through its MCP tools and does
-            # not run shell or write files. Denying Bash alone does not achieve that: told no, it spawns
-            # a subagent that has a shell and delegates the command (observed, twice in one turn). Agent
-            # and Task have to go with it, or the restriction is decorative.
-            #
-            # ToolSearch pages in tools held back from the prompt; konfai-mcp's are all present, so every
-            # search returns nothing: enabled, the model spends its turns searching instead of calling
-            # the tools it already has.
-            disallowed_tools=["Bash", "Write", "Edit", "NotebookEdit", "ToolSearch", "Agent", "Task"],
+            # The assistant drives KonfAI through its MCP tools and does not run shell or write files. Its
+            # built-in tools are therefore the ones named (reading a file, a paper or a page the user
+            # attaches, and the server's resources), never a denial list: Claude Code adds tools, and a
+            # denial does not name the next one (refused Bash, it delegated the command to a subagent).
+            # ToolSearch stays out: it would hold konfai-mcp's tools back from the prompt.
+            tools=_BUILTIN_TOOLS,
             system_prompt=SYSTEM_PROMPT,
             setting_sources=[],
             model=model or os.environ.get("KONFAI_STUDIO_MODEL") or None,
+            effort=cast(Any, effort),
             cwd=_workspace_cwd(),
             resume=resume,  # continue the prior transcript after a server restart
         )
@@ -773,6 +796,9 @@ def _heuristic_title(text: str) -> str:
 SIDE_MODEL = os.environ.get("KONFAI_STUDIO_SIDE_MODEL", "claude-haiku-5-5")
 
 
+_ONE_SHOT_PROMPT = "Answer with the text asked for and nothing else."
+
+
 async def _one_shot_claude(prompt: str) -> str:
     """One isolated Claude Code query (no MCP tools, no task history): its joined text, '' on failure."""
     try:
@@ -781,8 +807,9 @@ async def _one_shot_claude(prompt: str) -> str:
         parts: list[str] = []
         async for message in query(
             prompt=prompt,
+            # a few words to write: no tool and no Claude Code prompt sent with them
             options=ClaudeAgentOptions(
-                setting_sources=[], permission_mode="bypassPermissions", model=SIDE_MODEL or None
+                tools=[], system_prompt=_ONE_SHOT_PROMPT, setting_sources=[], model=SIDE_MODEL or None
             ),
         ):
             if isinstance(message, AssistantMessage):
@@ -827,9 +854,10 @@ def make_agent(
     resume: str | None = None,
     on_session_id: Callable[[str], None] | None = None,
     history_file: Path | None = None,
+    effort: str | None = None,
 ) -> StudioAgent | ClaudeCodeAgent:
     """Pick the brain (``brain`` argument, else ``KONFAI_STUDIO_LLM``; default: the Claude Code
-    subscription) and optionally pin its ``model``. Each call is one isolated task: its konfai-mcp
+    subscription) and optionally pin its ``model`` and its ``effort``. Each call is one isolated task: its konfai-mcp
     workspace is the given ``session``. Conversation continuity across a restart is brain-agnostic:
     the Claude Code brain resumes its SDK transcript (``resume``/``on_session_id``); the API brains
     reload their history (``history_file``).
@@ -837,5 +865,5 @@ def make_agent(
     backend = (brain or os.environ.get("KONFAI_STUDIO_LLM") or "claude-code").lower()
     if backend in {"claude-code", "claude", "subscription", "agent-sdk"}:
         _require_claude_code()
-        return ClaudeCodeAgent(session, model=model, resume=resume, on_session_id=on_session_id)
-    return StudioAgent(session, brain=backend, model=model, history_file=history_file)
+        return ClaudeCodeAgent(session, model=model, resume=resume, on_session_id=on_session_id, effort=effort)
+    return StudioAgent(session, brain=backend, model=model, history_file=history_file, effort=effort)

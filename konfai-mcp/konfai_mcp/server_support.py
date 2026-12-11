@@ -23,7 +23,7 @@ import inspect
 import math
 import re
 import shutil
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +31,8 @@ import numpy as np
 
 from .catalog import COMPONENT_BASES, builtin_inspect_classpath, model_config_reference_to_inspect_classpath
 from .classpaths import public_module
-from .config_io import YAML_DUMP as YAML_DUMP
-from .config_io import YAML_SAFE
 from .config_io import _lint_config_data as _lint_config_data
+from .config_io import load_yaml
 from .config_io import validate_yaml_content as validate_yaml_content
 from .config_io import write_config as write_config
 from .config_io import yaml_dump_content as yaml_dump_content
@@ -60,6 +59,17 @@ def _round_significant(value: float, sig: int) -> float:
     return round(value, sig - 1 - math.floor(math.log10(abs(value))))
 
 
+def _map_floats(payload: Any, change: Callable[[float], Any]) -> Any:
+    """``change`` applied to every float of a JSON-like payload, its structure and keys kept."""
+    if isinstance(payload, float):
+        return change(payload)
+    if isinstance(payload, dict):
+        return {key: _map_floats(value, change) for key, value in payload.items()}
+    if isinstance(payload, (list, tuple)):
+        return type(payload)(_map_floats(item, change) for item in payload)
+    return payload
+
+
 def round_floats(payload: Any) -> Any:
     """Recursively round every float in a JSON-like payload to ROUND_SIGNIFICANT_FIGURES.
 
@@ -69,17 +79,12 @@ def round_floats(payload: Any) -> Any:
     when ROUND_SIGNIFICANT_FIGURES is None so a test can assert exact values.
     """
     sig = ROUND_SIGNIFICANT_FIGURES
-    if sig is None or isinstance(payload, bool):
-        return payload
-    if isinstance(payload, float):
-        return _round_significant(payload, sig)
-    if isinstance(payload, dict):
-        return {key: round_floats(value) for key, value in payload.items()}
-    if isinstance(payload, list):
-        return [round_floats(item) for item in payload]
-    if isinstance(payload, tuple):
-        return tuple(round_floats(item) for item in payload)
-    return payload
+    return payload if sig is None else _map_floats(payload, lambda value: _round_significant(value, sig))
+
+
+def finite(payload: Any) -> Any:
+    """A JSON-like payload as JSON carries it: a non-finite float (a Dice of 0/0, a diverged loss) becomes None."""
+    return _map_floats(payload, lambda value: value if math.isfinite(value) else None)
 
 
 class DatasetGroupUnreadableError(ValueError):
@@ -913,7 +918,7 @@ def summarize_yaml_model_signature(reference: str, path: Path) -> dict[str, Any]
             available = sorted(entry.name for entry in path.parent.glob("*.yml"))
         raise ValueError(f"Unknown YAML model '{reference}'. Available catalog models: {available}.")
     text = path.read_text(encoding="utf-8")
-    data = YAML_SAFE.load(text) or {}
+    data = load_yaml(text) or {}
     name = str(data.get("name", path.stem))
     parameters = data.get("parameters") or {}
     parameter_summaries = [{"name": key, "default": _serialize_default(value)} for key, value in parameters.items()]
@@ -1002,6 +1007,10 @@ def summarize_classpath_signature(classpath: str, workspace_dir: Path | None = N
             resolved["classpath"] = normalized
             resolved["resolved_classpath"] = builtin
             return resolved
+        raise ValueError(
+            f"'{normalized}' names no KonfAI component: list_components(kind) lists them. A class of the session is "
+            "'File:Class', an installed one 'package.module:Class'."
+        )
 
     module_name, object_name = _parse_classpath(normalized)
     local_candidate = (
@@ -1259,7 +1268,7 @@ def load_template_configs(examples_root: Path, name: str) -> dict[str, dict[str,
     for workflow, filename in WORKFLOW_CONFIG_FILES.items():
         path = template / filename
         if path.exists():
-            data = YAML_SAFE.load(path.read_text(encoding="utf-8")) or {}
+            data = load_yaml(path.read_text(encoding="utf-8")) or {}
             if not isinstance(data, dict):
                 raise ValueError(f"Template file {path.name} must contain a mapping at the top level.")
             configs[workflow] = data
@@ -1378,7 +1387,7 @@ def copy_template_subset(
         if not config_path.is_file():
             continue
         try:
-            parsed = YAML_SAFE.load(config_path.read_text(encoding="utf-8"))
+            parsed = load_yaml(config_path.read_text(encoding="utf-8"))
         except Exception:  # nosec B112 - an unreadable template names no local file
             continue
         for classpath in _referenced_classpaths(parsed):

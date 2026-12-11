@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useJson } from "./useJson";
 import { RefreshIcon } from "./icons";
+import { PageHead, useTitle } from "./page";
 
 // KonfAI Scout's reports for this experiment, read like a radiologist's sheet: the verdict first, then every
 // observation with its kind, where it sits (millimetres), what was measured there and the views that show it.
@@ -157,7 +158,7 @@ export default function Scout({
   onGoTo,
 }: {
   session: string;
-  onGoTo: (image: string, mm: [number, number, number]) => void;
+  onGoTo?: (image: string, mm: [number, number, number]) => void; // Studio's viewer: Scout's own page has none
 }) {
   const [retry, setRetry] = useState(0);
   const { data, loading, error } = useJson<{ reports: ReportSummary[] }>(
@@ -222,6 +223,11 @@ export default function Scout({
               </button>
             ))}
           </div>
+        )}
+        {onGoTo && (
+          <a className="scout-own" href={`?app=scout&session=${encodeURIComponent(session)}`} data-page>
+            On its own page
+          </a>
         )}
         <button className="scout-reload" onClick={() => setRetry((n) => n + 1)} title="Reload the list" aria-label="Reload the list">
           <RefreshIcon />
@@ -327,7 +333,7 @@ export default function Scout({
                     <span className="obs-sev" title="severity · confidence">
                       {o.severity} · {Math.round(o.confidence * 100)} %
                     </span>
-                    {o.box_mm && report.image && (
+                    {onGoTo && o.box_mm && report.image && (
                       <button
                         className="obs-goto"
                         onClick={() => onGoTo(report.image!, boxCentre(o.box_mm!))}
@@ -449,5 +455,34 @@ export default function Scout({
         </div>
       )}
     </div>
+  );
+}
+
+// Scout on its own page: the reports of one experiment of this machine, chosen at the top.
+export function ScoutPage() {
+  const { data, error } = useJson<{ sessions: string[]; titles?: Record<string, string> }>("/api/sessions", []);
+  const sessions = data?.sessions ?? [];
+  const [picked, setPicked] = useState(new URLSearchParams(location.search).get("session") ?? "");
+  const session = picked || sessions[0] || "";
+  useTitle("KonfAI Scout");
+  return (
+    <main className="alone scout-page">
+      <PageHead title="KonfAI Scout" tag="A result inspected, error by error">
+        <select className="lb-sel" aria-label="Experiment" value={session} onChange={(e) => setPicked(e.target.value)}>
+          {sessions.map((s) => (
+            <option key={s} value={s}>
+              {data?.titles?.[s] ?? s}
+            </option>
+          ))}
+        </select>
+      </PageHead>
+      {session ? (
+        <Scout key={session} session={session} />
+      ) : (
+        <div className="zoo-empty" role={error ? "alert" : undefined}>
+          {error ?? (data ? "No experiment on this machine yet." : "Reading the experiments…")}
+        </div>
+      )}
+    </main>
   );
 }

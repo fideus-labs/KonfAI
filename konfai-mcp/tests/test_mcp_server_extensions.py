@@ -105,6 +105,12 @@ def test_inspect_distinguishes_konfai_component_from_foreign_class() -> None:
     assert l1["integration_hint"]
 
 
+def test_a_bare_name_no_kind_lists_points_at_the_tool_that_lists_them() -> None:
+    assert summarize_classpath_signature("Resample", workspace_dir=MODULE_ROOT)["ok"] is True
+    with pytest.raises(ValueError, match="list_components"):
+        summarize_classpath_signature("ResampleToResolution", workspace_dir=MODULE_ROOT)
+
+
 @pytest.mark.usefixtures("workspace_root")
 def test_component_smoke_tests(
     load_mcp_server: Callable[[], ModuleType],

@@ -705,6 +705,7 @@ def test_a_status_change_re_announces_the_job_without_wiping_its_console(
 
     assert [event["status"] for event in announcements] == ["running", "error"]
     assert [event["console_reset"] for event in announcements] == [True, False]
+    assert {event["job_id"] for event in announcements} == {"job-1"}  # what a live request of the page names
     # The failed job carries its error and its reading, the cause and the fix, not the raw log alone.
     assert announcements[0]["diagnosis"] is None
     assert announcements[1]["error"] == "[Config] 'Trainer.Dataset' is empty."
@@ -731,6 +732,70 @@ def test_a_metric_that_is_not_a_number_still_leaves_valid_json(tmp_path: Path, m
     assert values, "the training line produced no metric event"
     assert any(v.get("UNet:Dice") is None for v in values), values  # absent, not a token no parser reads
     assert any(v.get("UNet:CrossEntropyLoss") == 3.703673 for v in values), values
+
+
+def test_a_value_is_dated_by_its_log_not_by_the_page_that_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run opened after it ended shows when it ran: every value carries its log's last write."""
+    session = tmp_path / "sessions" / "exp"
+    log = session / "Statistics" / "MR2CT" / "log_0.txt"
+    log.parent.mkdir(parents=True)
+    log.write_text(
+        "Training : Loss (UNet(0.001000) : CrossEntropyLoss(1.00) : 3.703673) "
+        "Memory (16.41G (13.30 %)):  50% 1/2 [00:15<00:10, 10.27s/it]\n",
+        encoding="utf-8",
+    )
+    ended = 1_700_000_000
+    os.utime(log, (ended, ended))
+    job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(log), status="done")
+
+    events = feed_events(session, monkeypatch, tmp_path)
+
+    assert [event["at"] for event in events if event.get("type") == "metric"] == [ended * 1000]
+
+
+def test_the_trainers_answer_to_a_live_request_reaches_the_feed_in_the_order_of_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page marks a change where the curves stood when it took effect: the answer is one event of the feed,
+    between the values logged before it and those logged after. It is dated by its request, not by the log's last
+    write as a value is: a run opened after it ended shows when each change was sent."""
+    from konfai.utils.live_control import LiveControl
+
+    session = tmp_path / "sessions" / "exp"
+    log = session / "Statistics" / "MR2CT" / "log_0.txt"
+    log.parent.mkdir(parents=True)
+    value = (
+        "Training : Loss (UNet({lr}) : CrossEntropyLoss(1.00) : 3.7) "
+        "Memory (16.41G (13.30 %)):  50% {step}/4 [00:15<00:10, 10.27s/it]\n"
+    )
+    change = {"key": "lr", "from": 0.001, "to": 0.0005}
+    live = LiveControl(log.parent / "control.json")
+    live.revision = 3
+    log.write_text(
+        value.format(lr="0.001000", step=1)
+        + live.answer(20, [change], None, {"source": ["studio-panel", "2026-12-06T16:21:27+01:00"]})
+        + "\n"
+        + value.format(lr="0.000500", step=2),
+        encoding="utf-8",
+    )
+    job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(log), status="done")
+
+    events = [
+        event for event in feed_events(session, monkeypatch, tmp_path) if event.get("type") in ("metric", "control")
+    ]
+
+    assert [event["type"] for event in events] == ["metric", "control", "metric"]
+    told = events[1]
+    assert (told["run"], told["revision"], told["it"], told["changes"], told["refused"]) == (
+        "MR2CT",
+        3,
+        20,
+        [change],
+        None,
+    )
+    assert told["at"] == 1796570487000 != events[0]["at"]
 
 
 def test_the_sse_encoder_never_emits_a_token_json_does_not_define(tmp_path: Path) -> None:

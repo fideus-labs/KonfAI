@@ -564,8 +564,11 @@ class _Trainer:
                     if not self.early_stopping.is_stopped():
                         _dataset(self.dataloader_training).reset_augmentation("Train")
                     self._save_epoch_boundary()
-                if self.early_stopping.is_stopped():
+                if self.early_stopping.is_stopped() or self.epoch + 1 >= self.epochs:  # epochs: a live request
                     break
+        # a request this run did not reach is answered, so that a RESUME does not take it
+        if self.global_rank == 0 and (pending := self._live_control.take()) is not None:
+            tqdm.tqdm.write(self._live_control.answer(self.it, [], "the run ended before its next poll", pending))
 
     def _replay_limits(self) -> list[str]:
         limits = []
@@ -872,24 +875,43 @@ class _Trainer:
         return bool(requested), pending
 
     def _apply_live_tunables(self, pending: dict[str, Any]) -> None:
-        """Apply the tunables rank 0 polled; rank 0 also records them into the run's config snapshot."""
-        applied = self._apply_tunables(pending)
-        if self.global_rank == 0 and applied:
-            self._interventions.extend(applied)
-            self._record_interventions()
+        """Apply the tunables rank 0 polled. Rank 0 answers the request with one line of the log, what changed or
+        why nothing did, and records the changes into the run's config snapshot, each with the request that
+        caused it and who sent it."""
+        applied: list[dict[str, Any]] = []
+        refusal = None
+        try:
+            applied = self._apply_tunables(pending)
+        except (TypeError, ValueError) as error:  # a request no rank can read changes nothing on any of them
+            refusal = str(error)
+        if self.global_rank == 0:
+            tqdm.tqdm.write(self._live_control.answer(self.it, applied, refusal, pending))
+            if applied:
+                source = pending.get("source")
+                cause = {"revision": self._live_control.revision} | ({"source": source} if source else {})
+                self._interventions.extend(change | cause for change in applied)
+                self._record_interventions()
 
     def _apply_tunables(self, pending: dict[str, Any]) -> list[dict[str, Any]]:
-        """Apply the pending tunables to this rank's live state; return one audit entry per change."""
+        """Apply the pending tunables to this rank's live state; return one audit entry per change. A value that
+        cannot be one is refused (``ValueError``) before anything is applied."""
+        new_lr = float(pending["lr"]) if "lr" in pending else None
+        interval = int(pending["it_validation"]) if "it_validation" in pending else None
+        if new_lr is not None and not new_lr > 0:
+            raise ValueError(f"lr must be positive, not {new_lr}")
         applied: list[dict[str, Any]] = []
-        if "lr" in pending:
-            new_lr = float(pending["lr"])
+        if new_lr is not None:
             applied.append({"it": self.it, "key": "lr", "from": self._current_lr(), "to": new_lr})
             self.model.module.rebase_lr(new_lr)
-        if "it_validation" in pending:
+        if interval is not None:
             old = self.it_validation
-            self.it_validation = max(1, int(pending["it_validation"]))
+            self.it_validation = max(1, interval)
             self._declare_measure_window()
             applied.append({"it": self.it, "key": "it_validation", "from": old, "to": self.it_validation})
+        if pending.get("stop_after_epoch") and self.epochs > self.epoch + 1:
+            # The epoch under way is the last: it ends on its own validation, checkpoint and resume point.
+            applied.append({"it": self.it, "key": "epochs", "from": self.epochs, "to": self.epoch + 1})
+            self.epochs = self.epoch + 1
         return applied
 
     def _current_lr(self) -> float | None:

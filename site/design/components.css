@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* The family's primitives, on the tokens: the hue a block owns, a kicker, two buttons, a card with its rail,
-   chips, a rule above a title, a reveal. Namespaced k- so they drop onto any page. Needs tokens.css. */
+   a reveal. Namespaced k- so they drop onto any page. Needs tokens.css. */
 
 /* ---- the hue a page, a section or a card owns: set it on the element, everything below reads it ---- */
 :root { --k-hue: var(--k-sage); --k-hue-ink: var(--k-sage-ink); }
@@ -40,14 +40,6 @@ a.k-card:hover { border-color: color-mix(in srgb, var(--k-hue) 55%, var(--k-line
 .k-card p { margin: 0; color: var(--k-muted); font-size: 14.5px; }
 .k-card .go { margin-top: auto; padding-top: 8px; font-size: 13.5px; color: var(--k-hue-ink); }
 .k-card .tag { position: absolute; top: 18px; right: 18px; font: 500 11px var(--k-mono); letter-spacing: 0.06em; color: var(--k-hue-ink); border: 1px solid color-mix(in srgb, var(--k-hue) 55%, transparent); border-radius: var(--k-r-pill); padding: 3px 8px; }
-
-/* ---- chips: small mono links in a row ---- */
-.k-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.k-chips > a, .k-chip { font: 500 13px var(--k-mono); padding: 6px 10px; border-radius: 8px; border: 1px solid var(--k-line); background: var(--k-night); color: var(--k-ink-2); text-decoration: none; transition: border-color var(--k-dur), color var(--k-dur); }
-.k-chips > a:hover, .k-chip:hover { border-color: var(--k-hue); color: var(--k-ink); }
-
-/* ---- rule: the hue as a short bar above a title ---- */
-.k-rule::before { content: ""; display: block; width: 44px; height: 3px; border-radius: 2px; margin: 0 0 18px; background: var(--k-hue); }
 
 /* ---- reveal: a block rises into place as it scrolls into view. A script puts .js on <html> and .in on the
    block when it intersects (the site's landing.js does); without a script every block shows. ---- */

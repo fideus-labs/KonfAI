@@ -45,11 +45,11 @@ def test_tool_index_is_generated_from_registry(
 
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-_TOOL_REFERENCE = _PACKAGE_ROOT.parent / ".claude/skills/konfai-experiments/references/tool-reference.md"
+_SKILLS = _PACKAGE_ROOT / "konfai_mcp" / "skills"
+_TOOL_REFERENCE = _SKILLS / "konfai-experiments" / "references" / "tool-reference.md"
 
 
 @pytest.mark.usefixtures("workspace_root")
-@pytest.mark.skipif(not _TOOL_REFERENCE.is_file(), reason="the skill reference lives in the repository checkout")
 def test_committed_tool_reference_matches_the_generator(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
@@ -194,20 +194,85 @@ def test_the_resources_the_skill_names_are_listed_by_the_client(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     """The experiments skill sends its reader to resources/list and resources/templates/list for the live list."""
-    skill = (
-        Path(__file__).resolve().parents[2] / ".claude/skills/konfai-experiments/references/resources-and-clients.md"
-    )
+    skill = _SKILLS / "konfai-experiments" / "references" / "resources-and-clients.md"
     named = set(re.findall(r"`(\w+://[^`\s]+)`", skill.read_text(encoding="utf-8")))
     mcp_server = load_mcp_server()
 
     async def scenario() -> set[str]:
         async with fastmcp.Client(mcp_server.mcp) as client:
             resources = {str(resource.uri) for resource in await client.list_resources()}
-            return resources | {template.uriTemplate for template in await client.list_resource_templates()}
+            return resources | {template.uri_template for template in await client.list_resource_templates()}
 
     listed = asyncio.run(scenario())
     assert named, skill
     assert named <= listed, sorted(named - listed)
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_a_skills_client_lists_and_reads_the_served_skills(
+    load_mcp_server: Callable[[], ModuleType],
+) -> None:
+    """Every skill folder of the package is served over the Skills extension, file for file."""
+    from fastmcp.skills import SkillsClientExtension
+
+    mcp_server = load_mcp_server()
+    names = sorted(path.parent.name for path in _SKILLS.glob("*/SKILL.md"))
+
+    async def scenario() -> tuple[list[str], dict[str, bytes]]:
+        async with fastmcp.Client(mcp_server.mcp, extensions=[SkillsClientExtension()]) as client:
+            listed = sorted(str(skill.uri) for skill in await client.list_skills())
+            return listed, (await client.read_skill("skill://konfai-experiments/SKILL.md")).files
+
+    listed, files = asyncio.run(scenario())
+    assert len(names) >= 5
+    assert listed == [f"skill://{name}/SKILL.md" for name in names]
+    assert files["SKILL.md"] == (_SKILLS / "konfai-experiments" / "SKILL.md").read_bytes()
+    assert "references/tool-reference.md" in files
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_the_served_skills_name_tools_parameters_files_and_skills_that_exist(
+    load_mcp_server: Callable[[], ModuleType],
+) -> None:
+    """An agent follows a skill to the letter: a tool, a parameter, a file or a skill it names must exist."""
+    mcp_server = load_mcp_server()
+    tools = {tool.name: set(tool.parameters["properties"]) for tool in asyncio.run(mcp_server.mcp.list_tools())}
+    parameters = set().union(*tools.values())
+    verbs = {name.split("_")[0] for name in tools}
+    skills = {path.parent.name for path in _SKILLS.glob("*/SKILL.md")}
+
+    wrong: list[str] = []
+    for document in sorted(_SKILLS.rglob("*.md")):
+        if document == _TOOL_REFERENCE:  # generated from the registry
+            continue
+        text, where = document.read_text(encoding="utf-8"), document.relative_to(_SKILLS)
+        for name, arguments in re.findall(r"`(\w+)\(([^`]*)\)`", text):
+            if name not in tools:
+                wrong.append(f"{where}: {name}() is not a tool")
+                continue
+            wrong += [f"{where}: {name}() has no {p}" for p in re.findall(r"(\w+)=", arguments) if p not in tools[name]]
+        for name in re.findall(r"`([a-z]+(?:_[a-z]+)+)`", text):
+            if name.split("_")[0] in verbs and name not in tools and name not in parameters:
+                wrong.append(f"{where}: {name} is neither a tool nor a parameter")
+        for target in re.findall(r"\]\(([^)#]+)\)", text):
+            if "://" not in target and not (document.parent / target).is_file():
+                wrong.append(f"{where}: {target} is not a file of the skill")
+        wrong += [
+            f"{where}: no skill {name}" for name in re.findall(r"`(konfai-[a-z-]+)` skill", text) if name not in skills
+        ]
+
+    assert not wrong, "\n".join(wrong)
+    assert not [name for name in skills if name not in mcp_server.SERVER_INSTRUCTIONS], "a skill the instructions omit"
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_the_server_instructions_fit_what_a_client_keeps(load_mcp_server: Callable[[], ModuleType]) -> None:
+    """Claude Code keeps the first 2048 characters of a server's instructions: past that, the end is never read."""
+    mcp_server = load_mcp_server()
+    tools = {tool.name for tool in asyncio.run(mcp_server.mcp.list_tools())}
+
+    assert len(mcp_server.SERVER_INSTRUCTIONS) <= 2048
+    assert not [name for name in tools if name not in mcp_server.SERVER_INSTRUCTIONS]
 
 
 @pytest.mark.usefixtures("workspace_root")

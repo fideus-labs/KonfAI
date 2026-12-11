@@ -113,6 +113,7 @@ anything runs. A setting that works for a cohort belongs in a copied preset fold
 - Ensembles average fields voxel by voxel: ensemble presets of the same nature (not a rigid with deformables). `--uncertainty` keeps the members as the case's `InferenceStack`.
 - `register.json` beside the outputs records the inputs of each case (`P000`, ... in input order), versions,
   overrides and runtime.
-- In KonfAI Studio (konfai-mcp), `run_app_infer` on a registration app runs this same `register` (Transform.h5, Moved,
-  register.json) and `run_registration_evaluate` is `eval`; the apps' own `run_app_evaluate` is refused, since their
-  bundled configs read the moving data without the transform.
+- Through the konfai-mcp server, `run_app(action="infer")` on a registration app runs this same `register`
+  (Transform.h5, Moved, register.json) and `run_registration_evaluate` is `eval`; `run_app(action="evaluate")` is
+  refused on these apps, since their bundled configs read the moving data without the transform. The
+  `konfai-registration` skill covers that route.

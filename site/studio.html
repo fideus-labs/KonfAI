@@ -18,93 +18,66 @@
 <header class="bar">
   <div class="bar-in">
     <a class="brand" href="index.html"><img src="assets/konfai-logo.png" alt="KonfAI" width="170" height="51"></a>
-    <nav aria-label="Sections">
-      <a href="docs/get-started.html">Engine</a><a href="apps.html">Apps</a><a href="docs/edge.html">Edge</a><a href="studio.html" aria-current="page">Studio</a><a href="mcp.html">MCP</a><a href="scout.html">Scout</a><a href="docs/index.html">Docs</a>
-    </nav>
+    <nav aria-label="The KonfAI family"><a href="apps.html">Apps</a><a href="edge.html">Edge</a><a href="studio.html" aria-current="page">Studio</a><a href="scout.html">Scout</a><a href="fidlab.html">FidLab</a><a href="https://fidopt.io/">FidOpt</a><a href="https://konfai.readthedocs.io/en/latest/">Docs</a></nav>
     <div class="search" role="search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
       <input id="q" type="search" aria-expanded="false" placeholder="Search a page, a tool, an app" aria-label="Search a page, a docs page, an MCP tool or an app" autocomplete="off" aria-controls="results">
       <div id="results" class="results" role="listbox" aria-label="Results"></div>
     </div>
     <a class="gh" href="https://github.com/fideus-labs/KonfAI"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>GitHub</span></a>
-    <button id="menu" class="menu" type="button" aria-label="Sections" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   </div>
 </header>
 <main>
 
 <section class="hero small">
   <h1>KonfAI Studio</h1>
-  <p>A single chatbot web UI, specialised for medical imaging, that drives <code>konfai-mcp</code> end to end. A clinician-researcher points it at their own dataset and, from the conversation alone, onboards the data, authors or reuses a model, trains, infers, looks at the results, compares, keeps and reproduces experiments, then deploys the frozen model privately. KonfAI jobs run on the machine hosting Studio; chat messages and tool results go to the language-model endpoint you select. It is a product surface, not a new engine: every capability maps one to one onto an existing <code>konfai-mcp</code> tool.</p>
+  <p>Point Studio at your images and say what you want. The assistant runs a published model, refines one or trains yours, and shows each step beside the conversation. The jobs run on the machine that hosts Studio. The messages and the tool results go to the language model you choose, which can be a local one.</p>
   <pre><code>pip install konfai-studio
 konfai-studio            # -> http://127.0.0.1:8730</code></pre>
-  <p>No API key ships with it: by default Studio uses your Claude Code subscription through the Claude Agent SDK; <code>konfai-studio[anthropic]</code> adds the Claude API with your key, <code>konfai-studio[openai]</code> any OpenAI-compatible server (vLLM, Ollama), which keeps every exchange local.</p>
+  <p class="open"><a class="k-btn fill" href="#open" id="open" data-studio="">Open my Studio</a><label>at <input id="studio-at" type="url" spellcheck="false" autocomplete="off"></label></p>
+  <p id="studio-none" role="status" hidden>Nothing answered at this address. Start Studio with the two lines above, or <a href="http://127.0.0.1:8730/">go to the address</a> if it is running: a browser can keep this page from asking. No Studio yet? <a href="#try">Try the recorded one below</a>.</p>
 </section>
 
-<figure>
-  <img src="assets/studio-screenshot.png" alt="KonfAI Studio: a chat on the left writes, validates and launches an MR to CT synthesis training; the live training feed, loss curves of several runs and model-output samples stream on the right." width="1920" height="1089">
-  <figcaption>Studio runs an MR to CT synthesis (write the config, validate it, train) while the live feed, the curves of several runs and model-output samples stream beside the chat.</figcaption>
-</figure>
-
-<section>
-  <h2>Three ways in</h2>
-  <p>Studio exposes the three modelling entry points as top-level choices, and the agent proposes one when you only describe the task: <strong>use an app as it is</strong> (a published model on your cases), <strong>fine-tune an app</strong> on your dataset, or <strong>train from scratch</strong> from a config the agent writes and validates. Results stream live: metrics, curves, validation samples, and the volumes in the viewer.</p>
-  <table>
-    <tbody>
-      <tr><td>Bring a dataset</td><td>point at a folder; the agent reads geometry, channels, classes, splits, ambiguities</td></tr>
-      <tr><td>Just describe the task</td><td>the agent decides the route (reuse a published app, fine-tune it, train from scratch) and proposes it transparently; you can override in conversation</td></tr>
-      <tr><td>Author by conversation</td><td>the agent writes the YAML, validates it, can run a real forward and backward before spending GPU hours</td></tr>
-      <tr><td>Train, predict, evaluate</td><td>launch jobs on the GPU, resume interrupted runs, sweep cross-validation folds</td></tr>
-      <tr><td>Watch it live</td><td>live metrics and TensorBoard curves in the tab; cancel anytime</td></tr>
-      <tr><td>See the result</td><td>CT or MR with the prediction overlaid on the scan, prediction against ground truth, in a NiiVue viewer</td></tr>
-      <tr><td>Compare and rank</td><td>metric-by-metric comparison, config diff, leaderboard across runs and sessions</td></tr>
-      <tr><td>Keep and reproduce</td><td>every run is frozen (exact command, environment, config); export a Methods-grade record; a colleague re-imports and re-runs it</td></tr>
-      <tr><td>Package and deploy</td><td>turn a trained model into a shareable app; run it in Slicer, on an on-premise server, or export it to ONNX</td></tr>
-    </tbody>
-  </table>
-</section>
-
-<section>
-  <h2>See it work</h2>
+<section id="try" aria-labelledby="try-t">
+  <h2 id="try-t">Explore a recorded session</h2>
+  <p>Studio itself on a recorded experiment: a model trained on public pelvis CTs, a second run steered while it trained, both scored, and one result inspected by Scout. Open the tabs, the files and the viewer.</p>
+  <div class="replay"><iframe src="demo/demo.html" title="KonfAI Studio on a recorded experiment" loading="lazy"></iframe></div>
+  <figure class="still">
+    <img src="assets/studio-viewer.webp" alt="KonfAI Studio: the assistant checks a pelvis CT dataset against a published app on the left; a CT beside its coloured label map on the right." width="1920" height="1080">
+    <figcaption>Studio on a pelvis CT dataset: the assistant inspects it, checks it against a published app and says what can be done. A case is open beside its label map.</figcaption>
+  </figure>
+  <p><a href="demo/demo.html">Open it full screen ↗</a> The CT volumes are read from the <a href="https://huggingface.co/datasets/VBoussot/konfai-demo">public demo dataset</a> when you open one.</p>
+  <h3>Watch it run</h3>
   <p>Five real sessions on real data. Each video is one continuous take, sped up but never cut.</p>
-  <article>
-    <h3>Train from your dataset</h3>
-    <p>Point Studio at your images and ask in plain words. Studio inspects the dataset, writes and validates the config, and asks before spending GPU time. Training runs with live curves and validation samples, then the held-out cases are predicted, evaluated, and opened in the viewer next to the ground truth. <a href="https://github.com/user-attachments/assets/541ba05d-a4c0-4b20-b51a-1fa134293858">Watch the take.</a></p>
-  </article>
-  <article>
-    <h3>Iterate and steer, live</h3>
-    <p>Launch one more run and steer it while it trains. Change the learning rate mid-run, stop the job when you decide, evaluate the same held-out cases, and compare every run on a leaderboard that flags optimistic numbers. <a href="https://github.com/user-attachments/assets/af68ab7d-c26f-45b5-9fca-1938058a129c">Watch the take.</a></p>
-  </article>
-  <article>
-    <h3>Use a published model</h3>
-    <p>Pick an app from the zoo and run its published weights on your own cases. GPU inference takes seconds per case, the result is scored against your reference mask, and the segmentation opens over its CT in the viewer. <a href="https://github.com/user-attachments/assets/91310a7f-973e-4098-a23d-ef6cab072c00">Watch the take.</a></p>
-  </article>
-  <article>
-    <h3>Fit a challenge task</h3>
-    <p>Studio designs a loss shaped for the task's score, writes it as a real PyTorch module, smoke tests it before any GPU hour, and plugs it into the config by classpath. It trains under a time budget, scores the result the way the challenge does, and claims nothing without a fair baseline. <a href="https://github.com/user-attachments/assets/1c5e299e-8321-43f5-bc0e-fc5d0700bfcd">Watch the take.</a></p>
-  </article>
-  <article>
-    <h3>Prepare a whole dataset</h3>
-    <p>The TRANSFORM workflow processes 75 volumes under a 512 MiB memory cap. The plan states, case by case, what will stream in slabs and what simply fits in memory. The whole dataset goes through in about a minute and comes back verified. <a href="https://github.com/user-attachments/assets/b9b4c01f-7bf0-4f61-86f6-5ae8ce784534">Watch the take.</a></p>
-  </article>
+  <div class="takes">
+    <figure><video controls preload="none" width="1280" height="720" poster="assets/take-train.webp" src="https://github.com/user-attachments/assets/541ba05d-a4c0-4b20-b51a-1fa134293858" aria-label="Train from your dataset"></video><figcaption><b>Train from your dataset</b> Studio reads the folder, writes and checks the config, trains with live curves, then predicts and scores the held-out cases.</figcaption></figure>
+    <figure><video controls preload="none" width="1280" height="720" poster="assets/take-steer.webp" src="https://github.com/user-attachments/assets/af68ab7d-c26f-45b5-9fca-1938058a129c" aria-label="Steer a run while it trains"></video><figcaption><b>Steer a run while it trains</b> Change the learning rate mid-run, end it when you decide, and compare every run on a leaderboard.</figcaption></figure>
+    <figure><video controls preload="none" width="1280" height="720" poster="assets/take-app.webp" src="https://github.com/user-attachments/assets/91310a7f-973e-4098-a23d-ef6cab072c00" aria-label="Use a published model"></video><figcaption><b>Use a published model</b> Pick an app, run it on your cases, score it against your reference and open the result over its CT.</figcaption></figure>
+    <figure><video controls preload="none" width="1280" height="720" poster="assets/take-loss.webp" src="https://github.com/user-attachments/assets/1c5e299e-8321-43f5-bc0e-fc5d0700bfcd" aria-label="Fit a challenge task"></video><figcaption><b>Fit a challenge task</b> Studio writes a loss for the task's score, tests it before any GPU hour and trains under a time budget.</figcaption></figure>
+    <figure><video controls preload="none" width="1280" height="720" poster="assets/take-transform.webp" src="https://github.com/user-attachments/assets/b9b4c01f-7bf0-4f61-86f6-5ae8ce784534" aria-label="Prepare a whole dataset"></video><figcaption><b>Prepare a whole dataset</b> 75 volumes go through TRANSFORM under a 512 MiB memory cap, planned case by case.</figcaption></figure>
+  </div>
 </section>
 
-<section>
-  <h2>Sessions and reproducibility</h2>
-  <p>A session is one isolated experiment workspace (under <code>~/KonfAI_Workspaces/sessions/&lt;name&gt;/</code>, or <code>$KONFAI_MCP_WORKSPACES_ROOT</code>). It holds many runs, each with its checkpoints, statistics, predictions and evaluations. On every launch, before the process spawns, the server freezes the launch-time YAML and a manifest: the exact command, the environment, the package versions, the GPUs. Export a run's record, and a colleague imports the experiment and runs it again.</p>
-  <p>Guide: <a href="https://konfai.readthedocs.io/en/latest/usage/studio.html">KonfAI Studio</a>. Source: <a href="https://github.com/fideus-labs/KonfAI/tree/main/konfai-studio"><code>konfai-studio/</code></a> (the FastAPI bridge and the React front; the front builds into the package, <code>pip install</code> is enough).</p>
+<section class="sec" aria-labelledby="next-t">
+  <div class="head"><h2 id="next-t">Open your first session</h2></div>
+  <div class="cards">
+    <a class="door hue-studio" href="https://konfai.readthedocs.io/en/latest/usage/studio.html"><b>Install it and open it</b><span>Two commands, then point it at a folder of images.</span></a>
+    <a class="door hue-apps" href="apps.html"><b>Start from a published model</b><span>No training: pick an app and run it on your cases.</span></a>
+    <a class="door hue-scout" href="scout.html"><b>Have a result inspected</b><span>Right-click a case of the scores and Scout says where it is wrong.</span></a>
+  </div>
 </section>
 
 </main>
 <footer class="foot">
-  <div class="term"><i></i><i></i><i></i> konfai · site/ · written from the repository's own READMEs and docs · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
+  <div class="term"><i></i><i></i><i></i> konfai · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
   <div class="cols">
     <div><img src="assets/konfai-logo.png" alt="KonfAI"><p>A declarative medical-imaging execution engine, its apps, its agents and its browser runtime.</p></div>
-    <div><h4>Engine</h4><a href="docs/get-started.html">Get started</a><a href="docs/configuration.html">Configuration</a><a href="docs/workflows.html">Workflows</a><a href="docs/datasets.html">Datasets</a></div>
-    <div><h4>Apps</h4><a href="apps.html">Published apps</a><a href="docs/edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
-    <div><h4>Agents</h4><a href="mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a></div>
-    <div><h4>About</h4><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Full reference</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
+    <div><h2>Engine</h2><a href="https://konfai.readthedocs.io/en/latest/quickstart.html">Get started</a><a href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">Configuration</a><a href="https://konfai.readthedocs.io/en/latest/overview.html#one-file-per-workflow">Workflows</a><a href="https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html">Datasets</a></div>
+    <div><h2>Apps</h2><a href="apps.html">Published apps</a><a href="edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
+    <div><h2>Agents</h2><a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a><a href="fidlab.html">FidLab</a></div>
+    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
   </div>
 </footer>
-<script src="landing.js" data-root="" defer></script>
+<script type="module" src="landing.js"></script>
 </body>
 </html>

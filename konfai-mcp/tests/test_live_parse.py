@@ -16,7 +16,11 @@
 
 """The shared live-log parser, one source of truth for Studio's feed and read_live_metrics."""
 
-from konfai_mcp.live_parse import parse_host_stats, parse_live_metric_line, parse_live_progress
+from konfai_mcp.live_parse import (
+    parse_host_stats,
+    parse_live_metric_line,
+    parse_live_progress,
+)
 
 TRAIN_LINE = (
     "Training : Loss (UNetpp5(0.001000) : MAE(1.00) : 0.012225 SAM_Perceptual(1.00) : 0.080258) "
