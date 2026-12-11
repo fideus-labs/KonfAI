@@ -183,6 +183,19 @@ def test_the_next_turn_carries_what_the_last_one_achieved_not_what_it_said(
     assert len(second.splitlines()[0]) < 200
 
 
+def test_a_backend_change_keeps_only_a_model_the_new_backend_lists(
+    studio: tuple[TestClient, _ScriptedAgent, Path],
+) -> None:
+    """Decided by the server, so every answer of /api/llm holds a model of its backend, whichever the page reads."""
+    client, _, _ = studio
+    assert client.post("/api/llm", json={"model": "llama3"}).json()["model"] == "llama3"
+    assert client.post("/api/llm", json={"brain": "anthropic"}).json()["model"] == ""
+    listed = bff._CLAUDE_MODELS[1]["id"]
+    assert client.post("/api/llm", json={"model": listed}).json()["model"] == listed
+    assert client.post("/api/llm", json={"brain": "claude-code"}).json()["model"] == listed
+    assert client.post("/api/llm", json={"brain": "openai"}).json()["model"] == ""
+
+
 def test_a_launched_job_is_reported_as_open_not_as_a_result(
     studio: tuple[TestClient, _ScriptedAgent, Path],
 ) -> None:

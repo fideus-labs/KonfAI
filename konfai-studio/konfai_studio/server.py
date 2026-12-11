@@ -587,6 +587,10 @@ async def set_llm(req: LLMChoice) -> dict[str, Any]:
     if req.brain:
         if req.brain not in {b["id"] for b in _brain_catalog()}:
             raise HTTPException(400, "unknown LLM backend")
+        # A model pinned for another backend does not carry over, unless this one lists it too.
+        models = {m["id"] for b in _brain_catalog() if b["id"] == req.brain for m in b["models"]}
+        if req.brain != _reg.brain() and _reg.model() not in models:
+            _reg.set_model("")
         _reg.set_brain(req.brain)
     if req.model is not None:
         _reg.set_model(req.model.strip())

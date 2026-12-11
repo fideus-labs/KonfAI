@@ -495,23 +495,24 @@ function Studio({ remote }: { remote: boolean }) {
     setEffort(d.effort ?? ""); // the server drops an effort the backend does not offer
   }
 
+  // A refusal reloads the whole state: an earlier request of the sequence may have been saved meanwhile.
+  const reloadLlm = () => saveSetting("llm", getJson("/api/llm"), applyLlm);
+
   function chooseBrain(id: string) {
-    // Applies to each task on its next message.
-    saveSetting("llm", postJson("/api/llm", { brain: id }), (d) => {
-      applyLlm(d);
-      // A model pinned for another backend doesn't carry over: fall back to that backend's default.
-      const models = (d.options ?? []).find((b: Brain) => b.id === (d.current ?? id))?.models ?? [];
-      if (models.length && !models.some((m: { id: string }) => m.id === d.model)) chooseModel("");
-    });
+    // Applies to each task on its next message. The server drops a model the new backend does not list.
+    saveSetting("llm", postJson("/api/llm", { brain: id }), applyLlm, reloadLlm);
   }
 
   function chooseModel(id: string) {
     setModelText(id); // what was typed stays in the box until the server answers
-    saveSetting("llm", postJson("/api/llm", { model: id }), applyLlm, () => setModelText(model));
+    saveSetting("llm", postJson("/api/llm", { model: id }), applyLlm, () => {
+      setModelText(model);
+      reloadLlm();
+    });
   }
 
   function chooseEffort(id: string) {
-    saveSetting("llm", postJson("/api/llm", { effort: id }), applyLlm);
+    saveSetting("llm", postJson("/api/llm", { effort: id }), applyLlm, reloadLlm);
   }
 
   const deviceOf = (session: string) => ui[session]?.device ?? defaultDevice;
