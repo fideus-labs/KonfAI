@@ -81,9 +81,12 @@ DICOM series, HDF5 and OME-Zarr. See {doc}`reference/components/storage-backends
 
 ### Out of core by construction
 
-Images stay on storage. Every workflow reads an image as patches and writes its result back patch by patch,
-blending the overlaps. With a format read by region, the whole image never enters memory. That is how a volume
-larger than memory is trained on, predicted and prepared.
+Images stay on storage. Every workflow can read an image as patches and write its result back patch by patch,
+blending the overlaps. With a format read by region, an image larger than memory never enters it whole: that is
+how it is trained on, predicted and prepared.
+
+Memory is a budget, not the size of the image, and KonfAI takes the fastest route that fits it: what fits stays in
+memory, what does not is streamed.
 
 See {doc}`usage/large-images`.
 

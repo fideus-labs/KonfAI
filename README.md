@@ -148,10 +148,10 @@ Trainer:
     batch_size: 4
 ```
 
-**Out of core by construction.** Images stay on storage: every workflow reads them as patches and writes its
-result back patch by patch, blending the overlaps. Memory follows the patch, not the volume, so a volume larger
-than memory is trained on, predicted and prepared all the same. A stage that needs a whole volume says so before
-the run.
+**Out of core by construction.** Images stay on storage: every workflow can read them as patches and write its
+result back patch by patch, blending the overlaps. Memory is a budget you give the run, not the size of the image,
+and KonfAI takes the fastest route that fits it: what fits stays in memory, and a volume larger than memory is
+trained on, predicted and prepared all the same. A stage that needs a whole volume says so before the run.
 
 ### Quickstart
 
