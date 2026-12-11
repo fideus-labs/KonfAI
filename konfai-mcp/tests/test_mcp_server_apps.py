@@ -266,9 +266,12 @@ def test_a_source_is_accepted_once_and_its_apps_then_run_without_the_flag(tmp_pa
     # A remote server keeps its code on its own machine.
     assert service.register_app_source("localhost:8000")["added"] is True
 
-    # A repository covers its apps at any revision and preset; a source that is one app covers that app alone.
+    # A repository covers its apps at any branch, tag and preset; a source that is one app covers that app alone.
     for ref in ("org/Repo:App", "org/Repo@v1.9.0:App#Fast", "org/Other:One", "org/Other@main:One"):
         assert service._trusted(ref), ref
+    # Anyone can open a pull request: its ref, and a commit id that may be one of its commits, are not the source's.
+    for ref in ("org/Repo@refs/pr/1:App", f"org/Repo@{'a1' * 20}:App", "org/Other@refs/pr/7:One#Fast"):
+        assert not service._trusted(ref), ref
     # Nothing is matched by prefix, and a copy of an accepted folder is another folder.
     copy = _write_local_app(tmp_path / "exported")
     for ref in ("org/Repo2:App", "org/Other:Two", "org/Other", "other/Repo:App", str(copy)):

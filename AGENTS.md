@@ -267,7 +267,9 @@ Three, and only three, places decide trust. Keep them honest:
    a write target must reject path separators). Two tools take a free host destination, by design:
    `fetch_app(path=...)` (`path`, which refuses to replace an existing file without `overwrite=True`) and
    `package_app_from_session` (`output`). App code runs unasked only for an app of a catalogue source (shipped
-   file, workspace file, `KONFAI_MCP_APP_CATALOG`), matched exactly, never by prefix or by where a folder sits; a
+   file, workspace file, `KONFAI_MCP_APP_CATALOG`), matched exactly, never by prefix or by where a folder sits. A
+   HuggingFace source covers its apps at every branch and tag, which only its writers publish, and never at a pull
+   request's ref (`refs/pr/N`) or a bare commit id, which anyone can publish; a
    new local or HuggingFace source is accepted once, at `app_sources(action='add', allow_untrusted_code=True)`,
    any other app needs the flag for its call, and a bundle the workspace produces (`fine_tune_app`,
    `package_app_from_session`) joins the catalogue. `cancel_job` reaps the whole process group. Over SSE/HTTP

@@ -698,13 +698,17 @@ class AppService:
     def _trusted(self, ref: str) -> bool:
         """Whether ``ref`` is an app of a catalogue source: its user accepted its code when the source was added.
 
-        A HuggingFace app is one when the catalogue names it or its repository, a local app when the catalogue
-        names its folder. Nothing is matched by prefix or by where a folder sits: an app exported into the
-        session by ``fetch_app(path=...)`` is in no catalogue.
+        A HuggingFace app is one when the catalogue names it or its repository, at any branch or tag: those are
+        its writers'. A pull request's ref and a bare commit id, which a pull request can hold, are anyone's. A
+        local app is one when the catalogue names its folder. Nothing is matched by prefix or by where a folder
+        sits: an app exported into the session by ``fetch_app(path=...)`` is in no catalogue.
         """
         kind = self._classify(ref)
         kinds = {"local": ("local",), "hf_app": ("hf_app", "hf_repo")}.get(kind)
         if kinds is None:
+            return False
+        revision = ref.partition(":")[0].partition("@")[2]
+        if kind == "hf_app" and (revision.startswith("refs/") or re.fullmatch(r"[0-9a-f]{40}", revision)):
             return False
         sources = {self._source_key(source) for source in self.resolve_catalog()[0] if self._classify(source) in kinds}
         key = self._source_key(ref)

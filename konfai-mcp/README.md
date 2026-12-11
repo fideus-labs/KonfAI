@@ -230,7 +230,9 @@ let a user pin their own HuggingFace repo or local app. A bare HuggingFace
 
 An app of a catalogue source runs without a question, although it loads the app's Python code and can
 install its requirements. You accept that when you add the source: `app_sources(action='add')` takes
-`allow_untrusted_code=True`, and so does one call on an app outside the catalogue. Add only a source you trust.
+`allow_untrusted_code=True`, and so does one call on an app outside the catalogue, or on a source's app at a
+pull request's revision (`@refs/pr/N`) or at a bare commit id, which anyone can publish. Add only a source you
+trust.
 Metadata lookup with `list_apps` or `describe_app` does not load app code. Remote app servers may be listed in
 the catalogue, but MCP execution tools refuse them. Use `konfai-apps` directly to run a remote app.
 
