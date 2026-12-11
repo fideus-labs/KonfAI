@@ -359,7 +359,7 @@ def test_a_batch_run_that_fails_past_a_written_slab_leaves_no_partial_output(
     with pytest.raises(RuntimeError, match="the fifth window fails"):
         api.predict([], tree, quiet=True, overwrite=True)
     assert blocks  # a slab was written before the run failed
-    assert not list(tmp_path.rglob("*PRED*"))
+    assert not [path for path in tmp_path.rglob("*") if "PRED" in path.name]  # rglob ignores case on Windows
 
 
 # --------------------------------------------------------------------------------------
