@@ -108,6 +108,9 @@
 .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-flow: dense; gap: 14px; }
 @media (max-width: 980px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 620px) { .cards { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 981px) { .cards.four { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.cards.four { margin: 0; padding: 0; list-style: none; }
+.why .idea { margin: 22px 0 0; max-width: none; color: var(--ink); font: var(--k-display-weight) clamp(1.15rem, 1.7vw, 1.5rem)/1.3 var(--display); letter-spacing: -0.015em; }
 
 
 
@@ -239,7 +242,7 @@
 /* ---- the tale: one chapter per stage of the map above, on a thread that lights as far as the page is read ---- */
 .tale { position: relative; margin-top: 24px; }
 .thread { position: absolute; left: 34px; top: 76px; bottom: 130px; width: 2px; border-radius: 2px; background: var(--line); container-type: size; }
-.thread::before { content: ""; position: absolute; inset: 0; border-radius: 2px; background: linear-gradient(var(--k-sage) 28%, var(--k-amber) 38%, var(--k-amber) 52%, var(--k-coral) 63%, var(--k-steel) 76%, var(--k-teal) 88%); clip-path: inset(0 0 calc(100% - 100% * var(--told, 0))); } /* clipped, not scaled: each chapter keeps its colour */
+.thread::before { content: ""; position: absolute; inset: 0; border-radius: 2px; background: linear-gradient(var(--k-sage) 8%, var(--k-amber) 27%, var(--k-amber) 42%, var(--k-coral) 55%, var(--k-steel) 71%, var(--k-teal) 88%); clip-path: inset(0 0 calc(100% - 100% * var(--told, 0))); } /* clipped, not scaled: each chapter keeps its colour */
 .thread i { position: absolute; left: -4px; top: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 4px rgba(238, 241, 247, 0.16), 0 0 26px 6px var(--k-ink-2); transform: translateY(calc(var(--told, 0) * 100cqh)); }
 .ch { position: relative; display: grid; grid-template-columns: minmax(0, 22rem) minmax(0, 1fr); align-items: start; gap: 28px 56px; padding: 68px 0 68px 64px; scroll-margin-top: 20px; }
 .ch::before { /* its knot on the thread */
@@ -264,6 +267,7 @@
 .also { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 22px; }
 .show .steps { margin-top: 22px; }
 .ch.full { grid-template-columns: minmax(0, 1fr); }
+.ch.alone { padding-left: 0; } .ch.alone::before { content: none; } /* outside the tale: no thread to sit on */
 .ch.full .tell { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 56px; }
 .ch.full .tell > h2 { grid-row: 2 / 4; margin-bottom: 0; }
 .ch.full .tell > p { grid-column: 2; grid-row: 2; align-self: start; margin-top: 16px; }
@@ -286,6 +290,16 @@
   .show > .viz { height: 260px; }
 }
 @media (max-width: 620px) { .also { grid-template-columns: minmax(0, 1fr); } }
+/* a wide screen: the home takes the width, and the telling and its figures grow with the measure */
+body.landing:not(.inner) { --max: clamp(var(--k-max), 78vw, 1960px); }
+@media (min-width: 1600px) {
+  .ch:not(.full) { grid-template-columns: minmax(0, 27rem) minmax(0, 1fr); column-gap: 72px; }
+  .ch h2 { font-size: 3rem; }
+  .tell p { font-size: 18px; }
+  .show > .viz:is(.yaml, .steer, .ooc) { height: clamp(380px, 21vw, 480px); }
+  .show > .viz.yaml { grid-template-columns: max-content max-content; justify-content: center; font-size: 16px; }
+  .also .viz { height: 290px; }
+}
 /* what Scout says of one slice: its two boxes drawn on it, each with the line it wrote, then its verdict */
 .show > .viz.look { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); height: auto; padding: 0; }
 .look > div { position: relative; background: #000; }
