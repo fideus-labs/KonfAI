@@ -1252,6 +1252,31 @@ def _exporting(tmp_path, transforms: dict | None = None) -> tuple:
     return root, config, exporting
 
 
+def test_a_model_the_app_s_fold_enters_by_a_graph_of_its_own_is_exported_as_a_program(tmp_path, monkeypatch):
+    # One checkpoint whose output the app's own Fold blends: the graph that enters the Fold is a model of its own, so
+    # the bundle's artifact is the program that runs both, not the last graph written, which reads the model's output.
+    pytest.importorskip("onnxscript")
+    from konfai_apps.bundle import export_portable_into_bundle
+
+    root, config, _ = _exporting(tmp_path)
+    (root / "AppFold.py").write_text(
+        "import torch\n"
+        "from konfai.data.patching import Fold\n\n\n"
+        "class Surest(Fold):\n"
+        "    def enter(self, patch):\n"
+        "        return patch.max(0, keepdim=True)[1].to(torch.uint8)\n\n"
+        "    def fold(self, held, patch):\n"
+        "        return patch\n"
+    )
+    monkeypatch.syspath_prepend(str(root))
+    output = config["Predictor"]["outputs_dataset"]["Head:Softmax"]["OutputDataset"]
+    output |= {"patch_combine": "AppFold:Surest", "final_transforms": "None"}
+    (root / "Prediction.yml").write_text(json.dumps(config))
+    artifact = export_portable_into_bundle(root, checkpoints=["CV_0.pt"], extension=True)
+    assert artifact.name == "program.json"
+    assert json.loads(artifact.read_text())["enter"] == {"model": "model_enter"}
+
+
 def test_a_bundle_takes_an_update_only_once_its_export_and_its_extension_are_checked(tmp_path, capsys):
     # The update is exported and checked on the bundle it makes, beside the bundle: an extension that does not load
     # leaves the bundle the config and the program it ran before, the manifest the refused export wrote anew included.
