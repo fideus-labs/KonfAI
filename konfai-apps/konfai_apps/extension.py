@@ -192,10 +192,9 @@ def own_classes(config: Any) -> Iterator[tuple[str, dict[str, Any]]]:
         yield from own_classes(value)
 
 
-def _built(classpath: str, given: dict[str, Any], kinds: tuple[type, ...]) -> tuple[Any, dict[str, Any]] | None:
-    """The class a classpath names, built with the keys of ``given`` its constructor takes, and every argument it
-    was built with, defaults included: what the compiler hands the extension. ``None`` for a class of no kind an
-    extension implements (the model), or for no class at all."""
+def _bound(classpath: str, given: dict[str, Any]) -> tuple[Any, inspect.BoundArguments, dict[str, Any]] | None:
+    """The class a classpath names, its constructor's arguments bound from the keys of ``given`` it takes, and every
+    argument it is bound with, defaults included: what the compiler hands the extension. ``None`` for no class."""
     from konfai.portable import clean
     from konfai.utils.errors import ConfigError
     from konfai.utils.utils import get_module
@@ -208,13 +207,22 @@ def _built(classpath: str, given: dict[str, Any], kinds: tuple[type, ...]) -> tu
         raise AppMetadataError(f"'{classpath}' does not import, so the extension is not checked: {error}") from error
     except (ConfigError, AttributeError, TypeError, ValueError):  # a path, a format, a module's output: no class
         return None
-    if not (isinstance(cls, type) and issubclass(cls, kinds)):
-        return None
     bound = signature.bind_partial(**{key: clean(value) for key, value in given.items() if key in signature.parameters})
     bound.apply_defaults()
     # A `*args` or `**options` is no parameter konfai binds: it takes nothing, and the extension is handed none.
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     named = {key: value for key, value in bound.arguments.items() if signature.parameters[key].kind not in variadic}
+    return cls, bound, named
+
+
+def _built(classpath: str, given: dict[str, Any], kinds: tuple[type, ...]) -> tuple[Any, dict[str, Any]] | None:
+    """The class a classpath names, built with the keys of ``given`` its constructor takes, and every argument it
+    was built with (:func:`_bound`). ``None`` for a class of no kind an extension implements (the model), or for no
+    class at all."""
+    found = _bound(classpath, given)
+    if found is None or not (isinstance(found[0], type) and issubclass(found[0], kinds)):
+        return None
+    cls, bound, named = found
     return cls(*bound.args, **bound.kwargs), named
 
 
@@ -538,7 +546,7 @@ def check_extension(
     from konfai.data.reduction import Reduction
     from konfai.data.transform import Transform
     from konfai.metric.measure import Criterion
-    from konfai.portable import clean, inference_patch, model_block
+    from konfai.portable import TRAINING_ARGUMENTS, clean, inference_patch, model_block
 
     checks = {
         Fold: _check_fold,
@@ -560,8 +568,11 @@ def check_extension(
         rank = len(inference_patch(loaded, root).get("patch_size") or []) if isinstance(loaded, dict) else 0
         shape = _EXTENTS[-(rank or 3) :]
         if isinstance(loaded, dict) and clean(((loaded.get(root) or {}).get("Model") or {}).get("graphs")):
-            # Opened with the arguments the compile hands it, and the seed the runtime adds.
+            # Opened with the arguments the compile hands it, defaults included and training's left out, and the seed
+            # the runtime adds; the model is not built.
             name, params = model_block(loaded, root)
+            if (found := _bound(name, params)) is not None:
+                params = {key: value for key, value in found[2].items() if key not in TRAINING_ARGUMENTS}
             _Opened(extension, FORWARD, name, params | {"seed": 0})
             checked[name, json.dumps(params, sort_keys=True, default=str)] = None
         for name, given in own_classes(loaded):

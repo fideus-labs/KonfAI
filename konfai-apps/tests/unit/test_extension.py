@@ -271,11 +271,18 @@ FORWARD = DOUBLE.replace(
 
 def test_a_forward_of_the_app_s_own_is_opened_as_one(tmp_path: Path, monkeypatch) -> None:
     # A model naming its sub-networks (Model.graphs) runs its forward from the extension: the module starts with what
-    # a forward imports, and opens the class as a forward; one holding the class as another kind is refused.
+    # a forward imports, and opens the class as a forward with the arguments the compile hands it (defaults included,
+    # training's left out, the model not built); one holding the class as another kind is refused.
+    import konfai_apps.extension as extension_module
+
     wasmtime = pytest.importorskip("wasmtime")
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
-    (tmp_path / "Forwarded.py").write_text("class Net:\n    pass\n")
+    (tmp_path / "Forwarded.py").write_text(
+        "class Net:\n"
+        "    def __init__(self, threshold=0.0, depth=2, outputs_criterions=None):\n"
+        "        raise AssertionError('the check builds no model')\n"
+    )
     config = tmp_path / "Prediction.yml"
     config.write_text(
         "Predictor:\n  Model:\n    classpath: Forwarded:Net\n    graphs: [Session:unet]\n    Net: {threshold: 0.5}\n"
@@ -283,8 +290,12 @@ def test_a_forward_of_the_app_s_own_is_opened_as_one(tmp_path: Path, monkeypatch
     )
     extension = tmp_path / "own.wasm"
     extension.write_bytes(wasmtime.wat2wasm(FORWARD))
+    opened = []
+    real = extension_module._Opened
+    monkeypatch.setattr(extension_module, "_Opened", lambda *args: (opened.append(args[1:]), real(*args))[1])
 
     assert check_extension(extension, [config]) == ["Forwarded:Net"]
+    assert (5, "Forwarded:Net", {"threshold": 0.5, "depth": 2, "seed": 0}) in opened
     extension.write_bytes(wasmtime.wat2wasm(DOUBLE))
     with pytest.raises(AppMetadataError, match="implements it as another kind: 'Forwarded:Net'"):
         check_extension(extension, [config])
