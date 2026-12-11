@@ -22,12 +22,13 @@ from __future__ import annotations
 import argparse
 import functools
 import importlib.metadata
+import inspect
 import json
 import os
 import shutil
 import sys
 import textwrap
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -51,8 +52,9 @@ from .errors import AppRepositoryError
 from .options import add_device, add_run_options, add_tmp_dir, local_path
 from .presets import split_preset
 
-#: Where a designed refusal also writes its message, when set: the app server reads it back to answer
-#: the job's result with the refusal (422) rather than a bare exit code.
+#: Where a designed refusal also writes its message, and the cases it set aside among the ``total`` given (a
+#: CaseReadError's), as JSON, when set: the app server reads it back to answer the job's result with the refusal (422)
+#: rather than a bare exit code.
 REFUSAL_FILE_ENV = "KONFAI_APPS_REFUSAL_FILE"
 
 
@@ -68,7 +70,12 @@ def _exit_on_refusal() -> Iterator[None]:
         message = str(error).strip()
         print(message, file=sys.stderr)
         if refusal_file := os.environ.get(REFUSAL_FILE_ENV):
-            Path(refusal_file).write_text(message + "\n", encoding="utf-8")
+            refusal = {
+                "error": message,
+                "cases": list(getattr(error, "cases", ())),
+                "total": getattr(error, "total", 0),
+            }
+            Path(refusal_file).write_text(json.dumps(refusal), encoding="utf-8")
         sys.exit(1)
     except RuntimeError as error:  # torch.cuda.OutOfMemoryError, named without importing torch here
         if type(error).__name__ != "OutOfMemoryError":
@@ -139,23 +146,35 @@ def _input_path(value: str) -> Path | str:
     return value if uri.is_uri(value) else Path(value).resolve()
 
 
-def _add_app_io(parser: argparse.ArgumentParser, fine_tune: bool = False) -> None:
+def _add_app_io(parser: argparse.ArgumentParser, fine_tune: bool = False, session: bool = False) -> None:
     """Add the input/output/device options shared by every app operation. Fine-tuning reads a dataset
-    instead of inputs and works in its output directory, so it takes no temporary directory."""
+    instead of inputs and works in its output directory, so it takes no temporary directory. Inference may run
+    ``--session`` instead, its inputs read from its standard input."""
+    given: Any = parser.add_mutually_exclusive_group(required=True) if session else parser  # -i or --session
     if fine_tune:
         parser.add_argument(
             "-d", "--dataset", type=local_path, required=True, help="Dataset directory to fine-tune on."
         )
     else:
-        parser.add_argument(
+        given.add_argument(
             "-i",
             "--inputs",
             type=_input_path,
             nargs="+",
             action="append",
-            required=True,
+            required=not session,
             help="Input path(s): one or multiple volume files, a dataset directory, or an OME-Zarr store by URI "
             "(s3://...), read in place.",
+        )
+    if session:
+        given.add_argument(
+            "--session",
+            action="store_true",
+            help="Keep the app loaded and take the events read on the standard input, one JSON a line (Session, "
+            "Image, Object, Resync, Revert: konfai_apps/session.schema.json); each prediction answered with a "
+            "Prediction event, its outputs in -o (as the boxes where they moved, for a client that opens the session "
+            "incremental), every event in -o/konfai-session.jsonl. What 3D Slicer's interactive mode and a server's "
+            "sessions run.",
         )
     parser.add_argument(
         "-o",
@@ -269,6 +288,55 @@ def list_apps(repo: str, task: str | None = None) -> list[tuple[str, dict]]:
         (name, json.loads(app_file(repo, name, "app.json").read_text(encoding="utf-8"))) for name in app_names(repo)
     ]
     return [(name, manifest) for name, manifest in apps if task is None or manifest.get("task", task) == task]
+
+
+#: infer's options of a run, as its parsers name them
+_RUN_OPTIONS = "tta ensemble ensemble_models mc uncertainty config_overrides prediction_file patch_size max_voxels"
+_RUN_OPTIONS += " batch_size force_update tmp_dir seed output_format"
+
+
+def _gpus(cpu: int | None, gpu: list[int] | None) -> list[int]:
+    """The GPUs a run is given: none with --cpu."""
+    return [] if cpu is not None else gpu or []
+
+
+def _serve_session(app: str, gpu: list[int], remote: RemoteServer | None, run: Mapping[str, Any]) -> None:
+    """``infer --session``: the app kept loaded, taking the events read on the standard input
+    (:mod:`konfai_apps.interactive`), its outputs and its journal in ``run["output"]``. Of infer's options ``run``
+    holds, a session takes :meth:`KonfAIApp.session`'s and refuses any other given; ``seed`` and ``output_format``
+    set its config, as infer's."""
+    from .app import KonfAIApp
+    from .interactive import given, serve
+
+    taken = set(inspect.signature(KonfAIApp.session).parameters) | {"seed", "output_format"}
+    flags = [  # each named as it is given
+        (key, {"config_overrides": "--set", "uncertainty": "-uncertainty"}.get(key, "--" + key.replace("_", "-")))
+        for key in _RUN_OPTIONS.split()
+        if given(key, run.get(key))
+    ]
+    refused = [flag for key, flag in flags if key not in taken]
+    if refused:
+        raise AppRepositoryError(f"--session takes no {', '.join(refused)}.", "Run infer on the inputs.")
+    if remote is not None and run.get("cpu") is not None:  # a session asks the server for a GPU, or none it has
+        raise AppRepositoryError(
+            "A server's session runs on the GPU it is given, or the CPU of a server without one: --session with"
+            " --host takes no --cpu.",
+            "Name one of its GPUs with --gpu, or run the session here, without --host.",
+        )
+    if remote is not None and flags:  # what a server's session would not apply: it runs the app as it is
+        raise AppRepositoryError(
+            f"A server's session runs the app as it is: --session with --host takes no "
+            f"{', '.join(flag for _, flag in flags)}.",
+            "Run it here, without --host, or drop them.",
+        )
+    # what the parser has: an option it lacks keeps the session's default
+    options = {key: run[key] for key in _RUN_OPTIONS.split() if key in run and key in taken - {"seed", "output_format"}}
+    config = options.get("prediction_file") or "Prediction.yml"
+    overrides = options.get("config_overrides")
+    options["config_overrides"] = _with_run_options(
+        app, None, config, overrides, run.get("output_format"), run.get("seed")
+    )
+    serve(app, gpu, remote, output=run["output"], **options)
 
 
 def _with_run_options(
@@ -552,7 +620,7 @@ def build_app_cli(
 
         run_p = subparsers.add_parser(infer_command, help=f"Run {infer_command} (model inference).")
         select(run_p)
-        _add_app_io(run_p)
+        _add_app_io(run_p, session=True)
         knobs(run_p)
         _add_patch_overrides(run_p)
         _add_config_overrides(run_p)
@@ -635,16 +703,19 @@ def build_app_cli(
         if args.command == "show":
             _show(resolve_app(args))
             return
-        gpu = [] if args.cpu is not None else args.gpu
+        gpu = _gpus(args.cpu, args.gpu)
         # Imported where an app is built: `app` loads torch and SimpleITK, which the parser, `list`
         # and `show` answer without.
         from . import app as app_module
 
-        konfai_app = app_module.KonfAIApp(resolve_app(args), args.download, args.force_update)
+        if args.command == infer_command and args.session:
+            _serve_session(resolve_app(args), gpu, None, {**vars(args), **infer_kwargs(args)})
+            return
         if args.command in (infer_command, "pipeline"):  # the commands that run the model
             config_overrides = _with_run_options(
                 resolve_app(args), None, args.prediction_file, args.config_overrides, args.output_format, args.seed
             )
+        konfai_app = app_module.KonfAIApp(resolve_app(args), args.download, args.force_update)
 
         if args.command == infer_command:
             konfai_app.infer(
@@ -710,19 +781,22 @@ def build_app_cli(
 
 
 def run_download_cli(kwargs: dict[str, Any]) -> None:
-    """Download app files from Hugging Face into the local cache, with minimal console output."""
+    """Download app files from Hugging Face into the local cache, with minimal console output: the files named, else
+    the whole app (:meth:`~konfai_apps.app_repository.LocalAppRepository.download_all`)."""
     from konfai.utils.runtime import MinimalLog
 
     from .app_repository import LocalAppRepositoryFromHF
 
-    repository = get_app_repository_info(kwargs["app"], False)
+    force_update = not kwargs.get("no_force_update", False)
+    repository = get_app_repository_info(kwargs["app"], force_update)
     if not isinstance(repository, LocalAppRepositoryFromHF):
         raise SystemExit("'download' only applies to Hugging Face apps (expected 'repo_id:app_name').")
 
-    force_update = not kwargs.get("no_force_update", False)
-    filenames = kwargs.get("files") or repository.get_app_filenames()
     with MinimalLog():
-        for filename in filenames:
+        if not kwargs.get("files"):
+            repository.download_all(force_update)
+            return
+        for filename in kwargs["files"]:
             repository.download_files([filename], force_update)
             print(f"[KonfAI-Apps] {filename} is ready.")
 
@@ -808,7 +882,9 @@ def main_apps() -> None:
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    def add_common_args(parser: argparse.ArgumentParser, is_fine_tune: bool = False, several: bool = False) -> None:
+    def add_common_args(
+        parser: argparse.ArgumentParser, is_fine_tune: bool = False, several: bool = False, session: bool = False
+    ) -> None:
         parser.add_argument(
             "app",
             type=str,
@@ -817,10 +893,10 @@ def main_apps() -> None:
             + ("; several, an ensemble of their members" if several else ""),
         )
         add_remote_arguments(parser)
-        _add_app_io(parser, fine_tune=is_fine_tune)
+        _add_app_io(parser, fine_tune=is_fine_tune, session=session)
 
     infer_p = subparsers.add_parser("infer", help="Run inference using a KonfAI App.")
-    add_common_args(infer_p, several=True)
+    add_common_args(infer_p, several=True, session=True)
     group = infer_p.add_mutually_exclusive_group()
     group.add_argument("--ensemble", type=int, default=0, help="Number of models in the ensemble (auto-select).")
     group.add_argument(
@@ -1083,6 +1159,24 @@ def main_apps() -> None:
         "--private", action="store_true", help="Create the repository private; an existing one keeps its visibility."
     )
 
+    replay_p = subparsers.add_parser(
+        "replay",
+        help="Send a session's journal (konfai-session.jsonl) again to a new session and compare each prediction: "
+        "identical, else a Dice or the largest difference. With --app or --set, another app or setting on the same "
+        "interactions.",
+    )
+    replay_p.add_argument("journal", type=local_path, help="The journal of the session to replay.")
+    replay_p.add_argument("--app", default=None, help="Another app to replay the interactions with.")
+    replay_p.add_argument(
+        "-o",
+        "--output",
+        type=local_path,
+        default=None,
+        help="Where the replay goes (default: <journal folder>/replay).",
+    )
+    _add_config_overrides(replay_p)
+    add_device(replay_p, download=False)
+
     list_p = subparsers.add_parser("list", help="List the apps of a repository.")
     list_p.add_argument("repo", help="A Hugging Face repository ('repo_id[@revision]') or a local directory of apps.")
     list_p.add_argument("--task", default=None, help="Only the apps declaring this task.")
@@ -1112,7 +1206,8 @@ def main_apps() -> None:
     download_p.add_argument(
         "files",
         nargs="*",
-        help="File(s) to download, relative to the app folder. Downloads the whole app when omitted.",
+        help="File(s) to download, relative to the app folder. When omitted: the whole app, the model files its"
+        " app.json lists and the apps it needs, its requirements installed, so that it runs with no network.",
     )
     download_p.add_argument(
         "--no-force-update",
@@ -1147,6 +1242,16 @@ def main_apps() -> None:
         _show(kwargs["app"])
         return
 
+    if kwargs.get("command") == "replay":
+        from .interactive import replay
+
+        journal = Path(kwargs["journal"]).resolve()
+        output = Path(kwargs["output"] or journal.parent / "replay").resolve()
+        gpu = _gpus(kwargs.get("cpu"), kwargs.get("gpu"))
+        report = replay(journal, output, gpu, kwargs["app"], kwargs["config_overrides"])
+        (output / "replay.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, indent=2))
+        return
     if kwargs.get("command") == "preset":
         _save_preset(kwargs["app"], kwargs["name"], kwargs["description"], kwargs["config_overrides"] or [])
         return
@@ -1166,6 +1271,9 @@ def main_apps() -> None:
             return app_module.KonfAIAppClient(reference, remote)
         return app_module.KonfAIApp(reference, download, force_update)
 
+    session = kwargs.pop("session", False)  # infer's alone: popped before the ensemble's dispatch takes kwargs
+    if session and len(references) > 1:
+        raise AppRepositoryError("--session runs one app.", "Name one app, or run infer on the inputs.")
     if kwargs["command"] == "infer" and len(references) > 1:
         from .ensemble import infer_references
 
@@ -1183,6 +1291,11 @@ def main_apps() -> None:
         )
         return
     kwargs["app"] = references[0]
+    if session:
+        gpu = _gpus(kwargs.get("cpu"), kwargs.get("gpu"))
+        run = {**kwargs, "force_update": force_update, "seed": seed, "output_format": output_format}
+        _serve_session(kwargs["app"], gpu, remote, run)
+        return
     if "config_overrides" in kwargs:  # the commands that run the model: infer, pipeline, fine-tune
         config_name = kwargs.get("prediction_file") or kwargs.get("config_file") or "Prediction.yml"
         kwargs["config_overrides"] = _with_run_options(

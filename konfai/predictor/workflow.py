@@ -24,7 +24,6 @@ import json
 import math
 import multiprocessing
 import os
-import warnings
 import zipfile
 from collections.abc import Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
@@ -49,7 +48,7 @@ from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import startup_clock
 from konfai.utils.config import _record_tree, apply_config, config, snapshot, strict_config
 from konfai.utils.dataset import refuse_shared_single_file
-from konfai.utils.errors import ConfigError, KonfAIWarning, PredictorError
+from konfai.utils.errors import CaseReadError, ConfigError, PredictorError
 from konfai.utils.ome_zarr import bound_chunk_cache
 from konfai.utils.runtime import (
     DataLog,
@@ -60,29 +59,10 @@ from konfai.utils.runtime import (
     expandable_cuda_segments,
     run_distributed_app,
 )
-from konfai.utils.utils import concretize_patch_size, env_flag, get_module, module_attribute
+from konfai.utils.utils import concretize_patch_size, get_module, module_attribute
 
 #: The fewest voxels a case runs on in ``mode: resample``: an out-of-memory under it ends the run (exit 75).
 RESAMPLE_FLOOR_VOXELS = 32**3
-
-#: With ``KONFAI_KEEP_MODEL`` set, the last prediction's model, built and loaded, kept for the process: a session that
-#: predicts again with the same config, model code, checkpoints and devices (one correction after another) builds and
-#: loads it once. ``key`` names what it was built from; ``sources``, its checkpoints, their files and the devices it is on.
-_KEPT_MODEL: dict[str, Any] = {}
-
-
-def _kept_model_key(model: ModelLoader) -> str | None:
-    """What the prediction model is built from: the config and the model's code. None unless the process keeps its
-    model (``KONFAI_KEEP_MODEL``)."""
-    if not env_flag("KONFAI_KEEP_MODEL", False):
-        return None
-    # ponytail: the model's own file only; a module it imports may change unseen (not within a session)
-    source = model._yaml_path() or Path(str(get_module(model.classpath, "konfai.models.python")[0].__file__))
-    tree = _record_tree(config_file(), config_file().resolve().parent)[0]
-    hashed = hashlib.sha256(
-        json.dumps([konfai_root(), model.classpath, tree], sort_keys=True, default=str).encode() + source.read_bytes()
-    )
-    return hashed.hexdigest()
 
 
 @config()
@@ -139,8 +119,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self._done_case_indices: set[int] = set()
         #: One flag per case, set by the rank that predicted it, while the launcher waits for the ranks.
         self._predicted_flags: SynchronizedArray[int] | None = None
-        #: The cases the last launch predicted; ``None`` when no launcher waited for the ranks.
-        self.predicted: list[str] | None = None
         module, name = get_module(combine, "konfai.data.reduction")
         if module.__name__ == "konfai.data.reduction":
             self.combine = module_attribute(module, name)()
@@ -153,16 +131,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.torch_compile = torch_compile
         self.checkpoint_cache_gib = checkpoint_cache_gib
         with startup_clock().phase("model"):
-            self._kept_key = _kept_model_key(model)
-            self._kept = self._kept_key is not None and _KEPT_MODEL.get("key") == self._kept_key
-            if self._kept:
-                # Built again on no device and dropped: its config is bound and resolved as a build binds it.
-                try:
-                    with torch.device("meta"):
-                        model.get_model(train=False)
-                except (NotImplementedError, RuntimeError):  # a constructor that reads a tensor's values
-                    model.get_model(train=False)
-            self.model = _KEPT_MODEL["model"] if self._kept else model.get_model(train=False)
+            self.model = model.get_model(train=False)
+        self._composite_sources: tuple | None = None  # what its composite was built and loaded from (a session's)
         self._model_loader = model
         self.it = 0
         self.outputs_dataset_loader = outputs_dataset if outputs_dataset else {}
@@ -228,6 +198,16 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 list(self.dataset.datasets.values()),
                 dataset_groups,
             )
+        # A case records one answered box (konfai.network.prompted.boxed: the last answer's), which each output
+        # declared a box of the case on its group would put its own answer back by.
+        boxed: dict[str, str] = {}
+        for name, output_dataset in self.outputs_dataset.items():
+            if output_dataset._placed is not None and boxed.setdefault(output_dataset.group_dest, name) != name:
+                raise PredictorError(
+                    f"Outputs '{boxed[output_dataset.group_dest]}' and '{name}' are both declared a box of their case"
+                    f" (box_fill) on group '{output_dataset.group_dest}', whose case records one box, the last answer's.",
+                    "Declare box_fill on one output of the group.",
+                )
 
         if len(self.outputs_dataset) == 0 and not any(
             network.measure is not None for network in self.model.get_networks().values()
@@ -286,19 +266,14 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 "Prediction.yml, model or checkpoints, which this run would no longer describe.",
                 "Run with --overwrite to recompute them with this one, or give this run another train_name.",
             )
-        snapshot(config_file(), archived)
+        # A predictor run again (a session) recorded its config at its first run.
+        if self._composite_sources is None or not archived.exists():
+            snapshot(config_file(), archived)
         weights.write_text(json.dumps(identity))
 
         # the devices are the run's here, set by the launcher after the predictor was built
         sources = (identity, self._load(), cuda_visible_devices())
-        if self._kept and (_KEPT_MODEL.get("model") is not self.model or _KEPT_MODEL["sources"] != sources):
-            # Other checkpoints or devices: the kept model stays where the last run placed it, so it is built again.
-            _KEPT_MODEL.clear()
-            self._kept, self.model = False, self._model_loader.get_model(train=False)
-            self._bind_model()
-        if self._kept:
-            self.model_composite = _KEPT_MODEL["composite"]  # built and loaded by the last prediction
-        else:
+        if self._composite_sources != sources:  # else its own, built and loaded by its last run: a session's
             self.model_composite = ModelComposite(
                 self.model, self.combine, checkpoint_cache_gib=self.checkpoint_cache_gib
             )
@@ -313,14 +288,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 )
             with startup_clock().phase("checkpoint"):
                 self.model_composite.load(self._load())
-            if self._kept_key is not None:
-                _KEPT_MODEL.clear()  # one model kept: the last, its device memory held until another replaces it
-                _KEPT_MODEL.update(
-                    key=self._kept_key,
-                    sources=sources,
-                    model=self.model,
-                    composite=self.model_composite,
-                )
+            self._composite_sources = sources
 
         self._drop_done_cases()
         self.dataloader, _, _ = self.dataset.get_data(world_size // self.size)
@@ -330,6 +298,22 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.model.bind(
             self.autocast, State.PREDICTION, self.dataset.get_groups_dest(), gpu_checkpoints=self.gpu_checkpoints
         )
+
+    def renew(self) -> None:
+        """Read the cases again, for a kept predictor's next run (a prediction session): what the last run's presizing
+        set for its own cases (the free patch axes' size, a ``resample`` patch's coarsening) goes, and is set again
+        for these."""
+        if self._vram_patch_template is not None:
+            self.dataset.patch.patch_size[:] = self._vram_patch_template
+        self._vram_patch_candidate = None
+        if self._resample_voxels is not None:
+            self._uncoarsen()
+            self._resample_voxels = None
+            for filename, level in self._declared_levels.items():  # a store read coarser goes back to its own level
+                if (store := self.dataset.datasets.get(filename)) is not None and store.level != level:
+                    store.level = level
+                    store._infos_cache.clear()
+        self.dataset.renew()
 
     def _drop_done_cases(self) -> None:
         """Drop the already-written cases' entries from the prepared patch mapping.
@@ -413,25 +397,19 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             try:
                 with predictor:
                     predictor.run()
-                # Each rank names its own; the cases whose header no rank could read, rank 0.
-                set_aside = dict(predictor.set_aside.values())
-                if global_rank == 0:
-                    set_aside.update(self.dataset.unreadable[0])
-                if set_aside:
-                    who = f"rank {global_rank}: " if world_size > 1 else ""
-                    warnings.warn(
-                        f"{who}{len(set_aside)} case(s) could not be read and have no prediction:"
-                        f" {', '.join(sorted(set_aside))}. A rerun predicts them once their files read.",
-                        KonfAIWarning,
-                        stacklevel=2,
-                    )
-                if self._predicted_flags is None:
-                    self._refuse_a_cohort_set_aside(world_size, predictor, set_aside)
-                else:
-                    managers = next(iter(predictor.dataset.data.values()))
-                    for x in {x for x, _, _ in predictor.dataset.mapping} - predictor.set_aside.keys():
-                        self._predicted_flags[managers[x].index] = 1
                 self._record_plan(global_rank, predictor.batch, restarts)
+                cases = {x for x, _, _ in predictor.dataset.mapping}
+                if self._predicted_flags is not None:
+                    managers = next(iter(predictor.dataset.data.values()))
+                    for x in cases - predictor.set_aside.keys():
+                        self._predicted_flags[managers[x].index] = 1
+                    return
+                # A rank no launcher waits for (a cluster job) refuses what it set aside itself; rank 0, the cases
+                # whose header no rank could read.
+                set_aside = [name for name, _ in predictor.set_aside.values()]
+                unread = list(self.dataset.unreadable[0]) if global_rank == 0 else []
+                if set_aside or unread:
+                    raise CaseReadError.of_prediction(set_aside + unread, len(cases) + len(unread), self.records)
                 return
             except torch.cuda.OutOfMemoryError:
                 restarts += 1
@@ -486,29 +464,37 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 )
                 self._adopt_patch_candidate(candidate)
                 dataloader = self._rank_dataloader(world_size, global_rank)
+            except BaseException:
+                # Any other failure ends the run: each sink still open aborts here, its partial entry removed, as a
+                # restart's does; not through the writer, which skips what is queued behind a failed write.
+                for output_dataset in self.outputs_dataset.values():
+                    output_dataset.reset()
+                raise
 
     def launch_ranks(self, world_size: int) -> None:
-        """Run the ranks, then refuse a run that predicted nothing because no case of the cohort could
-        be read: that is a wrong tree or an unreadable disk more often than a bad file. The ranks share
-        no process group, so each flags the cases it predicted in memory this launcher reads."""
+        """Run the ranks, then refuse a run that set a case aside, once every case it could read is written. The
+        ranks share no process group, so each flags the cases it predicted in memory this launcher reads."""
         self._predicted_flags = multiprocessing.get_context("spawn").Array("b", len(self.dataset.case_names))
         try:
             super().launch_ranks(world_size)
             flags = self._predicted_flags[:]
         finally:
             self._predicted_flags = None
-        self.predicted = [name for name, flag in zip(self.dataset.case_names, flags, strict=True) if flag]
-        cohort = len(self.dataset.case_names) + len(self.dataset.unreadable[0])
-        if cohort and not self.predicted and not self._done_case_indices:
-            raise _nothing_predicted(cohort)
+        run = [
+            (name, flag)
+            for x, (name, flag) in enumerate(zip(self.dataset.case_names, flags, strict=True))
+            if x not in self._done_case_indices
+        ] + [(name, 0) for name in self.dataset.unreadable[0]]
+        set_aside = [name for name, flag in run if not flag]
+        if set_aside:
+            raise CaseReadError.of_prediction(set_aside, len(run), self.records)
 
-    def _refuse_a_cohort_set_aside(self, world_size: int, predictor: _Predictor, set_aside: dict[str, str]) -> None:
-        """On a rank no launcher waits for (a cluster job), the same refusal, where the rank can tell:
-        the only rank, or every rank when no header read."""
-        if not set_aside or self._done_case_indices or (world_size > 1 and self.dataset.case_names):
-            return
-        if {x for x, _, _ in predictor.dataset.mapping} <= predictor.set_aside.keys():
-            raise _nothing_predicted(len(set_aside))
+    @property
+    def records(self) -> list[Path]:
+        """What it wrote of its run: ``Prediction.yml`` (the config it ran), ``Weights.json`` and ``Plan.json`` (how it
+        cut the cases), those there are."""
+        files = (self.predict_path / name for name in ("Prediction.yml", "Weights.json", "Plan.json"))
+        return [path for path in files if path.is_file()]
 
     def _record_plan(self, rank: int, batch: int, restarts: int) -> None:
         """``Plan.json`` beside ``Prediction.yml`` (``Plan_<rank>.json`` past rank 0): the plan this rank finished on,
@@ -567,13 +553,9 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             voxels = min(voxels, int(current * usable / measured))
         return voxels
 
-    def _coarsen(self, voxels: int) -> None:
-        """Run every case whole on its grid coarsened to at most ``voxels`` (``mode: resample``): a coarsening
-        resample heads every group's chain, replacing an earlier one, and the outputs, mirrored on a group, go back
-        onto the case's own grid through its inverse. The free axes are then sized on the coarse cases."""
-        self._resample_voxels = voxels
-        natives = self._read_coarse_levels(voxels)
-        for group_src, dests in self.dataset.groups_src.items():
+    def _uncoarsen(self) -> None:
+        """Take the coarsening stages :meth:`_coarsen` put at the head of every chain off again."""
+        for dests in self.dataset.groups_src.values():
             for chain in dests.values():
                 transforms = chain.transforms
                 while transforms and (
@@ -581,6 +563,17 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     or (isinstance(transforms[0], Resample) and transforms[0].coarsening is not None)
                 ):
                     transforms.pop(0)
+
+    def _coarsen(self, voxels: int) -> None:
+        """Run every case whole on its grid coarsened to at most ``voxels`` (``mode: resample``): a coarsening
+        resample heads every group's chain, replacing an earlier one, and the outputs, mirrored on a group, go back
+        onto the case's own grid through its inverse. The free axes are then sized on the coarse cases."""
+        self._resample_voxels = voxels
+        natives = self._read_coarse_levels(voxels)
+        self._uncoarsen()
+        for group_src, dests in self.dataset.groups_src.items():
+            for chain in dests.values():
+                transforms = chain.transforms
                 stage = Resample.coarsened(voxels)
                 stage._native = {name: grid for (group, name), grid in natives.items() if group == group_src}
                 transforms[0:0] = [CoarseLabelDilate(voxels), stage]
@@ -753,7 +746,7 @@ def build_predict(
     models: Sequence[Path | str],
     prediction_file: Path | str | dict = Path("./Prediction.yml"),
     predictions_dir: Path | str = Path("./Predictions"),
-) -> DistributedObject:
+) -> "Predictor":
     """Build and return the configured prediction workflow without executing it.
 
     ``models`` are the checkpoint files to load, ``prediction_file`` the prediction configuration and
@@ -775,13 +768,6 @@ def build_predict(
     return predictor
 
 
-def _nothing_predicted(cases: int) -> PredictorError:
-    return PredictorError(
-        f"None of the {cases} case(s) could be read, so nothing was predicted.",
-        "Check the dataset path and the files' permissions; the warnings name each case and why.",
-    )
-
-
 @run_distributed_app
 def predict(
     models: Sequence[Path | str],
@@ -792,7 +778,7 @@ def predict(
     tensorboard: bool = False,
     prediction_file: Path | str | dict = Path("./Prediction.yml"),
     predictions_dir: Path | str = Path("./Predictions"),
-) -> DistributedObject:
+) -> "Predictor":
     """Build and execute the configured prediction workflow.
 
     ``overwrite``/``gpu``/``cpu``/``quiet``/``tensorboard`` are load-bearing even though the body drops

@@ -195,6 +195,17 @@ several cases that share the image. `write_landmarks(points, path, labels)` writ
 image is handed whole (`patch_size: [0, 0, 0]`): a patch carries its case's geometry and not its own place in it, so
 a case cut in several patches is refused.
 
+**A network that looks at parts of a large image** is not handed all of it. Give it a module that sets
+`reads_on_host = True` and takes the image, and the image its stages in `transforms`: the image then arrives unread, and
+`image[0, 0, 10:20]` reads those slices alone and runs the stages on them, on the network's device. Any other operation
+takes the image whole. Three more pieces of `konfai.network.prompted` go with it:
+
+- `of_image(header, key, make)` keeps what is made of the image alone (the encoding of a slice, a statistic) from one
+  prediction of a `PredictionSession` to the next: on the GPU while there is room, then in memory, then it is made again.
+- `stored(stage, group, name)` hands a stage of yours the stored image slab by slab, to measure what its values depend
+  on (`box`, `percentiles`) in `transform_shape`, without holding the image.
+- `boxed`, with `box_fill` on the output, answers with the object's box instead of a mask of the whole case.
+
 ## MONAI Bundles, both ways
 
 A [MONAI Bundle](https://docs.monai.io/en/stable/mb_specification.html) (the

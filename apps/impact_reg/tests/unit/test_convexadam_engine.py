@@ -751,6 +751,13 @@ def test_a_fine_box_grows_only_as_its_cells_are_laid() -> None:
     assert convexadam.ConvexAdamEngine.fitting_region(engine, "fine", 16, [53, 53, 53]) == 16
 
 
+def test_a_coarse_box_is_the_whole_cells_its_side_holds() -> None:
+    # 24 voxels an axis, cells of 6, a halo of 8: a box of 16 holds 2 cells (12 voxels) and reads 20; one of 24 holds
+    # the image and reads it whole, 24, past the budget of the box asked for.
+    engine = SimpleNamespace(_grid_spacing=6, region_halo=lambda stage, side: 8)
+    assert convexadam.ConvexAdamEngine.fitting_region(engine, "coarse", 16, [24, 24, 24]) == 16
+
+
 @pytest.mark.gpu
 def test_the_region_route_keeps_its_pooled_maps_on_a_device_that_holds_them(tmp_path: Path) -> None:
     # Maps of a few kilobytes stay on the device, whatever the installed itk-impact reads of the device's memory.

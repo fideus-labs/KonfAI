@@ -169,6 +169,9 @@ streaming example. Other points:
   case with the full shape.
 - `self.datasets` gives access to other groups, as `Mask` and `Clip` use it.
 - `single_process = True` marks a stage that cannot run in a DataLoader worker.
+- `memoize_shape = True` lets the planner answer `transform_shape` from its first answer for the same case, input
+  shape and attributes. Declare it for a stage that measures the case to answer (prompts read from a file), and
+  only if the answer, and what it writes on the attributes, depend on nothing else.
 - `patch_transforms` accepts only `POINTWISE` and `GLOBAL_STAT` stages.
 
 ### Transforms from another library

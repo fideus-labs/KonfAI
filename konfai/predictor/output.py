@@ -26,7 +26,7 @@ import threading
 import warnings
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from types import EllipsisType
 from typing import Any, cast
@@ -54,6 +54,7 @@ from konfai.data.patching.stage import _halo_radii, _HaloPull, _RemapPull
 from konfai.data.reduction import Concat, Reduction
 from konfai.data.spline import SLAB_VOXELS
 from konfai.data.transform import (
+    Crop,
     InferenceStack,
     LocalityKind,
     PatchLocality,
@@ -63,10 +64,12 @@ from konfai.data.transform import (
     TransformLoader,
 )
 from konfai.data.transform.resample import RANGE_KEYS, _host_array
+from konfai.data.transform.shape import foreground_spans
 from konfai.utils.budget import format_bytes, node_local_ranks, resolve_memory_budget
 from konfai.utils.clock import SweepClock
 from konfai.utils.config import _escape_key_component, apply_config, config
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset, DataStream, drop_native_form
+from konfai.utils.dataset.memory_file import bounding
 from konfai.utils.dataset.statistics import data_statistics
 from konfai.utils.errors import KonfAIWarning, PredictorError
 from konfai.utils.runtime import (
@@ -94,7 +97,8 @@ class _AsyncWriter:
     """A background thread owning one output dataset's disk writes, in submission order.
 
     The queue is bounded, so a slow destination back-pressures the loop. The first failure is kept and
-    re-raised at the next submission and at ``close``; later operations drain unexecuted.
+    raised once, at the next submission or at ``close``; every later operation drains unexecuted, raised or not: a
+    sink's close queued behind its failed block would publish the entry without it.
     """
 
     _CAPACITY = 4
@@ -102,6 +106,7 @@ class _AsyncWriter:
     def __init__(self) -> None:
         self._queue: queue.Queue[Callable[[], None] | None] = queue.Queue(maxsize=self._CAPACITY)
         self._error: BaseException | None = None
+        self._raised = False
         self._thread = threading.Thread(target=self._run, name="konfai-writer", daemon=True)
         self._thread.start()
 
@@ -130,9 +135,9 @@ class _AsyncWriter:
         self._raise_pending()
 
     def _raise_pending(self) -> None:
-        if self._error is not None:
-            error, self._error = self._error, None
-            raise error
+        if self._error is not None and not self._raised:
+            self._raised = True
+            raise self._error
 
 
 def _corner_context(shape: list[int]) -> RegionContext:
@@ -213,7 +218,8 @@ class _StreamPlan:
 
 @dataclass
 class _RegionState:
-    """One case's live streamed pipe: its slab scheduler and the geometry its closures share.
+    """One case's region pipe: the two maps its stages declare, the geometry they share, and the slab scheduler
+    that drives them when the case streams.
 
     ``shapes[i]`` is the spatial shape between pipe stage ``i - 1`` and ``i``: ``shapes[0]`` the
     accumulator's, ``shapes[-1]`` the written image's.
@@ -222,9 +228,85 @@ class _RegionState:
     shapes: list[list[int]]
     #: The most values a voxel holds between two stages of the pipe: a block's widest form, channels included.
     widest: int
+    #: A region of the written image to the region of each space it is computed from, ``shapes`` for shapes: the
+    #: pipe's input first, the region itself last.
+    spans: Callable[[tuple[slice, ...]], list[list[slice]]]
+    #: The written image on a region, from the pipe's input on the region ``pull`` names.
+    produce: Callable[[torch.Tensor, tuple[slice, ...], list[slice]], torch.Tensor]
+    #: The case's attributes in each space, as the pipe walks them: before each stage, then as the image is written.
+    attributes: list[Attribute] = field(default_factory=list)
     stream: SlabRegionStream | None = None
     # The attribute the latest emission ran the pipe on: what the sink opens with.
     attribute: Attribute | None = None
+
+    def pull(self, target: tuple[slice, ...]) -> list[slice]:
+        """The region of the pipe's input a region of the written image is computed from."""
+        return self.spans(target)[0]
+
+    def box(self, source: torch.Tensor, target: tuple[slice, ...]) -> torch.Tensor:
+        """The written image on ``target``, any box of its grid, from ``source``, the pipe's whole input: what the
+        whole-volume chain writes there, the stages run on the region they read, as for a slab, and on a copy of it: a
+        stage may write into its input, which the next box reads."""
+        region = self.pull(target)
+        lead = (slice(None),) * (source.dim() - len(region))
+        return self.produce(source[(*lead, *region)].clone(), target, region)
+
+    def support(self, changed: tuple[slice, ...], tile: int, level: int) -> tuple[slice, ...] | None:
+        """The box of the written image that reads ``changed``, a box of the space ``level`` (``shapes[level]``, 0 the
+        pipe's input), ``None`` when nothing reads it: outside the box, the image is the same whatever
+        ``changed`` holds. Each axis is searched alone, in slabs of ``tile`` voxels that span the other axes: a slab
+        reads what every region of it reads, so the box holds every reader, and is the smallest on the tiles' grid
+        when each stage maps an axis to an axis. The cost follows the axes' lengths, not the volume."""
+        whole = [slice(0, extent) for extent in self.shapes[-1]]
+        box: list[slice] = []
+        for axis, extent in enumerate(self.shapes[-1]):
+            slabs = [slice(start, min(start + tile, extent)) for start in range(0, extent, tile)]
+            reads = [self.spans((*whole[:axis], slab, *whole[axis + 1 :]))[level] for slab in slabs]
+            reached = [
+                slab
+                for slab, read in zip(slabs, reads, strict=True)
+                if all(max(r.start, c.start) < min(r.stop, c.stop) for r, c in zip(read, changed, strict=True))
+            ]
+            if not reached:
+                return None
+            box.append(slice(reached[0].start, reached[-1].stop))
+        return tuple(box)
+
+
+@dataclass
+class OutputRevision:
+    """One case's output in an incremental session (``PredictionSession(incremental=True)``). Handed in: the entry at
+    the revision the run starts from, and its support, ``(box, key, window)``: the box of the written image outside
+    which it holds what the chain writes around its ``window``, and what that rests on (the window's stage, the grids
+    and attributes past it). Handed back: the run's boxes on it, ``(box, values)`` (``[]`` when nothing changed; ``None``
+    where the case was written whole, to the dataset), and the new support."""
+
+    base: tuple[np.ndarray, Attribute] | None = None
+    base_support: tuple[tuple[slice, ...] | None, tuple, tuple[slice, ...]] | None = None
+    writes: list[tuple[tuple[slice, ...], np.ndarray]] | None = None
+    support: tuple[tuple[slice, ...] | None, tuple, tuple[slice, ...]] | None = None
+
+
+#: The rows of the first spatial axis ``_changed`` compares at a time.
+_COMPARED_ROWS = 8
+
+
+def _changed(old: np.ndarray, new: np.ndarray) -> tuple[slice, ...] | None:
+    """The box of the spatial axes (all but the first) holding every voxel where ``new`` is not ``old`` bit for bit,
+    ``None`` where none differs."""
+    boxes = []
+    # A few rows at a time: a map of the whole volume takes longer to allocate than its values to compare.
+    for start in range(0, new.shape[1], _COMPARED_ROWS):
+        was, now = (values[:, start : start + _COMPARED_ROWS] for values in (old, new))
+        if new.itemsize in (1, 2, 4, 8):
+            moved = was.view(f"u{new.itemsize}") != now.view(f"u{new.itemsize}")
+        else:  # a wider element (complex128): byte by byte, so -0 and 0 differ and a NaN is itself
+            moved = np.ascontiguousarray(was).view(np.uint8) != np.ascontiguousarray(now).view(np.uint8)
+            moved = moved.reshape(*now.shape, -1).any(-1)
+        if moved.any():
+            rows, *others = (slice(first, last + 1) for first, last in foreground_spans(moved.any(0)))
+            boxes.append((slice(start + rows.start, start + rows.stop), *others))
+    return bounding(boxes)
 
 
 # Below this fraction of allocatable memory, the case takes the whole-volume path.
@@ -253,6 +335,16 @@ def _records_oom(method: Callable[..., Any]) -> Callable[..., Any]:
     return recording
 
 
+def _oriented(
+    stage: _FinalizeStage, name: str, block: torch.Tensor, attribute: Attribute, shape: list[int]
+) -> torch.Tensor:
+    """An orientation stage (flip, permute) on ``block``, a slab or a probe of the case of ``shape``: the tensor action
+    on a throwaway scope, which would record the block's extent, and the case's geometry written from ``shape``."""
+    result = stage(name, block, Attribute(attribute))
+    cast(TransformInverse, stage.transform).write_stream_cache_attribute(attribute, shape, name)
+    return result
+
+
 @config("OutputDataset")
 class OutputDataset(Dataset, NeedDevice):
     """The sink of one model output: accumulates a case's patches across its copies and models,
@@ -265,6 +357,13 @@ class OutputDataset(Dataset, NeedDevice):
     #: Set when moving this output's stages to the host frees the device: an out-of-memory error rose in them, or
     #: they held memory on it when the error rose in the forward. ``finish_on_host`` reads and clears it.
     _host_would_help = False
+    #: Set by an incremental session for a run, by case name: a case is then written as the boxes where it moved from
+    #: its base, where it has one (``_deliver``).
+    revisions: dict[str, OutputRevision] | None = None
+    #: Set by ``box_fill``: the network answers with a box of its case and not the case. It records the box on the
+    #: case (``konfai.network.prompted.boxed``), and the way back starts with this stage, which puts the answer back,
+    #: that value around it. The case is then one patch, run once.
+    _placed: Crop | None = None
 
     def __init__(
         self,
@@ -277,18 +376,26 @@ class OutputDataset(Dataset, NeedDevice):
         patch_combine: str | None = None,
         reduction: str = "Mean",
         attributes: list[str] | None = None,
+        state: bool = False,
+        box_fill: float | None = None,
     ) -> None:
         filename, _, file_format = split_path_spec(dataset_filename)
         super().__init__(filename, file_format)
         # ``Dataset.__init__`` does not forward ``super().__init__()``: initialise ``NeedDevice`` here.
         NeedDevice.__init__(self)
         self.group = group
+        #: A state: an output a prediction session keeps for the case's next prediction (``GroupPrediction``'s
+        #: ``from_output``) and does not hand its caller. A batch prediction writes it as any other output.
+        self.state = state
+        if box_fill is not None:
+            self._placed = Crop(fill=box_fill)
         self._before_reduction_transforms = before_reduction_transforms
         self._after_reduction_transforms = after_reduction_transforms
         self._final_transforms = final_transforms
         self._patch_combine = patch_combine
         # "key=value" strings: the config layer accepts list[str], not dict[str, str]. Same spelling as --set.
-        self._attributes = dict(entry.split("=", 1) for entry in attributes or [])
+        # An output holds other values than the image a session identifies: never its token.
+        self._attributes = {"ImageToken": ""} | dict(entry.split("=", 1) for entry in attributes or [])
         self.reduction_classpath = reduction
         self.reduction: Reduction
         #: The per-rank budget the streamed-vs-assembled route is priced against, pushed by the predictor.
@@ -486,12 +593,43 @@ class OutputDataset(Dataset, NeedDevice):
         write = super().write
 
         def operation() -> None:
-            write(self.group, name, tensor.detach().cpu().numpy(), attribute)
+            whole = tuple(slice(0, extent) for extent in tensor.shape[1:])
+            if self.revisions is None or not self._deliver(name, whole, tensor, attribute, list(tensor.shape[1:])):
+                write(self.group, name, tensor.detach().cpu().numpy(), attribute)
 
         self._submit_write(operation)
 
-    def write_prediction(self, index: int, name: str, layer: torch.Tensor) -> None:
-        self._submit_final_write(index, name, layer, self.attributes[index][0][0])
+    def write_prediction(self, index: int, name: str, layer: torch.Tensor | None) -> None:
+        if layer is not None:  # ``None``: written by parts (``_finalize_region``, ``_stream_way_back``)
+            self._submit_final_write(index, name, layer, self.attributes[index][0][0])
+
+    def _deliver(
+        self,
+        name: str,
+        target: tuple[slice, ...],
+        block: torch.Tensor,
+        attribute: Attribute,
+        spatial: list[int],
+    ) -> bool:
+        """Write ``block``, the written image on ``target`` of its ``spatial`` grid, as part of case ``name``'s
+        revision: the box where it moved from the base, if it did. Whether it did: not where the case has no base, or
+        a grid, dtype, channels or ``attribute`` other than the base's, which the dataset then writes whole."""
+        revision = cast(dict[str, OutputRevision], self.revisions)[name]
+        values = block.detach().cpu().numpy()
+        base = revision.base
+        if revision.writes is None:
+            if base is None:
+                return False
+            if base[0].shape != (values.shape[0], *spatial) or base[0].dtype != values.dtype or base[1] != attribute:
+                reason = "its grid, dtype, channels or attributes are not its base's"
+                self._report_once(reason, f"incremental: case '{name}' is written whole: {reason}.")
+                return False
+            revision.writes = []
+        changed = _changed(cast(tuple, base)[0][(slice(None), *target)], values)
+        if changed is not None:
+            box = tuple(slice(t.start + c.start, t.start + c.stop) for t, c in zip(target, changed, strict=True))
+            revision.writes.append((box, values[(slice(None), *changed)].copy()))  # not a view of the whole block
+        return True
 
     def __str__(self) -> str:
         params = {
@@ -583,9 +721,31 @@ class OutputDataset(Dataset, NeedDevice):
                     source_attribute.pop(key)
             else:
                 source_attribute[key] = value
-        if len(input_dataset.patch.get_patch_slices(index_augmentation)) > 1:
+        slots, patch_size = input_dataset.patch.get_patch_slices(index_augmentation), input_dataset.patch.patch_size
+        if len(slots) > 1:
             # The first patch's native form: the case assembled from several patches is that transform nowhere.
             drop_native_form(source_attribute)
+        if self._placed is not None:
+            answer = [int(extent) for extent in layer.shape[1:]]
+            box = None
+            if Crop.ANSWERED in source_attribute:
+                box = source_attribute.pop_np_array(Crop.ANSWERED).astype(int).reshape(-1, 2)
+            case = None if box is None or len(box) != len(answer) else (box.sum(1) + answer).tolist()
+            held = [side.stop - side.start for side in slots[0]]
+            if len(slots) > 1 or self.nb_data_augmentation > 1 or case != held:
+                raise PredictorError(
+                    f"Output '{self.group}' is declared a box of its case (box_fill), and case '{input_dataset.name}'"
+                    f" comes in {len(slots)} patch(es) and {self.nb_data_augmentation} copy(ies); its answer and the"
+                    f" box recorded for it make a case of {case}, where the patch handed holds {held} of it.",
+                    "A network answers with a box of a case it is handed whole and unpadded, once, and records the"
+                    " box on it (konfai.network.prompted.boxed): use one patch per case (patch_size of 0) and no"
+                    " test-time copies, or drop box_fill.",
+                )
+            # The box, on this output's header alone, as Crop records the one it cuts: its inverse puts the answer
+            # back in the case, first on the way back. The accumulator is the answer's own.
+            source_attribute["box"] = box
+            self._placed.write_stream_cache_attribute(source_attribute, held)
+            slots, patch_size = [tuple(slice(0, extent) for extent in answer)], [0] * len(answer)
         if index_dataset not in self.output_layer_accumulator:
             self.output_layer_accumulator[index_dataset] = {}
             self.attributes[index_dataset] = {}
@@ -594,13 +754,15 @@ class OutputDataset(Dataset, NeedDevice):
             # joins their rows. max(1, ...): the count is set by load().
             axes = {input_dataset.patch.get_sweep_axis(a) for a in range(max(1, self.nb_data_augmentation))}
             axis = min(axes)
+            # A revision whose chain has a window is finalized whole-volume, by the boxes the window reaches.
+            windowed = self.revisions is not None and self._windowed(dataset, source_attribute)
             plan = (
                 self._plan_stream(dataset, index_dataset, source_attribute, layer, number_of_channels_per_model, axis)
-                if self._streaming_enabled and len(axes) == 1
+                if self._streaming_enabled and len(axes) == 1 and not windowed
                 else None
             )
             self._stream_plans[index_dataset] = plan
-            if self._streaming_enabled and plan is None:
+            if self._streaming_enabled and plan is None and not windowed:
                 reason = (
                     self._stream_refusal(dataset, index_dataset, source_attribute, layer, axis)
                     if len(axes) == 1
@@ -620,27 +782,42 @@ class OutputDataset(Dataset, NeedDevice):
         # per patch, taken before any inverse ran.
         attributes = self.attributes[index_dataset][index_augmentation] = {0: source_attribute}
         if self._inverses(dataset, patch=True):
-            for i in range(1, len(input_dataset.patch.get_patch_slices(index_augmentation))):
+            for i in range(1, len(slots)):
                 attributes[i] = Attribute(source_attribute)
 
         accumulator_type = StreamingAccumulator if self._stream_plans[index_dataset] else Accumulator
         self.output_layer_accumulator[index_dataset][index_augmentation] = accumulator_type(
-            input_dataset.patch.get_patch_slices(index_augmentation),
-            input_dataset.patch.patch_size,
+            slots,
+            patch_size,
             self.patch_combine,
             batch=False,
             sweep_axis=input_dataset.patch.get_sweep_axis(index_augmentation),
             placement=input_dataset.patch.placement,
         )
 
+    def _way_back(self, dataset: DatasetIter) -> list[_FinalizeStage]:
+        """The stages that bring a reduced map back to its case: the inverses, then the final transforms."""
+        return [
+            *(_FinalizeStage(transform, True) for transform in self._inverses(dataset, patch=False)),
+            *(_FinalizeStage(transform, False) for transform in self.final_transforms),
+        ]
+
+    def _windowed(self, dataset: DatasetIter, attribute: Attribute) -> bool:
+        """Whether a stage of the case's way back declares a window (:meth:`TransformInverse.inverse_window`)."""
+        inverses = self._inverses(dataset, False)
+        return any(transform.inverse_window(Attribute(attribute)) is not None for transform in inverses)
+
     def _inverses(self, dataset: DatasetIter, patch: bool) -> list[TransformInverse]:
         """The transforms of the mirrored group the output is passed back through, last first: its patch
         transforms for each patch, its case transforms for the reduced volume."""
         group = dataset.groups_src[self.group_src][self.group_dest]
         return [
-            transform
-            for transform in reversed(group.patch_transforms if patch else group.transforms)
-            if isinstance(transform, TransformInverse) and transform.apply_inverse
+            *([self._placed] if self._placed is not None and not patch else []),  # a box of what the group leaves
+            *(
+                transform
+                for transform in reversed(group.patch_transforms if patch else group.transforms)
+                if isinstance(transform, TransformInverse) and transform.apply_inverse
+            ),
         ]
 
     def _blend_patch(
@@ -717,10 +894,16 @@ class OutputDataset(Dataset, NeedDevice):
 
     @staticmethod
     def _voxel_local(locality: PatchLocality, attribute: Attribute) -> bool:
-        """POINTWISE, or GLOBAL_STAT whose statistic the case attribute already carries."""
+        """POINTWISE, or GLOBAL_STAT whose statistic the case attribute already carries and the stage takes: one
+        taking what is present (``takes_present``), or any once the statistics are seeded (``StatisticsSeeded``); a
+        ``Clip`` bound recorded by an earlier stage is otherwise measured again, on what the stage is handed."""
         if locality.kind is LocalityKind.POINTWISE:
             return True
-        return locality.kind is LocalityKind.GLOBAL_STAT and all(key in attribute for key in locality.stat_keys)
+        return (
+            locality.kind is LocalityKind.GLOBAL_STAT
+            and all(key in attribute for key in locality.stat_keys)
+            and (not locality.stat_keys or locality.takes_present or "StatisticsSeeded" in attribute)
+        )
 
     def _report_once(self, key: str, message: str) -> None:
         """One line the first time a distinct non-window-bounded outcome appears; repeats are silent."""
@@ -811,12 +994,7 @@ class OutputDataset(Dataset, NeedDevice):
             return None
         stages = [
             *(_FinalizeStage(transform, False) for transform in self.after_reduction_transforms),
-            *(
-                _FinalizeStage(transform, True)
-                for transform in reversed(dataset.groups_src[self.group_src][self.group_dest].transforms)
-                if isinstance(transform, TransformInverse) and transform.apply_inverse
-            ),
-            *(_FinalizeStage(transform, False) for transform in self.final_transforms),
+            *self._way_back(dataset),
         ]
         pipe_start: int | None = None
         tail_start = len(stages)
@@ -957,18 +1135,48 @@ class OutputDataset(Dataset, NeedDevice):
         in_shape: list[int],
         block: torch.Tensor,
         seed: tuple[tuple[str, np.ndarray], ...] = (),
+        whole: bool = False,
     ) -> _RegionState | None:
         """Wire the case's streamed pipe into one :class:`SlabRegionStream`, or answer ``None`` for
-        the buffered tail where streaming would not be exact or would wait for the whole case.
+        the buffered tail where streaming would not be exact or would wait for the whole case (unless its input is
+        ``whole`` already: then it only puts the output in blocks)."""
+        pipe = plan.stages[cast(int, plan.pipe_start) :]
+        state = self._plan_pipe(index, pipe, in_shape, block, self._post_prefix_attributes[index], seed)
+        if state is None:
+            return None
+        state.stream = SlabRegionStream(
+            state.pull, state.produce, in_shape, state.shapes[-1], plan.axis, SLAB_VOXELS // max(1, state.widest)
+        )
+        if not whole and not state.stream.streams:
+            # One block of the whole case (the faces grid resampling apart an axis other than the slab axis): the
+            # buffered tail streams it along the axis it does stream along (``_stream_tail``).
+            reason = "every region of its pipe reads the whole case along the slab axis"
+            self._report_once(
+                reason, f"streaming: case '{self.names[index]}' takes the buffered path: {reason} ({plan.axis})."
+            )
+            return None
+        return state
+
+    def _plan_pipe(
+        self,
+        index: int,
+        pipe: list[_FinalizeStage],
+        in_shape: list[int],
+        block: torch.Tensor,
+        attr0: Attribute,
+        seed: tuple[tuple[str, np.ndarray], ...] = (),
+        refused: str = "streaming: case '{name}' takes the buffered path",
+    ) -> _RegionState | None:
+        """The case's region pipe through ``pipe``, the region and pointwise stages that end the finalize chain, or
+        ``None`` where a region of it would not be exact, which ``refused`` says once.
 
         The pull map folds each stage's declaration backward from the written region down to the
         accumulator; ``produce`` walks the pipe forward over the pulled window. The fold is planned
-        by walking a one-voxel corner of the first slab through the pipe with one evolving attribute,
-        and ``produce`` replays the same transitions on a fresh copy per emission. ``seed`` is the
+        by walking a one-voxel corner of ``block`` through the pipe with one evolving attribute (from ``attr0``,
+        the case's attributes where the pipe starts),
+        and ``produce`` replays the same transitions on a fresh copy per region. ``seed`` is the
         first stage's statistics, pushed right before it runs and taken back after it.
         """
-        attr0 = self._post_prefix_attributes[index]
-        pipe = plan.stages[cast(int, plan.pipe_start) :]
         name = self.names[index]
 
         corner: tuple[EllipsisType | slice, ...] = (Ellipsis, *([slice(0, 1)] * len(in_shape)))
@@ -978,6 +1186,7 @@ class OutputDataset(Dataset, NeedDevice):
         shapes = [list(in_shape)]
         kinds: list[LocalityKind] = []
         pull_fns: list[Callable[[tuple[slice, ...]], list[slice]]] = []
+        walks: list[Attribute] = []
         try:
             for position, stage in enumerate(pipe):
                 shape = shapes[-1]
@@ -990,6 +1199,7 @@ class OutputDataset(Dataset, NeedDevice):
                     raise PredictorError(f"{type(stage.transform).__name__} needs {sorted(locality.stat_keys)}")
                 kinds.append(locality.kind)
                 snapshot = Attribute(walking)
+                walks.append(snapshot)
                 if locality.kind is LocalityKind.HALO:
                     pull_fns.append(_HaloPull(_halo_radii(locality.halo, len(shape)), shape))
                     shapes.append(list(shape))
@@ -1018,7 +1228,11 @@ class OutputDataset(Dataset, NeedDevice):
                         out = stage.transform.transform_shape(self.group_src, name, list(shape), Attribute(walking))
                     shapes.append([int(extent) for extent in out])
                     # The stage's attribute transition on the probe: a crop's tensor answer is dropped, its pops kept.
-                    result = stage(name, probe, walking)
+                    result = (
+                        _oriented(stage, name, probe, walking, shape)
+                        if locality.kind is LocalityKind.ORIENTATION and not stage.inverted
+                        else stage(name, probe, walking)
+                    )
                     if locality.kind is not LocalityKind.CROP:
                         probe = result
                 else:
@@ -1034,12 +1248,11 @@ class OutputDataset(Dataset, NeedDevice):
                     shapes.append(list(shape))
                     probe = stage.stream_region(name, probe, _corner_context(shape), walking)
                 widest = max(widest, probe.numel())
+            walks.append(Attribute(walking))
         except Exception as error:  # nosec B110 - an unplannable pipe keeps the case on the buffered path
             reason = f"its region pipe could not be planned ({type(error).__name__}: {error})"
-            self._report_once(reason, f"streaming: case '{name}' takes the buffered path: {reason}.")
+            self._report_once(refused + reason, f"{refused.format(name=name)}: {reason}.")
             return None
-
-        state = _RegionState(shapes, widest)
 
         def spans_for(target: tuple[slice, ...]) -> list[list[slice]]:
             """The region of each inter-stage space behind ``target``, folded back to the accumulator."""
@@ -1048,9 +1261,6 @@ class OutputDataset(Dataset, NeedDevice):
                 spans.append(pull_stage(tuple(spans[-1])))
             spans.reverse()
             return spans
-
-        def pull(target: tuple[slice, ...]) -> list[slice]:
-            return spans_for(target)[0]
 
         def produce(window: torch.Tensor, target: tuple[slice, ...], source: list[slice]) -> torch.Tensor:
             attribute = Attribute(attr0)
@@ -1067,14 +1277,75 @@ class OutputDataset(Dataset, NeedDevice):
             state.attribute = attribute
             return block
 
-        state.stream = SlabRegionStream(pull, produce, in_shape, shapes[-1], plan.axis)
-        if not state.stream.streams:
-            # One block of the whole case (the faces grid resampling apart an axis other than the slab axis): the
-            # buffered tail streams it along the axis it does stream along (``_stream_tail``).
-            reason = "every region of its pipe reads the whole case along the slab axis"
-            self._report_once(reason, f"streaming: case '{name}' takes the buffered path: {reason} ({plan.axis}).")
-            return None
+        state = _RegionState(shapes, widest, spans_for, produce, walks)  # named: ``produce`` records its attribute
         return state
+
+    #: The grain of a window's support, in voxels per axis of the written image.
+    _SUPPORT_TILE = 64
+
+    def _finalize_region(self, index: int, result: torch.Tensor, dataset: DatasetIter, spatial: list[int]) -> bool:
+        """Write case ``index`` of an incremental session from ``result``, its copies reduced and the stages after
+        the reduction run (on the accumulator's grid, ``spatial``), as the boxes of the written image that read the
+        window of its way back, this run's and its base's: outside them two predictions write the same, since the
+        window's stage writes a constant there and the stages after it read their input alone. Whether it did, the
+        base's support standing for this window; either way the new support is kept for the next run, and otherwise
+        the case is finalized whole and compared."""
+        name = self.names[index]
+        revision = cast(dict[str, OutputRevision], self.revisions)[name]
+        attribute = self.attributes[index][0][0]
+        refused = "incremental: case '{name}' is finalized whole"
+        reason = "no stage of its way back declares a window"
+        if not self._windowed(dataset, attribute):
+            self._report_once(reason, f"{refused.format(name=name)}: {reason}.")
+            return False
+        stages = self._way_back(dataset)
+        state = self._plan_pipe(index, stages, spatial, result, Attribute(attribute), refused=refused)
+        if state is None:
+            return False
+        offset: list[int] | None = None
+        for position in reversed(range(len(stages))):
+            stage = stages[position]
+            if stage.inverted:
+                offset = cast(TransformInverse, stage.transform).inverse_window(state.attributes[position])
+            if offset is not None:
+                break
+            if not stage.transform.reads_input_only:
+                reason = f"{type(stage.transform).__name__}, after its window, reads more than its input"
+                break
+        if offset is None:
+            self._report_once(reason, f"{refused.format(name=name)}: {reason}.")
+            return False
+        inner, outer = state.shapes[position], state.shapes[position + 1]
+        window = tuple(
+            slice(min(max(0, at), n), min(n, max(0, at + m))) for at, m, n in zip(offset, inner, outer, strict=True)
+        )
+        # What the image outside the support rests on: the window's stage, the grids and attributes past the window.
+        key = (
+            str(result.dtype),
+            tuple(result.shape[: result.dim() - len(spatial)]),
+            position,
+            tuple(tuple(shape) for shape in state.shapes[position + 1 :]),
+            tuple(sorted(state.attributes[position + 1].items())),
+        )
+        base = revision.base_support if revision.base_support is not None and revision.base_support[1] == key else None
+        if base is not None and base[2] == window:  # an object corrected in its window: the same support
+            support = base[0]
+        else:
+            support = state.support(window, self._SUPPORT_TILE, position + 1)
+        revision.support = (support, key, window)
+        if revision.base is None or base is None:
+            self._report_once(
+                "no base support",
+                f"{refused.format(name=name)}: it has no revision written from this window to start from.",
+            )
+            return False
+        # The key pins the dtype, channels and grid: the base was written from it, and nothing since.
+        revision.writes = []
+        for box in (support,) if support == base[0] else (support, base[0]):
+            if box is not None:
+                self._deliver(name, box, state.box(result, box), Attribute(), state.shapes[-1])
+        self.attributes.pop(index, None)
+        return True
 
     def _apply_pipe_stage(
         self,
@@ -1108,11 +1379,7 @@ class OutputDataset(Dataset, NeedDevice):
                 stage.transform.write_stream_cache_attribute(attribute, in_shape, name)
             return result
         if kind is LocalityKind.ORIENTATION and not stage.inverted:
-            # Run the tensor action on a throwaway scope so it does not record the SLAB's extent, then
-            # write the case geometry from the full ``in_shape``.
-            result = stage(name, block, Attribute(attribute))
-            cast(TransformInverse, stage.transform).write_stream_cache_attribute(attribute, in_shape, name)
-            return result
+            return _oriented(stage, name, block, attribute, in_shape)
         result = stage.stream_region(name, block, context, attribute)
         if kind is LocalityKind.HALO:
             lead = (slice(None),) * (result.dim() - len(target))
@@ -1166,22 +1433,32 @@ class OutputDataset(Dataset, NeedDevice):
         result = self._stream_buffers.pop(index)
         attribute = Attribute(self._post_prefix_attributes[index])
         name = self.names[index]
-        if self._stream_tail(index, plan, result, attribute):
+        spatial = [int(extent) for extent in self.output_layer_accumulator[index][0].shape]
+        if self._stream_tail(index, plan, result, attribute, spatial):
             return
         self._report_once("tail whole", f"streaming: case '{name}' runs its tail whole-volume on the buffer.")
         for stage in plan.stages[plan.tail_start :]:
             result = stage(name, result, attribute)
         self._submit_final_write(index, name, result, attribute)
 
-    def _stream_tail(self, index: int, plan: _StreamPlan, buffer: torch.Tensor, attribute: Attribute) -> bool:
-        """Stream the tail from the buffer into the sink when its stages are region or per-voxel ones and all it waited
-        for is the buffer: whole along the slab axis (the faces grid resampling another axis apart), or its range per
-        channel, which its first stage clips to (a B-spline), measured on the buffer and seeded for that stage alone.
+    def _stream_tail(
+        self,
+        index: int,
+        plan: _StreamPlan,
+        buffer: torch.Tensor,
+        attribute: Attribute,
+        spatial: list[int],
+        whole_in_one_block: bool = False,
+    ) -> bool:
+        """Stream the tail from the buffer, on the accumulator's ``spatial`` grid, into the sink when its stages are region
+        or per-voxel ones and all it waited for is the buffer: whole along the slab axis (the faces grid resampling another
+        axis apart), or its range per channel, which its first stage clips to (a B-spline), measured on the buffer and
+        seeded for that stage alone.
         The tail runs as a region pipe along the first axis it streams along, the slab axis first, and the finalized
         case is never held whole. A later stage wanting a statistic of its own input keeps the tail whole
-        (``_make_pipe_state`` refuses it). Whether it streamed."""
+        (``_make_pipe_state`` refuses it). ``whole_in_one_block``: a tail whose widest grid fits one block is left to
+        the whole write. Whether it streamed."""
         localities = [stage.locality(Attribute(attribute)) for stage in plan.stages[plan.tail_start :]]
-        spatial = [int(extent) for extent in self.output_layer_accumulator[index][0].shape]
         if not localities or localities[0].stat_keys not in (frozenset(), frozenset(RANGE_KEYS)):
             return False
         if not all(locality.kind.is_region or self._voxel_local(locality, attribute) for locality in localities):
@@ -1205,7 +1482,14 @@ class OutputDataset(Dataset, NeedDevice):
             state = self._make_pipe_state(index, replace(tail, axis=axis), spatial, buffer, seed)
             if state is not None:
                 break
+        if state is None:  # no axis streams (a one-voxel input): the buffer, whole, put back block by block
+            axis, state = plan.axis, self._make_pipe_state(index, tail, spatial, buffer, seed, whole=True)
         if state is None:
+            return False
+        # A slab completes what its rows become through the pipe, which an inverse onto a finer grid makes many times
+        # larger: sized on the pipe's largest grid, in every channel of its widest stage.
+        widest = state.widest * max(int(np.prod(shape)) for shape in state.shapes)
+        if whole_in_one_block and widest <= SLAB_VOXELS:
             return False
         self._report_once(
             f"tail along {axis}",
@@ -1213,11 +1497,8 @@ class OutputDataset(Dataset, NeedDevice):
         )
         self._region_states[index] = state
         stream = cast(SlabRegionStream, state.stream)
-        # A slab completes what its rows become through the pipe, which an inverse onto a finer grid makes many times
-        # larger: sized on the pipe's largest grid, in every channel of its widest stage.
         extent = spatial[axis]
-        per_row = state.widest * max(int(np.prod(shape)) for shape in state.shapes) // extent
-        rows = max(1, SLAB_VOXELS // max(1, per_row))
+        rows = max(1, SLAB_VOXELS // max(1, widest // extent))
         for first in range(0, extent, rows):
             region = slice(first, min(first + rows, extent))
             for target, block in stream.push(region, buffer[(slice(None), *_slab(region, spatial, axis))]):
@@ -1225,6 +1506,32 @@ class OutputDataset(Dataset, NeedDevice):
         for target, block in stream.finalize():
             self._write_stream_block(index, target, block, cast(Attribute, state.attribute))
         return True
+
+    def _stream_way_back(self, index: int, result: torch.Tensor, dataset: DatasetIter, spatial: list[int]) -> bool:
+        """Write a case assembled whole, its copies reduced (on the accumulator's grid, ``spatial``), by the blocks
+        its way back makes of it: a window put back in its case, or a map brought onto a finer grid, is many times what the
+        accumulator held, whatever kept the case off the slabs (a copy mirrored along them). Whether it did: not a
+        case whose way back fits one block at its widest, sized on the grids it makes and not the one it is handed, nor
+        a session's, which keeps the case written to compare the next one with."""
+        if not self._streaming_enabled or self.revisions is not None:
+            return False
+        stages = self._way_back(dataset)
+        attribute = Attribute(self.attributes[index][0][0])
+        if self.nb_data_augmentation > 1 or os.environ.get(DENSE_TRANSFORMS_ENV):
+            drop_native_form(attribute)  # as a whole write does (``_submit_final_write``)
+        self._post_prefix_attributes[index] = attribute
+        try:
+            plan = _StreamPlan(stages, None, 0, to_sink=False)
+            streamed = self._stream_tail(index, plan, result, attribute, spatial, whole_in_one_block=True)
+        except BaseException as error:
+            with suppress(Exception):
+                self._close_stream(index, error)
+            raise
+        if streamed:
+            self._close_stream(index)
+        else:
+            self._post_prefix_attributes.pop(index)
+        return streamed
 
     def _prepare_copy_slab(
         self,
@@ -1319,6 +1626,8 @@ class OutputDataset(Dataset, NeedDevice):
         self._accum_device.clear()
         self._reduce_device.clear()
         self._pin_buffer = None
+        for revision in (self.revisions or {}).values():  # the restart writes them again
+            revision.writes = revision.support = None
 
     def discard(self, index: int) -> None:
         """Drop a case set aside before its last patch: its accumulation, and the streamed entry it
@@ -1505,8 +1814,12 @@ class OutputDataset(Dataset, NeedDevice):
         return None
 
     @_records_oom
-    def get_output(self, index: int, number_of_channels_per_model: list[int], dataset: DatasetIter) -> torch.Tensor:
+    def get_output(
+        self, index: int, number_of_channels_per_model: list[int], dataset: DatasetIter
+    ) -> torch.Tensor | None:
+        """The case's written image, or ``None`` where it was written by parts: a session's boxes, a way back's blocks."""
         accumulators = self.output_layer_accumulator[index]
+        rank = len(accumulators[0].shape)
 
         def copies() -> Iterator[torch.Tensor]:
             for index_augmentation in list(accumulators):
@@ -1534,6 +1847,11 @@ class OutputDataset(Dataset, NeedDevice):
         for transform in after_reduction:
             result = transform(self.names[index], result, self.attributes[index][0][0])
 
+        spatial = [int(extent) for extent in result.shape[result.dim() - rank :]]  # the accumulator's grid
+        if self.revisions is not None and self._finalize_region(index, result, dataset, spatial):
+            return None
+        if self._stream_way_back(index, result, dataset, spatial):
+            return None
         for transform in self._inverses(dataset, patch=False):
             result = transform.inverse(self.names[index], result, self.attributes[index][0][0])
 
@@ -1560,6 +1878,7 @@ class OutputLayerDataset(OutputDataset):
         patch_combine: str | None = None,
         reduction: str = "Mean",
         attributes: list[str] | None = None,
+        state: bool = False,
     ) -> None:
         super().__init__(
             dataset_filename=dataset_filename,
@@ -1570,6 +1889,7 @@ class OutputLayerDataset(OutputDataset):
             patch_combine=patch_combine,
             reduction=reduction,
             attributes=attributes,
+            state=state,
         )
         self._streaming_enabled = False
 

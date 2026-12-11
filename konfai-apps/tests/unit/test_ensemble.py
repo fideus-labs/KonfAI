@@ -27,6 +27,7 @@ sitk = pytest.importorskip("SimpleITK")
 
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE  # noqa: E402
 from konfai.utils.dataset import Dataset  # noqa: E402
+from konfai.utils.errors import CaseReadError  # noqa: E402
 from konfai_apps import ensemble  # noqa: E402
 from konfai_apps.errors import AppRepositoryError  # noqa: E402
 
@@ -174,12 +175,42 @@ def test_the_checkpoints_an_app_runs_by_default_are_members(tmp_path: Path) -> N
             if uncertainty:
                 _image(np.moveaxis(members[self.name], 0, -1), case / "InferenceStack.mha", vector=True)
 
-    ensemble.infer_references(["A", "B"], App, tmp_path / "out", "Median", False, lambda reference: None)
+    _image(np.zeros((4, 3, 3), np.float32), tmp_path / "ct.mha")
+    out = tmp_path / "out"
+    ensemble.infer_references(["A", "B"], App, out, "Median", False, lambda _: None, inputs=[[tmp_path / "ct.mha"]])
 
-    output = sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "out" / "Output" / "P000" / "Output.mha")))
+    output = sitk.GetArrayFromImage(sitk.ReadImage(str(out / "Output" / "P000" / "Output.mha")))
     np.testing.assert_allclose(output, np.median(np.concatenate(list(members.values())), 0), atol=1e-6)
-    record = json.loads((tmp_path / "out" / "konfai-run.json").read_text(encoding="utf-8"))
-    assert record["members"] == ["A [1/2]", "A [2/2]", "B [1/2]", "B [2/2]"]
+    journal = [json.loads(line) for line in (out / "konfai-session.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert journal[0]["data"]["members"] == ["A [1/2]", "A [2/2]", "B [1/2]", "B [2/2]"]
+    assert [entry["type"] for entry in journal[1:]] == ["Image", "Object", "Prediction", "Image"]
+    assert journal[3]["data"]["outputs"]["Output"]["path"] == "Output/P000/Output.mha"
+
+
+def test_a_case_a_member_sets_aside_is_left_out_and_named_once_the_others_are_combined(tmp_path: Path) -> None:
+    """Two members over two cases, the second set aside by one of them: the first is combined and written, the second
+    left out of every member's combination, and the run then refused naming it."""
+
+    class App:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def infer(self, output: Path, **_: object) -> None:
+            for case in ("P000",) if self.name == "B" else ("P000", "P001"):
+                _image(
+                    np.full((4, 3, 3), 1.0 if self.name == "A" else 3.0, np.float32),
+                    output / "App/Output" / case / "Output.mha",
+                )
+            if self.name == "B":
+                raise CaseReadError.of_prediction(["P001"], 2)
+
+    inputs = [_image(np.zeros((4, 3, 3), np.float32), tmp_path / f"{name}.mha") for name in ("a", "b")]
+    out = tmp_path / "out"
+    with pytest.raises(CaseReadError, match="have no prediction: P001"):
+        ensemble.infer_references(["A", "B"], App, out, "Mean", False, lambda _: None, inputs=[inputs])
+
+    assert [path.parent.name for path in out.rglob("Output.mha")] == ["P000"]
+    np.testing.assert_allclose(sitk.GetArrayFromImage(sitk.ReadImage(str(out / "Output/P000/Output.mha"))), 2.0)
 
 
 def test_a_dicom_output_s_stack_is_a_metaimage() -> None:

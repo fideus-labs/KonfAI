@@ -35,6 +35,7 @@ from konfai.metric.measure.base import (
     MaskedLoss,
     _require_optional,
 )
+from konfai.utils.dataset.memory_file import bounding
 from konfai.utils.errors import MeasureError
 
 #: Per-label sums of one (output, reference) pair, what every Dice is computed from and the state a
@@ -464,7 +465,7 @@ def _surface_distances(
     nearest contour voxel's (SimpleITK's Maurer map, in physical spacing). Each label is cropped to the bounding
     box of the two maps' label and padded with one voxel of background: the grid's border is a surface too (as
     MedPy and DeepMind's surface-distance count it), and every contour lies inside the crop, so the distances are
-    exact.
+    exact. The boxes of a map's labels are found in one pass over it: a label is never looked for in the whole map.
     """
     global _LAST_SURFACES
     key = (tuple(labels) if labels is not None else None, tuple(spacing))
@@ -474,9 +475,25 @@ def _surface_distances(
     sitk = _require_optional("SimpleITK", criterion="HD95, ASSD and SurfaceDice", extra="itk")
     predicted = output[0, 0].detach().cpu().numpy()
     reference = target[0, 0].detach().cpu().numpy()
-    if labels is None:
-        labels = [int(label) for label in np.unique(reference) if label != 0]
     xyz_spacing = [float(value) for value in spacing][: predicted.ndim]
+
+    def boxes(labels_map: np.ndarray) -> dict[int, tuple[slice, ...]]:
+        if labels_map.dtype.kind not in "iu":
+            labels_map = labels_map.astype(np.int64)
+        shape = sitk.LabelShapeStatisticsImageFilter()
+        shape.ComputePerimeterOff()
+        shape.Execute(sitk.GetImageFromArray(labels_map))
+        rank = labels_map.ndim
+        found = {}
+        for label in shape.GetLabels():  # signed: a uint64 label past 2**63 comes back negative
+            box = shape.GetBoundingBox(label)  # the first index then the size, x first
+            key = int(label) % 2**64 if labels_map.dtype == np.uint64 else int(label)
+            found[key] = tuple(slice(box[axis], box[axis] + box[rank + axis]) for axis in reversed(range(rank)))
+        return found
+
+    predicted_boxes, reference_boxes = boxes(predicted), boxes(reference)
+    if labels is None:
+        labels = sorted(reference_boxes)
 
     def contour(mask: np.ndarray) -> tuple[Any, np.ndarray]:
         image = sitk.GetImageFromArray(mask.astype(np.uint8))
@@ -491,16 +508,23 @@ def _surface_distances(
         return np.abs(sitk.GetArrayFromImage(distances))
 
     distances: dict[int, tuple[np.ndarray, np.ndarray] | None] = {}
+    whole = tuple(slice(0, extent) for extent in predicted.shape)
     for label in labels:
-        a, b = predicted == label, reference == label
+        # The background asked as a label has no box of its own: it is looked for in the whole map.
+        ours, theirs = (held.get(label, None if label else whole) for held in (predicted_boxes, reference_boxes))
+        if theirs is None:
+            continue
+        if ours is None:
+            distances[label] = None
+            continue
+        box = bounding([ours, theirs])
+        a, b = predicted[box] == label, reference[box] == label
         if not b.any():
             continue
         if not a.any():
             distances[label] = None
             continue
-        union = np.argwhere(a | b)
-        box = tuple(slice(int(low), int(high) + 1) for low, high in zip(union.min(0), union.max(0), strict=True))
-        (edge_a, voxels_a), (edge_b, voxels_b) = contour(np.pad(a[box], 1)), contour(np.pad(b[box], 1))
+        (edge_a, voxels_a), (edge_b, voxels_b) = contour(np.pad(a, 1)), contour(np.pad(b, 1))
         distances[label] = (distance_to(edge_b)[voxels_a], distance_to(edge_a)[voxels_b])
     diagonal = float(np.linalg.norm(np.array(predicted.shape[::-1]) * np.array(xyz_spacing)))
     _LAST_SURFACES = (weakref.ref(output), weakref.ref(target), key, (distances, diagonal))

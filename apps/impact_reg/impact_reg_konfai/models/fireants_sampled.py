@@ -99,26 +99,46 @@ def _box_coordinates(low: Sequence[int], high: Sequence[int], shape: Sequence[in
     return F.affine_grid(theta, (1, 1, *(b - a for a, b in zip(low, high, strict=True))), align_corners=True)
 
 
-def _held_voxels(level: RegionSource, masked: bool) -> int:
-    """The voxels of ``level`` its points are drawn from: those its mask (the last channel) keeps, when masked."""
+def _held_voxels(level: RegionSource, masked: bool, listed: bool = False) -> tuple[int, torch.Tensor | None]:
+    """The voxels of ``level`` its points are drawn from, those its mask (the last channel) keeps when masked: how
+    many, and with ``listed`` their flat indices while they number _TOGETHER at most (None past that)."""
+    total = math.prod(level.shape)
     if not masked:
-        return math.prod(level.shape)
+        return total, torch.arange(total) if listed and total <= _TOGETHER else None
     # Every channel is read, and feature volumes have hundreds: boxes of _TOGETHER values at most, whole trailing axes
     # while they fit, then a band of the next.
     room, box = max(1, _TOGETHER // level.channels), []
     for extent in reversed(level.shape):
         box.insert(0, max(1, min(extent, room)))
         room //= box[0]
-    return sum(int((level.read(start, stop)[0, -1] >= 0.5).sum()) for start, stop in tiles(level.shape, box))
+    strides = torch.tensor([math.prod(level.shape[axis + 1 :]) for axis in range(len(level.shape))])
+    count, found = 0, [] if listed else None
+    for start, stop in tiles(level.shape, box):
+        inside = (level.read(start, stop)[0, -1] >= 0.5).cpu()
+        count += int(inside.sum())
+        if found is not None and count <= _TOGETHER:
+            found.append(((torch.nonzero(inside) + torch.tensor(start)) * strides).sum(-1))
+        else:
+            found = None
+    return count, None if found is None else torch.cat([torch.zeros(0, dtype=torch.long), *found])
 
 
 def _draw(
-    level: RegionSource, count: int, held: int, masked: bool, draws: np.random.Generator, distinct: bool = False
+    level: RegionSource,
+    count: int,
+    held: int,
+    masked: bool,
+    draws: np.random.Generator,
+    distinct: bool = False,
+    listed: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """``count`` voxels of ``level`` drawn uniformly, anew, as flat indices. Masked, of the ``held`` voxels (at least
     one) its mask keeps: voxels drawn over the level and those inside it taken, as elastix's random sampler draws in a
     mask, ``_TOGETHER`` proposals at most a round. ``distinct``: ``count`` different voxels (at most ``held``), a
-    repeat drawn again."""
+    repeat drawn again, or picked among ``listed`` (``_held_voxels``), which proposes none in vain however few the
+    mask holds or however many are asked."""
+    if distinct and listed is not None:
+        return listed[torch.as_tensor(draws.choice(len(listed), size=count, replace=False))]
     total = math.prod(level.shape)
     flats, found = [], 0
     while found < count:
@@ -163,10 +183,13 @@ def _moved_at(flat: torch.Tensor, shape: Sequence[int], moving: RegionSource, ma
 
 def _points_packets(flat: torch.Tensor, fixed: RegionSource, moving: RegionSource, matrix, together: int):
     """A draw of points by packets of ``together``: the moving level where ``matrix`` sends the voxels ``flat`` of
-    the fixed level (``_moved_at``), and the fixed level there."""
+    the fixed level (``_moved_at``), and the fixed level there, ``[1, C, N, 1, ...]``: a packet of the level's rank,
+    which a correlation's window of one voxel reads too."""
+    spatial = (1,) * (len(fixed.shape) - 1)
     for start in range(0, len(flat), together):
         piece = flat[start : start + together]
-        yield _moved_at(piece, fixed.shape, moving, matrix), fixed.points(piece), None
+        moved, target = _moved_at(piece, fixed.shape, moving, matrix), fixed.points(piece)
+        yield moved.reshape(*moved.shape, *spatial), target.reshape(*target.shape, *spatial), None
 
 
 #: The voxels a packet of boxes holds at most, unless told: what is scored at once, then forgotten.
@@ -493,7 +516,7 @@ class SampledLinearMixin:
                 self.loss_fn.reduction = "none"  # the loss at each voxel: its mean is taken here, over the packets
             # A box and its halo are in voxels of the level: the coarse levels fit in a few boxes, read whole.
             boxes = tiles(fixed_shape, self._box)
-            held = 0 if self._points is None else _held_voxels(fixed_level, masked)
+            held = 0 if self._points is None else _held_voxels(fixed_level, masked)[0]
             whole = self._points is None or self._points >= held  # FireANTs' iteration, its step and its stop
             self._histogram = None  # the level's joint histogram, as the draws of a mutual information tell it
             rates = [group["lr"] for group in self.optimizer.param_groups]
@@ -1221,12 +1244,8 @@ def sampled_deformable_class():
             # What the two halves of a step read around a voxel: the loss and the smoothing of its gradient; then the
             # smoothing of the warp, and for the composition how far a step moves a voxel, half the rate in voxels at
             # most (``_step``).
-            # A Jacobian IMPACT loss runs its networks on the boxes: they start, and end as far from the level's end,
-            # on a whole number of the networks' stride, so that a strided layer meets the whole level's cells.
-            stride = getattr(custom_loss, "stride", None)
-            self._stride = int(stride(device)) if callable(stride) else 1
-            self._box = max(self._stride, self._box - self._box % self._stride)
-            self._halo = -(-(int(loss_halo) + grad_tail) // self._stride) * self._stride
+            self._reach = int(loss_halo) + grad_tail
+            self._align(custom_loss)
             self._step_halo = warp_tail + max(1, math.ceil(float(optimizer_lr) / 2))
             affine = (
                 torch.eye(self.dims + 1, device=device)
@@ -1319,11 +1338,23 @@ def sampled_deformable_class():
                 return moved, _sample_region(fixed_level, identity + warps["rev"])
             return moved, fixed_level.read(low, high)
 
+        def _align(self, loss) -> None:
+            """A Jacobian IMPACT loss runs its networks on the boxes: they start, and end as far from the level's end,
+            on a whole number of the networks' stride, so that a strided layer meets the whole level's cells. The
+            stride is the loss's share's: set again when ``samples`` changes it."""
+            stride = getattr(loss, "stride", None)
+            self._stride = int(stride(self.device)) if callable(stride) else 1
+            self._box = max(self._stride, self._box - self._box % self._stride)
+            self._halo = -(-self._reach // self._stride) * self._stride
+
         def _boxes(self, boxes, grid, levels):
             """Each of ``boxes`` read with the loss's halo, at the warps as they are: the two images the loss compares
             over it, and ones on the box's own voxels."""
             for tile in boxes:
                 low, high, core = self._region(tile, grid, self._halo)
+                drawn = self._drawn_in(low, high)
+                if drawn is not None and not bool(drawn[(slice(None), slice(None), *core)].any()):
+                    continue  # the draw owns no voxel of it: nothing to add, nothing to read
                 self._place(low, high, grid)
                 warps = {name: warp.read("warp", low, high) for name, warp in self._warps.items()}
                 identity = _box_coordinates(low, high, grid, self.device, self.dtype)
@@ -1331,7 +1362,6 @@ def sampled_deformable_class():
                     moved, target = self._warped(low, high, identity, levels, warps)
                 region = torch.zeros((1, 1, *moved.shape[2:]), device=moved.device, dtype=moved.dtype)
                 region[(slice(None), slice(None), *core)] = 1
-                drawn = self._drawn_in(low, high)
                 yield moved, target, region if drawn is None else region * drawn
 
         def _drawn_in(self, low, high) -> torch.Tensor | None:
@@ -1569,12 +1599,15 @@ def sampled_deformable_class():
                 # SyN warps its fixed side too, its mask with it: its points are drawn over the grid, where the
                 # masked metric then weighs them; greedy's fixed mask stays where it is.
                 drawn_in_mask = masks and not self._symmetric
-                held = math.prod(grid) if self._samples is None else _held_voxels(levels[0], drawn_in_mask)
+                held, listed = math.prod(grid), None
+                if self._samples is not None:
+                    held, listed = _held_voxels(levels[0], drawn_in_mask, listed=True)
                 # Fewer samples than the level holds: drawn anew at each iteration, by this stage for FireANTs'
                 # metrics, by an IMPACT loss itself, which takes them before it normalises itself on the level.
                 noisy = self._samples is not None and self._samples < held
                 if self._samples is not None and hasattr(self.loss_fn, "sample"):
                     self.loss_fn.sample(min(1.0, self._samples / max(held, 1)))
+                    self._align(self.loss_fn)
                 # An IMPACT loss's level sums (its NCC layers', Jacobian mode's intensities), read over the boxes'
                 # own voxels however many there are: a box read with its halo is more than the level it holds.
                 pools = bool(getattr(self.loss_fn, "pools", False))
@@ -1608,7 +1641,7 @@ def sampled_deformable_class():
                 self._histogram = None  # the level's joint histogram, as the draws of a mutual information tell it
                 for iteration in range(iterations):
                     if drawing:
-                        flat = _draw(levels[0], self._samples, held, drawn_in_mask, self._draws, distinct=True)
+                        flat = _draw(levels[0], self._samples, held, drawn_in_mask, self._draws, True, listed)
                         self._drawn = torch.stack(torch.unravel_index(flat, tuple(grid)), -1).to(self.device)
                     if draw is not None:
                         draw()

@@ -200,7 +200,9 @@ def test_a_feature_level_s_mask_is_counted_by_bounded_boxes():
         return read(start, stop)
 
     source.read = recorded  # type: ignore[method-assign]
-    assert _held_voxels(source, True) == 10 * 60
+    assert _held_voxels(source, True) == (10 * 60, None)
+    count, listed = _held_voxels(source, True, listed=True)
+    assert count == len(listed) == 10 * 60 and bool((level[-1].flatten()[listed] == 1).all())
     assert 64 * 128 * 513 > _TOGETHER >= max(reads)
 
 
@@ -264,7 +266,7 @@ def test_every_box_reproduces_the_whole_image_affine(loss, size):
 def test_the_moving_image_at_drawn_points_is_grid_sample_s(size):
     """A point draw reads the moving image where the matrix sends the fixed one's points, from files: the values and
     the gradient of ``grid_sample`` over the whole image, zero past its edges."""
-    from impact_reg_konfai.models.fireants_sampled import _draw, _moved_at
+    from impact_reg_konfai.models.fireants_sampled import _draw, _held_voxels, _moved_at
 
     fixed, moving = texture(size=size), texture((1.5, -1.0, 0.5), size)
     mask = (fixed > 0.4).astype(np.float32)
@@ -277,6 +279,13 @@ def test_the_moving_image_at_drawn_points_is_grid_sample_s(size):
     for count in (held // 2, held):
         drawn = _draw(level, count, held, True, np.random.default_rng(0), distinct=True)
         assert len(drawn) == len(torch.unique(drawn)) == count and bool((level.points(drawn)[0, 1] == 1).all())
+    # Listed, the mask's voxels are picked among, none proposed in vain: as many as asked, in the mask.
+    _, listed = _held_voxels(level, True, listed=True)
+    proposed = level.points
+    level.points = lambda flat: pytest.fail("a listed draw proposes no voxel")  # type: ignore[method-assign]
+    drawn = _draw(level, held - 1, held, True, np.random.default_rng(0), True, listed)
+    level.points = proposed  # type: ignore[method-assign]
+    assert len(drawn) == len(torch.unique(drawn)) == held - 1 and bool((level.points(drawn)[0, 1] == 1).all())
     assert torch.equal(values[0, 0], torch.from_numpy(fixed).flatten()[flat])
     dims = len(size)
     matrix = torch.eye(dims + 1, dtype=torch.float64)
@@ -370,6 +379,46 @@ def test_more_iterations_bring_drawn_points_to_the_whole_image_run():
     near, nearer = gap(40), gap(640)
     assert near < 0.25
     assert nearer < 0.05 and nearer < near / 2
+
+
+def test_a_draw_reads_only_the_boxes_that_own_its_points(tmp_path):
+    """A level's sums under a draw (a masked metric's, a mutual information's) read the boxes whose own voxels hold a
+    drawn point: one point, one box, whatever the level holds."""
+    fixed, moving = texture(size=SIZE), texture((1.3, -0.8, 0.6), SIZE)
+    sampled = sampled_deformable_class()(
+        [1],
+        [0],
+        HeaderImages(image_of(fixed), 1, "cpu"),
+        HeaderImages(image_of(moving), 1, "cpu"),
+        ArraySource(fixed[None], "cpu"),
+        ArraySource(moving[None], "cpu"),
+        scratch=tmp_path,
+        symmetric=False,
+        loss_type="mse",
+        box=16,
+    )
+    grid = list(SIZE)
+    sampled._set_grid(grid)
+    boxes = tiles(grid, 16)
+    sampled._drawn = torch.tensor([[20, 20, 20]])
+    read = list(sampled._boxes(boxes, grid, sampled._level_sources(1)))
+    sampled.close()
+    assert len(boxes) > 1 and len(read) == 1 and float(read[0][2].sum()) == 1
+
+
+def test_a_drawn_correlation_of_one_voxel_scores_its_points(tmp_path):
+    """A correlation window of one voxel reads no halo: the draw's points reach it as packets of the level's rank,
+    which FireANTs' correlation convolves."""
+    fixed, moving = texture(size=SIZE), texture((1.0, -0.5, 0.5), SIZE)
+    settings = {"scales": [1], "iterations": [2], "loss_type": "cc", "cc_kernel_size": 1, "optimizer": "Adam"}
+    headers = [HeaderImages(image_of(array), 1, "cpu") for array in (fixed, moving)]
+    registration = sampled_rigid_class()(
+        fixed_images=headers[0], moving_images=headers[1], progress_bar=False, **settings
+    )
+    sources = [ArraySource(array[None], "cpu") for array in (fixed, moving)]
+    registration.sample(*sources, box=16, points=2000, seed=0, together=10**9, halo=0)
+    registration.optimize()
+    assert torch.isfinite(registration.get_rigid_matrix()).all()
 
 
 def test_the_information_of_every_point_is_fireants_loss():
@@ -1641,6 +1690,41 @@ def test_a_jacobian_level_s_normalisation_is_the_whole_level_s_whatever_the_box(
         return loss._factors
 
     assert np.allclose(latched(9), latched(64), rtol=1e-5)
+
+
+def test_samples_that_cover_a_jacobian_level_start_its_boxes_on_the_network_s_stride(tmp_path):
+    """A preset drawing half the voxels starts its boxes anywhere; --samples covering the level scores it whole, where
+    a strided layer meets the level's cells only on boxes that start on its stride."""
+    from impact_reg_konfai.models import fireants as engine
+
+    path = tmp_path / "strided.pt"
+    torch.jit.script(_Strided()).save(str(path))
+    loss = engine.ImpactFeatureLoss(
+        [[engine.ModelSpec(ref=str(path), layers_mask="01", distance="L2")]], "Jacobian", True, 5, 0, 0, False
+    )
+    loss.cores[0].model.fov = [3, 6]  # a local file has no registry entry
+    loss.sample(0.5)
+    fixed, moving = (texture(size=SIZE) for _ in range(2))
+    sampled = sampled_deformable_class()(
+        [1],
+        [0],
+        HeaderImages(image_of(fixed), 1, "cpu"),
+        HeaderImages(image_of(moving), 1, "cpu"),
+        ArraySource(fixed[None], "cpu"),
+        ArraySource(moving[None], "cpu"),
+        scratch=tmp_path,
+        symmetric=False,
+        loss_type="custom",
+        custom_loss=loss,
+        loss_halo=4,
+        box=9,
+        samples=math.prod(SIZE),
+    )
+    assert sampled._stride == 1
+    sampled.optimize()
+    sampled.close()
+    assert sampled._stride == loss.stride("cpu") == 2
+    assert sampled._box % 2 == 0 and sampled._halo % 2 == 0
 
 
 def test_a_level_of_several_jacobian_models_starts_its_boxes_on_all_their_strides(tmp_path):

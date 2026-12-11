@@ -416,18 +416,19 @@ def test_a_store_seed_does_not_reach_the_patch_transforms(streaming_dataset_stub
 
 def test_a_stage_taking_a_recorded_statistic_streams_without_a_seed(streaming_dataset_stub):
     """``Normalize`` and ``Standardize`` take a statistic already in the scope over measuring their own:
-    behind a stage that records it, the streamed route records it there too, so one pass learns that
-    the stage needs no seed."""
-    for chain in (
-        [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True, save_clip_max=True), Normalize()],
-        [Clip(min_value=-50.0, max_value=50.0), Standardize(), Clip(min_value=-1.0, max_value=1.0), Standardize()],
+    behind a stage that records it, the streamed route records it there too, so the stage needs no seed.
+    The stages' declarations say so, and no pass reads the volume for it: only the statistic a stage has
+    to measure on its own input (the first ``Standardize`` behind a ``Clip``) costs one."""
+    for passes, chain in (
+        (0, [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True, save_clip_max=True), Normalize()]),
+        (1, [Clip(min_value=-50.0, max_value=50.0), Standardize(), Clip(min_value=-1.0, max_value=1.0), Standardize()]),
     ):
         stub = streaming_dataset_stub(_volume(20.0))
         case = _case(stub, chain)
         case.warm_stream_statistics([0], apply_augmentations=False)
 
         assert case.stream_refusal(0, False) is None
-        assert stub.full_reads == 1
+        assert stub.full_reads == passes
         assert _same(_patches(case, 0, False), _whole(case, 0, False))
 
 

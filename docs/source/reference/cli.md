@@ -123,7 +123,7 @@ Options shared by `infer`, `eval`, `uncertainty`, `inspect`, `pipeline` and `fin
 | `--host`, `--port`, `--token` | Run on a `konfai-apps-server` instead of locally. |
 | `--https` | Reach that server over HTTPS. |
 | `--ca-cert` | The certificate the server's is checked against, for a self-signed one; implies `--https`. With `--https` alone, `KONFAI_API_CA_CERT` is that certificate. |
-| `-i`, `--inputs` | Input files; repeat the flag for each input group. An OME-Zarr store named by a URI (`s3://bucket/scan.ome.zarr`) is read in place, chunk by chunk, with `konfai[s3]` and the credentials of {doc}`components/storage-backends`. |
+| `-i`, `--inputs` | Input files; repeat the flag for each input group. An OME-Zarr store named by a URI (`s3://bucket/scan.ome.zarr`, `https://host/scan.ome.zarr`) is read in place, chunk by chunk, with `konfai[s3]` and the credentials of {doc}`components/storage-backends`. |
 | `-o`, `--output` | Output directory. |
 | `--gpu` / `--cpu` | The device (one or the other). |
 | `--tmp-dir` | Where intermediate files go. |
@@ -135,7 +135,7 @@ Per command:
 
 | Command | Options |
 | --- | --- |
-| `infer` | `--ensemble` or `--ensemble-models`, `--tta`, `-uncertainty`, `--prediction-file`, `--dense-transforms` |
+| `infer` | `--ensemble` or `--ensemble-models`, `--tta`, `-uncertainty`, `--prediction-file`, `--dense-transforms`, `--session` |
 | `eval` | `--gt` (left out for a measure of the prediction alone), `--mask`, `--evaluation-file` |
 | `uncertainty` | `--uncertainty-file` |
 | `inspect` | `--gt` (the reference, when there is one), `--mask`, `--provider` (who reads; `scout` by default), `--model`, `--base-url`, `--depth`, `--labels` (the labels' names, when not the app's), `--allow-cloud-images` |
@@ -144,6 +144,46 @@ Per command:
 
 `bundle NAME` takes `--out`, `--app-json`, `--config` and `--checkpoint` (none for an app without weights). `download APP [FILES…]` takes
 `--no-force-update`. `publish FOLDER REPO` takes `--private`. Run `--help` on any of them for details.
+
+### A session: the app kept loaded
+
+`konfai-apps infer APP --session -o OUT` keeps the app loaded and takes the events it reads on its standard input,
+one JSON a line. It answers with events too, each a line of its standard output after `konfai-session:`, and
+appends every event it takes, and every prediction it makes, to its journal, `OUT/konfai-session.jsonl`: what the
+client asked and what it got, in order. The schema is `konfai_apps/session.schema.json`.
+
+```json
+{"id": "<UUIDv7>", "type": "Image", "kind": "add", "path": "/images/a", "data": {"uri": "image.mha"}}
+{"id": "<UUIDv7>", "type": "Object", "kind": "add", "path": "/images/a/objects/o",
+ "data": {"inputs": [{"image": "a"}, {"points": [[12.5, -40.2, 88.0]], "kinds": ["positive"]}]}}
+```
+
+- `Session` (written by the session when it starts; sent by the client, a reset), `Image` (add, remove) and
+  `Object` (add, update, remove: every input of the object, in the app's order). An `Object` add or update is
+  answered with a `Prediction` whose `cause` is its id: each output's path, under `OUT/<prediction id>/` where and
+  as `infer` writes it, and its hash.
+- Points are physical, in millimetres, in LPS, in ITK's (x, y, z) order, as a `.fcsv` is read; each `positive`,
+  `negative` or `box` (two opposite corners). A `.fcsv` of such points is taken as its points; another file the
+  client gives (a mask edited by hand, landmarks) is kept under `OUT/inputs/` by the hash of its data.
+- What KonfAI wrote of each run (`Prediction.yml`, `Weights.json`, `Plan.json`) is kept under `OUT/records/`.
+- An event refused changes nothing; an event sent again gets its first answer. A run that fails ends the session:
+  every event but a `Session` is refused until one comes.
+
+It takes `infer`'s `--set`, `--tta`, `--ensemble`, `--prediction-file`, the patch overrides and one `--gpu` (none:
+the CPU). The model is loaded once and an image read once: each prediction costs a prediction. This is what 3D
+Slicer's interactive mode runs. With `--host`, the session is the server's ([sessions](app-server-api.md)), which
+runs the app as it is: these options are refused there. An app
+another needs is kept loaded in a process of its own, its output computed once an image.
+
+`konfai-apps replay OUT/konfai-session.jsonl [--app APP] [--set ...] [-o REPLAY]` sends the journal's events again
+to a new session and compares each prediction with the one of the same `cause`: identical (the same hash), else a
+Dice for a mask or the largest difference for an image. `replay.json` says so, and whether identical results were
+to be expected: the same app revision, KonfAI and device, and a seeded run (`Predictor.manual_seed`). With `--app`
+or `--set`, it replays the same interactions with another app or setting, a benchmark of the two.
+
+A batch `infer` writes the same journal beside its outputs: the app as it ran, then each case as the `Image` of each
+input file, the `Object` of its inputs and the `Prediction` of its outputs (of its refusal, for a case the run set
+aside). `replay` takes it too, each case on its own: one that fails there ends no other.
 
 ### Tuning an app without editing it
 
@@ -159,7 +199,7 @@ Without `#PRESET` it starts from the app's base config.
 `--ensemble-models` and `--tta` members inside it), then every member reduced into `<output>/<output>/<case>/` by the
 operator the apps declare for their checkpoints (`Mean` by default, `Median`, `Vote`). With `-uncertainty` the stack
 of every member is kept beside it as `InferenceStack.<ext>` (the output's form where it keeps the member count:
-MetaImage, NRRD, OME-Zarr; MetaImage otherwise), and `konfai-run.json` names the members in its order. The references
+MetaImage, NRRD, OME-Zarr; MetaImage otherwise), and the journal's Session event names the members in its order. The references
 may be presets of one app or apps of matching outputs, on the same grid. Every member
 writes its field, never a registration's native form (an affine, a B-spline), since it is averaged; a run that
 another averages or composes is told so with `--dense-transforms`, which a remote server's job receives too.
@@ -286,7 +326,6 @@ ONNX export has no subcommand: it is a Python function ({doc}`../usage/python-ap
 | `KONFAI_STREAM_WORTH_THRESHOLD` | The output size above which prediction streams, as a share of the budget (`0` always streams). |
 | `KONFAI_ASYNC_WRITES` | Turns the background writer on or off. |
 | `KONFAI_INLINE_SINGLE_RANK` | `0` runs a single process through the multi-process path, for a host that keeps its own CUDA context. |
-| `KONFAI_KEEP_MODEL` | `1` keeps the last prediction's model loaded in the process, for a session that predicts again with the same config and weights (one correction after another). A kept model is matched on its config, its source and its declared checkpoints: an engine that loads weights of its own, outside `checkpoints`, is not told apart from another with the same code. Keep one app per process. |
 
 Hugging Face's own variables (`HF_TOKEN`, `HF_HUB_OFFLINE`, …) apply to app downloads.
 

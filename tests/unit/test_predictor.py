@@ -71,6 +71,21 @@ def test_async_writer_runs_in_order_and_surfaces_failures() -> None:
     assert done == [1]
 
 
+def test_async_writer_runs_nothing_after_a_failure_it_has_raised() -> None:
+    # A sink's close queued behind its failed block must not run once the failure is raised: it would publish the
+    # entry without that block. The failure is raised once.
+    writer = _AsyncWriter()
+    done: list[int] = []
+    writer.submit(lambda: (_ for _ in ()).throw(PredictorError("destination died")))
+    with pytest.raises(PredictorError, match="destination died"):
+        for _ in range(500):  # until the worker has recorded it
+            writer.submit(lambda: None)
+            time.sleep(0.01)
+    writer.submit(lambda: done.append(1))
+    writer.close()
+    assert done == []
+
+
 def test_concurrent_write_safety_is_declared_per_backend(tmp_path) -> None:
     assert Dataset(f"{tmp_path}/a", "mha").concurrent_write_safe()
     assert not Dataset(f"{tmp_path}/a.h5", "h5").concurrent_write_safe()
@@ -159,9 +174,11 @@ def _configure_blend(output: OutputDataset, patch_size: list[int], overlap: int)
         predict_path=Path("."),
         data_log=None,
         outputs_dataset={"L": output},
-        model_composite=SimpleNamespace(module=SimpleNamespace(get_networks=dict)),
+        model_composite=SimpleNamespace(module=SimpleNamespace(get_networks=dict, modules=tuple)),
         dataloader_prediction=SimpleNamespace(
-            dataset=SimpleNamespace(get_patch_config=lambda: (patch_size, overlap), data_augmentations_list=[]),
+            dataset=SimpleNamespace(
+                data={}, get_patch_config=lambda: (patch_size, overlap), data_augmentations_list=[]
+            ),
             batch_sampler=SimpleNamespace(batch_size=1),
         ),
     )

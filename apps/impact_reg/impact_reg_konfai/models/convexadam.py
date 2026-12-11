@@ -605,16 +605,19 @@ class ConvexAdamEngine:
         depend on the boxes."""
 
         def boxes(side: int, extent: int) -> list[tuple[int, int]]:
-            # The fine stage lays whole control cells, the side rounded to the nearest cell (itk-impact's llround),
-            # each cell pooling ``grid_shrink`` voxels from the first (its UniformPoolWindows), the last box taken to
-            # the image's end; the other stages read the side asked.
-            if stage != "fine":
-                return [(start, min(extent, start + side)) for start in range(0, extent, side)]
+            # itk-impact lays whole cells from the first voxel, the last box taken to the image's end: the fine stage's
+            # pool ``grid_shrink`` voxels (its UniformPoolWindows), a box the side rounded to the nearest cell
+            # (llround); the coarse stage's are ``grid_spacing`` voxels, a box the cells the side holds whole.
             from ..native import cells_along
 
-            shrink, cells = max(1, self._grid_shrink), cells_along(extent, self._grid_shrink)
-            per = max(1, math.floor(side / shrink + 0.5))
-            return [(c * shrink, extent if c + per >= cells else (c + per) * shrink) for c in range(0, cells, per)]
+            if stage == "fine":
+                cell = max(1, self._grid_shrink)
+                per = max(1, math.floor(side / cell + 0.5))
+            else:
+                cell = max(1, self._grid_spacing)
+                per = max(1, side // cell)
+            cells = cells_along(extent, cell)
+            return [(c * cell, extent if c + per >= cells else (c + per) * cell) for c in range(0, cells, per)]
 
         def read(side: int) -> int:
             halo = self.region_halo(stage, side)

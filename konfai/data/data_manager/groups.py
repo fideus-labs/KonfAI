@@ -244,6 +244,20 @@ class Group(dict[str, GroupTransform]):
         super().__init__(groups_dest)
 
 
+class GroupPrediction(Group):
+    """Prediction variant of :class:`Group`: in a prediction session (:class:`konfai.api.PredictionSession`), a case
+    not handed this group reads ``from_output``, that output (or state) of the same case as the session's store holds
+    it, if it holds one: the previous mask an interactive model starts from, without a trip through the client."""
+
+    def __init__(
+        self,
+        groups_dest: dict[str, GroupTransform] = {"default|Labels": GroupTransform()},
+        from_output: str | None = None,
+    ):
+        super().__init__(groups_dest)
+        self.from_output = from_output
+
+
 class GroupMetric(dict[str, GroupTransformMetric]):
     """Metric-oriented variant of :class:`Group` used during evaluation."""
 

@@ -23,6 +23,7 @@ flag, the swept-entry ledger and the sweep-failure reason live on the manager.
 """
 
 import contextlib
+import itertools
 import warnings
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ from konfai.data.patching import (
 from konfai.data.patching.stage import _ReadStagePlan, _stage_name
 from konfai.data.patching.sweep import (
     _PendingSweep,
+    _span_voxels,
     _stage_failures_explained,
     _SweepMember,
 )
@@ -426,6 +428,21 @@ class CaseMaterializer:
         """The bytes a whole-volume fallback of this case holds at its peak: the case, its in-flight
         copy, and the widest stage's own buffers, all sized on the largest intermediate."""
         return int(self.peak_case_bytes() * (FALLBACK_INFLIGHT_FACTOR + self.manager.working_multiple()))
+
+    def load_bytes(self, copies: int) -> int:
+        """What a one-pass reader holds at its peak when it loads the case for itself and ``copies`` test-time copies: the
+        whole-volume pass and its largest intermediate a copy, or, for a chain that reads a part of it, the region it is
+        loaded by (:meth:`DatasetManager.landing`) and what it lands a copy."""
+        landing = self.manager.landing()
+        if landing is None:
+            return self.fallback_working_set_bytes() + copies * self.peak_case_bytes()
+        source, spans = landing
+        channels = itertools.accumulate(
+            source.stages, lambda c, stage: stage.output_channels(c), initial=source.shape[0]
+        )
+        held = [int(c) * _span_voxels(span) for c, span in zip(channels, spans, strict=True)]
+        working = max(held) * (FALLBACK_INFLIGHT_FACTOR + self.manager.working_multiple())
+        return int((working + copies * held[-1]) * CASE_ELEMENT_BYTES)
 
     def reads_its_source_whole(self, a: int = 0, apply_augmentations: bool = False) -> bool | None:
         """Whether a sweep of this case would decode its stored source whole for every region: the

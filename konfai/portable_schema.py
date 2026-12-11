@@ -34,7 +34,7 @@ from typing import Any
 from konfai.data.transform.prompts import KINDS, MAX_RADIUS, ROUNDINGS
 from konfai.data.transform.resample import GRID_RULES, INTERPOLATIONS
 from konfai.data.transform.shape import ORIENTATIONS
-from konfai.export import FLOAT16_BLEND_VERSION, MANIFEST_VERSION
+from konfai.export import FLOAT16_BLEND_VERSION, FORWARD_VERSION, MANIFEST_VERSION
 from konfai.portable import PREDICTION_PROGRAM_VERSION, TRANSFORM_PROGRAM_VERSION
 from konfai.portable_evaluation import EVALUATION_PROGRAM_VERSION
 
@@ -439,8 +439,21 @@ def program_schema() -> dict[str, Any]:
         ),
         "manifest": _object(
             {
-                "konfai_edge_manifest": {"enum": [MANIFEST_VERSION, FLOAT16_BLEND_VERSION]},
+                "konfai_edge_manifest": {"enum": [MANIFEST_VERSION, FLOAT16_BLEND_VERSION, FORWARD_VERSION]},
                 "model": _STRING,
+                # A forward of the app's extension, by the Model's classpath, in place of one graph: the graphs it
+                # calls, by module path, and the value the output it writes a box of is allocated at.
+                # The forward of the app's own: its class, the arguments konfai binds it with, the sub-network each
+                # module path it calls names, the value its output is allocated at.
+                "forward": _object(
+                    {
+                        "class": _STRING,
+                        "params": {"type": "object"},
+                        "graphs": {"type": "object", "additionalProperties": _STRING},
+                        "fill": _NUMBER,
+                    },
+                    ["class", "params", "graphs"],
+                ),
                 "opset": _INTEGER,
                 "output_module": _STRING,
                 "input": _ref("channels"),
@@ -458,8 +471,9 @@ def program_schema() -> dict[str, Any]:
                 ),
                 "reads": _array(_ref("read")),
             },
-            ["konfai_edge_manifest", "model", "opset", "output_module", "input", "output", "patch", "geometry"],
-        ),
+            ["konfai_edge_manifest", "opset", "output_module", "input", "output", "patch", "geometry"],
+        )
+        | {"anyOf": [{"required": ["model"]}, {"required": ["forward"]}]},
         "program_step": {"oneOf": [model_step, *(_step(op, spec, buffers) for op, spec in BODY_OPS.items())]},
         "program": _object(
             {
@@ -575,9 +589,17 @@ def program_schema() -> dict[str, Any]:
                 "checkpoints": {"type": "object", "additionalProperties": _STRING},
                 # The app's extension of KonfAI Edge, a WebAssembly module beside the program.
                 "extension": _STRING,
+                # A session's: each input group a case not handed it reads from the outputs the session keeps.
+                "from_output": {"type": "object", "additionalProperties": _STRING},
                 "outputs": _array(
                     _object(
-                        {"program": _ref("program"), "write": _ref("destination"), "stack": _ref("destination")},
+                        {
+                            "program": _ref("program"),
+                            "write": _ref("destination"),
+                            "stack": _ref("destination"),
+                            # A session keeps it for the case's next run and does not return it.
+                            "state": {"const": True},
+                        },
                         ["program", "write"],
                     )
                 ),

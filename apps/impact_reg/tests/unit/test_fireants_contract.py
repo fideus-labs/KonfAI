@@ -67,9 +67,9 @@ def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -
     paths = []
     for name in ("fixed", "moving"):
         paths.append(tmp_path / f"{name}.mha")
-        sitk.WriteImage(sitk.Cast(_volume(), sitk.sitkFloat32), str(paths[-1]))
-    engine = _engine(
-        deformable_method="greedy",
+        sitk.WriteImage(sitk.Cast(_volume(40), sitk.sitkFloat32), str(paths[-1]))
+    engine = _engine(  # SyN, which registers a pair thin along one axis: the shapes pass but for the draw
+        deformable_method="syn",
         deformable_metric="impact",
         impact_levels=[[fireants.ModelSpec(ref="model.pt", distance="LNCC")]],
     )
@@ -77,11 +77,30 @@ def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -
         engine.check_sampled((40, 40, 40), (40, 40, 40), 64)
     engine.check_sampled((40, 40, 40), (40, 40, 40))  # every voxel, no draw: the LNCC's windows are whole
     # FireANTs lays its levels 32 voxels an axis at least: every voxel of a pair 16 thick is half of its level's.
+    engine.check_sampled((16, 64, 64), (16, 64, 64))
     with pytest.raises(ValueError, match="LNCC"):
         engine.check_sampled((16, 64, 64), (16, 64, 64), 16 * 64 * 64)
     with pytest.raises(ValueError, match="LNCC"):
         engine.register_sampled(*paths, None, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
     assert not (tmp_path / "scratch").exists()
+
+
+def test_a_run_with_a_fixed_mask_checks_its_draw_as_masked(tmp_path, monkeypatch) -> None:
+    # The run's own check, once the twins are written, knows of the fixed mask the case's check before it was told of.
+    paths = []
+    for name in ("fixed", "moving", "mask"):
+        paths.append(tmp_path / f"{name}.mha")
+        sitk.WriteImage(sitk.Cast(_volume(40), sitk.sitkFloat32), str(paths[-1]))
+    seen = []
+
+    def check(self, fixed_shape, moving_shape, samples=None, masked=False):
+        seen.append(masked)
+        raise RuntimeError("checked")
+
+    monkeypatch.setattr(fireants.FireANTsEngine, "check_sampled", check)
+    with pytest.raises(RuntimeError, match="checked"):
+        _engine().register_sampled(*paths, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
+    assert seen == [True]
 
 
 def test_drawn_samples_refuse_an_lncc_only_on_the_levels_they_draw(tmp_path) -> None:
@@ -98,6 +117,11 @@ def test_drawn_samples_refuse_an_lncc_only_on_the_levels_they_draw(tmp_path) -> 
     engine.check_sampled((32, 64, 64), (32, 64, 64), coarse)  # the coarse level whole, the fine one drawing
     with pytest.raises(ValueError, match="LNCC"):
         engine.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1)
+    # Greedy draws in the fixed mask, which may hold fewer voxels than the count: its levels are checked as they start.
+    engine.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1, masked=True)
+    syn = _engine(deformable_method="syn", deformable_metric="impact", **levels)
+    with pytest.raises(ValueError, match="LNCC"):  # SyN draws over the grid, its mask warped with it
+        syn.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1, masked=True)
     loss = fireants.ImpactFeatureLoss([[lncc], [l2]], "Static", False, 5, 0, 0, False)
     for scale, share in ((2, 1.0), (1, 0.5)):
         loss.set_current_scale_and_iterations(scale, 1)

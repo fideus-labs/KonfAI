@@ -242,6 +242,28 @@ Trainer:
     allow_head_resize: true
 ```
 
+## Sub-networks run apart: `graphs`
+
+A model whose forward is more than one graph (a prompted model that encodes the image once, then decodes
+each prompt) names its sub-networks under `graphs`, by module path as in `outputs_criterions`:
+
+```yaml
+Predictor:
+  Model:
+    classpath: model:SamMed3D
+    graphs: [Segmentation:image_encoder, Segmentation:mask_decoder]
+```
+
+KonfAI runs the forward as it is. The portable compiler predicts the first case of its dataset once, in
+memory, and exports each sub-network as the forward called it there, a graph of its own,
+`<model>.<path>.onnx` with the `:` of the path written `.`. Each tensor the call hands it is an input named
+by its place in the call (`0`, `image_embeddings`, `points.0`). An axis the calls handed different sizes
+(the number of clicks so far) is left free; the others keep the size they had. A case holding a single
+prompt never varies that number, so the compile refuses it: give a first case with at least two. The
+forward that calls the graphs is the app's extension's, named by the model's classpath, and the output it
+writes a box of is allocated at the output's `box_fill`. A path that names no module of the model is
+refused with the closest ones, and so is a sub-network the forward never calls.
+
 ## Building blocks
 
 To write your own model, `konfai.network.blocks` provides:

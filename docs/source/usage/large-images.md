@@ -36,9 +36,10 @@ Dataset:
     overlap: 16
 ```
 
-Prediction, evaluation and transform stream by default. With test-time augmentation, prediction reads a case
-whole when that fits `memory_budget`, so its chain runs once for all the copies. Training keeps the dataset in
-memory unless it is larger than `memory_budget`: set a budget below the dataset's size to make training stream too.
+Prediction, evaluation and transform stream by default. With test-time augmentation, prediction loads a case
+once for all the copies when that fits `memory_budget`: the region its chain reads, when a `Crop` lands a window
+of the case, or the case whole. Training keeps the dataset in memory unless it is larger than `memory_budget`: set
+a budget below the dataset's size to make training stream too.
 
 The format decides how cheap a region read is:
 
@@ -182,7 +183,9 @@ A case that cannot stream its output says why, once:
 ```
 
 The reasons: a test-time augmentation that flips the slab axis, a case too small to be worth it, a
-reduction that is not voxel-by-voxel, or a destination format without region writes.
+reduction that is not voxel-by-voxel, or a destination format without region writes. The patches of such a case
+are assembled in memory, on the network's grid; its inverse transforms are still applied and written block by block
+where the stages and the format allow it.
 `KONFAI_STREAMED_WRITES=0` turns streamed writes off, to compare against.
 
 ### Is the result the same?

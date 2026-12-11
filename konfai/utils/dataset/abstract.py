@@ -25,6 +25,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from konfai.utils import uri
+
 try:
     import SimpleITK as sitk
 except ImportError:
@@ -98,6 +100,12 @@ class AbstractFile(ABC):
         return cls(filename, read)
 
     @classmethod
+    def store_exists(cls, root: str) -> bool:
+        """Whether the store at ``root`` is there: a file or a directory, local or remote; the ``:memory`` backend
+        asks the process."""
+        return uri.exists(root)
+
+    @classmethod
     def can_stream(cls, file_format: str, attributes: Attribute) -> bool:
         """Whether this backend can serve incremental region writes for ``file_format``.
 
@@ -121,6 +129,10 @@ class AbstractFile(ABC):
     @abstractmethod
     def file_to_data_slice(self, group: str, name: str, slices: tuple[slice, ...]) -> tuple[np.ndarray, Attribute]:
         pass
+
+    def held_slice(self, group: str, name: str, slices: tuple[slice, ...]) -> tuple[np.ndarray, Attribute]:
+        """``file_to_data_slice`` for a caller that writes nothing into it: a store in memory hands its own array."""
+        return self.file_to_data_slice(group, name, slices)
 
     def bounded_region_reads(self, name: str) -> bool:
         """Whether a region read decodes only the region, or the whole volume behind the scenes.

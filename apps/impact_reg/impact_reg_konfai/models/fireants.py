@@ -1809,9 +1809,9 @@ class FireANTsEngine:
         dvf_np, _ = image_to_data(field)
         return dvf_np
 
-    def check_sampled(self, fixed_shape, moving_shape, samples: int | None = None) -> None:
+    def check_sampled(self, fixed_shape, moving_shape, samples: int | None = None, masked: bool = False) -> None:
         """Refuse what ``register_sampled`` cannot register, from the pair's voxel shapes ((z, y, x)) and the points
-        drawn an iteration alone, before anything is read."""
+        drawn an iteration alone, before anything is read. ``masked``: the case has a fixed mask."""
         _require_fireants()
         # A volume one voxel thick along one axis registers as its plane (``register_sampled``), as on the whole pair.
         plane = len(fixed_shape) == 3 and list(fixed_shape).count(1) == 1
@@ -1824,11 +1824,13 @@ class FireANTsEngine:
             return
         # The deformable levels FireANTs lays, MIN_IMG_SIZE voxels an axis at least: a level draws when the count is
         # under its voxels and is scored whole otherwise. A greedy level drawing in a fixed mask compares the count
-        # with the mask's voxels, which only its read tells: these shapes are the bound.
+        # with the mask's voxels, which only its read tells: such a level is checked as it starts (``sample``).
         shape = [extent for extent in fixed_shape if extent != 1] if plane else list(fixed_shape)
         levels = [math.prod(fireants_level_sizes(shape, scale)) for scale in self._scales]
         whole = [self._voxel_sampling >= 1 if samples is None else samples >= voxels for voxels in levels]
         drawn = [level for level, held in enumerate(whole) if not held]
+        if masked and self._deformable_masked and self._deformable_method == "greedy":
+            drawn = []
         if self._deformable_metric == "impact" and samples is not None and drawn:
             for level in drawn:  # drawn points, no window for an LNCC: refused before any model loads
                 check_models(self._impact_levels[min(level, len(self._impact_levels) - 1)], "FireANTs", dense=False)
@@ -1918,7 +1920,7 @@ class FireANTsEngine:
         )
 
         shape = mmap_image(fixed).array.shape
-        self.check_sampled(shape, mmap_image(moving).array.shape, samples)
+        self.check_sampled(shape, mmap_image(moving).array.shape, samples, masked=fixed_mask is not None)
         if plane is None and len(shape) == 3 and shape.count(1) == 1:
             flat = scratch / "plane_field.mha"
             scratch.mkdir(parents=True, exist_ok=True)

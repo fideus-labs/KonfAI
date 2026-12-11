@@ -18,6 +18,10 @@ Create an `app.json` file with this content:
 }
 ```
 
+An app that declares `outputs` names each one after the `group` its `Prediction.yml` writes, which is the name
+of the file `infer` writes; its `display_name` is the name a viewer shows. An app whose output names another
+group is refused when it loads.
+
 The Apps CLI stages `-i` inputs as `Volume_0`, `Volume_1`, and so on, and `--gt`
 references as `Reference_0`, `Reference_1`. Adapt copies of the prediction and
 evaluation configs to those source names. Keep the destination names that the

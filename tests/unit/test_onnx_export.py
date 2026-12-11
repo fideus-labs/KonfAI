@@ -990,3 +990,107 @@ def test_a_free_graph_is_checked_with_its_normalizations_summed_in_float64():
     stable = _stable_instance_norms(model)
     onnx.checker.check_model(stable)
     assert off(stable) < 1e-3 < kernel
+
+
+class _Decoding(torch.nn.Module):  # a model whose forward calls its decoder, as Model.graphs names it
+    def __init__(self) -> None:
+        super().__init__()
+        self.decoder = _Doubled()
+
+
+class _Doubled(torch.nn.Module):
+    def forward(self, points):
+        return (points[0] if isinstance(points, (list, tuple)) else points) * 2
+
+
+@pytest.mark.parametrize("second", ["float64", "tuple"])
+def test_a_sub_network_called_in_another_dtype_or_container_is_refused_before_its_graph_is_traced(tmp_path, second):
+    # One graph holds one dtype per input and rebuilds one container: a second call of another is refused.
+    from konfai.export import captured_calls, export_graphs
+    from konfai.utils.errors import ConfigError
+
+    model, points = _Decoding(), torch.rand(1, 2, 3)
+    with captured_calls(model, ["decoder"]) as calls:
+        model.decoder([points])
+        model.decoder([points.double()] if second == "float64" else (points,))
+    with pytest.raises(ConfigError, match="with arguments of two forms"):
+        export_graphs(model, calls, tmp_path, "model", "CASE")
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_bundle_s_graphs_are_all_kept_when_one_of_them_is_refused(tmp_path):
+    # A recompiled bundle whose decoder is refused keeps its encoder too: the program names the two together.
+    pytest.importorskip("onnxscript")
+    pytest.importorskip("onnx")
+    from konfai.export import captured_calls, export_graphs
+    from konfai.utils.errors import ConfigError
+
+    model, points = _Decoding(), torch.rand(1, 2, 3)
+    model.encoder = _Doubled()
+    for path in ("encoder", "decoder"):
+        (tmp_path / f"model.{path}.onnx").write_bytes(b"the bundle's own")
+    with captured_calls(model, ["encoder", "decoder"]) as calls:
+        model.encoder(points)
+        model.decoder(points)
+        model.decoder(points.double())
+    with pytest.raises(ConfigError, match="with arguments of two forms"):
+        export_graphs(model, calls, tmp_path, "model", "CASE")
+    assert sorted(file.name for file in tmp_path.iterdir()) == ["model.decoder.onnx", "model.encoder.onnx"]
+    assert {file.read_bytes() for file in tmp_path.iterdir()} == {b"the bundle's own"}
+
+
+def test_a_bundle_s_graphs_are_all_kept_when_a_later_destination_is_refused(tmp_path, monkeypatch):
+    # The decoder's file shared with another path: the encoder's, checked first, is not replaced either.
+    import konfai.export as export
+    from konfai.utils.errors import ConfigError
+
+    monkeypatch.setattr(export, "_write_onnx", lambda module, examples, path, *_, **__: path.write_bytes(b"new"))
+    model, points = _Decoding(), torch.rand(1, 2, 3)
+    model.encoder = _Doubled()
+    (tmp_path / "model.encoder.onnx").write_bytes(b"the bundle's own")
+    (tmp_path / "elsewhere.onnx").write_bytes(b"another file")
+    (tmp_path / "model.decoder.onnx").hardlink_to(tmp_path / "elsewhere.onnx")
+    with export.captured_calls(model, ["encoder", "decoder"]) as calls:
+        model.encoder(points)
+        model.decoder(points)
+    with pytest.raises(ConfigError, match="shared with another path"):
+        export.export_graphs(model, calls, tmp_path, "model", "CASE")
+    assert (tmp_path / "model.encoder.onnx").read_bytes() == b"the bundle's own"
+
+
+def test_a_sub_network_is_traced_on_a_call_whose_free_axes_are_not_of_size_1(tmp_path, monkeypatch):
+    # Torch before 2.8 fixes an axis its example holds at 1: of 1, 2 and 3 points, the graph is traced on 2.
+    import konfai.export as export
+
+    traced: dict = {}
+    monkeypatch.setattr(
+        export,
+        "_write_onnx",
+        lambda module, examples, path, *_, axes, **__: (traced.update(shapes=examples, axes=axes), path.touch()),
+    )
+    model = _Decoding()
+    with export.captured_calls(model, ["decoder"]) as calls:
+        for n in (1, 2, 3):
+            model.decoder(torch.rand(1, n, 3))
+    export.export_graphs(model, calls, tmp_path, "model", "CASE")
+    assert [tuple(example.shape) for example in traced["shapes"]] == [(1, 2, 3)] and list(traced["axes"][0]) == [1]
+
+
+def test_a_sub_network_s_graph_keeps_its_free_axes_or_is_refused_before_it_is_written(tmp_path):
+    # No call is of size other than 1 on both free axes: torch from 2.8 keeps them free, an older one fixes one.
+    pytest.importorskip("onnxscript")
+    onnx = pytest.importorskip("onnx")
+    from konfai.export import captured_calls, export_graphs
+    from konfai.utils.errors import ConfigError
+
+    model = _Decoding()
+    with captured_calls(model, ["decoder"]) as calls:
+        model.decoder(torch.rand(1, 1, 2))
+        model.decoder(torch.rand(1, 2, 1))
+    try:
+        export_graphs(model, calls, tmp_path, "model", "CASE")
+    except ConfigError as error:
+        assert "fixes '0' axis" in str(error) and not list(tmp_path.iterdir())
+    else:
+        (handed,) = onnx.load(tmp_path / "model.decoder.onnx").graph.input
+        assert [dim.HasField("dim_param") for dim in handed.type.tensor_type.shape.dim] == [False, True, True]

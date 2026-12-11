@@ -198,7 +198,7 @@ def test_an_entry_unreadable_only_under_the_host_limit_is_the_budgets_failure(
     assert len(limits) == 2 and limits[0] < limits[1] != resource.RLIM_INFINITY
 
 
-@pytest.mark.parametrize("file_format", ["mha", "h5", "omezarr", "itktransform"])
+@pytest.mark.parametrize("file_format", ["mha", "h5", "omezarr", "itktransform", "memory"])
 def test_a_region_read_records_the_regions_own_geometry(tmp_path: "Path", file_format: str) -> None:
     """Every backend hands a region back with the origin of its first sample, and the spacing a step
     scales, whatever route it serves the region by."""
@@ -224,3 +224,243 @@ def test_a_region_read_records_the_regions_own_geometry(tmp_path: "Path", file_f
     np.testing.assert_array_equal(data, volume[stepped])
     np.testing.assert_allclose(record.get_np_array("Origin"), [11.0, 22.0, 30.0])
     np.testing.assert_allclose(record.get_np_array("Spacing"), [1.0, 2.0, 6.0])
+
+
+def test_a_memory_store_reads_as_its_files_would_and_hands_copies(tmp_path: "Path") -> None:
+    """``:memory``: the entries a caller puts are the dataset's cases, a point set reads as a fiducial file does, and a
+    read is a copy, so a stage writing into what it is handed leaves the entry for the next prediction."""
+    import json
+
+    import numpy as np
+    from konfai.utils.dataset import Dataset
+    from konfai.utils.dataset.landmarks import read_landmarks, write_landmarks
+    from konfai.utils.dataset.memory_file import drop, points_entry, put, take
+
+    store = str(tmp_path / "session")
+    volume = np.arange(2 * 3 * 4, dtype=np.float32).reshape(1, 2, 3, 4)
+    put(store, "Volume_0", "P000", volume)
+    points, kinds = np.array([[1.25, -2.5, 3.0], [0.1, 0.2, 0.3]]), ["positive", "box"]
+    put(store, "Volume_1", "P000", *points_entry(points, kinds))
+    dataset = Dataset(store, "memory")
+    assert dataset.get_names("Volume_0") == ["P000"] and dataset.is_dataset_exist("Volume_1", "P000")
+    assert not dataset.is_dataset_exist("Volume_1", "P001") and dataset.is_dataset_exist("*", "P000")
+    np.testing.assert_array_equal(dataset.read_data("Volume_*", "P000")[0], volume)  # the first group it matches
+
+    write_landmarks(points, tmp_path / "points.fcsv", kinds)
+    read, labels = read_landmarks(tmp_path / "points.fcsv")
+    held, attributes = dataset.read_data("Volume_1", "P000")
+    np.testing.assert_array_equal(held, read)
+    assert json.loads(attributes["Labels"]) == labels
+
+    data, _ = dataset.read_data("Volume_0", "P000")
+    data += 1
+    np.testing.assert_array_equal(take(store, "Volume_0", "P000")[0], volume)
+
+    Dataset(store, "memory").write("Segmentation", "P000", volume * 2, _)
+    np.testing.assert_array_equal(take(store, "Segmentation", "P000")[0], volume * 2)
+    import SimpleITK as sitk
+
+    moved = sitk.TranslationTransform(3, (1.0, -2.0, 0.5))
+    Dataset(store, "memory").write("Transform", "P000", moved)
+    point = (3.0, 4.0, 5.0)
+    read = Dataset(store, "memory").read_transform("Transform", "P000")
+    np.testing.assert_allclose(read.TransformPoint(point), moved.TransformPoint(point))
+    drop(store + "/")  # named as a Dataset root spells it
+    assert not Dataset(store, "memory").exists_on_disk()
+
+
+def test_a_memory_store_owns_what_it_is_handed_and_refuses_a_case_name_with_a_slash(tmp_path: "Path") -> None:
+    """``put`` copies, a written view is copied, ``held`` hands its own attributes: what a caller does after leaves the
+    store as it was; and a case's name is one part of ``group/name``."""
+    import numpy as np
+    import pytest
+    from konfai.utils.dataset import Attribute, Dataset
+    from konfai.utils.dataset.memory_file import drop, held, put, take
+
+    store = str(tmp_path / "session")
+    volume = np.zeros((1, 2, 3, 4), np.float32)
+    put(store, "Volume_0", "P000", volume, Attribute({"Spacing": [1.0, 1.0, 1.0]}))
+    volume += 1
+    written = np.zeros((1, 4, 3, 2), np.float32)
+    Dataset(store + "/", "memory").write("Segmentation", "P000", written.transpose(0, 3, 2, 1))
+    written += 1
+    assert take(store, "Volume_0", "P000")[0].max() == 0 and take(store, "Segmentation", "P000")[0].max() == 0
+    held(store)["Volume_0/P000"][1]["Spacing"] = [2.0, 2.0, 2.0]
+    np.testing.assert_array_equal(take(store, "Volume_0", "P000")[1].get_np_array("Spacing"), [1.0, 1.0, 1.0])
+    with pytest.raises(ValueError, match="case name"):
+        put(store, "Volume_0", "a/b", volume)
+    drop(store)
+
+
+# ---------------------------------------------------------------- a store that changes by revisions
+
+
+def _model_apply(model: dict, write: tuple) -> None:
+    """What a write does, on plain arrays: the oracle a RevisedStore is held to."""
+    import numpy as np
+
+    group, name, box, values, attributes = write
+    key = f"{group}/{name}"
+    if box is None:
+        model.pop(key, None)
+        if values is not None:
+            model[key] = (np.array(values), dict(attributes or {}))
+    else:
+        model[key][0][(..., *box)] = values
+
+
+def _snapshot(model: dict) -> dict:
+    return {key: (values.copy(), dict(attributes)) for key, (values, attributes) in model.items()}
+
+
+def _assert_holds(store: str, model: dict) -> None:
+    import numpy as np
+    from konfai.utils.dataset.memory_file import held
+
+    entries = held(store)
+    assert sorted(entries) == sorted(model)
+    for key, (values, attributes) in model.items():
+        assert entries[key][0].dtype == values.dtype, key
+        np.testing.assert_array_equal(entries[key][0], values, err_msg=key)
+        assert dict(entries[key][1]) == attributes, key
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_revised_store_holds_each_revision_and_writes_any_one_back(seed: int) -> None:
+    """Revisions of a few writes each (a box in place, a whole entry of another shape or type, a removal), against
+    plain arrays: after each commit the store reads dense as its revision; ``since`` names, for every entry changed
+    after a revision, the whole entry or boxes holding every changed voxel; ``revert`` writes any revision back, a
+    revert reverted too. An array handed read-only, or given back by the history, is never written: a box written
+    over it goes into a copy."""
+    import numpy as np
+    from konfai.utils.dataset import Attribute
+    from konfai.utils.dataset.memory_file import RevisedStore, drop
+
+    rng = np.random.default_rng(seed)
+    store = RevisedStore(f"/revised-{seed}", history_bytes=1 << 30)
+    model: dict = {}
+    revisions = [{}]
+    read_only: list[tuple[np.ndarray, np.ndarray]] = []
+    for _ in range(25):
+        writes = []
+        for _ in range(int(rng.integers(1, 4))):
+            name = str(rng.choice(["A", "B", "C"]))
+            key = f"Out/{name}"
+            kind = int(rng.integers(3)) if key in model else 0
+            if kind == 0:
+                shape = (int(rng.integers(1, 3)), *(int(n) for n in rng.integers(2, 7, 3)))
+                values = rng.integers(0, 9, shape).astype(rng.choice([np.uint8, np.float32]))
+                if rng.random() < 0.5:
+                    values.flags.writeable = False
+                    read_only.append((values, values.copy()))
+                write = ("Out", name, None, values, Attribute({"Spacing": [float(rng.integers(1, 3))] * 3}))
+            elif kind == 1:
+                shape = model[key][0].shape
+                starts = [int(rng.integers(0, n)) for n in shape[1:]]
+                box = tuple(slice(a, int(rng.integers(a, n + 1))) for a, n in zip(starts, shape[1:], strict=True))
+                values = rng.integers(0, 9, (shape[0], *(s.stop - s.start for s in box))).astype(model[key][0].dtype)
+                write = ("Out", name, box, values, None)
+            else:
+                write = ("Out", name, None, None, None)
+            writes.append(write)
+            _model_apply(model, write)
+        assert store.commit(store.revision, writes) == len(revisions)
+        _assert_holds(store.store, model)
+        revisions.append(_snapshot(model))
+
+    for revision, then in enumerate(revisions):
+        changes = store.since(revision)
+        assert changes is not None
+        for key in {*then, *model}:
+            whole = any(f"{group}/{name}" == key and box is None for group, name, box in changes)
+            if (
+                key not in then
+                or key not in model
+                or then[key][0].shape != model[key][0].shape
+                or then[key][1] != model[key][1]
+            ):
+                assert whole, (revision, key)
+                continue
+            covered = np.zeros(model[key][0].shape[1:], bool)
+            for group, name, box in changes:
+                if f"{group}/{name}" == key and box is not None:
+                    covered[box] = True
+            moved = (then[key][0] != model[key][0]).any(0)
+            assert whole or not (moved & ~covered).any(), (revision, key)
+    assert store.since(len(revisions)) is None
+
+    for revision in rng.choice(len(revisions), 8, replace=False):
+        for write in store.revert(int(revision)):
+            if write[3] is not None:
+                read_only.append((write[3], write[3].copy()))
+        model = _snapshot(revisions[revision])
+        _assert_holds(store.store, model)
+        revisions.append(_snapshot(model))
+        # a box over each entry the revert gave back: into a copy, never into the history's arrays
+        writes = []
+        for key, (values, _) in model.items():
+            box = (slice(0, 1),) * (values.ndim - 1)
+            writes.append((*key.split("/"), box, values[(..., *box)] + 1, None))
+        for write in writes:
+            _model_apply(model, write)
+        assert store.commit(store.revision, writes) == len(revisions)
+        _assert_holds(store.store, model)
+        revisions.append(_snapshot(model))
+    for array, copy in read_only:
+        np.testing.assert_array_equal(array, copy)
+    drop(store.store)
+
+
+def test_a_revised_store_commits_all_its_writes_or_none_and_only_on_its_revision() -> None:
+    """A commit whose third write fails, however it fails, leaves every entry as it was, and the store at its
+    revision; what a reader read stays the revision it read; a commit computed on another revision is refused before
+    it writes."""
+    import numpy as np
+    from konfai.utils.dataset.memory_file import RevisedStore, drop, held, take
+    from konfai.utils.errors import DatasetManagerError
+
+    store = RevisedStore("/revised-atomic")
+    first = np.zeros((1, 4, 4, 4), np.uint8)
+    assert store.commit(0, [("Out", "A", None, first, None)]) == 1
+    cube = (slice(0, 2),) * 3
+    for third in [
+        ("Out", "A", cube, np.ones((1, 3, 3, 3), np.uint8), None),  # values that do not fit their box
+        ("Out", "C", cube, np.ones((1, 2, 2, 2), np.uint8), None),  # a box on no entry
+        ("Out", "A", (slice(2, 4),) * 3, np.array(["7"] * 7 + ["x"]).reshape(1, 2, 2, 2), None),  # the last won't cast
+        ("Out", "A", None, object(), None),  # a whole entry that is no array: the entry stays
+        ("Out", "A/B", None, first, None),  # a case name of two parts
+    ]:
+        with pytest.raises((ValueError, KeyError, AttributeError)):
+            store.commit(
+                1, [("Out", "A", cube, np.ones((1, 2, 2, 2), np.uint8), None), ("Out", "B", None, first, None), third]
+            )
+        assert store.revision == 1 and sorted(held(store.store)) == ["Out/A"]
+        np.testing.assert_array_equal(take(store.store, "Out", "A")[0], first)
+    read, _ = store.read("Out", "A")  # what a reader holds: the revision it read, whatever comes after
+    store.commit(1, [("Out", "A", cube, np.ones((1, 2, 2, 2), np.uint8), None)])
+    np.testing.assert_array_equal(read, first)
+    store.revert(1)
+    with pytest.raises(DatasetManagerError, match="revision 0"):
+        store.commit(0, [("Out", "B", None, first, None)])
+    assert store.revision == 3 and sorted(held(store.store)) == ["Out/A"]
+    np.testing.assert_array_equal(take(store.store, "Out", "A")[0], first)
+    drop(store.store)
+
+
+def test_a_revised_store_keeps_the_history_its_budget_holds_and_the_last_revision_always() -> None:
+    """Past its budget the history forgets its oldest revisions: ``since`` answers ``None`` before them and ``revert``
+    refuses them. The last revision stays whatever the budget, and by default the budget is the largest entry."""
+    import numpy as np
+    from konfai.utils.dataset.memory_file import RevisedStore, drop, take
+    from konfai.utils.errors import DatasetManagerError
+
+    for budget, reach in [(128, 3), (0, 4), (None, 4)]:  # each revision replaces 64 bytes, but the first
+        store = RevisedStore("/revised-budget", history_bytes=budget)
+        for value in range(1, 6):
+            store.commit(store.revision, [("Out", "A", None, np.full((1, 4, 4, 4), value, np.uint8), None)])
+        assert store.since(reach - 1) is None and store.since(reach) == [("Out", "A", None)] * (5 - reach)
+        with pytest.raises(DatasetManagerError, match="goes back to revision"):
+            store.revert(reach - 1)
+        store.revert(reach)
+        assert take(store.store, "Out", "A")[0].max() == reach
+        drop(store.store)

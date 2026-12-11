@@ -34,14 +34,17 @@ import math
 
 import numpy as np
 
+from konfai.utils.runtime import map_over_rank_pool
+
 #: The pole of the cubic B-spline prefilter, ``sqrt(3) - 2``, as scipy writes it.
 _POLE = -0.267949192431122706472553658494127633
 #: Voxels scipy pads a ``mode='nearest'`` prefilter with (``_prepad_for_spline_filter``).
 _NPAD = 12
 #: Past this ratio of an axis's spacing to the finest, that coarse axis is resampled apart, by nearest neighbour.
 ANISO_THRESHOLD = 3.0
-#: Output voxels per chunk of the tap sum: the sum is per voxel, so a chunk only bounds the temporaries.
-_CHUNK = 1 << 22
+#: Output voxels per chunk of the tap sum: the sum is per voxel, so a chunk only bounds the temporaries (2 MiB each,
+#: about a core's cache) and the chunks run on the rank's threads.
+_CHUNK = 1 << 18
 #: Voxels a resample through this module writes at once, when it cuts a volume into slabs to spare its float64 copies.
 SLAB_VOXELS = 1 << 24
 #: Voxels a window reads past a cubic B-spline's taps. The prefilter's error at a window's edge falls as ``0.268^n``,
@@ -115,7 +118,8 @@ def _sum_taps(
         taps.append((index, weights))
     out = np.empty(tuple(len(cc) for cc in coordinates))
     rows = max(1, _CHUNK // max(1, math.prod(out.shape[1:])))
-    for first in range(0, out.shape[0], rows):
+
+    def fill(first: int) -> None:
         part = slice(first, first + rows)
         total = np.zeros(out[part].shape)
         for corner in itertools.product(range(order + 1), repeat=source.ndim):
@@ -127,6 +131,8 @@ def _sum_taps(
                     coefficient *= weight.reshape([-1 if a == axis else 1 for a in range(source.ndim)])
             total += coefficient
         out[part] = total
+
+    map_over_rank_pool(fill, range(0, out.shape[0], rows))
     return out
 
 

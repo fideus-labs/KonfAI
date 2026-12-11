@@ -338,12 +338,14 @@ def _mapped_band(path: str, dtype: np.dtype, offset: int, shape: Sequence[int], 
     return np.memmap(path, dtype, "r", offset + start * plane, (*shape[:axis], rows, *shape[axis + 1 :]))
 
 
-def _pixel_block_region(block: _PixelBlock, path: str, normalized: tuple[slice, ...]) -> np.ndarray:
+def _pixel_block_region(block: _PixelBlock, path: str, normalized: tuple[slice, ...], held: bool = False) -> np.ndarray:
     """One region off the raw block, channel-first and in the native byte order: the bytes ITK
     would decode, read through a memmap that touches the region's pages and no other.
 
-    A copy, always: a slab of whole planes is contiguous on the map, and an array that only
-    guaranteed contiguity would be the map's own pages, read-only and unmapped with the map."""
+    A copy: a slab of whole planes is contiguous on the map, and an array that only guaranteed
+    contiguity would be the map's own pages, read-only. ``held`` hands those pages, for a caller
+    that writes nothing into them: they are read as they are touched, and the kernel takes them
+    back when memory is short."""
     if block.interleaved:
         # MetaIO's channel axis is the fastest, so the block is spatial-first.
         shape, index = [*block.shape[1:], block.shape[0]], [*normalized[1:], normalized[0]]
@@ -355,6 +357,8 @@ def _pixel_block_region(block: _PixelBlock, path: str, normalized: tuple[slice, 
     region = mapped[(*index[:axis], slice(None, None, index[axis].step), *index[axis + 1 :])]
     if block.interleaved:
         region = np.moveaxis(region, -1, 0)
+    if held and block.dtype.isnative and region.flags.aligned:  # a header of any length may leave the data askew
+        return region
     return np.array(region, dtype=block.dtype.newbyteorder("="), order="C")
 
 

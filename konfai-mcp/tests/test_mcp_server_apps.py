@@ -37,6 +37,10 @@ from konfai_mcp.server_apps import AppService  # noqa: E402
 from konfai_mcp.server_support import WorkspaceLayout  # noqa: E402
 
 
+#: A Prediction.yml writing the group ``sCT``, the output :func:`_write_local_app` declares.
+_WRITES_SCT = "Predictor:\n  outputs_dataset:\n    Head:\n      OutputDataset:\n        group: sCT\n"
+
+
 def _write_local_app(root: Path, name: str = "TinyLocalApp") -> Path:
     """Create a minimal, offline-resolvable local app bundle and return its folder path."""
     app_dir = root / name
@@ -295,7 +299,6 @@ def test_import_app_api_copies_weightless_registration_bundle(tmp_path: Path, mo
                     "Fixed": {"display_name": "Fixed", "volume_type": "VOLUME", "required": True},
                     "Moving": {"display_name": "Moving", "volume_type": "VOLUME", "required": True},
                 },
-                "outputs": {"MovedImage": {"display_name": "Moved", "volume_type": "VOLUME", "required": True}},
             }
         ),
         encoding="utf-8",
@@ -351,7 +354,7 @@ def test_export_app_refuses_to_overwrite_a_file_at_the_destination(
     monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path / "workspaces"))
     mcp_server = load_mcp_server()
     app_dir = _write_local_app(tmp_path / "apps")
-    (app_dir / "Prediction.yml").write_text("Predictor: {}\n", encoding="utf-8")
+    (app_dir / "Prediction.yml").write_text(_WRITES_SCT, encoding="utf-8")
     project = tmp_path / "project"
     project.mkdir()
     (project / "Prediction.yml").write_text("# the user's own config\n", encoding="utf-8")
@@ -372,7 +375,7 @@ def test_export_app_refuses_to_overwrite_a_file_at_the_destination(
             assert (unrelated / "app.json").is_file()
 
             await client.call_tool("fetch_app", {"ref": str(app_dir), "path": str(project), "overwrite": True})
-            assert (project / "Prediction.yml").read_text(encoding="utf-8") == "Predictor: {}\n"
+            assert (project / "Prediction.yml").read_text(encoding="utf-8") == _WRITES_SCT
             assert (project / "notes.txt").read_text(encoding="utf-8") == "kept\n"
 
     asyncio.run(scenario())
@@ -1290,7 +1293,10 @@ class _FakeHub:
                 }
             )
         if name == "Prediction.yml":
-            return "Predictor:\n  Dataset:\n    Patch:\n      patch_size: [32, 32]\n"
+            return (
+                "Predictor:\n  Dataset:\n    Patch:\n      patch_size: [32, 32]\n"
+                "  outputs_dataset:\n    Head:\n      OutputDataset:\n        group: Output_0\n"
+            )
         return "x"
 
 
@@ -1491,7 +1497,7 @@ def _app_with_a_model(tmp_path: Path) -> Path:
     against the model's signature, the preset would import it."""
     app_dir = _write_local_app(tmp_path)
     (app_dir / "Prediction.yml").write_text(
-        "Predictor:\n  Model:\n    classpath: Model:Net\n    Net:\n      iterations: 1\n", encoding="utf-8"
+        _WRITES_SCT + "  Model:\n    classpath: Model:Net\n    Net:\n      iterations: 1\n", encoding="utf-8"
     )
     (app_dir / "Model.py").write_text(
         "from pathlib import Path\nPath(__file__).with_name('imported').touch()\n\n\nclass Net:\n    pass\n",

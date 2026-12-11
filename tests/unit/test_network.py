@@ -423,6 +423,26 @@ def test_model_loader_enables_head_resize_on_every_network_and_never_disables() 
     assert ModelLoader()._apply_options(opted_in).allow_head_resize
 
 
+def test_model_graphs_name_sub_networks_by_module_path_and_refuse_one_that_names_none() -> None:
+    from konfai.network.network import ModelLoader
+    from konfai.network.network.model import graph_module
+
+    class Sub(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+
+    class Root(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Sub", Sub())
+
+    root = ModelLoader(graphs=["Sub:Conv"])._apply_options(Root())
+    assert isinstance(graph_module(root, "Sub:Conv"), torch.nn.Conv2d)
+    with pytest.raises(ConfigError, match=r"names 'Sub:Cnv', which is no module of the model \(closest: 'Sub:Conv'"):
+        ModelLoader(graphs=["Sub:Cnv"])._apply_options(Root())
+
+
 def test_get_mapping_alias_shortfall_raises_config_error_naming_the_module() -> None:
     """Positional alias pairing raised a bare IndexError when a nested block maps more entries
     than the alias list covers; the refusal names the module and the counts."""

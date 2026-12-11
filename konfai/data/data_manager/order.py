@@ -93,11 +93,17 @@ class PatchReadOrder:
     def __init__(self, mapping: list[tuple[int, int, int]], batch_size: int) -> None:
         self._mapping = mapping
         self._batch_size = max(1, batch_size)
-        self._order = torch.zeros(len(mapping), dtype=torch.int64).share_memory_()
-        self._epoch = torch.zeros(1, dtype=torch.int64).share_memory_()
+        self._order = torch.zeros(len(mapping), dtype=torch.int64)
+        self._epoch = torch.zeros(1, dtype=torch.int64)
         self._epoch_read = 0
         self._entries: dict[int, list[tuple[int, int]]] = {}
         self._batches_vary = False
+
+    def share(self) -> None:
+        """Put the order where the loader's workers read it, before they are forked. A single process has no one
+        to hand it to, and is spared the shared-memory manager its first shared tensor starts."""
+        self._order.share_memory_()
+        self._epoch.share_memory_()
 
     def batches_vary(self) -> None:
         """The batches will not keep one size (a measured batch grows): a worker cannot tell which

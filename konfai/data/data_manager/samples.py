@@ -136,7 +136,7 @@ def _batch_tensor(items: list[DataItem]) -> torch.Tensor:
     batch travels by STORAGE, and a patch-view's storage is the whole resident case.
     """
     if len(items) == 1 and not items[0].aliases_cache and data.get_worker_info() is None:
-        return items[0].tensor.unsqueeze(0)
+        return items[0].tensor[None]  # still unread where it is ``OnDemand``
     return torch.stack([it.tensor for it in items], dim=0)
 
 
@@ -340,7 +340,7 @@ class DatasetIter(data.Dataset):
                 if manager.warm_stream_statistics(drawn, self.apply_augmentations):
                     read_whole.add(case)
             except Exception as error:
-                if not self._set_aside(case, error):
+                if self.set_aside(case, error) is None:
                     raise
             if self.single_pass:
                 manager.release_case()  # the cohort's twins are never on disk at once
@@ -441,13 +441,12 @@ class DatasetIter(data.Dataset):
         return self._fits_whole[index]
 
     def _whole_case_bytes(self, index: int) -> float:
-        """What a loaded case holds at its peak: each group's whole-volume pass, and every TTA copy it keeps."""
+        """What a loaded case holds at its peak: each group's load, and every TTA copy it keeps."""
         copies = sum(augmentations.nb for augmentations in self.data_augmentations_list)
-        total = 0.0
-        for _group_src, group_dest, _chain in _chains(self.groups_src):
-            engine = CaseMaterializer(self.data[group_dest][index])
-            total += engine.fallback_working_set_bytes() + copies * engine.peak_case_bytes()
-        return total
+        return sum(
+            CaseMaterializer(self.data[group_dest][index]).load_bytes(copies)
+            for _group_src, group_dest, _chain in _chains(self.groups_src)
+        )
 
     def _unload_data(self, index: int) -> None:
         if index in self._index_cache_lookup:
@@ -527,18 +526,18 @@ class DatasetIter(data.Dataset):
     def __len__(self) -> int:
         return len(self.mapping)
 
-    def _set_aside(self, case: int, error: BaseException) -> bool:
+    def set_aside(self, case: int, error: BaseException) -> str | None:
         """Record ``case`` as unreadable when ``error`` is a read error of one of its entries and this
-        loader makes one pass: whether it did. Anything else is the caller's to raise."""
+        loader makes one pass: why it is. Anything else (``None``) is the caller's to raise."""
         if host_out_of_memory(error):  # a read that fails only under the host's budget is the budget's failure
-            return False
+            return None
         cause: BaseException | None = error
         while cause is not None and not isinstance(cause, CaseReadError):
             cause = cause.__cause__
         if cause is None or not self.single_pass:
-            return False
+            return None
         self._unreadable[case] = str(cause.args[0])
-        return True
+        return self._unreadable[case]
 
     def _unreadable_sample(self, x: int, a: int, p: int) -> Sample:
         """The empty item standing in for a patch of the unreadable case ``x``."""
@@ -568,7 +567,7 @@ class DatasetIter(data.Dataset):
             try:
                 return self._sample(index, x, a, p)
             except Exception as error:
-                if not self._set_aside(x, error):
+                if self.set_aside(x, error) is None:
                     raise
                 self._unload_data(x)  # a group read before the failing one holds its volume
         return self._unreadable_sample(x, a, p)
@@ -591,9 +590,13 @@ class DatasetIter(data.Dataset):
 
         for _group_src, group_dest, chain in _chains(self.groups_src):
             dataset = self.data[group_dest][x]
+            tensor = dataset.get_data(p, a, chain.patch_transforms, chain.is_input, self.apply_augmentations)
+            # A copy's values, or a patch's, are not the session's image's: what a network keeps of it is not theirs.
+            if "ImageToken" in dataset.cache_attributes[a] and (a or dataset.get_size(a) > 1):
+                dataset.cache_attributes[a].pop("ImageToken")
             sample[f"{group_dest}"] = DataItem(
                 dataset.name,
-                dataset.get_data(p, a, chain.patch_transforms, chain.is_input, self.apply_augmentations),
+                tensor,
                 dataset.cache_attributes[a],
                 x,
                 a,

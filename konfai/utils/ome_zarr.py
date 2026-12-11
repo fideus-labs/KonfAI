@@ -195,11 +195,11 @@ def _from_ngff_zarr(store_path: str | Path) -> Any:
     ngff_zarr = _require_ngff_zarr()
     if not uri.is_uri(store_path):
         return ngff_zarr.from_ngff_zarr(str(store_path))
-    # Through uri.filesystem, so a missing fsspec backend is a structured DatasetManagerError.
+    # Through uri.filesystem, so a missing fsspec backend is a structured DatasetManagerError. The mapper takes the
+    # whole URI: each filesystem strips its own protocol, and an http(s) one keeps it.
     filesystem = uri.filesystem(store_path)
-    _, target = uri.split_scheme(str(store_path))
     try:
-        return ngff_zarr.from_ngff_zarr(filesystem.get_mapper(target))
+        return ngff_zarr.from_ngff_zarr(filesystem.get_mapper(str(store_path)))
     except ValueError:
         return ngff_zarr.from_ngff_zarr(str(store_path))
 
@@ -783,19 +783,21 @@ def read_ome_zarr_data_slice(
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Read a KonfAI channel-first ``C[Z]YX`` patch from an OME-Zarr store (lazy).
 
-    A displacement store holds its components in RFC-5 order; the channel selection is remapped and
-    the patch flipped back, so every caller receives ITK's (dx, dy, dz).
+    A displacement store holds its components in the order of its spatial axes (RFC-5); the channel
+    selection is mapped onto them and the patch put back in ITK's (dx, dy, dz) for every caller.
     """
     image = _load_image(str(store_path), level)
     dims = [str(axis).lower() for axis in image.dims]
     canonical_shape = _canonical_shape(dims, image.data.shape)
-    flipped = is_displacement_field(store_path)
-    if flipped:
+    stored = None
+    if is_displacement_field(store_path):
         start, stop, step = slices[0].indices(canonical_shape[0])
         components = (start, stop)  # ITK-side, (dx, dy, dz)
         if step != 1:
             raise DatasetManagerError("A displacement store's component axis takes unit-step selections.")
-        slices = (slice(canonical_shape[0] - stop, canonical_shape[0] - start), *slices[1:])
+        spatial = [axis for axis in dims if axis in _SPATIAL]
+        stored = [spatial.index(axis) for axis in _SPATIAL[::-1] if axis in spatial][start:stop]
+        slices = (slice(min(stored, default=0), max(stored, default=-1) + 1), *slices[1:])
     index = _store_index(dims, canonical_shape, slices, timepoint)
     patch = _read_level_window(str(store_path), level, image, index)
     remaining = [axis for axis, selection in zip(dims, index, strict=True) if not isinstance(selection, int)]
@@ -803,9 +805,8 @@ def read_ome_zarr_data_slice(
     patch = np.transpose(patch, [remaining.index(axis) for axis in wanted])
     if "c" not in remaining:
         patch = patch[np.newaxis]
-    elif flipped:
-        # Contiguous, not a reversed view: torch.from_numpy refuses a negative stride.
-        patch = np.ascontiguousarray(patch[::-1])
+    elif stored is not None:
+        patch = patch[[index - min(stored, default=0) for index in stored]]  # a copy, contiguous
         factors = _field_value_factors(image)
         if factors is not None:
             # Into KonfAI's millimetres, as ome_zarr_attributes does for the grid.

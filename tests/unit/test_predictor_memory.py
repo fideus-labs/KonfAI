@@ -737,6 +737,7 @@ def test_a_measured_batch_merges_what_the_loader_prefetched_to_its_size_and_lose
 class _Patches(torch.utils.data.Dataset):
     """``count`` patches of one case, each item its patch index."""
 
+    data: ClassVar[dict[str, list[object]]] = {}
     data_augmentations_list: ClassVar[list[object]] = []
 
     def __init__(self, count: int) -> None:
@@ -785,7 +786,7 @@ def _run_patches(
 
     class Composite:
         def __init__(self) -> None:
-            self.module = module or SimpleNamespace(get_networks=dict, set_state=lambda state: None)
+            self.module = module or SimpleNamespace(get_networks=dict, modules=tuple, set_state=lambda state: None)
 
         def eval(self) -> None:
             pass
@@ -818,6 +819,7 @@ class _ResidentMembers:
     """An ensemble whose other members hold ``resident`` bytes on the device until they are released."""
 
     get_networks = staticmethod(dict)
+    modules = staticmethod(tuple)
     set_state = staticmethod(lambda state: None)
 
     def __init__(self, resident: int) -> None:
@@ -1094,7 +1096,7 @@ def test_an_out_of_memory_restart_finishes_on_the_host_only_after_an_error_in_th
     layer = cast(
         torch.Tensor, SimpleNamespace(device=torch.device("cuda:0"), shape=(2, 4, 4, 4), element_size=lambda: 4)
     )
-    accumulator = cast(Any, SimpleNamespace(footprint_shape=[4, 4, 4]))
+    accumulator = cast(Any, SimpleNamespace(footprint_shape=[4, 4, 4], shape=[4, 4, 4]))
     chunk = torch.zeros(2, 4, 4, 4)
     assert not output_dataset.finish_on_host()  # an error in the forward: nothing recorded
     assert output_dataset._accumulate_device(layer, accumulator).type == "cuda"

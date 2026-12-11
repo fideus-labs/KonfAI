@@ -169,6 +169,14 @@ class _Predictor:
         self.set_aside: dict[int, tuple[str, str]] = {}
 
         self.dataset = cast(DatasetIter, self.dataloader_prediction.dataset)
+        by_parts = any(getattr(module, "reads_on_host", False) for module in self.model_composite.module.modules())
+        # One case a batch, from this process: batches are stacked, pinned and sent as tensors that hold their values.
+        by_parts = by_parts and self.measure_batch_on is None and self.batch == 1
+        by_parts = by_parts and not (dataloader_prediction.num_workers or dataloader_prediction.pin_memory)
+        for managers in self.dataset.data.values():
+            for manager in managers:
+                manager.hands_held = device is not None
+                manager.on_demand = torch.device("cpu" if device is None else device) if by_parts else None
         patch_size, overlap = self.dataset.get_patch_config()
         for output_dataset in self.outputs_dataset.values():
             output_dataset.set_patch_config(
@@ -283,13 +291,16 @@ class _Predictor:
         the number of its patches the batch left out."""
         unreadable = next(iter(batch_sample.values())).unreadable
         for index, name, why in unreadable:
-            if index in self.set_aside:
-                continue
-            self.set_aside[index] = (name, why)
-            warnings.warn(f"Case '{name}' is set aside, the others go on: {why}", KonfAIWarning, stacklevel=2)
-            for output_dataset in self.outputs_dataset.values():
-                output_dataset.discard(index)
+            self._leave_out(index, name, why)
         return len(unreadable)
+
+    def _leave_out(self, index: int, name: str, why: str) -> None:
+        if index in self.set_aside:
+            return
+        self.set_aside[index] = (name, why)
+        warnings.warn(f"Case '{name}' is set aside, the others go on: {why}", KonfAIWarning, stacklevel=2)
+        for output_dataset in self.outputs_dataset.values():
+            output_dataset.discard(index)
 
     def _step(self, batch_sample: BatchSample) -> None:
         """Forward one batch and hand each patch to its writers; while the batch is measured, size it."""
@@ -305,11 +316,19 @@ class _Predictor:
             self._sizes_run.add(patches)
             if self._on_cuda:
                 torch.cuda.empty_cache()
-        with PREDICTION_CLOCK.phase("forward"):
-            outputs = self.model_composite(
-                batch_sample,
-                list(self.outputs_dataset.keys()),
-            )
+        try:
+            with PREDICTION_CLOCK.phase("forward"):
+                outputs = self.model_composite(
+                    batch_sample,
+                    list(self.outputs_dataset.keys()),
+                )
+        except Exception as error:  # a case the network reads by parts, which the loader left unread
+            item = next(iter(batch_sample.values()))
+            index = int(item.x[0])
+            why = self.dataset.set_aside(index, error)
+            if why is None:
+                raise
+            return self._leave_out(index, item.name[0], why)
         self._on_cuda = any(output.is_cuda for _, _, output in outputs)
         if device is not None:
             spent = torch.cuda.max_memory_allocated(device) - before

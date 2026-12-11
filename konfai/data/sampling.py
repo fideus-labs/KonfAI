@@ -135,6 +135,11 @@ def window_index(index: torch.Tensor, n_in: int, region_start: int, window: int)
     return torch.clamp(torch.clamp(index, 0, n_in - 1) - region_start, 0, window - 1)
 
 
+def lerp(low: torch.Tensor, high: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+    """``low + weight * (high - low)`` into ``high``; not torch.lerp, which rounds by a voxel's place in its loop."""
+    return high.sub_(low).mul_(weight).add_(low)
+
+
 def _kernel_weights(offset: torch.Tensor, order: int) -> torch.Tensor:
     """The 1-D B-spline weight at distance ``offset``: ITK's own kernels. Order 1 is the linear hat,
     order 3 ``itkBSplineKernelFunction``'s cubic. Both are non-negative and sum to one over their
@@ -626,10 +631,9 @@ def gather_separable(
         index = base.to(torch.long)
         low = taps(out, array_axis, local(index, array_axis))
         high = taps(out, array_axis, local(index + 1, array_axis))
-        # lerp fuses the three passes `low * (1 - w) + high * w` into one. Exact at w = 0, which is
-        # the only endpoint reachable: w is `x - floor(x)`, so it never reaches 1. Written into the
-        # gathered copy: a third volume would cost more to allocate than the blend to compute.
-        out = low.lerp_(high, share)
+        # Exact at w = 0, the only endpoint reachable: w is `x - floor(x)`, so it never reaches 1.
+        # Written into a gathered copy: a third volume would cost more to allocate than the blend.
+        out = lerp(low, high, share)
     # No float trip for a nearest pick: copies stay in the payload's own dtype the whole way, the
     # rule `gather` already holds. A float32 detour rounds every integer label above 2**24.
     if mode == "cubic":

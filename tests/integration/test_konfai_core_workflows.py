@@ -385,7 +385,7 @@ def test_prediction_sets_aside_an_unreadable_case_and_predicts_the_others(
     streamed: bool,
     ranks: int,
 ) -> None:
-    """One unreadable input among four: the three others are predicted, the run exits 0 naming the
+    """One unreadable input among four: the three others are predicted, the run then fails naming the
     case, and the case has no output at all, so a relaunch predicts it once the file is fixed."""
     experiment_dir, checkpoints = trained_synthesis
     dataset = tmp_path / "Dataset"
@@ -403,7 +403,8 @@ def test_prediction_sets_aside_an_unreadable_case_and_predicts_the_others(
     predictions = tmp_path / "Predictions" / "UNREADABLE" / "Dataset"
     written = sorted(path.parent.name for path in predictions.rglob("sCT.mha"))
 
-    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert "1 of 4 case(s) could not be read and have no prediction: CASE_002." in completed.stderr
     assert written == ["CASE_000", "CASE_001", "CASE_003"]
     assert not list(predictions.glob("CASE_002/*")), "no partial output is left for the case set aside"
     output = _said(completed, tmp_path / "Predictions" / "UNREADABLE")

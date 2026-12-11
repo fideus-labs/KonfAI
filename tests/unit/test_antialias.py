@@ -22,9 +22,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import torch
-from konfai.data.transform import Resample
+from konfai.data.patching import DatasetManager, DatasetPatch
+from konfai.data.transform import Canonical, Resample, antialias
 from konfai.data.transform.antialias import gaussian_filter, gaussian_sigmas
-from konfai.utils.dataset import Attribute
+from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import TransformError
 from oracle_support import assert_same_as_scipy, geometry
 
@@ -104,7 +105,8 @@ def test_a_uint8_triangle_antialiasing_runs_on_the_images_device() -> None:
 
 
 @pytest.mark.parametrize("shape", [(40, 37), (9, 50, 61)])
-def test_a_gaussian_filter_is_scipys(shape) -> None:
+def test_a_gaussian_filter_is_scipys(shape, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(antialias, "_PIECE", 400)  # several pieces an axis
     ndimage = pytest.importorskip("scipy.ndimage")
     volume = np.random.default_rng(2).normal(size=shape).astype(np.float32)
     sigmas = gaussian_sigmas(list(shape), [max(1, n // 3) for n in shape])
@@ -134,9 +136,31 @@ def test_a_gaussian_antialiasing_filters_as_scikit_image_before_the_resample() -
     assert np.allclose(got[0, 1:-1, 1:-1].numpy(), expected[1:-1, 1:-1], atol=1e-6)
 
 
-def test_an_antialiasing_reads_the_whole_volume_and_refuses_what_is_not_its_librarys() -> None:
-    stage = Resample(shape=[8, 8], antialias="gaussian")
-    assert stage.patch_locality(_header(2)).kind.name == "WHOLE_VOLUME"
+@pytest.mark.parametrize("dtype", [np.float32, np.int16])
+def test_a_region_of_a_gaussian_antialiasing_is_the_whole_volumes_read_from_its_surroundings(tmp_path, dtype) -> None:
+    dataset = Dataset(tmp_path / "D", "mha")
+    volume = (np.random.default_rng(5).normal(size=(1, 30, 41, 52)) * 100).astype(dtype)
+    dataset.write("CT", "case", volume, geometry([3.0, -2.0, 5.0], [0.7, 0.8, 2.5]))
+    stages = [Canonical(), Resample(spacing=[2.0, 1.5, 2.0], align="origin", antialias="gaussian", fill="edge")]
+    manager = DatasetManager(0, "CT", "CT", "case", dataset, DatasetPatch([0, 0, 0]), stages, [])
+    header, whole = Attribute(dataset.get_infos("CT", "case")[1]), torch.from_numpy(volume)
+    for stage in (Canonical(), Resample(spacing=[2.0, 1.5, 2.0], align="origin", antialias="gaussian", fill="edge")):
+        whole = stage("case", whole, header)
+    assert manager.shapes[0] == list(whole.shape[1:])
+    reads, read = [], Dataset.read_data_slice
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Dataset, "read_data_slice", lambda *args: (reads.append(args[3]), read(*args))[1])
+        for region in ((slice(0, 4), slice(0, 5), slice(0, 6)), (slice(9, 12), slice(8, 13), slice(7, 11))):
+            assert torch.equal(manager.read_region(region), whole[(slice(None), *region)])
+    assert reads and all(s.stop - s.start < n for part in reads for s, n in zip(part[1:], (30, 41, 52), strict=True))
+
+
+def test_an_antialiasing_that_reads_the_whole_volume_says_so_and_refuses_what_is_not_its_librarys() -> None:
+    for stage in (
+        Resample(shape=[8, 8], antialias="triangle"),
+        Resample(spacing=[2.0, 2.0], interpolation="bspline", antialias="gaussian"),
+    ):
+        assert stage.patch_locality(_header(2)).kind.name == "WHOLE_VOLUME"
     with pytest.raises(TransformError, match="unknown antialias"):
         Resample(shape=[8, 8], antialias="lanczos")
     with pytest.raises(TransformError, match="triangle"):

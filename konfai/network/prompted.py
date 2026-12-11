@@ -37,11 +37,16 @@ annotations (``get_origin``); PEP 563 stringized annotations break binding.
 """
 
 import json
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any
 
 import numpy as np
+import torch
+
+from konfai import cuda_visible_devices
+from konfai.data.patching.budget import CASE_ELEMENT_BYTES
+from konfai.data.transform import Crop, Transform
 
 # The kinds of point every prompted tool knows (any other label is a kind of the app's own, ``Prompts.of``), and the
 # indices of a point on a grid.
@@ -49,25 +54,172 @@ from konfai.data.transform.prompts import BOX, NEGATIVE, POSITIVE, on_grid
 from konfai.network import network
 from konfai.network.external import ExternalNet, ExternalTool
 from konfai.utils.dataset import Attribute, is_an_image
+from konfai.utils.dataset.statistics import _lerp_like_numpy, _quantile_positions
 from konfai.utils.errors import KonfAIError
+from konfai.utils.kept import kept as kept
+from konfai.utils.kept import of_image as of_image
+from konfai.utils.runtime.distributed import runs_inline
+from konfai.utils.runtime.environment import get_device
+from konfai.utils.vram import resident_room
 
 try:
     import SimpleITK as sitk
 except ImportError:
     sitk = None  # type: ignore[assignment]
 
-T = TypeVar("T")
-
-_KEPT: dict[Hashable, Any] = {}
+Passes = Callable[[], Iterator[tuple[int, torch.Tensor]]]
 
 
-def kept(key: Hashable, make: Callable[[], T]) -> T:
-    """What a tool keeps from one prediction to the next, made once under ``key`` (the tool, its weights, its
-    device) and held for the life of the process."""
-    # ponytail: nothing is ever dropped; evict by use when one process serves several prompted apps.
-    if key not in _KEPT:
-        _KEPT[key] = make()
-    return _KEPT[key]
+def fits(nbytes: int, device: torch.device) -> bool:
+    """Whether a tool may hold ``nbytes`` of a case on ``device``: a small share of what a run leaves free there.
+    What does not is kept on the host, where the loader holds the case, and read by parts."""
+    return device.type == "cuda" and nbytes <= resident_room(device) / 4
+
+
+#: The unsigned types torch neither compares nor bounds, each read in the next signed one.
+_WIDE = {torch.uint16: torch.int32, torch.uint32: torch.int64}
+
+
+def slabs(volume: torch.Tensor, device: torch.device, voxels: int = 1 << 24) -> Passes:
+    """A volume the loader holds, (Z, Y, X), as passes over it on ``device``: slabs of whole slices, about ``voxels``
+    each, with the index of their first slice. What a tool folds a fact of the whole image from (a mean, ``box``,
+    ``percentiles``) without holding the image. One that ``fits`` the device is moved there once, for every pass. An
+    unsigned 16 or 32 bit volume is read in the next signed type: torch neither compares nor bounds those two."""
+    wide = _WIDE.get(volume.dtype, volume.dtype)
+    rows = max(1, voxels // max(1, volume.shape[1:].numel()))
+    starts = range(0, volume.shape[0], rows)
+    if fits(volume.numel() * wide.itemsize, device):
+        held = [(start, volume[start : start + rows].to(device, wide)) for start in starts]
+        return lambda: iter(held)
+    return lambda: ((start, volume[start : start + rows].to(device, wide)) for start in starts)
+
+
+def stored(stage: Transform, group: str, name: str) -> Passes:
+    """The image a case stores, its first channel, as passes over its slabs (``slabs``), for a ``stage`` of its chain:
+    what it folds a fact of the whole image from as the chain is planned (``transform_shape``). On the run's GPU where
+    its one rank runs in this process, else on the host."""
+    dataset = stage.dataset_holding(group, name)
+    if dataset is None:
+        raise KonfAIError("Prompted tool", f"No dataset holds the group '{group}' of case '{name}'.")
+    blocks, (shape, _) = dataset.iter_data_blocks(group, name), dataset.get_infos(group, name)
+    device = torch.device(get_device(0) if runs_inline(len(cuda_visible_devices())) else "cpu")
+
+    def passes() -> Iterator[tuple[int, torch.Tensor]]:
+        start = 0
+        for block in blocks():
+            slab = torch.from_numpy(block[0])
+            yield start, slab.to(device, _WIDE.get(slab.dtype, slab.dtype))
+            start += len(slab)
+
+    if fits(CASE_ELEMENT_BYTES * int(np.prod(shape[1:])), device):
+        held = list(passes())
+        return lambda: iter(held)
+    return passes
+
+
+def box(passes: Passes, select: Callable[[torch.Tensor], torch.Tensor]) -> list[slice] | None:
+    """The box of the voxels ``select`` keeps of each slab of ``passes``, a slice per axis; None when it keeps none."""
+    along: list[list[torch.Tensor]] = [[], [], []]
+    for _, slab in passes():
+        chosen = select(slab)
+        rows = chosen.any(2)
+        for axis, hit in enumerate((rows.any(1), rows.any(0), chosen.any(1).any(0))):
+            along[axis].append(hit)
+    hits = [torch.nonzero(torch.cat(along[0]))[:, 0], *(torch.nonzero(torch.stack(a).any(0))[:, 0] for a in along[1:])]
+    return None if not len(hits[0]) else [slice(int(hit[0]), int(hit[-1]) + 1) for hit in hits]
+
+
+def boxed(
+    answer: torch.Tensor | None, at: Sequence[slice] | None, shape: Sequence[int], header: Attribute
+) -> torch.Tensor:
+    """A network's answer as a box of its case and not the case: ``answer`` is what it says of the box ``at`` of the
+    case of ``shape``, and nothing of the rest; with neither it says nothing, and the answer is the case's first
+    voxels, at 0 (two a side where the case has them: a window of one row is put back in one block). The box is
+    recorded on the case, ``header`` (``Crop.ANSWERED``: the last answer's, alone): an output declared with
+    ``box_fill`` puts the answer back in the case, that value around it."""
+    if answer is None or at is None:
+        at = [slice(0, min(2, extent)) for extent in shape]
+        answer = torch.zeros([side.stop for side in at], dtype=torch.uint8)
+    header[Crop.ANSWERED] = np.array(
+        [(side.start, extent - side.stop) for side, extent in zip(at, shape, strict=True)]
+    ).ravel()
+    return answer
+
+
+def _ordered(held: torch.Tensor) -> torch.Tensor:
+    """Integers in the order of ``held``'s values: an integer's own, a float's bits with its sign folded (infinities at
+    the ends)."""
+    if not held.is_floating_point():
+        return held.long()
+    size = held.element_size()
+    bits = held.view({2: torch.int16, 4: torch.int32, 8: torch.int64}[size]).long()
+    return torch.where(bits < 0, -(bits & ((1 << (8 * size - 1)) - 1)), bits)
+
+
+def percentiles(
+    passes: Passes,
+    q: Sequence[float],
+    select: Callable[[torch.Tensor], torch.Tensor] | None = None,
+    dtype: Any = None,
+) -> list[Any]:
+    """``numpy.percentile(values, each).astype(dtype)`` for each of ``q``, of the voxels of ``passes``, those
+    ``select`` keeps of a slab where given, without holding them: a pass counts and bounds them, one bins them, and one
+    takes the distinct values of the bins the ranks fall in. A float is binned by its bits, in the order of the values:
+    a bin of a 32-bit type holds at most 65536 distinct values, however far apart the image's values lie (an integer
+    of a 16-bit range is a bin of its own). ``dtype`` keeps the values' order (``float32``). NaN, as numpy answers,
+    where a value is NaN."""
+
+    def values() -> Iterator[torch.Tensor]:
+        for _, slab in passes():
+            yield slab.reshape(-1) if select is None else slab[select(slab)]
+
+    count, low, high, kind = 0, None, None, torch.float32
+    for held in values():
+        kind = held.dtype
+        if held.is_floating_point() and held.isnan().any():
+            return [np.nan] * len(q)
+        if held.numel():
+            least, most = (int(each) for each in _ordered(held).aminmax())
+            count += held.numel()
+            low, high = least if low is None else min(low, least), most if high is None else max(high, most)
+    if low is None or high is None:
+        raise ValueError("percentiles of no voxel")
+    bins = 1 << 16
+    width = (high - low) // bins + 1  # keys a bin
+    single = width == 1 and not kind.is_floating_point  # a value a bin
+
+    first = low // width
+
+    def binned(held: torch.Tensor) -> torch.Tensor:  # monotone in the value; divided first: a 64-bit span overflows
+        return _ordered(held) // width - first
+
+    histogram = torch.stack([torch.bincount(binned(held), minlength=bins + 1) for held in values()]).sum(0)
+    cumulative = histogram.cumsum(0)
+    positions = [_quantile_positions(count, float(np.true_divide(each, 100))) for each in q]
+    ranks = torch.tensor(sorted({rank for first, second, _ in positions for rank in (first, second)}))
+    ranks = ranks.to(cumulative.device)
+    holding = torch.searchsorted(cumulative, ranks, right=True)  # the bin each rank falls in
+    if single:
+        at = (holding + low).to(kind).cpu().numpy()
+    else:
+        wanted = torch.unique(holding)
+        distinct = torch.empty(0, dtype=kind, device=histogram.device)
+        counts = torch.empty(0, dtype=torch.long, device=histogram.device)
+        for held in values():  # merged slab by slab: as many as those bins hold, however many slabs repeat them
+            taken = held[torch.isin(binned(held), wanted)]
+            distinct, inverse = torch.unique(torch.cat([distinct, taken]), return_inverse=True)
+            each = torch.cat([counts, torch.ones_like(taken, dtype=torch.long)])
+            counts = torch.zeros(len(distinct), dtype=torch.long, device=distinct.device).index_add_(0, inverse, each)
+        upto = counts.cumsum(0)
+        # A rank among every value is one among those taken, less the values of the bins left out under its own.
+        taken_before = (histogram[wanted].cumsum(0) - histogram[wanted])[torch.searchsorted(wanted, holding)]
+        local = ranks - (cumulative[holding] - histogram[holding]) + taken_before
+        at = distinct[torch.searchsorted(upto, local, right=True)].cpu().numpy()
+    value = dict(zip(ranks.tolist(), at if dtype is None else at.astype(dtype), strict=True))
+    return [
+        _lerp_like_numpy(value[first], value[second], weight) if weight else value[first]
+        for first, second, weight in positions
+    ]
 
 
 @dataclass

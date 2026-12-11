@@ -83,8 +83,7 @@ from konfai_apps.app_repository import (
     pass_cost,
 )
 from konfai_apps.cli import app_file, app_id, app_names
-from konfai_apps.ensemble import STACK, combine, stack_file
-from konfai_apps.ensemble import _token as member_token
+from konfai_apps.ensemble import STACK, combine, stack_file, token_of
 from konfai_apps.presets import merge_presets, read_presets, split_preset, user_presets_file
 
 from impact_reg_konfai import PRESETS_REPO, ROUTES
@@ -1738,8 +1737,8 @@ class ImpactRegKonfAIApp:
                     if case in sampled_cases
                     else None
                 )
-                form, token = asked or (_form(members[0]), member_token(members[0]))
-                same = _form(members[0]) == form and member_token(members[0]) == token  # mha.gz is .mha, compressed
+                form, token = asked or (_form(members[0]), token_of(members[0]))
+                same = _form(members[0]) == form and token_of(members[0]) == token  # mha.gz is .mha, compressed
                 if sources == members and len(presets) == 1 and same:
                     _copy_output(members[0], case_out, group, move=True)
                 else:
@@ -1784,7 +1783,7 @@ class ImpactRegKonfAIApp:
                             project_field(member)
                         target = _the_output(output / case, group)
                         stack = output / case / stack_file(_form(members[0]))
-                        combine(members, "Mean", target, member_token(members[0]), stack)
+                        combine(members, "Mean", target, token_of(members[0]), stack)
             if uncertainty and not quiet:
                 unstacked = [case for case in cases if not any(_is_entry(p, STACK) for p in (output / case).iterdir())]
                 if unstacked:
@@ -2491,8 +2490,9 @@ class ImpactRegKonfAIApp:
         from .models.intensity import engine_of
 
         engine = engine_of(run.config, RegistrationNet, LevelSpec)
-        for index in range(len(run.cases)):
-            engine.check_sampled(*(run.headers[index][group][0][1:] for group in ("Fixed", "Moving")), run.samples)
+        for header in run.headers:
+            shapes = (header[group][0][1:] for group in ("Fixed", "Moving"))
+            engine.check_sampled(*shapes, run.samples, masked="FixedMask" in header)
         fields: dict[str, Path] = {}
         # FireANTs keeps a mask's positive voxels (``fireants.py``), the other engines its non-zero ones.
         for index, case, raw, masks, _ in self._native_twins(run, fields, chunked=False, clipped=False, positive=True):

@@ -36,7 +36,7 @@ from torch.utils.data import DataLoader, Sampler
 
 from konfai import cuda_visible_devices, konfai_state
 from konfai.data.augmentation import DataAugmentation, DataAugmentationsList
-from konfai.data.data_manager.groups import Group, GroupMetric, GroupOut, _chains
+from konfai.data.data_manager.groups import Group, GroupMetric, GroupOut, GroupPrediction, _chains
 from konfai.data.data_manager.order import (
     GrowingBatchSampler,
     WindowedCaseSampler,
@@ -212,6 +212,14 @@ class DataSources(ABC):
             return  # --init resolves the configuration; the run reads the data
         self._prepare_datasets()
 
+    def renew(self) -> None:
+        """Read the cases again: what the roots hold has changed since :meth:`prepare` (a session hands a kept
+        workflow its next cases), so each root's listing and headers are forgotten and the managers built again."""
+        for dataset in self.datasets.values():
+            dataset._forget_paths()
+        self._managers = None
+        self.prepare()
+
     def _prepare_datasets(self) -> None:
         """Resolve the sources, select the cases and build their managers."""
         names, dataset_name = self._select_cases()
@@ -270,7 +278,15 @@ class DataSources(ABC):
                 if dataset.is_group_exist(group, requested):
                     datasets.setdefault(group, []).append((filename, append))
 
-        for group_src in self.groups_src:
+        for group_src, source in self.groups_src.items():
+            if group_src not in datasets and isinstance(source, GroupPrediction) and source.from_output:
+                if not list(source):
+                    continue  # a session's output it holds no case of yet, read by a stage: the run goes without
+                raise DatasetManagerError(
+                    f"Group source '{group_src}' reads the session's output, which it holds no case of yet, and its"
+                    f" destinations {list(source)} load it.",
+                    "Hand it on a case's first run, or read it from a stage (groups_dest: {}) that goes without it.",
+                )
             if group_src not in datasets:
                 # A local root that is not there lists as empty: named, it is not taken for an empty cohort.
                 missing = [
@@ -309,6 +325,8 @@ class DataSources(ABC):
         # Seeded from the first group, whatever it holds: an empty first group empties the intersection.
         names: set[str] | None = None
         for group in self.groups_src:
+            if group not in datasets:
+                continue  # a session's output it holds no case of yet (_resolve_dataset_sources): the run goes without
             names_by_group = set()
             dataset_name[group] = {}
             if dataset_info is not None:
@@ -783,7 +801,9 @@ class Data(DataSources):
             counts = self._case_entry_counts(managers)
         self.case_names, self._validation_names = self._split_train_validation_names(names, counts)
         if self._reads_each_case_once:
-            # After the split, so a validation named by index keeps the cases it names.
+            # After the split, so a validation named by index keeps the cases it names; this listing's alone (a
+            # session's next run reads other cases).
+            self.unreadable = ({}, {})
             self.case_names = self._readable(self.case_names, dataset_name, self.unreadable[0])
             self._validation_names = self._readable(self._validation_names, dataset_name, self.unreadable[1])
         split = len(self.case_names)
@@ -1166,6 +1186,8 @@ class Data(DataSources):
                     ),
                     apply_augmentations=loader_index == 0 or self.validation_augmentations,
                 )
+                if self.resolved_num_workers:
+                    dataset_iter.read_order.share()
                 sampler = WindowedCaseSampler(
                     mapping,
                     self.subset.shuffle,
@@ -1255,7 +1277,7 @@ class DataPrediction(Data):
     def __init__(
         self,
         dataset_filenames: list[str] = ["default|./Dataset:mha"],
-        groups_src: dict[str, Group] = {"default": Group()},
+        groups_src: dict[str, GroupPrediction] = {"default": GroupPrediction()},
         augmentations: dict[str, DataAugmentationsList] | None = None,
         patch: DatasetPatch | None = DatasetPatch(),
         memory_budget: str | float | None = None,

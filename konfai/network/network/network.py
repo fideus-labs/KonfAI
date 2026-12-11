@@ -48,6 +48,7 @@ from konfai.network.network.measure import Measure
 from konfai.utils.clock import SweepClock
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError, KonfAIWarning
+from konfai.utils.on_demand import held
 from konfai.utils.runtime import State, get_device, get_gpu_memory
 from konfai.utils.utils import env_flag
 
@@ -370,7 +371,12 @@ class ModuleArgsDict(torch.nn.Module, ABC):
                         module.requires_grad_(requires_grad)
                     target_gpu = self._modulesArgs[name].gpu
                     reads = self._resolve_reads(name, module, branchs, inputs)
-                    for ib in reads:
+                    # A module that reads its inputs where the loader holds them (``reads_on_host``), writing nothing
+                    # into them, takes to its device the parts it needs: a session's image, shown click after click.
+                    # Any other reads a case the loader left unread (``OnDemand``) whole, once.
+                    for ib in () if getattr(module, "reads_on_host", False) else reads:
+                        if not isinstance(module, ModuleArgsDict):
+                            branchs[ib] = held(branchs[ib])
                         if target_gpu != "cpu" and str(branchs[ib].device) != f"cuda:{target_gpu}":
                             branchs[ib] = branchs[ib].to(
                                 int(target_gpu),

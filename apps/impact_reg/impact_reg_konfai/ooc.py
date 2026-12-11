@@ -35,6 +35,7 @@ import numpy as np
 import SimpleITK as sitk
 import torch
 from konfai.data.patching.sweep import _sweep_targets
+from konfai.data.sampling import lerp
 from konfai.metric.measure.impact import block_region
 
 #: What a slab copied to the device holds on its way through the host.
@@ -277,7 +278,7 @@ def _lerp(region: torch.Tensor, axis: int, low: torch.Tensor, weight: torch.Tens
     region = torch.nn.functional.pad(region, [0, 0] * (region.dim() - 3 - axis) + [0, 1])
     low = low.to(region.device)
     weight = weight.to(region.device, region.dtype).view([-1 if d == 2 + axis else 1 for d in range(region.dim())])
-    return torch.lerp(region.index_select(2 + axis, low), region.index_select(2 + axis, low + 1), weight)
+    return lerp(region.index_select(2 + axis, low), region.index_select(2 + axis, low + 1), weight)
 
 
 class ResampledSource(RegionSource):

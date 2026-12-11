@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from konfai.network.network import Network
 
 _T = TypeVar("_T")
+_W = TypeVar("_W", bound="DistributedObject")
 
 _cpu_budget_applied = False
 _allocator_bounded = False
@@ -266,7 +267,7 @@ class DistributedObject(ABC):
     def launch_ranks(self, world_size: int) -> None:
         """Run the ranks on this machine and return once they all ended: here when a single rank runs
         inline, else one spawned process each."""
-        if _runs_inline(world_size):
+        if runs_inline(world_size):
             self(0)
             return
         dataset = getattr(self, "dataset", None)
@@ -387,8 +388,8 @@ def _kept_refusal(path: Path) -> KonfAIError | None:
 
 
 def run_distributed_app(
-    func: Callable[..., DistributedObject],
-) -> Callable[..., DistributedObject]:
+    func: Callable[..., _W],
+) -> Callable[..., _W]:
     """Wrap a workflow factory so it executes with KonfAI runtime conventions; the wrapper returns
     the workflow it ran. A designed refusal raises ``KonfAIError`` and Ctrl+C ``KeyboardInterrupt``:
     the CLI turns them into a message and an exit status, an in-process caller catches them."""
@@ -396,7 +397,17 @@ def run_distributed_app(
     sig = inspect.signature(func)
 
     @wraps(func)
-    def wrapper(*args: Any, **kwargs: Any) -> DistributedObject:
+    def wrapper(*args: Any, **kwargs: Any) -> _W:
+        from konfai.api import _ACTIVE, _busy  # lazy: the API imports this module
+
+        if not _ACTIVE.acquire(blocking=False):  # the API's workflow lock, held for the run
+            raise _busy(f"{func.__name__}()")
+        try:
+            return run(*args, **kwargs)
+        finally:
+            _ACTIVE.release()
+
+    def run(*args: Any, **kwargs: Any) -> _W:
         params = sig.parameters
         # A kwarg the entrypoint does not declare is refused. Tolerated beside the signature: the cluster
         # kwargs (read from the raw kwargs below) and 'command', which only the TRAIN/RESUME entrypoint declares.
@@ -449,7 +460,7 @@ def run_distributed_app(
     return wrapper
 
 
-def _runs_inline(world_size: int) -> bool:
+def runs_inline(world_size: int) -> bool:
     """Whether the single rank runs here instead of in a spawned child. ``KONFAI_INLINE_SINGLE_RANK``
     is the switch, default on; set it to 0 where the caller outlives the run (an embedded interpreter
     would inherit this process's CUDA context)."""

@@ -123,6 +123,16 @@ def test_the_grid_s_border_is_a_surface() -> None:
     assert HD95()(full, full, attributes=attributes)[1] == pytest.approx({1: 0.0}, abs=1e-5)
 
 
+def test_a_uint64_label_past_2_63_has_its_surface() -> None:
+    from konfai.metric.measure.segmentation import _surface_distances
+
+    big = 2**63
+    labels = np.zeros((1, 1, 6, 6, 6), np.uint64)
+    labels[..., 1:4, 1:4, 1:4] = big
+    distances, _ = _surface_distances(torch.from_numpy(labels), torch.from_numpy(labels.copy()), [1.0] * 3, [big])
+    assert distances[big] is not None and not distances[big][0].any()
+
+
 # ---------------------------------------------------------------- image similarity
 
 

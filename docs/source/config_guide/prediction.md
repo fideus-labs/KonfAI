@@ -40,9 +40,9 @@ konfai PREDICTION -y --gpu 0 --config Prediction.yml --models ckpt_a.pt ckpt_b.p
   transforms.
 - **Resume.** A case whose outputs are all written is skipped; `-y` predicts everything again.
 - **Unreadable inputs.** A case whose file cannot be read (truncated, empty, corrupt) is set aside with a
-  warning, and the others are predicted. It gets no output, so a rerun predicts it once the file is fixed.
-  A run where no case can be read fails. Only read errors are set aside: a config error or an out-of-memory
-  still stops the run.
+  warning, and the others are predicted. Once they are written, the run fails naming the cases set aside.
+  Those get no output, so a rerun predicts them once their files are fixed. Only read errors are set aside: a
+  config error or an out-of-memory still stops the run.
 
 ## Top-level fields
 
@@ -83,7 +83,7 @@ members load per batch, as described in [PyTorch's numerical accuracy notes](htt
 | Field | Effect |
 | --- | --- |
 | `dataset_filenames` | Where the inputs are ({doc}`index`). |
-| `groups_src` | The input groups and their transforms. |
+| `groups_src` | The input groups and their transforms. In a prediction session (`konfai.api.PredictionSession`), a group with `from_output: <output group>` that a case is not handed reads that output of the same case as the session holds it: an interactive model starts from its previous mask. |
 | `augmentations` | Test-time augmentation. A `Flip` gives the copies the distinct mirrors its `f_prob` allows, in turn (7 copies: all seven), rather than drawing them. |
 | `Patch` | How the volume is cut (below). |
 | `subset` | Which cases to predict. |
@@ -145,6 +145,8 @@ The key is the model output to save ({doc}`../reference/components/models`).
 | `after_reduction_transforms` | Transforms after the merge. |
 | `final_transforms` | Transforms just before writing (an `Argmax`, an inverse normalisation). |
 | `attributes` | Header values to set, as `key=value` (`key=` removes one). |
+| `state` | `false` by default. `true`: a prediction session keeps this output for the case's next prediction (`from_output`) and does not hand it back; a batch prediction writes it as any other. |
+| `box_fill` | Unset by default. A value: the network answers with a box of its case and not the case, and records the box on it (`konfai.network.prompted.boxed`); the output is the answer put back in the case, this value around it. The case is one patch, without test-time copies. |
 | `patch_combine` | How overlapping patches are blended: `Trim` (default), `Mean`, `Cosinus`, `Gaussian` (`sigma_scale`, default `0.125`; under `placement: end` a patch's weight is floored at `0.001`). Label maps take only `Trim`. |
 
 `GaussianFloat16` is a `patch_combine` too: a Gaussian window (`sigma_scale`, default `0.125`) whose patches and windows are summed in float16, one divided by the other at the end; give the model `full_precision_outputs` so nothing rounds before it.

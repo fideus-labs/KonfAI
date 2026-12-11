@@ -59,6 +59,68 @@ def test_get_app_repository_info_rejects_missing_required_metadata_keys(tmp_path
         raise AssertionError("Expected invalid app metadata to raise AppMetadataError")
 
 
+def test_an_app_json_output_names_a_group_its_prediction_writes(tmp_path: Path) -> None:
+    """An app.json output is the group its Prediction.yml writes, the file infer names: another name is refused."""
+    app_dir = tmp_path / "Seg"
+    app_dir.mkdir()
+    slot = {"display_name": "Segmentation", "volume_type": "SEGMENTATION", "required": True}
+    metadata = {"display_name": "Seg", "description": "d", "short_description": "s", "tta": 0, "mc_dropout": 0}
+    (app_dir / "app.json").write_text(json.dumps(metadata | {"outputs": {"Segmentation": slot}}), encoding="utf-8")
+    (app_dir / "Prediction.yml").write_text(
+        "Predictor:\n  outputs_dataset:\n    Head:\n      OutputDataset:\n        group: Output\n", encoding="utf-8"
+    )
+    with pytest.raises(
+        AppMetadataError, match=r"declares the output\(s\) Segmentation, and its Prediction\.yml writes"
+    ):
+        app_repository_module.LocalAppRepositoryFromDirectory(tmp_path, "Seg")
+
+    (app_dir / "app.json").write_text(json.dumps(metadata | {"outputs": {"Output": slot}}), encoding="utf-8")
+    assert list(app_repository_module.LocalAppRepositoryFromDirectory(tmp_path, "Seg").get_outputs()) == ["Output"]
+
+
+def test_the_outputs_of_a_prediction_config_that_includes_a_file_are_read_without_it(tmp_path: Path) -> None:
+    """A config may name a block another file holds (``!include``, which the app's run reads): its outputs are read
+    without that file."""
+    config = tmp_path / "Prediction.yml"
+    config.write_text(
+        "Predictor:\n  Model: !include model.yml\n  outputs_dataset:\n    Head:\n      OutputDataset:\n"
+        "        group: Output\n",
+        encoding="utf-8",
+    )
+
+    assert app_repository_module.written_outputs(config) == {"Output": (str(Path("name", "Dataset")), "mha")}
+    # outputs another file holds bind as if written in place, at each level the config guide allows
+    (tmp_path / "outputs.yml").write_text("Head:\n  OutputDataset:\n    group: Seg\n", encoding="utf-8")
+    (tmp_path / "head.yml").write_text("OutputDataset:\n  group: Seg\n", encoding="utf-8")
+    (tmp_path / "output.yml").write_text("group: Seg\n", encoding="utf-8")
+    for outputs in ("!include outputs.yml", "\n    Head: !include head.yml", "\n    Head:\n      OutputDataset: !include output.yml"):
+        config.write_text(f"Predictor:\n  Model: !include model.yml\n  outputs_dataset: {outputs}\n", encoding="utf-8")
+        assert app_repository_module.written_outputs(config) == {"Seg": (str(Path("name", "Dataset")), "mha")}
+
+
+def test_the_outputs_of_an_included_predictor_are_read_and_a_linked_config_s_includes_beside_the_link(
+    tmp_path: Path,
+) -> None:
+    """The Predictor block may be another file's, as KonfAI reads it; and a config that is a link (a Hugging Face
+    snapshot's, to its blob) names its includes beside the link, not the blob."""
+    seg = {"Seg": (str(Path("name", "Dataset")), "mha")}
+    (tmp_path / "predictor.yml").write_text("outputs_dataset:\n  Head:\n    OutputDataset:\n      group: Seg\n")
+    (tmp_path / "Prediction.yml").write_text("Predictor: !include predictor.yml\n", encoding="utf-8")
+    assert app_repository_module.written_outputs(tmp_path / "Prediction.yml") == seg
+
+    blobs, snapshot = tmp_path / "blobs", tmp_path / "snapshots" / "rev"
+    blobs.mkdir()
+    snapshot.mkdir(parents=True)
+    (blobs / "a").write_text("Predictor:\n  outputs_dataset: !include outputs.yml\n", encoding="utf-8")
+    (blobs / "b").write_text("Head:\n  OutputDataset:\n    group: Seg\n", encoding="utf-8")
+    try:  # relative, in the system's separators (a Windows link to "../../blobs/a" opens on nothing), as the Hub's
+        (snapshot / "Prediction.yml").symlink_to(Path("..", "..", "blobs", "a"))
+        (snapshot / "outputs.yml").symlink_to(Path("..", "..", "blobs", "b"))
+    except OSError as error:  # Windows without the privilege to make one: the Hub then copies, no link to follow
+        pytest.skip(f"This system makes no symbolic link here: {error}")
+    assert app_repository_module.written_outputs(snapshot / "Prediction.yml") == seg
+
+
 def test_get_app_repository_info_supports_local_directory(tmp_path: Path) -> None:
     app_dir = tmp_path / "demo_app"
     app_dir.mkdir()
@@ -220,81 +282,30 @@ _HUB_FILES = [
 ]
 
 
-class _HubFolder(SimpleNamespace):
-    pass
-
-
-def _hub_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cached: list[str]) -> Path:
-    """A Hugging Face cache of `org/demo` at `main` holding only `cached`; returns its snapshot folder."""
-    repo = tmp_path / "hub" / "models--org--demo"
-    snapshot = repo / "snapshots" / "0123abcd"
-    snapshot.mkdir(parents=True)
+def _demo_hub(hub, files: list[str], cached: list[str]) -> Path:
+    """`org/demo` on `hub` holding `files`, its cache holding `cached`; returns the cache's snapshot folder."""
+    for name in files:
+        (hub.root / "org/demo" / name).parent.mkdir(parents=True, exist_ok=True)
+        (hub.root / "org/demo" / name).write_text(
+            _DEMO_APP_JSON if name.endswith("app.json") else "x", encoding="utf-8"
+        )
     for name in cached:
-        (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
-        (snapshot / name).write_text(_DEMO_APP_JSON if name.endswith("app.json") else "x", encoding="utf-8")
-    (repo / "refs").mkdir()
-    (repo / "refs" / "main").write_text("0123abcd", encoding="utf-8")
-    monkeypatch.setattr(app_repository_module, "_release_tag", lambda repo_id, wait=True, refresh=False: None)
-    return snapshot
+        hub.fetch("org/demo", name)
+    return hub.snapshot("org/demo")
 
 
-def _fake_hub(monkeypatch: pytest.MonkeyPatch, files: list[str]) -> list[str]:
-    """Serve `files` as the Hub tree of any repository, and a download as the files it lands in the cache's
-    `main` snapshot; returns the `path_in_repo` of every tree call."""
-    calls: list[str] = []
-    cached_snapshot = app_repository_module.snapshot_download
-
-    def snapshot_download(repo_id, revision=None, allow_patterns=None, local_files_only=False, **kwargs):
-        if local_files_only:
-            return cached_snapshot(repo_id, revision=revision, local_files_only=True, **kwargs)
-        repo = Path(app_repository_module.constants.HF_HUB_CACHE) / f"models--{repo_id.replace('/', '--')}"
-        (repo / "refs").mkdir(parents=True, exist_ok=True)
-        (repo / "refs" / "main").write_text("0123abcd", encoding="utf-8")
-        for name in allow_patterns:
-            (repo / "snapshots" / "0123abcd" / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo / "snapshots" / "0123abcd" / name).write_text(_DEMO_APP_JSON, encoding="utf-8")
-        return str(repo / "snapshots" / "0123abcd")
-
-    def list_repo_tree(repo_id, path_in_repo=None, recursive=False, revision=None, repo_type=None):
-        calls.append(path_in_repo or "")
-        prefix = f"{path_in_repo}/" if path_in_repo else ""
-        entries: dict[str, SimpleNamespace] = {}
-        for path in (path for path in files if path.startswith(prefix)):
-            parts = path[len(prefix) :].split("/")
-            for depth in range(1, len(parts) if recursive else min(len(parts), 2)):
-                folder = prefix + "/".join(parts[:depth])
-                entries.setdefault(folder, _HubFolder(path=folder))
-            if recursive or len(parts) == 1:
-                entries[path] = SimpleNamespace(path=path)
-        return iter(entries.values())
-
-    monkeypatch.setattr(app_repository_module, "RepoFolder", _HubFolder)
-
-    def model_info(repo_id, revision=None):
-        return SimpleNamespace(siblings=[SimpleNamespace(rfilename=path) for path in files])
-
-    monkeypatch.setattr(
-        app_repository_module, "HfApi", lambda: SimpleNamespace(list_repo_tree=list_repo_tree, model_info=model_info)
-    )
-    monkeypatch.setattr(app_repository_module, "snapshot_download", snapshot_download)
-    return calls
-
-
-def test_an_hf_catalogue_lists_every_app_of_the_hub_and_downloads_their_files_but_the_checkpoints(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_an_hf_catalogue_lists_every_app_of_the_hub_and_downloads_their_files_but_the_checkpoints(hub) -> None:
     """A cache filled by one app's run is not the repository's list: online, every app folder of the Hub is
     listed, and its files but the checkpoints land in the cache the catalogue summaries read."""
-    snapshot = _hub_cache(monkeypatch, tmp_path, ["CBCT/app.json"])
-    _fake_hub(monkeypatch, _HUB_FILES)
+    snapshot = _demo_hub(hub, _HUB_FILES, ["CBCT/app.json"])
 
     assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == ["CBCT", "MR"]
     assert sorted(app_repository_module.get_downloaded_apps_on_hf_repo("org/demo")) == ["CBCT", "MR"]
     assert (snapshot / "MR" / "app.json").is_file() and not (snapshot / "MR" / "model.safetensors").exists()
 
 
-def test_offline_an_hf_catalogue_lists_what_the_cache_holds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    _hub_cache(monkeypatch, tmp_path, ["CBCT/app.json"])
+def test_offline_an_hf_catalogue_lists_what_the_cache_holds(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    _demo_hub(hub, _HUB_FILES, ["CBCT/app.json"])
     monkeypatch.setattr(app_repository_module.constants, "HF_HUB_OFFLINE", True)
 
     assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == ["CBCT"]
@@ -305,20 +316,18 @@ def test_offline_an_hf_catalogue_lists_what_the_cache_holds(monkeypatch: pytest.
 @pytest.mark.parametrize(
     ("operation", "whole"),
     [
-        (lambda repo, out: repo.download_files(), True),
         (lambda repo, out: repo.export_app(out), True),
         (lambda repo, out: repo.download_app(), False),
     ],
-    ids=["download_files", "export_app", "download_app"],
+    ids=["export_app", "download_app"],
 )
 def test_a_whole_hf_app_includes_the_files_its_cache_lacks(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, operation, whole: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hub, operation, whole: bool
 ) -> None:
-    """`konfai-apps download` and an export take the whole app, checkpoints included, even when the cache
-    holds only the files an earlier resolution fetched. `--download` keeps to the cached files: Slicer passes
-    it on a first run, and the run fetches the checkpoints it selected."""
-    snapshot = _hub_cache(monkeypatch, tmp_path, ["MR/app.json"])
-    _fake_hub(monkeypatch, _HUB_FILES)
+    """An export takes the whole app, checkpoints included, even when the cache holds only the files an earlier
+    resolution fetched. `--download` keeps to the cached files: Slicer passes it on a first run, and the run fetches
+    the checkpoints it selected."""
+    snapshot = _demo_hub(hub, _HUB_FILES, ["MR/app.json"])
     fetched: list[str] = []
 
     def download(repo_id: str, filename: str, force_update: bool) -> Path:
@@ -336,12 +345,11 @@ def test_a_whole_hf_app_includes_the_files_its_cache_lacks(
     assert ("MR/model.safetensors" in fetched) is whole
 
 
-def test_an_hf_app_names_its_files_relative_to_its_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_an_hf_app_names_its_files_relative_to_its_folder(monkeypatch: pytest.MonkeyPatch, hub) -> None:
     """As in a directory app, a file name is relative to the app folder: one that starts like the app's name, or
     a subfolder named like the app, is still read under it."""
-    snapshot = _hub_cache(monkeypatch, tmp_path, ["coarse/app.json"])
     names = ["coarse.safetensors", "coarse/w.safetensors"]
-    _fake_hub(monkeypatch, ["coarse/app.json", *(f"coarse/{name}" for name in names)])
+    snapshot = _demo_hub(hub, ["coarse/app.json", *(f"coarse/{name}" for name in names)], ["coarse/app.json"])
     fetched: list[str] = []
 
     def download(repo_id: str, filename: str, force_update: bool) -> Path:
@@ -353,16 +361,15 @@ def test_an_hf_app_names_its_files_relative_to_its_folder(monkeypatch: pytest.Mo
     fetched.clear()
 
     repo._download(names[0])
-    repo.download_files(names)
+    repo.download_files(names, False)
 
     assert fetched == ["coarse/coarse.safetensors", "coarse/coarse.safetensors", "coarse/coarse/w.safetensors"]
 
 
-def test_an_hf_app_leaves_its_web_folder_to_konfai_edge(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_an_hf_app_leaves_its_web_folder_to_konfai_edge(monkeypatch: pytest.MonkeyPatch, hub) -> None:
     """web/ holds KonfAI Edge's programs, engine and weights: listing the repository's apps, resolving one and
     reading its configs fetch none of it."""
-    snapshot = _hub_cache(monkeypatch, tmp_path, ["MR/app.json"])
-    _fake_hub(monkeypatch, [*_HUB_FILES, "MR/web/prediction.json", "MR/web/MR_model.bpk"])
+    snapshot = _demo_hub(hub, [*_HUB_FILES, "MR/web/prediction.json", "MR/web/MR_model.bpk"], ["MR/app.json"])
     fetched: list[str] = []
 
     def download(repo_id: str, filename: str, force_update: bool) -> Path:

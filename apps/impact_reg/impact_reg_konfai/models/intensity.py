@@ -18,6 +18,7 @@
 read, the translation between two subjects' centres of mass, and whether a mask restricts an image."""
 
 import contextlib
+import inspect
 import os
 import tempfile
 from typing import TYPE_CHECKING
@@ -37,6 +38,7 @@ from konfai.utils.dataset import (
     image_to_data,
 )
 from konfai.utils.dataset.attribute import _flatten_transforms
+from konfai.utils.errors import ConfigError
 
 if TYPE_CHECKING:
     from ..native import PlaneFrame
@@ -232,6 +234,12 @@ def engine_of(config: dict, network_class: type, level_class: type):
     block = dict(LocalAppRepository._model_param_block(config)[1])
     for key in ("optimizer", "schedulers", "outputs_criterions"):
         block.pop(key, None)
+    unknown = sorted(set(block) - set(inspect.signature(network_class).parameters))
+    if unknown:  # a key of an earlier release, which the constructor would refuse as an unexpected keyword
+        raise ConfigError(
+            f"The preset's model block sets {', '.join(unknown)}, which {network_class.__name__} does not take.",
+            "Remove it from the model block: no release since reads it.",
+        )
     block["models"] = specs(block.get("models"))
     block["levels"] = {
         name: level_class(**{**level, "models": specs(level.get("models"))})

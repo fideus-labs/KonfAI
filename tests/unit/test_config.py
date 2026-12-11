@@ -1613,6 +1613,20 @@ def test_a_classpath_whose_class_does_not_exist_is_refused_with_the_closest_name
     assert "(closest: 'UNet'" in str(refused.value)
 
 
+def test_a_model_s_graphs_bind_as_module_paths(write_config) -> None:
+    # The sub-networks a portable runtime runs apart, named as outputs_criterions names a module.
+    from konfai.network.network import ModelLoader
+
+    write_config(
+        "Predictor:\n  Model:\n    classpath: model:Net\n    graphs:\n"
+        "      - Segmentation:image_encoder\n      - Segmentation:mask_decoder\n"
+    )
+    loader = apply_config("Predictor")(ModelLoader)()
+    assert loader.graphs == ["Segmentation:image_encoder", "Segmentation:mask_decoder"]
+    write_config("Predictor:\n  Model:\n    classpath: model:Net\n")
+    assert apply_config("Predictor")(ModelLoader)().graphs == []
+
+
 @pytest.mark.parametrize(
     ("annotation", "literal", "expected"),
     [

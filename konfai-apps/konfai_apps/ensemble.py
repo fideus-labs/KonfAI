@@ -21,12 +21,11 @@ A reference's own checkpoints and TTA copies stay in its predictor run, which ha
 several members and its output when one; each reference is a run of its own. The output is every member of every run
 reduced by the combine operator (label maps, integer voxels, are voted whatever it is: a mean of labels is no label);
 with ``-uncertainty`` the stack of them all is kept beside it, in the output's form where that form keeps the member
-count, the members named in ``konfai-run.json`` in its order.
+count, the members named in its journal's Session event in its order.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import tempfile
@@ -40,6 +39,7 @@ import torch
 from konfai.data import reduction
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE, holds_stack, member_count
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset
+from konfai.utils.errors import CaseReadError
 from konfai.utils.utils import format_token, storage_form
 
 from .errors import AppRepositoryError
@@ -63,7 +63,7 @@ def stack_file(form: str) -> str:
     return f"{STACK}{form if holds_stack(token) else '.mha'}"
 
 
-def _token(path: Path) -> str:
+def token_of(path: Path) -> str:
     """The format token a member file is read and written through: its own form (``nii.gz``, ``mha``), a store's
     or a transform file's backend."""
     from .app import KonfAIApp
@@ -73,7 +73,7 @@ def _token(path: Path) -> str:
     return backend if backend != "mha" else format_token(form)
 
 
-def _group(path: Path) -> str:
+def group_of(path: Path) -> str:
     """The group a file or store holds: its name without its form (``InferenceStack`` of ``InferenceStack.ome.zarr``)."""
     form = storage_form(path)
     return path.name.removesuffix(form) if form else path.stem
@@ -81,12 +81,12 @@ def _group(path: Path) -> str:
 
 def is_stack(path: Path) -> bool:
     """Whether ``path`` is an ensemble's stack, in whatever form."""
-    return _group(path) == STACK
+    return group_of(path) == STACK
 
 
 def _entry(path: Path, token: str | None = None) -> tuple[Dataset, str, str]:
     """``path`` (``<root>/<case>/<group>.<ext>``) as the dataset that holds it, its group and its case."""
-    return Dataset(str(path.parent.parent), token or _token(path)), _group(path), path.parent.name
+    return Dataset(str(path.parent.parent), token or token_of(path)), group_of(path), path.parent.name
 
 
 def _geometry(header: Attribute) -> np.ndarray | None:
@@ -115,7 +115,7 @@ def members_of(run: Path) -> dict[tuple[str, str, str], tuple[Path, Path]]:
         for path in files:
             if path is stack:
                 continue
-            found[(case_dir.parent.name, case_dir.name, _group(path))] = (path, stack or path)
+            found[(case_dir.parent.name, case_dir.name, group_of(path))] = (path, stack or path)
     return found
 
 
@@ -226,20 +226,35 @@ def infer_references(
 ) -> None:
     """``konfai-apps infer`` of several app references as one ensemble: each reference's run (its own checkpoints
     and TTA copies in its stack), then every member reduced by ``operator`` into ``<output>/<output folder>/<case>/``,
-    with the stack of them all beside it under ``uncertainty``, and ``konfai-run.json`` naming the members."""
-    from .app import RUN_RECORD
+    with the stack of them all beside it under ``uncertainty``, and the journal (``konfai-session.jsonl``) whose Session
+    names the members and holds each reference's. A case a member sets aside is left out of every member's combination,
+    and once the others are written the run is refused naming it."""
+    from .app import merged_refusal
+    from .interactive import JOURNAL, input_units, journal_run, read_journal
 
+    units = input_units(infer["inputs"])
     work = Path(tempfile.mkdtemp(prefix="konfai_ensemble_", dir=output.parent if output.parent.exists() else None))
     # Every member is averaged: none keeps a native form (a registration's affine or B-spline), each writes its field.
     dense = os.environ.get(DENSE_TRANSFORMS_ENV)
     os.environ[DENSE_TRANSFORMS_ENV] = "1"
     try:
-        runs = []
+        runs, refusals = [], []
         for index, reference in enumerate(references):
             run = work / f"member_{index:02d}"
             # Its stack, always: checkpoints its app runs by default are members too (a run of one member writes none).
-            make_app(reference).infer(output=run, uncertainty=True, config_overrides=overrides_of(reference), **infer)
+            try:
+                make_app(reference).infer(
+                    output=run, uncertainty=True, config_overrides=overrides_of(reference), **infer
+                )
+            except CaseReadError as error:  # raised once every case it could read is written
+                refusals.append(error)
             runs.append((reference, run, members_of(run)))
+        refused = merged_refusal(refusals)
+        set_aside = set(refused.cases) if refused is not None else set()
+        runs = [
+            (reference, run, {key: v for key, v in found.items() if key[1] not in set_aside})
+            for reference, run, found in runs
+        ]
         keys = set(runs[0][2])
         for reference, _, found in runs[1:]:
             if set(found) != keys:
@@ -253,7 +268,7 @@ def infer_references(
             first_output = runs[0][2][key][0]
             target = output / folder / case / f"{name}{storage_form(first_output)}"
             stack = output / folder / case / stack_file(storage_form(first_output)) if uncertainty else None
-            counts = combine([found[key][1] for _, _, found in runs], operator, target, _token(first_output), stack)
+            counts = combine([found[key][1] for _, _, found in runs], operator, target, token_of(first_output), stack)
             if not names:
                 names = [
                     reference if count == 1 else f"{reference} [{member + 1}/{count}]"
@@ -261,15 +276,11 @@ def infer_references(
                     for member in range(count)
                 ]
             print(f"[KonfAI-Apps] {case}: {target}")
-        records = [
-            json.loads((run / RUN_RECORD).read_text(encoding="utf-8"))
-            for _, run, _ in runs
-            if (run / RUN_RECORD).is_file()
-        ]
-        output.mkdir(parents=True, exist_ok=True)
-        (output / RUN_RECORD).write_text(
-            json.dumps({"ensemble": records, "combine": operator, "members": names}, indent=2) + "\n", encoding="utf-8"
-        )
+        sessions = [read_journal(run / JOURNAL)[0]["data"] for _, run, _ in runs if (run / JOURNAL).is_file()]
+        session = {"ensemble": sessions, "combine": operator, "members": names}
+        journal_run(output, session, units, [], set_aside)
+        if refused is not None:
+            raise refused
     finally:
         if dense is None:
             os.environ.pop(DENSE_TRANSFORMS_ENV, None)

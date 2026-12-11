@@ -155,6 +155,7 @@ class Mask(Transform):
 
 class Dilate(Transform):
     working_multiple = 15.0
+    reads_input_only = True
 
     def __init__(self, dilate: int = 1) -> None:
         super().__init__()
@@ -205,6 +206,7 @@ def _forget_model_channel_counts(cache_attribute: Attribute) -> None:
 
 class Sum(Transform):
     working_multiple = 3.75
+    reads_input_only = True
 
     def __init__(self, dim: int = 0) -> None:
         super().__init__()
@@ -243,6 +245,7 @@ class MergeLabels(Transform):
     """
 
     working_multiple = 3.75
+    reads_input_only = True
 
     locality = LocalityKind.POINTWISE
 
@@ -289,6 +292,7 @@ def _axis_reduction_locality(dim: int) -> PatchLocality:
 
 class Argmax(Transform):
     working_multiple = 0.0
+    reads_input_only = True
 
     def __init__(self, dim: int = 0) -> None:
         super().__init__()
@@ -307,6 +311,7 @@ class Argmax(Transform):
 class Softmax(Transform):
     # 0.00 on a float input, 1.00 on the int16 a store serves, which widens before the kernel runs.
     working_multiple = 1.0
+    reads_input_only = True
 
     def __init__(self, dim: int = 0) -> None:
         super().__init__()
@@ -471,8 +476,13 @@ class KeepLargestComponent(Transform):
             mask = self.mask % channels
             values = torch.cat([tensor[:mask], tensor[mask + 1 :]])
             labels = tensor[mask] if self.per_label else tensor[mask] != 0
-        kept = torch.from_numpy(largest_component(labels.cpu().numpy(), self.rows, self.per_label, self.full))
-        kept = kept.to(values.device)
+        kept = torch.zeros(labels.shape, dtype=torch.bool, device=values.device)
+        others = [[o for o in range(labels.dim()) if o != axis] for axis in range(labels.dim())]
+        hits = [torch.nonzero((labels != 0).any(dim=o) if o else labels != 0) for o in others]
+        if len(hits[0]):  # the foreground's box alone is read: its components, in the same scan order
+            box = tuple(slice(int(hit[0]), int(hit[-1]) + 1) for hit in hits)
+            found = largest_component(labels[box].cpu().numpy(), self.rows, self.per_label, self.full)
+            kept[box] = torch.from_numpy(found).to(values.device)
         return _where(kept, values, torch.zeros((), dtype=values.dtype, device=values.device))
 
 
@@ -566,6 +576,7 @@ class KeepLabels(Transform):
 
 class FlatLabel(Transform):
     working_multiple = 1.0
+    reads_input_only = True
 
     locality = LocalityKind.POINTWISE
 
@@ -588,6 +599,7 @@ class SelectLabel(Transform):
     """Relabel: each ``"(old,new)"`` pair maps label ``old`` to ``new``; every other voxel is 0."""
 
     working_multiple = 1.0
+    reads_input_only = True
 
     locality = LocalityKind.POINTWISE
 
@@ -619,6 +631,7 @@ class ThresholdLabels(Transform):
 
     # Per channel in turn: its sigmoid and the voxels on, beside the map; a one-channel input's worst.
     working_multiple = 1.5
+    reads_input_only = True
 
     locality = LocalityKind.POINTWISE
 
@@ -666,6 +679,7 @@ class ThresholdLabels(Transform):
 class OneHot(TransformInverse):
     # Half its own wider output, against the larger of input and output.
     working_multiple = 0.5
+    reads_input_only = True
 
     def __init__(self, num_classes: int, inverse: bool = True) -> None:
         super().__init__(inverse)

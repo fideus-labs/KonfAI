@@ -16,9 +16,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import errno
+import json
 import os
 import shutil
 import types
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -27,6 +29,7 @@ import numpy as np
 import pytest
 import SimpleITK as sitk
 from konfai.utils.dataset import Dataset
+from konfai.utils.errors import CaseReadError
 from konfai_apps.app_repository import (
     DataEntry,
     LocalAppRepositoryFromDirectory,
@@ -396,6 +399,25 @@ def test_fill_optional_inputs_generates_declared_defaults(
         arr = sitk.GetArrayFromImage(sitk.ReadImage(str(volume)))
         assert arr.shape == fixed_shape
         assert np.array_equal(arr, np.full_like(arr, expected))
+
+
+def test_optional_defaults_leave_out_a_case_whose_header_cannot_be_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # the run sets such a case aside and names it: preparing defaults does not stop the others first
+    data = tmp_path / "data"
+    data.mkdir()
+    _write_volume(data / "a.mha")
+    (data / "b.mha").write_bytes(b"ObjectType = Image\nNDims = 3\nElementDataFile = gone.raw\n")
+    monkeypatch.chdir(tmp_path)
+    app = _app_with_inputs(
+        {
+            "Image": DataEntry("Image", VolumeType.VOLUME, True),
+            "Mask": DataEntry("Mask", VolumeType.SEGMENTATION, False, default="ones"),
+        }
+    )
+    app._write_inputs_to_dataset([[data / "a.mha", data / "b.mha"]])
+    app._fill_optional_inputs(1)
+    assert (tmp_path / "Dataset" / "P000" / "Volume_1.mha").exists()
+    assert not list((tmp_path / "Dataset" / "P001").glob("Volume_1*"))
 
 
 @pytest.mark.parametrize("value", [None, "ones", "zeros"])
@@ -1103,44 +1125,204 @@ def test_a_workspace_holding_the_output_is_not_copied_into_itself(tmp_path: Path
     ]
 
 
-def test_an_app_runs_the_app_it_needs_first_and_reads_its_output_as_a_group(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """``needs: {total: <app>}``: the needed app runs on the same inputs (as many as it declares), and its output
-    of each case is staged beside that case's inputs as ``total``, where a stage (``Crop: {source: total}``) reads it."""
-    data = tmp_path / "data"
-    data.mkdir()
-    for name in ("a", "b"):
-        _write_volume(data / f"{name}.mha")
-    monkeypatch.chdir(tmp_path)
-    ran: list[tuple[str, list[list[Path]]]] = []
+def _needed(infer: Callable[[str, list[list[Path]], Path], None]) -> type[app_module.KonfAIApp]:
+    """An app another needs, reading a CT and writing a Seg: its infer is ``infer(app_id, inputs, output)``."""
 
     class Needed(app_module.KonfAIApp):
         def __init__(self, app_id: str, download: bool, force_update: bool) -> None:
             self.app_id = app_id
-            self._predicted = ["P000", "P001"]
             self.app_repository = types.SimpleNamespace(
                 get_inputs=lambda: {"Volume": DataEntry("CT", VolumeType.VOLUME, True)},
                 get_outputs=lambda: {"Segmentation": DataEntry("Seg", VolumeType.SEGMENTATION, True)},
             )
 
         def infer(self, inputs: list[list[Path]], output: Path, **_: object) -> None:
-            ran.append((self.app_id, inputs))
-            for i in range(2):
-                (output / "Run" / f"P00{i}").mkdir(parents=True)
-                _write_volume(output / "Run" / f"P00{i}" / "Segmentation.mha", value=i + 1)
-                _write_volume(output / "Run" / f"P00{i}" / "Other.mha")
+            infer(self.app_id, inputs, output)
+
+    return Needed
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_an_app_runs_the_app_it_needs_first_and_reads_its_output_as_a_group(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, refused: bool
+) -> None:
+    """``needs: {total: <app>}``: the needed app runs on the same inputs (as many as it declares), and its output
+    of each case is staged beside that case's inputs as ``total``, where a stage (``Crop: {source: total}``) reads it.
+    A case it sets aside is taken out of the staging, so that the run predicts the others, and its refusal is
+    returned."""
+    data = tmp_path / "data"
+    data.mkdir()
+    for name in ("a", "b"):
+        _write_volume(data / f"{name}.mha")
+    monkeypatch.chdir(tmp_path)
+    ran: list[tuple[str, list[list[Path]]]] = []
+    refusal = CaseReadError.of_prediction(["P001"], 2)
+
+    def infer(app_id: str, inputs: list[list[Path]], output: Path) -> None:
+        ran.append((app_id, inputs))
+        for i in range(1 if refused else 2):
+            (output / "Run" / f"P00{i}").mkdir(parents=True)
+            _write_volume(output / "Run" / f"P00{i}" / "Segmentation.mha", value=i + 1)
+            _write_volume(output / "Run" / f"P00{i}" / "Segmentation.z.mha", value=9)  # another output
+            _write_volume(output / "Run" / f"P00{i}" / "Other.mha")
+        if refused:
+            raise refusal
 
     app = _app_with_inputs({})
     app.app_repository.get_needs = lambda: {"total": "/apps/Total6mm"}  # type: ignore[attr-defined]
-    app._write_inputs_to_dataset([[data / "a.mha", data / "b.mha"], [data / "a.mha", data / "b.mha"]])
-    monkeypatch.setattr(app_module, "KonfAIApp", Needed)
-    app._run_needs([[data / "a.mha", data / "b.mha"], [data / "a.mha", data / "b.mha"]], [], 1, True)
+    inputs: list[list[Path | str]] = [[data / "a.mha", data / "b.mha"], [data / "a.mha", data / "b.mha"]]
+    app._write_inputs_to_dataset(inputs)
+    app._name_remote_entry("s3://bucket/P001.ome.zarr", "P001", "Volume_2")  # a store read in place
+    monkeypatch.setattr(app_module, "KonfAIApp", _needed(infer))
 
+    assert app._run_needs(inputs, ["P000", "P001"], [], 1, True) is (refusal if refused else None)
     assert ran == [("/apps/Total6mm", [[data / "a.mha", data / "b.mha"]])]
-    for i in range(2):
-        staged = sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "Dataset" / f"P00{i}" / "total.mha")))
-        assert (staged == i + 1).all()
+    staged = [tmp_path / "Dataset" / f"P00{i}" / "total.mha" for i in range(2)]
+    assert (sitk.GetArrayFromImage(sitk.ReadImage(str(staged[0]))) == 1).all()
+    assert staged[1].exists() is not refused
+    assert (tmp_path / "Dataset" / "P001").exists() is not refused  # its inputs too: no case missing its source
+    assert ("P001" in app._remote_manifest()) is not refused
+    assert (tmp_path / "Dataset" / "P000" / "Volume_0.mha").exists()
+
+
+def test_two_apps_needed_that_each_set_a_case_aside_are_refused_naming_both(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "data").mkdir()
+    inputs: list[list[Path | str]] = [[tmp_path / "data" / "a.mha", tmp_path / "data" / "b.mha"]]
+    for path in inputs[0]:
+        _write_volume(Path(path))
+    monkeypatch.chdir(tmp_path)
+
+    def infer(app_id: str, inputs: list[list[Path]], output: Path) -> None:
+        written, set_aside = ("P001", "P000") if app_id == "/apps/A" else ("P000", "P001")
+        (output / "Run" / written).mkdir(parents=True)
+        _write_volume(output / "Run" / written / "Segmentation.mha")
+        raise CaseReadError.of_prediction([set_aside], 2)
+
+    app = _app_with_inputs({})
+    app.app_repository.get_needs = lambda: {"a": "/apps/A", "b": "/apps/B"}  # type: ignore[attr-defined]
+    app._write_inputs_to_dataset(inputs)
+    (tmp_path / "Needs" / "a" / "Run" / "P000").mkdir(parents=True)  # what an earlier run made of P000
+    _write_volume(tmp_path / "Needs" / "a" / "Run" / "P000" / "Segmentation.mha")
+    monkeypatch.setattr(app_module, "KonfAIApp", _needed(infer))
+
+    refusal = app._run_needs(inputs, ["P000", "P001"], [], 1, True)
+
+    assert refusal is not None and refusal.cases == ("P000", "P001")
+    assert not list((tmp_path / "Dataset" / "P000").glob("a.*"))  # a case set aside is staged nothing
+
+
+def test_a_run_whose_needed_apps_set_every_case_aside_predicts_nothing_and_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import konfai.predictor
+
+    _write_volume(tmp_path / "a.mha")
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "Prediction.yml").write_text("Predictor: {train_name: Run}\n")  # as installed
+    app = _app_with_inputs({})
+    app.app_repository.install_inference = lambda *_, **__: []  # type: ignore[attr-defined]
+    app.app_repository.record = lambda _: {}  # type: ignore[attr-defined]
+    monkeypatch.setattr(app, "_run_needs", lambda *_: CaseReadError.of_prediction(["P000"], 1))
+    monkeypatch.setattr(app, "_fill_optional_inputs", lambda *_: None)
+    monkeypatch.setattr(app, "_declare_dataset_roots", lambda *_: None)
+    monkeypatch.setattr(konfai.predictor, "predict", lambda *_, **__: pytest.fail("predicted with no source"))
+
+    with pytest.raises(CaseReadError) as raised:
+        app.infer([[tmp_path / "a.mha"]], tmp_path / "Out", tmp_dir=tmp_path / "work", quiet=True)
+
+    assert raised.value.cases == ("P000",)
+
+
+def test_a_refused_run_journals_the_records_it_wrote(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import konfai.predictor
+
+    from konfai_apps.interactive import JOURNAL, read_journal
+
+    for name in ("a", "b"):
+        _write_volume(tmp_path / f"{name}.mha")
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / "Prediction.yml").write_text("Predictor: {train_name: Run}\n")  # as installed
+    record = tmp_path / "Prediction.yml"
+    record.write_text("Predictor: {}\n")
+    app = _app_with_inputs({})
+    app.app_repository.install_inference = lambda *_, **__: []  # type: ignore[attr-defined]
+    app.app_repository.record = lambda _: {}  # type: ignore[attr-defined]
+    monkeypatch.setattr(app, "_run_needs", lambda *_: None)
+    monkeypatch.setattr(app, "_fill_optional_inputs", lambda *_: None)
+    monkeypatch.setattr(app, "_declare_dataset_roots", lambda *_: None)
+
+    def predict(*_, **__):
+        raise CaseReadError.of_prediction(["P001"], 2, [record])
+
+    monkeypatch.setattr(konfai.predictor, "predict", predict)
+
+    with pytest.raises(CaseReadError):
+        app.infer([[tmp_path / "a.mha", tmp_path / "b.mha"]], tmp_path / "Out", tmp_dir=tmp_path / "work", quiet=True)
+
+    predictions = [event for event in read_journal(tmp_path / "Out" / JOURNAL) if event["type"] == "Prediction"]
+    assert set(predictions[0]["data"]["records"]) == {"Prediction.yml"}  # P000's, written before the refusal
+
+
+def test_a_run_and_the_apps_it_needs_are_refused_naming_every_case_they_set_aside() -> None:
+    refusal = app_module.merged_refusal(
+        [CaseReadError.of_prediction(["P001"], 3), None, CaseReadError.of_prediction(["P002", "P001"], 3)]
+    )
+
+    assert refusal is not None and refusal.cases == ("P001", "P002")
+    assert "2 of 3 case(s) could not be read and have no prediction: P001, P002." in str(refusal)
+
+
+def test_a_session_hands_the_app_it_needs_its_points_as_a_fiducial_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Points given to a session reach the app it needs as infer takes them: a .fcsv, in LPS."""
+    from konfai.utils.dataset.landmarks import read_landmarks
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Needs").mkdir()
+    _write_volume(tmp_path / "a.mha")
+    _write_volume(tmp_path / "seg.mha", value=3)
+    handed: list[object] = []
+
+    class Worker:
+        def predict(self, files: list[str]) -> dict[str, Path]:
+            handed.extend(read_landmarks(Path(file)) if file.endswith(".fcsv") else Path(file).name for file in files)
+            return {"Segmentation": tmp_path / "seg.mha"}
+
+    session = app_module.AppSession.__new__(app_module.AppSession)
+    session._caller_dir, session._needed = str(tmp_path), {}
+    clicked = (np.array([[1.0, 2.0, 3.0]]), ["positive"])
+    values, _ = session._need("total", Worker(), 2, "Segmentation", ["a.mha", clicked])
+    assert (values == 3).all() and handed[0] == "a.mha"
+    points, kinds = handed[1]  # type: ignore[misc]
+    assert points.tolist() == [[1.0, 2.0, 3.0]] and kinds == ["positive"]
+
+
+def test_a_session_runs_the_app_it_needs_again_on_a_folder_volume_rewritten_in_place(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A folder's own size and time do not follow its files (an OME-Zarr chunk rewritten in place): what the app it
+    needs made of it is not kept for the next prediction."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Needs").mkdir()
+    (tmp_path / "store.ome.zarr" / "0").mkdir(parents=True)
+    _write_volume(tmp_path / "seg.mha")
+    ran: list[list[str]] = []
+
+    class Worker:
+        def predict(self, files: list[str]) -> dict[str, Path]:
+            ran.append(files)
+            return {"Segmentation": tmp_path / "seg.mha"}
+
+    session = app_module.AppSession.__new__(app_module.AppSession)
+    session._caller_dir, session._needed = str(tmp_path), {}
+    for chunk in (b"a", b"b"):
+        (tmp_path / "store.ome.zarr" / "0" / "0").write_bytes(chunk)
+        session._need("total", Worker(), 1, "Segmentation", ["store.ome.zarr"])
+
+    assert len(ran) == 2
 
 
 def test_an_app_that_needs_itself_through_another_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1152,15 +1334,36 @@ def test_an_app_that_needs_itself_through_another_is_refused(monkeypatch: pytest
     class Needed(app_module.KonfAIApp):
         def __init__(self, app_id: str, download: bool, force_update: bool) -> None:
             other = "/apps/A" if app_id == "/apps/B" else "/apps/B"
-            self.app_repository = types.SimpleNamespace(get_needs=lambda: {"back": other}, get_inputs=lambda: {})
+            self.app_repository = types.SimpleNamespace(
+                get_needs=lambda: {"back": other}, get_inputs=lambda: {}, get_outputs=lambda: {}
+            )
 
         def infer(self, inputs: list[list[Path]], output: Path, **_: object) -> None:
-            self._run_needs(inputs, [], 1, True)
+            self._run_needs(inputs, [], [], 1, True)
 
     monkeypatch.setattr(app_module, "KonfAIApp", Needed)
     with pytest.raises(AppRepositoryError, match="/apps/B -> /apps/A -> /apps/B"):
-        Needed("/apps/A", False, False)._run_needs([[]], [], 1, True)
-    assert Needed._running_needs == []
+        Needed("/apps/A", False, False)._run_needs([[]], [], [], 1, True)
+    from konfai_apps.interactive import NEEDS_CHAIN
+
+    assert NEEDS_CHAIN not in os.environ
+
+
+def test_a_session_whose_needs_meet_an_app_already_run_as_a_need_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A session runs each app it needs in a process of its own, which names the apps run as needs above it: an app
+    met again there is a cycle, named before any worker starts."""
+    from konfai_apps.errors import AppRepositoryError
+    from konfai_apps.interactive import NEEDS_CHAIN
+
+    monkeypatch.chdir(tmp_path)
+    # a Hugging Face app's id holds ':' (repo:app): the chain names it whole
+    monkeypatch.setenv(NEEDS_CHAIN, json.dumps(["VB/repo:B", "/apps/A"]))
+    app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
+    app.app_repository = types.SimpleNamespace(get_needs=lambda: {"back": "VB/repo:B"})  # type: ignore[attr-defined]
+    with pytest.raises(AppRepositoryError, match="VB/repo:B -> /apps/A -> VB/repo:B"), app.session(gpu=[]):
+        pass
 
 
 def test_needs_names_a_sibling_by_its_bare_name(tmp_path: Path) -> None:
@@ -1179,3 +1382,15 @@ def test_needs_names_a_sibling_by_its_bare_name(tmp_path: Path) -> None:
 def test_parse_needs_refuses_what_is_not_a_group_to_app_map(needs: object) -> None:
     with pytest.raises(AppMetadataError, match="'needs' must map each group"):
         _parse_needs(needs)
+
+
+def test_a_run_s_volumes_include_a_case_held_whole_in_one_file(tmp_path: Path) -> None:
+    for path in ("Out/P000/Seg.mha", "Out/P000/P002.mha", "Out/P001.h5", "Out/other/P002.nii.gz"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).touch()
+    found = app_module.KonfAIApp._case_volumes(tmp_path / "Out", ["P000", "P001", "P002"])
+    assert {case: [path.name for path in paths] for case, paths in found.items()} == {
+        "P000": ["P002.mha", "Seg.mha"],  # an output group named as another case stays its case's
+        "P001": ["P001.h5"],
+        "P002": ["P002.nii.gz"],
+    }

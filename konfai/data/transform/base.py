@@ -167,6 +167,11 @@ class PatchLocality:
         return self.stat_keys if self.records is None else self.records & self.stat_keys
 
     @property
+    def leaves(self) -> frozenset[str]:
+        """The keys the stage leaves in the scope once it ran, on the whole volume as on a region."""
+        return self.stat_keys if self.records is None else self.records
+
+    @property
     def statistics_preserving(self) -> bool:
         if self.preserves_statistics is not None:
             return self.preserves_statistics
@@ -241,6 +246,23 @@ class Transform(NeedDevice, ABC):
     #: (``KonfAIInference``) cannot run inside a daemonic DataLoader worker, so a bound stage that
     #: declares True turns the loader's workers off.
     single_process: bool = False
+
+    #: Whether the planner may answer :meth:`transform_shape` for a case from its first answer. True promises that for
+    #: the same case, input shape and attributes, the stage answers the same shape and writes and removes the same
+    #: attributes, for the life of the case's manager, whatever it reads to answer (the case's values, another group of
+    #: the case), with no state of its own and no draw. A case's chain is folded several times (its landing, then the
+    #: plan pricing its whole-volume route): a stage declaring True is asked once per state, its later folds answered
+    #: from the first, what it wrote written again. For a stage that measures the case to answer (prompts read from a
+    #: file, a block they set). A stage keeping per-case records of its own, which the last fold must set (a
+    #: resampling grid), leaves it False.
+    memoize_shape: bool = False
+
+    #: Whether the stage's output is a function of its input and the case's attributes alone, both ways (its call and
+    #: its inverse): it reads no other group and no file. An incremental session (``PredictionSession(incremental=
+    #: True)``) leaves an output unwritten outside the boxes a window reaches only through such stages after the window
+    #: (:meth:`TransformInverse.inverse_window`). False unless declared: a stage reading another group (``Mask``)
+    #: cannot say what a region holds from its input alone.
+    reads_input_only: bool = False
 
     #: The stages before this one in the group chain it was bound in (``GroupTransform.prepare``), for a
     #: stage whose plan-time fact is of the volume as they leave it (``Crop(handed=True)``); ``None`` outside
@@ -434,6 +456,17 @@ class TransformInverse(Transform, ABC):
         if forward.kind in (LocalityKind.POINTWISE, LocalityKind.ORIENTATION):
             return forward
         return PatchLocality(LocalityKind.WHOLE_VOLUME)
+
+    def inverse_window(self, cache_attribute: Attribute) -> list[int] | None:
+        """Where ``inverse`` puts what it is handed, when it writes a value that depends on nothing else everywhere
+        around it (a constant): the index, per spatial axis of its output, at which the first voxel it is handed lands,
+        the window running the handed extent from there, clipped to the output. ``None``, the default: no such promise.
+
+        Under :meth:`patch_locality`'s three rules. Outside the window two predictions write the same, so an incremental
+        session finalizes only the boxes of the written image that read the window, this prediction's and the one
+        before's (``OutputDataset``)."""
+        del cache_attribute
+        return None
 
     def inverse_transform_shape(self, shape: list[int], cache_attribute: Attribute) -> list[int]:
         """The spatial shape ``inverse`` produces from ``shape`` (write mirror of ``transform_shape``).

@@ -31,7 +31,7 @@ import numpy as np
 import pytest
 import torch
 from konfai.data.geometry import DisplacementStage, Grid
-from konfai.data.sampling import region_reach
+from konfai.data.sampling import region_reach, source_window
 from konfai.data.transform import LocalityKind, RegionContext, Resample
 from konfai.data.transform.resample import _optional_image_filler, _SitkInput
 from konfai.utils.dataset import DISPLACEMENT_FIELD_ATTRIBUTE, Attribute
@@ -340,12 +340,12 @@ def test_a_bspline_prices_a_region_by_the_control_points_around_it():
     far = (slice(0, 4), slice(0, SIZE[1]), slice(0, SIZE[2]))
     local = stage.stream_region_source(CASE, far, list(SIZE), Attribute(attribute))
     region = target_grid.sub_grid(far)
-    whole = transform_module.source_window(region, source, stage._pricing_bound(CASE), stage._tap_margin)
+    whole = source_window(region, source, stage._pricing_bound(CASE), stage._tap_margin)
     assert local[0].stop - local[0].start <= 8 < whole[0].stop - whole[0].start
     whole_reads = 0
     for start in range(0, SIZE[0], 4):
         slab = target_grid.sub_grid((slice(start, min(start + 4, SIZE[0])), slice(0, SIZE[1]), slice(0, SIZE[2])))
-        window = transform_module.source_window(slab, source, stage._pricing_bound(CASE), stage._tap_margin)
+        window = source_window(slab, source, stage._pricing_bound(CASE), stage._tap_margin)
         whole_reads += int(np.prod([part.stop - part.start for part in window]))
     assert sum(_slab_reads(stage, attribute, 4)) < 0.75 * whole_reads
 

@@ -416,7 +416,7 @@ def test_stream_rejects_non_contiguous_slabs_and_incomplete_finalize() -> None:
     with pytest.raises(PatchError):
         identity.push(slice(3, 4), torch.zeros(1, 1, 2))
     with pytest.raises(PatchError):
-        identity.finalize()
+        list(identity.finalize())
 
 
 # --------------------------------------------------------------------------------------
