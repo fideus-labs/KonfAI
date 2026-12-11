@@ -1148,7 +1148,8 @@ def test_an_app_runs_the_app_it_needs_first_and_reads_its_output_as_a_group(
 ) -> None:
     """``needs: {total: <app>}``: the needed app runs on the same inputs (as many as it declares), and its output
     of each case is staged beside that case's inputs as ``total``, where a stage (``Crop: {source: total}``) reads it.
-    A case it sets aside gets none, and its refusal is returned."""
+    A case it sets aside is taken out of the staging, so that the run predicts the others, and its refusal is
+    returned."""
     data = tmp_path / "data"
     data.mkdir()
     for name in ("a", "b"):
@@ -1171,6 +1172,7 @@ def test_an_app_runs_the_app_it_needs_first_and_reads_its_output_as_a_group(
     app.app_repository.get_needs = lambda: {"total": "/apps/Total6mm"}  # type: ignore[attr-defined]
     inputs: list[list[Path | str]] = [[data / "a.mha", data / "b.mha"], [data / "a.mha", data / "b.mha"]]
     app._write_inputs_to_dataset(inputs)
+    app._name_remote_entry("s3://bucket/P001.ome.zarr", "P001", "Volume_2")  # a store read in place
     monkeypatch.setattr(app_module, "KonfAIApp", _needed(infer))
 
     assert app._run_needs(inputs, ["P000", "P001"], [], 1, True) is (refusal if refused else None)
@@ -1178,6 +1180,9 @@ def test_an_app_runs_the_app_it_needs_first_and_reads_its_output_as_a_group(
     staged = [tmp_path / "Dataset" / f"P00{i}" / "total.mha" for i in range(2)]
     assert (sitk.GetArrayFromImage(sitk.ReadImage(str(staged[0]))) == 1).all()
     assert staged[1].exists() is not refused
+    assert (tmp_path / "Dataset" / "P001").exists() is not refused  # its inputs too: no case missing its source
+    assert ("P001" in app._remote_manifest()) is not refused
+    assert (tmp_path / "Dataset" / "P000" / "Volume_0.mha").exists()
 
 
 def test_two_apps_needed_that_each_set_a_case_aside_are_refused_naming_both(

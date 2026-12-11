@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import wraps
@@ -2242,7 +2242,23 @@ class KonfAIApp(AbstractKonfAIApp):
                     os.environ.pop(NEEDS_CHAIN, None)
                 else:
                     os.environ[NEEDS_CHAIN] = above
-        return merged_refusal(refusals)
+        refusal = merged_refusal(refusals)
+        if refusal is not None:  # read, a group a case lacks fails the whole run: such a case is not predicted at all
+            self._unstage(refusal.cases)
+        return refusal
+
+    @staticmethod
+    def _unstage(cases: Collection[str]) -> None:
+        """Take ``cases`` out of konfai-apps' staging, each root's folder of them and their entries of the remote
+        manifest: the run goes without them."""
+        for root in KonfAIApp._dataset_roots():
+            if not root.is_symlink() and (root / _STAGED_MARKER).is_file():  # never a Dataset konfai-apps did not make
+                for case in cases:
+                    shutil.rmtree(root / case, ignore_errors=True)
+        manifest = KonfAIApp._remote_manifest()
+        if manifest.keys() & set(cases):
+            with open(KonfAIApp._REMOTE_MANIFEST, "w", encoding="utf-8") as file:
+                YAML(typ="safe").dump({case: entries for case, entries in manifest.items() if case not in cases}, file)
 
     @run_distributed_app
     def evaluate(
