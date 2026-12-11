@@ -1506,9 +1506,11 @@ def test_a_prediction_session_runs_one_prediction_at_a_time_in_this_process_and_
             with pytest.raises(ConfigError, match="session is open"):
                 other()
             session._running.acquire()  # a run in progress, as another thread's
-            with pytest.raises(ConfigError, match="already running"):
-                session.run({})
-            session._running.release()
+            try:  # released whatever run() does: a session closed on a held lock would wait for it forever
+                with pytest.raises(ConfigError, match="already running"):
+                    session.run({})
+            finally:
+                session._running.release()
             with pytest.raises(ConfigError, match="open already"):  # entered again: refused, the session goes on
                 session.__enter__()
             assert session._scope is not None
