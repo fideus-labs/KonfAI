@@ -1920,7 +1920,7 @@ class FireANTsEngine:
         )
 
         shape = mmap_image(fixed).array.shape
-        self.check_sampled(shape, mmap_image(moving).array.shape, samples)
+        self.check_sampled(shape, mmap_image(moving).array.shape, samples, masked=fixed_mask is not None)
         if plane is None and len(shape) == 3 and shape.count(1) == 1:
             flat = scratch / "plane_field.mha"
             scratch.mkdir(parents=True, exist_ok=True)

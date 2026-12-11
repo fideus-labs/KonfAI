@@ -85,6 +85,24 @@ def test_drawn_samples_refuse_an_lncc_model_before_the_linear_stages(tmp_path) -
     assert not (tmp_path / "scratch").exists()
 
 
+def test_a_run_with_a_fixed_mask_checks_its_draw_as_masked(tmp_path, monkeypatch) -> None:
+    # The run's own check, once the twins are written, knows of the fixed mask the case's check before it was told of.
+    paths = []
+    for name in ("fixed", "moving", "mask"):
+        paths.append(tmp_path / f"{name}.mha")
+        sitk.WriteImage(sitk.Cast(_volume(40), sitk.sitkFloat32), str(paths[-1]))
+    seen = []
+
+    def check(self, fixed_shape, moving_shape, samples=None, masked=False):
+        seen.append(masked)
+        raise RuntimeError("checked")
+
+    monkeypatch.setattr(fireants.FireANTsEngine, "check_sampled", check)
+    with pytest.raises(RuntimeError, match="checked"):
+        _engine().register_sampled(*paths, None, -1, tmp_path / "scratch", tmp_path / "field.mha", 16, samples=64)
+    assert seen == [True]
+
+
 def test_drawn_samples_refuse_an_lncc_only_on_the_levels_they_draw(tmp_path) -> None:
     # A level the count covers is scored whole, where an LNCC has its window: only a level that draws refuses one,
     # from the shapes before the run and as each level starts.
