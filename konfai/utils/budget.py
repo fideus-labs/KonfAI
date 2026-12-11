@@ -361,7 +361,7 @@ def host_limit_lifted(to_free: bool = False) -> Iterator[None]:
         yield
         return
     with _host_lock:
-        limit, soft, _ = _host_limits or limits
+        limit, soft, _ = limits
         raised = soft
         if to_free:
             raised = max(limit, _under(soft, (_status_bytes("VmData") or 0) + available_memory_bytes()[0]))
@@ -383,7 +383,7 @@ def host_limit_beside_files(file_bytes: int) -> Iterator[None]:
         yield
         return
     with _host_lock:
-        limit, soft, base = _host_limits or limits
+        limit, soft, base = limits
         _set_data_limit(_under(soft, limit + file_bytes))
         try:
             yield
@@ -399,7 +399,7 @@ def rebase_host_limit() -> None:
     if limits is None or not _host_lock.acquire(blocking=False):
         return
     try:
-        _rebase(*(_host_limits or limits))
+        _rebase(*limits)
     finally:
         _host_lock.release()
 
