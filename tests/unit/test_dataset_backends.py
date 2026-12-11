@@ -168,6 +168,7 @@ def test_an_entry_unreadable_only_under_the_host_limit_is_the_budgets_failure(
     from konfai.utils.dataset.sitk_file import SitkFile
     from konfai.utils.errors import CaseReadError
 
+    pytest.importorskip("SimpleITK")
     _one_case(tmp_path / "Dataset", "mha")
     read = SitkFile.file_to_data
 
