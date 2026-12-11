@@ -1486,8 +1486,12 @@ def test_itk_starts_its_threads_under_the_host_limit() -> None:
 def test_a_forkserver_running_before_a_run_keeps_its_own_limit() -> None:
     """Only a server started under a run's limit gets the limit back; one already there keeps its own, whatever the
     caller holds around the run."""
+    import resource
     import subprocess  # nosec B404
 
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    if (hard != resource.RLIM_INFINITY and hard < 8 << 30) or soft == 8 << 30:
+        pytest.skip("caps the caller at 8 GiB, which this process's data limits leave no room to tell apart")
     code = (
         "import multiprocessing, resource\n"
         "from multiprocessing import forkserver\n"
