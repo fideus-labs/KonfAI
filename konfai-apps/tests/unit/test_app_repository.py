@@ -113,8 +113,11 @@ def test_the_outputs_of_an_included_predictor_are_read_and_a_linked_config_s_inc
     snapshot.mkdir(parents=True)
     (blobs / "a").write_text("Predictor:\n  outputs_dataset: !include outputs.yml\n", encoding="utf-8")
     (blobs / "b").write_text("Head:\n  OutputDataset:\n    group: Seg\n", encoding="utf-8")
-    (snapshot / "Prediction.yml").symlink_to("../../blobs/a")
-    (snapshot / "outputs.yml").symlink_to("../../blobs/b")
+    try:  # relative, in the system's separators (a Windows link to "../../blobs/a" opens on nothing), as the Hub's
+        (snapshot / "Prediction.yml").symlink_to(Path("..", "..", "blobs", "a"))
+        (snapshot / "outputs.yml").symlink_to(Path("..", "..", "blobs", "b"))
+    except OSError as error:  # Windows without the privilege to make one: the Hub then copies, no link to follow
+        pytest.skip(f"This system makes no symbolic link here: {error}")
     assert app_repository_module.written_outputs(snapshot / "Prediction.yml") == seg
 
 
