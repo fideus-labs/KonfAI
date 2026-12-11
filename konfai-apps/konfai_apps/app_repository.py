@@ -680,12 +680,12 @@ def written_outputs(prediction_file: Path) -> dict[str, tuple[str, str]]:
     reader.Constructor = _Untagged
     from konfai.utils.config import _included
 
-    predictor = reader.load(prediction_file.read_text(encoding="utf-8"))["Predictor"]
-    base = prediction_file.resolve().parent
+    base = prediction_file.absolute().parent  # a link's folder: a Hugging Face snapshot's, not its blobs'
 
     def bound(block: Any) -> Any:  # an included block binds as if written in place; a Model's include stays unread
         return _included(block, base) if isinstance(block, _Include) else (block or {})
 
+    predictor = bound(reader.load(prediction_file.read_text(encoding="utf-8"))["Predictor"])
     written = {}
     for loaders in bound(predictor.get("outputs_dataset")).values():
         for output in bound(loaders).values():

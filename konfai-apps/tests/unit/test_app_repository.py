@@ -98,6 +98,26 @@ def test_the_outputs_of_a_prediction_config_that_includes_a_file_are_read_withou
         assert app_repository_module.written_outputs(config) == {"Seg": (str(Path("name", "Dataset")), "mha")}
 
 
+def test_the_outputs_of_an_included_predictor_are_read_and_a_linked_config_s_includes_beside_the_link(
+    tmp_path: Path,
+) -> None:
+    """The Predictor block may be another file's, as KonfAI reads it; and a config that is a link (a Hugging Face
+    snapshot's, to its blob) names its includes beside the link, not the blob."""
+    seg = {"Seg": (str(Path("name", "Dataset")), "mha")}
+    (tmp_path / "predictor.yml").write_text("outputs_dataset:\n  Head:\n    OutputDataset:\n      group: Seg\n")
+    (tmp_path / "Prediction.yml").write_text("Predictor: !include predictor.yml\n", encoding="utf-8")
+    assert app_repository_module.written_outputs(tmp_path / "Prediction.yml") == seg
+
+    blobs, snapshot = tmp_path / "blobs", tmp_path / "snapshots" / "rev"
+    blobs.mkdir()
+    snapshot.mkdir(parents=True)
+    (blobs / "a").write_text("Predictor:\n  outputs_dataset: !include outputs.yml\n", encoding="utf-8")
+    (blobs / "b").write_text("Head:\n  OutputDataset:\n    group: Seg\n", encoding="utf-8")
+    (snapshot / "Prediction.yml").symlink_to("../../blobs/a")
+    (snapshot / "outputs.yml").symlink_to("../../blobs/b")
+    assert app_repository_module.written_outputs(snapshot / "Prediction.yml") == seg
+
+
 def test_get_app_repository_info_supports_local_directory(tmp_path: Path) -> None:
     app_dir = tmp_path / "demo_app"
     app_dir.mkdir()
