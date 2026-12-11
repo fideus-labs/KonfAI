@@ -288,8 +288,13 @@ class _Predictor:
                             progress.update(unreadable)
                             continue
                         if self.one_case:
+                            # One case per forward, cut to the size in force as a merged batch is.
                             for case in _by_case(batch_sample):
-                                self._step(case)
+                                done = 0
+                                while done < _patches(case):
+                                    size = self.batch
+                                    self._step(slice_batch(case, done, done + size))
+                                    done += size
                         elif not pending and patches == self.batch:
                             self._step(batch_sample)
                         else:

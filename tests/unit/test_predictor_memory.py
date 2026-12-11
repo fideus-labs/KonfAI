@@ -678,23 +678,26 @@ def test_the_case_seed_holds_through_the_logging_of_a_step(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize(
-    ("sizes", "measured", "forwards_expected"),
+    ("sizes", "measured", "forwards_expected", "one_case"),
     [
         # Single patches, then pairs, then batches of five: what a loader whose sampler was told 1, 2 and
         # 5 in turn delivers, its prefetched batches first.
-        ([1] * 7 + [2] * 3 + [5] * 4 + [3], 5, [1, 2, 5, 5, 5, 5, 5, 5, 3]),
+        ([1] * 7 + [2] * 3 + [5] * 4 + [3], 5, [1, 2, 5, 5, 5, 5, 5, 5, 3], False),
         # The measure comes back as 1 after the forward of 2: the pairs already prefetched are cut to it.
-        ([1] * 3 + [2] * 3 + [1] * 4, 1, [1, 2] + [1] * 10),
+        ([1] * 3 + [2] * 3 + [1] * 4, 1, [1, 2] + [1] * 10, False),
+        # A forward of one case (Model.graphs) merges nothing, and is cut to the size in force too.
+        ([1] * 3 + [2] * 3 + [1] * 4, 1, [1] * 13, True),
     ],
 )
 def test_a_measured_batch_merges_what_the_loader_prefetched_to_its_size_and_loses_no_patch(
-    monkeypatch: pytest.MonkeyPatch, sizes: list[int], measured: int, forwards_expected: list[int]
+    monkeypatch: pytest.MonkeyPatch, sizes: list[int], measured: int, forwards_expected: list[int], one_case: bool
 ) -> None:
     """While the batch is measured the loader keeps handing over what it had prefetched at the old size:
     the loop merges those batches, cut to the size in force, so a forward runs at 1, 2 and the measured
     size only, and every patch reaches its writer exactly once. (Charging the cut the size the step had
     just grown to lost ten patches of a case, whose stream then never closed.)"""
     predictor, _dataset, outputs_dataset, _model_composite = _loop_doubles(batches=1)
+    cast(Any, predictor).one_case = one_case
     patches = iter(range(sum(sizes)))
     batches = []
     for size in sizes:
