@@ -279,6 +279,7 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
     stacks = threads * (stack if stack != resource.RLIM_INFINITY else 8 << 20)
     limit = _under(soft, mapped + max(int(work_bytes), MINIMUM_DECLARED_BUDGET_BYTES) + stacks)
     files = _file_mapped_bytes()
+    server = _forkserver_pid()
     _set_data_limit(limit)
     _host_limits = (limit, soft, limit - files)
     replaced = os.environ.get(_REPLACED_LIMIT)
@@ -287,7 +288,9 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
         yield
     finally:
         _set_data_limit(soft)
-        _release_forkserver(soft)
+        started = _forkserver_pid()
+        if started is not None and started != server:  # started under this run's limit; one already there is not
+            _release_forkserver(started, soft)
         _host_limits = None
         if replaced is None:
             os.environ.pop(_REPLACED_LIMIT, None)
@@ -295,17 +298,21 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
             os.environ[_REPLACED_LIMIT] = replaced
 
 
-def _release_forkserver(soft: int) -> None:
-    """Give a forkserver started under this run's limit the limit the run replaced: it would hold the run's for every
-    process it starts later, a later run's under its own budget included. Never started here, where a script without
-    a ``__main__`` guard would run again in it, the server is found as CPython keeps it."""
-    import resource
+def _forkserver_pid() -> int | None:
+    """The forkserver this process runs, as CPython keeps it; ``None`` before one starts."""
     from multiprocessing import forkserver
 
-    pid = getattr(getattr(forkserver, "_forkserver", None), "_forkserver_pid", None)
-    if pid is not None:
-        with suppress(OSError):  # a server gone meanwhile
-            resource.prlimit(pid, resource.RLIMIT_DATA, (soft, resource.prlimit(pid, resource.RLIMIT_DATA)[1]))
+    return getattr(getattr(forkserver, "_forkserver", None), "_forkserver_pid", None)
+
+
+def _release_forkserver(pid: int, soft: int) -> None:
+    """Give a forkserver started under this run's limit the limit the run replaced: it would hold the run's for every
+    process it starts later, a later run's under its own budget included. It is never started here, where a script
+    without a ``__main__`` guard would run again in it."""
+    import resource
+
+    with suppress(OSError):  # a server gone meanwhile
+        resource.prlimit(pid, resource.RLIMIT_DATA, (soft, resource.prlimit(pid, resource.RLIMIT_DATA)[1]))
 
 
 def _limits() -> tuple[int, int, int] | None:

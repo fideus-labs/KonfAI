@@ -1482,6 +1482,31 @@ def test_itk_starts_its_threads_under_the_host_limit() -> None:
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)  # nosec B603
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
+def test_a_forkserver_running_before_a_run_keeps_its_own_limit() -> None:
+    """Only a server started under a run's limit gets the limit back; one already there keeps its own, whatever the
+    caller holds around the run."""
+    import subprocess  # nosec B404
+
+    code = (
+        "import multiprocessing, resource\n"
+        "from multiprocessing import forkserver\n"
+        "from konfai.utils.budget import host_memory_limit\n"
+        "if __name__ == '__main__':\n"
+        "    multiprocessing.set_start_method('forkserver')\n"
+        "    forkserver.ensure_running()\n"
+        "    pid = forkserver._forkserver._forkserver_pid\n"
+        "    before = resource.prlimit(pid, resource.RLIMIT_DATA)\n"
+        "    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)\n"
+        "    resource.setrlimit(resource.RLIMIT_DATA, (8 << 30, hard))\n"
+        "    with host_memory_limit(256 << 20):\n"
+        "        pass\n"
+        "    resource.setrlimit(resource.RLIMIT_DATA, (soft, hard))\n"
+        "    assert resource.prlimit(pid, resource.RLIMIT_DATA) == before\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)  # nosec B603
+
+
 def test_run_distributed_app_refuses_a_kwarg_the_entrypoint_does_not_declare() -> None:
     """A kwarg outside the signature and the cluster set must refuse, not vanish: the silent drop
     is what forced main.py's --plan short-circuit."""
