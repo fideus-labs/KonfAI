@@ -4,9 +4,10 @@
 
 KonfAI is an engine that describes a medical-imaging method in YAML files and runs it, and a family of tools
 built on that engine. The whole experiment is declared in text files you version like code, so a method can be
-run again as it was, and compared fairly with another: same cases, same scoring. And because it is text, an agent
-can work on it. A language model is stochastic by nature, so it needs a deterministic substrate you can trust:
-KonfAI checks a file before anything runs, and the file says exactly what ran.
+run again as it was, and compared fairly with another: same cases, same scoring. A task becomes automatable when
+its result is easy to verify, so an agent can then work on the method. A language model is stochastic by nature:
+it needs a deterministic substrate you can trust, where KonfAI checks a file before anything runs and the file
+says exactly what ran, and a harness it cannot game, where the scoring is not the agent's to change.
 This page is the map: what each piece is, how they follow one another, and where its guide is.
 
 ## The life of a method
