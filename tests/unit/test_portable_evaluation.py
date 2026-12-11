@@ -222,6 +222,59 @@ def test_a_class_of_the_app_s_past_a_sampled_transform_is_probed_on_the_field(tm
     assert [step["op"] for step in program["groups"][0]["steps"]] == ["transform_to_field", "extension"]
 
 
+def test_a_field_read_with_no_reference_group_compiles_with_no_reference(tmp_path: Path) -> None:
+    # konfai's TransformToField hands a stored field on as it is and refuses a transform with no grid when it runs:
+    # with no reference_group the program names none, whatever groups the datasets hold.
+    import jsonschema
+    import numpy as np
+    from konfai.portable_evaluation import compile_evaluation
+    from konfai.portable_schema import program_schema
+
+    sitk = pytest.importorskip("SimpleITK")
+    config = _field_evaluation(tmp_path, "None", "            JacobianFolding: {}\n")
+    config.write_text(config.read_text().replace("reference_group: Reference_0", "reference_group: None"))
+    for case in ("P000", "P001"):  # a field stored as an image, beside the fixed image
+        (tmp_path / "Dataset" / case / "Volume_0.itk.txt").unlink()
+        field = sitk.GetImageFromArray(np.zeros((6, 7, 8, 3), np.float32), isVector=True)
+        sitk.WriteImage(field, str(tmp_path / "Dataset" / case / "Volume_0.mha"))
+    program = compile_evaluation(config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json")
+    step = program["groups"][0]["steps"][0]
+    assert step["op"] == "transform_to_field" and "reference" not in step
+    jsonschema.validate(program, program_schema())
+
+
+def test_a_class_of_the_app_s_past_a_stored_2d_field_is_probed_at_the_field_s_rank(tmp_path: Path, monkeypatch) -> None:
+    # A stored field passes TransformToField as it is: a 2D one keeps its rank, whatever the reference would be.
+    import numpy as np
+    from konfai.portable_evaluation import compile_evaluation
+
+    sitk = pytest.importorskip("SimpleITK")
+    (tmp_path / "OnPlane.py").write_text(
+        "from konfai.data.transform import LocalityKind, Transform\n\n"
+        "class Check(Transform):\n"
+        "    locality = LocalityKind.WHOLE_VOLUME\n\n"
+        "    def __call__(self, name, tensor, cache_attribute):\n"
+        "        if tensor.dim() != 3 or tensor.shape[0] != 2:\n"
+        "            raise ValueError(f'a 2D field, not {list(tensor.shape)}')\n"
+        "        return tensor\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    config = _field_evaluation(tmp_path, "None", "            Displacement: {statistic: p95}\n")
+    sampled = "TransformToField: {group: Volume_0, reference_group: Reference_0}\n"
+    config.write_text(config.read_text().replace(sampled, f"{sampled}              OnPlane:Check: {{}}\n"))
+    for case in ("P000", "P001"):
+        (tmp_path / "Dataset" / case / "Volume_0.itk.txt").unlink()
+        (tmp_path / "Dataset" / case / "Reference_0.mha").unlink()
+        field = sitk.GetImageFromArray(np.zeros((7, 8, 2), np.float32), isVector=True)
+        sitk.WriteImage(field, str(tmp_path / "Dataset" / case / "Volume_0.mha"))
+    extension = tmp_path / "own.wasm"
+    extension.write_bytes(b"\0asm")
+    program = compile_evaluation(
+        config, tmp_path / "Evaluations", tmp_path / "program" / "evaluation.json", extension=extension
+    )
+    assert [step["op"] for step in program["groups"][0]["steps"]] == ["transform_to_field", "extension"]
+
+
 def test_a_registration_s_reference_free_evaluation_compiles(tmp_path: Path) -> None:
     # How plausible a transform is, read alone.
     import jsonschema
@@ -712,9 +765,9 @@ def test_a_nested_app_needs_the_exporter_that_resolves_it(tmp_path: Path) -> Non
         steps = _group_steps(
             group, {"KonfAIInference": {"repo_id": "a", "model_name": "b"}}, tmp_path, nested, exporter
         )
-        assert steps == [{"model": "Output_seg", "manifest": {"model": "Output_seg.onnx"}}]
-    # One nested app, however many groups run it, is exported once.
-    assert exported == ["Output_seg"]
+        assert steps == [{"model": "evaluation_Output_seg", "manifest": {"model": "evaluation_Output_seg.onnx"}}]
+    # One nested app, however many groups run it, is exported once, under a name no prediction graph takes.
+    assert exported == ["evaluation_Output_seg"]
 
 
 def test_a_group_running_two_nested_apps_exports_each_under_its_own_name(tmp_path: Path) -> None:
@@ -728,10 +781,10 @@ def test_a_group_running_two_nested_apps_exports_each_under_its_own_name(tmp_pat
         "KonfAIInference#2": {"repo_id": "a", "model_name": "c"},
     }
     steps = _group_steps("Output_seg", chain, tmp_path, {}, exporter)
-    # Named after the group, the second app would overwrite the first's `Output_seg.onnx`.
+    # Named after the group, the second app would overwrite the first's graph.
     assert [(step["model"], step["manifest"]["model"]) for step in steps] == [
-        ("Output_seg", "b"),
-        ("Output_seg_2", "c"),
+        ("evaluation_Output_seg", "b"),
+        ("evaluation_Output_seg_2", "c"),
     ]
 
 
@@ -898,6 +951,6 @@ def test_an_uncertainty_compiles_the_member_folds_the_mean_and_a_nested_app_per_
         exporter,
     )
     assert steps == [
-        {"model": "Comformity", "manifest": {"model": "Comformity.onnx"}, "per_channel": True},
+        {"model": "evaluation_Comformity", "manifest": {"model": "evaluation_Comformity.onnx"}, "per_channel": True},
         {"op": "segmentation_disagreement"},
     ]

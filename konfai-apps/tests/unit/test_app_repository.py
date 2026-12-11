@@ -1721,6 +1721,26 @@ def test_export_app_materialises_local_copy_with_overrides(tmp_path: Path) -> No
     assert exported.get_parameters()["values"]["iterations"] == 777
 
 
+def test_export_app_keeps_to_the_checkpoints_asked(tmp_path: Path) -> None:
+    # A nested export reads one fold: another, which the Hub may not serve, is not fetched.
+    repo, prediction = _local_repo_with_config(tmp_path, _MODEL_CONFIG)
+    for name in ("fold_0.safetensors", "fold_1.safetensors", "fold.v2.pt"):
+        (prediction.parent / name).write_text("weights", encoding="utf-8")
+
+    cases = ((["fold_0"], {"fold_0.safetensors"}), (["./fold_1"], {"fold_1.safetensors"}))
+    for asked, kept in (*cases, (["fold.v2.safetensors"], {"fold.v2.pt"})):
+        dest = tmp_path / "exported" / asked[0]
+        repo.export_app(dest, checkpoints=asked)
+        assert {path.name for path in dest.iterdir() if path.suffix in (".safetensors", ".pt")} == kept
+        assert (dest / "Prediction.yml").is_file()
+    # a weight in a folder is named with it, and a weight of the same name at the root is another
+    (prediction.parent / "weights").mkdir()
+    (prediction.parent / "weights" / "fold_0.safetensors").write_text("weights", encoding="utf-8")
+    repo.export_app(tmp_path / "nested", checkpoints=["./weights/fold_0"])
+    assert (tmp_path / "nested" / "weights" / "fold_0.safetensors").is_file()
+    assert not (tmp_path / "nested" / "fold_0.safetensors").exists()
+
+
 def _remote_info_payload(**overrides) -> dict:
     payload = {
         "app": "demo/app",

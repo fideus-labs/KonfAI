@@ -31,6 +31,7 @@ from __future__ import annotations
 import inspect
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -721,6 +722,8 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         return "uint8"
     if op == "points_on_grid":
         return "float64"
+    if op == "transform_to_field":  # a stored field keeps its dtype, a transform is sampled in float32
+        return dtype if "reference" not in step else None
     if op in (
         "one_hot",
         "brightness",
@@ -730,7 +733,6 @@ def _result_dtype(step: dict[str, Any], dtype: str | None) -> str | None:
         "std",
         "draw_prompts",
         "fill",
-        "transform_to_field",
         "world_coordinates",
         *_MEMBER_FOLD_OPS,
     ):
@@ -2532,6 +2534,8 @@ INVERTIBLE_OPS = (
 # Preprocessing ops whose inverse only picks and moves rows. An index selection commutes with an
 # elementwise reduction, so it may stay per copy, where each buffer is still on the smaller grid.
 INDEX_SELECTIONS = ("pad", "canonical", "flip", "permute", "crop")
+#: The prefix of an evaluation's nested graphs, written beside the prediction's: no prediction graph takes it.
+EVALUATION_GRAPHS = "evaluation_"
 # Preprocessing ops whose inverse past the reduction no buffer op performs: the program replays it, and every other
 # inverse past it, from what the models' input chain recorded on the case. An app's own class lands each step on
 # the grid it read, which past the class is not the caller's; a reorientation's axes have no buffer op.
@@ -2740,6 +2744,7 @@ def assemble_program(
                 " model keeps, which konfai runs after it.",
                 _or_konfai("Combine the models by Concat", _PREDICT),
             )
+        _refuse_a_fold_onto_a_crop_border(post, manifests[0].get("preprocessing", []), per_copy)
         folded = [_fold_op(step) for step in post[:per_copy]]
         manifests = [{**mf, "postprocessing": mf.get("postprocessing", [])[per_copy:]} for mf in manifests]
         per_copy = 0
@@ -2850,6 +2855,27 @@ def _model_steps(
             steps.append({"model": model["id"], "in": _model_inputs(copy), "out": out, "manifest": copy})
             copies.append(out)
     return steps, copies
+
+
+def _refuse_a_fold_onto_a_crop_border(
+    post: list[dict[str, Any]], preprocessing: list[dict[str, Any]], per_copy: int
+) -> None:
+    """konfai runs the per-copy ops on the models' average and only then undoes a Crop, writing its border; each
+    model here undoes it first, so the ops run on that border too. A cast leaves it as konfai does, and an argmax a
+    border of zeros pasted onto nothing; any other op is refused."""
+    undone = {step["id"]: step for step in preprocessing if "id" in step}
+    kept = post[per_copy : split_post(post, preprocessing, per_copy)]
+    crops = [undone[step["of"]] for step in kept if undone.get(step.get("of"), {}).get("op") == "crop"]
+    for step in post[:per_copy]:
+        for crop in crops:
+            zeros = "onto_group" not in crop and not crop.get("fill", 0)
+            if step["op"] != "cast" and not (step["op"] == "argmax" and zeros):
+                raise ConfigError(
+                    f"assemble_program: the per-copy '{step['op']}' runs on the models' average before konfai undoes"
+                    f" the Crop '{crop['id']}', and each model here undoes it first, so it would run on the border"
+                    " that Crop writes.",
+                    _or_konfai("Combine the models by Concat", _PREDICT),
+                )
 
 
 def _fold_op(step: dict[str, Any]) -> dict[str, Any]:
@@ -3441,6 +3467,12 @@ def aux_mask_groups(config: dict[str, Any], root: str) -> dict[str, dict[str, An
                     unbuilt.append(tname)
                 else:
                     inference = params
+                if clean(params.get("per_channel")):
+                    raise ConfigError(
+                        f"the nested model of group '{name}' runs per_channel, and the masked program runs it once on"
+                        " the whole input.",
+                        _or_konfai("Drop per_channel from the nested KonfAIInference", _PREDICT),
+                    )
             elif base in ("Resample", "Dilate") and inference is not None:
                 # A resample puts the volume on the copies' grid: a second one would be that grid again.
                 if base == "Resample" and any(op["op"] == "resample" for op in ops):
@@ -3499,14 +3531,16 @@ def averaged_per_patch(
     config: dict[str, Any], root: str, models: int, passes: list[list[dict[str, Any]]], output: str | None = None
 ) -> bool:
     """Whether a program runs the ``models`` as one, their outputs averaged patch by patch as konfai's ``combine:
-    Mean`` averages them: under an app's own ``Fold``, which no mean of each model's own output commutes with."""
+    Mean`` averages them, into the one accumulator konfai holds: the case then streams as one model's does, where
+    a model each would hold a result each. An app's own ``Fold``, which no mean of each model's own output commutes
+    with, enters that average."""
     spec = output_spec(config, root, output)
     combine = _class_name(str(clean(config.get(root, {}).get("combine")) or "Mean"))
     stack, _ = _split_stack(config, root, spec)
     # ponytail: one pass and no stack; the copies of a pass and a stack's rows need a member each, add them when an
-    # app folds test-time copies.
-    folds = app_fold(config, root, output) is not None
-    return models > 1 and folds and combine == "Mean" and len(passes) == 1 and stack is None
+    # app folds test-time copies. A derived reduction (a MergeLabels) folds each model's own output: no average is it.
+    derived = derive_reduction(config, root, output)
+    return models > 1 and combine == "Mean" and len(passes) == 1 and stack is None and derived is None
 
 
 def program_reduction(
@@ -3615,25 +3649,30 @@ def compile_output(
         models, lambda: _literal_group(input_groups(config, root)[0][0], ConfigError), per_copy
     )
     own = app_fold(config, root, output)
-    if own is not None and averaged_per_patch(config, root, len(checkpoints), passes, output):
+    # An average names the checkpoint of each of its models, what a run selects them by: models exported from none
+    # keep a result each.
+    if len(names) == len(checkpoints) and averaged_per_patch(config, root, len(checkpoints), passes, output):
         # One model to the program, the mean of the exported ones: its id is theirs without the index.
         mean = ids[0].removesuffix("_0")
         manifest = models[0]["manifest"]
         members = [{"model": model["id"], "checkpoint": name} for model, name in zip(models, names, strict=True)]
-        # What the app's Fold enters a patch as, a graph run on the mean: the one model then hands its channels.
-        from konfai.export import export_folds
+        entered: dict[str, Any] = {}
+        if own is not None:
+            # What the app's Fold enters a patch as, a graph run on the mean: the one model then hands its channels.
+            from konfai.export import export_folds
 
-        enter = f"{mean}_enter"
-        channels, _ = export_folds(
-            [own.enter, lambda tensor: tensor.float()],
-            out_dir / f"{enter}.onnx",
-            int(manifest["output"]["channels"]),
-            int(manifest["patch"]["dim"]),
-            stages=False,
-        )
-        manifest = manifest | {"output": manifest["output"] | {"channels": channels}}
-        models = [*models, {"id": enter, "manifest": manifest}]
-        written = [*written, out_dir / f"{enter}.onnx"]
+            enter = f"{mean}_enter"
+            channels, _ = export_folds(
+                [own.enter, lambda tensor: tensor.float()],
+                out_dir / f"{enter}.onnx",
+                int(manifest["output"]["channels"]),
+                int(manifest["patch"]["dim"]),
+                stages=False,
+            )
+            manifest = manifest | {"output": manifest["output"] | {"channels": channels}}
+            models = [*models, {"id": enter, "manifest": manifest}]
+            written = [*written, out_dir / f"{enter}.onnx"]
+            entered = {"enter": {mean: enter}}
         program = assemble_program(
             [{"id": mean, "manifest": manifest}],
             reduce=program_reduction(config, root, 1, passes, output),
@@ -3643,7 +3682,7 @@ def compile_output(
             per_copy=per_copy,
             group_tail=group_tail,
         )
-        return models, written, program | {"averaged": {mean: members}, "enter": {mean: enter}}
+        return models, written, program | {"averaged": {mean: members}} | entered
     reduce = program_reduction(config, root, len(checkpoints), passes, output)
     fold = models_fold_first(config, root, len(checkpoints), output)
     stack, _ = _split_stack(config, root, output_spec(config, root, output))
@@ -3763,11 +3802,11 @@ def declared_defaults(cls: type[Any]) -> dict[str, Any]:
     """The arguments ``cls`` declares a default for, each a value a JSON file holds, as konfai binds the ones a config
     leaves out."""
     defaults = {}
-    for name, parameter in inspect.signature(cls).parameters.items():
+    for name, parameter in inspect.signature(cls.__init__).parameters.items():
         if parameter.default is inspect.Parameter.empty:
             continue
         try:
-            defaults[name] = json.loads(json.dumps(clean(parameter.default)))
+            defaults[name] = json.loads(json.dumps(clean(parameter.default), allow_nan=False))
         except (TypeError, ValueError):
             continue
     return defaults
@@ -3802,12 +3841,13 @@ def networks_of(
     (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's model among
     them)."""
     from konfai.network.network import ModelLoader
+    from konfai.utils.config import _unescape_key_component
 
     model = _mapping((config.get(root) or {}).get("Model"))
     classpath = str(model.get("classpath", ""))
     block = model
     for key in ModelLoader(classpath).block_name().split("."):  # a dotted key names nested blocks, as konfai binds it
-        block = _mapping(block.get(key))
+        block = _mapping(block.get(_unescape_key_component(key)))
     block = {key: clean(value) for key, value in block.items() if key not in TRAINING_ARGUMENTS}
     inputs = input_groups(config, root)
     # ponytail: the graph an app's own Fold enters a mean of models by is no network of the model's class; it waits
@@ -3976,7 +4016,14 @@ def write_networks(output: Path, program: dict[str, Any], update: dict[str, Any]
     ]
     stages += [stage for stage in made if stage not in stages]
     defaults = {**held.get("defaults", {}), **update.get("defaults", {})}
-    owned_destination(path).write_text(json.dumps(held | update | {"stages": stages, "defaults": defaults}, indent=1))
+    # Written beside it, then swapped in: a write cut short leaves the file the last compile wrote.
+    staging = owned_destination(path).with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with staging.open("x") as stream:  # created here, never a path already there (a planted link)
+            stream.write(json.dumps(held | update | {"stages": stages, "defaults": defaults}, indent=1))
+        os.replace(staging, path)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def _same_graph(held: dict[str, Any], made: dict[str, Any]) -> bool:
@@ -4015,9 +4062,16 @@ def compile_destinations(output: str | Path, extension: str | Path | None) -> tu
         held = json.loads(networks.read_text()) if networks.is_file() else {}
     except ValueError:  # bytes no text decodes too
         held = None
-    if not isinstance(held, dict):
+    stages = held.get("stages", []) if isinstance(held, dict) else None
+    if not (
+        isinstance(held, dict)
+        and isinstance(stages, list)
+        and all(isinstance(stage, dict) for stage in stages)
+        and isinstance(held.get("defaults", {}), dict)
+    ):
         raise ConfigError(
-            f"The networks file '{networks}' holds no JSON object, which the compile adds what it publishes to.",
+            f"The networks file '{networks}' holds no JSON object whose 'stages' is a list of objects and whose"
+            " 'defaults' an object, which the compile adds what it publishes to.",
             "Remove it, then compile the app's prediction and its evaluations again: each adds its own.",
         )
     if extension is None:
@@ -4071,7 +4125,7 @@ def _nested_models(
     outputs: list[str],
     nested_exporter: Callable[[str, dict[str, Any], Path], dict[str, Any]] | None,
     out_dir: Path,
-    taken: Collection[str],
+    taken: set[str],
 ) -> dict[str, dict[str, Any]]:
     """The nested models a ``Mask`` of one of ``outputs`` reads, exported into ``out_dir``, each with the ops
     that build its buffer. They are read before anything is exported, so a chain the program cannot run is
@@ -4091,13 +4145,7 @@ def _nested_models(
             f" model its input buffer, the case's group '{first}'.",
             _or_konfai("Build the group from the input group", _PREDICT),
         )
-    # A nested model's buffer is named by its group, which a model's or the program's own must not be: a model's, the
-    # case's, the fold's, the tail's (``t0``), or one the program derives (``<buffer>__<n>``).
-    if clash := next((name for name in groups if name in taken or "__" in name or re.fullmatch(r"t\d+", name)), None):
-        raise ConfigError(
-            f"the group '{clash}' a nested model builds is named as a buffer of the program.",
-            _or_konfai("Rename the group", _PREDICT),
-        )
+    _refuse_a_group_named_as_a_buffer(groups, taken)
     nested = {}
     for name, group in groups.items():
         made = nested_exporter(name, group["inference"], out_dir)
@@ -4106,7 +4154,33 @@ def _nested_models(
     return nested
 
 
-def _head_models(heads: Collection[str], count: int) -> dict[str, list[str]]:
+def refuse_groups_named_as_buffers(
+    config: dict[str, Any], root: str, groups: Iterable[str], ids: list[str], passes: list[list[dict[str, Any]]]
+) -> None:
+    """The bundle export's check, before it writes a graph: its models are named by their checkpoints ``ids``, and a
+    nested model's group, which names its graph and its buffer, must name none of the program's."""
+    _refuse_a_group_named_as_a_buffer(groups, _program_buffers(config, root, {None: ids}, passes))
+
+
+def _refuse_a_group_named_as_a_buffer(aux: Iterable[str], taken: set[str]) -> None:
+    """A nested model's buffer is named by its group, which a buffer the program ``taken`` names must not be, nor
+    the tail's (``t0``) or one the program derives (``<buffer>__<n>``)."""
+    if clash := next(
+        (
+            name
+            for name in aux
+            if name in taken or "__" in name or re.fullmatch(r"t\d+", name) or name.startswith(EVALUATION_GRAPHS)
+        ),
+        None,
+    ):
+        raise ConfigError(
+            f"the group '{clash}' a nested model builds is named as a buffer of the program, or as an evaluation's"
+            f" graph ({EVALUATION_GRAPHS}...).",
+            _or_konfai("Rename the group", _PREDICT),
+        )
+
+
+def _head_models(heads: Collection[str], count: int) -> dict[str | None, list[str]]:
     """The model ids of each of ``heads``, one per checkpoint of ``count``: ``model`` for one head of one."""
     return {
         head: [f"{prefix}model"] if count == 1 else [f"{prefix}model_{at}" for at in range(count)]
@@ -4116,7 +4190,7 @@ def _head_models(heads: Collection[str], count: int) -> dict[str, list[str]]:
 
 
 def _program_buffers(
-    config: dict[str, Any], root: str, named: dict[str, list[str]], passes: list[list[dict[str, Any]]]
+    config: dict[str, Any], root: str, named: dict[str | None, list[str]], passes: list[list[dict[str, Any]]]
 ) -> set[str]:
     """The buffers the programs of the heads ``named`` (each head's model ids) write under a name: every model's, the
     case's, the fold's, the stack's, and the one model several run as where they are averaged on each patch

@@ -2205,6 +2205,68 @@ def test_the_mean_is_a_buffer_exactly_where_the_models_are_averaged_on_each_patc
     assert combine == "Mean" or "model" not in buffers
 
 
+def test_a_nested_group_named_as_the_models_mean_is_refused_by_the_bundle_export_too(tmp_path: Path) -> None:
+    # The bundle export names its models by their checkpoints, so the mean of model_0 and model_1 is 'model', which
+    # the group a Mask reads must not be either: checked before the export writes any graph.
+    from konfai.portable import refuse_groups_named_as_buffers
+
+    inference = {"konfai_apps.transforms:KonfAIInference": {"repo_id": "R/S", "model_name": "body"}}
+    built = {"is_input": False, "transforms": inference}
+    groups = {"Volume_0": {"groups_dest": {"model": built, "Volume": {"is_input": True}}}}
+    before = {"before_reduction_transforms": {"Mask": {"path": "model"}}}
+    config = {
+        "Predictor": {
+            "Dataset": {"groups_src": groups},
+            "outputs_dataset": {"H": {"OutputDataset": before}},
+            "combine": "Mean",
+        }
+    }
+    with pytest.raises(ConfigError, match="group 'model' a nested model builds is named as a buffer"):
+        refuse_groups_named_as_buffers(config, "Predictor", ["model"], ["model_0", "model_1"], [[]])
+    # nor take the prefix an evaluation's graphs, written beside the prediction's, take
+    with pytest.raises(ConfigError, match="'evaluation_Output_seg'"):
+        refuse_groups_named_as_buffers(config, "Predictor", ["evaluation_Output_seg"], ["model"], [[]])
+
+
+def test_a_per_copy_op_is_refused_where_each_model_undoes_a_crop_before_it() -> None:
+    # konfai unnormalizes the models' average, then undoes the Crop, writing its border; each model undoing it first
+    # would unnormalize that border too. An argmax of a border of zeros is zero either way.
+    preprocessing = [{"op": "crop", "id": "Crop", "shape": [4, 4, 4], "fill": 0}]
+    unnormalize = {"op": "unnormalize", "min_value": 0.0, "max_value": 2.0}
+
+    def models(first: dict) -> list[dict]:
+        post = [first, {"op": "inverse", "of": "Crop"}]
+        manifest = {**_one_model()[0]["manifest"], "preprocessing": preprocessing, "postprocessing": post}
+        return [{"id": name, "manifest": manifest} for name in ("a", "b")]
+
+    with pytest.raises(ConfigError, match="'unnormalize' runs on the models' average before konfai undoes"):
+        assemble_program(models(unnormalize), reduce="mean", per_copy=1, fold_models=True)
+    assemble_program(models({"op": "argmax", "dim": 0}), reduce="mean", per_copy=1, fold_models=True)
+
+
+def test_declared_defaults_read_the_constructor_and_keep_what_json_holds() -> None:
+    from konfai.portable import declared_defaults
+
+    class Forwarding(type):
+        def __call__(cls, *args, **kwargs):
+            return super().__call__(*args, **kwargs)
+
+    class Model(metaclass=Forwarding):
+        def __init__(self, iterations: int = 300, value: float = float("nan")) -> None:
+            pass
+
+    assert declared_defaults(Model) == {"iterations": 300}
+
+
+def test_a_field_with_no_reference_keeps_the_dtype_it_is_handed() -> None:
+    # With no reference the run takes a stored field alone, which it hands on as it is.
+    from konfai.portable import _dtype_after
+
+    cast = {"op": "cast", "dtype": "float64"}
+    assert _dtype_after([cast, {"op": "transform_to_field", "transforms": {}}], None) == "float64"
+    assert _dtype_after([cast, {"op": "transform_to_field", "transforms": {}, "reference": {}}], None) is None
+
+
 def test_models_folded_first_into_one_copy_keep_their_members() -> None:
     # konfai averages the models before a per-copy cast; on one pass that mean is the whole program, and the
     # members a runtime selects by are the models' buffers, not the fold's.
@@ -2441,14 +2503,17 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert program["autocast"] is True
     (output,) = program["outputs"]
     assert (output["write"]["group"], output["write"]["format"]) == ("SEG", "mha")
-    # Both folds run on the input, fold by the models' Mean, then decide the class once.
-    steps = output["program"]["steps"]
-    assert [step.get("model") for step in steps[:2]] == ["model_0", "model_1"]
+    # Both folds run on each patch and their outputs are averaged there, as konfai's combine: Mean averages them: one
+    # model to the program, which blends the average once and decides the class on it.
+    (step,) = output["program"]["steps"]
+    assert step["model"] == "model" and "enter" not in output["program"]
+    assert output["program"]["averaged"] == {
+        "model": [{"model": f"model_{index}", "checkpoint": f"fold_{index}.pt"} for index in range(2)]
+    }
     # konfai blends the folds' float32 outputs in float16, which the runtime is told to do alike.
-    assert {step["manifest"]["accumulation_dtype"] for step in steps[:2]} == {"float16"}
-    assert [step["op"] for step in steps[2:]] == ["mean", "argmax", "cast"]
-    assert [step["manifest"]["patch"]["placement"] for step in steps[:2]] == ["end"] * 2
-    assert [step["manifest"]["patch"]["stride"] for step in steps[:2]] == [[16, 16]] * 2
+    assert step["manifest"]["accumulation_dtype"] == "float16"
+    assert [stage["op"] for stage in step["manifest"]["postprocessing"]] == ["argmax", "cast"]
+    assert step["manifest"]["patch"]["placement"] == "end" and step["manifest"]["patch"]["stride"] == [16, 16]
     # Beside it, what KonfAI Edge reads the config with in place of the program: each network with the values its
     # export froze (its model's block, nothing training alone reads; its window; its module), what the export says of
     # its graph, and the checkpoint it serves when each checkpoint has a graph of its own.
@@ -2462,13 +2527,25 @@ def test_a_prediction_config_and_its_checkpoints_compile_to_a_program(
     assert first["frozen"]["model"]["classpath"] == "TinySeg:TinySegNet"
     assert networks["defaults"] == {"TinySeg:TinySegNet": first["frozen"]["model"]["block"]}
     assert not {"optimizer", "schedulers", "outputs_criterions"} & first["frozen"]["model"]["block"].keys()
-    manifest = steps[0]["manifest"]
+    manifest = step["manifest"]
     assert (first["frozen"]["patch_size"], first["frozen"]["output_module"]) == (
         manifest["patch"]["size"],
         manifest["output_module"],
     )
     assert first["graph"]["model"] == manifest["model"] and "group" not in first["graph"]["input"]
     assert networks["stages"] == [] and "extension" not in networks
+
+
+def test_models_under_a_label_merge_are_not_averaged_on_each_patch() -> None:
+    # A MergeLabels merges each model's labels: no average of their outputs is that, and the models keep a copy each.
+    from konfai.portable import averaged_per_patch
+
+    def config(after: dict | None) -> dict:
+        outputs = {"H": {"OutputDataset": {"after_reduction_transforms": after}}}
+        return {"Predictor": {"combine": "Mean", "outputs_dataset": outputs}}
+
+    assert averaged_per_patch(config(None), "Predictor", 2, [[]], "H")
+    assert not averaged_per_patch(config({"MergeLabels": {"mapping": [[0, 0]]}}), "Predictor", 2, [[]], "H")
 
 
 def test_an_apps_own_fold_compiles_to_the_patch_combine_of_its_extension(
@@ -3743,7 +3820,7 @@ def test_the_networks_file_keeps_what_each_compile_of_the_app_published(tmp_path
     assert held["extension"] == "e.wasm"
 
 
-@pytest.mark.parametrize("held", ["", "{", "[]", "\udcff"])
+@pytest.mark.parametrize("held", ["", "{", "[]", "\udcff", '{"stages": null}', '{"stages": [1]}', '{"defaults": []}'])
 def test_a_networks_file_holding_no_json_object_is_refused_before_a_graph_is_written(tmp_path: Path, held: str) -> None:
     # The compile adds to it after writing the graphs and the program: refused then, it would leave them unindexed.
     from konfai.portable import compile_destinations
@@ -3835,6 +3912,7 @@ def test_a_class_of_the_app_s_extension_is_published_by_its_defaults_alone() -> 
         ("tiny_networks_block:TinySegNet", "TinySegNet"),
         ("tiny_networks_block:KeyedNet", "Keyed"),
         ("models/unet.v2.yml", "unet.v2"),
+        ("models/unet%2Ev2.yml", "unet%2Ev2"),
         ("tiny_networks_block:NestedNet", "Architecture.Variant"),
     ],
 )
@@ -3842,8 +3920,9 @@ def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(
     classpath: str, block: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A YAML model's arguments under its file's stem, a class's under the key it declares, else its name; a dotted
-    # one names nested blocks, as konfai binds it.
+    # one names nested blocks, an encoded dot a literal one, as konfai binds it.
     from konfai.portable import networks_of
+    from konfai.utils.config import _unescape_key_component
 
     (tmp_path / "tiny_networks_block.py").write_text(
         "from konfai.utils.config import config\n\n\nclass TinySegNet:\n    pass\n\n\n"
@@ -3853,7 +3932,7 @@ def test_the_networks_file_reads_the_model_s_block_where_model_loader_does(
     program = {"outputs": [], "models": {}, "checkpoints": {}}
     arguments: dict = {"channels": 3}
     for key in reversed(block.split(".")):
-        arguments = {key: arguments}
+        arguments = {_unescape_key_component(key): arguments}
     config = {"Predictor": {"Model": {"classpath": classpath, **arguments}, "Dataset": {}}}
     assert networks_of(program, [], config, [], {})["defaults"][classpath] == {"channels": 3}
 
@@ -3893,6 +3972,12 @@ def test_a_nested_group_and_its_masks_compile_where_the_program_builds_them() ->
     second = {**inference, "konfai_apps.transforms:KonfAIInference#2": {"repo_id": "R/S", "model_name": "lungs"}}
     with pytest.raises(ConfigError, match="no step in the masked"):
         aux_mask_groups(config(second, mask), "Predictor")
+    # The program runs the nested model once on the whole input: one call per channel has no step there.
+    per_channel = {
+        "konfai_apps.transforms:KonfAIInference": {"repo_id": "R/S", "model_name": "body", "per_channel": True}
+    }
+    with pytest.raises(ConfigError, match="runs per_channel"):
+        aux_mask_groups(config(per_channel, mask), "Predictor")
     with pytest.raises(ConfigError, match="follows a Mask"):
         mask_specs(config(inference, {**mask, "Softmax": {"dim": 0}}), "Predictor", "H")
     # konfai masks each copy before it undoes the input chain: an inverse a copy keeps would run before the mask.

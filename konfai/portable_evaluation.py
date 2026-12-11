@@ -34,6 +34,7 @@ from typing import Any, cast
 
 from konfai.portable import (
     _CHAIN_OPS,
+    EVALUATION_GRAPHS,
     _admitted,
     _budget_bytes,
     _built,
@@ -140,6 +141,8 @@ def _transform_to_field(_group_dest: str, params: dict[str, Any], datasets: list
 
     stage = TransformToField(**{key: clean(value) for key, value in (params or {}).items()})
     stored = _stored({"transforms": {stage.group: False}}, datasets)
+    if stage.reference_group is None:  # a stored field needs none; a transform without a grid is refused by the run
+        return {"op": "transform_to_field", **stored}
     reference = _reference({"reference_group": stage.reference_group}, "{case}", datasets)
     return {"op": "transform_to_field", **stored, "reference": reference}
 
@@ -420,7 +423,9 @@ def _inference(
             )
         # One artifact per nested configuration: a group whose chain runs two apps names the second after the first.
         taken = {entry["id"] for entry in nested.values()}
-        names = (group_dest, *(f"{group_dest}_{i}" for i in range(2, len(taken) + 2)))
+        # Its graph lands beside the prediction's, none of which takes this prefix.
+        prefix = f"{EVALUATION_GRAPHS}{group_dest}"
+        names = (prefix, *(f"{prefix}_{i}" for i in range(2, len(taken) + 2)))
         nested[key] = nested_exporter(next(name for name in names if name not in taken), params, out)
     step = {"model": nested[key]["id"], "manifest": nested[key]["manifest"]}
     step |= {"per_channel": True} if clean(params.get("per_channel")) else {}
@@ -434,26 +439,36 @@ def _first_case(dataset: Any, group: str) -> tuple[int, int, int | None]:
     of a 3D volume where no dataset of the run holds it (a group a nested model makes)."""
     from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE
 
-    name = next(iter(dataset.case_names), None)
-    holder = next((held for held in dataset.datasets.values() if held.is_dataset_exist(group, name)), None)
-    if name is None or holder is None:
+    entry = _first_entry(dataset, group)
+    if entry is None:
         return 1, 3, None
-    shape, attribute = holder.get_infos(group, name)
+    shape, attribute = entry
     members = int(float(attribute[MEMBERS_ATTRIBUTE])) if MEMBERS_ATTRIBUTE in attribute else None
     return int(shape[0]), len(shape) - 1, members
 
 
+def _first_entry(dataset: Any, group: str) -> tuple[list[int], Any] | None:
+    """The first case's ``(shape, header)`` in ``group``; ``None`` where no dataset of the run holds it."""
+    name = next(iter(dataset.case_names), None)
+    holder = next((held for held in dataset.datasets.values() if held.is_dataset_exist(group, name)), None)
+    return None if name is None or holder is None else holder.get_infos(group, name)
+
+
 def _held(dataset: Any, group: str, chain: Any) -> tuple[int, int, int | None]:
     """What ``chain`` is handed of ``group`` (:func:`_first_case`), at the rank of the grid its ``TransformToField``
-    samples the case's transform on (a transform stored as text reads as its parameters, of no spatial rank), a field
-    without a reference on its own."""
+    samples the case's transform on (a transform stored as text reads as its parameters, of no spatial rank), a
+    stored field, passed on as it is, or one without a reference at its own."""
     from konfai.data.transform import TransformToField
+    from konfai.utils.dataset.attribute import is_displacement_entry
 
     channels, rank, members = _first_case(dataset, group)
     for name, params in chain_items(chain):
         if base_name(name) == "TransformToField":
-            reference = TransformToField(**{key: clean(value) for key, value in (params or {}).items()}).reference_group
-            return channels, rank if reference is None else _first_case(dataset, reference)[1], members
+            stage = TransformToField(**{key: clean(value) for key, value in (params or {}).items()})
+            grid = stage.reference_group
+            if grid is None or ((entry := _first_entry(dataset, stage.group)) and is_displacement_entry(*entry)):
+                grid = stage.group
+            return channels, _first_case(dataset, grid)[1], members
     return channels, rank, members
 
 
