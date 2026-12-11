@@ -2205,6 +2205,19 @@ def test_the_mean_is_a_buffer_exactly_where_the_models_are_averaged_on_each_patc
     assert combine == "Mean" or "model" not in buffers
 
 
+def test_the_graph_an_app_s_fold_enters_by_is_a_buffer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The program writes it as <model>_enter.onnx: a nested model's group of that name, exported first, would be
+    # replaced by it.
+    (tmp_path / "Entering.py").write_text(
+        "from konfai.data.patching import Fold\n\n\nclass Last(Fold):\n    def fold(self, held, patch):\n        return patch\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for outputs, reserved in (({"patch_combine": "Entering:Last"}, True), ({}, False)):
+        config = _prediction({}, outputs)
+        buffers = _program_buffers(config, "Predictor", {"H": ["model"]}, tta_passes(config, "Predictor"))
+        assert ("model_enter" in buffers) is reserved
+
+
 def test_a_nested_group_named_as_the_models_mean_is_refused_by_the_bundle_export_too(tmp_path: Path) -> None:
     # The bundle export names its models by their checkpoints, so the mean of model_0 and model_1 is 'model', which
     # the group a Mask reads must not be either: checked before the export writes any graph.

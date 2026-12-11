@@ -4245,14 +4245,17 @@ def _program_buffers(
     config: dict[str, Any], root: str, named: dict[str | None, list[str]], passes: list[list[dict[str, Any]]]
 ) -> set[str]:
     """The buffers the programs of the heads ``named`` (each head's model ids) write under a name: every model's, the
-    case's, the fold's, the stack's, and the one model several run as where they are averaged on each patch
-    (:func:`averaged_per_patch`), named as theirs without the index."""
+    case's, the fold's, the stack's, the one model several run as where they are averaged on each patch
+    (:func:`averaged_per_patch`), named as theirs without the index, and the graph an app's own Fold enters a patch
+    by, that name and ``_enter``."""
     taken = {model_id for ids in named.values() for model_id in ids} | {"input", "output", "r", "stack"}
-    return taken | {
-        ids[0].removesuffix("_0")
-        for head, ids in named.items()
-        if averaged_per_patch(config, root, len(ids), passes, head)
-    }
+    for head, ids in named.items():
+        mean = ids[0].removesuffix("_0")
+        if averaged_per_patch(config, root, len(ids), passes, head):
+            taken.add(mean)
+        if app_fold(config, root, head) is not None:
+            taken.add(f"{mean}_enter")
+    return taken
 
 
 def _compile_heads(
