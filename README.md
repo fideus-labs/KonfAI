@@ -40,10 +40,12 @@
   <a href="https://fideus-labs.github.io/KonfAI/"><img src="https://raw.githubusercontent.com/fideus-labs/KonfAI/main/docs/source/_static/readme/konfai-ecosystem.webp" alt="KonfAI: medical-imaging AI, from the dataset to the browser. The life of a method in six stages: your images, built and trained by KonfAI, inspected by Scout, scored by FidOpt, shipped as Apps and Edge; FidLab, soon, changes the method and scores it again until it is better. You drive from the command line, Python, 3D Slicer or KonfAI Studio, or an agent does through KonfAI MCP." width="1280" /></a>
 </p>
 
-**KonfAI runs deep learning on medical images from YAML files.** One file per workflow trains a model, predicts
-with it, scores it or prepares a dataset, for segmentation, synthesis and registration, on images of any size.
-Around that engine: published models you run in one command, 3D Slicer extensions, an assistant in your browser,
-an agent that inspects results, and tools for any MCP client.
+**KonfAI describes a medical-imaging method in YAML files and runs it.** One file per workflow trains a model,
+predicts with it, scores it or prepares a dataset, for segmentation, synthesis and registration, on images of any
+size. The method is a network KonfAI trains, or an algorithm that needs no training, such as an elastix
+registration. Around that engine: published models you run in one command, 3D Slicer extensions, an assistant in
+your browser, an agent that inspects results, tools for any MCP client, and an open benchmark that scores every
+method the same way.
 
 ## Where to start
 
@@ -142,8 +144,9 @@ Trainer:
     batch_size: 4
 ```
 
-**Images stay on storage.** KonfAI reads an image as patches and writes a prediction back patch by patch, blending
-the overlaps. A volume larger than memory is trained on, predicted and prepared all the same.
+**Out of core by construction.** Images stay on storage: every workflow reads them as patches and writes its
+result back patch by patch, blending the overlaps. A volume larger than memory is trained on, predicted and
+prepared all the same.
 
 ### Quickstart
 
@@ -228,6 +231,21 @@ See [Adopt from PyTorch or MONAI](https://konfai.readthedocs.io/en/latest/usage/
 | **KonfAI MCP** | The whole loop as tools for Claude Code, Codex or any MCP client | `pip install konfai-mcp` |
 | **KonfAI Scout** | Visual inspection of one result, with located defects and their measurements | `pip install konfai-scout` |
 | **FidOpt** | The open benchmark: public datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
+
+## Research at scale
+
+By hand, a method is scored on a benchmark of its own, with metrics of its own, after its settings were tuned to
+that one dataset. The tools around KonfAI take each of the three to scale:
+
+| By hand | At scale |
+| --- | --- |
+| A benchmark of your own | [**FidOpt**](https://fidopt.io/): 415 public datasets, the same for every method |
+| Metrics of your own | One scoring per task, the same for every method and every case (TRE, Dice, HD95 and folding for a registration) |
+| Settings tuned to one dataset | [**FidLab**](https://fideus-labs.github.io/KonfAI/fidlab.html) (coming): an agent searches across datasets, and a gain counts only if it beats a rerun |
+
+A score that becomes the target stops being a good measure (Goodhart's law). Several metrics, good references and
+many datasets make a score harder to game, and [KonfAI Scout](https://konfai.readthedocs.io/en/latest/usage/scout.html)
+looks at what no metric says.
 
 ## Put to the test
 

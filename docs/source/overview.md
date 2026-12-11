@@ -20,10 +20,14 @@ flowchart LR
 | Stage | What happens | With | Guide |
 | --- | --- | --- | --- |
 | Data | Your images are read where they are, in their own format. A cohort can be resampled or converted first. | `konfai TRANSFORM` | {doc}`usage/making-data` |
-| Build | One YAML file trains a model, a second one predicts with it. | `konfai TRAIN`, `konfai PREDICTION` | {doc}`quickstart` |
+| Build | One YAML file trains a model, a second one predicts with it. The model can be an algorithm that needs no training, such as a registration engine. | `konfai TRAIN`, `konfai PREDICTION` | {doc}`quickstart` |
 | Score | Predictions are compared with references, case by case. [FidOpt](https://fidopt.io/) scores a method on public datasets, with the same rules for everyone. | `konfai EVALUATION` | {doc}`config_guide/evaluation` |
 | Inspect | An agent reads one result like a person at a viewer and reports where it is wrong. | `konfai-scout inspect` | {doc}`usage/scout` |
 | Ship | The trained model is packaged once, then run from a terminal, a server or 3D Slicer. | `konfai-apps infer` | {doc}`usage/apps` |
+
+One score on one dataset says little, and a method tuned for a score stops being measured by it. Score several
+metrics on several datasets, which FidOpt does with the same rules for everyone, and let Scout look at what no
+metric says.
 
 ## The engine in four ideas
 
@@ -69,11 +73,11 @@ Dataset/
 The config names the folder and its format, as in `./Dataset:mha`. KonfAI reads MetaImage, NIfTI, NRRD,
 DICOM series, HDF5 and OME-Zarr. See {doc}`reference/components/storage-backends`.
 
-### Images stay on storage
+### Out of core by construction
 
-KonfAI reads an image as patches and writes a prediction back patch by patch, blending the overlaps. With a
-format read by region, the whole image never enters memory. That is how a volume larger than memory is
-trained on, predicted and prepared.
+Images stay on storage. Every workflow reads an image as patches and writes its result back patch by patch,
+blending the overlaps. With a format read by region, the whole image never enters memory. That is how a volume
+larger than memory is trained on, predicted and prepared.
 
 See {doc}`usage/large-images`.
 

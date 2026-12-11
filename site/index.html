@@ -106,7 +106,7 @@
       <figure class="steps"><ol class="viz flow">
         <li style="--i:0"><code>konfai TRANSFORM</code><b>Prepare</b><p>Read a dataset, run a chain on each case, write the result by region.</p><span>Transform.yml<i>your dataset</i></span></li>
         <li style="--i:1"><code>konfai TRAIN · RESUME</code><b>Train</b><p>The model, its losses and its data, built from one file. RESUME goes on from a checkpoint.</p><span>Config.yml<i>Checkpoints/</i></span></li>
-        <li style="--i:2"><code>konfai PREDICTION</code><b>Predict</b><p>By patches, with ensembles and test-time augmentation.</p><span>Prediction.yml<i>Predictions/</i></span></li>
+        <li style="--i:2"><code>konfai PREDICTION</code><b>Predict</b><p>By patches, with ensembles and test-time augmentation. A network, or an algorithm with no training.</p><span>Prediction.yml<i>Predictions/</i></span></li>
         <li style="--i:3"><code>konfai EVALUATION</code><b>Evaluate</b><p>Each case against its reference, then the cohort. An ensemble's uncertainty too.</p><span>Evaluation.yml<i>Evaluations/</i></span></li>
       </ol><figcaption><b>Four workflows, one engine.</b> Each is one YAML file, and what one writes, the next reads. <a class="go" href="https://konfai.readthedocs.io/en/latest/reference/cli.html">The commands ↗</a></figcaption></figure>
     </div>
@@ -121,7 +121,7 @@
     </div>
   </section>
   <section class="ch hue-mcp" id="score" aria-labelledby="score-t">
-    <div class="tell k-reveal"><span class="k-kicker">Score</span><h2 id="score-t">Is it better than the others?</h2><p>FidOpt gives every method the same test cases and the same scoring. Not better yet? <a href="#build">Build it again</a>, or soon let FidLab's agent do it.</p><p class="links"><a class="go" href="https://fidopt.io/">FidOpt ↗</a><a class="go" href="fidlab.html">FidLab →</a></p></div>
+    <div class="tell k-reveal"><span class="k-kicker">Score</span><h2 id="score-t">Is it better than the others?</h2><p>FidOpt gives every method the same test cases and the same scoring. One score can be gamed, so it reads several, on many datasets, and <a href="scout.html">Scout</a> looks at what none of them says. Not better yet? <a href="#build">Build it again</a>, or soon let FidLab's agent do it.</p><p class="links"><a class="go" href="https://fidopt.io/">FidOpt ↗</a><a class="go" href="fidlab.html">FidLab →</a></p></div>
     <div class="show k-reveal">
       <div class="viz corpus">
         <p><b data-count="415">415</b> datasets, one dot each</p>
