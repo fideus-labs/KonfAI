@@ -3,7 +3,8 @@
 *From reproducible methods to autonomous discovery.*
 
 KonfAI is an engine that describes a medical-imaging method in YAML files and runs it, and a family of tools
-built on that engine. A method is built once, then checked, scored, improved and shipped without being rewritten.
+built on that engine. The whole experiment is declared in text files you version like code, so a method can be
+run again as it was. And because it is text, an agent can work on it: KonfAI checks a file before anything runs.
 This page is the map: what each piece is, how they follow one another, and where its guide is.
 
 ## The life of a method

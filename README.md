@@ -45,11 +45,12 @@ predicts with it, scores it or prepares a dataset, for segmentation, synthesis a
 size. The method is a network KonfAI trains, or an algorithm that needs no training, such as an elastix
 registration.
 
-Today a method is usually rewritten at every stage: research code to build it, a viewer to check its results one
-by one, a spreadsheet to compare it with others, a new implementation for each place it runs. KonfAI keeps one
-description of the method, and one record of what ran, from the first stage to the last. Around the engine:
-published models you run in one command, 3D Slicer extensions, an assistant in your browser, an agent that
-inspects results, tools for any MCP client, and an open benchmark that scores every method the same way.
+A published method is often hard to run again: its settings live in the code, scattered across scripts. In KonfAI
+the whole experiment is declared in text files you version like code: read them, compare them, run them again.
+The same files let an agent work on a method: it edits a file, KonfAI checks it before anything runs, and what
+the agent did can be read and run again. Around the engine: published models you run in one command, 3D Slicer
+extensions, an assistant in your browser, an agent that inspects results, tools for any MCP client, and an open
+benchmark that scores every method the same way.
 
 ## Where to start
 
@@ -151,7 +152,8 @@ Trainer:
 **Out of core by construction.** Images stay on storage: every workflow can read them as patches and write its
 result back patch by patch, blending the overlaps. Memory is a budget you give the run, not the size of the image,
 and KonfAI takes the fastest route that fits it: what fits stays in memory, and a volume larger than memory is
-trained on, predicted and prepared all the same. A stage that needs a whole volume says so before the run.
+trained on, predicted and prepared all the same. A stage that needs a whole volume says so before the run, and
+that case then has to fit the budget.
 
 ### Quickstart
 
