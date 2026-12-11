@@ -877,16 +877,15 @@ def test_a_session_reads_a_transform_file_as_infer_stages_it(tmp_path: Path) -> 
     from konfai.utils.dataset import Dataset
     from konfai_apps import app as app_module
 
-    (tmp_path / "P000").mkdir()
     transform = sitk.Euler3DTransform((1.0, 2.0, 3.0), 0.1, 0.2, 0.3, (4.0, 5.0, 6.0))
     session = app_module.AppSession.__new__(app_module.AppSession)
     session._caller_dir, session._level = str(tmp_path), 0
-    for suffix in ("tfm", "h5"):
-        sitk.WriteTransform(transform, str(tmp_path / "P000" / f"Rigid.{suffix}"))
-        staged = Dataset(str(tmp_path), "itktransform").read_data("Rigid", "P000")
-        held = session.image(tmp_path / "P000" / f"Rigid.{suffix}")
+    for case, suffix in (("P000", "tfm"), ("P001", "h5")):  # a case each: the read pool may hold the .h5 open
+        (tmp_path / case).mkdir()
+        sitk.WriteTransform(transform, str(tmp_path / case / f"Rigid.{suffix}"))
+        staged = Dataset(str(tmp_path), "itktransform").read_data("Rigid", case)
+        held = session.image(tmp_path / case / f"Rigid.{suffix}")
         assert np.array_equal(held.data, staged[0]), suffix
-        (tmp_path / "P000" / f"Rigid.{suffix}").unlink()
 
 
 def test_a_session_s_write_names_its_own_file_and_publishes_before_another_prediction(
