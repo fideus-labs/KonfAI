@@ -660,6 +660,23 @@ def test_predictor_runs_prediction_logging_once_per_batch_even_with_multiple_out
     assert outputs_dataset["out_b"].writes == 1
 
 
+def test_the_case_seed_holds_through_the_logging_of_a_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Logging a layer runs the forward again (get_layers): the case's seed holds there as in the forward, and ends
+    with the step."""
+    from konfai.utils.runtime import case_seed, drawn_seed
+    from konfai.utils.runtime.distributed import CASE_SEED
+
+    predictor, _, _, _ = _loop_doubles(batches=1)
+    seeds: list[int] = []
+    monkeypatch.setattr(predictor, "_predict_log", lambda batch_sample: seeds.append(case_seed()))
+    monkeypatch.setattr("konfai.predictor.loop.description", lambda model: "stub")
+
+    predictor.run()
+
+    assert seeds == [drawn_seed(0, "CASE_000")]
+    assert CASE_SEED.get() is None
+
+
 @pytest.mark.parametrize(
     ("sizes", "measured", "forwards_expected"),
     [

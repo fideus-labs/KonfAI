@@ -340,28 +340,29 @@ class _Predictor:
             self._sizes_run.add(patches)
             if self._on_cuda:
                 torch.cuda.empty_cache()
-        # A forward running one case alone has that case's seed.
+        # A forward running one case alone has that case's seed, the forward the logging of a layer runs again too.
         names = {self.case_names.get(name, name) for name in next(iter(batch_sample.values())).name}
         seeded = CASE_SEED.set(drawn_seed(self.manual_seed, *names) if len(names) == 1 else None)
         try:
-            with PREDICTION_CLOCK.phase("forward"):
-                outputs = self.model_composite(
-                    batch_sample,
-                    list(self.outputs_dataset.keys()),
-                )
-        except Exception as error:  # a case the network reads by parts, which the loader left unread
-            item = next(iter(batch_sample.values()))
-            index = int(item.x[0])
-            why = self.dataset.set_aside(index, error)
-            if why is None:
-                raise
-            return self._leave_out(index, item.name[0], why)
+            try:
+                with PREDICTION_CLOCK.phase("forward"):
+                    outputs = self.model_composite(
+                        batch_sample,
+                        list(self.outputs_dataset.keys()),
+                    )
+            except Exception as error:  # a case the network reads by parts, which the loader left unread
+                item = next(iter(batch_sample.values()))
+                index = int(item.x[0])
+                why = self.dataset.set_aside(index, error)
+                if why is None:
+                    raise
+                return self._leave_out(index, item.name[0], why)
+            self._on_cuda = any(output.is_cuda for _, _, output in outputs)
+            if device is not None:
+                spent = torch.cuda.max_memory_allocated(device) - before
+            self._predict_log(batch_sample)
         finally:
             CASE_SEED.reset(seeded)
-        self._on_cuda = any(output.is_cuda for _, _, output in outputs)
-        if device is not None:
-            spent = torch.cuda.max_memory_allocated(device) - before
-        self._predict_log(batch_sample)
         for name, number_of_channels_per_model, output in outputs:
             output_dataset = self.outputs_dataset[name]
             group = getattr(output_dataset, "group_dest", next(iter(batch_sample)))
