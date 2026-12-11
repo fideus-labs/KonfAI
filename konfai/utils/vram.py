@@ -140,12 +140,7 @@ def max_voxels(
         used, total = get_vram([gpu], remote_server)
         caps.append(usable_vram((total - used) * 2**30) / vram_bytes_per_voxel)
     if ram_bytes_per_voxel:
-        from konfai.utils.budget import (
-            AUTO_MEMORY_SAFETY_FRACTION,
-            node_local_ranks,
-            per_rank_budget_bytes,
-            resolve_memory_budget,
-        )
+        from konfai.utils.budget import AUTO_MEMORY_SAFETY_FRACTION, rank_budget_bytes
 
         if remote_server is not None:
             from konfai import get_ram
@@ -153,7 +148,7 @@ def max_voxels(
             used, total = get_ram(remote_server)
             host = (total - used) * 2**30 * AUTO_MEMORY_SAFETY_FRACTION
         else:
-            host = per_rank_budget_bytes() or resolve_memory_budget(None).per_rank_bytes(node_local_ranks())
+            host = rank_budget_bytes()
         caps.append(host / ram_bytes_per_voxel)
     return max(1, int(min(caps))) if caps else None
 
@@ -164,13 +159,13 @@ def max_voxels(
 BATCH_SHARE = 0.5
 
 
-def resident_room(device: torch.device) -> float:
+def resident_room(device: torch.device, taken: int = 0) -> float:
     """What weights kept resident beside the run may take on ``device``: the usable VRAM a measured batch
-    does not claim. Nothing off CUDA."""
+    does not claim, the ``taken`` bytes they hold there already counted as free. Nothing off CUDA."""
     if device.type != "cuda":
         return 0.0
     free, _ = torch.cuda.mem_get_info(device)
-    return usable_vram(free) * (1 - BATCH_SHARE)
+    return usable_vram(free + taken) * (1 - BATCH_SHARE)
 
 
 def power_of_two_floor(value: int) -> int:

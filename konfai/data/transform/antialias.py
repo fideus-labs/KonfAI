@@ -111,10 +111,15 @@ def gaussian_sigmas(source: list[int], target: list[int]) -> list[float]:
     return [max(0.0, (n / m - 1) / 2) for n, m in zip(source, target, strict=True)]
 
 
+def gaussian_radius(sigma: float, truncate: float = 4.0) -> int:
+    """How far scipy's Gaussian of ``sigma`` reads on each side of a voxel."""
+    return int(truncate * float(sigma) + 0.5)
+
+
 def _kernel(sigma: float, truncate: float = 4.0) -> torch.Tensor:
     """scipy's ``_gaussian_kernel1d`` (order 0), in float64 and in NumPy, as scipy evaluates it (its polynomial
     by Horner, NumPy's exp and pairwise sum): the half from the centre outwards."""
-    radius = int(truncate * float(sigma) + 0.5)
+    radius = gaussian_radius(sigma, truncate)
     x = np.arange(-radius, radius + 1)
     phi = np.exp(x * (x * (-0.5 / (sigma * sigma))), dtype=np.double)
     phi /= phi.sum()
@@ -130,24 +135,30 @@ def _mirror(index: torch.Tensor, n: int) -> torch.Tensor:
     return torch.where(index >= n, period - index, index)
 
 
+#: The voxels ``gaussian_filter`` sums at once.
+_PIECE = 1 << 22
+
+
 def gaussian_filter(tensor: torch.Tensor, sigmas: list[float]) -> torch.Tensor:
     """``scipy.ndimage.gaussian_filter(x, sigmas, mode='mirror')`` over the spatial axes of ``[C, ...]``, channel by
     channel: an axis of sigma 0 is skipped, as scipy skips it. Each axis sums in float64 in scipy's order (the
     centre, then the symmetric pairs from the farthest in) and is stored in the working dtype, the input's float
-    dtype (float32 for an integer input), as scipy stores each axis's output in the output array."""
+    dtype (float32 for an integer input), as scipy stores each axis's output in the output array. Beside that array,
+    the float64 sums of ``_PIECE`` voxels are held: an axis is filtered by pieces, each written in place."""
     dtype = tensor.dtype if tensor.is_floating_point() else torch.float32
-    result = tensor.to(dtype)
+    result = tensor.to(dtype, copy=True)
     for axis, sigma in enumerate(sigmas, start=1):
         if sigma <= 1e-15:
             continue
         weights = _kernel(sigma).to(tensor.device)
         radius = len(weights) - 1
         n = result.shape[axis]
-        line = result.to(torch.float64)
         index = _mirror(torch.arange(-radius, n + radius, device=tensor.device), n)
-        padded = line.index_select(axis, index)
-        total = line * weights[0]
-        for j in range(radius, 0, -1):
-            total = total + (padded.narrow(axis, radius - j, n) + padded.narrow(axis, radius + j, n)) * weights[j]
-        result = total.to(dtype)
+        across = axis % (result.dim() - 1) + 1  # another spatial axis
+        for piece in result.split(max(1, _PIECE * result.shape[across] // max(1, result.numel())), dim=across):
+            padded = piece.to(torch.float64).index_select(axis, index)
+            total = padded.narrow(axis, radius, n) * weights[0]
+            for j in range(radius, 0, -1):
+                total += (padded.narrow(axis, radius - j, n) + padded.narrow(axis, radius + j, n)) * weights[j]
+            piece.copy_(total)
     return result

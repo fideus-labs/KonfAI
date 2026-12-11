@@ -20,9 +20,11 @@ one engine. Pins the kwargs recording, the object->tree serialization, the run c
 exit; the process env left as found; one workflow at a time), and byte-identity between the two
 spellings of the same run."""
 
+import copy
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +36,7 @@ sitk = pytest.importorskip("SimpleITK")
 from konfai import api  # noqa: E402
 from konfai.data.augmentation import Flip  # noqa: E402
 from konfai.data.reduction import Std  # noqa: E402
-from konfai.data.transform import Clip, Crop, Expand, Magnitude, Resample, Save, Write  # noqa: E402
+from konfai.data.transform import Clip, Crop, Expand, Magnitude, Resample, Save, Standardize, Write  # noqa: E402
 from konfai.metric.measure import MAE, Dice  # noqa: E402
 from konfai.predictor import OutputDataset  # noqa: E402
 from konfai.utils.errors import ConfigError, KonfAIError  # noqa: E402
@@ -383,7 +385,7 @@ def test_an_ome_zarr_store_replaced_between_two_calls_is_read_as_it_now_is(
 def test_one_workflow_at_a_time_per_process(cohort: Path) -> None:
     assert api._ACTIVE.acquire(blocking=False)
     try:
-        with pytest.raises(ConfigError, match="already running"):
+        with pytest.raises(ConfigError, match="cannot run while"):
             api.transform("BUSY", "./Raw:mha", {"CT": {"CT": [Write(dataset="./Out:mha")]}})
     finally:
         api._ACTIVE.release()
@@ -632,6 +634,7 @@ def test_an_expand_in_a_prediction_or_evaluation_chain_is_refused_before_the_run
 
 _READ_PROBE = """
 import os
+import threading
 
 from konfai.data.transform import Transform
 
@@ -1254,3 +1257,273 @@ def test_the_adoption_page_s_monai_model_block_trains_one_epoch(
     )
 
     assert sorted(checkpoints.glob("[0-9]*.pt")), "one epoch wrote a checkpoint"
+
+
+def _session_tree(token: str, transforms: dict | None = None, patch: tuple[int, ...] = (1, 8, 8)) -> dict:
+    """A prediction config of the live model for a session: the session puts its own stores in place of the roots."""
+    output = {
+        "name_class": "OutputDataset",
+        "before_reduction_transforms": None,
+        "after_reduction_transforms": None,
+        "final_transforms": None,
+        "dataset_filename": "./Unused:mha",
+        "group": "PRED",
+        "same_as_group": "CT:CT",
+        "reduction": "Mean",
+    }
+    return {
+        "Predictor": {
+            "Model": {
+                "classpath": "konfai.api:live_model",
+                "live_model": {
+                    "token": token,
+                    "in_channels": 1,
+                    "dim": 2,
+                    "outputs_criterions": None,
+                    "ModelPatch": None,
+                },
+            },
+            "Dataset": {
+                "groups_src": api._group_tree("CT", None, transforms),
+                "augmentations": None,
+                "Patch": api._patch_tree(list(patch), None, 0),
+                "dataset_filenames": ["./Unused:mha"],
+                "batch_size": 1,
+            },
+            "outputs_dataset": {"Model": {"OutputDataset": output}},
+            "train_name": "SESSION",
+            "autocast": False,
+            "combine": "Mean",
+        }
+    }
+
+
+@pytest.mark.parametrize("mode", ["tile", "resample"])
+def test_a_prediction_session_sizes_its_patch_afresh_for_each_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """What a run sizes on its own cases (the free patch axes, a ``resample`` patch's coarsening) is sized again on
+    the next run's: a later, larger case is neither cut to the window nor coarsened to the grid an earlier one set,
+    and gives what the file-based prediction writes."""
+    from konfai.utils.dataset.attribute import image_to_data
+
+    monkeypatch.chdir(tmp_path)
+    torch.manual_seed(0)
+    # a model that halves its input: the free axes are rounded up to even sizes, sized on the run's cases
+    model = torch.nn.Sequential(
+        torch.nn.AvgPool2d(2), torch.nn.Upsample(scale_factor=2), torch.nn.Conv2d(1, 2, 3, padding=1)
+    )
+    rng = np.random.default_rng(3)
+    # tile: the small case first sets a window the large one would be cut to; resample: the large one is coarsened
+    sides = (7, 24) if mode == "tile" else (24, 7)
+    for case, side in zip(("P000", "P001"), sides, strict=True):
+        _write_case(tmp_path / "Raw" / case / "CT.mha", rng.normal(0.0, 1.0, (2, side, side)).astype(np.float32))
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        tree = _session_tree(token, patch=(1, 0, 0))
+        if mode == "resample":  # every case coarsened to a 2 x 8 x 8 grid
+            tree["Predictor"]["Dataset"]["Patch"].update(mode="resample", max_voxels=2 * 8 * 8)
+        files = copy.deepcopy(tree)
+        files["Predictor"]["Dataset"]["dataset_filenames"] = ["./Raw:mha"]
+        files["Predictor"]["outputs_dataset"]["Model"]["OutputDataset"]["dataset_filename"] = "./Pred:mha"
+        workspace = api.predict([checkpoint], files, quiet=True, predictions_dir=tmp_path / "Predictions")
+        with api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session:
+            for case in ("P000", "P001"):
+                image = sitk.ReadImage(str(tmp_path / "Raw" / case / "CT.mha"))
+                values, _ = session.run({case: {"CT": image_to_data(image)}})[case]["PRED"]
+                expected = sitk.GetArrayFromImage(sitk.ReadImage(str(workspace / "Pred" / case / "PRED.mha")))
+                np.testing.assert_allclose(np.moveaxis(values, 0, -1), expected, rtol=0, atol=1e-6, err_msg=case)
+
+
+def test_a_prediction_session_runs_case_after_case_in_memory_as_predict_writes_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session builds and loads its model once and predicts one set of cases after another, handed and taken in
+    memory: each run gives what the file-based prediction writes, a set of another size included, and a case name
+    handed again with another image (other values, shape and geometry) gives that image's prediction. Each run is a
+    revision of the session's store, which holds every case's last outputs, those the run returns; the run before comes
+    back without a run, and a revert reverts too. Nothing is written, and closing the session releases its model and
+    its stores."""
+    import gc
+    import weakref
+
+    from konfai.predictor.ensemble import ModelComposite
+    from konfai.utils.dataset import memory_file
+    from konfai.utils.dataset.attribute import image_to_data
+    from konfai.utils.dataset.memory_file import _STORES
+
+    monkeypatch.chdir(tmp_path)
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Conv2d(1, 2, 3, padding=1))
+    rng = np.random.default_rng(5)
+    cases = ("P000", "P001", "P002", "P003")
+    for case, depth in zip(cases, (4, 4, 4, 3), strict=True):
+        _write_case(tmp_path / "Raw" / case / "CT.mha", rng.normal(0.0, 1.0, (depth, 8, 8)).astype(np.float32))
+    moved = sitk.ReadImage(str(tmp_path / "Raw" / "P003" / "CT.mha"))
+    moved.SetSpacing((0.5, 0.75, 2.0))
+    moved.SetOrigin((10.0, -4.0, 3.0))
+    sitk.WriteImage(moved, str(tmp_path / "Raw" / "P003" / "CT.mha"))
+    # A stage that keeps what it measured of a case by the case's name: a name handed again must be measured again.
+    transforms = {"CT": [Standardize(nonzero=True, inverse=False)]}
+    workspace = api.predict_model(
+        model,
+        "./Raw:mha",
+        inputs="CT",
+        patch=[1, 8, 8],
+        output="./Pred:mha",
+        name="FILES",
+        transforms=transforms,
+        predictions_dir=tmp_path / "Predictions",
+        quiet=True,
+    )
+    written = {case: sitk.ReadImage(str(workspace / "Pred" / case / "PRED.mha")) for case in cases}
+    monkeypatch.setenv("KONFAI_INLINE_SINGLE_RANK", "0")  # a session keeps its rank here, where its stores are
+    loads = []
+    load = ModelComposite.load
+    monkeypatch.setattr(
+        ModelComposite, "load", lambda self, *args, **kwargs: (loads.append(1), load(self, *args, **kwargs))[1]
+    )
+    stores = len(_STORES)
+
+    def held(case: str) -> dict:
+        return {"CT": image_to_data(sitk.ReadImage(str(tmp_path / "Raw" / case / "CT.mha")))}
+
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        tree = _session_tree(token, transforms)
+        with api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session:
+
+            def holds(cases: dict[str, str]) -> None:  # the store: each case's output of the image it last held
+                entries = memory_file.held(session.store.store)
+                assert sorted(entries) == sorted(f"PRED/{name}" for name in cases)
+                for name, case in cases.items():
+                    np.testing.assert_allclose(
+                        np.moveaxis(entries[f"PRED/{name}"][0], 0, -1),
+                        sitk.GetArrayFromImage(written[case]),
+                        rtol=0,
+                        atol=1e-6,
+                        err_msg=name,
+                    )
+
+            revisions: list[dict[str, str]] = [{}]
+            # P003 handed as P000: another image under a name the session has seen
+            for chosen in ({"P000": "P000", "P001": "P001"}, {"P002": "P002"}, {"P000": "P003"}):
+                outputs = session.run({name: held(case) for name, case in chosen.items()})
+                assert sorted(outputs) == sorted(chosen)
+                for name, case in chosen.items():
+                    values, attributes = outputs[name]["PRED"]
+                    expected = written[case]
+                    np.testing.assert_allclose(
+                        np.moveaxis(values, 0, -1), sitk.GetArrayFromImage(expected), rtol=0, atol=1e-6, err_msg=case
+                    )
+                    np.testing.assert_allclose(attributes.get_np_array("Spacing"), expected.GetSpacing())
+                    np.testing.assert_allclose(attributes.get_np_array("Origin"), expected.GetOrigin())
+                    assert values is session.store.read("PRED", name)[0] and not values.flags.writeable
+                revisions.append({**revisions[-1], **chosen})
+                assert session.store.revision == len(revisions) - 1
+                holds(revisions[-1])
+            session.store.revert(2)
+            holds(revisions[2])
+            session.store.revert(3)
+            holds(revisions[3])
+            session.run({"P001": held("P003")})  # on the revert
+            holds({**revisions[3], "P001": "P003"})
+            composite = weakref.ref(session._workflow.model_composite)
+    gc.collect()
+    assert loads == [1], "the model is loaded once, and its composite kept by the session"
+    assert composite() is None and len(_STORES) == stores and not api._ACTIVE.locked()
+    assert not (tmp_path / "Unused").exists() and not any((tmp_path / "Session").rglob("*.mha"))
+
+
+def test_a_run_that_fails_mid_case_writes_nothing_and_the_next_run_is_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run whose forward fails on a case's last slice, the slices before it accumulated, raises its error and leaves
+    the store at the revision it started from; the session keeps its model, and the next run gives exactly what the
+    first gave for the same cases."""
+    from konfai.predictor.ensemble import ModelComposite
+    from konfai.utils.dataset.memory_file import held
+
+    class Refuses(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.conv = torch.nn.Conv2d(1, 2, 3, padding=1)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            if torch.isnan(x).any():
+                raise ValueError("a NaN reached the model")
+            return self.conv(x)
+
+    monkeypatch.chdir(tmp_path)
+    torch.manual_seed(0)
+    model = Refuses()
+    rng = np.random.default_rng(11)
+    cases = {name: {"CT": (rng.normal(0.0, 1.0, (1, 4, 8, 8)).astype(np.float32), None)} for name in ("P000", "P001")}
+    poisoned = cases["P000"]["CT"][0] + 1.0  # slices of other values, then the one the model refuses
+    poisoned[0, 3] = np.nan
+    loads = []
+    load = ModelComposite.load
+    monkeypatch.setattr(
+        ModelComposite, "load", lambda self, *args, **kwargs: (loads.append(1), load(self, *args, **kwargs))[1]
+    )
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        with api.PredictionSession([checkpoint], _session_tree(token), predictions_dir=tmp_path / "Session") as session:
+            first = session.run(cases)
+            before = held(session.store.store)
+            with pytest.raises(Exception, match="NaN"):
+                session.run({**cases, "P000": {"CT": (poisoned, None)}})
+            after = held(session.store.store)
+            assert session.store.revision == 1 and sorted(after) == sorted(before)
+            assert all(after[entry][0] is before[entry][0] for entry in before)
+            again = session.run(cases)
+            for name in cases:
+                np.testing.assert_array_equal(again[name]["PRED"][0], first[name]["PRED"][0], err_msg=name)
+            assert session.store.revision == 2
+    assert loads == [1], "the model is loaded once, the failed run's included"
+
+
+def test_a_prediction_session_runs_one_prediction_at_a_time_in_this_process_and_again_after_a_failed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session runs in this process (one GPU or one CPU rank), one run at a time; while it is open no other workflow
+    runs here; a run that fails (here before its workflow is built) fails alone, and the lock is the process's again
+    once the session is closed."""
+    from konfai.utils.runtime import run_distributed_app
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ConfigError, match="in this process"):
+        api.PredictionSession(None, None, gpu=[0, 1])
+
+    @run_distributed_app
+    def other() -> None:
+        raise AssertionError("ran under an open session")
+
+    model = torch.nn.Sequential(torch.nn.Conv2d(1, 2, 3, padding=1))
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        with api.PredictionSession([checkpoint], _session_tree(token), predictions_dir=tmp_path / "Session") as session:
+            with pytest.raises(ConfigError, match="session is open"):
+                other()
+            session._running.acquire()  # a run in progress, as another thread's
+            with pytest.raises(ConfigError, match="already running"):
+                session.run({})
+            session._running.release()
+            with pytest.raises(ConfigError, match="open already"):  # entered again: refused, the session goes on
+                session.__enter__()
+            assert session._scope is not None
+            with pytest.raises(KonfAIError):
+                session.run({"P000": {"MR": (np.zeros((1, 4, 8, 8), np.float32), None)}})  # no CT: the run fails
+            assert session.store.revision == 0
+            outputs = session.run({"P000": {"CT": (np.zeros((1, 4, 8, 8), np.float32), None)}})
+            assert outputs["P000"]["PRED"][0].shape == (2, 4, 8, 8) and session.store.revision == 1
+            assert api._ACTIVE.locked(), "the lock stays with the session until it is closed"
+        assert not api._ACTIVE.locked()
+    # close waits for a run in progress before it lets the lock go
+    with api._registered_live_model(model) as token:
+        session = api.PredictionSession([checkpoint], _session_tree(token), predictions_dir=tmp_path / "Session")
+        session.__enter__()
+        session._running.acquire()
+        threading.Timer(0.3, session._running.release).start()
+        session.close()
+        assert session._scope is None and not session._running.locked() and not api._ACTIVE.locked()

@@ -11,6 +11,7 @@ case and group layout; a [manifest](#a-manifest-of-explicit-entries) names entri
 | `OmeZarrFile` | `omezarr` (also `ome-zarr`, `zarr`), `omezarr@<level>` | one store per case and group | yes | yes, pyramids included | `konfai[omezarr]` |
 | `DicomFile` | `dicom` | one series folder per case and group | slice by slice | no | `konfai[dicom]` |
 | `ItkTransformFile` | `itktransform` | one ITK transform file (`<group>.h5`) per case | for displacement fields | for displacement fields | `konfai[itk]`, `konfai[hdf5]` |
+| `MemoryFile` | `memory` | one store in the process for the whole dataset | yes | yes | |
 
 `pip install "konfai[imaging]"` installs every backend. A format without region reads still gives the
 right result, only slower: the whole volume is decoded for each region ({doc}`../../usage/large-images`).
@@ -103,6 +104,22 @@ P001:
 An `:h5` dataset is one file holding every case. HDF5 does not reclaim the space of a replaced entry, so
 rewriting entries grows the file; `h5repack <in> <out>` writes a compact copy. Several processes cannot
 write the same `.h5`: use a folder format with `--cpu N`.
+
+## In memory
+
+A `:memory` dataset lives in the process: its entries are arrays and their attributes, named `group/case` as in
+an HDF5 file. A program hands it cases and takes the outputs back without writing a file
+(`konfai.utils.dataset.memory_file`: `put`, `points_entry`, `take`, `held`, `drop`); a
+{doc}`prediction session <../../usage/python-api>` uses it for its inputs and outputs.
+
+- The store owns what it holds. `put` copies the array it is handed, unless the array is read-only, so several
+  cases can share one image without a copy. A read hands a copy.
+- A point set is an `[N, 3]` entry of physical points in LPS, with its kinds in the `Labels` attribute, as a
+  `.fcsv` is read.
+- The store is the process's own. A spawned rank or loader worker does not see it, so a workflow on it runs in one
+  process: one GPU, or the CPU with `--cpu 1`.
+- It lasts until `drop`, or the end of the process, and holds whole volumes: a case larger than memory belongs
+  in `omezarr` or `h5`.
 
 ## ITK transforms
 

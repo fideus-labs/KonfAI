@@ -1263,6 +1263,7 @@ def test_every_epoch_s_order_reaches_a_process_forked_before_the_first_draw() ->
     first epoch nor the ones after it."""
     mapping = _case_major_mapping(1, 6)
     read_order = PatchReadOrder(mapping, batch_size=1)
+    read_order.share()  # as the loader's builder does when it has workers
     sampler = WindowedCaseSampler(mapping, True, None, 1, 1, read_order)
     context = multiprocessing.get_context("fork")
     draws = [context.Event(), context.Event()]
@@ -1778,17 +1779,17 @@ def test_a_one_pass_loader_sets_aside_a_read_error_and_nothing_else() -> None:
     read = CaseReadError("The 'CT' entry of case 'case1' in 'Dataset/case1' cannot be read: OSError: eof")
     loader = _set_aside_by(single_pass=True)
 
-    assert loader._set_aside(1, wrapped(read))
+    assert loader.set_aside(1, wrapped(read))
     assert loader._unreadable == {1: read.args[0]}
-    assert not loader._set_aside(2, ValueError("a stage's bug"))
-    assert not loader._set_aside(3, wrapped(MemoryError()))
-    assert not loader._set_aside(4, torch.cuda.OutOfMemoryError())
-    assert not _set_aside_by(single_pass=False)._set_aside(1, read)
+    assert not loader.set_aside(2, ValueError("a stage's bug"))
+    assert not loader.set_aside(3, wrapped(MemoryError()))
+    assert not loader.set_aside(4, torch.cuda.OutOfMemoryError())
+    assert not _set_aside_by(single_pass=False).set_aside(1, read)
     # An entry that reads once the host's limit is raised is the budget's failure, raised from its first read's error.
     try:
         raise MemoryError("The 'CT' entry of case 'case5' reads only past the host's budget") from read
     except MemoryError as budget:
-        assert not loader._set_aside(5, wrapped(budget))
+        assert not loader.set_aside(5, wrapped(budget))
     assert set(loader._unreadable) == {1}
 
 

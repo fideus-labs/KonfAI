@@ -388,7 +388,7 @@ class Dataset:
 
     def exists_on_disk(self) -> bool:
         """Whether the store is there. A remote root that cannot be reached raises."""
-        return uri.exists(self.store_root)
+        return self._backend.store_exists(self.store_root)
 
     def concurrent_write_safe(self) -> bool:
         """Whether writes to different entries land in disjoint files, so a background writer may
@@ -614,6 +614,10 @@ class Dataset:
         return self._resolve_entry(
             groups, name, lambda file, group, entry: file.file_to_data_slice(group, entry, slices)
         )
+
+    def held_data_slice(self, groups: str, name: str, slices: tuple[slice, ...]) -> tuple[np.ndarray, Attribute]:
+        """``read_data_slice`` for a caller that writes nothing into it: a store in memory hands its own array."""
+        return self._resolve_entry(groups, name, lambda file, group, entry: file.held_slice(group, entry, slices))
 
     def level_count(self, groups: str, name: str) -> int:
         """How many resolution levels ``(groups, name)`` is stored at. Raises when it is not there, as reading it does:

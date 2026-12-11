@@ -31,6 +31,8 @@ from konfai.data.reduction import Mean, Reduction
 from konfai.network.network import Network
 from konfai.utils import vram
 from konfai.utils.errors import PredictorError
+from konfai.utils.kept import MEMBER
+from konfai.utils.on_demand import held
 from konfai.utils.runtime import (
     safe_torch_load,
 )
@@ -373,6 +375,16 @@ class ModelComposite(Network):
             return self._get_model()
         return self._ensure_model_loaded(index)
 
+    def _answers(
+        self, index: int, data_dict: dict[tuple[str, bool], torch.Tensor], output_layers: list[str]
+    ) -> list[tuple[str, torch.Tensor]]:
+        """One member's outputs, what it keeps of an image (:func:`konfai.utils.kept.of_image`) its own."""
+        running = MEMBER.set(index)
+        try:
+            return self._model_for_index(index)(data_dict, output_layers)
+        finally:
+            MEMBER.reset(running)
+
     def load(self, state_sources: list[dict[str, Any] | Path | str]):
         """
         Load weights for each sub-model in the composite from the corresponding state dictionaries.
@@ -424,8 +436,9 @@ class ModelComposite(Network):
         Half, from float32: what a class probability or an intensity survives, at half the memory. A model whose
         outputs are world coordinates keeps float32 by declaring ``full_precision_outputs`` (a registration's
         displacement field, 0.06 mm steps at 100 mm in float16). Float64 is never kept: it is read as float32 first,
-        as the patch planning prices it.
+        as the patch planning prices it. An input handed on unread is read here.
         """
+        tensor = held(tensor)
         if tensor.dtype == torch.float64:
             tensor = tensor.float()
         if tensor.dtype == torch.float32 and not getattr(self._get_model(), "full_precision_outputs", False):
@@ -463,7 +476,7 @@ class ModelComposite(Network):
             count: dict[str, int] = defaultdict(int)
             channels: dict[str, list[int]] = defaultdict(list)
             for model_index in range(n_replicas):
-                for key, tensor in self._model_for_index(model_index)(data_dict, output_layers):
+                for key, tensor in self._answers(model_index, data_dict, output_layers):
                     tensor = self._accumulated(tensor)
                     channels[key].append(tensor.shape[1])
                     if key not in sum_acc:
@@ -489,7 +502,7 @@ class ModelComposite(Network):
         else:
             aggregated = defaultdict(list)
             for model_index in range(n_replicas):
-                for key, tensor in self._model_for_index(model_index)(data_dict, output_layers):
+                for key, tensor in self._answers(model_index, data_dict, output_layers):
                     aggregated[key].append(self._accumulated(tensor))
 
             for key, tensors in aggregated.items():

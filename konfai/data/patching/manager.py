@@ -66,6 +66,7 @@ from konfai.data.patching.sweep import (
     _ReadAhead,
     _RegionPlan,
     _shares_h5_file,
+    _span_voxels,
     _stage_failure,
     _sweep_header,
     _sweep_targets,
@@ -89,6 +90,8 @@ from konfai.utils.budget import host_out_of_memory
 from konfai.utils.dataset import Attribute, Dataset, decompressed, is_an_image
 from konfai.utils.dataset.statistics import data_statistics, needs_moments
 from konfai.utils.errors import DatasetManagerError, KonfAIWarning, PatchError
+from konfai.utils.kept import of_image
+from konfai.utils.on_demand import OnDemand
 from konfai.utils.runtime import return_freed_heap
 from konfai.utils.utils import env_flag
 from konfai.utils.vram import out_of_memory_as_torch
@@ -104,6 +107,12 @@ STATISTIC_AFTER_A_VALUE_CHANGE = "needs whole-volume statistics, but an earlier 
 def _covers(region: tuple[slice, ...], target: tuple[slice, ...]) -> bool:
     """Whether ``region`` holds all of ``target``."""
     return all(r.start <= t.start and t.stop <= r.stop for r, t in zip(region, target, strict=True))
+
+
+#: The folds a case keeps (:meth:`DatasetManager._stage_out_shape`), of its stages declaring ``memoize_shape`` only: its
+#: landing and the plan's walks are a few dozen; training adds the states each epoch's draws hand the stages after
+#: them. An entry is a shape and a few attributes' text, so the bound is on count: a case's few kilobytes at most.
+FOLDS_KEPT = 256
 
 
 def _stage_identity(stage: Stage) -> int:
@@ -140,6 +149,8 @@ class DatasetManager:
         self.loaded = False
         self.augmentationLoaded = False
         self.cache_attributes: list[Attribute] = []
+        #: The folds of this case by the stages declaring ``memoize_shape``, by the state each was handed.
+        self._folds: dict[tuple, tuple[list[int], dict[str, Any], tuple[str, ...]]] = {}
         _shape, cache_attribute = self.dataset.get_infos(self.group_src, name)
         self.base_shape = list(_shape)
         self.cache_attributes.append(cache_attribute)
@@ -231,6 +242,12 @@ class DatasetManager:
         #: Set by a one-pass reader, whose patches come in grid order: the streamed route then replays a
         #: slab of rows once per copy and cuts the patches that fall in it (:meth:`_slab_target`).
         self.sequential_patches = False
+        #: Set by a predictor on CUDA, whose network reads a copy on its device or writes nothing into its input
+        #: (``reads_on_host``): a patch no stage runs on is then handed as its store holds it.
+        self.hands_held = False
+        #: Set by a predictor whose network reads its inputs by parts (``reads_on_host``): a case that is one patch is
+        #: then handed unread, its chain run where the network indexes it (:class:`OnDemand`), on this device.
+        self.on_demand: torch.device | None = None
         self._landed_slabs: dict[int, tuple[_PatchStreamSource, tuple[slice, ...], torch.Tensor, Attribute]] = {}
         # Whose chain state the stages' per-case records hold: the stream source last re-folded
         # for a patch replay (_refold_copy_records), or None once any fold or whole-volume call
@@ -403,8 +420,46 @@ class DatasetManager:
         if load_augmentations and not self.augmentationLoaded:
             self._load_augmentation(data_augmentations_list)
 
+    def landing(self) -> tuple[_PatchStreamSource, list[list[slice]]] | None:
+        """How a one-pass reader loads a case whose chain reads less of it than it stores (it lands a ``Crop``'s window):
+        the chain's source and the region each stage reads for all it lands (``_region_spans``). ``None`` for a chain
+        loaded by its whole-volume pass: any other, one that cannot stream, one with a ``Save`` still to write, or one
+        that sizes what it reads from a displacement field (``run_pull``), as asking would read the field."""
+        source = self._resolve_patch_stream_source(0, False) if self.sequential_patches else None
+        if source is None or source.pending_sweeps or any(plan.run_pull for plan in source.stage_plans):
+            return None
+        spans = self._region_spans(source, tuple(slice(0, int(extent)) for extent in self.shapes[0]))
+        return (source, spans) if _span_voxels(spans[0]) < np.prod(source.shape[1:]) else None
+
     def _load(self, pre_transform: list[Transform]):
+        if self.sequential_patches:
+            self._require_statistics()  # before the plan is taken: it drops one resolved without them
+        landing = self.landing()
         self.cache_attributes = copy.deepcopy(self.cache_attributes_bak)
+        if landing is None:
+            self.data.append(self._load_whole(pre_transform))
+        else:
+            source, spans = landing
+            tensor, scope, keys_before = self._apply_streamed_region(
+                source,
+                spans,
+                *self._read_streamed_region(source, spans),
+                Attribute(self.cache_attributes_bak[0]),
+                self.cache_attributes[0],
+            )
+            self._persist_stream_attributes(0, scope, keys_before)
+            self.data.append(tensor)
+
+        for i in range(len(self.cache_attributes) - 1):
+            self.cache_attributes[i + 1].update(self.cache_attributes[0])
+        if self._awaiting_measurement:
+            # This pass may have measured the statistic a plan refused for. The refusal is memoised,
+            # so drop the plans and let the next request find the chain streamable.
+            self._awaiting_measurement.clear()
+            self._invalidate_stream_plans()
+        self.loaded = True
+
+    def _load_whole(self, pre_transform: list[Transform]) -> torch.Tensor:
         i = len(pre_transform)
         data: np.ndarray | None = None
         for transform_function in reversed(pre_transform):
@@ -426,16 +481,7 @@ class DatasetManager:
 
         if len(pre_transform):
             tensor = self._apply_chain(tensor, pre_transform[i:], self.cache_attributes[0], self.name, record=True)
-        self.data.append(tensor)
-
-        for i in range(len(self.cache_attributes) - 1):
-            self.cache_attributes[i + 1].update(self.cache_attributes[0])
-        if self._awaiting_measurement:
-            # This pass may have measured the statistic a plan refused for. The refusal is memoised,
-            # so drop the plans and let the next request find the chain streamable.
-            self._awaiting_measurement.clear()
-            self._invalidate_stream_plans()
-        self.loaded = True
+        return tensor
 
     def _wait_for_a_pass(self, a: int, stages: Sequence[Stage], localities: Sequence[PatchLocality]) -> None:
         """Ask the next pass for the statistic of every stage of copy ``a``'s chain that declares one: the
@@ -630,9 +676,21 @@ class DatasetManager:
         key = full if needs_moments(keys) else (source_dataset, source_group, source_entry, selected, False)
         if full in self._disk_statistics:
             return self._disk_statistics[full]
-        if key not in self._disk_statistics:
-            self._disk_statistics[key] = source_dataset.read_data_statistics(source_group, source_entry, channels, keys)
-        return self._disk_statistics[key]
+        return self._scanned(
+            key, lambda: source_dataset.read_data_statistics(source_group, source_entry, channels, keys)
+        )
+
+    def _scanned(
+        self, memo: tuple[Any, ...], scan: Callable[[], dict[str, Any]], shared: bool = True
+    ) -> dict[str, Any]:
+        """What ``scan`` folds of a stored volume, ``memo`` naming its dataset, group and entry, then the statistic: once
+        for the case, and, where its name says all of it (``shared``: not a stage's own, set by the stage), once for every
+        prediction on the image a session holds (``of_image``)."""
+        if memo not in self._disk_statistics:
+            image = shared and memo[:3] == (self.dataset, self.group_src, self.name)
+            header = self.stored_attributes if image else Attribute()
+            self._disk_statistics[memo] = of_image(header, ("statistics", *memo[3:]), scan)
+        return self._disk_statistics[memo]
 
     def _require_statistics(self) -> None:
         """Run-time entry: from here on the plan seeds the statistics it deferred, and a plan resolved
@@ -751,15 +809,15 @@ class DatasetManager:
         # of the channels the stage declares, as the moments below.
         channels = tuple(loc.stat_channels) if loc.stat_channels is not None else None
         for key in [key for key in missing if key.startswith(("Percentile:", "Statistic:"))]:
-            memo = (source_dataset, source_group, source_entry, key, channels)
-            if memo not in self._disk_statistics:
+
+            def scan(key: str = key) -> dict[str, Any]:
                 if key.startswith("Statistic:"):
-                    value = cast(Callable, loc.measure)(source_dataset, source_group, source_entry)
-                else:
-                    quantile = float(key.partition(":")[2]) / 100
-                    value = source_dataset.read_data_quantile(source_group, source_entry, quantile, loc.stat_channels)
-                self._disk_statistics[memo] = {key: value}
-            seed[key] = float(self._disk_statistics[memo][key])
+                    return {key: cast(Callable, loc.measure)(source_dataset, source_group, source_entry)}
+                quantile = float(key.partition(":")[2]) / 100
+                return {key: source_dataset.read_data_quantile(source_group, source_entry, quantile, loc.stat_channels)}
+
+            memo = (source_dataset, source_group, source_entry, key, channels)
+            seed[key] = float(self._scanned(memo, scan, shared=not key.startswith("Statistic:"))[key])
         moments = [key for key in missing if key not in seed]
         stats = (
             self._read_disk_statistics(
@@ -867,7 +925,10 @@ class DatasetManager:
                             " changes: the draw is redrawn every epoch, so no measurement outlives it."
                             " Put the statistic ahead of the draws, or give the stage its numbers."
                         )
-                    if measured is None and identity in self._scope_served:
+                    left = frozenset().union(*(earlier.leaves for earlier in localities[:-1]))
+                    if measured is None and (
+                        identity in self._scope_served or (loc.takes_present and loc.stat_keys <= left)
+                    ):
                         pass  # it takes what the stages before it record, on the streamed route too
                     elif measured is None and (not loc.stat_keys or identity in self._unmeasurable):
                         # A stage seeding itself from the stored volume (a masked bound), or one that records
@@ -976,9 +1037,35 @@ class DatasetManager:
         the geometry transition is :meth:`_fold_case_state`'s half.
         """
         self._records_source = None  # transform_shape records the case state it is handed
-        if isinstance(stage, Transform):
+        if not isinstance(stage, Transform):
+            return [int(e) for e in cast(AugmentedStage, stage).stream_shape(list(shape))]
+        if not stage.memoize_shape:  # it may keep records of its own, which the last fold sets
             return [int(e) for e in stage.transform_shape(self.group_src, self.name, list(shape), attribute)]
-        return [int(e) for e in cast(AugmentedStage, stage).stream_shape(list(shape))]
+        key = (id(stage), tuple(shape), tuple(sorted(dict.items(attribute))))
+        try:
+            known = self._folds.get(key)
+        except TypeError:  # a value set past Attribute's text (dict.update): no state to key the fold on
+            warnings.warn(
+                f"'{type(stage).__name__}' declares memoize_shape, but the case's attributes hold a value that is not"
+                " text: its fold is asked every time.",
+                KonfAIWarning,
+                stacklevel=2,
+            )
+            return [int(e) for e in stage.transform_shape(self.group_src, self.name, list(shape), attribute)]
+        # Asked again on the same state, the fold answers what the stage gave, and writes again what it wrote there.
+        if known is None:
+            if len(self._folds) >= FOLDS_KEPT:  # every epoch's draws hand the stages after them new states
+                self._folds.clear()
+            before = dict(attribute)
+            out = [int(e) for e in stage.transform_shape(self.group_src, self.name, list(shape), attribute)]
+            after = dict(attribute)
+            written = {k: v for k, v in after.items() if k not in before or before[k] != v}
+            known = self._folds[key] = (out, written, tuple(k for k in before if k not in after))
+        else:
+            dict.update(attribute, known[1])
+            for removed in known[2]:
+                dict.pop(attribute, removed, None)
+        return list(known[0])
 
     def _fold_case_state(self, stage: Stage, shape: list[int], attribute: Attribute) -> list[int]:
         """Fold one stage over the evolving case state: the shape through its map, the geometry
@@ -1780,6 +1867,7 @@ class DatasetManager:
         a: int,
         is_input: bool,
         apply_augmentations: bool = True,
+        held: bool = False,
     ) -> tuple[torch.Tensor, Attribute]:
         self._require_statistics()
         stream_source = self._resolve_patch_stream_source(a, apply_augmentations)
@@ -1794,10 +1882,13 @@ class DatasetManager:
         if stream_source.region_index is None:
             # POINTWISE / GLOBAL_STAT only: read the exact patch and run the whole chain on it.
             plan = self.patch.get_read_plan(stream_source.shape, index, a, is_input)
-            data, attributes = stream_source.dataset.read_data_slice(
-                stream_source.group, stream_source.entry, plan.data_slices
-            )
-            tensor = torch.from_numpy(data)
+            dataset = stream_source.dataset
+            read = dataset.held_data_slice if held and not stream_source.stages else dataset.read_data_slice
+            data, attributes = read(stream_source.group, stream_source.entry, plan.data_slices)
+            with contextlib.nullcontext() if data.flags.writeable else warnings.catch_warnings():
+                if not data.flags.writeable:  # held by its store, and nothing writes into this tensor
+                    warnings.filterwarnings("ignore", "The given NumPy array is not writable")
+                tensor = torch.from_numpy(data)
             if self._chain_device is not None:
                 # The same move the region route and the whole-volume load make: a pointwise chain
                 # otherwise streamed on the host while its whole-volume twin ran on the GPU, and the
@@ -1883,21 +1974,7 @@ class DatasetManager:
         held = self._landed_slabs.get(a)
         if held is None or held[0] is not stream_source or not _covers(held[1], target_slices):
             region = self._slab_target(a, target_slices) if self.sequential_patches else target_slices
-            # Each region re-runs the chain from the state the whole-volume pass started from: the case
-            # as stored (plus planned stats), never the live attribute: that one carries the chain's
-            # own output.
-            persist = a not in self._stream_attributes_persisted
-            if persist:
-                self._refill_case_attribute(a)
-            landed, cache_attribute, keys_before = self._replay_streamed_region(
-                stream_source,
-                region,
-                Attribute(self.cache_attributes_bak[a]),
-                self.cache_attributes[a] if persist else None,
-            )
-            if persist:
-                self._persist_stream_attributes(a, cache_attribute, keys_before)
-            held = (stream_source, region, landed, cache_attribute)
+            held = (stream_source, region, *self._landed_region(stream_source, region, a))
             if self.sequential_patches:
                 self._landed_slabs[a] = held
         _, region, landed, cache_attribute = held
@@ -1906,6 +1983,49 @@ class DatasetManager:
         # A slab outlives the patch cut from it: the patch is a copy, so nothing done to it reaches the next.
         tensor = landed[(*lead, *cut)].clone() if self.sequential_patches else landed[(*lead, *cut)]
         return self._finalize_stream_patch(tensor, index, a, is_input), cache_attribute
+
+    def _landed_region(
+        self, stream_source: _PatchStreamSource, region: tuple[slice, ...], a: int
+    ) -> tuple[torch.Tensor, Attribute]:
+        """One region of what copy ``a``'s chain lands, and its scope; the first one a plan serves records the
+        chain's transitions on the case."""
+        # Each region re-runs the chain from the state the whole-volume pass started from: the case
+        # as stored (plus planned stats), never the live attribute: that one carries the chain's
+        # own output.
+        persist = a not in self._stream_attributes_persisted
+        if persist:
+            self._refill_case_attribute(a)
+        landed, cache_attribute, keys_before = self._replay_streamed_region(
+            stream_source,
+            region,
+            Attribute(self.cache_attributes_bak[a]),
+            self.cache_attributes[a] if persist else None,
+        )
+        if persist:
+            self._persist_stream_attributes(a, cache_attribute, keys_before)
+        return landed, cache_attribute
+
+    def _unread(self, index: int, is_input: bool, apply_augmentations: bool, device: torch.device) -> OnDemand | None:
+        """The case as its chain lands it, unread, where the patch is the case: ``None`` where it is a part of it, is
+        padded or loses an axis, and where no stage runs on it (it is handed as its store holds it)."""
+        source = self._resolve_patch_stream_source(0, apply_augmentations)
+        plan = self.patch.get_read_plan(self.shapes[0], index, 0, is_input)
+        case = tuple(slice(0, int(extent)) for extent in self.shapes[0])
+        if source is None or not source.stages or self._expand is not None or 1 in (self.patch.patch_size or ()):
+            return None
+        if plan.data_slices != case or any(plan.constant_padding) or plan.concatenate_extend_slice:
+            return None
+
+        def read(region: tuple[slice, ...]) -> torch.Tensor:
+            # The network indexes it under its own autocast, which is not the chain's.
+            with self._chain_device_scope(device), torch.autocast(device.type, enabled=False):
+                return self._landed_region(source, region, 0)[0]
+
+        # A first voxel says the type and the channels the chain lands, and records on the case what the network's
+        # header and the way back read.
+        voxel = read(tuple(slice(0, 1) for _ in case))
+        shape = torch.Size([*voxel.shape[: voxel.dim() - len(case)], *(side.stop for side in case)])
+        return OnDemand(read, shape, voxel.dtype, voxel.device, len(case))
 
     def _slab_target(self, a: int, target: tuple[slice, ...]) -> tuple[slice, ...]:
         """The slab a sequential reader replays for ``target``: from its first row along the sweep axis,
@@ -2223,7 +2343,12 @@ class DatasetManager:
         apply_augmentations: bool = True,
     ) -> torch.Tensor:
         if not self.loaded and self._stream_ready(a, apply_augmentations):
-            data, _ = self._get_streamed_data(index, a, is_input, apply_augmentations)
+            if self.on_demand is not None and not a and not patch_transforms:
+                unread = self._unread(index, is_input, apply_augmentations, self.on_demand)
+                if unread is not None:
+                    return unread
+            held = self.hands_held and not patch_transforms
+            data, _ = self._get_streamed_data(index, a, is_input, apply_augmentations, held)
         else:
             if not self.loaded:
                 # A failed Save sweep lands here past the buffered-path guard (which saw a pending

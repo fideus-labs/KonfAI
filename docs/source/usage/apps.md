@@ -29,8 +29,9 @@ An OME-Zarr store in object storage is read where it is, chunk by chunk, with
 konfai-apps infer VBoussot/ImpactSeg:body -i s3://bucket/study/scan.ome.zarr -o ./Output --gpu 0
 ```
 
-Only a store is read in place: a `.mha` or `.nii.gz` there is a whole file, copy it first. The output
-is always written locally.
+A store a web server serves is read the same way, from its `https://` (or `http://`) address. Only a
+store is read in place: a `.mha` or `.nii.gz` there is a whole file, copy it first. The output is
+always written locally.
 
 ## Check the result
 
@@ -60,8 +61,9 @@ Replace the app reference in the command above. App-specific notebooks are liste
 
 A reference is `owner/repository:app` or a local app folder. To select an exact revision,
 use `owner/repository@revision:app`. Without a revision, the installed release tries its
-matching version tag, then `main`. `konfai-apps download APP` fetches an app and its weights
-before a run; replace `APP` with the reference you chose.
+matching version tag, then `main`. `konfai-apps download APP` fetches an app, its weights,
+the model files its `app.json` lists and the apps it needs, and installs their requirements, so
+that the app then runs with no network; replace `APP` with the reference you chose.
 
 ## Evaluate or estimate uncertainty
 

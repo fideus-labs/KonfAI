@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import threading
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1456,6 +1457,15 @@ def test_read_data_quantile_is_numpys_without_holding_the_volume(
     kept = any(np.isnan(block).any() for block in dataset.iter_data_blocks("G", "holed")())
     if kept:  # a NIfTI writer sanitises non-finite values; where the NaN survives, so does numpy's answer
         assert np.isnan(dataset.read_data_quantile("G", "holed", 0.05))
+    # An infinity is one more value: binned by the values' span, it made every bin NaN.
+    ends = volumes["f32"].copy()
+    ends[0, 3, 4, 5:7] = (np.inf, -np.inf)
+    dataset.write("G", "ends", ends, image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+    kept = any(np.isinf(block).any() for block in dataset.iter_data_blocks("G", "ends")())
+    assert kept or file_format == "nii.gz"  # as the NaN, only a NIfTI writer drops them
+    if kept:
+        got = [dataset.read_data_quantile("G", "ends", q) for q in (0.05, 0.5, 0.95)]
+        np.testing.assert_allclose(got, np.quantile(ends, (0.05, 0.5, 0.95)), rtol=1e-6)
 
 
 def test_a_transform_file_the_h5_pool_holds_stays_readable_as_a_transform(tmp_path: Path) -> None:
@@ -2056,6 +2066,34 @@ def test_a_full_plane_region_off_the_raw_block_owns_its_bytes(tmp_path: Path, ki
     tensor = torch.from_numpy(got)  # what the streamed route does with it next
     got += 1
     np.testing.assert_array_equal(tensor.numpy(), data[region] + 1)
+
+
+@pytest.mark.parametrize("kind", ["scalar.mha", "scalar.nii", "vector.mha", "vector.nii"])
+def test_a_held_region_off_the_raw_block_is_the_file_s_own_pages(tmp_path: Path, kind: str) -> None:
+    """A caller that writes nothing into a region is handed the map, with a read's values and record: a
+    case its reader takes part by part is never held whole. A tensor made of it keeps the map. A block its header's
+    length leaves off its type's alignment is read: a tensor could not take its pages."""
+    from konfai.utils.dataset import raw_block
+
+    path, _ = _write_block_fixture(tmp_path, kind)
+    written = path.read_bytes()
+    for pad in range(4 if kind.endswith(".mha") else 1):  # a longer header moves the block
+        path.write_bytes(written.replace(b"DimSize =", b"DimSize =" + b" " * pad, 1))
+        backend, entry = _block_backend(path), path.name.split(".", 1)[0]
+        region = (slice(None), slice(2, 5), slice(None), slice(None))
+        read, record = backend.file_to_data_slice("", entry, region)
+        held, held_record = backend.held_slice("", entry, region)
+
+        block = raw_block._pixel_block(str(path))
+        aligned = block is not None and block.offset % held.dtype.itemsize == 0
+        assert held.flags.owndata != aligned and held.flags.writeable != aligned
+        assert held_record == record
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # torch says the array is not writable
+            tensor = torch.from_numpy(held)
+        del held
+        np.testing.assert_array_equal(tensor.numpy(), read)
+        del tensor  # the map it keeps let go before the file is written again: Windows writes no mapped file
 
 
 #: A three-plane slab of the twelve-plane fixture, as a share of the block the read must map. A

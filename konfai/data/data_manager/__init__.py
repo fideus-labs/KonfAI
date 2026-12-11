@@ -20,6 +20,7 @@
 from konfai.data.data_manager.groups import Group as Group
 from konfai.data.data_manager.groups import GroupMetric as GroupMetric
 from konfai.data.data_manager.groups import GroupOut as GroupOut
+from konfai.data.data_manager.groups import GroupPrediction as GroupPrediction
 from konfai.data.data_manager.groups import GroupTransform as GroupTransform
 from konfai.data.data_manager.groups import GroupTransformMetric as GroupTransformMetric
 from konfai.data.data_manager.groups import GroupTransformOut as GroupTransformOut

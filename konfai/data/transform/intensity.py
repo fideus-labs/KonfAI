@@ -217,6 +217,7 @@ class Clip(Transform):
         self.save_clip_max = save_clip_max
         self.mask = mask
         self._masked_seed = _MaskedStatisticsSeed(mask) if mask is not None else None
+        self.reads_input_only = mask is None
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         # Identity on the shape; a masked bound records the group the masked disk scan needs.
@@ -249,7 +250,7 @@ class Clip(Transform):
                     if key in saved:
                         saved.add(percentile_key(percentile))
         if not stat_keys and not percentiles:
-            return PatchLocality(LocalityKind.POINTWISE)
+            return PatchLocality(LocalityKind.POINTWISE, records=frozenset(saved))
         if self.mask is not None:
             return PatchLocality(LocalityKind.GLOBAL_STAT)
         return PatchLocality(
@@ -337,6 +338,8 @@ class Normalize(TransformInverse):
 
     # The inverse holds one intermediate volume next to its result; the forward writes into its result.
     working_multiple = 1.0
+
+    reads_input_only = True
 
     def __init__(
         self,
@@ -429,6 +432,8 @@ class UnNormalize(Transform):
     # One intermediate volume stands next to the result.
     working_multiple = 1.0
 
+    reads_input_only = True
+
     locality = LocalityKind.POINTWISE
 
     def __init__(self, min_value: int = -1024, max_value: int = 3071) -> None:
@@ -481,6 +486,7 @@ class Standardize(TransformInverse):
         self.mask = mask
         self.nonzero = nonzero
         self._masked_seed = _MaskedStatisticsSeed(mask) if mask is not None or nonzero else None
+        self.reads_input_only = self._masked_seed is None
         self._cases: dict[str, tuple[str, list[int]]] = {}
 
     def case_working_multiple(self, name: str) -> float:
@@ -647,6 +653,8 @@ class Fill(Transform):
 
 class TensorCast(TransformInverse):
     working_multiple = 1.0
+
+    reads_input_only = True
 
     # Wide enough to hold every dtype a volume is read as (int8/int16/uint8/float32) with no value moved.
     _VALUE_PRESERVING_DTYPES = frozenset({torch.float32, torch.float64})

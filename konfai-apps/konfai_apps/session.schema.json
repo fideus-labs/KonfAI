@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fideus-labs/KonfAI/konfai-apps/konfai_apps/session.schema.json",
+  "title": "A KonfAI session's event, schema 1",
+  "description": "One event a line, on the session's standard input (Session, Image, Object, Resync, Revert) or written by it on its standard output after 'konfai-session:' and in its journal (Session, Prediction; in an incremental session PredictionStarted, OutputDescription, OutputUpdate, OutputRemoved). Points are physical, in millimetres, in LPS, in ITK's (x, y, z) order, as a .fcsv is read; a box of points is two opposite corners. A hash is BLAKE2b-256 of the data (konfai_apps.interactive.content_hash), of an incremental session's output of its tiles (konfai_apps.interactive.tiled_hash). Voxel sizes and boxes are in ITK's (x, y, z) order, a box [start, stop) on each axis.",
+  "type": "object",
+  "required": ["id", "type", "kind", "path"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-7[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$", "description": "A UUIDv7, made by whoever sends the event. The journal's order is the events' order, not their ids'."},
+    "type": {"enum": ["Session", "Image", "Object", "Prediction", "Resync", "Revert", "PredictionStarted", "OutputDescription", "OutputUpdate", "OutputRemoved"]},
+    "kind": {"enum": ["add", "update", "remove"]},
+    "source": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "string", "format": "date-time"}], "items": false, "description": "Who sent it, and when (RFC 3339)."},
+    "path": {"type": "string"},
+    "data": {"type": "object"}
+  },
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "Session"}}},
+     "then": {"properties": {"kind": {"const": "add"}, "path": {"const": "/session"}, "data": {"properties": {"schema": {"const": 1},
+       "incremental": {"type": "boolean", "description": "Sent by the client: it applies boxes; the session keeps each object's outputs and says them as the boxes where they moved."},
+       "batch": {"type": "boolean", "description": "Written by a batch infer: its cases are each on their own, and a replay goes on past one that fails."}}}}}},
+    {"if": {"properties": {"type": {"const": "Resync"}}},
+     "then": {"required": ["data"], "properties": {"kind": {"const": "add"}, "path": {"const": "/session"}, "data": {"required": ["since"], "properties": {
+       "since": {"type": "integer", "minimum": 0, "description": "The revision the client holds."},
+       "revision": {"type": "integer", "description": "Written by the session: its revision now."},
+       "outputs": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Written by the session: every output's hash, by its path; any other is gone."}}}}}},
+    {"if": {"properties": {"type": {"const": "Revert"}}},
+     "then": {"required": ["data"], "properties": {"kind": {"const": "add"}, "path": {"const": "/session"}, "data": {"required": ["to"], "properties": {
+       "to": {"type": "integer", "description": "The revision whose outputs come back, as a revision of its own."},
+       "base": {"type": "integer"}, "revision": {"type": "integer"},
+       "error": {"type": "string", "description": "Written by the session: the revision is the store's, its events not all said (a file not written): resync. An Object or Image removal says it the same way."}}}}}},
+    {"if": {"properties": {"type": {"const": "PredictionStarted"}}},
+     "then": {"required": ["data"], "properties": {"kind": {"const": "add"}, "path": {"$ref": "#/$defs/prediction"}, "data": {"required": ["cause", "base"]}}}},
+    {"if": {"properties": {"type": {"enum": ["OutputDescription", "OutputUpdate", "OutputRemoved"]}}},
+     "then": {"required": ["data"], "properties": {"path": {"pattern": "^/images/[^/]+/objects/[^/]+/outputs/[^/]+$"},
+       "data": {"required": ["cause", "base", "revision", "sequence"], "properties": {
+         "cause": {"type": "string", "description": "The id of the event whose revision it is (an Object, a Resync, a Revert, a removal)."},
+         "base": {"type": "integer"}, "revision": {"type": "integer"},
+         "sequence": {"type": "integer", "minimum": 0, "description": "Its order in its revision's events."}}}}}},
+    {"if": {"properties": {"type": {"const": "OutputDescription"}}},
+     "then": {"properties": {"kind": {"const": "add"}, "data": {"required": ["size", "channels", "dtype"], "properties": {
+       "size": {"type": "array", "items": {"type": "integer"}}, "channels": {"type": "integer"},
+       "dtype": {"type": "string", "description": "NumPy's dtype.str."},
+       "origin": {"type": "array", "items": {"type": "number"}}, "spacing": {"type": "array", "items": {"type": "number"}},
+       "direction": {"type": "array", "items": {"type": "number"}}, "fill": {"type": "null", "description": "Its values follow as the update of its whole grid."}}}}}},
+    {"if": {"properties": {"type": {"const": "OutputUpdate"}}},
+     "then": {"properties": {"kind": {"const": "update"}, "data": {"required": ["box", "path", "hash"], "properties": {
+       "box": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "integer"}], "minItems": 2, "items": false}},
+       "path": {"type": "string", "description": "A MetaImage of the box's values, on its grid, in the session's folder."},
+       "hash": {"type": "string"}}}}}},
+    {"if": {"properties": {"type": {"const": "OutputRemoved"}}}, "then": {"properties": {"kind": {"const": "remove"}}}},
+    {"if": {"properties": {"type": {"const": "Image"}}},
+     "then": {"properties": {"kind": {"enum": ["add", "remove"]}, "path": {"pattern": "^/images/[^/]+$"},
+       "data": {"properties": {"uri": {"type": "string"}, "identity": {"type": "object", "description": "Written by the session: {hash} of its values, or {signature: [size, mtime_ns]} of its file, a partial check."}}}}}},
+    {"if": {"properties": {"type": {"const": "Object"}}},
+     "then": {"properties": {"path": {"pattern": "^/images/[^/]+/objects/[^/]+$"},
+       "data": {"properties": {"inputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/input"}}}}}}},
+    {"if": {"properties": {"type": {"const": "Prediction"}}},
+     "then": {"properties": {"kind": {"const": "add"}, "path": {"$ref": "#/$defs/prediction"},
+       "data": {"required": ["cause"], "properties": {
+         "cause": {"type": "string", "description": "The id of the Object event it answers."},
+         "status": {"enum": ["completed", "failed"], "description": "An incremental session's: a failed run leaves it at its revision."},
+         "base": {"type": "integer"}, "revision": {"type": "integer"},
+         "outputs": {"type": "object", "additionalProperties": {"type": "object", "required": ["hash"], "properties": {"path": {"type": "string", "description": "Its file; none in an incremental session, whose updates hold it."}, "hash": {"type": "string"}}}},
+         "records": {"type": "object", "description": "Prediction.yml, Weights.json, Plan.json: the hashes of their bytes, kept in the session's records/ folder."},
+         "seconds": {"type": "number"},
+         "error": {"type": "string", "description": "The run failed: the session is ended until a Session event (an incremental session goes on)."}}}}}}
+  ],
+  "$defs": {
+    "prediction": {"type": "string", "pattern": "^/images/[^/]+/objects/[^/]+/predictions/[^/]+$"},
+    "input": {
+      "oneOf": [
+        {"type": "object", "required": ["image"], "additionalProperties": false, "properties": {"image": {"type": "string", "description": "An Image of the session, by its id."}}},
+        {"type": "object", "required": ["points", "kinds"], "additionalProperties": false, "properties": {
+          "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}},
+          "kinds": {"type": "array", "items": {"enum": ["positive", "negative", "box"]}}}},
+        {"type": "object", "required": ["file"], "additionalProperties": false, "properties": {
+          "file": {"type": "string", "description": "A file: a .fcsv is taken as its points; another, copied by the session under inputs/<hash>.mha."},
+          "hash": {"type": "string", "description": "Written by the session for a file it kept."}}}
+      ]
+    }
+  }
+}

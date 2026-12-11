@@ -61,6 +61,8 @@ class Padding(TransformInverse):
     a REGRID: a target region pulls the source rows it covers and the stage fills what the clamp cut.
     """
 
+    reads_input_only = True
+
     working_multiple = 0.0
 
     locality = LocalityKind.REGRID
@@ -213,6 +215,8 @@ def _margined(tensor: torch.Tensor, box: np.ndarray, border: tuple[str, float]) 
 
 
 class Squeeze(TransformInverse):
+    reads_input_only = True
+
     working_multiple = 0.0
 
     def __init__(self, dim: int, inverse: bool = True) -> None:
@@ -235,6 +239,12 @@ class Squeeze(TransformInverse):
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: dict[str, Any]) -> torch.Tensor:
         return tensor.unsqueeze(self.dim)
+
+
+def foreground_spans(foreground: np.ndarray) -> list[list[int]]:
+    """The first and last index of ``foreground`` along each axis (it holds one voxel at least)."""
+    others = [tuple(o for o in range(foreground.ndim) if o != axis) for axis in range(foreground.ndim)]
+    return [[int(hits[0]), int(hits[-1])] for hits in (np.flatnonzero(np.any(foreground, axis=o)) for o in others)]
 
 
 class Crop(TransformInverse):
@@ -277,6 +287,11 @@ class Crop(TransformInverse):
     """
 
     working_multiple = 0.0
+
+    #: The key a network records under the box its answer is of its case, as ``box`` holds the one this stage cuts,
+    #: flat (``konfai.network.prompted.boxed``): set and not stacked (its underscore), the last answer's alone. An
+    #: output declared ``box_fill`` takes it as the box this stage puts back.
+    ANSWERED: ClassVar[str] = "answer_box"
 
     #: Set by the portable compiler while it builds the workflow: a Crop whose ``source`` no dataset of the build
     #: holds plans no box. The group is another app's output (app.json ``needs``), staged beside the case at run
@@ -339,6 +354,7 @@ class Crop(TransformInverse):
         self.shape = None if shape is None else [int(extent) for extent in shape]
         self.points = points
         self.onto = onto
+        self.reads_input_only = source is None and points is None and onto is None
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         # ``transform_shape`` puts the box on the case, but a group carries only what its writer stored.
@@ -530,14 +546,14 @@ class Crop(TransformInverse):
         """Refuse a replay whose whole volume, in float32 at the larger of its stored and handed extents (a
         Resample before it may enlarge it), with the most any stage before it holds, is over this rank's memory
         budget: it is read before any plan prices it."""
-        from konfai.utils.budget import node_local_ranks, per_rank_budget_bytes, resolve_memory_budget
+        from konfai.utils.budget import rank_budget_bytes
 
         stored, _ = holder.get_infos(group_src, name)
         channels = stored[0] if len(stored) > len(handed) else 1
         voxels = channels * max(math.prod(stored[-len(handed) :]), math.prod(handed))
         stages = cast("list[Transform]", self.preceding)
         needed = voxels * 4 * (1 + max((stage.case_working_multiple(name) for stage in stages), default=1.0))
-        budget = per_rank_budget_bytes() or resolve_memory_budget(None).per_rank_bytes(node_local_ranks())
+        budget = rank_budget_bytes()
         if needed > budget:
             raise TransformError(
                 f"'Crop' with handed replays the stages before it on '{group_src}/{name}' whole: {needed / 2**30:.1f}"
@@ -557,13 +573,7 @@ class Crop(TransformInverse):
         else:
             voxels = values > np.quantile(values, 0.05)
         foreground = np.any(voxels, axis=0)
-        return np.asarray(self._spans(foreground), dtype=np.int64) if foreground.any() else None
-
-    @staticmethod
-    def _spans(foreground: np.ndarray) -> list[list[int]]:
-        """The first and last index of ``foreground`` along each axis (it holds one voxel at least)."""
-        others = [tuple(o for o in range(foreground.ndim) if o != axis) for axis in range(foreground.ndim)]
-        return [[int(hits[0]), int(hits[-1])] for hits in (np.flatnonzero(np.any(foreground, axis=o)) for o in others)]
+        return np.asarray(foreground_spans(foreground), dtype=np.int64) if foreground.any() else None
 
     def _nothing_to_crop(self, where: str) -> None:
         """Refuse a case with no foreground in ``where``, by this stage's rule, unless ``empty: fill``."""
@@ -676,7 +686,7 @@ class Crop(TransformInverse):
                     voxels = block != 0 if nonzero else block > threshold
                 foreground = np.any(voxels, axis=0)  # every channel votes
                 if foreground.any():
-                    spans = np.asarray(Crop._spans(foreground))
+                    spans = np.asarray(foreground_spans(foreground))
                     spans[0] += offset  # the block's first row in the volume
                     first = spans[:, 0] if first is None else np.minimum(first, spans[:, 0])
                     last = spans[:, 1] if last is None else np.maximum(last, spans[:, 1])
@@ -748,6 +758,12 @@ class Crop(TransformInverse):
         if self.onto is not None:
             return PatchLocality(LocalityKind.WHOLE_VOLUME, reason=f"the window is pasted onto '{self.onto}', whole")
         return PatchLocality(LocalityKind.REGRID if "box" in cache_attribute else LocalityKind.POINTWISE)
+
+    def inverse_window(self, cache_attribute: Attribute) -> list[int] | None:
+        # With fill, what the box dropped comes back as fill around the window; pasted onto a group, it comes from it.
+        if self.fill is None or self.onto is not None or "box" not in cache_attribute:
+            return None
+        return [int(near) for near, _ in self._parse_box(cache_attribute["box"])]
 
     def inverse_transform_shape(self, shape: list[int], cache_attribute: Attribute) -> list[int]:
         if "box" not in cache_attribute:
@@ -829,6 +845,8 @@ class Permute(TransformInverse):
     The header follows the axes, so every voxel keeps its physical point (SimpleITK's ``PermuteAxes``).
     """
 
+    reads_input_only = True
+
     working_multiple = 0.0
 
     locality = LocalityKind.ORIENTATION
@@ -903,6 +921,8 @@ class Flip(TransformInverse):
 
     The header follows the axes, so every voxel keeps its physical point (SimpleITK's ``Flip``).
     """
+
+    reads_input_only = True
 
     working_multiple = 0.0
 
@@ -992,6 +1012,8 @@ class Canonical(TransformInverse):
     nibabel's ``as_closest_canonical``. An index remap
     always, so it always streams. On an orthogonal case the two are the same remap.
     """
+
+    reads_input_only = True
 
     working_multiple = 3.0  # an oblique case: ITK's filter on the host; the device walk slabs itself against its budget
 

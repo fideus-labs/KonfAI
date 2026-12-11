@@ -184,6 +184,12 @@ def test_a_store_is_read_from_its_finest_level_still_finer_than_the_target_and_a
     assert dataset.level == 1 and list(natives[("Volume", _CASE)].size_zyx) == [16, 16, 16]
     Predictor._read_coarse_levels(fake, 3**3)  # a 4.6 mm target: level 2
     assert dataset.level == 2
+    # A kept predictor's next run reads the store at its own level again: a case that fits is read whole there.
+    kept = SimpleNamespace(**vars(fake), _vram_patch_template=None, _resample_voxels=3**3, _uncoarsen=lambda: None)
+    kept.dataset.renew = lambda: None
+    Predictor.renew(kept)
+    assert dataset.level == 0
+    Predictor._read_coarse_levels(fake, 3**3)
     # Read at level 2, the case comes back onto its level-0 grid.
     shape, attribute = dataset.get_infos("Volume", _CASE)
     stage = Resample.coarsened(3**3)

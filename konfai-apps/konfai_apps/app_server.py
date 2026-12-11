@@ -22,6 +22,7 @@ import hmac
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess  # nosec B404
@@ -37,7 +38,7 @@ from dataclasses import asdict, dataclass, field
 from functools import wraps
 from pathlib import Path
 from threading import RLock
-from typing import Annotated, TextIO, TypeVar, cast
+from typing import Annotated, Any, TextIO, TypeVar, cast
 
 import konfai
 import psutil
@@ -50,7 +51,7 @@ from starlette.types import Receive, Scope, Send
 from .app_repository import get_app_repository_info
 from .cli import REFUSAL_FILE_ENV
 from .errors import AppMetadataError, AppRepositoryError
-from .interactive import IMAGE_SUFFIXES, PREFIX, SESSION_PREDICT_SECONDS, _compressed
+from .interactive import OUTPUT_EVENTS, SESSION_PREDICT_SECONDS, _compressed, ask, session_process, started
 from .presets import split_preset
 from .remote_options import parse_remote_options, remote_options_to_cli_args
 
@@ -142,7 +143,7 @@ _T = TypeVar("_T")
 
 # Form fields naming a config file the job installs in its workspace (the job's working directory).
 #: Where a job's designed refusal lands, in its run directory (``REFUSAL_FILE_ENV``).
-_REFUSAL_FILE = "refusal.txt"
+_REFUSAL_FILE = "refusal.json"
 
 _WORKSPACE_FILE_FIELDS = ("prediction_file", "evaluation_file", "uncertainty_file", "config_file")
 # Comma-separated form fields whose entries become separate tokens of the job command.
@@ -473,6 +474,9 @@ class Job:
     error: str | None = None
     #: The error is a designed refusal (a config or input to fix), not a failure of the server.
     refused: bool = False
+    #: The cases a refusal set aside among the ``total`` the job was given (a CaseReadError's; none for another).
+    cases: list[str] = field(default_factory=list)
+    total: int = 0
     proc: subprocess.Popen | None = None
 
     requested_gpus: list[int] | None = None  # None => auto
@@ -876,7 +880,7 @@ def _run_job_sync(
     - captures stdout/stderr line-by-line
     - pushes log lines into the job log queue
     - updates job status and error fields
-    - packages the output directory into a zip file on success
+    - packages the output directory into a zip file on success, or on a refusal once it holds a result
 
     It is always executed inside `asyncio.to_thread(...)` to avoid
     blocking the event loop.
@@ -915,17 +919,19 @@ def _run_job_sync(
             if job.cancelled:
                 return
             if rc != 0:
-                job.status = "error"
                 refusal = job.run_dir / _REFUSAL_FILE
                 job.refused = refusal.is_file()
-                job.error = (
-                    refusal.read_text(encoding="utf-8").strip()
-                    if job.refused
-                    else f"Subprocess failed (exit code {rc})"
-                )
-                emit_log(job, f"__ERROR__ {job.error}")
-                emit_log(job, "__DONE__")
-                return
+                if job.refused:
+                    answer = json.loads(refusal.read_text(encoding="utf-8"))
+                    job.error, job.cases, job.total = answer["error"], answer["cases"], answer["total"]
+                else:
+                    job.error = f"Subprocess failed (exit code {rc})"
+                # A refusal once cases were written (a lot holding unreadable ones) keeps them for the client.
+                if not job.refused or not any(job.output_dir.iterdir()):
+                    job.status = "error"
+                    emit_log(job, f"__ERROR__ {job.error}")
+                    emit_log(job, "__DONE__")
+                    return
 
         zip_base = job.run_dir / "result"
         zip_file = shutil.make_archive(str(zip_base), "zip", root_dir=job.output_dir)
@@ -934,16 +940,20 @@ def _run_job_sync(
         with job.lifecycle_lock:
             if job.cancelled:
                 return
-            job.status = "done"
+            job.status = "error" if job.refused else "done"
             emit_log(job, f"Result zip created: {job.zip_path}")
+            if job.refused:
+                emit_log(job, f"__ERROR__ {job.error}")
             emit_log(job, "__DONE__")
 
     except Exception as e:
+        job.zip_path.unlink(missing_ok=True)  # an archive cut short is no result
         with job.lifecycle_lock:
             if job.cancelled:
                 return
             job.status = "error"
             job.error = str(e)
+            job.refused = False  # the server's failure, not the refusal: its cases stay to say what it set aside
             emit_log(job, f"__ERROR__ {job.error}")
             emit_log(job, "__DONE__")
 
@@ -1483,7 +1493,6 @@ async def run(
 ):
     """Run the installed runner ``runner`` (``_runner``) on ``app_name`` and the uploaded ``inputs``: a job like the
     others, its output directory sent back as its result. ``runner_args`` reach it as ``--arg NAME=VALUE``."""
-    import sys
 
     from .remote_options import _is_override
 
@@ -1572,8 +1581,8 @@ async def fine_tune(
 
 @dataclass
 class Session:
-    """An interactive session: a worker (``python -m konfai_apps.interactive``) predicting with one app, its model
-    kept loaded, on the image uploaded when the session opened."""
+    """An interactive session: a worker (``konfai-apps infer <app> --session``) predicting with one app, its model
+    kept loaded, the events of its protocol sent on to it."""
 
     session_id: str
     run_dir: Path
@@ -1581,26 +1590,10 @@ class Session:
     gpu: int | None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # one prediction at a time
     last_used: float = field(default_factory=time.monotonic)
-    requests: int = 0
     log: deque = field(default_factory=lambda: deque(maxlen=20))  # the worker's last lines, for an error
-
-
-def _read_answer(session: Session, request: str) -> tuple[str, str]:
-    """The worker's answer to ``request`` ("ready" for its start): ``(done | error | ready, detail)``."""
-    for line in session.proc.stdout or ():
-        line = line.rstrip("\n")
-        if not line.startswith(PREFIX):
-            session.log.append(line)
-            continue
-        word, _, rest = line[len(PREFIX) :].strip().partition(" ")
-        if word == "ready":
-            if request == "ready":
-                return word, ""
-            continue
-        answered, _, detail = rest.partition(" ")
-        if answered == request:
-            return word, detail
-    return "error", "the session's worker stopped: " + " | ".join(session.log)
+    output: Path | None = None  # the last prediction's folder, removed at the next one
+    taken: set = field(default_factory=set)  # the id of every event its worker took: one sent again does nothing new
+    uploads: dict = field(default_factory=dict)  # each image's upload folder, by its path, while the worker holds it
 
 
 def _stop_session(session: Session) -> None:
@@ -1636,28 +1629,77 @@ async def _reap_idle_sessions() -> None:
         await _close_idle_sessions()
 
 
-def _held_image(upload: Path, target: Path) -> None:
-    """The session's image, uncompressed (each prediction reads it whole). Its header is read here, its pixels in a
-    process of their own: a small compressed file can declare a volume far larger than the server's memory."""
+def _checked(upload: Path) -> None:
+    """A file an event names, as its worker will read it: points (.fcsv), or an image that holds its data (a MetaImage
+    whose ``ElementDataFile`` is ``LOCAL``, a NIfTI: no reference to a file of the server's) and whose size decoded is
+    within the per-file upload limit (a small compressed file can declare a volume far larger than the memory)."""
     import SimpleITK as sitk
 
+    name = upload.name.lower()
+    if name.endswith(".fcsv"):
+        return
+    io = "MetaImageIO" if name.endswith(".mha") else "NiftiImageIO" if name.endswith((".nii", ".nii.gz")) else None
+    if io is None:
+        raise HTTPException(422, f"{upload.name}: an image is sent as a MetaImage (.mha) or a NIfTI, points as .fcsv.")
+    if io == "MetaImageIO" and not _self_contained(upload):
+        raise HTTPException(422, f"{upload.name}: a MetaImage sent holds its data (ElementDataFile = LOCAL).")
     reader = sitk.ImageFileReader()
+    reader.SetImageIO(io)
     reader.SetFileName(str(upload))
     try:
         reader.ReadImageInformation()
     except RuntimeError as error:
-        raise HTTPException(422, f"The session's image cannot be read: {upload.name}") from error
+        raise HTTPException(422, f"This image cannot be read: {upload.name}") from error
     components = reader.GetNumberOfComponents()
     one = sitk.Image([1] * reader.GetDimension(), reader.GetPixelIDValue(), components)
     decoded = one.GetSizeOfPixelComponent() * components * math.prod(reader.GetSize())
     if decoded > MAX_FILE_BYTES:
-        raise HTTPException(413, f"The session's image is {decoded} bytes decoded: above the per-file upload limit.")
-    decode = "import SimpleITK as s, sys; s.WriteImage(s.ReadImage(sys.argv[1]), sys.argv[2])"
-    result = subprocess.run(  # nosec B603
-        [sys.executable, "-c", decode, str(upload), str(target)], capture_output=True, text=True, check=False
-    )
-    if result.returncode:
-        raise HTTPException(422, f"The session's image cannot be read: {upload.name}")
+        raise HTTPException(413, f"{upload.name} is {decoded} bytes decoded: above the per-file upload limit.")
+
+
+def _self_contained(upload: Path) -> bool:
+    """Whether a MetaImage's header is plain ``Key = value`` lines of printable ASCII, none naming a data file, up to
+    the ``ElementDataFile = LOCAL`` that ends it: its voxels are in it, whatever reader reads the header."""
+    with open(upload, "rb") as file:
+        header = file.read(1 << 16).split(b"\n")
+    for line in header:
+        # a key of printable ASCII without '=' (``dim[0]_0``), no space at its ends, then " = " and its value
+        field = re.fullmatch(rb"([!-<>-~](?:[ !-<>-~]*[!-<>-~])?) = ([ -~]*)", line.removesuffix(b"\r"))
+        if field is None:
+            return False
+        if field[1] == b"ElementDataFile":
+            return field[2] == b"LOCAL"
+        if field[1].lower() == b"elementdatafile":
+            return False
+    return False
+
+
+def _named(sent: Any, saved: dict[str, Path]) -> Any:
+    """The event sent, each file it names (an Image's ``uri``, an Object input's ``file``) one of those uploaded with
+    it, by its name, checked and made its path on the server: a client names no file of the server's own."""
+
+    def path_of(name: Any) -> str:
+        if not isinstance(name, str) or name not in saved:
+            raise HTTPException(422, f"The event names {name!r}: no file sent with it.")
+        _checked(saved[name])
+        return str(saved[name])
+
+    data = sent.get("data") if isinstance(sent, dict) else None
+    if isinstance(data, dict):  # the worker refuses what else is malformed
+        if "uri" in data:
+            data["uri"] = path_of(data["uri"])
+        inputs = data.get("inputs")
+        for item in inputs if isinstance(inputs, list) else []:
+            if isinstance(item, dict) and "file" in item:
+                item["file"] = path_of(item["file"])
+    return sent
+
+
+def _folder_of(sent: Any) -> str:
+    """Where an event's files go: by its id, so that the same event sent again names the same paths."""
+    with suppress(ValueError, TypeError, AttributeError, KeyError):
+        return str(uuid.UUID(sent["id"]))
+    return uuid.uuid4().hex  # no id: its worker refuses it
 
 
 def _worker_app(app_name: str) -> str:
@@ -1670,12 +1712,11 @@ def _worker_app(app_name: str) -> str:
 @protected.post("/apps/{app_name:path}/sessions")
 async def open_session(
     app_name: str,
-    image: Annotated[UploadFile, File(...)],
     gpu: Annotated[str, Form()] = "",  # one GPU id; empty: the first, or the CPU on a server without one
 ):
-    """Open an interactive session on ``image``: a worker that keeps ``app_name``'s model loaded between the
-    predictions asked of it (``POST /sessions/{id}/predict``) until it is closed (``DELETE /sessions/{id}``) or left
-    idle for ``KONFAI_APPS_SESSION_IDLE_SECONDS``."""
+    """Open an interactive session: a worker that keeps ``app_name``'s model loaded and takes the events of its
+    protocol (``POST /sessions/{id}/events``) until it is closed (``DELETE /sessions/{id}``) or left idle for
+    ``KONFAI_APPS_SESSION_IDLE_SECONDS``. Answered with its id and its Session event."""
     _require_configured_app(app_name)
     requested = [int(x) for x in gpu.split(",") if x.strip()]
     unknown = sorted({g for g in requested if g not in SERVER_STATE.gpu_semaphores})
@@ -1688,42 +1729,27 @@ async def open_session(
         raise HTTPException(429, "Server busy: too many open sessions")
     SERVER_STATE.opening_sessions += 1  # its place held before the first await: concurrent opens see it
     try:
-        return await _open_session(app_name, image, device)
+        return await _open_session(app_name, device)
     finally:
         SERVER_STATE.opening_sessions -= 1
 
 
-async def _open_session(app_name: str, image: UploadFile, device: int | None) -> dict[str, str]:
+async def _open_session(app_name: str, device: int | None) -> dict[str, Any]:
     session_id = uuid.uuid4().hex[:12]
     run_dir = Path(tempfile.mkdtemp(prefix=f"konfai_session_{session_id}_")).resolve()
     session = None
     try:
-        saved = save_uploads([image], run_dir / "upload")
-        if not saved:
-            raise HTTPException(422, "The session needs its image.")
-        await asyncio.to_thread(_held_image, saved[0], run_dir / "image.mha")
-        cmd = [sys.executable, "-m", "konfai_apps.interactive", _worker_app(app_name)]
-        if device is not None:
-            cmd += ["--gpu", str(device)]
-        proc = subprocess.Popen(
-            cmd,
-            cwd=str(run_dir),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=True,
-        )  # nosec B603
+        gpu = ["--gpu", str(device)] if device is not None else []
+        proc = session_process(_worker_app(app_name), "out", gpu, run_dir, start_new_session=True)
         session = Session(session_id, run_dir, proc, device)
         try:
-            word, detail = await asyncio.wait_for(
-                asyncio.to_thread(_read_answer, session, "ready"), SESSION_READY_SECONDS
+            said = await asyncio.wait_for(
+                asyncio.to_thread(started, session.proc.stdout, session.log), SESSION_READY_SECONDS
             )
         except TimeoutError as error:
             raise HTTPException(504, "The session's worker did not start in time.") from error
-        if word != "ready":
-            raise HTTPException(502, detail)
+        if said is None:
+            raise HTTPException(502, "the session's worker stopped: " + " | ".join(session.log))
     except BaseException:
         if session is not None:
             await asyncio.to_thread(_stop_session, session)
@@ -1732,13 +1758,21 @@ async def _open_session(app_name: str, image: UploadFile, device: int | None) ->
         raise
     session.last_used = time.monotonic()  # idle from now, not from before its worker started
     SERVER_STATE.sessions[session_id] = session
-    return {"session_id": session_id}
+    return {"session_id": session_id, "session": said}
 
 
-@protected.post("/sessions/{session_id}/predict")
-async def session_predict(session_id: str, inputs: Annotated[list[UploadFile] | None, File()] = None):
-    """Predict on the session's image with ``inputs`` (the app's other inputs, in its order: the prompts, the last
-    mask); answered with the prediction, a compressed MetaImage."""
+@protected.post("/sessions/{session_id}/events")
+async def session_event(
+    session_id: str,
+    sent: Annotated[str, Form(alias="event")],
+    files: Annotated[list[UploadFile] | None, File()] = None,
+    every: Annotated[bool, Form()] = False,
+):
+    """One event of the session's protocol (:mod:`konfai_apps.interactive`) for its worker, the files it names (an
+    Image's ``uri``, an Object input's ``file``) uploaded with it under those names. Answered with the worker's answer:
+    the event as taken, the Prediction it caused (each output at ``GET /sessions/{id}/files/<path>``), or its
+    refusal; with ``every``, the list of every event the worker said of it, the answer last (an incremental
+    session's events of its outputs, each update's file at the same route)."""
     session = SERVER_STATE.sessions.get(session_id)
     if session is None:
         raise HTTPException(404, f"Unknown session '{session_id}'")
@@ -1746,57 +1780,102 @@ async def session_predict(session_id: str, inputs: Annotated[list[UploadFile] | 
     try:
         # One deadline from the request on: the session's lock and its device are waited for within it.
         async with asyncio.timeout(SESSION_PREDICT_SECONDS), session.lock:
-            session.requests += 1
-            number = session.requests
-            for stale in (f"request{number - 1}", f"out{number - 1}"):
-                shutil.rmtree(session.run_dir / stale, ignore_errors=True)
-            saved = save_uploads(inputs, session.run_dir / f"request{number}") if inputs else []
-            output = session.run_dir / f"out{number}"
-            request = {
-                "id": number,
-                "inputs": [[str(session.run_dir / "image.mha")], *[[str(path)] for path in saved]],
-                "output": str(output),
-            }
+            try:
+                parsed = json.loads(sent)
+            except json.JSONDecodeError as error:
+                raise HTTPException(422, "The event is not JSON.") from error
+            if not isinstance(parsed, dict):
+                raise HTTPException(422, "The event is not a JSON object.")
+            folder = session.run_dir / "events" / _folder_of(parsed)
+
+            def staged() -> dict:  # off the event loop, whole: its files complete or gone
+                fresh = not folder.exists()  # an event sent again: its files where they went the first time
+                try:
+                    saved = list(folder.iterdir()) if not fresh else save_uploads(files, folder) if files else []
+                    return _named(parsed, {path.name: path for path in saved})
+                except BaseException:  # refused: nothing kept that a retry would take for this event's files
+                    if fresh:
+                        shutil.rmtree(folder, ignore_errors=True)
+                    raise
+
+            asked = await asyncio.to_thread(staged)
             semaphore = SERVER_STATE.gpu_semaphores.get(session.gpu) if session.gpu is not None else None
             async with semaphore or nullcontext():
                 stdin = cast(TextIO, session.proc.stdin)  # a pipe
-                try:
-                    stdin.write(json.dumps(request) + "\n")
-                    stdin.flush()
-                except OSError as error:
-                    await _drop_session(session)
-                    raise HTTPException(410, "The session's worker stopped; open a new session.") from error
                 dispatched = True
                 try:
-                    word, detail = await asyncio.to_thread(_read_answer, session, str(number))
+                    answer = await asyncio.to_thread(ask, stdin, session.proc.stdout, asked, session.log, every)
+                except (OSError, RuntimeError) as error:  # its worker stopped
+                    await _drop_session(session)
+                    raise HTTPException(410, f"The session's worker stopped; open a new session. {error}") from error
                 except asyncio.CancelledError:
                     # Past the deadline, its worker still computes on the device: stopped before the device is freed.
                     await asyncio.shield(asyncio.to_thread(_stop_session, session))
                     raise
             session.last_used = time.monotonic()
-            if word != "done":
-                if session.proc.poll() is not None:
-                    await _drop_session(session)
-                    raise HTTPException(410, detail)
-                raise HTTPException(422, detail)
-            found = sorted(
-                path for path in output.rglob("*") if path.is_file() and path.name.lower().endswith(IMAGE_SUFFIXES)
-            )
-            if not found:
-                raise HTTPException(500, "The prediction wrote no image.")
-            prediction = session.run_dir / f"prediction{number}.mha"
-            await asyncio.to_thread(_compressed, found[0], prediction)
+            last = answer[-1] if every else answer
+            kind = (asked.get("type"), asked.get("kind"))
+            new = "refused" not in last and asked["id"] not in session.taken  # sent again: what it did is done
+            if new:
+                session.taken.add(asked["id"])
+            if new and kind == ("Image", "add"):  # an image may be read again: its files stay while it is held
+                session.uploads[asked["path"]] = folder
+            if new and kind == ("Image", "remove"):
+                shutil.rmtree(session.uploads.pop(asked["path"], folder), ignore_errors=True)
+            if new and kind[0] == "Session":  # a session started again holds no image, and has taken nothing else
+                for held in session.uploads.values():
+                    shutil.rmtree(held, ignore_errors=True)
+                session.uploads.clear()
+                session.taken = {asked["id"]}  # as its worker, which forgets every other event's answer
+            if folder not in session.uploads.values():  # an Object's files are kept by the worker
+                shutil.rmtree(folder, ignore_errors=True)
+            made = session.run_dir / "out" / last.get("path", "").rsplit("/", 1)[-1]
+            if last.get("type") == "Prediction" and new:
+                if session.output is not None:  # the last one's outputs, fetched since, go
+                    shutil.rmtree(session.output, ignore_errors=True)
+                session.output = made
+            elif last.get("type") == "Prediction" and made != session.output:
+                # An earlier prediction sent again: its files went with a later one. None of its output events is
+                # said again; the error has the client resync.
+                expired = {**last, "data": {**last["data"], "error": "its files went with a later prediction"}}
+                said = [entry for entry in answer[:-1] if entry.get("type") not in OUTPUT_EVENTS] if every else []
+                answer = [*said, expired] if every else expired
     except TimeoutError as error:
         if not dispatched:
-            raise HTTPException(504, "The session's device stayed busy past the deadline; ask again.") from error
+            raise HTTPException(504, "The session's device stayed busy past the deadline; send it again.") from error
         await _drop_session(session)  # its worker is still at it
         raise HTTPException(504, "The prediction did not end in time; the session is closed.") from error
-    # Removed once sent: the lock is released before the response streams it.
+    return answer
+
+
+@protected.get("/sessions/{session_id}/files/{path:path}")
+async def session_file(session_id: str, path: str):
+    """A file the session's worker wrote (a Prediction's output, a record), by its path in its journal; a MetaImage
+    sent compressed (a mask is mostly zeros)."""
+    session = SERVER_STATE.sessions.get(session_id)
+    if session is None:
+        raise HTTPException(404, f"Unknown session '{session_id}'")
+    root = (session.run_dir / "out").resolve()
+    file = (root / path).resolve()
+    if not file.is_relative_to(root) or not file.is_file():
+        raise HTTPException(404, f"The session has no file '{path}'")
+    # Held while it is sent: a later prediction removes this one's folder. No await since the check above.
+    sent = held = session.run_dir / f"held-{uuid.uuid4().hex}{file.suffix}"
+    os.link(file, held)
+    if file.suffix.lower() == ".mha":
+        sent = session.run_dir / f"sent-{uuid.uuid4().hex}.mha"
+        try:
+            await asyncio.to_thread(_compressed, held, sent)
+        except BaseException:
+            sent.unlink(missing_ok=True)  # cut short: no response will remove it
+            raise
+        finally:
+            held.unlink(missing_ok=True)
     return FileResponse(
-        prediction,
+        sent,
         media_type="application/octet-stream",
-        filename="Prediction.mha",
-        background=BackgroundTask(prediction.unlink, missing_ok=True),
+        filename=file.name,
+        background=BackgroundTask(sent.unlink, missing_ok=True),
     )
 
 
@@ -1878,20 +1957,24 @@ async def job_logs(job_id: str):
 
 
 @protected.get("/jobs/{job_id}/result")
-def job_result(job_id: str):
+def job_result(job_id: str, written: bool = False):
     """
     Retrieve the result archive of a completed job.
 
     Behavior:
 
     - If the job is still running or waiting, returns HTTP 202.
-    - If the job failed, returns HTTP 500 with error information.
+    - If the job failed, returns HTTP 500 with error information; a refused one, 422 with its refusal: the ``cases``
+      it set aside among the ``total`` it was given and, as ``written``, whether it wrote a result before it (its
+      other cases), the ZIP that ``written=true`` returns.
     - If the job succeeded, returns the result ZIP archive.
 
     Parameters
     ----------
     job_id : str
         Identifier of the job.
+    written : bool
+        The result a refused job wrote before its refusal, instead of the refusal.
 
     Returns
     -------
@@ -1904,22 +1987,29 @@ def job_result(job_id: str):
         If the job_id is unknown.
     """
     job = get_job_or_404(job_id)
-
-    if job.status == "error":
+    with job.lifecycle_lock:  # one state of the job: its worker publishes its status, refusal and archive under it
+        status, refused, zipped = job.status, job.refused, job.zip_path.exists()
+        served = zipped and (status == "done" or (status == "error" and refused and written))
+        if served:
+            if job.expired:
+                raise HTTPException(410, "Result retention expired")
+            if job.retain_until is not None:
+                job.retain_until = max(job.retain_until, time.time() + RESULT_RETENTION_S)
+    if served:
+        return _JobResultResponse(job)
+    if status == "error":
         return JSONResponse(
-            status_code=422 if job.refused else 500,
-            content={"job_id": job.job_id, "status": job.status, "error": job.error},
+            status_code=422 if refused else 500,
+            content={
+                "job_id": job.job_id,
+                "status": status,
+                "error": job.error,
+                "cases": job.cases,
+                "total": job.total,
+                "written": zipped,
+            },
         )
-
-    if job.status != "done" or not job.zip_path.exists():
-        return JSONResponse(status_code=202, content={"job_id": job.job_id, "status": job.status})
-
-    with job.lifecycle_lock:
-        if job.expired:
-            raise HTTPException(410, "Result retention expired")
-        if job.retain_until is not None:
-            job.retain_until = max(job.retain_until, time.time() + RESULT_RETENTION_S)
-    return _JobResultResponse(job)
+    return JSONResponse(status_code=202, content={"job_id": job.job_id, "status": status})
 
 
 class _JobResultResponse(FileResponse):

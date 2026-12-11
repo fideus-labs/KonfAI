@@ -147,6 +147,11 @@ def per_rank_budget_bytes() -> float | None:
     return _per_rank_bytes
 
 
+def rank_budget_bytes() -> float:
+    """This rank's budget: the declared one, else the machine's share of its node's ranks."""
+    return per_rank_budget_bytes() or resolve_memory_budget(None).per_rank_bytes(node_local_ranks())
+
+
 def peak_resident_bytes() -> int | None:
     """The most this process has ever held resident, or ``None`` where the kernel does not say.
 

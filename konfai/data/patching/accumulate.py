@@ -18,7 +18,8 @@
 
 """Reassembly of a case from its patches: whole, or slab by slab as they complete."""
 
-from collections.abc import Callable
+import math
+from collections.abc import Callable, Iterator
 from itertools import pairwise, product
 from typing import cast
 
@@ -116,7 +117,8 @@ class Accumulator:
         n = self._n
         data = layer
         for dim, s in enumerate(patch_slice):
-            if s.stop - s.start == 1:
+            # The axis a patch of one row left out; a layer that holds every axis keeps its own.
+            if s.stop - s.start == 1 and data.dim() < n + len(patch_slice):
                 data = data.unsqueeze(dim=dim + n)
         extents = list(data.shape[n:])
         # Clamp each spatial destination to the volume and crop the patch to it, BEFORE weighting.
@@ -488,9 +490,13 @@ class SlabRegionStream:
         in_spatial_shape: list[int],
         out_spatial_shape: list[int],
         in_axis: int = 0,
+        block_voxels: int | None = None,
     ) -> None:
         self._pull = pull
         self._produce = produce
+        #: The most voxels of the output grid a block holds, a row at least: what a slab completes may be many times
+        #: the slab (the fill a window is put back in). None: one block.
+        self._block_voxels = block_voxels
         self._in_shape = [int(s) for s in in_spatial_shape]
         self._out_shape = [int(s) for s in out_spatial_shape]
         self._in_axis = in_axis
@@ -530,8 +536,9 @@ class SlabRegionStream:
         along the slab axis, the stream holds the input whole and emits the output in one block."""
         return self._pull(self._prefix_slices(1))[self._in_axis].stop < self._in_shape[self._in_axis]
 
-    def push(self, region: slice, slab: torch.Tensor) -> list[tuple[tuple[slice, ...], torch.Tensor]]:
-        """Take the next finalized slab (rows ``region`` of the input) and emit what it completes."""
+    def push(self, region: slice, slab: torch.Tensor) -> Iterator[tuple[tuple[slice, ...], torch.Tensor]]:
+        """Take the next finalized slab (rows ``region`` of the input) and emit what it completes, a block made as
+        the one before is taken."""
         if region.start != self._complete_to:
             raise PatchError(
                 f"SlabRegionStream received rows [{region.start}, {region.stop}) after "
@@ -542,9 +549,9 @@ class SlabRegionStream:
         self._complete_to = region.stop
         return self._emit()
 
-    def finalize(self) -> list[tuple[tuple[slice, ...], torch.Tensor]]:
+    def finalize(self) -> Iterator[tuple[tuple[slice, ...], torch.Tensor]]:
         """Emit whatever the completed input still allows and verify nothing is left behind."""
-        emitted = self._emit()
+        yield from self._emit()
         if self._emitted != self._out_shape[self._axis]:
             raise PatchError(
                 f"SlabRegionStream finalized with {self._emitted} of {self._out_shape[self._axis]} "
@@ -552,9 +559,8 @@ class SlabRegionStream:
                 "Push every slab of the input before finalizing.",
             )
         self._slabs.clear()
-        return emitted
 
-    def _emit(self) -> list[tuple[tuple[slice, ...], torch.Tensor]]:
+    def _emit(self) -> Iterator[tuple[tuple[slice, ...], torch.Tensor]]:
         extent = self._out_shape[self._axis]
         # The pull of an iteration prefix grows monotonically with it: the furthest emittable row is a
         # binary search.
@@ -567,14 +573,18 @@ class SlabRegionStream:
                 high = middle - 1
         m = low
         if m == self._emitted:
-            return []
-        rows = slice(self._emitted, m) if self._ascending else slice(extent - m, extent - self._emitted)
-        target = list(self._prefix_slices(m))
-        target[self._axis] = rows
-        source = self._pull(tuple(target))
-        window = self._window(source)
-        result = self._produce(window, tuple(target), source)
-        self._emitted = m
+            return
+        row = max(1, math.prod(self._out_shape) // extent)
+        step = max(1, self._block_voxels // row) if self._block_voxels else extent
+        while self._emitted < m:
+            upto = min(m, self._emitted + step)
+            rows = slice(self._emitted, upto) if self._ascending else slice(extent - upto, extent - self._emitted)
+            target = list(self._prefix_slices(upto))
+            target[self._axis] = rows
+            source = self._pull(tuple(target))
+            result = self._produce(self._window(source), tuple(target), source)
+            self._emitted = upto
+            yield tuple(target), result
         if m < extent:
             remaining = [slice(0, n) for n in self._out_shape]
             remaining[self._axis] = slice(m, extent) if self._ascending else slice(0, extent - m)
@@ -583,7 +593,6 @@ class SlabRegionStream:
             self._slabs = [(start, slab) for start, slab in self._slabs if start + slab.shape[dim] > keep_from]
         else:
             self._slabs.clear()
-        return [(tuple(target), result)]
 
     def _window(self, source: list[slice]) -> torch.Tensor:
         """The buffered input restricted to ``source``: rows gathered from the arrived slabs, the
@@ -604,7 +613,9 @@ class SlabRegionStream:
                 "The pull map must never reach below rows already pruned or above rows arrived.",
             )
         others = [slice(None) if axis == self._in_axis else part for axis, part in enumerate(source)]
-        return window[(*(slice(None),) * (dim - self._in_axis), *others)]
+        window = window[(*(slice(None),) * (dim - self._in_axis), *others)]
+        # A stage may write into its input, whose rows the next block reads too.
+        return window.clone() if len(pieces) == 1 else window
 
 
 class SlabAligner:

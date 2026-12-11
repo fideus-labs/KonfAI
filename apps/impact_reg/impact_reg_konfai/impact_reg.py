@@ -2491,8 +2491,9 @@ class ImpactRegKonfAIApp:
         from .models.intensity import engine_of
 
         engine = engine_of(run.config, RegistrationNet, LevelSpec)
-        for index in range(len(run.cases)):
-            engine.check_sampled(*(run.headers[index][group][0][1:] for group in ("Fixed", "Moving")), run.samples)
+        for header in run.headers:
+            shapes = (header[group][0][1:] for group in ("Fixed", "Moving"))
+            engine.check_sampled(*shapes, run.samples, masked="FixedMask" in header)
         fields: dict[str, Path] = {}
         # FireANTs keeps a mask's positive voxels (``fireants.py``), the other engines its non-zero ones.
         for index, case, raw, masks, _ in self._native_twins(run, fields, chunked=False, clipped=False, positive=True):

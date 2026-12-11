@@ -37,6 +37,7 @@ import torch.utils.checkpoint
 
 from konfai.data.patching import Accumulator, Cosinus, ModelPatch, blend_axes, blend_overlap
 from konfai.data.patching.sweep import _sweep_targets
+from konfai.data.sampling import lerp
 from konfai.metric.measure.adversarial import Gram
 from konfai.metric.measure.base import CriterionWithAttribute, _require_optional
 from konfai.utils.config import apply_config
@@ -1033,7 +1034,7 @@ def onto_image_grid(
         low, high, weight = _cells_read(start, stop, grid[axis], shape[axis])
         low, high = (low - first).to(layer.device), (high - first).to(layer.device)
         weight = weight.to(layer.device, layer.dtype).view([-1 if dim == 2 + axis else 1 for dim in range(layer.dim())])
-        layer = torch.lerp(layer.index_select(2 + axis, low), layer.index_select(2 + axis, high), weight)
+        layer = lerp(layer.index_select(2 + axis, low), layer.index_select(2 + axis, high), weight)
     return layer
 
 
@@ -1125,7 +1126,13 @@ class ImpactFeatureModel:
         deepest = max(index for index, weight in enumerate(self.weights) if weight)
         if deepest >= len(self.fov):
             raise MeasureError(f"'{self.model_path}' weighs its layer {deepest + 1}, past the {len(self.fov)} it has.")
-        return int(self.fov[deepest])
+        field = self.fov[deepest]
+        if not isinstance(field, int) or field < 1:
+            raise MeasureError(
+                f"The registry gives '{self.model_path}' layer {deepest + 1} the receptive field {field!r}, no number"
+                " of voxels."
+            )
+        return field
 
     def _probe_side(self) -> int:
         """64 voxels, rounded up to the input multiple."""

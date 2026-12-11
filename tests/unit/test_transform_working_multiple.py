@@ -31,7 +31,7 @@ import contextlib
 import numpy as np
 import pytest
 import torch
-from konfai.data.transform import Resample, Transform
+from konfai.data.transform import Resample, Transform, antialias
 from konfai.utils.budget import set_per_rank_budget
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import KonfAIError
@@ -161,6 +161,16 @@ def test_a_stage_holds_no_more_than_it_declares(cls: type[Transform]) -> None:
             pytest.skip(f"{cls.__name__} refuses every configuration standalone")
     finally:
         set_per_rank_budget(None)
+
+
+@pytest.mark.parametrize("stored", _STORED_DTYPES)
+def test_a_gaussian_antialiasing_holds_no_more_than_it_declares(
+    stored: torch.dtype, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(antialias, "_PIECE", 1 << 14)  # as small a share of this case as of a real one
+    stage = Resample(shape=[16, 48, 48], antialias="gaussian")
+    held = _held(stage, "CT", stored)
+    assert held is not None and held <= float(stage.case_working_multiple(CASE_NAME)) + _SLACK
 
 
 def test_a_stage_that_declares_nothing_is_assumed_to_hold_something() -> None:

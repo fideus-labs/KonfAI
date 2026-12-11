@@ -29,14 +29,16 @@ from typing import ClassVar, cast
 import numpy as np
 import pytest
 import torch
+from konfai import api
 from konfai.data.augmentation import Brightness, DataAugmentationsList, Flip, Permute
 from konfai.data.data_manager import DatasetIter
 from konfai.data.data_manager.order import _interleaved_case_entries
-from konfai.data.patching import DatasetPatch, Gaussian, SlabAligner
+from konfai.data.patching import DatasetManager, DatasetPatch, Gaussian, SlabAligner
 from konfai.data.reduction import Concat, Mean, Median
 from konfai.data.transform import Flip as FlipTransform
 from konfai.data.transform import InferenceStack, LocalityKind, Sum
 from konfai.predictor import OutputDataset
+from konfai.predictor import output as output_module
 from konfai.utils.dataset import Attribute, Dataset
 from oracle_support import geometry
 
@@ -149,6 +151,114 @@ def test_streamed_tta_slab_axis_flip_falls_back_to_whole_volume(tmp_path, monkey
     assert whole_volume, "a slab-axis flip must fall back to the whole-volume path"
     reference, _ = drive_tta(tmp_path / "reference", monkeypatch, augmentation=Flip(f_prob=[1, 0, 0]), streamed=False)
     assert torch.equal(streamed, reference)
+
+
+NET = """
+import torch
+from konfai.data.transform import LocalityKind, PatchLocality, TransformInverse
+from konfai.network import network
+
+
+class Scaled(TransformInverse):  # its way back writes into what it is handed
+    def patch_locality(self, cache_attribute):
+        return PatchLocality(LocalityKind.POINTWISE)
+
+    def __call__(self, name, tensor, cache_attribute):
+        return (tensor - 1) / 4
+
+    def inverse(self, name, tensor, cache_attribute):
+        return tensor.mul_(4).add_(1)
+
+
+class Sums(torch.nn.Module):  # along each axis: every mirror of the window answers otherwise
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.cat([x.cumsum(2).cumsum(4), x.cumsum(3)], 1)
+
+
+class Net(network.Network):
+    def __init__(self, optimizer=None, schedulers=None, outputs_criterions=None) -> None:
+        super().__init__(1, optimizer, schedulers, outputs_criterions, dim=3)
+        self.add_module("Sums", Sums(), in_branch=[0])
+"""
+
+
+@pytest.mark.parametrize("patch", [[8, 16, 16], [4, 16, 16]], ids=["one window", "two along the slabs"])
+def test_a_window_of_a_case_and_its_mirrors_are_prepared_once_and_put_back_by_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, patch: list[int]
+) -> None:
+    """A copy mirrored along the slabs keeps the case off them, not off the blocks its way back makes of it; and the
+    copies share the window the chain lands, read once from the store and never from the whole case."""
+    sitk = pytest.importorskip("SimpleITK")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "net.py").write_text(NET)
+    image = sitk.GetImageFromArray(np.random.RandomState(0).rand(20, 48, 40).astype(np.float32))
+    image.SetSpacing((0.8, 0.9, 2.5))
+    image.SetOrigin((-30.0, 12.0, 5.0))
+    (tmp_path / "Dataset" / "CASE").mkdir(parents=True)
+    sitk.WriteImage(image, str(tmp_path / "Dataset" / "CASE" / "IMAGE.mha"))
+    chain = {
+        "Resample": {"spacing": [1.0, 1.0, 2.0], "inverse": True},
+        "Crop": {"shape": [8, 16, 16], "fill": 0.0, "inverse": True},
+        "net:Scaled": {"inverse": True},
+    }
+    group = {"transforms": chain, "patch_transforms": None, "is_input": True}
+    flips = {"Flip": {"f_prob": [0.5, 0.5, 0.5], "prob": 1}}
+    output = {"dataset_filename": "Dataset:mha", "group": "PRED", "same_as_group": "IMAGE:IMAGE", "reduction": "Mean"}
+    tree = {
+        "Predictor": {
+            "train_name": "MIRRORS",
+            "Model": {"classpath": "net:Net"},
+            "Dataset": {
+                "dataset_filenames": ["./Dataset:a:mha"],
+                "groups_src": {"IMAGE": {"groups_dest": {"IMAGE": group}}},
+                "Patch": {"patch_size": patch, "overlap": 0},
+                "batch_size": 1,
+                "num_workers": 0,
+                "augmentations": {"DataAugmentation_0": {"data_augmentations": flips, "nb": 7}},
+            },
+            "outputs_dataset": {"Sums": {"OutputDataset": output}},
+        }
+    }
+    read: list[int] = []
+    blocks: list[int] = []
+    read_slice, read_whole, write = Dataset.read_data_slice, Dataset.read_data, OutputDataset._write_stream_block
+
+    def slice_of(self, group, name, slices):
+        data, attributes = read_slice(self, group, name, slices)
+        read.append(data.size)
+        return data, attributes
+
+    def whole(self, group, name):
+        data, attributes = read_whole(self, group, name)
+        read.append(data.size)
+        return data, attributes
+
+    def block(self, index, target, values, attribute):
+        blocks.append(values.numel())
+        write(self, index, target, values, attribute)
+
+    monkeypatch.setattr(Dataset, "read_data_slice", slice_of)
+    monkeypatch.setattr(Dataset, "read_data", whole)
+    monkeypatch.setattr(OutputDataset, "_write_stream_block", block)
+    monkeypatch.setattr(output_module, "SLAB_VOXELS", 1 << 13)
+
+    def predicted():
+        read.clear(), blocks.clear()
+        workspace = api.predict([], tree, quiet=True, overwrite=True)
+        return sitk.ReadImage(str(workspace / "Dataset" / "CASE" / "PRED.mha"))
+
+    by_parts = predicted()
+    stored = 20 * 48 * 40
+    assert len(read) == 1 and read[0] < stored / 4
+    assert len(blocks) > 2 and max(blocks) <= 1 << 13 and sum(blocks) == 2 * stored
+
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", "0")
+    monkeypatch.setattr(DatasetManager, "landing", lambda self: None)
+    reference = predicted()
+    assert read == [stored] and not blocks
+    assert by_parts.GetOrigin() == reference.GetOrigin() and by_parts.GetSpacing() == reference.GetSpacing()
+    assert set(by_parts.GetMetaDataKeys()) == set(reference.GetMetaDataKeys())
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(by_parts), sitk.GetArrayFromImage(reference))
 
 
 # --------------------------------------------------------------------------------------

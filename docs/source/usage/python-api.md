@@ -70,6 +70,30 @@ if __name__ == "__main__":
 anything. To build a workflow without running it, use `konfai.trainer.build_train`,
 `konfai.predictor.build_predict`, `konfai.evaluator.build_evaluate` or `konfai.transformer.build_transform`.
 
+## A session: one model, many predictions
+
+`PredictionSession` builds a prediction once and runs it again and again, for a program that calls the same model
+many times: an interactive tool (one click after another), a server, apps chained without files. The config and
+its checkpoints are loaded once; every run's cases are handed and its outputs taken in memory (the `:memory`
+{doc}`format <../reference/components/storage-backends>`), and each run gives what `predict` would write.
+
+```python
+from konfai.api import PredictionSession
+from konfai.utils.dataset.attribute import image_to_data
+
+with PredictionSession(["model.safetensors"], "Prediction.yml", gpu=[0]) as session:
+    for image in images:  # SimpleITK images
+        outputs = session.run({"P000": {"Volume_0": image_to_data(image)}})
+        values, attributes = outputs["P000"]["Segmentation"]
+```
+
+- Only the cases change from one run to the next. Another model or config is another session.
+- A run reads its cases afresh: a case name handed again may hold another image.
+- It runs in this process, on one GPU or on the CPU, one run at a time. While it is open, no other workflow runs in
+  the process.
+- A run that fails fails alone: the session keeps its model and its outputs, and runs again. Closing it releases the
+  model, its stores and what its stages kept between runs (`konfai.network.prompted.kept`).
+
 ## Signatures
 
 ```{eval-rst}
@@ -94,6 +118,10 @@ anything. To build a workflow without running it, use `konfai.trainer.build_trai
    :no-index:
 
 .. autofunction:: predict_model
+   :no-index:
+
+.. autoclass:: PredictionSession
+   :members: run, load, close
    :no-index:
 
 .. autofunction:: import_bundle
@@ -134,6 +162,17 @@ app.infer(
 `KonfAIApp` takes a local folder or a Hugging Face reference (`repo:app`, or `repo@revision:app`). Its methods
 are `infer`, `evaluate`, `uncertainty`, `pipeline` and `fine_tune` ([signatures](#app-signatures)). `inputs`,
 `gt` and `mask` are lists of groups: one group per modality.
+
+`KonfAIApp.session` keeps an app open from one prediction to the next, on a prediction session: its config
+installed and its model loaded once, the inputs and outputs in memory. Cases are named by the caller; an image held
+by `session.image` is read once and shared by every case that names it:
+
+```python
+with app.session(gpu=[0]) as session:
+    image = session.image("case_0000.nii.gz")
+    outputs = session.predict({"lesion_1": [image, (points, kinds)]})  # points: [N, 3] in LPS
+    mask = outputs["lesion_1"]["Segmentation"]  # a SimpleITK image
+```
 
 To run on a {doc}`server <../reference/app-server-api>`, use `KonfAIAppClient` with the same methods:
 

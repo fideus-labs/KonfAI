@@ -77,6 +77,10 @@ def test_the_receptive_field_is_the_deepest_weighted_layer_s() -> None:
     model = ImpactFeatureModel("m.pt", 1, [1.0, 1.0, 0.0], None, 3)
     model.fov = [5, 11, 23]
     assert model.receptive_field == 11
+    model.fov = [5, None, 23]  # a registry entry of a local file, written by hand
+    with pytest.raises(MeasureError, match="layer 2 the receptive field None"):
+        _ = model.receptive_field
+    model.fov = [5, 11, 23]
     model.weights = [0.0, 0.0, 0.0, 1.0]
     with pytest.raises(MeasureError, match="past the 3"):
         _ = model.receptive_field

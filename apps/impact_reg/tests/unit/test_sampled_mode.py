@@ -94,6 +94,8 @@ def test_the_engine_of_a_config_carries_the_fine_stage_parameters(
     presets: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from impact_reg_konfai.models.intensity import engine_of
+    from konfai.utils.errors import ConfigError
+    from konfai_apps.app_repository import LocalAppRepository
 
     monkeypatch.setattr(convexadam, "_itk_impact_predates_its_stages", lambda: False)  # whatever is installed here
     config = json.loads((presets / "Convex" / "Prediction_tile.yml").read_text(encoding="utf-8"))
@@ -101,6 +103,9 @@ def test_the_engine_of_a_config_carries_the_fine_stage_parameters(
     assert engine._iterations == 12 and engine._learning_rate == 1.5 and engine._grid_shrink == 4
     assert engine._control_grid_smoothing == 2 and engine._seed == 7 and engine._stages == ["fine"]
     assert [spec.ref for spec in engine._stage_models["fine"]] == [str(presets / "model.pt")]
+    LocalAppRepository._model_param_block(config)[1]["engine"] = "elastix"  # a key earlier releases took
+    with pytest.raises(ConfigError, match="sets engine, which RegistrationNet does not take"):
+        engine_of(config, convexadam.RegistrationNet, convexadam.LevelSpec)
 
 
 def _pair(tmp_path: Path) -> tuple[Path, Path]:

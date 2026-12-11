@@ -17,6 +17,8 @@
 
 """Shared exception types used across the KonfAI runtime and datasets."""
 
+from collections.abc import Iterable
+
 
 class KonfAIWarning(UserWarning):
     """A warning KonfAI raises: the console capture spells it as KonfAI's own, whichever frame it names."""
@@ -71,7 +73,28 @@ class DatasetManagerError(NamedKonfAIError):
 
 
 class CaseReadError(DatasetManagerError):
-    """A stored entry of one case could not be read or decoded: the file is at fault, not the configuration."""
+    """Stored entries of one case or more could not be read or decoded: the files are at fault, not the configuration."""
+
+    #: The cases a prediction left without one (:meth:`of_prediction`), among the ``total`` it was given.
+    cases: tuple[str, ...] = ()
+    total = 0
+
+    @classmethod
+    def of_prediction(cls, set_aside: Iterable[str], total: int) -> "CaseReadError":
+        """The refusal of a prediction that left ``set_aside``, among its ``total`` cases, without a prediction."""
+        names = sorted(set(set_aside))
+        if len(names) == total:  # a wrong tree or an unreadable disk more often than a bad file
+            error = cls(
+                f"None of the {total} case(s) could be read, so none was predicted.",
+                "Check the dataset path and the files' permissions; the warnings name each case and why.",
+            )
+        else:
+            error = cls(
+                f"{len(names)} of {total} case(s) could not be read and have no prediction: {', '.join(names)}.",
+                "The others are written; the warnings say why each case could not be read.",
+            )
+        error.cases, error.total = tuple(names), total
+        return error
 
 
 class PatchError(NamedKonfAIError):

@@ -305,6 +305,33 @@ def test_a_field_ngff_zarr_converts_from_itk_reads_back_as_that_field(tmp_path: 
     np.testing.assert_allclose(sitk.GetArrayFromImage(restored), sitk.GetArrayFromImage(before))
 
 
+def test_a_field_whose_spatial_axes_run_x_y_z_reads_its_components_by_axis(tmp_path: Path) -> None:
+    """RFC-5 orders a field's components as its spatial axes: a store laid out (c, x, y, z) holds
+    (dx, dy, dz), which KonfAI hands over unchanged, whole or one component at a time."""
+    import shutil
+
+    import zarr
+    from konfai.utils.ome_zarr import read_ome_zarr_data_slice
+
+    itk = np.stack([np.full((4, 5, 6), value, np.float32) for value in (1.0, 2.0, 3.0)])  # dx, dy, dz
+    write_ome_zarr(tmp_path / "zyx.ome.zarr", itk, spacing=[1.0] * 3, origin=[0.0] * 3, displacement_field=True)
+    store = tmp_path / "xyz.ome.zarr"
+    shutil.copytree(tmp_path / "zyx.ome.zarr", store)
+    metadata = json.loads((store / "zarr.json").read_text())
+    for system in metadata["attributes"]["ome"]["multiscales"][0]["coordinateSystems"]:
+        system["axes"] = [system["axes"][0], *system["axes"][:0:-1]]
+    (store / "zarr.json").write_text(json.dumps(metadata))
+    data = np.asarray(zarr.open_array(store / "scale0" / "image", mode="r"))[::-1].transpose(0, 3, 2, 1)
+    shutil.rmtree(store / "scale0" / "image")
+    zarr.create_array(store / "scale0" / "image", data=data, dimension_names=["c", "x", "y", "z"])
+    clear_ome_zarr_cache()
+
+    whole = read_ome_zarr_data_slice(store, (slice(None),) * 4)[0]
+    assert whole.shape == (3, 4, 5, 6)
+    np.testing.assert_array_equal(whole[:, 0, 0, 0], [1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(read_ome_zarr_data_slice(store, (slice(2, 3),) + (slice(None),) * 3)[0], itk[2:])
+
+
 def test_an_oriented_field_shares_the_field_layout(tmp_path: Path) -> None:
     """A rotated field declares its grid as RFC-5 geometry, as every store does, and holds the same
     typed, spec-ordered components as an axis-aligned one."""

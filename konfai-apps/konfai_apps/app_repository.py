@@ -53,6 +53,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from ruamel.yaml import YAML, YAMLError
+from ruamel.yaml.constructor import SafeConstructor
 
 from .errors import AppMetadataError, AppRepositoryError
 from .presets import (
@@ -659,6 +660,44 @@ def run_overrides(config: Any, output_formats: list[str] | None = None, seed: in
     return overrides
 
 
+class _Include(str):
+    """An ``!include`` left unread: of a config read for its outputs, only the blocks they are read from are bound."""
+
+
+class _Untagged(SafeConstructor):
+    """A config read for its own keys: a tagged block is left unread, an ``!include`` kept as what it names."""
+
+
+_Untagged.add_multi_constructor(
+    "!", lambda constructor, suffix, node: _Include(node.value) if suffix == "include" else None
+)
+
+
+def written_outputs(prediction_file: Path) -> dict[str, tuple[str, str]]:
+    """Each output group of a prediction config: the folder infer writes it in (``<train_name>/<dataset>``, under
+    its output) and its format."""
+    reader = YAML(typ="safe")
+    reader.Constructor = _Untagged
+    from konfai.utils.config import _included
+
+    predictor = reader.load(prediction_file.read_text(encoding="utf-8"))["Predictor"]
+    base = prediction_file.resolve().parent
+
+    def bound(block: Any) -> Any:  # an included block binds as if written in place; a Model's include stays unread
+        return _included(block, base) if isinstance(block, _Include) else (block or {})
+
+    written = {}
+    for loaders in bound(predictor.get("outputs_dataset")).values():
+        for output in bound(loaders).values():
+            output = bound(output)
+            spec = str(output.get("dataset_filename") or "./Dataset:mha").removeprefix("default|")
+            root, _, file_format = split_path_spec(spec)
+            # joined as the predictor rebases its outputs: an absolute root stays where it is
+            root = str(Path(predictor.get("train_name", "name"), root))
+            written[str(output.get("group") or "default")] = (root, file_format)
+    return written
+
+
 def _parse_needs(needs: Any) -> dict[str, str]:
     """Validate app.json's ``needs``: ``{group: app id}``, the groups another app makes for this one."""
     if needs is None:
@@ -901,6 +940,16 @@ class LocalAppRepository(AppRepositoryInfo):
                 )
                 for key, value in app_repository_metadata["outputs"].items()
             }
+        prediction = self._find_repo_filename("Prediction.yml", filenames)
+        if prediction is not None:
+            written = written_outputs(Path(self._download(prediction)))
+            if unwritten := [name for name in outputs if name not in written]:
+                raise AppMetadataError(
+                    f"The app.json of '{app_name}' declares the output(s) {', '.join(unwritten)}, and its"
+                    f" Prediction.yml writes the group(s) {', '.join(written) or 'none'}.",
+                    "Name each app.json output after the group its Prediction.yml writes (the file infer names);"
+                    " its display_name stays the name shown.",
+                )
 
         inputs_evaluations = read_tabs(app_repository_metadata.get("inputs_evaluations"))
         inputs_uncertainties = read_tabs(app_repository_metadata.get("inputs_uncertainties"))
@@ -1701,6 +1750,34 @@ class LocalAppRepository(AppRepositoryInfo):
             print(f"[KonfAI-Apps] {filename} is ready.")
         return files_path
 
+    def download_all(self, force_update: bool) -> None:
+        """Every file of this app and of the apps it needs, recursively (refreshed from the Hub with
+        ``force_update``), each with the ``model_files`` its app.json lists and its requirements installed: all an
+        inference reads, so that it then runs with no network."""
+        apps, downloaded = [self], {self.get_name()}
+        while apps:
+            app = apps.pop()
+            filenames = app._all_repo_filenames()
+            for filename in filenames:
+                app._download(filename)
+                print(f"[KonfAI-Apps] {filename} is ready.")
+            for model in json.loads(app._download("app.json").read_text(encoding="utf-8")).get("model_files", []):
+                name = f"{model['repo_id']}:{model['filename']}"
+                try:
+                    hf_hub_download(model["repo_id"], model["filename"], revision=model.get("revision"))  # nosec B615
+                except Exception as exc:
+                    raise AppRepositoryError(
+                        f"Failed to download the model file '{name}' of '{app.get_name()}': {exc}", _HUB_ACCESS_HINT
+                    ) from exc
+                print(f"[KonfAI-Apps] {name} is ready.")
+            app._install_requirements(filenames)
+            for app_id in app.get_needs().values():
+                if app_id not in downloaded:  # a cycle of needs, which running refuses, is downloaded once
+                    downloaded.add(app_id)
+                    needed = get_app_repository_info(app_id, force_update)
+                    if isinstance(needed, LocalAppRepository):
+                        apps.append(needed)
+
     def download_evaluation(self, evaluation_file: str) -> tuple[Path, list[tuple[str, Path]]]:
         filenames = self._all_repo_filenames()
         codes_path: list[tuple[str, Path]] = []
@@ -2127,24 +2204,12 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
     def _download(self, filename: str) -> Path:
         return LocalAppRepositoryFromHF.download(self._repo_id, f"{self._app_name}/{filename}", self._force_update)
 
-    def get_app_filenames(self) -> list[str]:
-        """Return the app files as paths relative to the app folder, downloaded or not."""
-        return self._all_repo_filenames()
-
-    def download_files(self, filenames: list[str] | None = None, force_update: bool = True) -> list[Path]:
-        """
-        Download app files into the local Hugging Face cache and return their local paths.
-
-        Parameters
-        ----------
-        filenames:
-            Paths relative to the app folder; the whole app is downloaded when empty or None.
-        force_update:
-            Refresh the files from the Hub instead of reusing cached copies.
-        """
+    def download_files(self, filenames: list[str], force_update: bool) -> list[Path]:
+        """``filenames`` (relative to the app folder) in the local Hugging Face cache, refreshed from the Hub with
+        ``force_update``: their local paths."""
         return [
             LocalAppRepositoryFromHF.download(self._repo_id, f"{self._app_name}/{filename}", force_update)
-            for filename in filenames or self.get_app_filenames()
+            for filename in filenames
         ]
 
     def get_name(self) -> str:

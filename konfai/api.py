@@ -39,7 +39,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -50,6 +50,7 @@ from konfai.utils.errors import ConfigError
 
 if TYPE_CHECKING:
     from konfai.bundle import BundleImport
+    from konfai.predictor.output import OutputRevision
     from konfai.transformer import TransformPlan
     from konfai.utils.catalog import Component
     from konfai.utils.runtime import DistributedObject
@@ -63,6 +64,15 @@ _CRITERION_MODULES = ("konfai.metric.measure",)
 _ACTIVE = threading.Lock()
 
 
+def _busy(what: str) -> ConfigError:
+    """The refusal of WHAT while ``_ACTIVE`` is held: a workflow or an open prediction session holds the process-wide
+    ``KONFAI_*`` state and working directory, which a second run would change under it."""
+    return ConfigError(
+        f"{what} cannot run while a KonfAI workflow or prediction session is open in this process.",
+        "Close it first, or run this in another process.",
+    )
+
+
 @contextmanager
 def _one_workflow_at_a_time(ranks: int) -> Iterator[None]:
     """Serialize workflows within the process and leave the environment as found. Two in-process runs
@@ -73,12 +83,7 @@ def _one_workflow_at_a_time(ranks: int) -> Iterator[None]:
     from konfai.utils.budget import per_rank_budget_bytes, set_per_rank_budget
 
     if not _ACTIVE.acquire(blocking=False):
-        raise ConfigError(
-            "A KonfAI workflow is already running in this process.",
-            "Wait for it to return, or run concurrent workflows in separate processes: the engine"
-            " keys its state on process-wide KONFAI_* variables, so two in-process runs would"
-            " corrupt each other.",
-        )
+        raise _busy("A KonfAI workflow")
     saved = {key: value for key, value in os.environ.items() if key.startswith("KONFAI")}
     saved_budget = per_rank_budget_bytes()
     set_per_rank_budget(None)
@@ -916,6 +921,307 @@ def predict(
         overwrite=overwrite,
         quiet=quiet,
     )
+
+
+class PredictionSession:
+    """A PREDICTION workflow built once and run on one set of cases after another: persistent inference, for any
+    client that calls the same model again and again (an interactive tool, one prompt after another; a server; a
+    chain of apps). The cases are handed and the outputs taken in memory (``:memory`` stores), so no volume is written
+    or read between two runs, and the model is built and loaded once, and held by the session alone: closing it
+    releases the model and what its stages kept (:func:`konfai.utils.kept.kept`).
+
+    ``config`` is a ``Prediction.yml`` path or tree, as :func:`predict` takes it; its ``dataset_filenames`` and every
+    output's ``dataset_filename`` become the session's stores, whatever they name. :meth:`run` takes
+    ``{case: {group: (values, attributes)}}`` (values channel first; a point set ``[N, 3]`` in LPS with its kinds as
+    ``Labels``, :func:`konfai.utils.dataset.memory_file.points_entry`) and returns ``{case: {output group: (values,
+    attributes)}}``: what :func:`predict` would write for the same cases. Every run reads its cases afresh, under names
+    of its own (``P000~3``), so a case name handed again may hold another image; test-time augmentations are drawn by
+    case name, so a session's draws are not :func:`predict`'s, and a stage naming an input case literally finds none. The session runs in this process, on one GPU or on the CPU,
+    one run at a time; until it is closed it holds the workflow lock. A run that fails fails alone: the
+    session keeps its model and its store, and runs again::
+
+        with PredictionSession(checkpoints, "Prediction.yml", gpu=[0]) as session:
+            outputs = session.run({"P000": {"Volume_0": (values, attributes)}})
+
+    The outputs last from one run to the next in :attr:`store`, a
+    :class:`~konfai.utils.dataset.memory_file.RevisedStore` whose entries are ``output group/case``, by the caller's
+    case names: each run writes its cases' outputs there as one revision, on the revision it started from, or nothing
+    when it fails (a run's output arrays are the store's, read-only). An output reads dense with
+    :meth:`~konfai.utils.dataset.memory_file.RevisedStore.read`, and an earlier revision comes back with
+    :meth:`~konfai.utils.dataset.memory_file.RevisedStore.revert`, without a run.
+
+    ``models`` and ``config`` may instead be given to :meth:`load` once the session is open: an app installs its
+    config in a workspace of its own, which it may only do holding the lock.
+
+    ``incremental`` writes a case's output, where the store holds it, as the boxes where it moved: one prompt after
+    another, the revision is the few voxels the object took or left, and :meth:`RevisedStore.since
+    <konfai.utils.dataset.memory_file.RevisedStore.since>` names them. Where the chain back to the case's grid has a
+    window (``Crop`` with ``fill``) and only stages reading their input alone past it, only the tiles of the output
+    that read the window are computed, this run's and its base's: outside them, the output is the base's. Any other
+    case is finalized whole and compared with its base, which KonfAI says once; the outputs are the same either way.
+    :meth:`run` then returns the writes of its revision, ``(group, case, box, values,
+    attributes)`` as :meth:`~konfai.utils.dataset.memory_file.RevisedStore.commit` takes them, for the caller to apply
+    in order to its copy of the revision before (``box`` ``None``: the whole entry, read-only, or none when ``values``
+    is ``None`` too); its boxes go into the store in place. An entry read with :meth:`RevisedStore.read
+    <konfai.utils.dataset.memory_file.RevisedStore.read>` is the reader's from then on: its next box copies it whole.
+
+    An input group with ``from_output`` (:class:`~konfai.data.data_manager.GroupPrediction`) that a case is not handed
+    reads that output of the case as the store holds it, without a copy: a model starts from its previous mask. Until
+    the store holds one, a group only a stage reads (``groups_dest: {}``) is left out, and a group its destinations
+    load is refused. The cases of one run all find it in the store, or none does: a case without it is left out of a
+    run in which another has it (an interactive session runs one case at a time). An output with ``state`` is kept in
+    the store for that and never returned (:attr:`states`).
+    """
+
+    def __init__(
+        self,
+        models: Path | str | Sequence[Path | str] | None = None,
+        config: Mapping[str, object] | Path | str | None = None,
+        *,
+        gpu: Sequence[int] | None = None,
+        quiet: bool = True,
+        predictions_dir: Path | str = Path("./Predictions"),
+        incremental: bool = False,
+    ) -> None:
+        import uuid
+
+        from konfai.utils.dataset.memory_file import RevisedStore
+
+        self._gpu, self._quiet = list(gpu or []), quiet
+        if len(self._gpu) > 1:
+            raise ConfigError(
+                "A prediction session runs in this process: one GPU, or the CPU.",
+                "Its stores live in this process, where a spawned rank or loader worker would not see them; run"
+                " predict for several ranks.",
+            )
+        self._given, self._predictions_dir = (models, config), predictions_dir
+        self._name = f"konfai-session-{uuid.uuid4().hex}"
+        self._inputs = f"/{self._name}/inputs"  # a store's name, never a path on disk
+        self.store = RevisedStore(f"/{self._name}/outputs")
+        self._workflow: Any = None
+        self._scope: ExitStack | None = None
+        self._tree: Any = None
+        self._runs = 0
+        self._running = threading.Lock()
+        self._incremental = incremental
+        # Each output's support, by (group, case): the revision that wrote it, and the box and what it rests on.
+        self._supports: dict[tuple[str, str], tuple[int, tuple]] = {}
+
+    def __enter__(self) -> "PredictionSession":
+        from konfai.utils import kept
+
+        _check_gpu_ids(self._gpu)
+        if self._scope is not None:  # its scope replaced would let the workflow lock go, and the session with it
+            raise ConfigError("This prediction session is open already.", "Enter it once.")
+        with ExitStack() as scope:
+            scope.enter_context(_workflow_scope(1))
+            scope.callback(self._forget)  # under the lock, once what the stages kept has gone
+            scope.enter_context(kept.scope())  # what they keep from one run to the next is the session's
+            self._scope = scope.pop_all()
+        try:
+            os.environ["KONFAI_VERBOSE"] = str(not self._quiet)
+            models, config = self._given
+            if models is not None and config is not None:
+                self.load(models, config)
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def load(self, models: Path | str | Sequence[Path | str], config: Mapping[str, object] | Path | str) -> None:
+        """The checkpoints and the config the session runs, given once, before its first run."""
+        from konfai.predictor.workflow import checkpoint_sources
+
+        if self._scope is None or self._tree is not None or self._runs:
+            raise ConfigError("A session is loaded once, open, before its first run.", "Open a new session.")
+        self._models = checkpoint_sources([models] if isinstance(models, (str, Path)) else list(models))
+        self._tree = self._session_tree(_config_copy(config))
+
+    def _session_tree(self, config: "dict[str, object] | Path") -> dict:
+        """The config with the session's stores in place of its roots: the cases, and one store for each output,
+        named under the run's workspace as every output root is, and no loader worker."""
+        from konfai.utils.config import _load_tree
+
+        tree: Any = config if isinstance(config, dict) else _load_tree(config)
+        predictor = tree["Predictor"]
+        predictor["Dataset"]["dataset_filenames"] = [f"{self._inputs}:memory"]
+        predictor["Dataset"]["num_workers"] = 0
+        predictor["Dataset"]["subset"] = None  # the session predicts the cases it is handed, under names of its own
+        for index, loaders in enumerate((predictor.get("outputs_dataset") or {}).values()):
+            for kind in list(loaders or {}):
+                loaders[kind] = {**(loaders[kind] or {}), "dataset_filename": f"{self._name}/output_{index}:memory"}
+        return tree
+
+    def run(self, cases: Mapping[str, Mapping[str, tuple[np.ndarray, object]]]) -> Any:
+        """Predict ``cases``, each ``{group: (values, attributes)}``; return each case's outputs, by group: their
+        ``(values, attributes)``; in an incremental session, the list of the writes of the run's revision."""
+        if not self._running.acquire(blocking=False):
+            raise ConfigError("This session is already running a prediction.", "Run one prediction at a time.")
+        try:
+            if self._tree is None:  # under the run lock: a close in another thread has finished or waits for this run
+                raise ConfigError(
+                    "The prediction session is not open, or has nothing to run.",
+                    "Use it as a context manager (with PredictionSession(models, config) as session), or load() it.",
+                )
+            try:
+                return self._run(cases)
+            except BaseException:
+                self._drop_run()
+                raise
+        finally:
+            self._running.release()
+
+    def _drop_run(self) -> None:
+        """Drop what a failed run left: its cases, the outputs it half accumulated. The model, what the stages kept
+        and the store stay: the next run starts from the store's revision."""
+        from konfai.utils.dataset.memory_file import drop
+
+        drop(self._inputs)
+        for output in self._workflow.outputs_dataset.values() if self._workflow is not None else ():
+            output.reset()
+            drop(output.filename)
+
+    def _run(self, cases: Mapping[str, Mapping[str, tuple[np.ndarray, object]]]) -> Any:
+        from konfai.predictor import build_predict
+        from konfai.utils.clock import restart_startup_clock
+        from konfai.utils.dataset.memory_file import Write, drop, held, put
+        from konfai.utils.runtime import execute_distributed_object
+
+        # Each run's cases under names of their own: a stage keeps what it measured of a case by its name (an
+        # intensity's statistics, a reference grid), and a name handed again may hold another image.
+        # ponytail: those per-name records grow by a few bytes a case and run; a stage-side reset if they ever weigh.
+        self._runs += 1
+        named = {f"{case}~{self._runs}": case for case in cases}
+        base = self.store.revision
+        drop(self._inputs)
+        for internal, case in named.items():
+            for group, (values, attributes) in cases[case].items():
+                put(self._inputs, group, internal, values, attributes)  # type: ignore[arg-type]
+            for group, output in self.from_output.items():
+                if group not in cases[case]:
+                    with suppress(KeyError):  # the store holds none yet: the case goes without
+                        # the store's array itself: a run reads its inputs as copies
+                        put(self._inputs, group, internal, *self.store.take(output, case), shared=True)
+        if self._workflow is None:
+            with restart_startup_clock().phase("build"):
+                workflow: Any = build_predict(
+                    models=self._models, prediction_file=self._tree, predictions_dir=self._predictions_dir
+                )
+            groups = [output.group for output in workflow.outputs_dataset.values()]
+            if len(set(groups)) != len(groups):
+                raise ConfigError(
+                    f"Two outputs of this config write the same group ({', '.join(sorted(groups))}).",
+                    "A session returns each case's outputs by group: give each output a group of its own.",
+                )
+            self._workflow = workflow
+        else:
+            self._workflow.renew()
+        outputs = list(self._workflow.outputs_dataset.values())
+        for output in outputs:
+            drop(output.filename)
+            if self._incremental:
+                output.revisions = {internal: self._revision(output.group, case) for internal, case in named.items()}
+        os.environ["KONFAI_INLINE_SINGLE_RANK"] = (
+            "1"  # the rank reads the stores of this process (the lock restores it)
+        )
+        try:
+            execute_distributed_object(self._workflow, gpu=self._gpu, cpu=1, overwrite=True, quiet=self._quiet)
+            # The run's revision: each case's outputs, its boxes on its base, or none where the run gave none.
+            writes: list[Write] = []
+            for output in outputs:
+                entries = held(output.filename)
+                for internal, case in named.items():
+                    revision = (output.revisions or {}).get(internal)
+                    if revision is not None and revision.writes is not None:
+                        writes += [(output.group, case, box, values, None) for box, values in revision.writes]
+                        continue
+                    value = entries.get(f"{output.group}/{internal}", (None, None))
+                    if value[0] is not None:
+                        value[0].flags.writeable = False  # the store's, shared with the caller
+                    writes.append((output.group, case, None, *value))
+                drop(output.filename)
+            revision_number = self.store.commit(base, writes)
+            for output in outputs:
+                for internal, case in named.items():
+                    support = output.revisions[internal].support if output.revisions else None
+                    if support is None:
+                        self._supports.pop((output.group, case), None)
+                    else:
+                        self._supports[(output.group, case)] = (revision_number, support)
+        finally:
+            for output in outputs:
+                output.revisions = None
+        outputs = [output for output in outputs if not output.state]  # a state stays in the store
+        if self._incremental:  # the revision's writes, not the store's arrays: its boxes then go in place
+            return [write for write in writes if write[0] not in self.states]
+        found: dict[str, dict[str, Any]] = {case: {} for case in cases}
+        for case in cases:
+            for output in outputs:
+                with suppress(KeyError):  # the run gave none
+                    found[case][output.group] = self.store.read(output.group, case)
+        return found
+
+    @property
+    def states(self) -> frozenset[str]:
+        """The groups of the outputs that are states (``OutputDataset``'s ``state``): kept, never returned."""
+        outputs = self._workflow.outputs_dataset.values() if self._workflow is not None else ()
+        return frozenset(output.group for output in outputs if output.state)
+
+    @property
+    def from_output(self) -> dict[str, str]:
+        """Each input group a case not handed it reads from the store: the output (or state) it names
+        (``GroupPrediction``'s ``from_output``); known once the first run built the workflow."""
+        groups = self._workflow.dataset.groups_src.items() if self._workflow is not None else ()
+        return {group: source.from_output for group, source in groups if source.from_output}
+
+    def _revision(self, group: str, case: str) -> "OutputRevision":
+        """What a run starts ``group/case`` from: the store's entry, and its support where no write touched the entry
+        since the run that wrote it."""
+        from konfai.predictor.output import OutputRevision
+
+        try:  # as it is: read, it would be the caller's, and the run's boxes would go into a copy of it
+            base = self.store.take(group, case)
+        except KeyError:
+            return OutputRevision()
+        kept = self._supports.get((group, case))
+        since = None if kept is None else self.store.since(kept[0])
+        if kept is None or since is None or any((g, n) == (group, case) for g, n, _ in since):
+            return OutputRevision(base)
+        return OutputRevision(base, kept[1])
+
+    @property
+    def records(self) -> list[Path]:
+        """What KonfAI wrote of its last run: ``Prediction.yml`` (the config it ran), ``Weights.json`` and ``Plan.json``
+        (how it cut the cases), those there are."""
+        return [] if self._workflow is None else self._workflow.records
+
+    def close(self) -> None:
+        """Release the stores, the model and what the stages kept, and the workflow lock, once a run in progress (in
+        another thread) has returned."""
+        with self._running:
+            if self._scope is None:
+                return
+            scope, self._scope = self._scope, None
+            scope.close()
+
+    def _forget(self) -> None:
+        """Drop the stores, their history and the model: the session runs no more."""
+        import gc
+
+        from konfai.utils.dataset.memory_file import RevisedStore, drop
+
+        self._drop_run()
+        drop(self.store.store)
+        self.store = RevisedStore(self.store.store)
+        self._workflow, self._tree = None, None
+        gc.collect()  # the model's tensors, held in reference cycles, before the allocator lets them go
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
 
 def train(

@@ -16,9 +16,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import io
+import json
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -29,6 +32,7 @@ pytest.importorskip("fastapi")
 
 import konfai_apps.app_server as app_server
 from fastapi.testclient import TestClient
+from konfai_apps.interactive import event
 
 
 def _make_job(job_id: str, status: str, zip_path: Path | None = None) -> app_server.Job:
@@ -282,43 +286,176 @@ def test_a_refused_job_answers_its_refusal_and_a_crash_its_exit_code(
 ) -> None:
     """A designed refusal in the job's process reaches the client as its message, a 422; a crash stays
     a 500 naming the exit code. The refusal was 'Subprocess failed (exit code 1)' and a 500 too."""
-    import sys
+    job = _finished(tmp_path, script, monkeypatch)
 
-    monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
-    monkeypatch.delenv("KONFAI_DEBUG", raising=False)
-    job = _make_job("refused", "queued")
-    job.run_dir = tmp_path
-    previous_jobs = dict(app_server.JOBS)
-    app_server.JOBS.clear()
-    app_server.JOBS[job.job_id] = job
-    try:
-        app_server._run_job_sync(job, [sys.executable, "-c", script])
-        result = client.get(f"/jobs/{job.job_id}/result")
-    finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(previous_jobs)
+    result = client.get(f"/jobs/{job.job_id}/result")
 
     assert result.status_code == status
     assert result.json()["error"] == error
 
 
+def _finished(tmp_path: Path, script: str, monkeypatch: pytest.MonkeyPatch) -> app_server.Job:
+    """A listed job whose process ran ``script`` to its end, in the job's run directory ``tmp_path``."""
+    monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
+    monkeypatch.delenv("KONFAI_DEBUG", raising=False)
+    job = _make_job("ran", "queued", tmp_path / "result.zip")
+    job.run_dir, job.output_dir = tmp_path, tmp_path / "Output"
+    job.output_dir.mkdir()  # as the server makes it
+    monkeypatch.setitem(app_server.JOBS, job.job_id, job)
+    app_server._run_job_sync(job, [sys.executable, "-c", script])
+    return job
+
+
+_REFUSE_A_LOT = (
+    "import pathlib\n"
+    "from konfai.utils.errors import CaseReadError\n"
+    "from konfai_apps.cli import _exit_on_refusal\n"
+    "pathlib.Path('Output', 'P000.mha').write_bytes(b'x')\n"
+    "with _exit_on_refusal():\n"
+    "    raise CaseReadError.of_prediction(['P001'], 2)"
+)
+
+
+def test_a_refused_lot_answers_its_refusal_and_serves_the_cases_it_wrote_apart(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal is the JSON 422 every client reads, naming the cases set aside; the cases written before it are a
+    ZIP of their own, which ``written=true`` asks for."""
+    job = _finished(tmp_path, _REFUSE_A_LOT, monkeypatch)
+
+    refusal = client.get(f"/jobs/{job.job_id}/result").json()
+    written = client.get(f"/jobs/{job.job_id}/result", params={"written": True})
+
+    assert (refusal["cases"], refusal["total"], refusal["written"]) == (["P001"], 2, True)
+    assert written.status_code == 200
+    assert zipfile.ZipFile(io.BytesIO(written.content)).namelist() == ["P000.mha"]
+
+
+def test_a_result_asked_for_as_its_job_ends_is_answered_from_one_reading_of_the_job(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its worker publishes the refused job, archive made, right after the first reading of its state: the answer is
+    that reading's, not the refused job's archive served as a result."""
+    job = _finished(tmp_path, _REFUSE_A_LOT, monkeypatch)
+
+    class Publishing(app_server.Job):
+        def __getattribute__(self, name: str) -> object:
+            value = super().__getattribute__(name)
+            if name == "status" and value == "running":
+                object.__setattr__(self, "status", "error")
+            return value
+
+    job.__class__, job.status = Publishing, "running"
+
+    assert client.get(f"/jobs/{job.job_id}/result").status_code == 202
+
+
+def test_a_refused_lot_ends_its_log_once_the_cases_it_wrote_are_zipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A client reads the result once the log ends, and waits for it a bounded time: the archive is made before."""
+    logged: list[tuple[str, bool]] = []
+    monkeypatch.setattr(app_server, "emit_log", lambda job, line: logged.append((line, job.zip_path.exists())))
+
+    _finished(tmp_path, _REFUSE_A_LOT, monkeypatch)
+
+    assert [zipped for line, zipped in logged if line.startswith("__")] == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("script", "cases"),
+    [("import pathlib\npathlib.Path('Output', 'P000.mha').write_bytes(b'x')", []), (_REFUSE_A_LOT, ["P001"])],
+    ids=["done", "refused"],
+)
+def test_a_job_whose_archive_fails_answers_its_failure_and_keeps_no_partial_result(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str, cases: list[str]
+) -> None:
+    """An archive cut short is a failure of the server's (a refused job's cases kept to say what it set aside)."""
+
+    def full_disk(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(zipfile.ZipFile, "write", full_disk)
+        job = _finished(tmp_path, script, monkeypatch)
+
+    result = client.get(f"/jobs/{job.job_id}/result")
+    assert result.status_code == 500 and "No space left on device" in result.json()["error"]
+    assert result.json()["cases"] == cases
+    assert not job.zip_path.exists()
+
+
 def test_a_session_is_refused_before_any_worker_starts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
     monkeypatch.setattr(app_server, "_APPS", ["demo"])
-    image = {"image": ("image.mha", b"not an image")}
     with TestClient(app_server.app) as client:
-        assert client.post("/apps/other/sessions", files=image).status_code == 404
-        assert client.post("/apps/demo/sessions", files=image, data={"gpu": "99"}).status_code == 400
-        assert client.post("/apps/demo/sessions", files=image, data={"gpu": ""}).status_code == 422
-        # A few compressed bytes declaring a volume far larger than the server's memory: refused from the header.
-        header = b"ObjectType = Image\nNDims = 3\nDimSize = 4096 4096 4096\nElementType = MET_UCHAR\n"
-        huge = header + b"CompressedData = True\nCompressedDataSize = 8\nElementDataFile = LOCAL\n" + bytes(8)
-        assert client.post("/apps/demo/sessions", files={"image": ("image.mha", huge)}).status_code == 413
-        assert client.post("/sessions/unknown/predict").status_code == 404
+        assert client.post("/apps/other/sessions").status_code == 404
+        assert client.post("/apps/demo/sessions", data={"gpu": "99"}).status_code == 400
+        assert client.post("/sessions/unknown/events", data={"event": "{}"}).status_code == 404
+        assert client.get("/sessions/unknown/files/out.mha").status_code == 404
         assert client.delete("/sessions/unknown").status_code == 404
         monkeypatch.setattr(app_server, "MAX_SESSIONS", 0)
-        assert client.post("/apps/demo/sessions", files=image).status_code == 429
+        assert client.post("/apps/demo/sessions").status_code == 429
         assert not app_server.SERVER_STATE.sessions
+
+
+def test_an_event_names_only_the_files_sent_with_it_and_none_too_large(tmp_path: Path) -> None:
+    from fastapi import HTTPException
+
+    def named(data: dict, saved: dict[str, Path]) -> object:
+        return app_server._named({"type": "Image", "data": data}, saved)
+
+    sent = tmp_path / "image.mha"
+    small = b"ObjectType = Image\nNDims = 3\nDimSize = 2 2 2\nElementType = MET_UCHAR\nElementDataFile = LOCAL\n"
+    sent.write_bytes(small + bytes(8))
+    assert named({"uri": "image.mha"}, {"image.mha": sent}) == {"type": "Image", "data": {"uri": str(sent)}}
+    for data in ({"uri": "/etc/passwd"}, {"inputs": [{"image": "i"}, {"file": "../image.mha"}]}):
+        with pytest.raises(HTTPException) as refused:
+            named(data, {"image.mha": sent})  # a file of the server's: never read for a client
+        assert refused.value.status_code == 422
+    # A few compressed bytes declaring a volume far larger than the server's memory: refused from the header.
+    header = b"ObjectType = Image\nNDims = 3\nDimSize = 4096 4096 4096\nElementType = MET_UCHAR\n"
+    sent.write_bytes(header + b"CompressedData = True\nCompressedDataSize = 8\nElementDataFile = LOCAL\n" + bytes(8))
+    with pytest.raises(HTTPException) as refused:
+        named({"uri": "image.mha"}, {"image.mha": sent})
+    assert refused.value.status_code == 413
+    # A header naming a file of the server's for its data, however it hides it, or a format that may: refused.
+    other = tmp_path / "image.tif"
+    other.write_bytes(b"II*\x00")
+    for name, body in (
+        ("image.mha", small.replace(b"LOCAL", b"/etc/hostname")),
+        (
+            "image.mha",
+            small.replace(b"ElementDataFile = LOCAL", b"ElementDataFileX = LOCAL\nElementDataFile = /etc/hostname"),
+        ),
+        (
+            "image.mha",
+            small.replace(b"ElementDataFile = LOCAL", b"elementdatafile = LOCAL\nElementDataFile: /etc/hostname"),
+        ),
+        (
+            "image.mha",
+            small.replace(b"ElementDataFile = LOCAL", b"ElementDataFile\x00 = /etc/hostname\nElementDataFile = LOCAL"),
+        ),
+        ("image.mha", small.replace(b"ElementDataFile = LOCAL", b"ElementDataFile  = /etc/hostname")),
+        ("image.tif", None),
+    ):
+        path = other if body is None else sent
+        if body is not None:
+            sent.write_bytes(body + bytes(8))
+        with pytest.raises(HTTPException) as refused:
+            named({"uri": name}, {name: path})
+        assert refused.value.status_code == 422
+    # What SimpleITK writes, compressed or not, is taken.
+    import SimpleITK as sitk
+
+    written = sitk.Image([3, 4, 5], sitk.sitkFloat32)
+    written.SetMetaData("dim[0]_0", "3")  # a NIfTI's header item, kept in a MetaImage
+    for compressed in (False, True):
+        sitk.WriteImage(written, str(sent), compressed)
+        assert named({"uri": "image.mha"}, {"image.mha": sent})["data"]["uri"] == str(sent)
+    # The same event sent again: its files where they went the first time.
+    same = {"id": "0190a0e0-0000-7000-8000-000000000000"}
+    assert app_server._folder_of(same) == app_server._folder_of(dict(same)) != app_server._folder_of({})
 
 
 def test_an_idle_session_is_closed_with_its_worker_and_its_files(
@@ -349,10 +486,133 @@ def test_a_prediction_past_its_deadline_closes_its_session(monkeypatch: pytest.M
         monkeypatch.setitem(
             app_server.SERVER_STATE.sessions, "stuck", app_server.Session("stuck", run_dir, worker, None)
         )
-        response = client.post("/sessions/stuck/predict")
+        asked = event("Object", "add", "/images/i/objects/o", {"inputs": [{"image": "i"}]})
+        response = client.post("/sessions/stuck/events", data={"event": json.dumps(asked)})
         assert response.status_code == 504
         assert "stuck" not in app_server.SERVER_STATE.sessions
         assert worker.poll() is not None
+
+
+def test_an_older_prediction_sent_again_keeps_the_last_ones_outputs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A worker answering each Object with a Prediction in a folder of its own, and an event sent again with its first
+    # answer, as a session does: the last prediction's outputs stay, whatever is sent again. A Session starts it
+    # again: it has taken nothing else.
+    monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
+    fake = (
+        "import json, os, sys\n"
+        "seen = {}\n"
+        "for line in sys.stdin:\n"
+        "    sent = json.loads(line)\n"
+        "    if sent['type'] == 'Session':\n"
+        "        seen = {sent['id']: sent}\n"
+        "    elif sent['id'] not in seen:\n"
+        "        name = sent['id'][-12:]\n"
+        "        os.makedirs(os.path.join('out', name))\n"
+        "        path = sent['path'] + '/predictions/' + name\n"
+        "        seen[sent['id']] = {'type': 'Prediction', 'path': path, 'data': {'cause': sent['id'], 'outputs': {}}}\n"
+        "    print('konfai-session:', json.dumps(seen[sent['id']]), flush=True)\n"
+    )
+    run_dir = tmp_path / "session"
+    (run_dir / "out").mkdir(parents=True)
+    worker = subprocess.Popen(
+        [sys.executable, "-c", fake],
+        cwd=run_dir,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    a, b = (event("Object", "add", f"/images/i/objects/{name}", {"inputs": [{"image": "i"}]}) for name in "ab")
+    try:
+        with TestClient(app_server.app) as client:
+            monkeypatch.setitem(app_server.SERVER_STATE.sessions, "s", app_server.Session("s", run_dir, worker, None))
+            answers = [
+                client.post("/sessions/s/events", data={"event": json.dumps(sent)}).json() for sent in (a, b, a, b)
+            ]
+            assert [answer["data"]["cause"] for answer in answers] == [a["id"], b["id"], a["id"], b["id"]]
+            assert (run_dir / "out" / b["id"][-12:]).is_dir() and not (run_dir / "out" / a["id"][-12:]).exists()
+            # The earlier one says its files went, the last one still has its own.
+            assert answers[2]["data"]["error"] == "its files went with a later prediction"
+            assert "error" not in answers[3]["data"]
+            restart = event("Session", "add", "/session", {})
+            assert client.post("/sessions/s/events", data={"event": json.dumps(restart)}).json()["id"] == restart["id"]
+            again = client.post("/sessions/s/events", data={"event": json.dumps(a)}).json()
+            assert "error" not in again["data"] and (run_dir / "out" / a["id"][-12:]).is_dir()
+    finally:
+        worker.kill()
+        worker.wait()
+
+
+def test_an_earlier_prediction_sent_again_says_none_of_its_output_events_once_its_files_went(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An incremental session's event sent again (``every``) after a later prediction removed its files: none of its
+    output events is said again (applied, a description makes the output anew, of zeros); the last one's all are."""
+    monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
+    fake = (
+        "import json, os, sys\n"
+        "seen = {}\n"
+        "for line in sys.stdin:\n"
+        "    sent = json.loads(line)\n"
+        "    if sent['id'] not in seen:\n"
+        "        name, cause, output = sent['id'][-12:], {'cause': sent['id']}, sent['path'] + '/outputs/Mask'\n"
+        "        os.makedirs(os.path.join('out', name))\n"
+        "        seen[sent['id']] = [{'type': kind, 'path': output, 'data': cause} for kind in ('OutputDescription',"
+        " 'OutputUpdate')]\n"
+        "        path = sent['path'] + '/predictions/' + name\n"
+        "        seen[sent['id']].append({'type': 'Prediction', 'path': path, 'data': {**cause, 'outputs': {}}})\n"
+        "    for said in seen[sent['id']]:\n"
+        "        print('konfai-session:', json.dumps(said), flush=True)\n"
+    )
+    run_dir = tmp_path / "session"
+    (run_dir / "out").mkdir(parents=True)
+    worker = subprocess.Popen(
+        [sys.executable, "-c", fake],
+        cwd=run_dir,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    a, b = (event("Object", "add", f"/images/i/objects/{name}", {"inputs": [{"image": "i"}]}) for name in "ab")
+    try:
+        with TestClient(app_server.app) as client:
+            monkeypatch.setitem(app_server.SERVER_STATE.sessions, "s", app_server.Session("s", run_dir, worker, None))
+            said = [
+                client.post("/sessions/s/events", data={"event": json.dumps(sent), "every": "true"}).json()
+                for sent in (a, b, a, b)
+            ]
+    finally:
+        worker.kill()
+        worker.wait()
+
+    whole = ["OutputDescription", "OutputUpdate", "Prediction"]
+    assert [[entry["type"] for entry in answer] for answer in said] == [whole, whole, ["Prediction"], whole]
+
+
+def test_a_session_file_whose_compression_fails_leaves_no_partial_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
+    run_dir = tmp_path / "session"
+    (run_dir / "out").mkdir(parents=True)
+    (run_dir / "out" / "Mask.mha").write_bytes(b"x")
+
+    def full_disk(path: Path, target: Path) -> Path:
+        target.write_bytes(b"part")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(app_server, "_compressed", full_disk)
+    with TestClient(app_server.app, raise_server_exceptions=False) as client:
+        app_server.SERVER_STATE.sessions["s"] = app_server.Session("s", run_dir, None, None)  # type: ignore[arg-type]
+        try:
+            assert client.get("/sessions/s/files/Mask.mha").status_code == 500
+        finally:
+            app_server.SERVER_STATE.sessions.pop("s")
+
+    assert [path.name for path in run_dir.iterdir()] == ["out"]  # nor the copy it was compressing
 
 
 def test_a_local_app_named_relatively_reaches_the_session_worker_whole(

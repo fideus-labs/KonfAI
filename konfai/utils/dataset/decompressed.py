@@ -203,12 +203,21 @@ def _mha_layout(path: str) -> _Layout | None:
     if not os.path.isfile(data):
         return None
     shape = (int(fields.get("ElementNumberOfChannels", "1")), *reversed([int(n) for n in fields["DimSize"].split()]))
-    # The same header, uncompressed and local: MetaIO's own spelling, ElementDataFile last.
-    twin_header = "".join(
-        f"{key} = {'False' if key == 'CompressedData' else 'LOCAL' if key == 'ElementDataFile' else value}\n"
-        for key, value in fields.items()
-        if key != "CompressedDataSize"
-    ).encode("latin-1")
+
+    # The same header, uncompressed and local: MetaIO's own spelling, ElementDataFile last. Spaces after DimSize bring
+    # the data to a multiple of 8 bytes, where its pages are read as they are (``held_slice``).
+    def spelled(pad: int) -> bytes:
+        said = {
+            **fields,
+            "CompressedData": "False",
+            "ElementDataFile": "LOCAL",
+            "DimSize": fields["DimSize"] + " " * pad,
+        }
+        return "".join(f"{key} = {value}\n" for key, value in said.items() if key != "CompressedDataSize").encode(
+            "latin-1"
+        )
+
+    twin_header = spelled(-len(spelled(0)) % 8)
     nbytes = len(twin_header) + int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
     return _Layout(shape, True, nbytes, data, start, twin_header)
 
@@ -222,6 +231,9 @@ def _nrrd_layout(path: str) -> _Layout | None:
     # The same header, its encoding spelled raw.
     start, stop = nrrd.encoding_span
     twin_header = head[:start] + b"raw" + head[stop:]
+    # A comment line past the magic brings the data to a multiple of 8 bytes, where its pages are read as they are.
+    first = twin_header.index(b"\n") + 1
+    twin_header = twin_header[:first] + b"#" + b" " * ((-len(twin_header) - 2) % 8) + b"\n" + twin_header[first:]
     nbytes = len(twin_header) + int(np.prod(nrrd.shape, dtype=np.int64)) * nrrd.dtype.itemsize
     return _Layout(nrrd.shape, True, nbytes, path, nrrd.offset, twin_header)
 

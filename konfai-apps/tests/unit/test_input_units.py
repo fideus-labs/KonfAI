@@ -184,23 +184,16 @@ def test_an_h5_transform_is_staged_for_the_transform_backend(tmp_path: Path, mon
 
 
 def test_list_input_units_reads_a_store_uri_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A URI is no path to walk: a store there is one unit the core reads in place, probed once for its
-    existence; a file there would be a whole download, which is the caller's to make."""
-    probed: list[str] = []
-
-    def is_dir(path: str) -> bool:
-        probed.append(path)
-        return path.endswith("fused.ome.zarr")
-
-    monkeypatch.setattr(app_module.uri, "is_dir", is_dir)
+    """A URI is no path to walk: a store there is one unit the core reads in place, probed for its zarr metadata;
+    a file there would be a whole download, which is the caller's to make."""
+    monkeypatch.setattr(app_module.uri, "exists", lambda path: path == "s3://bucket/x/fused.ome.zarr/.zattrs")
 
     assert KonfAIApp._list_input_units(["s3://bucket/x/fused.ome.zarr"]) == [
         ("s3://bucket/x/fused.ome.zarr", ".ome.zarr")
     ]
-    assert probed == ["s3://bucket/x/fused.ome.zarr"]
     with pytest.raises(AppRepositoryError, match="OME-Zarr store"):
         KonfAIApp._list_input_units(["s3://bucket/x/volume.mha"])
-    with pytest.raises(AppRepositoryError, match="does not exist"):
+    with pytest.raises(AppRepositoryError, match="No OME-Zarr store at"):
         KonfAIApp._list_input_units(["s3://bucket/x/missing.ome.zarr"])
 
 
@@ -210,7 +203,7 @@ def test_write_inputs_names_a_store_uri_in_the_remote_manifest(tmp_path: Path, m
     from ruamel.yaml import YAML
 
     local = _zarr_store(tmp_path / "src", "moving.ome.zarr")
-    monkeypatch.setattr(app_module.uri, "is_dir", lambda path: True)
+    monkeypatch.setattr(app_module.uri, "exists", lambda path: True)
     monkeypatch.chdir(tmp_path)
 
     app = KonfAIApp.__new__(KonfAIApp)

@@ -27,6 +27,7 @@ from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import torch
@@ -245,11 +246,56 @@ def test_main_apps_remote_infer_roundtrip_against_main_apps_server(
     assert "Result written to" in result.stdout
     predicted = sorted(output_dir.rglob("sCT.mha"))
     assert predicted, f"No synthesized output produced.\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    # Its journal names the file the client sent, not the server's upload of it: a replay here reads it.
+    from konfai_apps.interactive import JOURNAL, read_journal
+
+    added = [e for e in read_journal(output_dir / JOURNAL) if e["type"] == "Image" and e["kind"] == "add"]
+    assert [e["data"]["uri"] for e in added] == [str(input_path)]
 
 
-def _interactive(env: dict[str, str], *args: str) -> subprocess.Popen[str]:
+def test_a_remote_lot_writes_the_cases_it_reads_and_is_refused_naming_the_others(
+    running_app_server: RunningAppServer, tmp_path: Path
+) -> None:
+    """Two inputs, the second unreadable: the client writes the case the server wrote, then raises the refusal a
+    local run raises, naming the other (an ensemble's member leaves that case out of the combination)."""
+    from konfai.utils.errors import CaseReadError
+    from konfai_apps.app import KonfAIAppClient
+
+    inputs = [tmp_path / "input_0.mha", tmp_path / "input_1.mha"]
+    _write_image(inputs[0])
+    inputs[1].write_bytes(b"not an image\n")
+    server = RemoteServer("127.0.0.1", running_app_server.port, running_app_server.token)
+
+    with pytest.raises(CaseReadError) as refused:
+        KonfAIAppClient(running_app_server.app_id, server).infer([inputs], tmp_path / "output", cpu=1, quiet=True)
+
+    assert (refused.value.cases, refused.value.total) == (("P001",), 2)
+    assert sorted(path.parent.name for path in (tmp_path / "output").rglob("sCT.mha")) == ["P000"]
+
+
+def test_a_remote_batch_journal_replays_here_with_the_files_the_client_gave(
+    running_app_server: RunningAppServer, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Python client given a relative folder of inputs, its output inside it: the journal it downloads names the
+    file it sent, absolute, and a replay run from another folder reads it."""
+    from konfai_apps.app import KonfAIAppClient
+    from konfai_apps.interactive import JOURNAL, replay
+
+    (tmp_path / "data").mkdir()
+    _write_image(tmp_path / "data" / "input.mha")
+    monkeypatch.chdir(tmp_path)
+    server = RemoteServer("127.0.0.1", running_app_server.port, running_app_server.token)
+    ran = tmp_path / "data" / "Output"  # listed before input.mha, were the folder read again after the run
+    KonfAIAppClient(running_app_server.app_id, server).infer([["data"]], ran, cpu=1, quiet=True)
+    monkeypatch.chdir(ran)
+    report = replay(ran / JOURNAL, tmp_path / "replayed", [])
+    assert [row["outcome"] for row in report["predictions"]] == ["identical"]
+
+
+def _session(env: dict[str, str], output: Path, *args: str) -> subprocess.Popen[str]:
+    """``konfai-apps infer <app> --session -o output``, started: its Session event read."""
     process = subprocess.Popen(
-        [sys.executable, "-m", "konfai_apps.interactive", *args],
+        [sys.executable, "-m", "konfai_apps", "infer", args[0], "--session", "-o", str(output), *args[1:]],
         cwd=REPO_ROOT,
         env=env,
         stdin=subprocess.PIPE,
@@ -258,7 +304,7 @@ def _interactive(env: dict[str, str], *args: str) -> subprocess.Popen[str]:
         text=True,
     )
     try:
-        assert _answer(process) == "ready"
+        assert _answer(process)["type"] == "Session"
     except BaseException:
         process.kill()
         process.wait()
@@ -266,13 +312,13 @@ def _interactive(env: dict[str, str], *args: str) -> subprocess.Popen[str]:
     return process
 
 
-def _answer(process: subprocess.Popen[str]) -> str:
-    """The session's next protocol line, its log skipped."""
+def _answer(process: subprocess.Popen[str]) -> dict:
+    """The session's next message, its log skipped."""
     assert process.stdout is not None
     log = []
     for line in process.stdout:
-        if line.startswith("konfai-interactive:"):
-            return line.removeprefix("konfai-interactive:").strip()
+        if line.startswith("konfai-session:"):
+            return json.loads(line.removeprefix("konfai-session:"))
         log.append(line)
     raise AssertionError("the session stopped:\n" + "".join(log))
 
@@ -280,22 +326,28 @@ def _answer(process: subprocess.Popen[str]) -> str:
 def test_an_interactive_session_predicts_on_the_server_as_in_the_process(
     running_app_server: RunningAppServer, tmp_path: Path
 ) -> None:
-    # The same requests, twice, to a session held in the process and to one held by the server: the same predictions.
+    # The same events, twice, to a session held in the process and to one held by the server: the same predictions.
+    from konfai_apps.interactive import ask, event
+
     image = tmp_path / "input.mha"
     _write_image(image)
     remote = ["--host", "127.0.0.1", "--port", str(running_app_server.port), "--token", running_app_server.token]
     predictions = {}
     for mode, options in (("process", []), ("server", remote)):
-        session = _interactive(running_app_server.env, running_app_server.app_id, *options)
+        session = _session(running_app_server.env, tmp_path / mode, running_app_server.app_id, *options)
         assert session.stdin is not None
         try:
-            for step in (1, 2):
-                request = {"id": step, "inputs": [[str(image)]], "output": str(tmp_path / mode / str(step))}
-                session.stdin.write(json.dumps(request) + "\n")
-                session.stdin.flush()
-                assert _answer(session).startswith(f"done {step} "), mode
-                (written,) = sorted(path for path in (tmp_path / mode / str(step)).rglob("*.mha"))
-                predictions[mode, step] = SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(written)))
+            log: list[str] = []
+            assert "refused" not in ask(
+                session.stdin, session.stdout, event("Image", "add", "/images/i", {"uri": str(image)}), log
+            )
+            for step, (name, kind) in enumerate((("o", "add"), ("o", "update"), ("o2", "add")), 1):  # two objects
+                asked = event("Object", kind, f"/images/i/objects/{name}", {"inputs": [{"image": "i"}]})
+                answer = ask(session.stdin, session.stdout, asked, log)
+                assert answer["type"] == "Prediction" and answer["data"]["cause"] == asked["id"], (mode, answer)
+                (written,) = answer["data"]["outputs"].values()
+                prediction = SimpleITK.ReadImage(str(tmp_path / mode / written["path"]))
+                predictions[mode, step] = SimpleITK.GetArrayFromImage(prediction)
             session.stdin.close()
             assert session.wait(timeout=60) == 0
         finally:
@@ -307,75 +359,136 @@ def test_an_interactive_session_predicts_on_the_server_as_in_the_process(
 
 
 def test_a_closed_session_is_gone_from_the_server(running_app_server: RunningAppServer, tmp_path: Path) -> None:
-    from konfai_apps.interactive import RemoteSession
+    from konfai_apps.interactive import RemoteRunner
 
     image = tmp_path / "input.mha"
     _write_image(image)
     server = RemoteServer("127.0.0.1", running_app_server.port, running_app_server.token)
-    session = RemoteSession(server, running_app_server.app_id, [])
-    session.predict([[str(image)]], tmp_path / "out")
-    held = session.session_id
-    session.close()
+    runner = RemoteRunner(server, running_app_server.app_id, [], tmp_path)
+    runner.open()
+    assert "hash" in runner.image("i", image)  # the server's identity of the image: the hash of its values
+    held = runner.session_id
+    runner.reset()
     with pytest.raises(RuntimeError, match="404"):
-        session._call("DELETE", f"/sessions/{held}", 30)
+        runner._call("DELETE", f"/sessions/{held}", 30)
     with pytest.raises(RuntimeError, match="404"):
-        session._call("POST", f"/apps/{running_app_server.app_id}-not-served/sessions", 30, files={"image": b"x"})
+        runner._call("POST", f"/apps/{running_app_server.app_id}-not-served/sessions", 30)
 
 
-def test_a_session_the_server_closed_is_opened_again(running_app_server: RunningAppServer, tmp_path: Path) -> None:
-    # Closed idle, its worker stopped or the server restarted: the next prediction opens a session again.
-    from konfai_apps.interactive import RemoteSession
+def test_a_session_the_server_closed_ends_and_a_session_event_opens_another(
+    running_app_server: RunningAppServer, tmp_path: Path
+) -> None:
+    # Closed idle, its worker stopped or the server restarted: the prediction fails, which ends the session; a Session
+    # event opens one again, its image sent again.
+    from konfai_apps.interactive import JOURNAL, Events, RemoteRunner, event, read_journal
 
     image = tmp_path / "input.mha"
     _write_image(image)
     server = RemoteServer("127.0.0.1", running_app_server.port, running_app_server.token)
-    session = RemoteSession(server, running_app_server.app_id, [])
-    session.predict([[str(image)]], tmp_path / "first")
-    closed = session.session_id
-    session._call("DELETE", f"/sessions/{closed}", 30)
-    session.predict([[str(image)]], tmp_path / "second")
-    assert session.session_id != closed
-    first, second = (SimpleITK.ReadImage(str(tmp_path / name / "Prediction.mha")) for name in ("first", "second"))
-    assert (SimpleITK.GetArrayFromImage(first) == SimpleITK.GetArrayFromImage(second)).all()
+    runner = RemoteRunner(server, running_app_server.app_id, [], tmp_path / "out")
+    session = Events(runner, tmp_path / "out")
+    session.start()
+    added = event("Image", "add", "/images/i", {"uri": str(image)})
+    asked = event("Object", "add", "/images/i/objects/o", {"inputs": [{"image": "i"}]})
+    session.handle(json.dumps(added))
+    session.handle(json.dumps(asked))
+    runner._call("DELETE", f"/sessions/{runner.session_id}", 30)
+    session.handle(json.dumps(event("Object", "update", "/images/i/objects/o", {"inputs": [{"image": "i"}]})))
+    session.handle(json.dumps(event("Session", "add", "/session", {})))
+    session.handle(json.dumps({**added, "id": event("Image", "add", "/images/i", {})["id"]}))
+    session.handle(json.dumps({**asked, "id": event("Object", "add", "/images/i/objects/o", {})["id"]}))
     session.close()
+    predictions = [entry for entry in read_journal(tmp_path / "out" / JOURNAL) if entry["type"] == "Prediction"]
+    assert ["error" in prediction["data"] for prediction in predictions] == [False, True, False]
+    first, again = (
+        SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(tmp_path / "out" / written["path"])))
+        for prediction in (predictions[0], predictions[2])
+        for written in prediction["data"]["outputs"].values()
+    )
+    assert (first == again).all()
 
 
-def test_a_session_sends_each_input_apart_and_names_its_app_whole(
+def test_an_incremental_session_through_the_server_rebuilds_what_a_dense_one_writes(
+    running_app_server: RunningAppServer, tmp_path: Path
+) -> None:
+    # The server's session runs the incremental events and answers each with every event it said, the files fetched:
+    # the client's copy, from those events alone, is what a dense session on the same server writes, bit for bit; a
+    # prediction that changes nothing says no box.
+    from konfai.utils.dataset import image_to_data
+    from konfai_apps.interactive import JOURNAL, Events, RemoteRunner, _differ, event, read_journal, rebuild
+
+    image = tmp_path / "input.mha"
+    _write_image(image)
+    server = RemoteServer("127.0.0.1", running_app_server.port, running_app_server.token)
+    added = event("Image", "add", "/images/i", {"uri": str(image)})
+    asked = [event("Object", kind, "/images/i/objects/o", {"inputs": [{"image": "i"}]}) for kind in ("add", "update")]
+    journals = {}
+    for folder in ("dense", "incremental"):
+        session = Events(RemoteRunner(server, running_app_server.app_id, [], tmp_path / folder), tmp_path / folder)
+        session.start(event("Session", "add", "/session", {"incremental": folder == "incremental"}))
+        for sent in (added, *asked):
+            session.handle(json.dumps(sent))
+        session.close()
+        journals[folder] = read_journal(tmp_path / folder / JOURNAL)
+    said = [entry["type"] for entry in journals["incremental"] if entry["type"] not in ("Session", "Image", "Object")]
+    assert said == [
+        "PredictionStarted",
+        "OutputDescription",
+        "OutputUpdate",
+        "Prediction",
+        "PredictionStarted",
+        "Prediction",
+    ]
+    built = rebuild(journals["incremental"], tmp_path / "incremental", {sent["id"] for sent in asked})
+    for prediction in (entry for entry in journals["dense"] if entry["type"] == "Prediction"):
+        for group, written in prediction["data"]["outputs"].items():
+            expected = image_to_data(SimpleITK.ReadImage(str(tmp_path / "dense" / written["path"])))
+            assert _differ(built[prediction["data"]["cause"]][group], expected) == {"identical": True}
+
+
+def test_a_remote_session_sends_each_file_by_its_name_and_names_its_app_whole(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # Two inputs named alike in two folders reach the server as two files, and an app's #preset is part of its path.
-    from konfai_apps.interactive import RemoteSession
+    # An Object's files go by their names; its Prediction's outputs and records are fetched; an app's #preset is part of
+    # its path; the object is added once, then updated.
+    from konfai_apps.interactive import RemoteRunner
 
-    image = tmp_path / "input.mha"
-    _write_image(image)
-    for value, folder in enumerate(("a", "b")):
-        (tmp_path / folder).mkdir()
-        mask = SimpleITK.Image([4, 4, 4], SimpleITK.sitkUInt8) + value
-        SimpleITK.WriteImage(mask, str(tmp_path / folder / "mask.nii.gz"))
     calls = []
+    prediction = {
+        "type": "Prediction",
+        "path": "/images/i/objects/o/predictions/p",
+        "data": {
+            "outputs": {"Mask": {"path": "p/Run/Dataset/P000/Mask.mha", "hash": "h"}},
+            "records": {"Prediction.yml": "r"},
+        },
+    }
 
-    answer = SimpleNamespace(content=b"prediction", json=lambda: {"session_id": "s"})
+    def call(method: str, path: str, timeout: float, **kwargs: Any) -> SimpleNamespace:
+        data = kwargs.get("data") or {}
+        fields = data.fields if hasattr(data, "fields") else list(data.items())  # an event's body is streamed
+        event = next((value for key, value in fields if key == "event"), None)
+        sent = json.loads(event) if event else None
+        calls.append((path, sent, [value[0] for key, value in fields if key == "files"]))
+        body = {"session_id": "s", "session": {"data": {}}} if path.endswith("/sessions") else prediction
+        return SimpleNamespace(json=lambda: body, content=b"fetched")
 
-    def call(method, path, timeout, **kwargs):
-        calls.append(
-            (
-                path,
-                [SimpleITK.GetArrayFromImage(_read(body)).max() for _, (_, body) in kwargs.get("files", [])]
-                if path.endswith("predict")
-                else None,
-            )
-        )
-        return answer
-
-    def _read(body: bytes):
-        written = tmp_path / "sent.mha"
-        written.write_bytes(body)
-        return SimpleITK.ReadImage(str(written))
-
-    session = RemoteSession(RemoteServer("127.0.0.1", 1, None), "demo#fast", [])
-    monkeypatch.setattr(session, "_call", call)
-    session.predict(
-        [[str(image)], [str(tmp_path / "a" / "mask.nii.gz")], [str(tmp_path / "b" / "mask.nii.gz")]], tmp_path / "out"
-    )
+    out = tmp_path / "out"
+    (out / "inputs").mkdir(parents=True)
+    for name in ("a.mha", "b.mha"):
+        (out / "inputs" / name).write_bytes(b"mask")
+    runner = RemoteRunner(RemoteServer("127.0.0.1", 1, None), "demo#fast", [], out)
+    monkeypatch.setattr(runner, "_call", call)
+    runner.open()
+    inputs = [{"image": "i"}, {"file": "inputs/a.mha", "hash": "a"}, {"file": "inputs/b.mha", "hash": "b"}]
+    outputs, records = runner.predict(inputs, out / "p", "/images/i/objects/o")
+    runner.predict(inputs, out / "q", "/images/i/objects/o")
     assert calls[0][0] == "/apps/demo%23fast/sessions"
-    assert calls[1] == ("/sessions/s/predict", [0, 1])
+    assert calls[1][1]["kind"] == "add" and calls[4][1]["kind"] == "update"
+    assert calls[1][1]["data"]["inputs"] == [{"image": "i"}, {"file": "a.mha"}, {"file": "b.mha"}]
+    assert calls[1][2] == ["a.mha", "b.mha"]
+    assert [call[0] for call in calls[2:4]] == [
+        "/sessions/s/files/p/Run/Dataset/P000/Mask.mha",
+        "/sessions/s/files/records/r.yml",
+    ]
+    assert outputs == {"Mask": {"path": "p/Run/Dataset/P000/Mask.mha", "hash": "h"}}
+    assert (out / outputs["Mask"]["path"]).read_bytes() == b"fetched" and records[0].name == "Prediction.yml"

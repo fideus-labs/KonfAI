@@ -42,6 +42,7 @@ try:
     import SimpleITK as sitk
 except ImportError:
     sitk = None  # type: ignore[assignment]
+from konfai.utils.budget import BUDGET_SHARES, rank_budget_bytes
 from konfai.utils.dataset import decompressed
 from konfai.utils.dataset.abstract import AbstractFile
 from konfai.utils.dataset.attribute import (
@@ -262,6 +263,12 @@ def _refuse_a_shared_entry(base: str, publishing: str | None = None) -> None:
     )
 
 
+def _lands(nbytes: int) -> bool:
+    """Whether a volume of ``nbytes`` fits the share of this rank's memory budget a region may take."""
+    budget = rank_budget_bytes()
+    return nbytes <= budget * BUDGET_SHARES["regions"]
+
+
 class SitkFile(AbstractFile):
     # SimpleITK raises RuntimeError; the npy, fcsv and xml sidecars ValueError, EOFError or ParseError.
     read_errors = (OSError, RuntimeError, ValueError, EOFError, SyntaxError)
@@ -407,24 +414,29 @@ class SitkFile(AbstractFile):
         """Whether a region is the whole volume at unit step, whatever its channels."""
         return normalized[1:] == tuple(slice(0, extent, 1) for extent in shape[1:])
 
-    def _file_to_image_slice(self, name: str, path: str, slices: tuple[slice, ...]) -> tuple[np.ndarray, Attribute]:
+    def _file_to_image_slice(
+        self, name: str, path: str, slices: tuple[slice, ...], held: bool = False
+    ) -> tuple[np.ndarray, Attribute]:
         _require_sitk(path)
         found = decompressed.layout(path)
         if found is not None:
             # A region that is the whole volume decodes it once either way: it takes a twin already there
-            # and makes none, which would only add a write and a read of the volume.
+            # and makes none, which would only add a write and a read of the volume. But one held whole
+            # that is over the share of the memory budget a region may take: its twin's pages are held.
             whole = self._spans(self._normalize_slices(slices, list(found.shape)), found.shape)
             # Filed under the entry it is read for: a one-pass reader leaving the case removes it,
             # whichever root holds it.
-            twin = decompressed.twin(path, self.case, make=not whole)
+            twin = decompressed.twin(path, self.case, make=not whole or (held and not _lands(found.nbytes)))
             if twin is not None:
                 # A one-pass reader removes the twin as it leaves the case: a read losing that race to
                 # another reader of the entry takes the compressed file, as it would without a twin.
                 with contextlib.suppress(OSError, RuntimeError):
-                    return self._image_region(name, twin, slices)
-        return self._image_region(name, path, slices)
+                    return self._image_region(name, twin, slices, held)
+        return self._image_region(name, path, slices, held)
 
-    def _image_region(self, name: str, path: str, slices: tuple[slice, ...]) -> tuple[np.ndarray, Attribute]:
+    def _image_region(
+        self, name: str, path: str, slices: tuple[slice, ...], held: bool = False
+    ) -> tuple[np.ndarray, Attribute]:
         block = _pixel_block(path)
         if block is not None:
             # The region's bytes off the file, the same bytes ITK's streaming reader decodes
@@ -432,7 +444,7 @@ class SitkFile(AbstractFile):
             normalized = self._normalize_slices(slices, list(block.shape))
             if all(item.step > 0 for item in normalized):
                 try:
-                    data = _pixel_block_region(block, path, normalized)
+                    data = _pixel_block_region(block, path, normalized, held)
                 except (OSError, ValueError):  # replaced under the stat: ITK answers for it
                     pass
                 else:
@@ -533,7 +545,9 @@ class SitkFile(AbstractFile):
             attributes.update(attributes_tmp)
         return data, attributes
 
-    def file_to_data_slice(self, group: str, name: str, slices: tuple[slice, ...]) -> tuple[np.ndarray, Attribute]:
+    def file_to_data_slice(
+        self, group: str, name: str, slices: tuple[slice, ...], held: bool = False
+    ) -> tuple[np.ndarray, Attribute]:
         path = self._resolve_data_path(name)
         if path is None:
             raise DatasetManagerError(
@@ -551,7 +565,13 @@ class SitkFile(AbstractFile):
                 attributes["Labels"] = json.dumps(json.loads(attributes["Labels"])[slices[0]])
             return data[slices], attributes
 
-        return self._file_to_image_slice(name, path, slices)
+        return self._file_to_image_slice(name, path, slices, held=held)
+
+    def held_slice(self, group: str, name: str, slices: tuple[slice, ...]) -> tuple[np.ndarray, Attribute]:
+        """An image hands its file's own pages where it stores them raw (``_pixel_block_region``), or its
+        uncompressed twin's where it is too large to be decoded in memory: a case its reader takes part by
+        part is never held whole. Any other file is read."""
+        return self.file_to_data_slice(group, name, slices, held=True)
 
     def bounded_region_reads(self, name: str) -> bool:
         path = self._resolve_data_path(name)

@@ -303,6 +303,54 @@ def test_list_and_show_read_an_app_repository(
         apps_cli_module.describe_app(str(tmp_path), "A_ap")
 
 
+def test_main_apps_dispatches_infer_session_with_the_options_of_infer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``infer --session``: no input, the app served with infer's own options; several references are refused, and
+    an ensemble of references (no --session) dispatches as before, the session flag left out of its kwargs."""
+    import konfai_apps.ensemble as ensemble_module
+    import konfai_apps.interactive as interactive_module
+
+    served: list[tuple] = []
+    monkeypatch.setattr(interactive_module, "serve", lambda *args, **kwargs: served.append((args, kwargs)))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["konfai-apps", "infer", "demo/app", "--session", "--gpu", "0", "--set", "a=b", "--patch-size", "8", "8", "8"],
+    )
+    apps_cli_module.main_apps()
+    ((args, kwargs),) = served
+    # A server's session runs the app as it is: an option it would not apply is refused, the defaults go through.
+    # Each named as it was given (an explicit --batch-size 0 is); a flag no session applies is refused.
+    defaults = {"output": "out", "prediction_file": "Prediction.yml", "tta": 0, "patch_size": None, "batch_size": None}
+    defaults |= {"config_overrides": None, "seed": None, "output_format": None}
+    for flag, value in (
+        ("--patch-size", {"patch_size": [8]}),
+        ("--batch-size", {"batch_size": 0}),
+        ("--seed", {"seed": 3}),
+    ):
+        with pytest.raises(AppRepositoryError, match=flag):
+            apps_cli_module._serve_session("demo/app", [], object(), {**defaults, **value})
+    with pytest.raises(AppRepositoryError, match="takes no --cpu"):  # it would get the server's first GPU
+        apps_cli_module._serve_session("demo/app", [], object(), {**defaults, "cpu": 1})
+    with pytest.raises(AppRepositoryError, match="no -uncertainty"):
+        apps_cli_module._serve_session("demo/app", [], None, {**defaults, "uncertainty": True})
+    apps_cli_module._serve_session("demo/app", [], object(), defaults)
+    assert "ensemble_models" not in served.pop()[1]  # a parser without it: the session's default
+    assert args == ("demo/app", [0], None)
+    assert kwargs["config_overrides"] == ["a=b"] and kwargs["patch_size"] == [8, 8, 8] and kwargs["tta"] == 0
+
+    monkeypatch.setattr(sys, "argv", ["konfai-apps", "infer", "demo/a", "demo/b", "--session"])
+    with pytest.raises(SystemExit):
+        apps_cli_module.main_apps()
+
+    ensembles: list[dict] = []
+    monkeypatch.setattr(apps_cli_module, "_combine_of", lambda *args: "Mean")
+    monkeypatch.setattr(ensemble_module, "infer_references", lambda *args, **kwargs: ensembles.append(kwargs))
+    monkeypatch.setattr(sys, "argv", ["konfai-apps", "infer", "demo/a", "demo/b", "-i", "x.mha", "--cpu", "1"])
+    apps_cli_module.main_apps()
+    (kwargs,) = ensembles
+    assert "session" not in kwargs
+
+
 def test_an_ensemble_reduces_with_the_operator_its_members_run_with(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

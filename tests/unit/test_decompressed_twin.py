@@ -214,6 +214,32 @@ def test_a_read_of_the_whole_volume_decodes_it_and_makes_no_twin(
     assert not [w for w in caught if issubclass(w.category, KonfAIWarning)]
 
 
+@pytest.mark.parametrize("filename", ["CT.nii.gz", "CT.mha", "CT.nrrd"])
+def test_a_compressed_volume_held_whole_is_its_twin_s_pages_once_over_the_memory_budget(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, filename: str
+) -> None:
+    """A caller that writes nothing into a whole volume is handed it decoded while it fits the budget's share for a
+    region, and its uncompressed twin's own pages past it: the same values, never held in memory, and still there
+    once the run has removed the twin. A twin's header leaves its data where a tensor can take its pages."""
+    from konfai.utils import budget
+
+    volumes = _cohort(tmp_path / "Dataset", filename, cases=1)
+    dataset = Dataset(str(tmp_path / "Dataset"), filename.split(".", 1)[1])
+    whole = (slice(None),) * 4
+    with decompressed.run_scope():
+        decoded, _ = dataset.held_data_slice("CT", "P0", whole)
+        assert decoded.flags.writeable and not _twins(cache)
+        monkeypatch.setattr(budget, "_per_rank_bytes", 1.0)
+        held, _ = dataset.held_data_slice("CT", "P0", whole)
+        assert not held.flags.writeable and held.flags.aligned and len(_twins(cache)) == 1
+        np.testing.assert_array_equal(held, decoded)
+        if os.name == "nt":  # Windows removes no file a map holds
+            del held
+    assert not _twins(cache)
+    if os.name != "nt":
+        np.testing.assert_array_equal(held[0], volumes["P0"][0])
+
+
 def test_a_patch_read_off_the_twin_is_the_volume(tmp_path: Path, cache: Path) -> None:
     volumes = _cohort(tmp_path / "Dataset", cases=1)
     dataset = Dataset(tmp_path / "Dataset", "nii.gz")

@@ -139,18 +139,24 @@ Admission control: at most one stream per job (else 429), and a global cap of 20
 ### Interactive sessions
 
 A session keeps one app's model loaded between predictions, for a front end that predicts after each prompt
-(3D Slicer's interactive mode). The image is sent once; each prediction sends only the app's other inputs.
+(3D Slicer's interactive mode). It takes the events of `konfai-apps infer <app> --session` ([the CLI](cli.md)): an
+image is sent once, by an `Image` event; each object's prompts and last mask by an `Object` event, answered with the
+`Prediction` it caused.
 
 | Method | Path | Request → Response |
 | --- | --- | --- |
-| `POST` | `/apps/{app}/sessions` | multipart `image` (the image the session predicts on), `gpu` (one GPU id; empty: the first, or the CPU) → `{"session_id"}`. 404 unknown app, 400 unknown GPU, 422 not an image, **429** past the session limit. |
-| `POST` | `/sessions/{id}/predict` | multipart `inputs` (the app's other inputs in its order, e.g. the prompts `.fcsv` and the last mask) → the prediction, a compressed MetaImage. **422** with the message when the app refuses; **410** when the session's worker stopped (open a new one). |
+| `POST` | `/apps/{app}/sessions` | multipart `gpu` (one GPU id; empty: the first, or the CPU) → `{"session_id", "session"}` (its `Session` event: the app as it runs, the versions, the device). 404 unknown app, 400 unknown GPU, **429** past the session limit. |
+| `POST` | `/sessions/{id}/events` | multipart `event` (one event, JSON) and `files`: each file the event names (an `Image`'s `uri`, an `Object` input's `file`), uploaded under that name. → the session's answer, JSON: the event as taken, the `Prediction` it caused, or `{"refused", "reason"}`. **422** when it names a file not sent with it or an image that cannot be read, **413** an image larger decoded than the per-file limit, **410** when the session's worker stopped (open a new one). |
+| `GET` | `/sessions/{id}/files/{path}` | a file the session wrote, by its path in a `Prediction` (an output) or under `records/`; a MetaImage sent compressed. |
 | `DELETE` | `/sessions/{id}` | `{"session_id","status"}`: the worker and its process group killed, the model's memory freed, the files removed. |
 
 A prediction holds its GPU's semaphore only while it runs, so an open session does not block the jobs on that GPU.
-A session nothing asks of for 15 minutes is closed. From a terminal, `python -m konfai_apps.interactive <app>
---host <server>` holds a session and answers one JSON request a line on its standard input; without `--host`, the
-app runs in that process with its model kept.
+A session nothing asks of for 15 minutes is closed. `konfai-apps infer <app> --session --host <server>` holds a
+session on the server and sends it the events it reads; without `--host`, the app runs in that process.
+
+An event sent again keeps the files it uploaded the first time. Only the last prediction's files are kept: an earlier
+`Prediction` sent again is answered with an `error` saying its files went with a later one. An image's upload is
+kept while the session holds the image, until its `Image` remove or a `Session` reset.
 
 ## Server limits & lifecycle
 

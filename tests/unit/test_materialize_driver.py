@@ -135,3 +135,78 @@ def test_second_run_skips_the_case(tmp_path: Path) -> None:
     after, _ = written.read_data("CT", "CASE_000")
     np.testing.assert_array_equal(after, before)
     assert next((tmp_path / "out").glob("**/*")).stat().st_mtime_ns == stamp
+
+
+class _Measuring(Transform):
+    """Halves the case, the way a stage that measures the case to answer does (a block set by prompts): it counts how
+    often it is asked, and writes what it measured on the state, for the stage after it."""
+
+    memoize_shape = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked = 0
+
+    def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
+        self.asked += 1
+        cache_attribute["Measured"] = np.asarray(shape, dtype=np.float64)
+        return [extent // 2 for extent in shape]
+
+    def __call__(self, name: str, tensor, cache_attribute: Attribute):
+        cache_attribute["Measured"] = np.asarray(tensor.shape[1:], dtype=np.float64)
+        return tensor[:, : tensor.shape[1] // 2, : tensor.shape[2] // 2, : tensor.shape[3] // 2]
+
+
+class _Reading(Transform):
+    """Keeps the case, and refuses a state on which the stage before it wrote nothing."""
+
+    def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
+        assert cache_attribute.get_np_array("Measured").tolist() == [12, 10, 8]
+        return shape
+
+    def __call__(self, name: str, tensor, cache_attribute: Attribute):
+        return tensor
+
+
+def test_a_case_is_measured_once_for_its_landing_and_its_pricing(tmp_path: Path) -> None:
+    measuring = _Measuring()
+    manager = _manager(_source(tmp_path), [measuring, _Reading()])
+    assert manager.spatial_shape == [6, 5, 4] and measuring.asked == 1
+    # The pricing folds the same states again: answered from the landing fold, what the stage wrote replayed.
+    assert CaseMaterializer(manager).peak_case_bytes() > 0 and measuring.asked == 1
+
+
+class _Removing(Transform):
+    """Keeps the case and takes an attribute off its state, counting how often it is asked."""
+
+    memoize_shape = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked = 0
+
+    def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
+        self.asked += 1
+        if "Gone" in cache_attribute:
+            cache_attribute.pop("Gone")
+        return shape
+
+    def __call__(self, name: str, tensor, cache_attribute: Attribute):
+        return tensor
+
+
+def test_a_memoized_fold_removes_again_what_it_removed_and_asks_every_time_on_a_value_past_text(tmp_path: Path) -> None:
+    removing = _Removing()
+    manager = _manager(_source(tmp_path), [removing])
+    asked = removing.asked
+    for _ in range(2):
+        state = Attribute({"Gone": "1", "Kept": "2"})
+        assert manager._stage_out_shape(removing, [6, 5, 4], state) == [6, 5, 4]
+        assert "Gone" not in state and "Kept" in state
+    assert removing.asked == asked + 1
+    # A value set past Attribute's text leaves nothing to key the fold on: the stage is asked, with a warning.
+    state = Attribute({"Gone": "1"})
+    dict.update(state, {"Array": np.zeros(3)})
+    with pytest.warns(Warning, match="memoize_shape"):
+        assert manager._stage_out_shape(removing, [6, 5, 4], state) == [6, 5, 4]
+    assert removing.asked == asked + 2 and "Gone" not in state

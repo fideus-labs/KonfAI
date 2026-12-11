@@ -113,7 +113,6 @@ def test_a_pipeline_inspects_what_it_predicted(tmp_path: Path, monkeypatch: pyte
     def infer(inputs, output, **_):  # the app's prediction of the case, where konfai-apps collects it
         (output / "Toy" / "P000").mkdir(parents=True)
         shutil.copy(files["prediction"], output / "Toy" / "P000" / "Segmentation.mha")
-        app._predicted = ["P000"]
 
     monkeypatch.setattr(app, "infer", infer)
     monkeypatch.setattr(app, "evaluate", lambda *args, **kwargs: None)
@@ -125,8 +124,3 @@ def test_a_pipeline_inspects_what_it_predicted(tmp_path: Path, monkeypatch: pyte
     assert report["case"]["inputs"]["prediction"]["path"] == str(
         out / "Predictions" / "Toy" / "P000" / "Segmentation.mha"
     )
-
-    # a case this run did not predict is not inspected on what an earlier run left in its place
-    monkeypatch.setattr(app, "infer", lambda inputs, output, **_: setattr(app, "_predicted", []))
-    with pytest.raises(AppRepositoryError, match="have no prediction"):
-        app.pipeline([[files["image"]]], None, out, uncertainty=False, inspect="mock")

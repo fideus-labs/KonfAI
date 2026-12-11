@@ -453,7 +453,7 @@ COMPRESSED_IN_FILE = ("mha", "mhd", "nrrd", "tif", "tiff")
 # Backend tokens that are not suffixes: an ':itktransform' entry is one ITK transform file written as
 # `<group>.h5`, a ':mha.gz' entry as `<group>.mha`. Legal wherever a format is declared and never
 # probed on disk.
-SUPPORTED_BACKEND_FORMATS = ["itktransform", *(f"{extension}.gz" for extension in COMPRESSED_IN_FILE)]
+SUPPORTED_BACKEND_FORMATS = ["itktransform", "memory", *(f"{extension}.gz" for extension in COMPRESSED_IN_FILE)]
 
 # Everything a `path[:flag]:format` spec may name.
 SUPPORTED_FORMATS = [*SUPPORTED_EXTENSIONS, *SUPPORTED_BACKEND_FORMATS]
@@ -494,6 +494,9 @@ def storage_form(path: Path) -> str:
 #: Longest first, so `.ome.zarr` wins over its `.zarr` tail wherever a name is matched or stripped.
 STORE_FORMS = sorted(_STORE_FORMS, key=len, reverse=True)
 
+#: The files at the root of a zarr store (v3, then v2): what tells a store from a plain directory.
+ZARR_METADATA = ("zarr.json", ".zgroup", ".zattrs")
+
 
 def is_store_name(name: str) -> bool:
     """Whether ``name`` is spelled as an OME-Zarr store, by its extension alone: no disk is probed."""
@@ -520,7 +523,7 @@ def listed_volume_form(entries: list[os.DirEntry], sniffed: int | None = None) -
     """:func:`directory_volume_form` of a directory not named as a store, from its listing: every file is
     read for the DICOM magic, or the first ``sniffed`` of them by name."""
     entries = sorted(entries, key=lambda entry: entry.name)
-    if {entry.name for entry in entries} & {".zgroup", ".zattrs", "zarr.json"}:
+    if {entry.name for entry in entries} & set(ZARR_METADATA):
         return ".ome.zarr"
     # A series holds hundreds of files: they are told apart by the listing, not by a stat or a Path each.
     files = [entry for entry in entries if is_file_entry(entry)]

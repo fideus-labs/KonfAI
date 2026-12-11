@@ -26,6 +26,7 @@ from konfai.utils import uri
 from konfai.utils.dataset.dicom_file import DicomFile
 from konfai.utils.dataset.h5 import H5File
 from konfai.utils.dataset.itk_transform_file import ItkTransformFile
+from konfai.utils.dataset.memory_file import MemoryFile
 from konfai.utils.dataset.ome_zarr_file import OmeZarrFile
 from konfai.utils.dataset.sitk_file import SitkFile
 from konfai.utils.errors import DatasetManagerError
@@ -40,6 +41,7 @@ BACKENDS: dict[str, type[AbstractFile]] = {
     "omezarr": OmeZarrFile,
     "dicom": DicomFile,
     "itktransform": ItkTransformFile,
+    "memory": MemoryFile,
 }
 
 

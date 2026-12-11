@@ -21,6 +21,9 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import numpy as np
@@ -260,6 +263,417 @@ def _write_local_synthesis_app(app_dir: Path) -> None:
     save_weights(checkpoint, app_dir / "tiny_1.safetensors")
 
 
+def test_an_app_session_gives_what_infer_writes_for_named_cases_sharing_one_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``KonfAIApp.session``: cases named by the caller, an image held once and shared by the cases naming it without
+    a copy, a file named relative to the caller's directory; each case's outputs are what ``infer`` writes for it, the
+    caller's console stays its own between two predictions, and the app's modules leave with the session."""
+    import dataclasses
+
+    from konfai.utils.dataset.memory_file import held
+    from konfai.utils.errors import ConfigError
+    from konfai_apps.app import KonfAIApp
+    from konfai_apps.errors import AppRepositoryError
+
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+    first = np.linspace(-0.8, 0.8, 16 * 16, dtype=np.float32).reshape(1, 16, 16)
+    _write_image(tmp_path / "a.mha", first, SimpleITK.sitkFloat32)
+    _write_image(tmp_path / "b.mha", -0.5 * first, SimpleITK.sitkFloat32)
+    monkeypatch.chdir(tmp_path)
+    app = KonfAIApp(str(app_dir), False, False)
+    app.infer([[tmp_path / "a.mha", tmp_path / "b.mha"]], tmp_path / "out", gpu=[], cpu=1, quiet=True)
+    written = [
+        SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(next((tmp_path / "out").rglob(f"P00{i}/sCT.mha")))))
+        for i in range(2)
+    ]
+
+    console = sys.stdout
+    with app.session(gpu=[]) as session:
+        assert sys.stdout is console, "the caller's console is its own while the session is open"
+        image = session.image("a.mha")
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            image.data = first  # type: ignore[misc]
+        with pytest.raises(TypeError):
+            image.attributes["Spacing"] = "[2. 2. 2.]"  # type: ignore[index]
+        points = np.zeros((2, 3))  # the caller's own array: what the session holds of it is a copy
+        assert not np.shares_memory(session.image((points, ["a", "b"])).data, points)
+        with pytest.raises(ConfigError, match="session is open"):
+            app.infer([[tmp_path / "a.mha"]], tmp_path / "again", gpu=[], cpu=1, quiet=True)
+        outputs = session.predict({"first": [image], "second": ["b.mha"], "again": [image]})
+        inputs = held(session._core._inputs)
+        assert all(np.shares_memory(inputs[f"Volume_0/{case}~1"][0], image.data) for case in ("first", "again"))
+    with pytest.raises(AppRepositoryError, match="closed"):
+        session.predict({"first": [image]})
+    assert sorted(outputs) == ["again", "first", "second"]
+    for case, expected in (("first", written[0]), ("second", written[1]), ("again", written[0])):
+        np.testing.assert_allclose(
+            SimpleITK.GetArrayFromImage(outputs[case]["sCT"]), expected, rtol=0, atol=1e-6, err_msg=case
+        )
+    assert "TinySynth" not in sys.modules
+
+
+def test_an_app_session_reads_a_folder_volume_at_the_level_infer_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A volume that is a folder (an OME-Zarr store here, a DICOM series alike) is read as infer reads it: at the
+    pyramid level the app's config reads its cases at."""
+    pytest.importorskip("ngff_zarr")
+    from konfai.utils.ome_zarr import write_ome_zarr
+    from konfai_apps.app import KonfAIApp
+
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+    config = app_dir / "Prediction.yml"
+    config.write_text(config.read_text().replace("./Dataset:a:mha", "./Dataset:a:omezarr@1"))
+    volume = np.linspace(-0.8, 0.8, 16**3, dtype=np.float32).reshape(1, 16, 16, 16)
+    write_ome_zarr(str(tmp_path / "a.ome.zarr"), volume, spacing=[1.0] * 3, origin=[0.0] * 3, scale_factors=[2])
+    monkeypatch.chdir(tmp_path)
+    with KonfAIApp(str(app_dir), False, False).session(gpu=[]) as session:
+        assert session.image("a.ome.zarr").data.shape == (1, 8, 8, 8)
+
+
+def test_infer_session_takes_events_and_writes_each_prediction_as_infer_writes_it(tmp_path: Path) -> None:
+    """``konfai-apps infer <app> --session -o out``: an Image and an Object event make a Prediction, its outputs the
+    files ``infer`` writes for the same image; a refused event changes nothing, an event sent again gets its first
+    answer; the journal holds the Session, every event taken and every Prediction, in order."""
+    from konfai_apps.interactive import JOURNAL, event
+
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+    first = np.linspace(-0.8, 0.8, 16 * 16, dtype=np.float32).reshape(1, 16, 16)
+    _write_image(tmp_path / "a.mha", first, SimpleITK.sitkFloat32)
+    _write_image(tmp_path / "b.mha", -0.5 * first, SimpleITK.sitkFloat32)
+    for name in ("a", "b"):
+        infer = [
+            *_APPS,
+            "infer",
+            str(app_dir),
+            "-i",
+            str(tmp_path / f"{name}.mha"),
+            "-o",
+            str(tmp_path / f"infer_{name}"),
+        ]
+        assert run([*infer, "--cpu", "1", "-q"]).returncode == 0
+    a_object = event("Object", "add", "/images/a/objects/o", {"inputs": [{"image": "a"}]})
+    events = [
+        event("Image", "add", "/images/a", {"uri": "a.mha"}),
+        a_object,
+        event("Image", "add", "/images/missing", {"uri": "missing.mha"}),
+        a_object,  # sent again: its Prediction, not run again
+        event("Image", "add", "/images/b", {"uri": "b.mha"}),
+        event("Object", "add", "/images/b/objects/o2", {"inputs": [{"image": "b"}]}),
+    ]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([str(KONFAI_APPS_ROOT), str(REPO_ROOT), env.get("PYTHONPATH", "")])
+    result = subprocess.run(
+        [*_APPS, "infer", str(app_dir), "--session", "--cpu", "1", "-o", "out"],
+        input="".join(json.dumps(sent) + "\n" for sent in events),
+        text=True,
+        capture_output=True,
+        check=False,
+        env=env,
+        cwd=tmp_path,
+    )
+    said = [
+        json.loads(line.removeprefix("konfai-session:"))
+        for line in result.stdout.splitlines()
+        if line.startswith("konfai-session:")
+    ]
+    assert [message.get("type", "refused" if "refused" in message else None) for message in said] == [
+        "Session",
+        "Image",
+        "Object",
+        "Prediction",
+        "refused",
+        "Prediction",
+        "Image",
+        "Object",
+        "Prediction",
+    ], result.stdout + result.stderr
+    assert said[5] == said[3]  # the Prediction sent again
+    journal = [json.loads(line) for line in (tmp_path / "out" / JOURNAL).read_text().splitlines()]
+    assert journal == [message for index, message in enumerate(said) if index not in (4, 5)]
+    for name, case, prediction in (("a", "O0000", said[3]), ("b", "O0001", said[8])):
+        (written,) = prediction["data"]["outputs"].values()
+        reference = next((tmp_path / f"infer_{name}").rglob("*/sCT.mha"))
+        dataset, _, group = reference.parts[-3:]  # <dataset>/<case>/<group> as infer writes it, each object its case
+        assert Path(written["path"]).parts[-3:] == (dataset, case, group)
+        np.testing.assert_allclose(
+            SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(tmp_path / "out" / written["path"]))),
+            SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(reference))),
+            rtol=0,
+            atol=1e-6,
+        )
+        assert set(prediction["data"]["records"]) >= {"Prediction.yml", "Weights.json"}
+    # A batch infer writes the same journal: its case as the session's Image, Object and Prediction, its files named by
+    # their signature (it holds no data); replayed in a session, identical.
+    batch = [json.loads(line) for line in (tmp_path / "infer_a" / JOURNAL).read_text().splitlines()]
+    assert [entry["type"] for entry in batch] == ["Session", "Image", "Object", "Prediction", "Image"]
+    assert batch[0]["data"]["app"]["app"] == said[0]["data"]["app"]["app"]
+    assert all("signature" in output for output in batch[3]["data"]["outputs"].values())
+    replayed = subprocess.run(
+        [*_APPS, "replay", str(tmp_path / "infer_a" / JOURNAL), "--cpu", "1"],
+        text=True,
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+    )
+    assert replayed.returncode == 0, replayed.stdout + replayed.stderr
+    report = json.loads((tmp_path / "infer_a" / "replay" / "replay.json").read_text())
+    assert report["identical"] == 1 and all(report["images"].values())
+
+
+def test_replay_sends_a_journal_again_identical_and_compares_another_app_on_the_same_interactions(
+    tmp_path: Path,
+) -> None:
+    """``konfai-apps replay``: a session's journal sent again to a new session gives the same predictions (the same
+    hashes, the environment the same); sent to another app with the same inputs, each prediction is compared."""
+    import shutil
+
+    from konfai_apps.interactive import event
+
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+    other = tmp_path / "TwiceApp"
+    shutil.copytree(app_dir, other)
+    spec = importlib.util.spec_from_file_location("TinySynthTwice", other / "TinySynth.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    model = module.TinySynthNet()
+    with torch.no_grad():
+        model.Projection.weight.fill_(2.0)
+        model.Projection.bias.zero_()
+    for name in ("tiny_0.safetensors", "tiny_1.safetensors"):
+        save_weights({"Model": model.network_states()}, other / name)
+    _write_image(
+        tmp_path / "a.mha", np.linspace(-0.8, 0.8, 256, dtype=np.float32).reshape(1, 16, 16), SimpleITK.sitkFloat32
+    )
+    events = [
+        event("Image", "add", "/images/a", {"uri": "a.mha"}),
+        event("Object", "add", "/images/a/objects/o", {"inputs": [{"image": "a"}]}),
+        event("Object", "update", "/images/a/objects/o", {"inputs": [{"image": "a"}]}),
+    ]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([str(KONFAI_APPS_ROOT), str(REPO_ROOT), env.get("PYTHONPATH", "")])
+    session = subprocess.run(
+        [*_APPS, "infer", str(app_dir), "--session", "--cpu", "1", "-o", "out"],
+        input="".join(json.dumps(sent) + "\n" for sent in events),
+        text=True,
+        capture_output=True,
+        check=False,
+        env=env,
+        cwd=tmp_path,
+    )
+    assert session.returncode == 0, session.stdout + session.stderr
+    journal = tmp_path / "out" / "konfai-session.jsonl"
+    same = subprocess.run(
+        [*_APPS, "replay", str(journal), "--cpu", "1"], text=True, capture_output=True, env=env, cwd=tmp_path
+    )
+    assert same.returncode == 0, same.stdout + same.stderr
+    report = json.loads((tmp_path / "out" / "replay" / "replay.json").read_text())
+    assert report["identical"] == 2 and all(report["images"].values())
+    assert all(report["exact_expected"].values())  # the same app, KonfAI, device; manual_seed: 0
+    again = subprocess.run(
+        [*_APPS, "replay", str(journal), "--cpu", "1"], text=True, capture_output=True, env=env, cwd=tmp_path
+    )
+    assert again.returncode != 0 and "holds a journal already" in again.stderr  # not compared with the last replay
+    twice = subprocess.run(
+        [*_APPS, "replay", str(journal), "--app", str(other), "-o", str(tmp_path / "twice"), "--cpu", "1"],
+        text=True,
+        capture_output=True,
+        env=env,
+        cwd=tmp_path,
+    )
+    assert twice.returncode == 0, twice.stdout + twice.stderr
+    report = json.loads((tmp_path / "twice" / "replay.json").read_text())
+    assert report["identical"] == 0 and len(report["predictions"]) == 2
+    assert all(row["outcome"] == "differs" for row in report["predictions"])
+    (difference,) = report["predictions"][0]["outputs"].values()
+    assert difference["max_difference"] > 0.01
+
+
+def _write_local_blend_app(app_dir: Path) -> None:
+    """The tiny synthesis app with an optional second input, a mask (zeros by default), the output the image where
+    the mask is: an output that moves where the mask moves, as an interactive model's."""
+    _write_local_synthesis_app(app_dir)
+    declared = json.loads((app_dir / "app.json").read_text())
+    declared["models"] = ["tiny_0.safetensors"]
+    declared["inputs"]["Volume_1"] = {"display_name": "Mask", "volume_type": "VOLUME", "required": False}
+    declared["inputs"]["Volume_1"]["default"] = "zeros"
+    (app_dir / "app.json").write_text(json.dumps(declared))
+    mask_group = "      Volume_1:\n        groups_dest:\n          Mask:\n            transforms: None\n"
+    mask_group += "            patch_transforms: None\n            is_input: true\n"
+    prediction = (app_dir / "Prediction.yml").read_text()
+    assert prediction.count("\n    augmentations: None") == 1
+    prediction = prediction.replace("\n    augmentations: None", "\n" + mask_group + "    augmentations: None")
+    prediction = prediction.replace("classpath: TinySynth:TinySynthNet", "classpath: TinySynth:BlendNet")
+    (app_dir / "Prediction.yml").write_text(
+        prediction.replace("TinySynthNet:", "BlendNet:").replace("Head:Tanh:", "Blend:")
+    )
+    (app_dir / "TinySynth.py").write_text(
+        (app_dir / "TinySynth.py").read_text()
+        + textwrap.dedent(
+            """
+
+
+            class Blend(torch.nn.Module):
+                def forward(self, image: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+                    return image * mask
+
+
+            class BlendNet(network.Network):
+                def __init__(
+                    self,
+                    optimizer: network.OptimizerLoader = network.OptimizerLoader(),
+                    schedulers: dict[str, network.LRSchedulersLoader] = {
+                        "default|ConstantLR": network.LRSchedulersLoader(0)
+                    },
+                    outputs_criterions: dict[str, network.TargetCriterionsLoader] = {
+                        "Blend": network.TargetCriterionsLoader()
+                    },
+                ) -> None:
+                    super().__init__(
+                        in_channels=1,
+                        optimizer=optimizer,
+                        schedulers=schedulers,
+                        outputs_criterions=outputs_criterions,
+                        dim=2,
+                    )
+                    self.add_module("Projection", Affine())
+                    self.add_module("Blend", Blend(), in_branch=[0, 1])
+            """
+        )
+    )
+    spec = importlib.util.spec_from_file_location("TinySynthBlend", app_dir / "TinySynth.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    model = module.BlendNet()  # Projection: the identity
+    save_weights({"Model": model.network_states()}, app_dir / "tiny_0.safetensors")
+
+
+def test_an_incremental_session_says_the_boxes_a_client_rebuilds_into_what_a_dense_session_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A real app, the same clicks to a dense session and to an incremental one: the client's copy of each output,
+    built from the incremental session's events alone, is the dense output bit for bit after each prediction; a
+    prediction that changes nothing says no box; a failed run leaves the session going; a removed object comes back
+    with a Revert; a Resync brings a client that missed a prediction level; a replay is identical."""
+    from konfai.utils.dataset import image_to_data, write_landmarks
+    from konfai_apps.interactive import (
+        JOURNAL,
+        Events,
+        LocalRunner,
+        _differ,
+        apply,
+        content_hash,
+        event,
+        read_journal,
+        rebuild,
+        replay,
+        tiled_hash,
+    )
+
+    app_dir = tmp_path / "BlendApp"
+    _write_local_blend_app(app_dir)
+    image = np.linspace(-0.8, 0.8, 16 * 16, dtype=np.float32).reshape(1, 16, 16)
+    _write_image(tmp_path / "a.mha", image, SimpleITK.sitkFloat32)
+    for name, box in (("grown", (slice(2, 9), slice(3, 12))), ("shrunk", (slice(4, 7), slice(5, 8)))):
+        mask = np.zeros((1, 16, 16), np.uint8)
+        mask[(0, *box)] = 1
+        _write_image(tmp_path / f"{name}.mha", mask, SimpleITK.sitkUInt8)
+    write_landmarks(np.array([[1.0, 2.0, 0.0]]), tmp_path / "landmarks.fcsv", ["F-1"])  # points, not a mask
+    monkeypatch.chdir(tmp_path)
+
+    def obj(kind: str, name: str, *files: str) -> dict:
+        inputs = [{"image": "a"}, *({"file": file} for file in files)]
+        return event("Object", kind, f"/images/a/objects/{name}", {"inputs": inputs})
+
+    clicks = [
+        event("Image", "add", "/images/a", {"uri": "a.mha"}),
+        obj("add", "o"),  # the default mask: zeros
+        obj("update", "o", "grown.mha"),
+        obj("update", "o", "shrunk.mha"),
+        obj("update", "o", "shrunk.mha"),  # nothing moves
+        obj("update", "o", "landmarks.fcsv"),  # fails
+        obj("add", "p", "grown.mha"),
+        event("Object", "remove", "/images/a/objects/o", {}),
+        event("Revert", "add", "/session", {"to": None}),
+        obj("update", "o", "grown.mha"),
+        event("Resync", "add", "/session", {"since": None}),
+        event("Image", "remove", "/images/a", {}),
+    ]
+    failed, removed, revert, last, resync = clicks[5], clicks[7], clicks[8], clicks[9], clicks[10]
+    dense = Events(LocalRunner(str(app_dir), [], {}, tmp_path / "dense"), Path("dense"))
+    dense.start()
+    for sent in clicks:
+        if sent not in (failed, removed, revert, resync):  # a failure ends a dense session; it reverts nothing
+            dense.handle(json.dumps(sent))
+    dense.close()
+    written = {e["data"]["cause"]: e for e in read_journal(tmp_path / "dense" / JOURNAL) if e["type"] == "Prediction"}
+    assert all("outputs" in prediction["data"] for prediction in written.values()), written
+    capsys.readouterr()
+
+    session = Events(LocalRunner(str(app_dir), [], {}, tmp_path / "out"), Path("out"))
+    session.start(event("Session", "add", "/session", {"incremental": True}))
+    answers: dict[str, list[dict]] = {}
+    for sent in clicks:
+        if sent is revert:
+            sent["data"]["to"] = answers[removed["id"]][-1]["data"]["base"]
+        if sent is resync:
+            sent["data"]["since"] = answers[last["id"]][-1]["data"]["base"]
+        session.handle(json.dumps(sent))
+        said = [json.loads(line.removeprefix("konfai-session: ")) for line in capsys.readouterr().out.splitlines()]
+        if sent["type"] == "Object" and sent["kind"] != "remove":  # said as taken first
+            assert said.pop(0)["id"] == sent["id"]
+        answers[sent["id"]] = said
+    session.close()
+
+    def types(sent: dict) -> list[str]:
+        return [message.get("type", "refused") for message in answers[sent["id"]]]
+
+    assert types(clicks[1]) == ["PredictionStarted", "OutputDescription", "OutputUpdate", "Prediction"]
+    for sent in clicks[2:4]:
+        assert types(sent) == ["PredictionStarted", "OutputUpdate", "Prediction"], answers[sent["id"]]
+        assert answers[sent["id"]][1]["data"]["box"] != [[0, 16], [0, 16], [0, 1]]
+    assert types(clicks[4]) == ["PredictionStarted", "Prediction"]
+    assert answers[failed["id"]][-1]["data"]["status"] == "failed", answers[failed["id"]]
+    assert types(clicks[6]) == ["PredictionStarted", "OutputDescription", "OutputUpdate", "Prediction"]
+    assert types(removed) == ["OutputRemoved", "Object"]
+    assert types(revert) == ["OutputDescription", "OutputUpdate", "Revert"]
+    assert types(last) == ["PredictionStarted", "OutputUpdate", "Prediction"]
+    assert types(resync) == ["OutputUpdate", "Resync"] and types(clicks[-1])[-1] == "Image"
+
+    journal = read_journal(tmp_path / "out" / JOURNAL)
+    predictions = [e for e in journal if e["type"] == "Prediction" and e["data"]["status"] == "completed"]
+    built = rebuild(journal, tmp_path / "out", {prediction["data"]["cause"] for prediction in predictions})
+    for prediction in predictions:  # the client's copy after each prediction: the dense output, bit for bit
+        cause = prediction["data"]["cause"]
+        (dense_output,) = written[cause]["data"]["outputs"].values()
+        expected = image_to_data(SimpleITK.ReadImage(str(tmp_path / "dense" / dense_output["path"])))
+        assert _differ(built[cause]["sCT"], expected) == {"identical": True}, cause
+        assert content_hash(*built[cause]["sCT"]) == dense_output["hash"]
+        assert tiled_hash(*built[cause]["sCT"]) == prediction["data"]["outputs"]["sCT"]["hash"]
+    assert len(predictions) == 6
+
+    missed: dict = {}  # a client that missed the last prediction's events, then asked for a Resync
+    for message in journal[: journal.index(next(e for e in journal if e["type"] == "Resync")) - 1]:
+        if message.get("data", {}).get("cause") != last["id"]:
+            apply(missed, message, tmp_path / "out")
+    (dense_output,) = written[last["id"]]["data"]["outputs"].values()
+    expected = image_to_data(SimpleITK.ReadImage(str(tmp_path / "dense" / dense_output["path"])))
+    assert not _differ(missed["/images/a/objects/o/outputs/sCT"], expected)["identical"]
+    for message in answers[resync["id"]]:
+        apply(missed, message, tmp_path / "out")
+    assert _differ(missed["/images/a/objects/o/outputs/sCT"], expected) == {"identical": True}
+
+    report = replay(tmp_path / "out" / JOURNAL, tmp_path / "replayed", [])
+    assert [row["outcome"] for row in report["predictions"]].count("identical") == 6, report
+
+
 def test_konfai_apps_pipeline_is_local_and_deterministic(tmp_path: Path) -> None:
     app_dir = tmp_path / "TinySynthesisApp"
     _write_local_synthesis_app(app_dir)
@@ -328,9 +742,11 @@ def test_konfai_apps_pipeline_is_local_and_deterministic(tmp_path: Path) -> None
     assert _single_case_metric(uncertainty_path, expected_metric_suffix="Uncertainty") == pytest.approx(0.0, abs=1e-6)
 
 
-def test_konfai_apps_infer_reads_an_ome_zarr_store_by_uri_in_place(tmp_path: Path) -> None:
+@pytest.mark.parametrize("scheme", ["file", "http"])
+def test_konfai_apps_infer_reads_an_ome_zarr_store_by_uri_in_place(tmp_path: Path, scheme: str) -> None:
     """An input named by a URI is read where it is, chunk by chunk through fsspec: no copy, no link. The local
-    filesystem is the one scheme a test can count on; the code path is the one ``s3://`` takes."""
+    filesystem takes the code path ``s3://`` takes; a server answers no directory listing, so a store there is
+    known by its zarr metadata."""
     pytest.importorskip("fsspec")
     pytest.importorskip("ngff_zarr")
     from konfai.utils.ome_zarr import write_ome_zarr
@@ -343,13 +759,19 @@ def test_konfai_apps_infer_reads_an_ome_zarr_store_by_uri_in_place(tmp_path: Pat
     store = tmp_path / "input.ome.zarr"
     write_ome_zarr(str(store), input_array, spacing=[1.0, 1.0, 1.0], origin=[0.0, 0.0, 0.0])
     output = tmp_path / "out"
+    location = f"file://{store}"
+    if scheme == "http":
+        pytest.importorskip("aiohttp")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(tmp_path)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        location = f"http://127.0.0.1:{server.server_port}/{store.name}"
 
     cmd = [
         *_APPS,
         "infer",
         str(app_dir),
         "-i",
-        f"file://{store}",
+        location,
         "-o",
         str(output),
         "--ensemble",
@@ -359,6 +781,8 @@ def test_konfai_apps_infer_reads_an_ome_zarr_store_by_uri_in_place(tmp_path: Pat
     ]
 
     result = run(cmd)
+    if scheme == "http":
+        server.shutdown()
     assert result.returncode == 0, (
         "The local 'konfai-apps infer' command failed on a store named by URI.\n\n"
         f"CMD: {' '.join(cmd)}\n\n"
@@ -372,47 +796,63 @@ def test_konfai_apps_infer_reads_an_ome_zarr_store_by_uri_in_place(tmp_path: Pat
     np.testing.assert_allclose(predicted, expected_output, atol=3e-4)
 
 
-def _run_pipeline(app_dir: Path, output: Path, cohort: str, spoiled: int | None) -> subprocess.CompletedProcess[str]:
-    """The pipeline over three inputs of ``cohort`` against their references, input ``spoiled`` unreadable."""
-    sign = -1.0 if cohort == "B" else 1.0
-    inputs, references = [], []
-    for i in range(3):
-        array = sign * np.linspace(-0.8, 0.8, 16 * 16, dtype=np.float32).reshape(1, 16, 16) * (i + 1) / 3
-        inputs.append(app_dir.parent / f"{cohort}_input_{i}.mha")
-        references.append(app_dir.parent / f"{cohort}_gt_{i}.mha")
-        _write_image(inputs[-1], array, SimpleITK.sitkFloat32)
-        _write_image(references[-1], np.tanh(array), SimpleITK.sitkFloat32)
-    if spoiled is not None:
-        inputs[spoiled].write_bytes(b"not an image\n")
-    return run(
-        [
-            *_APPS,
-            "pipeline",
-            str(app_dir),
-            "-i",
-            *map(str, inputs),
-            "-o",
-            str(output),
-            "--gt",
-            *map(str, references),
-            "--cpu",
-            "1",
-        ]
-    )
-
-
-def test_konfai_apps_pipeline_refuses_to_score_around_a_case_it_could_not_predict(tmp_path: Path) -> None:
-    """The prediction sets the unreadable second input aside; scoring the others by position would put
-    the third prediction on the second reference, so the pipeline stops before the evaluation."""
+def test_konfai_apps_infer_of_a_lot_writes_the_cases_it_reads_and_fails_naming_the_others(tmp_path: Path) -> None:
+    """Two inputs, the second unreadable: the first is predicted and collected, the run's journal written, and the
+    run exits non-zero naming the second, whose output an earlier run left in the same folder is none of this run's."""
     app_dir = tmp_path / "TinySynthesisApp"
     _write_local_synthesis_app(app_dir)
+    inputs = [tmp_path / "input_0.mha", tmp_path / "input_1.mha"]
+    _write_image(inputs[0], np.zeros((1, 16, 16), dtype=np.float32), SimpleITK.sitkFloat32)
+    inputs[1].write_bytes(b"not an image\n")
+    earlier = tmp_path / "out" / "Earlier" / "P001" / "sCT.mha"
+    earlier.parent.mkdir(parents=True)
+    _write_image(earlier, np.ones((1, 16, 16), dtype=np.float32), SimpleITK.sitkFloat32)
 
-    result = _run_pipeline(app_dir, tmp_path, "A", spoiled=1)
+    result = run([*_APPS, "infer", str(app_dir), "-i", *map(str, inputs), "-o", str(tmp_path / "out"), "--cpu", "1"])
 
-    assert result.returncode != 0
-    assert "Case(s) P001 have no prediction" in result.stdout + result.stderr
-    assert sorted(path.parent.name for path in (tmp_path / "Predictions").rglob("sCT.mha")) == ["P000", "P002"]
-    assert not (tmp_path / "Evaluations").exists()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "1 of 2 case(s) could not be read and have no prediction: P001." in result.stderr
+    assert [path.parent.name for path in (tmp_path / "out").rglob("sCT.mha") if path != earlier] == ["P000"]
+    assert "P001:" not in result.stdout
+    from konfai_apps.interactive import JOURNAL, read_journal
+
+    journal = read_journal(tmp_path / "out" / JOURNAL)
+    added = [e for e in journal if e["type"] == "Image" and e["kind"] == "add"]
+    assert [e["data"]["uri"] for e in added] == [str(path) for path in inputs]
+    assert [bool(e["data"]["outputs"]) for e in journal if e["type"] == "Prediction"] == [True, False]
+
+
+def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hub) -> None:
+    """`konfai-apps download` takes the app, the apps it needs and the model files its app.json lists, and installs
+    each app's requirements: an inference then runs with the Hub offline."""
+    from huggingface_hub import try_to_load_from_cache
+    from konfai_apps.app_repository import LocalAppRepository
+    from konfai_apps.cli import run_download_cli
+
+    _write_local_synthesis_app(hub.root / "org/tiny/needed")
+    _write_local_synthesis_app(hub.root / "org/tiny/needing")
+    (hub.root / "org/models").mkdir(parents=True)
+    (hub.root / "org/models/net.pt").write_bytes(b"weights")
+    manifest = json.loads((hub.root / "org/tiny/needing/app.json").read_text(encoding="utf-8"))
+    manifest["needs"] = {"total": "needed"}
+    manifest["model_files"] = [{"repo_id": "org/models", "revision": "a" * 40, "filename": "net.pt"}]
+    (hub.root / "org/tiny/needing/app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    installed: list[str] = []
+    monkeypatch.setattr(
+        LocalAppRepository, "_install_requirements", lambda app, files: installed.append(app.get_name())
+    )
+
+    run_download_cli({"app": "org/tiny:needing"})
+
+    assert sorted(installed) == ["org/tiny:needed", "org/tiny:needing"]
+    assert isinstance(try_to_load_from_cache("org/models", "net.pt", cache_dir=hub.cache, revision="a" * 40), str)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub.cache))
+    image = tmp_path / "input.mha"
+    _write_image(image, np.zeros((1, 16, 16), dtype=np.float32), SimpleITK.sitkFloat32)
+    result = run([*_APPS, "infer", "org/tiny:needing", "-i", str(image), "-o", str(tmp_path / "out"), "--cpu", "1"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "out" / "TinyApp" / "Dataset" / "P000" / "sCT.mha").is_file()
 
 
 # Counters baked into the fixture checkpoints. They mimic a released model whose `epoch` already

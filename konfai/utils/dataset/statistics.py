@@ -281,12 +281,25 @@ def _lerp_like_numpy(a: Any, b: Any, t: float) -> Any:
     return result
 
 
+def _keys(values: np.ndarray) -> np.ndarray:
+    """Integers in the order of ``values``: an integer's own, a float's bits with its sign folded (infinities at the
+    ends). Binned by these, a bin narrows whatever the values' span: an infinity, a 64-bit range."""
+    if values.dtype == np.uint64:
+        return (values ^ np.uint64(1 << 63)).view(np.int64)
+    if not np.issubdtype(values.dtype, np.floating):
+        return values.astype(np.int64)
+    bits = values.view(f"int{8 * values.itemsize}").astype(np.int64)
+    return np.where(bits < 0, -(bits & ((1 << (8 * values.itemsize - 1)) - 1)), bits)
+
+
 def _binned(block: np.ndarray, low: Any, high: Any) -> tuple[np.ndarray, np.ndarray]:
-    """The block's values inside ``[low, high]`` and the bin each falls in (monotone in the value)."""
+    """The block's values inside ``[low, high]`` and the bin each falls in (monotone in the value): their keys
+    (:func:`_keys`) divided before they are subtracted, which a 64-bit span would overflow."""
     flat = block.reshape(-1)
     inside = flat[(flat >= low) & (flat <= high)]
-    scaled = (inside.astype(np.float64) - float(low)) / (float(high) - float(low)) * _QUANTILE_BINS
-    return inside, np.minimum(scaled.astype(np.int64), _QUANTILE_BINS - 1)
+    first, last = (int(key) for key in _keys(np.array([low, high], dtype=flat.dtype)))
+    width = (last - first) // _QUANTILE_BINS + 1
+    return inside, np.minimum(_keys(inside) // width - first // width, _QUANTILE_BINS - 1)
 
 
 def _binned_pieces(
