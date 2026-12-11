@@ -48,10 +48,11 @@ registration.
 A published method is often hard to run again: its settings live in the code, scattered across scripts. In KonfAI
 the whole experiment is declared in text files you version like code: read them, compare them, run them again.
 Methods declared this way are compared fairly, on the same cases with the same scoring, so a score says what a
-method really does. The same files let an agent work on a method: it edits a file, KonfAI checks it before
-anything runs, and what the agent did can be read, scored and run again. Around the engine: published models you
-run in one command, 3D Slicer extensions, an assistant in your browser, an agent that inspects results, tools for
-any MCP client, and an open benchmark that scores every method the same way.
+method really does. The same files let an agent work on a method. A language model is stochastic by nature, so
+it needs a deterministic substrate you can trust: the agent edits a file, KonfAI checks it before anything runs,
+and what the agent did can be read, scored and run again. Around the engine: published models you run in one
+command, 3D Slicer extensions, an assistant in your browser, an agent that inspects results, tools for any MCP
+client, and an open benchmark that scores every method the same way.
 
 ## Where to start
 
