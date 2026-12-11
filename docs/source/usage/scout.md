@@ -37,11 +37,13 @@ are saved beside the report, and `report.json` holds the same content for a prog
 | `scout` | Scout's own model, served on your GPU (24 GB, Linux, `vllm` on the `PATH`) | No |
 | `claude-code`, `codex` | Claude or ChatGPT under your login, no API key | Yes |
 | `anthropic`, `openai` | The API with your key | Yes |
-| `openai` with `--base-url` | A local server of yours (vLLM, Ollama, LM Studio) | No |
+| `openai` with `--base-url` | A server of yours (vLLM, Ollama, LM Studio) | No, when the address is this machine |
 | `mock` | A heuristic, to try the loop without a model | No |
 
-Images of the case reach a hosted model only when you pass `--allow-cloud-images`. The model does not see
-the case's name, unless you pass `--no-blind`.
+Images of the case reach a hosted model only when you pass `--allow-cloud-images`. A `--base-url` on this
+machine is local. At any other address the images go to that machine: Scout asks for `--allow-cloud-images`, or
+for `--local-provider` when you know the server is yours. The model does not see the case's name, unless you pass
+`--no-blind`.
 
 ## The three tasks
 
