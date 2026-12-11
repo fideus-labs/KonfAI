@@ -464,6 +464,12 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 )
                 self._adopt_patch_candidate(candidate)
                 dataloader = self._rank_dataloader(world_size, global_rank)
+            except BaseException:
+                # Any other failure ends the run: each sink still open aborts here, its partial entry removed, as a
+                # restart's does; not through the writer, which skips what is queued behind a failed write.
+                for output_dataset in self.outputs_dataset.values():
+                    output_dataset.reset()
+                raise
 
     def launch_ranks(self, world_size: int) -> None:
         """Run the ranks, then refuse a run that set a case aside, once every case it could read is written. The

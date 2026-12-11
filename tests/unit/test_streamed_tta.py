@@ -313,6 +313,55 @@ def test_a_case_in_one_block_its_final_stages_make_many_times_larger_is_put_back
     np.testing.assert_array_equal(by_blocks, whole)
 
 
+def test_a_batch_run_that_fails_past_a_written_slab_leaves_no_partial_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that fails while a case's output is half written by slabs (here a later window's forward) aborts that
+    output's sink, whatever failed: no partial entry is left for a rerun to take, nor the file it was staged in."""
+    sitk = pytest.importorskip("SimpleITK")
+    monkeypatch.chdir(tmp_path)
+    failing = "\n_calls = [0]\n\n\ndef _fail(x):\n    _calls[0] += 1\n    if _calls[0] == 5:\n"
+    failing += '        raise RuntimeError("the fifth window fails")\n    return x\n'
+    (tmp_path / "failing_net.py").write_text(
+        NET.replace("class Sums(", failing + "\n\nclass Sums(", 1).replace(
+            "        return torch.cat(", "        x = _fail(x)\n        return torch.cat(", 1
+        )
+    )
+    image = sitk.GetImageFromArray(np.random.RandomState(0).rand(32, 16, 16).astype(np.float32))
+    (tmp_path / "Dataset" / "CASE").mkdir(parents=True)
+    sitk.WriteImage(image, str(tmp_path / "Dataset" / "CASE" / "IMAGE.mha"))
+    group = {"transforms": None, "patch_transforms": None, "is_input": True}
+    output = {"dataset_filename": "Dataset:mha", "group": "PRED", "same_as_group": "IMAGE:IMAGE", "reduction": "Mean"}
+    tree = {
+        "Predictor": {
+            "train_name": "FAILING",
+            "Model": {"classpath": "failing_net:Net"},  # a module of its own: the others' net is imported already
+            "Dataset": {
+                "dataset_filenames": ["./Dataset:a:mha"],
+                "groups_src": {"IMAGE": {"groups_dest": {"IMAGE": group}}},
+                "Patch": {"patch_size": [4, 16, 16], "overlap": 0},
+                "batch_size": 1,
+                "num_workers": 0,
+            },
+            "outputs_dataset": {"Sums": {"OutputDataset": output}},
+        }
+    }
+    blocks: list[int] = []
+    write = OutputDataset._write_stream_block
+
+    def block(self, index, target, values, attribute):
+        blocks.append(values.numel())
+        write(self, index, target, values, attribute)
+
+    monkeypatch.setattr(OutputDataset, "_write_stream_block", block)
+    monkeypatch.setattr(output_module, "SLAB_VOXELS", 1 << 10)
+    monkeypatch.setenv("KONFAI_STREAM_WORTH_THRESHOLD", "0")  # a case this light streams too
+    with pytest.raises(RuntimeError, match="the fifth window fails"):
+        api.predict([], tree, quiet=True, overwrite=True)
+    assert blocks  # a slab was written before the run failed
+    assert not list(tmp_path.rglob("*PRED*"))
+
+
 # --------------------------------------------------------------------------------------
 # The gate: slab-parallelism is read from the augmentation's own declarations.
 # --------------------------------------------------------------------------------------
