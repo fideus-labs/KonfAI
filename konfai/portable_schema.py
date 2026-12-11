@@ -443,9 +443,16 @@ def program_schema() -> dict[str, Any]:
                 "model": _STRING,
                 # A forward of the app's extension, by the Model's classpath, in place of one graph: the graphs it
                 # calls, by module path, and the value the output it writes a box of is allocated at.
+                # The forward of the app's own: its class, the arguments konfai binds it with, the sub-network each
+                # module path it calls names, the value its output is allocated at.
                 "forward": _object(
-                    {"class": _STRING, "graphs": {"type": "object", "additionalProperties": _STRING}, "fill": _NUMBER},
-                    ["class", "graphs"],
+                    {
+                        "class": _STRING,
+                        "params": {"type": "object"},
+                        "graphs": {"type": "object", "additionalProperties": _STRING},
+                        "fill": _NUMBER,
+                    },
+                    ["class", "params", "graphs"],
                 ),
                 "opset": _INTEGER,
                 "output_module": _STRING,

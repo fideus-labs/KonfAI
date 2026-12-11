@@ -2803,25 +2803,26 @@ class Decoder(torch.nn.Module):
 class Prompted(torch.nn.Module):
     accepts_attributes = True
 
-    def __init__(self):
+    def __init__(self, threshold):
         super().__init__()
         self.encoder, self.decoder, self.spare = Encoder(), Decoder(), torch.nn.Identity()
+        self.threshold = threshold
 
     def forward(self, image, points, attributes):
         clicks = len(json.loads(attributes[1][0]["Labels"]))
         embedding, logits = self.encoder(image), torch.zeros(1, 1, 4, 4, 4)
         for n in range(1, clicks + 1):  # the clicks so far, one decoding each
             logits = self.decoder(embedding, points=[points[:, :n].float(), torch.ones(1, n)], masks=logits)
-        mask = (F.interpolate(logits, scale_factor=2.0) > 0)[0, 0].to(torch.uint8)
+        mask = (F.interpolate(logits, scale_factor=2.0) > self.threshold)[0, 0].to(torch.uint8)
         return boxed(mask[:4, :4, :4], [slice(0, 4)] * 3, image.shape[2:], attributes[0][0])[None, None]
 
 
 class PromptedNet(network.Network):
     full_precision_outputs = True
 
-    def __init__(self, outputs_criterions={"default": network.TargetCriterionsLoader()}):
+    def __init__(self, outputs_criterions={"default": network.TargetCriterionsLoader()}, threshold: float = 0.0):
         super().__init__(in_channels=1, outputs_criterions=outputs_criterions, dim=3)
-        self.add_module("Segmentation", Prompted(), in_branch=[0, 1])
+        self.add_module("Segmentation", Prompted(threshold), in_branch=[0, 1])
 """
 
 
@@ -2903,7 +2904,15 @@ def test_a_model_naming_its_sub_networks_compiles_them_as_its_forward_calls_them
     assert program["models"] == {name: f"{name}.onnx" for name in named.values()}
     (step,) = program["outputs"][0]["program"]["steps"]
     manifest = step["manifest"]
-    assert manifest["forward"] == {"class": "Prompted:PromptedNet", "graphs": named, "fill": 0.0}
+    # The class is built with the arguments konfai binds it with, its default among them, training's left out.
+    forward = {"class": "Prompted:PromptedNet", "params": {"threshold": 0.0}, "graphs": named, "fill": 0.0}
+    assert manifest["forward"] == forward
+    # KonfAI Edge reads the config with one network of the model: the sub-networks' files by the module path the
+    # forward calls them by, its class; the arguments and the fill are the config's.
+    (network,) = json.loads((out.parent / "networks.json").read_text())["networks"]
+    assert network["graphs"] == {path: f"{name}.onnx" for path, name in named.items()} and "file" not in network
+    assert network["graph"]["forward"] == {"class": "Prompted:PromptedNet"}
+    assert network["frozen"]["model"] == {"classpath": "Prompted:PromptedNet", "block": {"threshold": 0.0}}
     assert "model" not in manifest and manifest["konfai_edge_manifest"] == 7 and manifest["output"]["channels"] == 1
     decoder = onnxruntime.InferenceSession(str(out.parent / "model.Segmentation.decoder.onnx"))
     shapes = {handed.name: handed.shape for handed in decoder.get_inputs()}

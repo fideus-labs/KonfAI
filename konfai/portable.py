@@ -3426,7 +3426,10 @@ def export_checkpoints(
             )
             # The output the forward writes a box of, allocated at that value on the grid it is handed (box_fill).
             fill = clean(output_spec(config, root, output).get("box_fill"))
-            forward = {"class": classpath, "graphs": files} | ({} if fill is None else {"fill": float(fill)})
+            params = _model_block(config, root)[1]
+            forward = {"class": classpath, "params": params, "graphs": files} | (
+                {} if fill is None else {"fill": float(fill)}
+            )
             manifest |= {"konfai_edge_manifest": FORWARD_VERSION, "forward": forward}
             manifest["patch"]["batch"] = batch
             models.append({"id": model_id, "manifest": manifest})
@@ -3909,6 +3912,20 @@ def _publishing() -> Iterator[tuple[list[dict[str, Any]], dict[str, dict[str, An
         _published.reset(token)
 
 
+def _model_block(config: dict[str, Any], root: str) -> tuple[str, dict[str, Any]]:
+    """The model's classpath and its block as ``config`` binds it, without what training alone reads: the arguments
+    konfai builds the model's class with."""
+    from konfai.network.network import ModelLoader
+    from konfai.utils.config import _unescape_key_component
+
+    model = _mapping((config.get(root) or {}).get("Model"))
+    classpath = str(model.get("classpath", ""))
+    block = model
+    for key in ModelLoader(classpath).block_name().split("."):  # a dotted key names nested blocks, as konfai binds it
+        block = _mapping(block.get(_unescape_key_component(key)))
+    return classpath, {key: clean(value) for key, value in block.items() if key not in TRAINING_ARGUMENTS}
+
+
 def networks_of(
     program: dict[str, Any],
     exported: list[dict[str, Any]],
@@ -3925,15 +3942,7 @@ def networks_of(
     graphs are each checkpoint's own; the arguments the model's class defaults to, and those each published stage's
     class does (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's
     model among them)."""
-    from konfai.network.network import ModelLoader
-    from konfai.utils.config import _unescape_key_component
-
-    model = _mapping((config.get(root) or {}).get("Model"))
-    classpath = str(model.get("classpath", ""))
-    block = model
-    for key in ModelLoader(classpath).block_name().split("."):  # a dotted key names nested blocks, as konfai binds it
-        block = _mapping(block.get(_unescape_key_component(key)))
-    block = {key: clean(value) for key, value in block.items() if key not in TRAINING_ARGUMENTS}
+    classpath, block = _model_block(config, root)
     inputs = input_groups(config, root)
     # The graph an app's own Fold enters a mean of models by is published with the Fold (`compile_output`), and those
     # models end on their head; a model of no checkpoint enters the Fold itself, which its export froze.
@@ -3949,8 +3958,19 @@ def networks_of(
             entry.pop("group", None)
         if len(inputs) > 1:  # the channels of each group the graph takes past the first
             described["inputs"] = [read["channels"] for read in (manifest.get("reads") or [])[: len(inputs) - 1]]
+        # A forward of the app's own is the sub-networks it calls, each a file of its own read from the model's
+        # checkpoint; its class's arguments are the block's and its fill the output's box_fill, as the config binds them.
+        forward = manifest.get("forward")
+        ids = list(forward["graphs"].values()) if forward else [graph["id"]]
+        if forward:
+            described["forward"] = {"class": forward["class"]}
+        files = (
+            {"graphs": {path: f"{id}.onnx" for path, id in forward["graphs"].items()}}
+            if forward
+            else {"file": f"{graph['id']}.onnx"}
+        )
         # a graph of several heads, which no program of a head runs, names its checkpoint itself
-        checkpoint = graph.get("checkpoint") or program["checkpoints"].get(graph["id"])
+        checkpoint = graph.get("checkpoint") or program["checkpoints"].get(ids[0])
         # a graph whose window is free takes any size of the multiples it states, which the export does not freeze;
         # a graph of the whole case keeps it frozen, a smaller window asked of it apart
         if graph.get("free"):
@@ -3961,7 +3981,7 @@ def networks_of(
         fold = {"patch_combine": {"class": manifest["blend"], "params": blended["params"]}} if blended else {}
         networks.append(
             {
-                "file": f"{graph['id']}.onnx",
+                **files,
                 **({"checkpoint": checkpoint} if len(graphs) > 1 and checkpoint else {}),
                 "frozen": {
                     "model": {"classpath": classpath, "block": block},
@@ -4144,7 +4164,7 @@ def write_networks(output: Path, program: dict[str, Any], update: dict[str, Any]
     # unless that file is the very graph it was made from (another config's arguments to the same network).
     made = update.get("stages", [])
     written = {name for stage in made for name in _artifacts(stage)}
-    written |= {network["file"] for network in update.get("networks", [])}
+    written |= {file for network in update.get("networks", []) for file in _network_files(network)}
     stages = [
         stage
         for stage in held.get("stages", [])
@@ -4171,6 +4191,11 @@ def _same_graph(held: dict[str, Any], made: dict[str, Any]) -> bool:
     return _artifacts(held) == _artifacts(made) and all(
         held["step"].get(key) == made["step"].get(key) for key in {*held["step"], *made["step"]} - arguments
     )
+
+
+def _network_files(network: dict[str, Any]) -> list[str]:
+    """The graph files a network record names: its graph, or a forward's sub-networks."""
+    return [network["file"]] if "file" in network else list(network["graphs"].values())
 
 
 def _artifacts(stage: dict[str, Any]) -> set[str]:
