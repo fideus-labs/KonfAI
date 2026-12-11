@@ -1098,6 +1098,7 @@ def journal_run(
     named by its signature."""
 
     from .app import KonfAIApp
+    from .ensemble import group_of
 
     cases = [list(case) for case in zip(*units, strict=True)]
     names = KonfAIApp._case_names(len(cases))
@@ -1134,11 +1135,12 @@ def journal_run(
                 else found[name]
                 or sorted(path for root in roots for path in root.glob(f"**/{name}.*") if path.is_file())
             )
-            outputs = {
-                volume.name.split(".")[0]: {"path": _journaled(volume, output), **_signature(volume)}
-                for volume in volumes
+            outputs = {  # seg.v1.mha is seg.v1's, not seg's
+                group_of(volume): {"path": _journaled(volume, output), **_signature(volume)} for volume in volumes
             }
             data = {"cause": taken["id"], "records": kept, "outputs": outputs}
+            if name in set_aside:  # not a run that delivered nothing: a replay that does is no match for it
+                data["error"] = "The run set this case aside: its inputs could not be read."
             journal.write(event("Prediction", "add", f"{taken['path']}/predictions/{uuid7()}", data))
             for image in images:
                 journal.write(event("Image", "remove", f"/images/{image}", {}))

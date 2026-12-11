@@ -264,11 +264,15 @@ def test_a_batch_journal_holds_the_run_s_folders_alone_and_no_set_aside_case_s_p
     for folder in ("Zold", "Run/Dataset"):
         (out / folder / "P000").mkdir(parents=True)
         sitk.WriteImage(sitk.Image([4, 4, 4], sitk.sitkUInt8), str(out / folder / "P000" / "sCT.mha"))
+    sitk.WriteImage(sitk.Image([4, 4, 4], sitk.sitkUInt8), str(out / "Run/Dataset/P000/sCT.v1.mha"))
     units = [[tmp_path / "a.mha", tmp_path / "b.mha"], [tmp_path / "a.fcsv", tmp_path / "b.fcsv"]]
     journal_run(out, {"app": {"app": "fake"}}, units, [], {"P001"}, [out / "Run" / "Dataset"])
     journal = read_journal(out / JOURNAL)
     assert journal[3]["data"]["outputs"]["sCT"]["path"] == "Run/Dataset/P000/sCT.mha"
+    assert journal[3]["data"]["outputs"]["sCT.v1"]["path"] == "Run/Dataset/P000/sCT.v1.mha"  # a group of its own
     assert journal[6]["data"]["inputs"][1] == {"file": str(tmp_path / "b.fcsv")}
+    # the case set aside was refused, not run to nothing
+    assert "error" not in journal[3]["data"] and "set this case aside" in journal[7]["data"]["error"]
     # a config that writes outside the output: the journal names the file whole
     (tmp_path / "elsewhere" / "P000").mkdir(parents=True)
     sitk.WriteImage(sitk.Image([4, 4, 4], sitk.sitkUInt8), str(tmp_path / "elsewhere" / "P000" / "sCT.mha"))
