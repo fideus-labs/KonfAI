@@ -63,7 +63,7 @@ def stack_file(form: str) -> str:
     return f"{STACK}{form if holds_stack(token) else '.mha'}"
 
 
-def _token(path: Path) -> str:
+def token_of(path: Path) -> str:
     """The format token a member file is read and written through: its own form (``nii.gz``, ``mha``), a store's
     or a transform file's backend."""
     from .app import KonfAIApp
@@ -86,7 +86,7 @@ def is_stack(path: Path) -> bool:
 
 def _entry(path: Path, token: str | None = None) -> tuple[Dataset, str, str]:
     """``path`` (``<root>/<case>/<group>.<ext>``) as the dataset that holds it, its group and its case."""
-    return Dataset(str(path.parent.parent), token or _token(path)), group_of(path), path.parent.name
+    return Dataset(str(path.parent.parent), token or token_of(path)), group_of(path), path.parent.name
 
 
 def _geometry(header: Attribute) -> np.ndarray | None:
@@ -268,7 +268,7 @@ def infer_references(
             first_output = runs[0][2][key][0]
             target = output / folder / case / f"{name}{storage_form(first_output)}"
             stack = output / folder / case / stack_file(storage_form(first_output)) if uncertainty else None
-            counts = combine([found[key][1] for _, _, found in runs], operator, target, _token(first_output), stack)
+            counts = combine([found[key][1] for _, _, found in runs], operator, target, token_of(first_output), stack)
             if not names:
                 names = [
                     reference if count == 1 else f"{reference} [{member + 1}/{count}]"

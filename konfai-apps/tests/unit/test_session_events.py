@@ -892,8 +892,8 @@ def test_a_session_reads_a_transform_file_as_infer_stages_it(tmp_path: Path) -> 
 def test_a_session_s_write_names_its_own_file_and_publishes_before_another_prediction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``write``: the file of its group, never ``seg.v1.mha`` beside it, whatever order the folder lists them in;
-    and the case written and hashed before the session takes another prediction."""
+    """``write``: the file of its group in its format, never ``seg.v1.mha`` or ``seg.nii.gz`` beside it, whatever
+    order the folder lists them in; and the case written and hashed before the session takes another prediction."""
     import threading
     import types
 
@@ -912,6 +912,7 @@ def test_a_session_s_write_names_its_own_file_and_publishes_before_another_predi
     monkeypatch.setattr(Path, "glob", lambda self, pattern, **kw: sorted(glob(self, pattern, **kw), reverse=True))
     (tmp_path / "Out" / "c").mkdir(parents=True)
     (tmp_path / "Out" / "c" / "seg.v1.mha").write_bytes(b"an older one")
+    sitk.WriteImage(sitk.Image([4, 3, 2], sitk.sitkUInt8), str(tmp_path / "Out" / "c" / "seg.nii.gz"))  # another run's
     assert session.write({"c": []}, Path("."))["c"]["seg"][0] == tmp_path / "Out" / "c" / "seg.mha"
 
     inside, go, write = threading.Event(), threading.Event(), Dataset.write

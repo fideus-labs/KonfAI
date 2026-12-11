@@ -1094,7 +1094,7 @@ class AppSession:
         (:func:`konfai_apps.interactive.content_hash`)."""
         from konfai.utils.dataset import Dataset
 
-        from .ensemble import group_of
+        from .ensemble import group_of, token_of
         from .interactive import content_hash
 
         self._dense("write")
@@ -1107,13 +1107,13 @@ class AppSession:
                     root, file_format = self._written[group]
                     dataset = Dataset(str(Path(output) / root), file_format)
                     dataset.write(group, case, values, attributes)
-                    # <case>/<group>.<ext>, a DICOM <case>/<group>/, an h5 <case>.h5, one store; named whole, so that
-                    # seg.v1.mha beside it is not seg's
-                    base = Path(output) / root
+                    # <case>/<group>.<ext>, a DICOM <case>/<group>/, an h5 <case>.h5, one store; in the format
+                    # written: neither seg.v1.mha nor seg.nii.gz for seg.mha
+                    base, token = Path(output) / root, file_format.split("@")[0]
                     found = [
-                        *(file for file in (base / case).glob(f"{group}.*") if group_of(file) == group),
+                        *(f for f in (base / case).glob(f"{group}.*") if (group_of(f), token_of(f)) == (group, token)),
                         base / case / group,
-                        *(file for file in base.glob(f"{case}.*") if group_of(file) == case),
+                        *(f for f in base.glob(f"{case}.*") if (group_of(f), token_of(f)) == (case, token)),
                     ]
                     path = next((file for file in found if file.exists()), dataset.path_on_disk)
                     written.setdefault(case, {})[group] = (path, content_hash(values, attributes))
