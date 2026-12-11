@@ -35,7 +35,7 @@ from konfai.data.data_manager.order import PatchReadOrder
 from konfai.data.materialize import CaseMaterializer
 from konfai.data.patching import DatasetManager
 from konfai.data.patching.manager import STATISTIC_AFTER_A_VALUE_CHANGE
-from konfai.utils.budget import per_rank_budget_bytes
+from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import CaseReadError, KonfAIError
 from konfai.utils.runtime import (
@@ -409,8 +409,9 @@ class DatasetIter(data.Dataset):
                 self.data_augmentations_list,
                 load_augmentations=self.apply_augmentations and not self.inline_augmentations,
             )
-        except KonfAIError as e:
-            # A designed refusal keeps its class, as on the streamed route: the caller catches KonfAIError.
+        except (KonfAIError, MemoryError) as e:
+            # A designed refusal keeps its class, as on the streamed route: the caller catches KonfAIError. So does a
+            # failed allocation, which a loader worker's process boundary would otherwise leave as plain text.
             e.add_note(f"While loading case '{item.name}' (group_src={group_src}, group_dest={group_dest}).")
             raise
         except Exception as e:
@@ -529,6 +530,8 @@ class DatasetIter(data.Dataset):
     def _set_aside(self, case: int, error: BaseException) -> bool:
         """Record ``case`` as unreadable when ``error`` is a read error of one of its entries and this
         loader makes one pass: whether it did. Anything else is the caller's to raise."""
+        if host_out_of_memory(error):  # a read that fails only under the host's budget is the budget's failure
+            return False
         cause: BaseException | None = error
         while cause is not None and not isinstance(cause, CaseReadError):
             cause = cause.__cause__

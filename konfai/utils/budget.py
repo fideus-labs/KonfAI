@@ -251,6 +251,9 @@ def clear_resident_floor() -> None:
 #: mapped when it was set (:func:`host_limit_beside_files`); ``None`` outside one. Moved under ``_host_lock``.
 _host_limits: tuple[int, int, int] | None = None
 _host_lock = threading.Lock()
+#: The limit :func:`host_memory_limit` replaced, published while it holds one: a process started under the limit (a
+#: loader worker spawned rather than forked) inherits the limit and not ``_host_limits`` (:func:`_limits`).
+_REPLACED_LIMIT = "KONFAI_HOST_REPLACED_DATA_LIMIT"
 
 
 @contextmanager
@@ -278,26 +281,52 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
     files = _file_mapped_bytes()
     _set_data_limit(limit)
     _host_limits = (limit, soft, limit - files)
+    replaced = os.environ.get(_REPLACED_LIMIT)
+    os.environ[_REPLACED_LIMIT] = str(soft)
     try:
         yield
     finally:
         _set_data_limit(soft)
         _host_limits = None
+        if replaced is None:
+            os.environ.pop(_REPLACED_LIMIT, None)
+        else:
+            os.environ[_REPLACED_LIMIT] = replaced
+
+
+def _limits() -> tuple[int, int, int] | None:
+    """The limits :func:`host_memory_limit` holds on this process. A process started under them inherits the data
+    limit but not this module's state: it holds the limit it runs under as its own, below the one replaced."""
+    global _host_limits
+    replaced = os.environ.get(_REPLACED_LIMIT)
+    if _host_limits is None and replaced is not None:
+        import resource
+
+        limit, soft = resource.getrlimit(resource.RLIMIT_DATA)[0], int(replaced)
+        if limit != resource.RLIM_INFINITY and (soft == resource.RLIM_INFINITY or limit < soft):
+            _host_limits = (limit, soft, limit - _file_mapped_bytes())
+    return _host_limits
 
 
 def host_limited() -> int | None:
     """The data limit :func:`host_memory_limit` holds on this process, ``None`` outside one."""
-    return None if _host_limits is None else _host_limits[0]
+    limits = _limits()
+    return None if limits is None else limits[0]
 
 
 def host_out_of_memory(error: BaseException) -> bool:
-    """Whether ``error`` is a host allocation that failed: Python's and NumPy's ``MemoryError``, or a native library's
-    error saying so (torch's CPU allocator, ITK's, a ``std::bad_alloc``)."""
-    lower = str(error).lower()
-    return isinstance(error, MemoryError) or (
-        isinstance(error, RuntimeError)
-        and any(sign in lower for sign in ("can't allocate memory", "failed to allocate memory", "std::bad_alloc"))
-    )
+    """Whether ``error``, or an error it was raised from, is a host allocation that failed: Python's and NumPy's
+    ``MemoryError``, or a native library's error saying so (torch's CPU allocator, ITK's, a ``std::bad_alloc``)."""
+    cause: BaseException | None = error
+    while cause is not None:
+        lower = str(cause).lower()
+        if isinstance(cause, MemoryError) or (
+            isinstance(cause, RuntimeError)
+            and any(sign in lower for sign in ("can't allocate memory", "failed to allocate memory", "std::bad_alloc"))
+        ):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 @contextmanager
@@ -306,11 +335,12 @@ def host_limit_lifted(to_free: bool = False) -> Iterator[None]:
     inherits it, and a nested app sizes itself on what the machine has free, not on this rank's budget. With
     ``to_free``, raised only to what the machine has free (:func:`available_memory_bytes`): what runs then fails
     past it where the kernel would kill the process."""
-    if _host_limits is None:
+    limits = _limits()
+    if limits is None:
         yield
         return
     with _host_lock:
-        limit, soft, _ = _host_limits
+        limit, soft, _ = _host_limits or limits
         raised = soft
         if to_free:
             raised = max(limit, _under(soft, (_status_bytes("VmData") or 0) + available_memory_bytes()[0]))
@@ -327,11 +357,12 @@ def host_limit_beside_files(file_bytes: int) -> Iterator[None]:
     limit :func:`host_memory_limit` holds, not in it: their pages are the file's, read on demand. The limit makes room
     for them while the block maps them, then stands at the budget plus what files map then
     (:func:`rebase_host_limit`)."""
-    if _host_limits is None:
+    limits = _limits()
+    if limits is None:
         yield
         return
     with _host_lock:
-        limit, soft, base = _host_limits
+        limit, soft, base = _host_limits or limits
         _set_data_limit(_under(soft, limit + file_bytes))
         try:
             yield
@@ -343,10 +374,11 @@ def rebase_host_limit() -> None:
     """Hold the limit :func:`host_memory_limit` sets at the budget plus what files map now, so that a checkpoint
     unmapped since :func:`host_limit_beside_files` mapped it is no longer counted. Skipped while another thread
     moves the limit."""
-    if _host_limits is None or not _host_lock.acquire(blocking=False):
+    limits = _limits()
+    if limits is None or not _host_lock.acquire(blocking=False):
         return
     try:
-        _rebase(*_host_limits)
+        _rebase(*(_host_limits or limits))
     finally:
         _host_lock.release()
 

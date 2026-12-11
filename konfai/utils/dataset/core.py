@@ -546,9 +546,15 @@ class Dataset:
         except CaseReadError as error:
             if host_limited() is None:
                 raise
-            with host_limit_lifted(to_free=True):
-                self._read_entry(groups, name, action)
-            raise MemoryError(f"The '{groups}' entry of case '{name}' reads only past the host's budget") from error
+            failed = error
+        # Read again once the failed read is gone: its tracebacks' frames hold what it allocated.
+        cause: BaseException | None = failed
+        while cause is not None:
+            cause.__traceback__ = None
+            cause = cause.__cause__ or cause.__context__
+        with host_limit_lifted(to_free=True):
+            self._read_entry(groups, name, action)
+        raise MemoryError(f"The '{groups}' entry of case '{name}' reads only past the host's budget") from failed
 
     def _read_entry(self, groups: str, name: str, action: Callable[[_AbstractFile, str, str], _T]) -> _T:
         """Run ``action`` on the open file holding ``(groups, name)``.

@@ -1784,6 +1784,25 @@ def test_a_one_pass_loader_sets_aside_a_read_error_and_nothing_else() -> None:
     assert not loader._set_aside(3, wrapped(MemoryError()))
     assert not loader._set_aside(4, torch.cuda.OutOfMemoryError())
     assert not _set_aside_by(single_pass=False)._set_aside(1, read)
+    # An entry that reads once the host's limit is raised is the budget's failure, raised from its first read's error.
+    try:
+        raise MemoryError("The 'CT' entry of case 'case5' reads only past the host's budget") from read
+    except MemoryError as budget:
+        assert not loader._set_aside(5, wrapped(budget))
+    assert set(loader._unreadable) == {1}
+
+
+def test_a_failed_allocation_keeps_its_class_through_a_case_s_load() -> None:
+    # Out of a loader worker only an error's class and text survive, and the rank refuses an allocation by its class.
+    def no_room(*_args, **_kwargs) -> None:
+        raise MemoryError("no room")
+
+    loader = object.__new__(DatasetIter)
+    loader.data = {"CT": [SimpleNamespace(load=no_room, name="case0")]}
+    loader.groups_src = {"CT": {"CT": SimpleNamespace(transforms=[])}}
+    loader.data_augmentations_list, loader.apply_augmentations, loader.inline_augmentations = [], False, False
+    with pytest.raises(MemoryError, match="no room"):
+        loader.load_data("CT", "CT", 0)
 
 
 def test_one_pass_loaders_mark_their_samples_as_cache_free() -> None:

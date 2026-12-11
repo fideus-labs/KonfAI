@@ -1425,6 +1425,21 @@ def test_a_rank_on_the_host_past_its_budget_is_refused_by_name_not_killed(monkey
     assert not device_signals_oom(None)
 
 
+def test_a_host_allocation_that_failed_is_one_through_the_errors_raised_from_it() -> None:
+    # A loader wraps what failed in a case's load: the rank is refused by name all the same, and nothing else is.
+    from konfai.utils.budget import host_out_of_memory
+
+    def wrapped(error: BaseException) -> RuntimeError:
+        try:
+            raise RuntimeError("Error while loading data") from error
+        except RuntimeError as outer:
+            return outer
+
+    assert host_out_of_memory(wrapped(MemoryError("The 'CT' entry of case 'c' reads only past the host's budget")))
+    assert host_out_of_memory(wrapped(RuntimeError("DefaultCPUAllocator: can't allocate memory")))
+    assert not host_out_of_memory(wrapped(ValueError("a stage's bug")))
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
 def test_a_checkpoint_mapped_under_the_host_limit_is_not_charged_to_it(tmp_path) -> None:
     """A checkpoint mapped on demand (an optimizer's state beside the weights) is the file's, not the budget's: it
