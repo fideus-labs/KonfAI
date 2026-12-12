@@ -15,6 +15,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import numpy as np
 import pytest
 import torch
 from konfai.data.transform import MergeLabels, Sum
@@ -115,3 +116,15 @@ def test_sum_adds_a_concat_stack_as_any_other_and_drops_its_channel_counts() -> 
     assert Sum(0)("case", stack, attribute).tolist() == [1, 5, 0, 1]
     assert "number_of_channels_per_model" not in attribute
     assert stack.tolist() == [[1, 2, 0, 0], [0, 3, 0, 1]]
+
+
+@pytest.mark.parametrize("fold", [Sum(0), MergeLabels()], ids=["Sum", "MergeLabels"])
+@pytest.mark.parametrize("shape", [(2, 4, 3, 2), (2, 1, 4, 3, 2)], ids=["channels", "concat-stack"])
+def test_a_fold_on_a_case_s_grid_leaves_one_channel(fold: Sum | MergeLabels, shape: tuple[int, ...]) -> None:
+    """Over a volume's channels the fold keeps the axis, one channel, as ``transform_shape`` plans; over a ``Concat``
+    stack it takes the stack's axis away and the channel of its copies stays."""
+    attribute = _attr([3, 4])
+    attribute["Origin"] = np.zeros(3)
+    attribute["Spacing"] = np.ones(3)
+    attribute["Direction"] = np.eye(3).reshape(-1)
+    assert fold("case", torch.ones(shape, dtype=torch.uint8), attribute).shape == (1, 4, 3, 2)

@@ -15,20 +15,21 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""A stage that folds the channel axis away (``Sum(dim=0)``, ``MergeLabels``: five disjoint
-tasks merged) hands back a block of the spatial rank. The whole-volume write reads that as
-a single-channel image; the region write reads it the same way, ships the same bytes and the same
-header, and refuses every rank the header does not name."""
+"""A stage that folds the channel axis (``Sum(dim=0)``, ``MergeLabels``: five disjoint tasks merged) leaves one
+channel. The region write ships the bytes and the header the whole-volume write does, and refuses a block of a rank
+the header does not name."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
+import SimpleITK as sitk
 import torch
+from konfai import api
 from konfai.data import patching
 from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager
-from konfai.data.transform import LocalityKind, MergeLabels, PatchLocality, Save, Sum, Transform
+from konfai.data.transform import LocalityKind, MergeLabels, PatchLocality, Save, Squeeze, Sum, Transform, Write
 from konfai.utils.dataset import Attribute, Dataset
 
 #: One case, five models, disjoint label ranges: what a ``combine: Concat`` ensemble hands the fold.
@@ -124,3 +125,24 @@ def test_a_block_of_an_unwritable_rank_refuses_and_falls_back(
     whole, _ = Dataset(tmp_path / "whole", "h5").read_data("CT", "CASE_000")
     assert refused.shape == whole.shape
     assert refused.tobytes() == whole.tobytes()
+
+
+@pytest.mark.parametrize(
+    ("after", "size"),
+    [([], (5, 1, 3)), ([Squeeze(1)], (5, 1, 3)), ([Squeeze(2)], (5, 3, 1))],
+    ids=["terminal", "squeeze-an-axis-of-three", "squeeze-the-one-row"],
+)
+def test_a_later_stage_reads_the_channel_a_sum_leaves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: list[Transform], size: tuple[int, ...]
+) -> None:
+    """``Sum(dim=0)`` leaves a one-channel case, so a ``Squeeze`` after it counts the axes it counts on any other."""
+    monkeypatch.chdir(tmp_path)
+    volume = np.arange(30, dtype=np.float32).reshape(3, 1, 5, 2)
+    (tmp_path / "Raw" / "P000").mkdir(parents=True)
+    sitk.WriteImage(sitk.GetImageFromArray(volume, isVector=True), str(tmp_path / "Raw" / "P000" / "CT.mha"))
+    chain = [Sum(dim=0), *after, Write(dataset="./Out:mha")]
+    api.transform("SUM", "./Raw:mha", {"CT": {"CT": chain}}, transforms_dir=tmp_path / "Transforms", quiet=True)
+
+    written = sitk.ReadImage(str(tmp_path / "Out" / "P000" / "CT.mha"))
+    assert (written.GetSize(), written.GetNumberOfComponentsPerPixel()) == (size, 1)
+    assert sitk.GetArrayFromImage(written).ravel().tolist() == volume.sum(axis=-1).ravel().tolist()
