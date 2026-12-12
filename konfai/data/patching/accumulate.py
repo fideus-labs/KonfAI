@@ -41,10 +41,15 @@ class Accumulator:
         batch: bool = True,
         sweep_axis: int = 0,
         placement: Placement = "pad",
+        cuts: list[list[int]] | None = None,
     ) -> None:
         #: The grid's ``Patch.placement``: where a padded patch holds its in-volume voxels (``_inside``), and whether
         #: a floored blend weight applies (``end``).
         self.placement = placement
+        #: Per axis, where each cut of the grid the patches were scaled from starts, repeated where two cuts round to
+        #: one start (a coarse layer of a tiled network): the blend's totals count each cut. The patches' starts when
+        #: None.
+        self._cuts = cuts
         # Which spatial axis the window slides along: the patch grid is emitted with this axis outermost.
         self.sweep_axis = sweep_axis
         self.patch_slices: list[tuple[slice, ...]] = []
@@ -194,7 +199,7 @@ class Accumulator:
                 window = combine.windows_1d[dim]
                 window = window.expand(length) if window.numel() == 1 else window
                 total = torch.zeros(extent)
-                for start in self._positions()[dim]:
+                for start in self._cuts[dim] if self._cuts is not None else self._positions()[dim]:
                     stop = min(start + length, extent)
                     total[start:stop] += window[self._inside(length, stop - start)]
                 windows.append(window)
