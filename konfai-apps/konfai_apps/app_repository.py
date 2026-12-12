@@ -603,8 +603,14 @@ def model_config(data: Any, overrides: list[str]) -> Any:
     """``data`` as those of the ``--set`` ``overrides`` that can set its model's ``classpath`` leave it
     (``<Root>.Model=...``, ``<Root>.Model.classpath=...``), applied in their order to a copy; ``data`` itself when
     none can."""
-    classpath = ["Predictor" if (data or {}).get("Predictor") else "Trainer", "Model", "classpath"]
-    writes = [entry for entry in overrides if 0 < len(keys := _dotted_keys(entry)) and keys == classpath[: len(keys)]]
+    root = "Predictor" if (data or {}).get("Predictor") else "Trainer"
+    return _as_written(data, overrides, [root, "Model", "classpath"])
+
+
+def _as_written(data: Any, overrides: list[str], path: list[str]) -> Any:
+    """``data`` as those of the ``--set`` ``overrides`` that write the key at ``path`` or one of its parents leave it,
+    applied in their order to a copy; ``data`` itself when none does."""
+    writes = [entry for entry in overrides if 0 < len(keys := _dotted_keys(entry)) and keys == path[: len(keys)]]
     if not writes:
         return data
     final = copy.deepcopy(data)
@@ -1244,18 +1250,23 @@ class LocalAppRepository(AppRepositoryInfo):
         with open(inference_file_path, "w") as file:
             yaml.dump(data, file)
 
-    def _set_pass_cost(self, prediction_file: str) -> None:
-        """Hand the prediction's ``Patch`` the peak bytes per voxel ``app.json`` declares for it, in tiles where its
-        ``mode`` is ``tile`` (:func:`pass_cost`), which KonfAI sizes it from when it sets no ``max_voxels``; a value
-        the config sets stays."""
+    def _set_pass_cost(self, prediction_file: str, overrides: list[str] | None = None) -> None:
+        """Hand the prediction's ``Patch`` the peak bytes per voxel ``app.json`` declares for it, in tiles where the
+        ``mode`` the ``--set`` ``overrides`` leave it is ``tile`` (:func:`pass_cost`), which KonfAI sizes it from when
+        it sets no ``max_voxels``; a value the config sets stays, and one an override sets wins, applied after."""
         yaml = YAML()
         with open(prediction_file) as file:
             data = yaml.load(file)
-        patch = ((data.get("Predictor") or {}).get("Dataset") or {}).get("Patch")
+
+        def patch_of(config: Any) -> Any:
+            return ((config.get("Predictor") or {}).get("Dataset") or {}).get("Patch")
+
+        patch = patch_of(data)
         if not isinstance(patch, dict):
             return
+        final = patch_of(_as_written(data, overrides or [], ["Predictor", "Dataset", "Patch", "mode"])) or {}
         with open(self._download("app.json"), encoding="utf-8") as file:
-            costs = pass_cost(json.load(file), patch.get("mode") == "tile")
+            costs = pass_cost(json.load(file), final.get("mode") == "tile")
         if not costs:
             return
         for device, cost in costs.items():
@@ -1911,10 +1922,9 @@ class LocalAppRepository(AppRepositoryInfo):
         # An explicit patch or batch wins; otherwise the app's config decides (``batch_size: 0`` there
         # measures the batch on the GPU).
         self._set_patch_size_and_batch_size(prediction_file, forced_patch_size, forced_batch_size, forced_max_voxels)
-        # After the patch/batch override, so an explicit --set always wins.
+        self._set_pass_cost(prediction_file, config_overrides)
+        # Applied last, after the patch/batch override, so an explicit --set always wins.
         self._apply_config_overrides(prediction_file, config_overrides)
-        # Last: a --set may run the config in tiles, which the costs follow.
-        self._set_pass_cost(prediction_file)
 
         return models_path
 

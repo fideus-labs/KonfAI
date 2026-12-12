@@ -986,10 +986,8 @@ def test_the_tile_pass_runs_the_stages_its_engine_keeps_for_a_tile_whatever_the_
 def test_each_engine_keeps_the_stages_that_read_the_pair_locally() -> None:
     """ConvexAdam's coarse stage, FireANTs' linear one and elastix's linear maps move the pair whole: the global pass
     runs them, a tile the others."""
-    from impact_reg_konfai.models import convexadam, elastix, fireants
+    from impact_reg_konfai.models import elastix, fireants
 
-    assert convexadam.tile_pass({}, str) == ['stages=["fine"]', "moments_init=none"]
-    assert convexadam.tile_pass({"stages": ["coarse"]}, str) is None
     assert fireants.tile_pass({}, str) == ["linear_method=none"]
     assert fireants.tile_pass({"deformable_method": "none"}, str) is None
     maps = {"Rigid.txt": '(Transform "EulerTransform")', "BSpline.txt": '(Transform "BSplineTransform")'}
@@ -998,6 +996,17 @@ def test_each_engine_keeps_the_stages_that_read_the_pair_locally() -> None:
         "moments_init=cof",
     ]
     assert elastix.tile_pass({"parameter_maps": ["Rigid.txt"]}, maps.get) is None
+
+
+def test_a_convexadam_tile_runs_the_fine_stage_with_its_own_models() -> None:
+    """The coarse stage leaves the tile pass, and its entry of ``levels`` with it."""
+    pytest.importorskip("itk")
+    from impact_reg_konfai.models import convexadam
+
+    assert convexadam.tile_pass({}, str) == ['stages=["fine"]', "moments_init=none"]
+    assert convexadam.tile_pass({"stages": ["coarse"]}, str) is None
+    levels = {"0": {"models": {"0": {"ref": "coarse.pt"}}}, "1": {"models": {"0": {"ref": "fine.pt"}}}}
+    assert convexadam.tile_pass({"levels": levels}, str)[2] == f"levels={json.dumps({'0': levels['1']})}"
 
 
 def test_set_reaches_a_field_of_a_feature_model_the_preset_does_not_write() -> None:
