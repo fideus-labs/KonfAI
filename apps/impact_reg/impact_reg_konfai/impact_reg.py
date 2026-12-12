@@ -59,6 +59,7 @@ from konfai.utils.dataset import (
     Dataset,
     entry_files,
     is_staging_entry,
+    link_entry,
     read_landmarks,
     staged_entry,
     transfer_entry,
@@ -866,7 +867,7 @@ def _stage_group(base: Path, group: str, entries: dict[str, Path]) -> str:
             stale.unlink() if stale.is_symlink() or stale.is_file() else shutil.rmtree(stale)
         # A copy where symlinks are refused (Windows without Developer Mode raises WinError 1314); lower case:
         # konfai probes an entry under its lower-case extension.
-        KonfAIApp.link_entry(source.resolve(), case_dir / (group + suffixes.lower()))
+        link_entry(source.resolve(), case_dir / (group + suffixes.lower()))
     return f"{root}:{_backend(next(iter(entries.values())))}"
 
 

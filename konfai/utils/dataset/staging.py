@@ -107,8 +107,13 @@ def _pixel_reference(path: Path) -> Path | None:
         from konfai.utils.dataset.raw_block import _mha_header  # raw_block builds on this module
 
         fields = _mha_header(str(path))
-        data = fields[0].get("ElementDataFile") if fields else None
-        return None if data is None or data == "LOCAL" else Path(data)
+        if fields is None:
+            raise DatasetManagerError(
+                f"'{path}' names no pixel file in the first 64 KiB of its header.",
+                "Convert it to .mha or .nii.gz, which hold their pixels in the same file.",
+            )
+        data = fields[0]["ElementDataFile"]
+        return None if data == "LOCAL" else Path(data)
     return None
 
 
@@ -162,7 +167,7 @@ def symlink(src: Path, dst: Path) -> None:
             dst.unlink()
     dst.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.symlink(src, dst, target_is_directory=src.is_dir())
+        os.symlink(src.absolute(), dst, target_is_directory=src.is_dir())  # a link resolves from its own folder
     except OSError:
         if src.is_dir():
             shutil.copytree(src, dst, copy_function=_link_or_copy)
@@ -176,7 +181,9 @@ def link_entry(src: Path, dst: Path) -> None:
     (header, _), *companions = entry_links(Path(src), Path(dst))
     symlink(header, Path(dst))
     for part, companion in companions:
-        if companion.exists() and companion.resolve() != part.resolve():
+        if companion.exists():
+            if companion.resolve() == part.resolve():
+                continue  # already read there: the pixels themselves, or a link to them
             raise DatasetManagerError(
                 f"'{src}' and another input of its case both keep their pixels at '{companion.name}'.",
                 "Convert one of them to .mha or .nii.gz, which hold their pixels in the same file.",
@@ -223,7 +230,7 @@ def transfer_entry(src: Path, dest: Path, move: bool = False) -> None:
     transfer(pixels, own)
     header = src.read_text("latin-1")
     dest.write_text(
-        re.sub(r"(?m)^(ElementDataFile\s*=\s*).*$", lambda match: match.group(1) + own.name, header), "latin-1"
+        re.sub(r"(?m)^([ \t]*ElementDataFile\s*=\s*).*$", lambda match: match.group(1) + own.name, header), "latin-1"
     )
     if move:
         src.unlink()

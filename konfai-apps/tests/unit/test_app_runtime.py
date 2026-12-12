@@ -327,7 +327,7 @@ def test_a_refused_symlink_shares_the_inputs_data_instead_of_copying_it(
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
 
     app._write_inputs_to_dataset([[volume]])
-    app_module.KonfAIApp.symlink(cohort, tmp_path / "staged")
+    app_module.symlink(cohort, tmp_path / "staged")
 
     assert (tmp_path / "Dataset" / "P000" / "Volume_0.mha").samefile(volume)
     assert not (tmp_path / "staged").is_symlink()
@@ -353,7 +353,7 @@ def test_an_input_that_cannot_be_linked_either_is_copied(
     volume.write_bytes(b"volume")
     staged = tmp_path / "Dataset" / "P000" / "Volume_0.mha"
 
-    app_module.KonfAIApp.symlink(volume, staged)
+    app_module.symlink(volume, staged)
 
     assert staged.read_bytes() == b"volume"
     assert not staged.samefile(volume)

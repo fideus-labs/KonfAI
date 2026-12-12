@@ -2211,3 +2211,58 @@ def test_a_metaimage_entry_keeps_its_pixels_through_its_transfers_and_an_interru
     for name in ("a.mhd", "b.mhd"):
         image = sitk.ReadImage(str(tmp_path / name))
         assert image.GetSpacing() == (1.0, 1.0, 1.0) and sitk.GetArrayFromImage(image).max() == 1.0
+
+
+def _detached_header(folder: Path, name: str, pixels: str, header: str = "ElementDataFile = {}\n") -> Path:
+    """A .mhd ``name`` in ``folder`` whose ``header`` names the pixel file ``pixels`` beside it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / pixels).write_bytes(b"pixels")
+    (folder / name).write_text(header.format(pixels), "latin-1")
+    return folder / name
+
+
+def test_a_link_beside_its_source_keeps_the_pixels_it_reads(tmp_path: Path) -> None:
+    """Linked in its own folder, a .mhd reads its .raw where it already lies: nothing replaces the pixels."""
+    from konfai.utils.dataset import entry_files, link_entry
+
+    source = _detached_header(tmp_path, "a.mhd", "a.raw")
+    link_entry(source, tmp_path / "b.mhd")
+
+    assert entry_files(tmp_path / "b.mhd")[1].read_bytes() == b"pixels"
+
+
+def test_a_link_from_a_relative_source_reads_from_its_own_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source named from the working directory is read from the folder its link lies in."""
+    from konfai.utils.dataset import entry_files, link_entry
+
+    _detached_header(tmp_path / "data", "a.mhd", "a.raw")
+    monkeypatch.chdir(tmp_path)
+    link_entry(Path("data/a.mhd"), tmp_path / "case" / "a.mhd")
+
+    assert [part.read_bytes() for part in entry_files(tmp_path / "case" / "a.mhd")] == [
+        b"ElementDataFile = a.raw\n",
+        b"pixels",
+    ]
+
+
+def test_a_transfer_renames_the_pixels_an_indented_header_line_names(tmp_path: Path) -> None:
+    """MetaIO reads a field past its indentation, so the header written at the destination names the pixels' own
+    name there."""
+    from konfai.utils.dataset import entry_files, transfer_entry
+
+    source = _detached_header(tmp_path / "src", "a.mhd", "a.raw", "NDims = 3\n  ElementDataFile = {}\n")
+    transfer_entry(source, tmp_path / "b.mhd")
+
+    assert entry_files(tmp_path / "b.mhd")[1].read_bytes() == b"pixels"
+
+
+def test_a_header_naming_its_pixels_past_the_probe_is_refused(tmp_path: Path) -> None:
+    """A header whose ElementDataFile lies beyond the bytes read is refused, not carried without its pixels."""
+    from konfai.utils.dataset import transfer_entry
+
+    source = _detached_header(tmp_path, "a.mhd", "a.raw", f"Comment = {'x' * (1 << 16)}\nElementDataFile = {{}}\n")
+
+    with pytest.raises(DatasetManagerError, match="64 KiB"):
+        transfer_entry(source, tmp_path / "b.mhd")
