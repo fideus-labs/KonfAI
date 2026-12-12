@@ -565,6 +565,45 @@ def test_a_checkpoint_of_another_architecture_is_refused_by_name() -> None:
     assert "Predictor.Model._WidthNet" in str(refused.value)
 
 
+class _ScaleNet(Network):
+    """One 1x1 convolution: a member's output is its weight times its input."""
+
+    def __init__(self) -> None:
+        super().__init__(in_channels=1, dim=2)
+        self.add_module("Conv", torch.nn.Conv2d(1, 1, 1, bias=False))
+
+    def forward(self, batch_sample, output_layers=[]):  # type: ignore[override]
+        return [("out", self["Conv"](next(iter(batch_sample.values()))))]
+
+
+@pytest.mark.parametrize(("combine", "scale"), [("Sum", 3.0), ("Mean", 1.5)])
+def test_an_ensemble_sums_its_models_under_sum_and_averages_them_under_mean(
+    combine: str, scale: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``combine: Sum`` took the ensemble forward's Mean path, a ``Sum`` being a ``Mean``, and averaged the models.
+    Both add each model's output into one running total, never holding the outputs to fold them at once."""
+    from konfai.data import reduction
+    from konfai.predictor import ModelComposite
+
+    def gathered(self: reduction.Reduction, tensors: list[torch.Tensor]) -> torch.Tensor:
+        raise AssertionError(f"the ensemble held {len(tensors)} outputs to fold them")
+
+    monkeypatch.setattr(getattr(reduction, combine), "__call__", gathered)
+
+    def member(weight: float) -> dict:
+        net = _ScaleNet()
+        with torch.no_grad():
+            net["Conv"].weight.fill_(weight)
+        return {"Model": net.network_states()}
+
+    composite = ModelComposite(_ScaleNet(), getattr(reduction, combine)())
+    composite.load([member(1.0), member(2.0)])
+    image = torch.arange(4.0).reshape(1, 1, 2, 2)
+    [(_, channels, folded)] = composite({"input": image}, ["out"])
+    assert channels == [1, 1]
+    assert torch.equal(folded.float(), scale * image)
+
+
 @pytest.mark.parametrize("same_as_group", ["CT", "a:b:c"])
 def test_same_as_group_names_a_source_and_a_destination_group(same_as_group: str) -> None:
     """``same_as_group`` is ``<group_src>:<group_dest>``: the default was ``default`` and failed on an
