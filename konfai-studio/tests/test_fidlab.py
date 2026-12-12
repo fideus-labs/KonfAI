@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -95,6 +96,7 @@ def test_an_experiment_is_read_as_its_folder_records_it(lab: Path) -> None:
         assert client.get("/api/fidlab/experiment", params={"name": outside}).status_code == 404
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake fabro is a shell script")
 def test_a_run_goes_through_fabro_and_never_approves_its_own_gates(lab: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fabro = lab / "fabro"
     fabro.write_text('#!/bin/sh\n[ "$1" = run ] || exit 3\nprintf "%s\\n" "$@" > "$PWD/argv"\necho 01RUN\n')
