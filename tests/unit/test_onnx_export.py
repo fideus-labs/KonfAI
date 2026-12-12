@@ -605,6 +605,27 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     assert receptive_fields(model, shape=[1, 1, 20]) == {"y": None}
 
 
+def test_a_mean_over_the_case_the_consumer_hands_the_graph_reads_nothing_of_x():
+    # MIND's bound: a local variance clamped by its mean over the case, which a run in blocks measures first.
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", ["x", "w"], ["local"], pads=[1, 1]),
+            helper.make_node("ReduceMean", ["local"], ["mean"], keepdims=0),
+            helper.make_node("Div", ["local", "mean"], ["y"]),
+        ],
+        "bound",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, 20])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.ones((1, 1, 3), np.float32), "w")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert receptive_fields(model) == {"y": None}
+    assert receptive_fields(model, handed=["mean"]) == {"y": [3]}
+
+
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):
     # A graph that fails its check is never written over the bundle's: the manifest beside it still names a graph
     # that passed.

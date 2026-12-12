@@ -191,7 +191,9 @@ layer gets `None` when it reads the whole of `x` (a reduction over a spatial
 axis, attention) or depends on an operator that the analysis does not follow.
 A graph from an older exporter may compute a crop from `x`'s shape. Pass
 `shape=[1, C, *spatial]` to evaluate those crops on a zero input of that
-shape.
+shape. A statistic of the whole case that the consumer measures and hands the
+graph, as it does an instance normalization's (a mean over the case), reads
+nothing of `x`: pass the tensors it replaces as `handed`.
 
 ## What the compiler warns about
 

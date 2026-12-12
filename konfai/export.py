@@ -30,7 +30,7 @@ import math
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
@@ -1191,18 +1191,22 @@ _POINTWISE = {
 }  # fmt: skip
 
 
-def receptive_fields(model: Any, shape: Sequence[int] | None = None) -> dict[str, list[int] | None]:
+def receptive_fields(
+    model: Any, shape: Sequence[int] | None = None, handed: Collection[str] = ()
+) -> dict[str, list[int] | None]:
     """The receptive field of each output of ``model`` (an ONNX graph, or its path) on its input ``x``
     ``[N, C, *spatial]``, followed through the graph's kernels, strides, pads, crops and resamplings: per spatial axis
     ``2 h + 1``, ``h`` the farthest a value at index ``o`` of a layer at stride ``S`` reads from ``o * S``, over every
     phase of its upsamplings. A consumer computing a layer on a block of ``x`` reads ``h`` voxels around it. An
     ``InstanceNormalization`` counts as pointwise: its statistics are the consumer's, measured on the whole case (the
-    graph's norms). The field is that of a value away from ``x``'s borders: a block reaching a border is padded there
-    by the graph as the case is. None: the output reads the whole of ``x`` (a reduction over a spatial axis,
-    attention, a value of one voxel broadcast along the axis it reads, a subgraph reading it), or goes through an
-    operator this does not follow. A crop or a pad computed from ``x``'s shape is evaluated on a zero ``x`` of
-    ``shape``; without one, what follows it is None. The extents a broadcast is checked on are shape inference's, on
-    ``x`` of ``shape`` when given: one it cannot give counts as more than a voxel."""
+    graph's norms). A tensor ``handed`` names, which the consumer measures on the whole case and hands the graph as it
+    does those statistics (a mean over the case), reads nothing of ``x``. The field is that of a value away from
+    ``x``'s borders: a block reaching a border is padded there by the graph as the case is. None: the output reads the
+    whole of ``x`` (a reduction over a spatial axis, attention, a value of one voxel broadcast along the axis it reads,
+    a subgraph reading it), or goes through an operator this does not follow. A crop or a pad computed from ``x``'s
+    shape is evaluated on a zero ``x`` of ``shape``; without one, what follows it is None. The extents a broadcast is
+    checked on are shape inference's, on ``x`` of ``shape`` when given: one it cannot give counts as more than a
+    voxel."""
     import onnx
     from onnx import numpy_helper
 
@@ -1237,12 +1241,13 @@ def receptive_fields(model: Any, shape: Sequence[int] | None = None) -> dict[str
         reached = set(sources)
         for node in graph.node:
             if node.op_type not in ("Shape", "Size") and reached.intersection(_read(node)):
-                reached.update(node.output)
+                reached.update(set(node.output) - given)
         return reached
 
     # ponytail: a Shape of a tensor another input's values size counts as x's shape; an operator table of the inputs
     # that set a shape if a graph ever does that.
-    valued, others = reach({x}), reach({v.name for v in graph.input if v.name not in dims} - {x})
+    given = set(handed)
+    valued, others = reach({x}), reach({v.name for v in graph.input if v.name not in dims} - {x} | given)
     computed = {  # the parameters of x's operators computed from its shape alone (a crop's start)
         name
         for node in graph.node
@@ -1254,7 +1259,7 @@ def receptive_fields(model: Any, shape: Sequence[int] | None = None) -> dict[str
         full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
         values |= _evaluated(full, inferred, x, computed, shape)
     opset = next((o.version for o in proto.opset_import if o.domain in ("", "ai.onnx")), 1)
-    return _fields(graph, x, shapes, dims, values, opset)
+    return _fields(graph, x, shapes, dims, values, opset, given)
 
 
 def _read(node: Any) -> list[str]:
@@ -1270,6 +1275,7 @@ def _fields(
     dims: dict[str, list[int]],
     values: dict[str, np.ndarray],
     opset: int,
+    handed: set[str],
 ) -> dict[str, list[int] | None]:
     """:func:`receptive_fields` with the parameters ``values`` holds."""
     rank = len(shapes[x])
@@ -1278,7 +1284,7 @@ def _fields(
         read = [state.get(name) for name in _read(node)]
         if any(s is not None for s in read):  # a subgraph reading x is followed no further
             out = _WHOLE if len(read) > len(node.input) else _reached(node, read, values.get, shapes.get, dims, opset)
-            state.update(dict.fromkeys(node.output, out))
+            state.update(dict.fromkeys(set(node.output) - handed, out))
     fields: dict[str, list[int] | None] = {}
     for output in graph.output:
         s = state.get(output.name)
