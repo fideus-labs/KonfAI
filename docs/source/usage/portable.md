@@ -161,14 +161,16 @@ prepare, multiples = compile_layers("Prediction.yml", "fold_0.safetensors", "lay
 
 The graph takes `x` `[1, C, *spatial]`, its spatial axes free in multiples of
 the network's downsampling factor (`multiples`), and `stats`, the
-`[min, max, mean, std]` of `x`. It keeps KonfAI's order: `prepare` lists the steps
+`[min, max, mean, std]` of `x`, its std the population's as KonfAI measures a
+case. It keeps KonfAI's order: `prepare` lists the steps
 of the input chain the consumer runs on the case first, in order, and the graph
 runs the tail of clips, standardizations and normalizations after them, the first
-of which may read `stats`. A patch that reads neighbouring slices as channels
-(`extend_slice`) takes a 3-D `x`: the graph stacks each slice's neighbours,
-reflected past the first and the last slice, and returns each layer at every
-slice. Each output is checked against torch on other sizes, by its relative
-distance, and a label map past an `ArgMax` by the share of voxels it differs at.
+of which may read `stats`. A 2-D network that reads a volume's slices (a patch
+of one slice, with its `extend_slice` neighbours as more channels) takes the
+case, a 3-D `x`: the graph stacks each slice's neighbours, reflected past the
+first and the last slice, and returns each layer at every slice. Each output is
+checked against torch on other sizes, by its relative distance, and an
+`ArgMax`'s labels by the share of voxels they differ at.
 
 ## What the compiler warns about
 

@@ -374,7 +374,7 @@ def test_layers_export_as_one_graph_named_by_them_after_the_steps_konfai_runs_be
     assert [i.name for i in graph.input] == ["x", "stats"]
     assert [o.name for o in graph.output] == ["stem", "down", "tail"]
     x = torch.randn(1, 1, 6, 10, 12) * 100 + 40  # another size, in the network's multiples
-    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
+    stats = torch.stack([x.min(), x.max(), x.mean(), x.std(correction=0)])
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
         None, {"x": x.numpy(), "stats": stats.numpy()}
     )
@@ -389,10 +389,10 @@ def test_layers_export_as_one_graph_named_by_them_after_the_steps_konfai_runs_be
     assert _held_tail([{"op": "normalize"}, {"op": "cast", "dtype": "float32", "round": True}]) == 2
 
 
-class _Planes(torch.nn.Module):  # a 2-D network reading a slice and its two neighbours as channels
-    def __init__(self) -> None:
+class _Planes(torch.nn.Module):  # a 2-D network reading a slice and its neighbours as channels
+    def __init__(self, slices: int) -> None:
         super().__init__()
-        self.conv = torch.nn.Conv2d(3, 4, 3, padding=1)
+        self.conv = torch.nn.Conv2d(slices, 4, 3, padding=1)
         self.down = torch.nn.Conv2d(4, 2, 3, stride=2, padding=1)
 
     def named_forward(self, x):
@@ -404,22 +404,23 @@ class _Planes(torch.nn.Module):  # a 2-D network reading a slice and its two nei
         return [2, 2]
 
 
-def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_konfai_reads_them(tmp_path):
-    # A patch of one slice with extend_slice neighbours (2.5D): the graph takes the volume and gives each layer at
-    # every slice, from the stack KonfAI's patch reads there, reflected past the first and the last slice.
+@pytest.mark.parametrize("extend", [0, 2])
+def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_konfai_reads_them(tmp_path, extend):
+    # A patch of one slice, with extend_slice neighbours (2.5D) or none: the graph takes the volume and gives each
+    # layer at every slice, from the stack KonfAI's patch reads there, reflected past the first and the last slice.
     pytest.importorskip("onnxscript")
     ort = pytest.importorskip("onnxruntime")
     from konfai.data.patching import DatasetPatch
     from konfai.export import export_layers
 
-    model, path = _Planes().eval(), tmp_path / "planes.onnx"
-    assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=2) == ([], [1, 2, 2])
+    model, path = _Planes(extend + 1).eval(), tmp_path / "planes.onnx"
+    assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=extend) == ([], [1, 2, 2])
     x = torch.randn(1, 1, 5, 8, 12)  # another size
-    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
+    stats = torch.stack([x.min(), x.max(), x.mean(), x.std(correction=0)])
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
         None, {"x": x.numpy(), "stats": stats.numpy()}
     )
-    patch = DatasetPatch([1, 8, 12], extend_slice=2)
+    patch = DatasetPatch([1, 8, 12], extend_slice=extend)
     patch.load([5, 8, 12])
     for index in range(patch.get_size()):
         depth = patch.get_patch_slices()[index][0].start
@@ -427,6 +428,36 @@ def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_kon
             want = dict(model.named_forward(patch.get_data(x[0], index, 0, True)[None]))
         for value, layer in zip(got, ["conv", "down"], strict=True):
             np.testing.assert_allclose(value[0, :, depth], want[layer][0].numpy(), atol=1e-5)
+
+
+class _Cascade(torch.nn.Module):  # features computed from its own labels
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem, self.seg = torch.nn.Conv3d(1, 8, 3, padding=1), torch.nn.Conv3d(8, 3, 1)
+        self.refine = torch.nn.Conv3d(9, 8, 3, padding=1)
+
+    def named_forward(self, x):
+        features = self.stem(x)
+        yield "stem", features
+        logits = self.seg(features)
+        yield "seg", logits
+        labels = logits.argmax(1, keepdim=True)
+        yield "labels", labels
+        yield "refine", self.refine(torch.cat([features, labels.float()], 1))
+
+    def downsampling_factor(self):
+        return [1, 1, 1]
+
+
+def test_features_computed_from_labels_are_held_to_torch_as_features(tmp_path):
+    # The labels are held by the share of voxels they differ at; the features a network computes from them by their
+    # distance, which a share would refuse for float32's rounding alone.
+    pytest.importorskip("onnxscript")
+    pytest.importorskip("onnxruntime")
+    from konfai.export import export_layers
+
+    torch.manual_seed(0)
+    assert export_layers(_Cascade().eval(), tmp_path / "cascade.onnx", torch.randn(1, 1, 16, 16, 16)) == ([], [1, 1, 1])
 
 
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):

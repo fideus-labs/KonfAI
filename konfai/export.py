@@ -504,8 +504,8 @@ def _check_free_axes(
     multiple, and the graph is checked on windows no larger than the example's along any axis (one multiple shorter,
     then shorter by each axis's place, then mirrored where that fits), which a window as large as the network's
     holds. ``relative``: an output's distance to torch is relative, its L2 over torch's, as a loss reads a layer as a
-    whole: a softmax moves its largest voxel at a near tie; past an ArgMax, the share of voxels it differs at, a tie
-    flipping one label."""
+    whole: a softmax moves its largest voxel at a near tie; an ArgMax's labels, moved or cast, by the share of voxels
+    they differ at, a tie flipping one label."""
     import sympy
 
     ort = _require("onnxruntime")
@@ -513,9 +513,11 @@ def _check_free_axes(
     # Run as KonfAI Edge runs it, its normalizations summed in float64 (:func:`_stable_instance_norms`).
     model = _stable_instance_norms(onnx.load(str(onnx_path)))
     session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
-    labels: set[str] = set()  # the values an ArgMax computes, and those computed from them
+    # The labels an ArgMax computes, and the same values moved or cast (a float computed from them is no label).
+    moves = {"Cast", "Identity", "Reshape", "Squeeze", "Unsqueeze", "Transpose", "Slice", "Gather", "Flatten", "Expand"}
+    labels: set[str] = set()
     for node in model.graph.node:
-        if node.op_type == "ArgMax" or labels.intersection(node.input):
+        if node.op_type == "ArgMax" or (node.op_type in moves and labels.intersection(node.input[:1])):
             labels.update(node.output)
     counted = [relative and output.name in labels for output in model.graph.output]
     hint = (
@@ -1083,7 +1085,7 @@ def export_layers(
     *,
     preprocessing: list[dict[str, Any]] | None = None,
     fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
-    extend_slice: int = 0,
+    extend_slice: int | None = None,
     opset: int = 18,
 ) -> tuple[list[dict[str, Any]], list[int]]:
     """Export every output of ``model``'s routed graph (:func:`list_output_modules`), each named by its dotted path
@@ -1092,25 +1094,27 @@ def export_layers(
     ones it reads alone. :func:`export_to_onnx` gives KonfAI Edge heads of the window's extent.
 
     The graph takes ``x`` ``[1, C, *spatial]``, its spatial axes free in the network's
-    :meth:`downsampling_factor` multiples, and ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``; it is
+    :meth:`downsampling_factor` multiples, and ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``, the
+    population's std as KonfAI measures a case; it is
     checked on other sizes as :func:`export_to_onnx` checks a graph, each output held to torch by its relative
     distance. ``preprocessing`` is the input chain as the portable compiler compiles it
     (:func:`konfai.portable.compile_layers`): the graph runs its tail of intensity steps (:func:`_held_tail`), the
     first reading ``stats``, and the steps before, in KonfAI's order, are returned for the consumer to run on the case
     first. ``fold_pre`` (the chain's pointwise stages, as the compiler folds them) run past them. With
-    ``extend_slice``, ``model`` is a 2-D network reading that many neighbouring slices as more channels: the graph
-    takes ``x`` ``[1, C, D, H, W]`` and runs it on every slice (:class:`_Slices`). Returns the consumer's steps and
+    ``extend_slice`` (``0`` included), ``model`` is a 2-D network reading a slice and that many neighbouring slices as
+    more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every slice
+    (:class:`_Slices`). Returns the consumer's steps and
     the multiple each spatial axis of ``x`` takes."""
     steps = list(preprocessing or [])
     held = _held_tail(steps)
-    probe = _neighbours(example, extend_slice) if extend_slice else example
+    probe = example if extend_slice is None else _neighbours(example, extend_slice)
     outputs = list_output_modules(model, probe)
     layers = list(dict.fromkeys(name for name, _ in outputs))
     for layer in layers:
         _refuse_one_patch_of_several(model, outputs, layer)
     head: torch.nn.Module = _NamedHead(model, layers, fold_pre=fold_pre)
-    measured = _Measured(_Slices(head, extend_slice) if extend_slice else head, steps[held:]).eval()
-    stats = torch.stack([example.min(), example.max(), example.mean(), example.std()])
+    measured = _Measured(head if extend_slice is None else _Slices(head, extend_slice), steps[held:]).eval()
+    stats = torch.stack([example.min(), example.max(), example.mean(), example.std(correction=0)])
     dim = example.dim() - 2
     factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
     multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
