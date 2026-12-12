@@ -1299,10 +1299,12 @@ def test_the_prediction_gets_the_cost_app_json_declares_for_its_patch_mode(tmp_p
     with pytest.raises(AppRepositoryError, match=r"'tiling' in app\.json holds"):
         app_repository_module.pass_cost({"tiling": {"vram": 620}})
 
-    for mode, vram in (("resample", 1150), ("tile", 620)):
+    for mode, vram in (("resample", 1150), ("tile", 620), (None, 620)):  # a Patch without mode runs in tiles
         repo, prediction = _local_repo_with_config(
-            tmp_path / mode,
-            f"Predictor:\n  Dataset:\n    Patch:\n      mode: {mode}\n      ram_bytes_per_voxel: 10\n",
+            tmp_path / str(mode),
+            "Predictor:\n  Dataset:\n    Patch:\n"
+            + ("" if mode is None else f"      mode: {mode}\n")
+            + "      ram_bytes_per_voxel: 10\n",
         )
         app_json = prediction.with_name("app.json")
         app_json.write_text(json.dumps({**json.loads(app_json.read_text()), **manifest}), encoding="utf-8")
@@ -1735,6 +1737,11 @@ def test_set_applies_in_its_order_its_model_keys_checked_against_the_class_the_r
             config(),
             ["Predictor.Model.classpath=last:Net", "steps=3", "Predictor.Model.classpath=first:Net"],
             model_class,
+        )
+    # A bare name after a --set replacing the model block is checked against the class of the new block.
+    with pytest.raises(AppRepositoryError, match="iterations"):
+        app_repository_module.apply_overrides(
+            config(), ["Predictor.Model={classpath: 'last:Net', Other: {iterations: 1}}", "iterations=abc"], model_class
         )
 
 

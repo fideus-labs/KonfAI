@@ -653,10 +653,11 @@ def _apply_overrides(
 ) -> None:
     """``apply_overrides``' writes, in their order, the model's keys checked against ``resolved()``."""
     value_parser = YAML(typ="safe")
-    class_name, _ = LocalAppRepository._model_param_block(data)
-    model_path = ["Predictor" if (data or {}).get("Predictor") else "Trainer", "Model", class_name or ""]
+    root = "Predictor" if (data or {}).get("Predictor") else "Trainer"
     for override in overrides:
         key_path, raw_value, keys = _override_keys(override, data, parameters)
+        # The model block as the overrides before this one leave it: one may have replaced it.
+        model_path = [root, "Model", LocalAppRepository._model_param_block(data)[0] or ""]
         annotation = None
         if key_path in parameters:
             _, annotation = _declared_parameter(data, key_path, parameters[key_path], resolved(), stage_class)
@@ -1270,7 +1271,7 @@ class LocalAppRepository(AppRepositoryInfo):
         mode = ["Predictor", "Dataset", "Patch", "mode"]
         final = patch_of(_as_written(data, self._applied(overrides), mode, self._parameters)) or {}
         with open(self._download("app.json"), encoding="utf-8") as file:
-            costs = pass_cost(json.load(file), final.get("mode") == "tile")
+            costs = pass_cost(json.load(file), final.get("mode", "tile") == "tile")  # DatasetPatch's default mode
         if not costs:
             return
         for device, cost in costs.items():
