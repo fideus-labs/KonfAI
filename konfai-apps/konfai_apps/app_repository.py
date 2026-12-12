@@ -1372,7 +1372,12 @@ class LocalAppRepository(AppRepositoryInfo):
             data = YAML().load(file)
         root = "Predictor" if (data or {}).get("Predictor") else "Trainer"
         for override in overrides:
-            name, _, keys = _override_keys(override, data, self._parameters)
+            try:
+                name, _, keys = _override_keys(override, data, self._parameters)
+            except AppRepositoryError:
+                # A model parameter before an earlier override makes the model's block: no path a preset may not set.
+                # The ordered writer below resolves it, or refuses it, in its turn.
+                continue
             # the root itself (Predictor.={...}) replaces the seed, the data and the outputs with the rest
             if keys[:1] == [root] and (len(keys) == 1 or keys[1] in ("manual_seed", "Dataset", "outputs_dataset")):
                 raise AppRepositoryError(

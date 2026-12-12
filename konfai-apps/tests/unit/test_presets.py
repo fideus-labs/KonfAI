@@ -351,3 +351,13 @@ def test_a_preset_sets_no_seed_data_or_output(tmp_path: Path, name: str) -> None
         info.save_preset("bad", "", [f"{name}=7"])
     # a fully qualified method parameter is one
     assert info.save_preset("fine", "", ["Predictor.Model.RegistrationNet.iterations=7"]).is_file()
+
+
+def test_a_preset_may_make_the_model_s_block_before_setting_one_of_its_parameters(tmp_path: Path) -> None:
+    """A preset's names resolve against the config its earlier entries leave, as the run applies them."""
+    root = _app(tmp_path)
+    (root / "Prediction.yml").write_text("Predictor:\n  Model:\n    classpath: Model:RegistrationNet\n", encoding="utf-8")
+    info = app_repository_module.get_app_repository_info(str(root), False)
+    block = "Predictor.Model={classpath: 'Model:RegistrationNet', RegistrationNet: {iterations: 1}}"
+    assert info.save_preset("made", "", [block, "iterations=2"]).is_file()
+    info.use_preset("made", read_model=False)
