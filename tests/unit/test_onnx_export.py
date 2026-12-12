@@ -623,6 +623,16 @@ def test_a_broadcast_shape_inference_cannot_size_is_measured_on_an_input_of_that
             ],
             18,
         ),
+        # one voxel added to a tensor another input sizes: 1 on a zero run, any extent on a case
+        (
+            [
+                ("Slice", ["x", "five", "six", "two"], ["one"]),
+                ("Add", ["start", "single"], ["size"]),
+                ("Expand", ["unit", "size"], ["many"]),
+                ("Add", ["one", "many"], ["y"]),
+            ],
+            18,
+        ),
         # in training, the batch's own statistics
         ([("BatchNormalization", ["x", "unit", "unit", "unit", "unit"], ["y"])], 18),
     ],
@@ -659,6 +669,33 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
     assert receptive_fields(model, shape=[1, 1, 20]) == receptive_fields(model) == {"y": None}
+
+
+@pytest.mark.parametrize("op", ["BatchNormalization", "InstanceNormalization"])
+def test_a_normalization_scaled_by_x_reads_the_scale_at_every_voxel_of_its_channel(op):
+    # Its scale per channel, x's first three voxels of channel 0: channel k is scaled by voxel k wherever it is.
+    pytest.importorskip("onnx")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    constants = {"first": 0, "zero": [0], "three": [3]}
+    graph = helper.make_graph(
+        [
+            helper.make_node("Gather", ["x", "first"], ["plane"], axis=1),
+            helper.make_node("Squeeze", ["plane", "zero"], ["row"]),
+            helper.make_node("Slice", ["row", "zero", "three"], ["scale"]),
+            helper.make_node(
+                op, ["x", "scale", "zeros", "zeros", "ones"][: 5 if op == "BatchNormalization" else 3], ["y"]
+            ),
+        ],
+        "scaled",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, "n"])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
+        + [numpy_helper.from_array(np.full(3, v, np.float32), k) for k, v in {"zeros": 0, "ones": 1}.items()],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert receptive_fields(model) == receptive_fields(model, shape=[1, 3, 20]) == {"y": None}
 
 
 def test_a_graph_onnxruntime_cannot_run_keeps_the_fields_it_does_not_need_to_run_for():

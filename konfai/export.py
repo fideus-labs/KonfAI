@@ -1211,7 +1211,8 @@ def receptive_fields(
     inference's, with ``x`` of ``shape`` when given. One it gives neither as a number nor as one of ``x``'s names may
     follow ``x``'s values (a NonZero's count), so a Shape of it reads them. A broadcast's operand it leaves open is
     measured on a zero ``x`` of ``shape``; without ``shape``, it may be a single voxel, as may a name other than the
-    output's, and the broadcast is None."""
+    output's, and the broadcast is None. A single voxel broadcasts unless inference gives the output one: measured,
+    the output's extent may follow another input."""
     import onnx
     from onnx import numpy_helper
 
@@ -1263,6 +1264,7 @@ def receptive_fields(
         for name in node.input[1:]
         if name and name not in valued and name not in others and name not in values and name not in dims
     }
+    measured: dict[str, list[int | str | None]] = {}
     if shape is not None:
         # A broadcast's operands whose extents inference leaves open, measured on x: an operator sizing its output by
         # x's values leaves it no field, so those that matter follow x's shape alone. Not one a Shape reads, which
@@ -1272,16 +1274,15 @@ def receptive_fields(
             name
             for node in graph.node
             if node.op_type in _BROADCASTING
-            for name in [*node.input, *node.output]
+            for name in node.input
             if name and name not in dims and name not in read_as_shape and None in shapes.get(name, [None])
         }
         if computed or doubtful:
             full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
             found, measured = _evaluated(full, inferred, x, computed, shape, doubtful)
             values |= found
-            shapes |= measured
     opset = next((o.version for o in proto.opset_import if o.domain in ("", "ai.onnx")), 1)
-    return _fields(graph, x, shapes, dims, values, opset, given)
+    return _fields(graph, x, shapes, measured, dims, values, opset, given)
 
 
 def _extents_only(node: Any, shape: Callable[[str], list[int | str | None] | None]) -> bool:
@@ -1301,6 +1302,7 @@ def _fields(
     graph: Any,
     x: str,
     shapes: dict[str, list[int | str | None]],
+    measured: dict[str, list[int | str | None]],
     dims: dict[str, list[int]],
     values: dict[str, np.ndarray],
     opset: int,
@@ -1312,7 +1314,11 @@ def _fields(
     for node in graph.node:
         read = [state.get(name) for name in _read(node)]
         if any(s is not None for s in read):  # a subgraph reading x is followed no further
-            out = _WHOLE if len(read) > len(node.input) else _reached(node, read, values.get, shapes.get, dims, opset)
+            out = (
+                _WHOLE
+                if len(read) > len(node.input)
+                else _reached(node, read, values.get, shapes.get, measured.get, dims, opset)
+            )
             state.update(dict.fromkeys(set(node.output) - handed, out))
     fields: dict[str, list[int] | None] = {}
     for output in graph.output:
@@ -1368,11 +1374,13 @@ def _reached(
     ins: list[Any],
     value: Callable[[str], np.ndarray | None],
     shape: Callable[[str], list[int | str | None] | None],
+    measured: Callable[[str], list[int | str | None] | None],
     dims: dict[str, list[int]],
     opset: int,
 ) -> Any:
     """What each axis of ``node``'s outputs reads of ``x``, from what its inputs ``ins`` read (None: an input that
-    reads none of it), ``shape`` a tensor's extents as far as shape inference gives them."""
+    reads none of it), ``shape`` a tensor's extents as far as shape inference gives them, ``measured`` those of a
+    broadcast's operands it leaves open, on ``x`` of the consumer's shape."""
     from onnx import helper
 
     op, attrs = node.op_type, {a.name: helper.get_attribute_value(a) for a in node.attribute}
@@ -1397,7 +1405,10 @@ def _reached(
                 continue
             if len(s) > width:
                 return _WHOLE
-            for at, (reach, extent) in enumerate(zip(s, shape(name) or [None] * len(s), strict=True), width - len(s)):
+            # an operand carrying a field follows x's shape alone, so its measured extents hold; not the output's,
+            # which another operand may set (to 1 on the zero run)
+            known = measured(name) or shape(name) or [None] * len(s)
+            for at, (reach, extent) in enumerate(zip(s, known, strict=True), width - len(s)):
                 if reach is not None:
                     output = None if extents is None else extents[at]
                     # one place broadcast to every index: an extent of 1, or in a broadcast one shape inference gives
@@ -1413,7 +1424,10 @@ def _reached(
     def free(axes: list[int]) -> bool:  # no axis of ``axes`` reads along a spatial axis of x
         return all(s[axis % len(s)] is None for s in live for axis in axes)
 
-    if op == "BatchNormalization" and attrs.get("training_mode"):  # the batch's statistics, over every voxel
+    # the batch's statistics, or a parameter per channel read from x: spread over every voxel of the channel
+    if op in ("BatchNormalization", "InstanceNormalization") and (
+        attrs.get("training_mode") or any(s is not None for s in ins[1:])
+    ):
         return _WHOLE
     if op == "Expand" and given(1) is None:  # a size x's values or another input set: one voxel to any extent
         return _WHOLE
