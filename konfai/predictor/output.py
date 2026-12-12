@@ -63,6 +63,7 @@ from konfai.data.transform import (
     TransformInverse,
     TransformLoader,
 )
+from konfai.data.transform.labels import STACKED
 from konfai.data.transform.resample import RANGE_KEYS, _host_array
 from konfai.data.transform.shape import foreground_spans
 from konfai.utils.budget import format_bytes, node_local_ranks, resolve_memory_budget
@@ -155,6 +156,20 @@ def _slab_context(region: slice, spatial: list[int], axis: int) -> RegionContext
     """Where one slab of the accumulator grid sits: the same region as source and target."""
     slices = _slab(region, spatial, axis)
     return RegionContext(slices, slices, tuple(int(extent) for extent in spatial))
+
+
+@contextmanager
+def _stacked(attribute: Attribute, result: torch.Tensor, rank: int, first: bool) -> Iterator[None]:
+    """``attribute`` marked while the first after-reduction stage takes ``result`` as the stack a ``Concat`` reduction
+    left, one axis more than a case on the accumulator's grid of ``rank`` axes, which that stage folds."""
+    stacked = first and result.dim() == rank + 2
+    if stacked:
+        attribute[STACKED] = 1
+    try:
+        yield
+    finally:
+        if stacked:
+            attribute.pop(STACKED)
 
 
 @dataclass(frozen=True)
@@ -1437,8 +1452,9 @@ class OutputDataset(Dataset, NeedDevice):
         if self._stream_tail(index, plan, result, attribute, spatial):
             return
         self._report_once("tail whole", f"streaming: case '{name}' runs its tail whole-volume on the buffer.")
-        for stage in plan.stages[plan.tail_start :]:
-            result = stage(name, result, attribute)
+        for position, stage in enumerate(plan.stages[plan.tail_start :], plan.tail_start):
+            with _stacked(attribute, result, len(spatial), position == 0):
+                result = stage(name, result, attribute)
         self._submit_final_write(index, name, result, attribute)
 
     def _stream_tail(
@@ -1594,11 +1610,12 @@ class OutputDataset(Dataset, NeedDevice):
         self._split_model_chunks(next(iter(copies.values())), number_of_channels_per_model, attribute)
         context = _slab_context(region, spatial, plan.axis)
         for position, stage in enumerate(plan.stages[: plan.boundary]):
-            if position in plan.slab_stages:
-                result = stage.transform.stream_slab(self.names[index], result, region, spatial, attribute)
-            else:
-                # Told where the slab sits, so a stage reading a companion volume (Mask) reads its slab region.
-                result = stage.stream_region(self.names[index], result, context, attribute)
+            with _stacked(attribute, result, len(spatial), position == 0):
+                if position in plan.slab_stages:
+                    result = stage.transform.stream_slab(self.names[index], result, region, spatial, attribute)
+                else:
+                    # Told where the slab sits, so a stage reading a companion volume (Mask) reads its slab region.
+                    result = stage.stream_region(self.names[index], result, context, attribute)
         return result, attribute
 
     def reset(self) -> None:
@@ -1844,8 +1861,9 @@ class OutputDataset(Dataset, NeedDevice):
         #   Concat at both levels       : [M * T, C, ...]
         # With a Concat at either level, the first ``after_reduction_transforms`` entry must be
         # ``InferenceStack`` or ``Sum`` so a ``[C, ...]`` follows.
-        for transform in after_reduction:
-            result = transform(self.names[index], result, self.attributes[index][0][0])
+        for position, transform in enumerate(after_reduction):
+            with _stacked(self.attributes[index][0][0], result, rank, position == 0):
+                result = transform(self.names[index], result, self.attributes[index][0][0])
 
         spatial = [int(extent) for extent in result.shape[result.dim() - rank :]]  # the accumulator's grid
         if self.revisions is not None and self._finalize_region(index, result, dataset, spatial):

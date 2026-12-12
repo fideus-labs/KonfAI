@@ -83,10 +83,13 @@ def _write(source: Dataset, transforms: list[Transform], out: Path, whole_volume
     return CaseMaterializer(manager).materialize(prefer_whole=whole_volume)
 
 
+@pytest.mark.parametrize("geometry", [True, False], ids=["geometry", "no-geometry"])
 @pytest.mark.parametrize("fold", [Sum(dim=0), MergeLabels()], ids=["Sum", "MergeLabels"])
-def test_a_channel_fold_streams_the_store_the_whole_volume_pass_writes(tmp_path: Path, fold: Transform) -> None:
-    """Same bytes and same header keys on both routes."""
-    source = _source(tmp_path, geometry=True)
+def test_a_channel_fold_streams_the_store_the_whole_volume_pass_writes(
+    tmp_path: Path, fold: Transform, geometry: bool
+) -> None:
+    """Same bytes and same header keys on both routes, the case's header naming its grid or not."""
+    source = _source(tmp_path, geometry)
 
     assert _write(source, [fold], tmp_path / "swept", whole_volume=False) is Verdict.STREAM
     assert _write(source, [fold], tmp_path / "whole", whole_volume=True) is Verdict.LOAD
@@ -101,18 +104,12 @@ def test_a_channel_fold_streams_the_store_the_whole_volume_pass_writes(tmp_path:
     assert not any(key.startswith("number_of_channels_per_model") for key in swept_header.keys())
 
 
-@pytest.mark.parametrize(
-    ("chain", "geometry"),
-    [([Sum(dim=0)], False), ([_ExtraAxis()], True)],
-    ids=["no-geometry-names-the-spatial-rank", "a-rank-above-channel-first"],
-)
-def test_a_block_of_an_unwritable_rank_refuses_and_falls_back(
-    tmp_path: Path, chain: list[Transform], geometry: bool
-) -> None:
+def test_a_block_of_an_unwritable_rank_refuses_and_falls_back(tmp_path: Path) -> None:
     """Written anyway, the header would take the block's first spatial extent for a channel count and
     publish that many broadcast copies: a store whose rank disagrees with the whole-volume path, with
     no exception raised."""
-    source = _source(tmp_path, geometry)
+    source = _source(tmp_path, geometry=True)
+    chain = [_ExtraAxis()]
 
     with pytest.warns(UserWarning, match="Falling back to the whole-volume path"):
         assert _write(source, chain, tmp_path / "refused", whole_volume=False) is Verdict.WHOLE_VOLUME

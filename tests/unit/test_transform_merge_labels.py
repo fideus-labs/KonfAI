@@ -19,13 +19,18 @@ import numpy as np
 import pytest
 import torch
 from konfai.data.transform import MergeLabels, Sum
+from konfai.data.transform.labels import STACKED
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import TransformError
 
 
-def _attr(nb: list[int]) -> Attribute:
+def _attr(nb: list[int], stacked: bool = True) -> Attribute:
+    """What the predictor hands the first after-reduction stage of a ``combine: Concat`` ensemble: the models' channel
+    counts and, where it holds their stack, its mark."""
     a = Attribute()
     a["number_of_channels_per_model"] = torch.tensor(nb)
+    if stacked:
+        a[STACKED] = 1
     return a
 
 
@@ -99,6 +104,7 @@ def test_merge_labels_preserves_dtype_with_the_production_suffixed_key() -> None
     # resolve it through Attribute's suffix logic exactly as in production, and keep the label dtype.
     attr = Attribute()
     attr["number_of_channels_per_model_0"] = torch.tensor([25, 27])
+    attr[STACKED] = 1
     tensor = torch.zeros(2, 3, dtype=torch.uint8)
     tensor[1, 1] = 2
 
@@ -119,12 +125,20 @@ def test_sum_adds_a_concat_stack_as_any_other_and_drops_its_channel_counts() -> 
 
 
 @pytest.mark.parametrize("fold", [Sum(0), MergeLabels()], ids=["Sum", "MergeLabels"])
-@pytest.mark.parametrize("shape", [(2, 4, 3, 2), (2, 1, 4, 3, 2)], ids=["channels", "concat-stack"])
-def test_a_fold_on_a_case_s_grid_leaves_one_channel(fold: Sum | MergeLabels, shape: tuple[int, ...]) -> None:
-    """Over a volume's channels the fold keeps the axis, one channel, as ``transform_shape`` plans; over a ``Concat``
-    stack it takes the stack's axis away and the channel of its copies stays."""
-    attribute = _attr([3, 4])
+@pytest.mark.parametrize(
+    ("shape", "stacked"),
+    [((2, 4, 3, 2), False), ((2, 4, 3), False), ((2, 1, 4, 3, 2), True), ((2, 1, 4, 3), True)],
+    ids=["channels", "channels-short-of-the-grid", "concat-stack", "concat-stack-short-of-the-grid"],
+)
+def test_a_fold_over_a_case_s_channels_leaves_one_channel(
+    fold: Sum | MergeLabels, shape: tuple[int, ...], stacked: bool
+) -> None:
+    """Over a volume's channels the fold keeps the axis, one channel, as ``transform_shape`` plans, whatever axes a
+    ``Squeeze`` took from it; over the stack a ``Concat`` reduction left, which the predictor marks, it takes the
+    stack's axis away and the channel of its copies stays."""
+    attribute = _attr([3, 4], stacked)
     attribute["Origin"] = np.zeros(3)
     attribute["Spacing"] = np.ones(3)
     attribute["Direction"] = np.eye(3).reshape(-1)
-    assert fold("case", torch.ones(shape, dtype=torch.uint8), attribute).shape == (1, 4, 3, 2)
+    folded = fold("case", torch.ones(shape, dtype=torch.uint8), attribute).shape
+    assert folded == (shape[1:] if stacked else (1, *shape[1:]))

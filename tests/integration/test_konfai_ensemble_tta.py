@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from harness import TTA_AUGMENTATIONS_BLOCK, prepare_experiment_dir, replace_once, run_workflow
+from harness import TTA_AUGMENTATIONS_BLOCK, prepare_experiment_dir, replace_once, run_workflow, write_image
 
 pytestmark = pytest.mark.integration
 
@@ -116,6 +116,7 @@ def main() -> None:
     run_prediction([member_b], root / "Prediction.yml", root / "Predictions_single_b")
     run_prediction([member_a, member_b], root / "PredictionTTA.yml", root / "Predictions_ensemble")
     run_prediction([member_a, member_b], root / "PredictionTTASum.yml", root / "Predictions_ensemble_sum")
+    run_prediction([member_a, member_b], root / "PredictionSqueezeSum.yml", root / "Predictions_squeeze_sum")
 
     # The same ensembles with their members resident, the rank run IN-PROCESS so the stubs stay visible:
     # the room is stubbed (a CPU run), the loads counted, and the last run's first attempt runs out of memory.
@@ -164,7 +165,7 @@ if __name__ == "__main__":
 '''
 
 
-def _write_tta_prediction_configs(experiment_dir: Path) -> None:
+def _write_tta_prediction_configs(experiment_dir: Path, dataset_dir: Path) -> None:
     base = (experiment_dir / "Prediction.yml").read_text(encoding="utf-8")
     tta = replace_once(base, "    augmentations: None", TTA_AUGMENTATIONS_BLOCK)
     (experiment_dir / "PredictionTTA.yml").write_text(tta, encoding="utf-8")
@@ -176,13 +177,32 @@ def _write_tta_prediction_configs(experiment_dir: Path) -> None:
     tta_sum = replace_once(tta_sum, "        Mean: {}", "        Concat: {}")
     (experiment_dir / "PredictionTTASum.yml").write_text(tta_sum, encoding="utf-8")
 
+    # The 2-D model on the middle slices, which the input chain squeezes, its two members concatenated and summed: the
+    # stack then has as many axes as the cases' header names.
+    slices = experiment_dir / "Slices"
+    for case in _case_names(dataset_dir):
+        (slices / case).mkdir(parents=True)
+        mr = SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(dataset_dir / case / "MR.mha")))
+        write_image(slices / case / "MR.mha", mr[1:2], SimpleITK.sitkFloat32)
+    squeezed = replace_once(base, f"{dataset_dir}:a:mha", f"{slices}:a:mha")
+    squeezed = replace_once(
+        squeezed,
+        "            transforms: None\n            patch_transforms: None",
+        "            transforms:\n              Squeeze:\n                dim: 1\n                inverse: true\n"
+        "            patch_transforms: None",
+    )
+    squeezed = replace_once(squeezed, "      patch_size: [1, 16, 16]", "      patch_size: [16, 16]")
+    squeezed = replace_once(squeezed, "        after_reduction_transforms: None", TTA_SUM_AFTER_REDUCTION_BLOCK)
+    squeezed = replace_once(squeezed, "  combine: Mean", "  combine: Concat")
+    (experiment_dir / "PredictionSqueezeSum.yml").write_text(squeezed, encoding="utf-8")
+
 
 @pytest.fixture(scope="module")
 def ensemble_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """Train once, then run the single-model, ensemble+TTA, and ensemble+TTA-sum predictions."""
     experiment_dir = tmp_path_factory.mktemp("ensemble_tta") / "experiment"
     paths = prepare_experiment_dir(experiment_dir, TRAIN_NAME)
-    _write_tta_prediction_configs(experiment_dir)
+    _write_tta_prediction_configs(experiment_dir, paths["dataset_dir"])
 
     runner_path = experiment_dir / "run_ensemble_tta.py"
     runner_path.write_text(RUNNER_SOURCE.replace("__TRAIN_NAME__", TRAIN_NAME), encoding="utf-8")
@@ -194,6 +214,7 @@ def ensemble_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
         "single_b": experiment_dir / "Predictions_single_b",
         "ensemble": experiment_dir / "Predictions_ensemble",
         "ensemble_sum": experiment_dir / "Predictions_ensemble_sum",
+        "squeeze_sum": experiment_dir / "Predictions_squeeze_sum",
         "resident": experiment_dir / "Predictions_resident",
         "resident_sum": experiment_dir / "Predictions_resident_sum",
         "resident_oom": experiment_dir / "Predictions_resident_oom",
@@ -268,6 +289,22 @@ def test_tta_branches_are_materialized_by_concat_sum_reduction(ensemble_experime
         assert np.isfinite(summed).all(), case
         np.testing.assert_allclose(summed, single_a + single_b, atol=1e-2, err_msg=case)
         assert np.abs(summed - (single_a + single_b) / 2.0).max() > 0.05, case
+
+
+def test_a_sum_folds_the_concat_stack_of_a_case_squeezed_short_of_its_header(
+    ensemble_experiment: dict[str, Path],
+) -> None:
+    """A ``Concat`` of two members on a case the input chain squeezed to the model's two axes has as many axes as the
+    case's header names; ``Sum`` still takes the stack's axis away: one slice holding ``A + B``."""
+    for case in _case_names(ensemble_experiment["dataset_dir"]):
+        path = ensemble_experiment["squeeze_sum"] / TRAIN_NAME / "Dataset" / case / "sCT.mha"
+        image = SimpleITK.ReadImage(str(path))
+        assert (image.GetSize(), image.GetNumberOfComponentsPerPixel()) == ((16, 16, 1), 1), case
+        single = _read_prediction(ensemble_experiment["single_a"], case) + _read_prediction(
+            ensemble_experiment["single_b"], case
+        )
+        summed = _read_prediction(ensemble_experiment["squeeze_sum"], case)
+        np.testing.assert_allclose(summed, single[1:2], atol=1e-2, err_msg=case)
 
 
 def test_resident_members_load_once_and_predict_the_reloading_bits(ensemble_experiment: dict[str, Path]) -> None:
