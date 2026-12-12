@@ -87,7 +87,6 @@ class Padding(TransformInverse):
     def _shift_origin(self, cache_attribute: Attribute, spatial_shape: list[int], name: str) -> None:
         if not Grid.readable(cache_attribute):
             return
-        # A header of another rank than the volume (a Squeeze dropped an axis) is refused, as Resample refuses it.
         Grid.of(spatial_shape, cache_attribute, f"case '{name}'")
         # ITK's own association: a point is ``O + D (index * spacing)``, so an index shift moves the
         # origin through the direction itself, which is not its inverse transpose once it shears.
@@ -1246,7 +1245,6 @@ class Canonical(TransformInverse):
         return apply_remap(tensor, remap)
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        # A header of another rank than the volume (a Squeeze dropped an axis) is refused, as Resample refuses it.
         Grid.of(list(tensor.shape[1:]), cache_attribute, f"case '{name}'")
         # Read the source geometry before recording the canonical one over it: the attribute stacks.
         reorientation = self._reorientation(cache_attribute)

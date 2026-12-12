@@ -204,7 +204,8 @@ class Grid:
 
     @classmethod
     def of(cls, spatial_shape: list[int], attribute: Attribute, what: str) -> Grid:
-        """The grid a header describes, or a refusal naming ``what`` and the missing key."""
+        """The grid a header describes, or a refusal naming ``what``: a missing key, or an entry of another rank than
+        ``spatial_shape`` (a header a Squeeze left whole)."""
         grid, missing = cls.from_header(spatial_shape, attribute, what)
         if missing:
             raise TransformError(
