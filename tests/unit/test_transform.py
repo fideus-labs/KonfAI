@@ -250,14 +250,20 @@ def test_squeeze_non_singleton_axis_is_a_no_op() -> None:
     assert Squeeze(1).transform_shape("group", "case", [4, 5, 6], Attribute()) == [4, 5, 6]
 
 
-@pytest.mark.parametrize(("dim", "shape"), [(1, [2, 1, 5, 6]), (1, [2, 4, 5, 6]), (0, [1, 4, 5]), (0, [3, 4, 5])])
+@pytest.mark.parametrize(
+    ("dim", "shape"),
+    [(1, [2, 1, 5, 6]), (1, [2, 4, 5, 6]), (0, [1, 4, 5]), (0, [3, 4, 5]), (-4, [1, 4, 5, 6])],
+)
 def test_squeeze_inverse_puts_back_only_the_axis_it_removed(dim: int, shape: list[int]) -> None:
     # The inverse unsqueezed whatever the squeeze did: of an axis torch kept, it added one past the case's grid.
-    # A later squeeze whose inverse never runs must not hand it its own record.
+    # A later squeeze whose inverse never runs must not hand it its own record. The channel axis of a case is kept, one
+    # channel, and nothing is put back.
     tensor = torch.arange(float(np.prod(shape))).reshape(shape)
     attribute = Attribute()
     squeeze, kept = Squeeze(dim), Squeeze(dim, inverse=False)
     squeezed = kept("case", squeeze("case", tensor, attribute), attribute)
+    if dim % tensor.dim() == 0:
+        assert squeezed.shape == tensor.shape
     assert torch.equal(squeeze.inverse("case", squeezed, attribute), tensor)
 
 

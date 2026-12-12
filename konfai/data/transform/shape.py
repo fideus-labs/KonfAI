@@ -45,6 +45,7 @@ from konfai.data.transform.base import (
     RegionContext,
     Transform,
     TransformInverse,
+    _keeps_channel,
     sitk,
 )
 from konfai.data.transform.prompts import centre, interactions, offset_of, on_grid, read_prompts
@@ -236,7 +237,7 @@ class Squeeze(TransformInverse):
         return shape
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        squeezed = tensor.squeeze(self.dim)
+        squeezed = tensor if _keeps_channel(self.dim, tensor, cache_attribute) else tensor.squeeze(self.dim)
         # torch keeps an axis of more than one element, so the inverse reads whether this case lost one. A stage
         # whose inverse never runs records nothing: its entry would be popped by another squeeze's inverse.
         if self.apply_inverse:

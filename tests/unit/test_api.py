@@ -642,24 +642,28 @@ def test_an_expand_in_a_prediction_or_evaluation_chain_is_refused_before_the_run
     assert not (tmp_path / "Evaluations").exists() and not (tmp_path / "Predictions").exists()
 
 
-def test_a_prediction_refuses_a_squeeze_of_the_channel_axis_the_model_reads(
-    cohort: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("dim", [0, -4])
+def test_a_squeeze_of_the_channel_axis_the_model_reads_keeps_its_one_channel(
+    cohort: Path, monkeypatch: pytest.MonkeyPatch, dim: int
 ) -> None:
     """A case of one channel lost that axis and the run stopped on an IndexError assembling its prediction."""
     monkeypatch.chdir(cohort)
-    with pytest.raises(ConfigError, match="'Squeeze' with dim 0 squeezes the channel axis of the tensor the model"):
+    model = torch.nn.Conv3d(1, 1, 1)
+    for name, transforms in (("PLAIN", None), ("SQUEEZE", {"CT": [Squeeze(dim)]})):
         api.predict_model(
-            torch.nn.Conv3d(1, 1, 1),
+            model,
             "./Raw:mha",
             inputs="CT",
             patch=[6, 7, 8],
-            output="./Pred:mha",
-            transforms={"CT": [Squeeze(0)]},
-            name="SQUEEZE",
+            output=f"./{name}:mha",
+            transforms=transforms,
+            name=name,
             predictions_dir=cohort / "Predictions",
             quiet=True,
         )
-    assert not (cohort / "Predictions").exists()
+    for case in ("P000", "P001"):
+        plain = cohort / "Predictions" / "PLAIN" / "PLAIN" / case / "PRED.mha"
+        assert (cohort / "Predictions" / "SQUEEZE" / "SQUEEZE" / case / "PRED.mha").read_bytes() == plain.read_bytes()
 
 
 _READ_PROBE = """

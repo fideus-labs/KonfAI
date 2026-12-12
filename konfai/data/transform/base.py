@@ -178,6 +178,17 @@ class PatchLocality:
         return self.kind.preserves_statistics
 
 
+#: The mark of a case the first after-reduction stage takes as the stack a ``Concat`` reduction left, its copies or
+#: models first, which that stage folds.
+STACKED = "stacked"
+
+
+def _keeps_channel(dim: int, tensor: torch.Tensor, cache_attribute: Attribute) -> bool:
+    """Whether a fold or a squeeze of axis ``dim`` of ``tensor`` keeps it, one channel, as ``transform_shape`` plans it:
+    the channels of a case, not the axis of the stack a ``Concat`` reduction left, which it takes away."""
+    return dim % tensor.dim() == 0 and STACKED not in cache_attribute
+
+
 def stat_seed_valid(upstream: Iterable[PatchLocality], stat_keys: Iterable[str]) -> bool:
     """Whether the seed of a stage reading ``stat_keys`` still describes its own input.
 

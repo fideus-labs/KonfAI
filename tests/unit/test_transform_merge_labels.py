@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 import torch
 from konfai.data.transform import MergeLabels, Sum
-from konfai.data.transform.labels import STACKED
+from konfai.data.transform.base import STACKED
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import TransformError
 

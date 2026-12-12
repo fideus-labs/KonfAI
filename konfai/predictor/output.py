@@ -63,7 +63,7 @@ from konfai.data.transform import (
     TransformInverse,
     TransformLoader,
 )
-from konfai.data.transform.labels import STACKED
+from konfai.data.transform.base import STACKED
 from konfai.data.transform.resample import RANGE_KEYS, _host_array
 from konfai.data.transform.shape import foreground_spans
 from konfai.utils.budget import format_bytes, node_local_ranks, resolve_memory_budget
