@@ -1189,6 +1189,9 @@ _POINTWISE = {
     "Mul", "Neg", "Not", "Pow", "PRelu", "Reciprocal", "Relu", "Round", "Selu", "Sigmoid", "Sign", "Softplus",
     "Sqrt", "Sub", "Tanh", "Where",
 }  # fmt: skip
+_BROADCASTING = {
+    "Add", "Div", "Equal", "Expand", "Greater", "Less", "Max", "Min", "Mul", "Pow", "PRelu", "Sub", "Where",
+}  # fmt: skip
 
 
 def receptive_fields(
@@ -1204,9 +1207,11 @@ def receptive_fields(
     ``x``'s borders: a block reaching a border is padded there by the graph as the case is. None: the output reads the
     whole of ``x`` (a reduction over a spatial axis, attention, a value of one voxel broadcast along the axis it reads,
     a subgraph reading it), or goes through an operator this does not follow. A crop or a pad computed from ``x``'s
-    shape is evaluated on a zero ``x`` of ``shape``; without one, what follows it is None. The extents a broadcast is
-    checked on are shape inference's, on ``x`` of ``shape`` when given: one it cannot give counts as more than a
-    voxel."""
+    shape is evaluated on a zero ``x`` of ``shape``; without one, what follows it is None. Extents are shape
+    inference's, with ``x`` of ``shape`` when given. One it gives neither as a number nor as one of ``x``'s names may
+    follow ``x``'s values (a NonZero's count), so a Shape of it reads them. A broadcast's operand it leaves open is
+    measured on a zero ``x`` of ``shape``; without ``shape``, it may be a single voxel, as may a name other than the
+    output's, and the broadcast is None."""
     import onnx
     from onnx import numpy_helper
 
@@ -1216,13 +1221,18 @@ def receptive_fields(
     x = next(v.name for v in graph.input if v.name not in dims)
     sized = onnx.ModelProto()
     sized.CopyFrom(proto)
+    source = next(v for v in sized.graph.input if v.name == x)
     if shape is not None:  # x's extents, for shape inference to give those a broadcast is checked on
-        source = next(v for v in sized.graph.input if v.name == x)
         for dim, extent in zip(source.type.tensor_type.shape.dim, shape, strict=True):
             dim.dim_value = extent
-    inferred = onnx.shape_inference.infer_shapes(sized)
+    inferred = onnx.shape_inference.infer_shapes(sized, data_prop=True)
+    named = {d.dim_param for d in source.type.tensor_type.shape.dim} - {""}
+
+    def known(d: Any) -> int | str | None:  # a number, or a name of x's: not one inference makes up (unk__0)
+        return d.dim_value if d.HasField("dim_value") else d.dim_param if d.dim_param in named else None
+
     shapes = {
-        v.name: [d.dim_value if d.HasField("dim_value") else None for d in v.type.tensor_type.shape.dim]
+        v.name: [known(d) for d in v.type.tensor_type.shape.dim]
         for v in [*inferred.graph.value_info, *inferred.graph.input, *inferred.graph.output]
         if v.type.tensor_type.HasField("shape")
     }
@@ -1240,12 +1250,10 @@ def receptive_fields(
     def reach(sources: set[str]) -> set[str]:  # the tensors the values of ``sources`` reach, not their shapes alone
         reached = set(sources)
         for node in graph.node:
-            if node.op_type not in ("Shape", "Size") and reached.intersection(_read(node)):
+            if not _extents_only(node, shapes.get) and reached.intersection(_read(node)):
                 reached.update(set(node.output) - given)
         return reached
 
-    # ponytail: a Shape of a tensor another input's values size counts as x's shape; an operator table of the inputs
-    # that set a shape if a graph ever does that.
     given = set(handed)
     valued, others = reach({x}), reach({v.name for v in graph.input if v.name not in dims} - {x} | given)
     computed = {  # the parameters of x's operators computed from its shape alone (a crop's start)
@@ -1255,11 +1263,32 @@ def receptive_fields(
         for name in node.input[1:]
         if name and name not in valued and name not in others and name not in values and name not in dims
     }
-    if shape is not None and computed:
-        full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
-        values |= _evaluated(full, inferred, x, computed, shape)
+    if shape is not None:
+        # A broadcast's operands whose extents inference leaves open, measured on x: an operator sizing its output by
+        # x's values leaves it no field, so those that matter follow x's shape alone. Not one a Shape reads, which
+        # _extents_only judges by inference alone.
+        read_as_shape = {node.input[0] for node in graph.node if node.op_type in ("Shape", "Size")}
+        doubtful = {
+            name
+            for node in graph.node
+            if node.op_type in _BROADCASTING
+            for name in [*node.input, *node.output]
+            if name and name not in dims and name not in read_as_shape and None in shapes.get(name, [None])
+        }
+        if computed or doubtful:
+            full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
+            found, measured = _evaluated(full, inferred, x, computed, shape, doubtful)
+            values |= found
+            shapes |= measured
     opset = next((o.version for o in proto.opset_import if o.domain in ("", "ai.onnx")), 1)
     return _fields(graph, x, shapes, dims, values, opset, given)
+
+
+def _extents_only(node: Any, shape: Callable[[str], list[int | str | None] | None]) -> bool:
+    """Whether ``node`` is a Shape or Size of a tensor whose extents shape inference gives, as numbers or names: it
+    reads those alone."""
+    extents = shape(node.input[0]) if node.op_type in ("Shape", "Size") else None
+    return extents is not None and None not in extents
 
 
 def _read(node: Any) -> list[str]:
@@ -1271,7 +1300,7 @@ def _read(node: Any) -> list[str]:
 def _fields(
     graph: Any,
     x: str,
-    shapes: dict[str, list[int | None]],
+    shapes: dict[str, list[int | str | None]],
     dims: dict[str, list[int]],
     values: dict[str, np.ndarray],
     opset: int,
@@ -1296,19 +1325,25 @@ def _fields(
     return fields
 
 
-def _evaluated(model: Any, inferred: Any, x: str, names: set[str], shape: Sequence[int]) -> dict[str, np.ndarray]:
-    """The values of ``names`` with ``x`` a zero tensor of ``shape``, the graph's other inputs zero."""
+def _evaluated(
+    model: Any, inferred: Any, x: str, names: set[str], shape: Sequence[int], extents: set[str]
+) -> tuple[dict[str, np.ndarray], dict[str, list[int | str | None]]]:
+    """The values of ``names`` and the extents of ``extents`` with ``x`` a zero tensor of ``shape``, the graph's other
+    inputs zero."""
     import onnxruntime as ort
-    from onnx import helper
+    from onnx import TensorProto, helper
 
     typed = {v.name: v for v in inferred.graph.value_info}
-    known = sorted(name for name in names if name in typed)
-    if not known:  # nothing shape inference could type: what follows stays None
-        return {}
+    known, measured = sorted(name for name in names if name in typed), sorted(extents)
+    if not known and not measured:  # nothing shape inference could type: what follows stays None
+        return {}, {}
     probe = type(model)()
     probe.CopyFrom(model)
     del probe.graph.output[:]
     probe.graph.output.extend(typed[name] for name in known)
+    # a Shape of each, not the tensor: one map at a time is held, not all of them
+    probe.graph.node.extend(helper.make_node("Shape", [name], [f"{name}:extents"]) for name in measured)
+    probe.graph.output.extend(helper.make_tensor_value_info(f"{n}:extents", TensorProto.INT64, None) for n in measured)
     initializers = {t.name for t in model.graph.initializer}
     feeds = {
         v.name: np.zeros(
@@ -1319,14 +1354,17 @@ def _evaluated(model: Any, inferred: Any, x: str, names: set[str], shape: Sequen
         if v.name not in initializers
     }
     session = ort.InferenceSession(probe.SerializeToString(), providers=["CPUExecutionProvider"])
-    return dict(zip(known, session.run(known, feeds), strict=True))
+    run = session.run([*known, *(f"{name}:extents" for name in measured)], feeds)
+    return dict(zip(known, run[: len(known)], strict=True)), {
+        n: e.tolist() for n, e in zip(measured, run[len(known) :], strict=True)
+    }
 
 
 def _reached(
     node: Any,
     ins: list[Any],
     value: Callable[[str], np.ndarray | None],
-    shape: Callable[[str], list[int | None] | None],
+    shape: Callable[[str], list[int | str | None] | None],
     dims: dict[str, list[int]],
     opset: int,
 ) -> Any:
@@ -1336,7 +1374,7 @@ def _reached(
 
     op, attrs = node.op_type, {a.name: helper.get_attribute_value(a) for a in node.attribute}
     live = [s for s in ins if s is not None]
-    if op in ("Shape", "Size"):  # x's extent, not its values
+    if _extents_only(node, shape):  # x's extent, not its values
         return None
     if any(s == _WHOLE for s in live):
         return _WHOLE
@@ -1358,7 +1396,11 @@ def _reached(
                 return _WHOLE
             for at, (reach, extent) in enumerate(zip(s, shape(name) or [None] * len(s), strict=True), width - len(s)):
                 if reach is not None:
-                    if extent == 1 and (extents is None or extents[at] != 1):  # one place broadcast to every index
+                    output = None if extents is None else extents[at]
+                    # one place broadcast to every index: an extent of 1, or in a broadcast one shape inference gives
+                    # neither as a number nor as the output's name
+                    unsure = extent is None or (isinstance(extent, str) and extent != output)
+                    if (extent == 1 or (unsure and op in _BROADCASTING)) and output != 1:
                         return _WHOLE
                     out[at] = reach if out[at] is None else out[at].union(reach)
                     if out[at] is None:

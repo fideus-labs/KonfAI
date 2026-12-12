@@ -562,6 +562,35 @@ def test_a_crop_computed_from_the_input_s_shape_is_followed_on_an_input_of_that_
     assert receptive_fields(model, shape=[1, 1, 10]) == {"y": [5]}
 
 
+def test_a_broadcast_shape_inference_cannot_size_is_measured_on_an_input_of_that_shape():
+    # The halves of a map added: shape inference does not follow the Div that splits it, so the extents the broadcast
+    # is checked on come from a run on x of that shape, and without one the field is None.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    constants = {"zero": [0], "two": [2], "axis": [2], "end": [2**62]}
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", ["x", "w"], ["conv"], pads=[1, 1]),
+            helper.make_node("Shape", ["x"], ["n"], start=2),
+            helper.make_node("Div", ["n", "two"], ["half"]),
+            helper.make_node("Slice", ["conv", "zero", "half", "axis"], ["first"]),
+            helper.make_node("Slice", ["conv", "half", "end", "axis"], ["second"]),
+            helper.make_node("Add", ["first", "second"], ["y"]),
+        ],
+        "halves",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
+        + [numpy_helper.from_array(np.ones((1, 1, 3), np.float32), "w")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert receptive_fields(model) == {"y": None}
+    assert receptive_fields(model, shape=[1, 1, 20]) == {"y": [23]}  # o reads conv at o and o + 10
+
+
 @pytest.mark.parametrize(
     "nodes, opset",
     [
@@ -574,6 +603,8 @@ def test_a_crop_computed_from_the_input_s_shape_is_followed_on_an_input_of_that_
         ([("Pad", ["x", "pads"], ["y"])], 19),  # wrap: a block's border reads the block's other end, not the case's
         ([("Resize", ["x", "", "scales"], ["y"])], 18),  # 0.50001: output 10 reads 19, not 20
         ([("Identity", ["start"], ["offset"]), ("Slice", ["x", "offset", "six", "two"], ["y"])], 18),  # by an input
+        # a start that counts x's values: their number, not x's extent
+        ([("NonZero", ["x"], ["nz"]), ("Shape", ["nz"], ["many"]), ("Slice", ["x", "many", "six", "two"], ["y"])], 18),
         # in training, the batch's own statistics
         ([("BatchNormalization", ["x", "unit", "unit", "unit", "unit"], ["y"])], 18),
     ],
@@ -589,6 +620,7 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     attributes = {
         "BatchNormalization": {"training_mode": 1},
         "If": {"then_branch": branch, "else_branch": branch},
+        "Shape": {"start": 1},
         "Pad": {"mode": "wrap"},
         "Resize": {"mode": "nearest", "coordinate_transformation_mode": "asymmetric", "nearest_mode": "floor"},
         "Softmax": {"axis": 1},
@@ -607,7 +639,7 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
         + [numpy_helper.from_array(np.ones(1, np.float32), "unit")],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
-    assert receptive_fields(model, shape=[1, 1, 20]) == {"y": None}
+    assert receptive_fields(model, shape=[1, 1, 20]) == receptive_fields(model) == {"y": None}
 
 
 def test_a_mean_over_the_case_the_consumer_hands_the_graph_reads_nothing_of_x():
