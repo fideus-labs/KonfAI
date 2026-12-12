@@ -633,6 +633,32 @@ def test_a_broadcast_shape_inference_cannot_size_is_measured_on_an_input_of_that
             ],
             18,
         ),
+        # added to a tensor of a rank inference cannot give: x's axis is the sum's fourth, which the mean reads whole
+        (
+            [
+                ("Expand", ["unit", "extents"], ["ones"]),
+                ("Unsqueeze", ["ones", "start"], ["planes"]),
+                ("Add", ["x", "planes"], ["sum"]),
+                ("ReduceMean", ["sum", "three"], ["y"]),
+            ],
+            18,
+        ),
+        # one voxel of x, at a place inference does not follow, scattered into data another input sizes
+        (
+            [
+                ("Shape", ["x"], ["sizes"]),
+                ("Div", ["sizes", "twenty"], ["place"]),
+                ("Add", ["place", "single"], ["past"]),
+                ("Slice", ["x", "place", "past", "both"], ["voxel"]),
+                ("Cast", ["voxel"], ["first"]),
+                ("Add", ["start", "twenty"], ["extent"]),
+                ("Concat", ["single", "single", "extent"], ["extents_of_data"]),
+                ("Expand", ["unit", "extents_of_data"], ["data"]),
+                ("ScatterElements", ["data", "first", "voxel"], ["scattered"]),
+                ("Add", ["scattered", "x"], ["y"]),
+            ],
+            18,
+        ),
         # in training, the batch's own statistics
         ([("BatchNormalization", ["x", "unit", "unit", "unit", "unit"], ["y"])], 18),
     ],
@@ -643,11 +669,14 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     from onnx import TensorProto, helper, numpy_helper
 
     constants = {"two": [2], "three": [3], "five": [5], "six": [6], "extents": [1, 1, 20], "pads": [0, 0, 1, 0, 0, 1]}
-    constants |= {"zero": [0], "single": [1], "twenty": [20]}
+    constants |= {"zero": [0], "single": [1], "twenty": [20], "both": [1, 2]}
     mean = helper.make_tensor_value_info("mean", TensorProto.FLOAT, None)
     branch = helper.make_graph([helper.make_node("ReduceMean", ["x", "two"], ["mean"])], "branch", [], [mean])
     attributes = {
         "BatchNormalization": {"training_mode": 1},
+        "Cast": {"to": TensorProto.INT64},
+        "Concat": {"axis": 0},
+        "ScatterElements": {"axis": 1},
         "If": {"then_branch": branch, "else_branch": branch},
         "Shape": {"start": 1},
         "Pad": {"mode": "wrap"},

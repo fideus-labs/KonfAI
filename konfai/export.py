@@ -1398,6 +1398,8 @@ def _reached(
 
     def pointwise() -> Any:
         extents = shape(node.output[0])
+        if extents is None and op in _BROADCASTING:  # its rank, the largest operand's, may be one reading no x
+            return _WHOLE
         width = len(extents) if extents is not None else max(len(s) for s in live)
         out: list[Any] = [None] * width
         for name, s in zip(node.input, ins, strict=False):
@@ -1436,6 +1438,9 @@ def _reached(
     if op == "LayerNormalization" or (op in ("Softmax", "LogSoftmax") and opset < 13):  # every axis from ``axis`` on
         axis = attrs.get("axis", -1 if op == "LayerNormalization" else 1) % len(live[0])
         return pointwise() if free(list(range(axis, len(live[0])))) else _WHOLE
+    # its extents are its data's: one inference leaves open may follow another input
+    if op == "ScatterElements" and ins[0] is None and None in (shape(node.input[0]) or [None]):
+        return _WHOLE
     if op in ("Softmax", "LogSoftmax", "Split", "ScatterElements", "Concat"):
         return pointwise() if free([attrs.get("axis", 0 if op in ("Split", "ScatterElements") else -1)]) else _WHOLE
     x = ins[0]
