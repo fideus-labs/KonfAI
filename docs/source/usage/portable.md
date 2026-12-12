@@ -161,8 +161,7 @@ prepare, multiples = compile_layers("Prediction.yml", "fold_0.safetensors", "lay
 
 The graph takes `x` `[1, C, *spatial]`, its spatial axes free in multiples of
 the network's downsampling factor (`multiples`), and `stats`, the
-`[min, max, mean, std]` of `x`, its std the population's as KonfAI measures a
-case. It keeps KonfAI's order: `prepare` lists the steps
+`[min, max, mean, std]` of `x`, its std over N − 1 as KonfAI measures a case. It keeps KonfAI's order: `prepare` lists the steps
 of the input chain the consumer runs on the case first, in order, and the graph
 runs the tail of clips, standardizations and normalizations after them, the first
 of which may read `stats`. A 2-D network that reads a volume's slices (a patch

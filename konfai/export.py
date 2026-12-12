@@ -1095,8 +1095,8 @@ def export_layers(
     ones it reads alone. :func:`export_to_onnx` gives KonfAI Edge heads of the window's extent.
 
     The graph takes ``x`` ``[1, C, *spatial]``, its spatial axes free in the network's
-    :meth:`downsampling_factor` multiples, and ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``, the
-    population's std as KonfAI measures a case; it is
+    :meth:`downsampling_factor` multiples, and ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``, its std
+    over N - 1 as KonfAI measures a case; it is
     checked on other sizes as :func:`export_to_onnx` checks a graph, each output held to torch by its relative
     distance. ``preprocessing`` is the input chain as the portable compiler compiles it
     (:func:`konfai.portable.compile_layers`): the graph runs its tail of intensity steps (:func:`_held_tail`), the
@@ -1117,7 +1117,7 @@ def export_layers(
         _refuse_one_patch_of_several(model, outputs, layer)
     head: torch.nn.Module = _NamedHead(model, layers, fold_pre=fold_pre)
     measured = _Measured(head if extend_slice is None else _Slices(head, extend_slice), steps[held:]).eval()
-    stats = torch.stack([example.min(), example.max(), example.mean(), example.std(correction=0)])
+    stats = torch.stack([example.min(), example.max(), example.mean(), example.std()])
     dim = example.dim() - 2
     factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
     multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]

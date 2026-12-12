@@ -374,7 +374,7 @@ def test_layers_export_as_one_graph_named_by_them_after_the_steps_konfai_runs_be
     assert [i.name for i in graph.input] == ["x", "stats"]
     assert [o.name for o in graph.output] == ["stem", "down", "tail"]
     x = torch.randn(1, 1, 6, 10, 12) * 100 + 40  # another size, in the network's multiples
-    stats = torch.stack([x.min(), x.max(), x.mean(), x.std(correction=0)])
+    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
         None, {"x": x.numpy(), "stats": stats.numpy()}
     )
@@ -418,7 +418,7 @@ def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_kon
     model, path = _Planes(extend + 1).eval(), tmp_path / "planes.onnx"
     assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=extend) == ([], [1, 2, 2])
     x = torch.randn(1, 1, 5, 8, 12)  # another size
-    stats = torch.stack([x.min(), x.max(), x.mean(), x.std(correction=0)])
+    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
         None, {"x": x.numpy(), "stats": stats.numpy()}
     )
