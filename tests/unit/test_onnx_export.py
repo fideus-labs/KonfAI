@@ -465,7 +465,7 @@ def test_features_computed_from_labels_are_held_to_torch_as_features(tmp_path):
     assert export_layers(_Cascade().eval(), tmp_path / "cascade.onnx", torch.randn(1, 1, 16, 16, 16)) == ([], [1, 1, 1])
 
 
-class _Reads(torch.nn.Module):  # a layer reading around it in every way: strides, pools, upsamplings, dilations
+class _Reads(torch.nn.Module):  # a layer reading around it in every way: strides, pools, resamplings, crops, dilations
     def __init__(self) -> None:
         super().__init__()
         self.stem, self.down = torch.nn.Conv2d(1, 3, 3, padding=1), torch.nn.Conv2d(3, 3, 3, stride=(2, 1), padding=1)
@@ -480,7 +480,12 @@ class _Reads(torch.nn.Module):  # a layer reading around it in every way: stride
         up = torch.nn.functional.leaky_relu(self.up(pool), 0.1)
         nearest = torch.nn.functional.interpolate(up, scale_factor=(2, 1), mode="nearest")
         linear = torch.nn.functional.interpolate(pool, scale_factor=(2, 2), mode="bilinear")
-        return down, pool, up, nearest, linear, self.mix(torch.cat([nearest, stem], 1)), self.wide(up + down)
+        half = torch.nn.functional.interpolate(stem, scale_factor=(0.5, 0.5), mode="bilinear")
+        shifted = (
+            torch.nn.functional.pad(down, (-1, 1, 1, -1)).index_select(1, torch.tensor([0, 2])).mean(1, keepdim=True)
+        )
+        mix, wide = self.mix(torch.cat([nearest, stem], 1)), self.wide(up + down)
+        return down, pool, up, nearest, linear, mix, wide, half, shifted, stem[:, :, 1::2]
 
 
 def test_a_layer_s_receptive_field_is_where_its_gradient_reaches(tmp_path):
@@ -491,7 +496,7 @@ def test_a_layer_s_receptive_field_is_where_its_gradient_reaches(tmp_path):
 
     torch.manual_seed(0)
     model, x, path = _Reads().eval(), torch.randn(1, 1, 64, 48), tmp_path / "reads.onnx"
-    names = ["down", "pool", "up", "nearest", "linear", "mix", "wide"]
+    names = ["down", "pool", "up", "nearest", "linear", "mix", "wide", "half", "shifted", "strided"]
     torch.onnx.export(model, (x,), path, dynamo=True, input_names=["x"], output_names=names)
     fields = receptive_fields(path)
     x = x.double().requires_grad_()
@@ -555,6 +560,38 @@ def test_a_crop_computed_from_the_input_s_shape_is_followed_on_an_input_of_that_
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
     assert receptive_fields(model) == {"y": None}
     assert receptive_fields(model, shape=[1, 1, 10]) == {"y": [5]}
+
+
+@pytest.mark.parametrize(
+    "nodes, opset",
+    [
+        ([("Slice", ["x", "five", "six", "two"], ["one"]), ("Add", ["x", "one"], ["y"])], 18),  # one voxel broadcast
+        ([("Slice", ["x", "five", "six", "two"], ["one"]), ("Expand", ["one", "extents"], ["y"])], 18),
+        ([("If", ["yes"], ["mean"]), ("Add", ["x", "mean"], ["y"])], 18),  # its branches read x
+        # an outer product: two axes read along one of x's
+        ([("Unsqueeze", ["x", "three"], ["a"]), ("Unsqueeze", ["x", "two"], ["b"]), ("Mul", ["a", "b"], ["y"])], 18),
+        ([("Softmax", ["x"], ["y"])], 11),  # over every axis from 1 on
+        ([("Pad", ["x", "pads"], ["y"])], 19),  # wrap: a block's border reads the block's other end, not the case's
+    ],
+)
+def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    constants = {"two": [2], "three": [3], "five": [5], "six": [6], "extents": [1, 1, 20], "pads": [0, 0, 1, 0, 0, 1]}
+    mean = helper.make_tensor_value_info("mean", TensorProto.FLOAT, None)
+    branch = helper.make_graph([helper.make_node("ReduceMean", ["x", "two"], ["mean"])], "branch", [], [mean])
+    attributes = {"If": {"then_branch": branch, "else_branch": branch}, "Pad": {"mode": "wrap"}, "Softmax": {"axis": 1}}
+    graph = helper.make_graph(
+        [helper.make_node(op, ins, outs, **attributes.get(op, {})) for op, ins, outs in nodes],
+        "reads",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
+        + [numpy_helper.from_array(np.array(True), "yes")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    assert receptive_fields(model, shape=[1, 1, 20]) == {"y": None}
 
 
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):

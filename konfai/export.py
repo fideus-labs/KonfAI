@@ -1199,19 +1199,29 @@ def receptive_fields(model: Any, shape: Sequence[int] | None = None) -> dict[str
     ``InstanceNormalization`` counts as pointwise: its statistics are the consumer's, measured on the whole case (the
     graph's norms). The field is that of a value away from ``x``'s borders: a block reaching a border is padded there
     by the graph as the case is. None: the output reads the whole of ``x`` (a reduction over a spatial axis,
-    attention), or goes through an operator this does not follow. A crop or a pad computed from ``x``'s shape is
-    evaluated on a zero ``x`` of ``shape``; without one, what follows it is None."""
+    attention, a value of one voxel broadcast along the axis it reads, a subgraph reading it), or goes through an
+    operator this does not follow. A crop or a pad computed from ``x``'s shape is evaluated on a zero ``x`` of
+    ``shape``; without one, what follows it is None. The extents a broadcast is checked on are shape inference's, on
+    ``x`` of ``shape`` when given: one it cannot give counts as more than a voxel."""
     import onnx
     from onnx import numpy_helper
 
     proto = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model), load_external_data=False)
-    graph, inferred = proto.graph, onnx.shape_inference.infer_shapes(proto)
-    ranks = {
-        v.name: len(v.type.tensor_type.shape.dim)
-        for v in [*inferred.graph.value_info, *graph.input, *graph.output]
+    graph = proto.graph
+    dims = {t.name: list(t.dims) for t in graph.initializer}
+    x = next(v.name for v in graph.input if v.name not in dims)
+    sized = onnx.ModelProto()
+    sized.CopyFrom(proto)
+    if shape is not None:  # x's extents, for shape inference to give those a broadcast is checked on
+        source = next(v for v in sized.graph.input if v.name == x)
+        for dim, extent in zip(source.type.tensor_type.shape.dim, shape, strict=True):
+            dim.dim_value = extent
+    inferred = onnx.shape_inference.infer_shapes(sized)
+    shapes = {
+        v.name: [d.dim_value if d.HasField("dim_value") else None for d in v.type.tensor_type.shape.dim]
+        for v in [*inferred.graph.value_info, *inferred.graph.input, *inferred.graph.output]
         if v.type.tensor_type.HasField("shape")
     }
-    dims = {t.name: list(t.dims) for t in graph.initializer}
     values = {
         t.name: numpy_helper.to_array(t)
         for t in graph.initializer
@@ -1222,10 +1232,9 @@ def receptive_fields(model: Any, shape: Sequence[int] | None = None) -> dict[str
             constant = onnx.helper.get_attribute_value(node.attribute[0])
             is_tensor = isinstance(constant, onnx.TensorProto)
             values[node.output[0]] = numpy_helper.to_array(constant) if is_tensor else np.asarray(constant)
-    x = next(v.name for v in graph.input if v.name not in dims)
     valued = {x}  # the tensors x's values reach, not its shape alone
     for node in graph.node:
-        if node.op_type not in ("Shape", "Size") and valued.intersection(node.input):
+        if node.op_type not in ("Shape", "Size") and valued.intersection(_read(node)):
             valued.update(node.output)
     computed = {  # the parameters of x's operators computed from its shape (a crop's start)
         name
@@ -1237,27 +1246,39 @@ def receptive_fields(model: Any, shape: Sequence[int] | None = None) -> dict[str
     if shape is not None and computed:
         full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
         values |= _evaluated(full, inferred, x, computed, shape)
-    return _fields(graph, x, ranks, dims, values)
+    opset = next((o.version for o in proto.opset_import if o.domain in ("", "ai.onnx")), 1)
+    return _fields(graph, x, shapes, dims, values, opset)
+
+
+def _read(node: Any) -> list[str]:
+    """``node``'s inputs, then the names its subgraphs (an ``If``'s branches, a ``Loop``'s body) read."""
+    bodies = (body for a in node.attribute for body in (a.g, *a.graphs))
+    return [*node.input, *(name for body in bodies for inner in body.node for name in _read(inner))]
 
 
 def _fields(
-    graph: Any, x: str, ranks: dict[str, int], dims: dict[str, list[int]], values: dict[str, np.ndarray]
+    graph: Any,
+    x: str,
+    shapes: dict[str, list[int | None]],
+    dims: dict[str, list[int]],
+    values: dict[str, np.ndarray],
+    opset: int,
 ) -> dict[str, list[int] | None]:
     """:func:`receptive_fields` with the parameters ``values`` holds."""
-    rank = ranks[x]
+    rank = len(shapes[x])
     state: dict[str, Any] = {x: [None, None, *(_Reach(axis, 1, 1, [0], [0]) for axis in range(2, rank))]}
     for node in graph.node:
-        ins = [state.get(name) for name in node.input]
-        if any(s is not None for s in ins):
-            out = _reached(node, ins, values.get, ranks.get(node.output[0]), dims)
+        read = [state.get(name) for name in _read(node)]
+        if any(s is not None for s in read):  # a subgraph reading x is followed no further
+            out = _WHOLE if len(read) > len(node.input) else _reached(node, read, values.get, shapes.get, dims, opset)
             state.update(dict.fromkeys(node.output, out))
     fields: dict[str, list[int] | None] = {}
     for output in graph.output:
         s = state.get(output.name)
-        if s is None or s == _WHOLE:
+        reaches = {r.axis: r for r in s if r is not None} if isinstance(s, list) else {}
+        if not isinstance(s, list) or len(reaches) < sum(r is not None for r in s):  # two axes along one of x's
             fields[output.name] = None
             continue
-        reaches = {r.axis: r for r in s if r is not None}
         fields[output.name] = [reaches[a].field() if a in reaches else 1 for a in range(2, rank)]
     return fields
 
@@ -1292,11 +1313,12 @@ def _reached(
     node: Any,
     ins: list[Any],
     value: Callable[[str], np.ndarray | None],
-    rank: int | None,
+    shape: Callable[[str], list[int | None] | None],
     dims: dict[str, list[int]],
+    opset: int,
 ) -> Any:
     """What each axis of ``node``'s outputs reads of ``x``, from what its inputs ``ins`` read (None: an input that
-    reads none of it), ``rank`` the outputs' rank."""
+    reads none of it), ``shape`` a tensor's extents as far as shape inference gives them."""
     from onnx import helper
 
     op, attrs = node.op_type, {a.name: helper.get_attribute_value(a) for a in node.attribute}
@@ -1313,13 +1335,18 @@ def _reached(
         return None if found is None else np.atleast_1d(found).tolist()
 
     def pointwise() -> Any:
-        width = rank or max(len(s) for s in live)
+        extents = shape(node.output[0])
+        width = len(extents) if extents is not None else max(len(s) for s in live)
         out: list[Any] = [None] * width
-        for s in live:
+        for name, s in zip(node.input, ins, strict=False):
+            if s is None:
+                continue
             if len(s) > width:
                 return _WHOLE
-            for at, reach in enumerate(s, start=width - len(s)):
+            for at, (reach, extent) in enumerate(zip(s, shape(name) or [None] * len(s), strict=True), width - len(s)):
                 if reach is not None:
+                    if extent == 1 and (extents is None or extents[at] != 1):  # one place broadcast to every index
+                        return _WHOLE
                     out[at] = reach if out[at] is None else out[at].union(reach)
                     if out[at] is None:
                         return _WHOLE
@@ -1330,10 +1357,11 @@ def _reached(
 
     if op in _POINTWISE:
         return pointwise()
+    if op == "LayerNormalization" or (op in ("Softmax", "LogSoftmax") and opset < 13):  # every axis from ``axis`` on
+        axis = attrs.get("axis", -1 if op == "LayerNormalization" else 1) % len(live[0])
+        return pointwise() if free(list(range(axis, len(live[0])))) else _WHOLE
     if op in ("Softmax", "LogSoftmax", "Split", "ScatterElements", "Concat"):
         return pointwise() if free([attrs.get("axis", 0 if op in ("Split", "ScatterElements") else -1)]) else _WHOLE
-    if op == "LayerNormalization":
-        return pointwise() if free(list(range(attrs.get("axis", -1) % len(live[0]), len(live[0])))) else _WHOLE
     x = ins[0]
     if x is None or any(s is not None for s in ins[1:]):  # x reaches a weight or a parameter of the operator
         return _WHOLE
@@ -1385,7 +1413,7 @@ def _reached(
         return list(x) if attrs.get("keepdims", 1) else [r for at, r in enumerate(x) if at not in reduced]
     if op == "Pad":
         pads, axes = given(1, attrs.get("pads")), given(3, list(range(len(x))))
-        if pads is None or axes is None:
+        if pads is None or axes is None or attrs.get("mode") == b"wrap":  # wrap: a block's border reads its other end
             return _WHOLE
         out = list(x)
         for at, axis in enumerate(axes):
