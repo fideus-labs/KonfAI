@@ -595,33 +595,53 @@ def apply_overrides(
     the stage holding the key declares (``stage_class`` resolves its class).
     ``check_overrides`` applies them to a copy, to refuse before a run what the run would refuse.
     """
-    final = model_config(data, overrides)
+    final = model_config(data, overrides, parameters)
     _apply_overrides(data, overrides, functools.cache(lambda: model_class(final)), parameters or {}, stage_class)
 
 
-def model_config(data: Any, overrides: list[str]) -> Any:
+def model_config(data: Any, overrides: list[str], parameters: dict[str, str] | None = None) -> Any:
     """``data`` as those of the ``--set`` ``overrides`` that can set its model's ``classpath`` leave it
-    (``<Root>.Model=...``, ``<Root>.Model.classpath=...``), applied in their order to a copy; ``data`` itself when
-    none can."""
+    (``<Root>.Model=...``, ``<Root>.Model.classpath=...``, a name of app.json's ``parameters`` at one of those paths),
+    applied in their order to a copy; ``data`` itself when none can."""
     root = "Predictor" if (data or {}).get("Predictor") else "Trainer"
-    return _as_written(data, overrides, [root, "Model", "classpath"])
+    return _as_written(data, overrides, [root, "Model", "classpath"], parameters or {})
 
 
-def _as_written(data: Any, overrides: list[str], path: list[str]) -> Any:
+def _as_written(data: Any, overrides: list[str], path: list[str], parameters: dict[str, str]) -> Any:
     """``data`` as those of the ``--set`` ``overrides`` that write the key at ``path`` or one of its parents leave it,
     applied in their order to a copy; ``data`` itself when none does."""
-    writes = [entry for entry in overrides if 0 < len(keys := _dotted_keys(entry)) and keys == path[: len(keys)]]
+    writes = [entry for entry in overrides if (keys := _override_keys(entry, data, parameters)[2]) == path[: len(keys)]]
     if not writes:
         return data
     final = copy.deepcopy(data)
-    _apply_overrides(final, writes, lambda: None, {}, lambda key: None)
+    _apply_overrides(final, writes, lambda: None, parameters, lambda key: None)
     return final
 
 
-def _dotted_keys(override: str) -> list[str]:
-    """The keys of an override's dotted path from the config root; none for a bare name."""
-    path = override.partition("=")[0].strip()
-    return [key for key in path.split(".") if key] if "." in path else []
+def _override_keys(override: str, data: Any, parameters: dict[str, str]) -> tuple[str, str, list[str]]:
+    """The name, the value and the keys from the root of ``data`` of what the ``--set`` ``override`` writes: the path
+    app.json's ``parameters`` declares for the name, a dotted path from the root, or a model parameter's in
+    ``<Root>.Model.<ClassName>``. Every reader of the overrides resolves them here."""
+    key_path, sep, raw_value = override.partition("=")
+    if not sep:
+        raise AppRepositoryError(f"Invalid --set '{override}': expected NAME=VALUE (e.g. iterations=300).")
+    key_path = key_path.strip()
+    if not key_path:
+        raise AppRepositoryError(f"Invalid --set '{override}': empty parameter name.")
+    class_name, model_params = LocalAppRepository._model_param_block(data)
+    if key_path in parameters:
+        return key_path, raw_value, [_unescape_key_component(key) for key in parameters[key_path].split(".")]
+    if "." in key_path and (model_params is None or key_path.split(".", 1)[0] in (data or {})):
+        # A dotted path from the config root (Predictor.Dataset.batch_size): any key, for advanced overrides.
+        return key_path, raw_value, [key for key in key_path.split(".") if key]
+    if model_params is None:
+        raise AppRepositoryError(
+            f"Cannot apply --set '{override}': the config has no model parameter block. {_DOTTED_PATH_HINT}"
+        )
+    # Any other name is a model parameter, nested ones included (models.0.layers_mask): resolved in
+    # Predictor.Model.<ClassName>.
+    root = "Predictor" if (data or {}).get("Predictor") else "Trainer"
+    return key_path, raw_value, [root, "Model", str(class_name), *(key for key in key_path.split(".") if key)]
 
 
 def _apply_overrides(
@@ -633,31 +653,13 @@ def _apply_overrides(
 ) -> None:
     """``apply_overrides``' writes, in their order, the model's keys checked against ``resolved()``."""
     value_parser = YAML(typ="safe")
-    class_name, model_params = LocalAppRepository._model_param_block(data)
+    class_name, _ = LocalAppRepository._model_param_block(data)
     model_path = ["Predictor" if (data or {}).get("Predictor") else "Trainer", "Model", class_name or ""]
     for override in overrides:
-        key_path, sep, raw_value = override.partition("=")
-        if not sep:
-            raise AppRepositoryError(f"Invalid --set '{override}': expected NAME=VALUE (e.g. iterations=300).")
-        key_path = key_path.strip()
-        if not key_path:
-            raise AppRepositoryError(f"Invalid --set '{override}': empty parameter name.")
-        first = key_path.split(".", 1)[0]
+        key_path, raw_value, keys = _override_keys(override, data, parameters)
         annotation = None
         if key_path in parameters:
             _, annotation = _declared_parameter(data, key_path, parameters[key_path], resolved(), stage_class)
-            keys = [_unescape_key_component(key) for key in parameters[key_path].split(".")]
-        elif "." in key_path and (model_params is None or first in (data or {})):
-            # A dotted path from the config root (Predictor.Dataset.batch_size): any key, for advanced overrides.
-            keys = [key for key in key_path.split(".") if key]
-        elif model_params is None:
-            raise AppRepositoryError(
-                f"Cannot apply --set '{override}': the config has no model parameter block. {_DOTTED_PATH_HINT}"
-            )
-        else:
-            # Any other name is a model parameter, nested ones included (models.0.layers_mask): resolved in
-            # Predictor.Model.<ClassName>.
-            keys = [*model_path, *(key for key in key_path.split(".") if key)]
         node = data
         for key in keys[:-1]:
             if not isinstance(node, dict) or key not in node:
@@ -1252,8 +1254,9 @@ class LocalAppRepository(AppRepositoryInfo):
 
     def _set_pass_cost(self, prediction_file: str, overrides: list[str] | None = None) -> None:
         """Hand the prediction's ``Patch`` the peak bytes per voxel ``app.json`` declares for it, in tiles where the
-        ``mode`` the ``--set`` ``overrides`` leave it is ``tile`` (:func:`pass_cost`), which KonfAI sizes it from when
-        it sets no ``max_voxels``; a value the config sets stays, and one an override sets wins, applied after."""
+        ``mode`` the ``--set`` the run applies leave it is ``tile`` (:func:`pass_cost`, :meth:`_applied`), which KonfAI
+        sizes it from when it sets no ``max_voxels``; a value the config sets stays, and one an override sets wins,
+        applied after."""
         yaml = YAML()
         with open(prediction_file) as file:
             data = yaml.load(file)
@@ -1264,7 +1267,8 @@ class LocalAppRepository(AppRepositoryInfo):
         patch = patch_of(data)
         if not isinstance(patch, dict):
             return
-        final = patch_of(_as_written(data, overrides or [], ["Predictor", "Dataset", "Patch", "mode"])) or {}
+        mode = ["Predictor", "Dataset", "Patch", "mode"]
+        final = patch_of(_as_written(data, self._applied(overrides), mode, self._parameters)) or {}
         with open(self._download("app.json"), encoding="utf-8") as file:
             costs = pass_cost(json.load(file), final.get("mode") == "tile")
         if not costs:
@@ -1292,7 +1296,7 @@ class LocalAppRepository(AppRepositoryInfo):
         tune a preset; :func:`apply_overrides` resolves it. ``read_model=False`` never imports the model's class:
         every key must then be in the config, and its value is not checked against a declared type.
         """
-        overrides = [*(self._preset.overrides if self._preset else ()), *(overrides or [])]
+        overrides = self._applied(overrides)
         if not overrides:
             return
         yaml = YAML()
@@ -1316,10 +1320,14 @@ class LocalAppRepository(AppRepositoryInfo):
         """The revision of the app's files a run reads: a Hugging Face commit, None for a local folder."""
         return None
 
+    def _applied(self, overrides: list[str] | None) -> list[str]:
+        """The ``--set`` a run applies: the preset's, then the run's own ``overrides``."""
+        return [*(self._preset.overrides if self._preset else ()), *(overrides or [])]
+
     def record(self, overrides: list[str] | None) -> dict[str, Any]:
         """What a run of this app ran: the app, its revision, its preset and every ``--set`` it applied, in order
         (the preset's, then the run's own)."""
-        applied = [*(self._preset.overrides if self._preset else ()), *(overrides or [])]
+        applied = self._applied(overrides)
         return {
             "app": self.get_name(),
             "revision": self.get_revision(),
@@ -1351,9 +1359,8 @@ class LocalAppRepository(AppRepositoryInfo):
         with open(self._download(config_filename), encoding="utf-8") as file:
             data = YAML().load(file)
         root = "Predictor" if (data or {}).get("Predictor") else "Trainer"
-        for name in (override.partition("=")[0].strip() for override in overrides):
-            # as apply_overrides reads Predictor..Dataset, a declared name as the path it sets
-            keys = [key for key in self._parameters.get(name, name).split(".") if key]
+        for override in overrides:
+            name, _, keys = _override_keys(override, data, self._parameters)
             # the root itself (Predictor.={...}) replaces the seed, the data and the outputs with the rest
             if keys[:1] == [root] and (len(keys) == 1 or keys[1] in ("manual_seed", "Dataset", "outputs_dataset")):
                 raise AppRepositoryError(

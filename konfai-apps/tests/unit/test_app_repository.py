@@ -1311,13 +1311,23 @@ def test_the_prediction_gets_the_cost_app_json_declares_for_its_patch_mode(tmp_p
         assert patch["vram_bytes_per_voxel"] == vram and patch["ram_bytes_per_voxel"] == 10
 
 
-def test_a_set_that_runs_the_prediction_in_tiles_takes_the_tile_cost_and_an_explicit_one_wins(tmp_path: Path) -> None:
-    """The costs follow the patch mode the --set leave, and a --set of a cost the config leaves out sets it."""
-    repo, prediction = _local_repo_with_config(tmp_path, "Predictor:\n  Dataset:\n    Patch:\n      mode: resample\n")
-    manifest = {"vram_bytes_per_voxel": 1150, "ram_bytes_per_voxel": 900, "tiling": {"vram_bytes_per_voxel": 620}}
+@pytest.mark.parametrize("tiled", ["Predictor.Dataset.Patch.mode=tile", "patch_mode=tile"])
+def test_a_set_that_runs_the_prediction_in_tiles_takes_the_tile_cost_and_an_explicit_one_wins(
+    tmp_path: Path, tiled: str
+) -> None:
+    """The costs follow the patch mode the --set leave, by its path or a name app.json's ``parameters`` gives it, and
+    a --set of a cost the config leaves out sets it."""
+    _, prediction = _local_repo_with_config(tmp_path, "Predictor:\n  Dataset:\n    Patch:\n      mode: resample\n")
+    manifest = {
+        "vram_bytes_per_voxel": 1150,
+        "ram_bytes_per_voxel": 900,
+        "tiling": {"vram_bytes_per_voxel": 620},
+        "parameters": {"patch_mode": "Predictor.Dataset.Patch.mode"},
+    }
     app_json = prediction.with_name("app.json")
     app_json.write_text(json.dumps({**json.loads(app_json.read_text()), **manifest}), encoding="utf-8")
-    overrides = ["Predictor.Dataset.Patch.mode=tile", "Predictor.Dataset.Patch.ram_bytes_per_voxel=400"]
+    repo = app_repository_module.LocalAppRepositoryFromDirectory(prediction.parent.parent, prediction.parent.name)
+    overrides = [tiled, "Predictor.Dataset.Patch.ram_bytes_per_voxel=400"]
     repo._set_pass_cost(str(prediction), overrides)  # install_inference's order
     repo._apply_config_overrides(str(prediction), overrides)
     patch = YAML().load(prediction.read_text())["Predictor"]["Dataset"]["Patch"]
