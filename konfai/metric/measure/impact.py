@@ -965,11 +965,16 @@ def _layer_accumulator(
 ) -> Accumulator:
     """``grid``'s tiles over an image of ``shape``, at the resolution of a layer that answers ``layer`` for a ``tile``,
     as itk-impact's tiler scales them (``ScalePatchGrid``): each axis by its own ratio, the starts and the overlap
-    rounded, the extent the image's scaled and held to what the tiles cover."""
+    rounded, the extent the image's scaled and held to what the tiles cover. Two cuts of the image that round to one
+    start each weigh in the blend."""
     scales = [out / into for out, into in zip(layer, tile, strict=True)]
     starts = [
         [_rounded(axis.start * scale) for axis, scale in zip(patch, scales, strict=True)]
         for patch in grid.get_patch_slices()
+    ]
+    cuts = [
+        [_rounded(cut * scale) for cut in sorted({patch[dim].start for patch in grid.get_patch_slices()})]
+        for dim, scale in enumerate(scales)
     ]
     last = [max(column) for column in zip(*starts, strict=True)]
     extent = [
@@ -989,7 +994,7 @@ def _layer_accumulator(
         tuple(slice(at, min(at + length, bound)) for at, length, bound in zip(start, layer, extent, strict=True))
         for start in starts
     ]
-    return Accumulator(patches, size, combine)
+    return Accumulator(patches, size, combine, cuts=cuts)
 
 
 def _cells_read(start: int, stop: int, size: int, extent: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
