@@ -577,10 +577,18 @@ class _ScaleNet(Network):
 
 
 @pytest.mark.parametrize(("combine", "scale"), [("Sum", 3.0), ("Mean", 1.5)])
-def test_an_ensemble_sums_its_models_under_sum_and_averages_them_under_mean(combine: str, scale: float) -> None:
-    """``combine: Sum`` took the ensemble forward's Mean path, a ``Sum`` being a ``Mean``, and averaged the models."""
+def test_an_ensemble_sums_its_models_under_sum_and_averages_them_under_mean(
+    combine: str, scale: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``combine: Sum`` took the ensemble forward's Mean path, a ``Sum`` being a ``Mean``, and averaged the models.
+    Both add each model's output into one running total, never holding the outputs to fold them at once."""
     from konfai.data import reduction
     from konfai.predictor import ModelComposite
+
+    def gathered(self: reduction.Reduction, tensors: list[torch.Tensor]) -> torch.Tensor:
+        raise AssertionError(f"the ensemble held {len(tensors)} outputs to fold them")
+
+    monkeypatch.setattr(getattr(reduction, combine), "__call__", gathered)
 
     def member(weight: float) -> dict:
         net = _ScaleNet()
