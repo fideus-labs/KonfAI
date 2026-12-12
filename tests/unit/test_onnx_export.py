@@ -333,6 +333,63 @@ def test_several_heads_export_as_one_graph_that_gives_each(tmp_path):
         export_to_onnx(model, tmp_path / "low", example, ["a", "low"])
 
 
+class _Pyramid(torch.nn.Module):  # a layer at each of two scales, and a tail past them
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem = torch.nn.Conv3d(1, 2, 3, padding=1)
+        self.down = torch.nn.Conv3d(2, 3, 3, stride=2, padding=1)
+
+    def named_forward(self, x):
+        x = self.stem(x)
+        yield "stem", x
+        x = self.down(x)
+        yield "down", x
+        yield "tail", torch.sigmoid(x)
+
+    def downsampling_factor(self):
+        return [2, 2, 2]
+
+
+def test_layers_export_as_one_graph_named_by_them_that_reads_the_case_s_statistics(tmp_path):
+    # A network's layers at every scale from one forward, each output named by its layer, nothing past the deepest;
+    # the chain's intensity steps run in the graph on the case's [min, max, mean, std], its grid steps are the
+    # consumer's, and a step that measures what those four do not hold (the case past a clip) is refused.
+    pytest.importorskip("onnxscript")
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import export_layers
+    from konfai.utils.errors import ConfigError
+
+    model, example = _Pyramid().eval(), torch.randn(1, 1, 8, 8, 8) * 100 + 40
+    steps = [
+        {"op": "cast", "dtype": "float32"},
+        {"op": "canonical"},
+        {"op": "standardize"},
+        {"op": "clip", "min_value": -1.5, "max_value": 0.5},
+        {"op": "resample"},
+    ]
+    path = tmp_path / "layers.onnx"
+    assert export_layers(model, path, example, ["stem", "down"], preprocessing=steps) == (
+        [{"op": "canonical"}, {"op": "resample"}],
+        [2, 2, 2],
+    )
+    graph = onnx.load(str(path)).graph
+    assert [i.name for i in graph.input] == ["x", "stats"] and [o.name for o in graph.output] == ["stem", "down"]
+    assert "Sigmoid" not in {node.op_type for node in graph.node}
+    x = torch.randn(1, 1, 6, 10, 12) * 100 + 40  # another size, in the network's multiples
+    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
+    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
+        None, {"x": x.numpy(), "stats": stats.numpy()}
+    )
+    with torch.no_grad():
+        want = dict(model.named_forward(((x - stats[2]) / stats[3]).clamp(-1.5, 0.5)))
+    for value, layer in zip(got, ["stem", "down"], strict=True):
+        np.testing.assert_allclose(value, want[layer].numpy(), atol=1e-5)
+    for refused in ([{"op": "standardize", "nonzero": True}], [{"op": "clip", "max_value": 90.0}, {"op": "normalize"}]):
+        with pytest.raises(ConfigError, match="no form in a graph of layers"):
+            export_layers(model, tmp_path / "refused.onnx", example, ["down"], preprocessing=refused)
+
+
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):
     # A graph that fails its check is never written over the bundle's: the manifest beside it still names a graph
     # that passed.

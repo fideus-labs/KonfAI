@@ -199,6 +199,23 @@ def _refuse_one_patch_of_several(model: torch.nn.Module, outputs: list[tuple[str
         )
 
 
+def _head_shapes(model: torch.nn.Module, examples: tuple[torch.Tensor, ...], heads: list[str]) -> list[tuple[int, ...]]:
+    """Each of ``heads``' shape on ``examples``, refused when the routed graph yields no output of that name or it
+    would see one patch of several."""
+    available = list_output_modules(model, *examples)
+    shapes = []
+    for head in heads:
+        matches = [shape for name, shape in available if name == head]
+        if not matches:
+            names = [name for name, _ in available]
+            raise PredictorError(
+                f"output_module '{head}' not found in the graph. Available outputs (last few): {names[-8:]}",
+            )
+        _refuse_one_patch_of_several(model, available, head)
+        shapes.append(matches[-1])
+    return shapes
+
+
 def select_inference_head(model: torch.nn.Module, *example_input: torch.Tensor) -> str:
     """Pick the head to export: the last **floating-point** output in execution order.
 
@@ -890,17 +907,8 @@ def export_to_onnx(
     heads = output_module or [select_inference_head(model, *examples)]
     posts = fold_post or [[] for _ in heads]
     several = len(heads) > 1
-    available = list_output_modules(model, *examples)
     output_shapes = []
-    for head, head_posts in zip(heads, posts, strict=True):
-        matches = [shape for name, shape in available if name == head]
-        if not matches:
-            names = [name for name, _ in available]
-            raise PredictorError(
-                f"output_module '{head}' not found in the graph. Available outputs (last few): {names[-8:]}",
-            )
-        _refuse_one_patch_of_several(model, available, head)
-        shape = matches[-1]
+    for head, head_posts, shape in zip(heads, posts, _head_shapes(model, examples, heads), strict=True):
         if head_posts:
             # What the graph ends on past the head: its channels, read off one voxel.
             voxel = torch.zeros(1, int(shape[1]), *[1] * (len(shape) - 2))
@@ -966,6 +974,101 @@ def export_to_onnx(
     if free is not None:
         manifest["free"] = free
     return onnx_path, manifest
+
+
+# The steps of an input chain that move the grid: a graph of layers leaves them to its consumer.
+_GRID_STEPS = ("canonical", "resample", "crop", "pad", "permute", "flip")
+
+
+class _Measured(torch.nn.Module):
+    """The intensity steps of an input chain on ``x``, each statistic of the case they measure read from ``stats``,
+    the ``[min, max, mean, std]`` of ``x`` as the graph receives it, then ``head``. A step that measures anything else
+    (another statistic, the case past an earlier step) is refused, as one of no intensity form."""
+
+    def __init__(self, head: _NamedHead, steps: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.head, self.steps = head, steps
+        for at, step in enumerate(steps):
+            bounds = [step.get(key) for key in ("min_value", "max_value")] if step["op"] == "clip" else []
+            measures = (
+                step["op"] == "normalize"
+                or (step["op"] == "standardize" and not {"mean", "std"} <= step.keys())
+                or any(isinstance(bound, str) for bound in bounds)
+            )
+            if (
+                step["op"] not in ("clip", "standardize", "normalize")
+                or "mask_group" in step
+                or step.get("nonzero")
+                or any(isinstance(bound, str) and bound not in ("min", "max") for bound in bounds)
+                or (measures and at > 0)
+            ):
+                raise ConfigError(
+                    f"The input chain's step {step} has no form in a graph of layers, which reads the"
+                    " [min, max, mean, std] of the case it receives alone.",
+                    "Export the model without that stage, or state its numbers in the config.",
+                )
+
+    def forward(self, *inputs: torch.Tensor) -> Any:
+        x, stats = inputs  # taken as ``*inputs``, as every graph ``_write_onnx`` frees the axes of
+
+        def per_channel(values: Any, measured: torch.Tensor) -> torch.Tensor:
+            if values is None:
+                return measured
+            return torch.tensor(values, dtype=x.dtype).reshape(1, -1, *[1] * (x.dim() - 2))
+
+        for step in self.steps:
+            if step["op"] == "clip":
+                low, high = (
+                    {"min": stats[0], "max": stats[1]}.get(step[k], step[k]) for k in ("min_value", "max_value")
+                )
+                x = torch.minimum(torch.maximum(x, torch.as_tensor(low)), torch.as_tensor(high))
+            elif step["op"] == "standardize":
+                x = (x - per_channel(step.get("mean"), stats[2])) / per_channel(step.get("std"), stats[3])
+            else:  # normalize: the case's extrema onto [min_value, max_value], a constant case onto min_value
+                span = step["max_value"] - step["min_value"]
+                extent = torch.where(stats[1] > stats[0], stats[1] - stats[0], torch.ones_like(stats[0]))
+                x = (x - stats[0]) * span / extent + step["min_value"]
+        return self.head(x)
+
+
+def export_layers(
+    model: torch.nn.Module,
+    onnx_path: str | Path,
+    example: torch.Tensor,
+    layers: list[str],
+    *,
+    preprocessing: list[dict[str, Any]] | None = None,
+    fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
+    opset: int = 18,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Export ``layers`` of ``model``, dotted names of its routed graph (:func:`list_output_modules`), as the outputs
+    of one graph at ``onnx_path``, from one forward, each named by its layer: a network's features at every scale,
+    for a consumer that reads them (a registration's loss), where :func:`export_to_onnx` gives KonfAI Edge heads of
+    the window's extent. Nothing past the deepest layer is computed.
+
+    The graph takes ``x`` ``[1, C, *spatial]``, its spatial axes free in the network's
+    :meth:`downsampling_factor` multiples (checked on other sizes, as :func:`export_to_onnx` checks them), and
+    ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``. ``preprocessing`` is the input chain as the portable
+    compiler compiles it (:func:`konfai.portable.compile_layers`): its steps that move the grid
+    (:data:`_GRID_STEPS`) are left to the consumer, the graph taking ``x`` on the grid they land it on; its intensity
+    steps run in the graph past them, a clip, a standardization and a normalization, the first reading the case's
+    statistics from ``stats`` (a later one would measure the case past the first: refused), a clip before a resample
+    thus after it; its casts go, the graph holding ``x`` in float32 (a cast to integers would leave the layers no
+    gradient with respect to it). ``fold_pre`` (the chain's pointwise stages, as the compiler folds them) run past
+    them. Returns the steps left to the consumer, in order, and the multiple each spatial axis of ``x`` takes."""
+    steps = list(preprocessing or [])
+    _head_shapes(model, (example,), layers)
+    stats = torch.stack([example.min(), example.max(), example.mean(), example.std()])
+    measured = _Measured(
+        _NamedHead(model, layers, fold_pre=fold_pre), [s for s in steps if s["op"] not in (*_GRID_STEPS, "cast")]
+    ).eval()
+    dim = example.dim() - 2
+    factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
+    multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
+    path = Path(onnx_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_onnx(measured, (example, stats), path, ["x", "stats"], list(layers), opset, True, multiples=multiples)
+    return [step for step in steps if step["op"] in _GRID_STEPS], multiples
 
 
 @contextmanager

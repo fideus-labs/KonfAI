@@ -2220,18 +2220,7 @@ def transform_manifest(
     _refuse_another_mirror(config, root, output)
     rank = _spatial_rank(config, root)
     first, head = heads or (1, lambda: 1)
-    roots = [str(entry) for entry in ((config.get(root) or {}).get("Dataset") or {}).get("dataset_filenames") or []]
-    pre, folds, inverted = compile_pipeline(
-        input_group_transforms(config, root),
-        fold=True,
-        invertible=True,
-        roots=roots,
-        extension=extension,
-        probe=_probe_after(rank, lambda: first),
-        planned=rank,
-        dtype=None,
-    )
-    folds += _patch_folds(config, root)
+    pre, folds, inverted = _input_chain(config, root, extension, first)
     post, per_copy = _post_chain(
         config,
         root,
@@ -2249,6 +2238,27 @@ def transform_manifest(
     if reads:
         manifest["reads"] = reads
     return manifest, folds, per_copy
+
+
+def _input_chain(
+    config: dict[str, Any], root: str, extension: bool = False, channels: int = 1
+) -> tuple[list[dict[str, Any]], list[Callable[[Any], Any]], list[str]]:
+    """The first input group's chain as the portable runtime applies it (:func:`compile_pipeline`): its steps, the
+    ``fold_pre`` callables (its pointwise steps, then the group's ``patch_transforms``) and the steps it inverts.
+    ``channels``: what the group holds per voxel."""
+    rank = _spatial_rank(config, root)
+    roots = [str(entry) for entry in ((config.get(root) or {}).get("Dataset") or {}).get("dataset_filenames") or []]
+    pre, folds, inverted = compile_pipeline(
+        input_group_transforms(config, root),
+        fold=True,
+        invertible=True,
+        roots=roots,
+        extension=extension,
+        probe=_probe_after(rank, lambda: channels),
+        planned=rank,
+        dtype=None,
+    )
+    return pre, folds + _patch_folds(config, root), inverted
 
 
 def _refuse_another_sink(config: dict[str, Any], root: str, output: str | None) -> None:
@@ -3493,6 +3503,38 @@ def _channels_after(
         extents = _probe_extents(rank) if "halo" in step or "whole" in step else (1,) * rank
         return int(_probed_in(step["class"], step["params"], (held, *extents), dtype)[0][0].shape[0])
     return int(step.get("num_classes", step.get("channels", held)))
+
+
+def compile_layers(
+    prediction_file: str | Path,
+    checkpoint: str | Path | None,
+    onnx_path: str | Path,
+    layers: list[str],
+    size: list[int] | None = None,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """The model of ``prediction_file``, holding ``checkpoint``'s weights, as a graph of its ``layers`` at
+    ``onnx_path`` (:func:`konfai.export.export_layers`), its input chain compiled as for KonfAI Edge
+    (:func:`_input_chain`): the intensity steps and the folds in the graph, the case's statistics read from its
+    ``stats`` input; traced on ``size`` (the config's patch otherwise). The output chain is not read: the graph stops
+    at its layers. Returns the steps that move the grid, left to the graph's consumer, and the multiple each spatial
+    axis takes."""
+    import torch
+
+    from konfai.export import export_layers
+
+    root = "Predictor"
+    config_path = Path(prediction_file).resolve()
+    config = YAML(typ="safe").load(config_path.read_text(encoding="utf-8"))
+    weights = Path(checkpoint).resolve() if checkpoint is not None else None
+    with config_environment(config_path, root=root, state="PREDICTION"):
+        steps, folds, _ = _input_chain(config, root)
+        model = _loaded_model(config[root]["Model"]["classpath"], weights)
+        patch, channels, _, _ = derive_onnx_params(config, root)
+        shape = size or patch
+        if shape is None:
+            raise ConfigError("The prediction gives no patch to trace the graph on.", "Give compile_layers a size.")
+        example = torch.randn(1, channels or getattr(model, "in_channels", None) or 1, *shape)
+        return export_layers(model, onnx_path, example, layers, preprocessing=steps, fold_pre=folds)
 
 
 def _loaded_model(classpath: str, checkpoint: Path | None) -> Any:
