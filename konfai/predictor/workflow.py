@@ -36,8 +36,10 @@ from torch.utils.data import DataLoader
 
 from konfai import config_file, cuda_visible_devices, konfai_root, predictions_directory
 from konfai.data.data_manager import DataPrediction, GrowingBatchSampler
+from konfai.data.data_manager.groups import _chains
 from konfai.data.geometry import Grid
 from konfai.data.reduction import Concat
+from konfai.data.transform import Squeeze
 from konfai.data.transform.resample import CoarseLabelDilate, Resample, coarse_spacing
 from konfai.network.network import Model, ModelLoader, Network, place_graph
 from konfai.predictor.ensemble import ModelComposite
@@ -63,6 +65,18 @@ from konfai.utils.utils import concretize_patch_size, get_module, module_attribu
 
 #: The fewest voxels a case runs on in ``mode: resample``: an out-of-memory under it ends the run (exit 75).
 RESAMPLE_FLOOR_VOXELS = 32**3
+
+
+def _refuse_a_channel_squeeze(dataset: DataPrediction) -> None:
+    """Refuse a ``Squeeze`` of the channel axis of a group the model reads, before any case is read."""
+    for group_src, group_dest, chain in _chains(dataset.groups_src):
+        if chain.is_input and any(isinstance(stage, Squeeze) and stage.dim == 0 for stage in chain.transforms):
+            location = f"{konfai_root()}.Dataset.groups_src.{group_src}.groups_dest.{group_dest}.transforms"
+            raise ConfigError(
+                f"{location}: 'Squeeze' with dim 0 squeezes the channel axis of the tensor the model reads: a case"
+                " of one channel loses it, and its prediction cannot be assembled without it.",
+                "Squeeze a spatial axis (dim 1 or more), or drop the Squeeze.",
+            )
 
 
 @config()
@@ -176,6 +190,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         for augmentations in self.dataset.data_augmentations_list.values():
             augmentations.draw_seed = 0 if manual_seed is None else manual_seed
         self.dataset.prepare()
+        _refuse_a_channel_squeeze(self.dataset)
         self._bind_model()
         # The per-axis multiple a free patch axis rounds up to, read off the model's downsampling graph.
         self._downsampling_factor = self.model.downsampling_factor()

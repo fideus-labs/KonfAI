@@ -36,7 +36,17 @@ sitk = pytest.importorskip("SimpleITK")
 from konfai import api  # noqa: E402
 from konfai.data.augmentation import Flip  # noqa: E402
 from konfai.data.reduction import Std  # noqa: E402
-from konfai.data.transform import Clip, Crop, Expand, Magnitude, Resample, Save, Standardize, Write  # noqa: E402
+from konfai.data.transform import (  # noqa: E402
+    Clip,
+    Crop,
+    Expand,
+    Magnitude,
+    Resample,
+    Save,
+    Squeeze,
+    Standardize,
+    Write,
+)
 from konfai.metric.measure import MAE, Dice  # noqa: E402
 from konfai.predictor import OutputDataset  # noqa: E402
 from konfai.utils.errors import ConfigError, KonfAIError  # noqa: E402
@@ -630,6 +640,26 @@ def test_an_expand_in_a_prediction_or_evaluation_chain_is_refused_before_the_run
                 quiet=True,
             )
     assert not (tmp_path / "Evaluations").exists() and not (tmp_path / "Predictions").exists()
+
+
+def test_a_prediction_refuses_a_squeeze_of_the_channel_axis_the_model_reads(
+    cohort: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A case of one channel lost that axis and the run stopped on an IndexError assembling its prediction."""
+    monkeypatch.chdir(cohort)
+    with pytest.raises(ConfigError, match="'Squeeze' with dim 0 squeezes the channel axis of the tensor the model"):
+        api.predict_model(
+            torch.nn.Conv3d(1, 1, 1),
+            "./Raw:mha",
+            inputs="CT",
+            patch=[6, 7, 8],
+            output="./Pred:mha",
+            transforms={"CT": [Squeeze(0)]},
+            name="SQUEEZE",
+            predictions_dir=cohort / "Predictions",
+            quiet=True,
+        )
+    assert not (cohort / "Predictions").exists()
 
 
 _READ_PROBE = """
