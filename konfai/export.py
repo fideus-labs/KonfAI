@@ -1353,8 +1353,11 @@ def _evaluated(
         for v in model.graph.input
         if v.name not in initializers
     }
-    session = ort.InferenceSession(probe.SerializeToString(), providers=["CPUExecutionProvider"])
-    run = session.run([*known, *(f"{name}:extents" for name in measured)], feeds)
+    try:
+        session = ort.InferenceSession(probe.SerializeToString(), providers=["CPUExecutionProvider"])
+        run = session.run([*known, *(f"{name}:extents" for name in measured)], feeds)
+    except Exception:  # a graph onnxruntime cannot run on that x (an operator it lacks): all of it stays open
+        return {}, {}
     return dict(zip(known, run[: len(known)], strict=True)), {
         n: e.tolist() for n, e in zip(measured, run[len(known) :], strict=True)
     }
@@ -1411,6 +1414,8 @@ def _reached(
         return all(s[axis % len(s)] is None for s in live for axis in axes)
 
     if op == "BatchNormalization" and attrs.get("training_mode"):  # the batch's statistics, over every voxel
+        return _WHOLE
+    if op == "Expand" and given(1) is None:  # a size x's values or another input set: one voxel to any extent
         return _WHOLE
     if op in _POINTWISE:
         return pointwise()
@@ -1479,10 +1484,10 @@ def _reached(
             elif pads[at] or pads[at + len(axes)]:
                 return _WHOLE
         return out
-    if op == "Slice":
+    if op == "Slice":  # its ends too, which set the extent a broadcast is checked on
         starts = given(1)
         axes, steps = given(3, list(range(len(starts or [])))), given(4, [1] * len(starts or []))
-        if starts is None or axes is None or steps is None:
+        if starts is None or given(2) is None or axes is None or steps is None:
             return _WHOLE
         out = list(x)
         for start, axis, step in zip(starts, axes, steps, strict=True):

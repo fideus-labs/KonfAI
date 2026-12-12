@@ -419,7 +419,8 @@ def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_kon
 
     model, path = _Planes(extend + 1).eval(), tmp_path / "planes.onnx"
     assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=extend) == ([], [1, 2, 2])
-    assert receptive_fields(path) == {"conv": [extend + 1, 3, 3], "down": [extend + 1, 5, 5]}
+    # its slices are cut at ends computed from x's shape: evaluated on x of that shape
+    assert receptive_fields(path, shape=[1, 1, 6, 8, 8]) == {"conv": [extend + 1, 3, 3], "down": [extend + 1, 5, 5]}
     x = torch.randn(1, 1, 5, 8, 12)  # another size
     stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
@@ -605,6 +606,23 @@ def test_a_broadcast_shape_inference_cannot_size_is_measured_on_an_input_of_that
         ([("Identity", ["start"], ["offset"]), ("Slice", ["x", "offset", "six", "two"], ["y"])], 18),  # by an input
         # a start that counts x's values: their number, not x's extent
         ([("NonZero", ["x"], ["nz"]), ("Shape", ["nz"], ["many"]), ("Slice", ["x", "many", "six", "two"], ["y"])], 18),
+        # sized by another input: an Expand of one voxel to x's extent, a slice of x ending at its first voxel
+        (
+            [
+                ("Slice", ["x", "five", "six", "two"], ["one"]),
+                ("Add", ["start", "single"], ["size"]),
+                ("Expand", ["one", "size"], ["y"]),
+            ],
+            18,
+        ),
+        (
+            [
+                ("Add", ["start", "twenty"], ["end"]),
+                ("Slice", ["x", "zero", "end", "two"], ["head"]),
+                ("Add", ["head", "x"], ["y"]),
+            ],
+            18,
+        ),
         # in training, the batch's own statistics
         ([("BatchNormalization", ["x", "unit", "unit", "unit", "unit"], ["y"])], 18),
     ],
@@ -615,6 +633,7 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     from onnx import TensorProto, helper, numpy_helper
 
     constants = {"two": [2], "three": [3], "five": [5], "six": [6], "extents": [1, 1, 20], "pads": [0, 0, 1, 0, 0, 1]}
+    constants |= {"zero": [0], "single": [1], "twenty": [20]}
     mean = helper.make_tensor_value_info("mean", TensorProto.FLOAT, None)
     branch = helper.make_graph([helper.make_node("ReduceMean", ["x", "two"], ["mean"])], "branch", [], [mean])
     attributes = {
@@ -640,6 +659,30 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
     assert receptive_fields(model, shape=[1, 1, 20]) == receptive_fields(model) == {"y": None}
+
+
+def test_a_graph_onnxruntime_cannot_run_keeps_the_fields_it_does_not_need_to_run_for():
+    # An operator onnxruntime lacks, added to x: the run that measures that broadcast fails, so it stays open (None),
+    # and the convolution beside it keeps its field.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", ["x", "w"], ["y"], pads=[1, 1]),
+            helper.make_node("Op", ["x"], ["foreign"], domain="com.example"),
+            helper.make_node("Add", ["foreign", "x"], ["z"]),
+        ],
+        "foreign",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"])],
+        [helper.make_tensor_value_info(name, TensorProto.FLOAT, None) for name in ("y", "z")],
+        [numpy_helper.from_array(np.ones((1, 1, 3), np.float32), "w")],
+    )
+    opsets = [helper.make_opsetid("", 18), helper.make_opsetid("com.example", 1)]
+    model = helper.make_model(graph, opset_imports=opsets)
+    assert receptive_fields(model, shape=[1, 1, 20]) == {"y": [3], "z": None}
 
 
 def test_a_mean_over_the_case_the_consumer_hands_the_graph_reads_nothing_of_x():

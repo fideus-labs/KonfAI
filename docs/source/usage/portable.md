@@ -178,7 +178,7 @@ know how much of the surroundings to read:
 ```python
 from konfai.export import receptive_fields
 
-fields = receptive_fields("layers.onnx")  # {layer: [its field along each spatial axis] or None, ...}
+fields = receptive_fields("layers.onnx", shape=[1, 1, 64, 64, 64])  # {layer: [its field per spatial axis] or None}
 ```
 
 Along each spatial axis, a layer's field is `2 h + 1`. Here `h` is the farthest
@@ -189,9 +189,11 @@ pads, crops and resamplings exactly. An instance normalization counts as
 pointwise: the consumer measures its statistics on the whole case first. A
 layer gets `None` when it reads the whole of `x` (a reduction over a spatial
 axis, attention) or depends on an operator that the analysis does not follow.
-A graph from an older exporter may compute a crop from `x`'s shape. Pass
-`shape=[1, C, *spatial]` to evaluate those crops on a zero input of that
-shape. A statistic of the whole case that the consumer measures and hands the
+`shape=[1, C, *spatial]` gives `x`'s extents: the crops and sizes a graph
+computes from `x`'s shape are evaluated on a zero input of that shape, and the
+extents a broadcast is checked on are inferred, or measured, there. Without it,
+what follows such a crop, or a broadcast between extents shape inference cannot
+give, is `None`. A statistic of the whole case that the consumer measures and hands the
 graph, as it does an instance normalization's (a mean over the case), reads
 nothing of `x`: pass the tensors it replaces as `handed`.
 
