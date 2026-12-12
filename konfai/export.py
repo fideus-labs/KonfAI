@@ -1039,7 +1039,7 @@ class _Measured(torch.nn.Module):
         def per_channel(values: Any, measured: torch.Tensor) -> torch.Tensor:
             if values is None:
                 return measured
-            return torch.tensor(values, dtype=x.dtype).reshape(1, -1, *[1] * (x.dim() - 2))
+            return torch.tensor(values, dtype=x.dtype, device=x.device).reshape(1, -1, *[1] * (x.dim() - 2))
 
         for step in self.steps:
             if step["op"] == "clip":
@@ -1106,6 +1106,11 @@ def export_layers(
     more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every slice
     (:class:`_Slices`). Returns the consumer's steps and
     the multiple each spatial axis of ``x`` takes."""
+    if example.dtype != torch.float32:
+        raise PredictorError(
+            f"export_layers takes a float32 example, not {example.dtype}: the graph holds x in float32.",
+            "Pass example.float().",
+        )
     steps = list(preprocessing or [])
     held = _held_tail(steps)
     probe = example if extend_slice is None else _neighbours(example, extend_slice)
