@@ -91,8 +91,10 @@ def _averaged_dtype(reference: torch.dtype) -> torch.dtype:
     return reference if reference.is_floating_point else torch.float32
 
 
-class Mean(Reduction):
-    """Average the cases element-wise, accumulated in float32 and returned as :func:`_averaged_dtype` says."""
+class _Running(Reduction):
+    """A float32 total the cases are added to in turn, which ``Mean`` and ``Sum`` close each their own way. A lone
+    case is the answer as it stands, in the dtype :func:`_averaged_dtype` says. An ensemble adds its models' outputs
+    in place into the total :meth:`opened` makes of the first, closed by :meth:`closed` (``ModelComposite``)."""
 
     voxel_local = True
     incremental = True
@@ -123,22 +125,39 @@ class Mean(Reduction):
 
     def finalize(self) -> torch.Tensor:
         if self._total is None:
-            raise ReductionError("Mean.finalize() with no case accumulated.", "Accumulate at least one case.")
-        result = self._total.div_(self._count).to(_averaged_dtype(self._dtype))
+            name = type(self).__name__
+            raise ReductionError(f"{name}.finalize() with no case accumulated.", "Accumulate at least one case.")
+        total, count = self._total, self._count
         self._total, self._count = None, 0
-        return result
+        return self.closed(total, count).to(_averaged_dtype(self._dtype))
+
+    def opened(self, first: torch.Tensor) -> torch.Tensor:
+        """The total the other outputs are added to in place, from the first."""
+        return first
+
+    def closed(self, total: torch.Tensor, count: int) -> torch.Tensor:
+        """The fold of the ``count`` cases added to ``total``, in place."""
+        raise NotImplementedError
 
 
-class Sum(Mean):
-    """Add the cases element-wise: ``Mean`` without the division, so it streams and folds the same way (a displacement
-    and another read at its end, composed)."""
+class Mean(_Running):
+    """Average the cases element-wise, accumulated in float32 and returned as :func:`_averaged_dtype` says."""
 
-    def finalize(self) -> torch.Tensor:
-        if self._total is None:
-            raise ReductionError("Sum.finalize() with no case accumulated.", "Accumulate at least one case.")
-        result = self._total.to(self._dtype) if self._dtype.is_floating_point else self._total
-        self._total, self._count = None, 0
-        return result
+    def closed(self, total: torch.Tensor, count: int) -> torch.Tensor:
+        # A lone case is the answer as it stands, and dividing it by one would copy it.
+        return total if count == 1 else total.div_(count)
+
+
+class Sum(_Running):
+    """Add the cases element-wise, as ``Mean`` adds them, so it streams and folds the same way (a displacement and
+    another read at its end, composed)."""
+
+    def opened(self, first: torch.Tensor) -> torch.Tensor:
+        # Label maps are counted in float32, as the incremental route counts them, and not in their own width.
+        return first if first.is_floating_point() or first.is_complex() else first.float()
+
+    def closed(self, total: torch.Tensor, count: int) -> torch.Tensor:
+        return total
 
 
 class Std(Reduction):

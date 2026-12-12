@@ -27,7 +27,7 @@ from typing import Any, cast
 
 import torch
 
-from konfai.data.reduction import Mean, Reduction
+from konfai.data.reduction import Reduction, _Running
 from konfai.network.network import Network
 from konfai.utils import vram
 from konfai.utils.errors import PredictorError
@@ -471,7 +471,7 @@ class ModelComposite(Network):
             )
         # A weightless model (loaded with no checkpoint sources) is a single replica: the model as constructed.
         n_replicas = len(self._state_sources) or 1
-        if isinstance(self.combine, Mean):
+        if isinstance(self.combine, _Running):
             sum_acc: dict[str, torch.Tensor] = {}
             count: dict[str, int] = defaultdict(int)
             channels: dict[str, list[int]] = defaultdict(list)
@@ -480,7 +480,7 @@ class ModelComposite(Network):
                     tensor = self._accumulated(tensor)
                     channels[key].append(tensor.shape[1])
                     if key not in sum_acc:
-                        sum_acc[key] = tensor
+                        sum_acc[key] = self.combine.opened(tensor)
                     elif not (sum_acc[key].is_floating_point() or sum_acc[key].is_complex()):
                         raise PredictorError(
                             f"combine: Mean cannot average '{key.replace('.', ':')}' over {n_replicas} checkpoints:"
@@ -496,9 +496,8 @@ class ModelComposite(Network):
                         sum_acc[key].add_(tensor)
                     count[key] += 1
             for key, acc in sum_acc.items():
-                # The sum was folded in place into the first model's output; a lone model's is the
-                # answer as it stands, and dividing it by one would copy the batch output.
-                final_outputs.append((key, channels[key], acc if count[key] == 1 else acc.div_(count[key])))
+                # The total was folded in place into the first model's output.
+                final_outputs.append((key, channels[key], self.combine.closed(acc, count[key])))
         else:
             aggregated = defaultdict(list)
             for model_index in range(n_replicas):
