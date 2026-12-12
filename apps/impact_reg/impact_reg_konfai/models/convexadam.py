@@ -69,6 +69,7 @@ from .impact_loss import (
     level_models,
     per_kept_layer,
     plane_model,
+    sorted_specs,
 )
 from .intensity import EngineRegistration, center_of_mass_translation, is_partial_mask
 from .orientation import world_aligned_pair
@@ -826,9 +827,16 @@ class ConvexAdamEngine:
 def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
     """The ``--set`` that leave of the model ``block`` the stages a tile runs, None when none does. The coarse search
     and ``moments_init`` move the pair whole, which the global pass did: a tile runs the fine stage alone on the pair
-    it brought."""
-    stages = [stage for stage in block.get("stages", ["coarse", "fine"]) if stage != "coarse"]
-    return [f"stages={json.dumps(stages)}", "moments_init=none"] if stages else None
+    it brought; ``levels``, one entry per stage, loses the coarse one."""
+    stages = block.get("stages", ["coarse", "fine"])
+    kept = [k for k, stage in enumerate(stages) if stage != "coarse"]
+    if not kept:
+        return None
+    lines = [f"stages={json.dumps([stages[k] for k in kept])}", "moments_init=none"]
+    if (levels := block.get("levels")) and len(levels) == len(stages):  # another count: the run refuses it
+        per_stage = sorted_specs(levels)
+        lines.append(f"levels={json.dumps({str(i): per_stage[k] for i, k in enumerate(kept)})}")
+    return lines
 
 
 class RegistrationNet(network.Network):
