@@ -23,7 +23,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import SimpleITK as sitk
 import torch
 from konfai import api
 from konfai.data import patching
@@ -136,6 +135,7 @@ def test_a_later_stage_reads_the_channel_a_sum_leaves(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: list[Transform], size: tuple[int, ...]
 ) -> None:
     """``Sum(dim=0)`` leaves a one-channel case, so a ``Squeeze`` after it counts the axes it counts on any other."""
+    sitk = pytest.importorskip("SimpleITK")
     monkeypatch.chdir(tmp_path)
     volume = np.arange(30, dtype=np.float32).reshape(3, 1, 5, 2)
     (tmp_path / "Raw" / "P000").mkdir(parents=True)
