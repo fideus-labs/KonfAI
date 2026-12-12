@@ -83,9 +83,11 @@ class Padding(TransformInverse):
             pairs[-dim - 1] = (int(self.padding[dim * 2]), int(self.padding[dim * 2 + 1]))
         return pairs
 
-    def _shift_origin(self, cache_attribute: Attribute) -> None:
+    def _shift_origin(self, cache_attribute: Attribute, spatial_shape: list[int], name: str) -> None:
         if not Grid.readable(cache_attribute):
             return
+        # A header of another rank than the volume (a Squeeze dropped an axis) is refused, as Resample refuses it.
+        Grid.of(spatial_shape, cache_attribute, f"case '{name}'")
         # ITK's own association: a point is ``O + D (index * spacing)``, so an index shift moves the
         # origin through the direction itself, which is not its inverse transpose once it shears.
         origin = cache_attribute.get_np_array("Origin")
@@ -97,7 +99,7 @@ class Padding(TransformInverse):
         cache_attribute["Origin"] = origin + matrix @ shift
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        self._shift_origin(cache_attribute)
+        self._shift_origin(cache_attribute, list(tensor.shape[1:]), name)
         mode, value = self._mode()
         return F.pad(tensor.unsqueeze(0), tuple(self.padding), mode, value).squeeze(0)
 
@@ -107,8 +109,7 @@ class Padding(TransformInverse):
     def write_stream_cache_attribute(
         self, cache_attribute: Attribute, source_spatial_shape: list[int], name: str = ""
     ) -> None:
-        del source_spatial_shape, name
-        self._shift_origin(cache_attribute)
+        self._shift_origin(cache_attribute, source_spatial_shape, name)
 
     def stream_region_source(
         self, name: str, target_slices: tuple[slice, ...], source_spatial_shape: list[int], cache_attribute: Attribute
@@ -1244,6 +1245,8 @@ class Canonical(TransformInverse):
         return apply_remap(tensor, remap)
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        # A header of another rank than the volume (a Squeeze dropped an axis) is refused, as Resample refuses it.
+        Grid.of(list(tensor.shape[1:]), cache_attribute, f"case '{name}'")
         # Read the source geometry before recording the canonical one over it: the attribute stacks.
         reorientation = self._reorientation(cache_attribute)
         source = Attribute(cache_attribute)

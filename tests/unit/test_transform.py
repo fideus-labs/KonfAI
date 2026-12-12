@@ -285,6 +285,15 @@ def _geometry() -> Attribute:
     return attribute
 
 
+@pytest.mark.parametrize("stage", [Canonical(), Padding([1, 1, 1, 1, 1, 1])])
+def test_a_grid_stage_refuses_a_header_a_squeeze_left_of_another_rank(stage: Transform) -> None:
+    # Canonical stopped on an IndexError and Padding padded the channel axis of the squeezed volume.
+    attribute = _geometry()
+    squeezed = Squeeze(1)("case", torch.zeros(1, 1, 5, 6), attribute)
+    with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
+        stage("case", squeezed, attribute)
+
+
 @pytest.mark.parametrize("file_format", ["mha", "h5"])
 def test_crop_finds_its_box_without_holding_the_volume(tmp_path: Path, monkeypatch, file_format: str) -> None:
     """The box is the SimpleITK one (bounding box of the voxels above the 5th percentile, every
