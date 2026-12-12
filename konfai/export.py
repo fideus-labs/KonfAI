@@ -1232,16 +1232,23 @@ def receptive_fields(model: Any, shape: Sequence[int] | None = None) -> dict[str
             constant = onnx.helper.get_attribute_value(node.attribute[0])
             is_tensor = isinstance(constant, onnx.TensorProto)
             values[node.output[0]] = numpy_helper.to_array(constant) if is_tensor else np.asarray(constant)
-    valued = {x}  # the tensors x's values reach, not its shape alone
-    for node in graph.node:
-        if node.op_type not in ("Shape", "Size") and valued.intersection(_read(node)):
-            valued.update(node.output)
-    computed = {  # the parameters of x's operators computed from its shape (a crop's start)
+
+    def reach(sources: set[str]) -> set[str]:  # the tensors the values of ``sources`` reach, not their shapes alone
+        reached = set(sources)
+        for node in graph.node:
+            if node.op_type not in ("Shape", "Size") and reached.intersection(_read(node)):
+                reached.update(node.output)
+        return reached
+
+    # ponytail: a Shape of a tensor another input's values size counts as x's shape; an operator table of the inputs
+    # that set a shape if a graph ever does that.
+    valued, others = reach({x}), reach({v.name for v in graph.input if v.name not in dims} - {x})
+    computed = {  # the parameters of x's operators computed from its shape alone (a crop's start)
         name
         for node in graph.node
         if valued.intersection(node.input[:1])
         for name in node.input[1:]
-        if name and name not in valued and name not in values and name not in dims
+        if name and name not in valued and name not in others and name not in values and name not in dims
     }
     if shape is not None and computed:
         full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
@@ -1458,7 +1465,9 @@ def _resized(x: list[Any], attrs: dict[str, Any], scales: list[float] | None) ->
     for at, axis in enumerate(attrs.get("axes", range(len(x)))):
         if (reach := x[axis % len(x)]) is None:
             continue
-        scale = Fraction(scales[at]).limit_denominator(1024)
+        scale = Fraction(scales[at])  # the float's own value: a ratio of small integers, or phases this does not follow
+        if scale.denominator > 1024:
+            return _WHOLE
 
         def reads(o: int, scale: Fraction = scale) -> list[int]:
             place = (o + shift) / scale - shift  # where o falls in the input

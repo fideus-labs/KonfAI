@@ -572,6 +572,8 @@ def test_a_crop_computed_from_the_input_s_shape_is_followed_on_an_input_of_that_
         ([("Unsqueeze", ["x", "three"], ["a"]), ("Unsqueeze", ["x", "two"], ["b"]), ("Mul", ["a", "b"], ["y"])], 18),
         ([("Softmax", ["x"], ["y"])], 11),  # over every axis from 1 on
         ([("Pad", ["x", "pads"], ["y"])], 19),  # wrap: a block's border reads the block's other end, not the case's
+        ([("Resize", ["x", "", "scales"], ["y"])], 18),  # 0.50001: output 10 reads 19, not 20
+        ([("Identity", ["start"], ["offset"]), ("Slice", ["x", "offset", "six", "two"], ["y"])], 18),  # by an input
     ],
 )
 def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
@@ -581,14 +583,23 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     constants = {"two": [2], "three": [3], "five": [5], "six": [6], "extents": [1, 1, 20], "pads": [0, 0, 1, 0, 0, 1]}
     mean = helper.make_tensor_value_info("mean", TensorProto.FLOAT, None)
     branch = helper.make_graph([helper.make_node("ReduceMean", ["x", "two"], ["mean"])], "branch", [], [mean])
-    attributes = {"If": {"then_branch": branch, "else_branch": branch}, "Pad": {"mode": "wrap"}, "Softmax": {"axis": 1}}
+    attributes = {
+        "If": {"then_branch": branch, "else_branch": branch},
+        "Pad": {"mode": "wrap"},
+        "Resize": {"mode": "nearest", "coordinate_transformation_mode": "asymmetric", "nearest_mode": "floor"},
+        "Softmax": {"axis": 1},
+    }
     graph = helper.make_graph(
         [helper.make_node(op, ins, outs, **attributes.get(op, {})) for op, ins, outs in nodes],
         "reads",
-        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"])],
+        [
+            helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"]),
+            helper.make_tensor_value_info("start", TensorProto.INT64, [1]),
+        ],
         [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
         [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
-        + [numpy_helper.from_array(np.array(True), "yes")],
+        + [numpy_helper.from_array(np.array(True), "yes")]
+        + [numpy_helper.from_array(np.array([1, 1, 0.50001], np.float32), "scales")],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
     assert receptive_fields(model, shape=[1, 1, 20]) == {"y": None}
