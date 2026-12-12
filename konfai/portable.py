@@ -3517,9 +3517,9 @@ def compile_layers(
     receives from its ``stats`` input, and the steps before it returned, in order, for the consumer to run first. A
     2-D network reading a volume's slices (a patch of one slice, ``extend_slice`` neighbours with it) is taken from a
     3-D ``x``, the case, the graph stacking every slice's neighbours itself. Traced on ``size`` (``[D, H, W]`` for
-    slices), the config's patch otherwise: 64 voxels on a free axis, and on the slices' axis twice the slices a patch
-    reads. The output chain is not read. Returns the consumer's steps and the multiple
-    each spatial axis of ``x`` takes."""
+    slices), the config's patch otherwise: on a free axis 64 voxels, or their least common multiple with the network's
+    downsampling factor, and on the slices' axis twice the slices a patch reads. The output chain is not read.
+    Returns the consumer's steps and the multiple each spatial axis of ``x`` takes."""
     import torch
 
     from konfai.export import export_layers
@@ -3531,12 +3531,14 @@ def compile_layers(
     with config_environment(config_path, root=root, state="PREDICTION"):
         steps, folds, _ = _input_chain(config, root)
         model = _loaded_model(config[root]["Model"]["classpath"], weights)
-        patch, channels, extend, _ = derive_onnx_params(config, root)
-        if size is None and patch is None:
+        # The patch as it is, free axes beside fixed ones included: the graph is free on every axis.
+        patch = inference_patch(config, root)
+        raw = [int(side) for side in patch["patch_size"]] if isinstance(patch.get("patch_size"), list) else []
+        if size is None and not raw:
             raise ConfigError("The prediction gives no patch to trace the graph on.", "Give compile_layers a size.")
-        # A patch of one slice (derive_onnx_params drops it) is read by a 2-D network on each slice of the case.
-        raw = inference_patch(config, root)["patch_size"] if patch is not None else []
-        slices = len(raw) > len(patch or raw)
+        extend = int(patch["extend_slice"]) if str(patch.get("extend_slice")).isdigit() else 0
+        # A patch of one slice is read by a 2-D network on each slice of the case.
+        slices = 1 in raw
         if slices and raw[0] != 1:
             raise ConfigError(
                 f"patch_size {raw} is one voxel thick on another axis than the first, the one the graph reads slices"
@@ -3548,10 +3550,12 @@ def compile_layers(
                 f"The network reads slices of a volume, and size {list(size)} is not a volume's.",
                 "Give compile_layers a size [D, H, W], or none.",
             )
-        shape = list(size or [side if side > 0 else 64 for side in patch or []])
+        factor = getattr(model, "downsampling_factor", lambda: None)() or []
+        free = math.lcm(64, *(int(k) for k in factor))
+        shape = list(size or [side if side > 0 else free for side in raw if not slices or side != 1])
         if slices and size is None:  # twice the slices a patch reads
-            shape = [2 * (extend + 1), *shape[-2:]]
-        channels = (channels or getattr(model, "in_channels", None) or 1) // (extend + 1)
+            shape = [2 * (extend + 1), *shape]
+        channels = (_in_channels(config, root) or getattr(model, "in_channels", None) or 1) // (extend + 1)
         example = torch.randn(1, channels, *shape)
         return export_layers(
             model, onnx_path, example, preprocessing=steps, fold_pre=folds, extend_slice=extend if slices else None

@@ -999,11 +999,12 @@ def _held_tail(steps: list[dict[str, Any]]) -> int:
     """Where the tail of the compiled input chain ``steps`` that a graph of layers holds exactly starts: the longest run
     at its end of clips, standardizations and normalizations measuring at most the ``[min, max, mean, std]`` of what
     they receive, only the first measuring (a later one would measure the case past the first), and of casts to
-    floats that do not round, which the graph holds ``x`` in. Every step before it, in order, is its consumer's."""
+    float32 or float64 that do not round, which keep the values the graph holds ``x`` in. Every step before it, in
+    order, is its consumer's."""
     start, measured = len(steps), False
     for step in reversed(steps):
         op = step["op"]
-        if op == "cast" and getattr(torch, str(step.get("dtype"))).is_floating_point and not step.get("round"):
+        if op == "cast" and step.get("dtype") in ("float32", "float64") and not step.get("round"):
             start -= 1
             continue
         bounds = [step.get(key) for key in ("min_value", "max_value")] if op == "clip" else []
@@ -1108,6 +1109,8 @@ def export_layers(
     steps = list(preprocessing or [])
     held = _held_tail(steps)
     probe = example if extend_slice is None else _neighbours(example, extend_slice)
+    for pre in fold_pre or []:  # what the network reads, as _NamedHead hands it
+        probe = pre(probe)
     outputs = list_output_modules(model, probe)
     layers = list(dict.fromkeys(name for name, _ in outputs))
     for layer in layers:

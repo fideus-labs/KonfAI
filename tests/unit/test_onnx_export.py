@@ -387,6 +387,8 @@ def test_layers_export_as_one_graph_named_by_them_after_the_steps_konfai_runs_be
     assert _held_tail([{"op": "standardize", "nonzero": True}]) == 1
     assert _held_tail([{"op": "standardize"}, {"op": "cast", "dtype": "int16"}]) == 2
     assert _held_tail([{"op": "normalize"}, {"op": "cast", "dtype": "float32", "round": True}]) == 2
+    half = [{"op": "standardize"}, {"op": "cast", "dtype": "float16"}, {"op": "cast", "dtype": "float32"}]
+    assert _held_tail(half) == 2
 
 
 class _Planes(torch.nn.Module):  # a 2-D network reading a slice and its neighbours as channels
