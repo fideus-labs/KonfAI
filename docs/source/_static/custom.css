@@ -139,6 +139,7 @@ html:is(.light, .dark) {
 }
 
 .localtoc > h3 { color: var(--kf-muted); }
+.localtoc code { font-family: var(--k-mono); font-size: 0.875em; }
 
 /* ---- the rail: the hue along the top edge of a card or an admonition ---- */
 .kf-nextcard::before,
@@ -304,6 +305,7 @@ main.sy-main {
 .yue .table-wrapper tbody tr.row-odd { background: none; }
 .yue .table-wrapper tbody tr { border-bottom: 1px solid var(--kf-hair-2); }
 .yue .table-wrapper tbody tr:last-child { border-bottom: 0; }
+.yue .table-wrapper td:first-child code { white-space: nowrap; }
 
 .yue table.docutils { font-size: 0.92rem; }
 
