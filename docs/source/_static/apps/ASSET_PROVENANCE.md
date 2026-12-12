@@ -30,7 +30,7 @@ Dynamics' MSMA Platform project (investigator: Jayaram Chandrashekar). Its
 [AIND data description](https://aind-open-data.s3.amazonaws.com/exaSPIM_822175_2026-03-27_16-38-42/data_description.json)
 declares CC BY 4.0 with no additional restriction. The displayed pyramid and
 brain mask come from the corresponding public `aind-open-data` processed asset.
-The two WebP derivatives retain [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+The three WebP panels retain [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 and are not covered by KonfAI's Apache-2.0 code licence.
 
 ## Source and run-artifact SHA-256
@@ -72,8 +72,9 @@ and displays the coronal anatomy with superior at the top.
 | `impact-reg/fixed-ct.png` | `145b493d91915836f67f4750664f662cd300d2b3126e212f616e2ed8199cadbe` |
 | `impact-reg/moved-after.png` | `4d0441d44520085cdd157625eae8a73b24877a358e77d95aed84ef866225643b` |
 | `impact-reg/displacement-field.png` | `f19cab3fb2eb17c0e52c5a924b45ac1e6e324af3b58f4f499793d94c4952c6ea` |
-| `gallery/scale-omezarr.webp` | `2e0e44c6e443af4117373aac971756b341ec6bd0a0af5ea159858b64f6f3e579` |
-| `gallery/scale-omezarr-mobile.webp` | `02b602195ad5f42e6b8184816b66e678c0fe881bc580b32c81855cce26e9713b` |
+| `gallery/scale-overview.webp` | `81f1356c70139d3f0685a31c914b2e9832662546a2b287c736d2ca292f4929ab` |
+| `gallery/scale-region.webp` | `9dc39b029087175a2607b207098b54f17e1c48e04b701f45b5cd6c48c70b8780` |
+| `gallery/scale-mask.webp` | `87b0001bad1aa879cd9d8088bfa253bf0b3c17a8fc35f044b6c77fff4cb8e79f` |
 
 The transform and augmentation panels come from axial index `84` of case
 `1ABB124` (the `CT.mha` above). `docs/scripts/generate_visual_gallery.py

@@ -26,21 +26,9 @@ Choose ranges and probabilities for your own data and task.
 (gallery-scale)=
 ## Scale: a real OME-Zarr regional read
 
-<figure class="kf-visual kf-visual--wide">
-  <a class="kf-visual-frame" href="../_static/gallery/scale-omezarr.webp" aria-label="Open the OME-Zarr regional-read figure at full resolution">
-    <picture>
-      <source media="(max-width: 640px)" srcset="../_static/gallery/scale-omezarr-mobile.webp" width="500" height="2147">
-      <img src="../_static/gallery/scale-omezarr.webp" alt="A real 1.06-billion-voxel ExaSPIM OME-Zarr pyramid read as a coarse overview and a bounded native-resolution region with its matching mask." width="1530" height="900" fetchpriority="high" decoding="async">
-    </picture>
-  </a>
-  <figcaption>
-    <span class="kf-visual-copy">
-      <strong>Storage proof, not an illustration.</strong>
-      <span class="kf-visual-meta">Case 822175 · 1.06 billion voxels · 0.50 MiB native window materialised</span>
-    </span>
-    <a class="kf-visual-inspect" href="../_static/gallery/scale-omezarr.webp">Inspect 1530 × 900 <span aria-hidden="true">↗</span></a>
-  </figcaption>
-</figure>
+```{raw} html
+:file: ../_includes/scale-figure.html
+```
 
 The source is a real two-level ExaSPIM OME-Zarr store from AIND specimen
 `822175` (CC BY 4.0). KonfAI reads its metadata, one coarse plane, one 512²

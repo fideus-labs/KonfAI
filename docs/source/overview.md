@@ -16,14 +16,18 @@ A method goes through the same stages whatever its task: segmentation, synthesis
 each stage, or an agent does: from the command line, from Python, from 3D Slicer, from a chat in KonfAI Studio, or
 from your own AI assistant through KonfAI MCP.
 
-```{mermaid}
-flowchart LR
-    D[Data<br/>your images]:::cfg --> B([Build<br/>one YAML file]):::cmd
-    B --> R([Run<br/>train and predict]):::cmd
-    R --> I([Inspect<br/>Scout]):::cmd
-    I --> S([Score<br/>evaluate]):::cmd
-    S --> A[Ship<br/>an app]:::out
-    S -. not better yet .-> B
+```{raw} html
+<figure class="kf-diagram">
+  <ol class="kf-flow" style="--n: 6" aria-label="The life of a method">
+    <li class="kf-step"><span>Data</span><b>Your images</b></li>
+    <li class="kf-step"><span>Build</span><b>One YAML file</b></li>
+    <li class="kf-step"><span>Run</span><b>Train, predict</b></li>
+    <li class="kf-step kf-h-coral"><span>Inspect</span><b>Scout</b></li>
+    <li class="kf-step kf-h-steel"><span>Score</span><b>Evaluate</b></li>
+    <li class="kf-step kf-h-teal"><span>Ship</span><b>An app</b></li>
+    <li class="kf-back kf-h-steel" style="grid-column: 2 / 6; --span: 4"><span><b>Improve</b>Not better yet? Change the method, score it again</span></li>
+  </ol>
+</figure>
 ```
 
 | Stage | What happens | With | Guide |

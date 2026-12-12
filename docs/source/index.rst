@@ -79,78 +79,78 @@ KonfAI documentation
 
 .. toctree::
    :maxdepth: 1
-   :caption: Getting started
+   :caption: Get started
    :hidden:
 
    The big picture <overview>
-   getting-started/installation
+   Installation <getting-started/installation>
    Run your first app <usage/apps>
-   Train, predict and evaluate <quickstart>
-   troubleshooting
+   Your first experiment <quickstart>
 
 .. toctree::
    :maxdepth: 1
    :caption: Configuration
    :hidden:
 
-   Overview <config_guide/index>
-   config_guide/training
-   config_guide/prediction
-   config_guide/evaluation
-   config_guide/transform
+   How a config works <config_guide/index>
+   Training <config_guide/training>
+   Prediction <config_guide/prediction>
+   Evaluation <config_guide/evaluation>
+   Transform <config_guide/transform>
 
 .. toctree::
    :maxdepth: 1
-   :caption: Engine guides
+   :caption: Guides
    :hidden:
 
-   usage/making-data
-   usage/adopting-konfai
-   usage/large-images
-   usage/portable
+   Prepare a dataset <usage/making-data>
+   Bring your own model <usage/adopting-konfai>
+   Register two images <usage/registration>
+   Large images <usage/large-images>
+   Package an app <usage/packaging-apps>
+   Run without Python <usage/portable>
 
 .. toctree::
    :maxdepth: 1
-   :caption: Apps, Studio, Scout and MCP
+   :caption: Tools
    :hidden:
 
-   usage/registration
-   usage/packaging-apps
-   usage/studio
-   usage/scout
-   usage/mcp
+   KonfAI Studio <usage/studio>
+   KonfAI Scout <usage/scout>
+   MCP server <usage/mcp>
 
 .. toctree::
    :maxdepth: 1
    :caption: Examples
    :hidden:
 
-   examples/index
-   examples/visual-gallery
-   examples/transform
-   examples/segmentation
-   Train a registration model <examples/registration>
-   examples/synthesis
+   All examples <examples/index>
+   Results on real data <examples/visual-gallery>
+   Segmentation <examples/segmentation>
+   Synthesis <examples/synthesis>
+   Registration <examples/registration>
+   Transform <examples/transform>
 
 .. toctree::
    :maxdepth: 1
    :caption: Reference
    :hidden:
 
-   reference/cli
-   usage/python-api
-   reference/components/models
-   reference/components/losses-metrics
-   reference/components/transforms
-   reference/components/storage-backends
-   reference/app-server-api
-   reference/glossary
+   CLI <reference/cli>
+   Python API <usage/python-api>
+   Models <reference/components/models>
+   Losses and metrics <reference/components/losses-metrics>
+   Transforms <reference/components/transforms>
+   Storage formats <reference/components/storage-backends>
+   App server HTTP API <reference/app-server-api>
+   Glossary <reference/glossary>
+   Troubleshooting <troubleshooting>
 
 .. toctree::
    :maxdepth: 1
-   :caption: Internals and contributing
+   :caption: Contribute
    :hidden:
 
-   usage/custom-models
-   reference/api/index
-   development
+   Extending KonfAI <usage/custom-models>
+   API reference <reference/api/index>
+   Development <development>

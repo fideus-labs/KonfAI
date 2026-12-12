@@ -71,24 +71,29 @@ a label from the input, `Mean` widens to float32 and invents the rest.
 
 `Expand` does the opposite, 1 to N: stages before it run once per case, stages after it once per copy.
 
-```{mermaid}
-flowchart LR
-    subgraph fold["Reduce: N to 1"]
-        direction LR
-        c1[case 1]:::case --> R{{Reduce}}:::marker-node
-        c2[case 2]:::case --> R
-        c3[case N]:::case --> R
-        R --> t[one volume<br/>named by output]:::out
-    end
-    subgraph draw["Expand: 1 to N"]
-        direction LR
-        c[one case]:::case --> X{{Expand}}:::marker-node
-        X --> k1[copy 01]:::out
-        X --> k2[copy 02]:::out
-        X --> k3[copy N]:::out
-    end
-    fold ~~~ draw
-
+```{raw} html
+<div class="kf-diagram kf-fans">
+  <figure class="kf-fan">
+    <figcaption>Reduce: N cases to one</figcaption>
+    <div>
+      <ul><li>case 1</li><li>case 2</li><li>case N</li></ul>
+      <svg viewBox="0 0 12 6" preserveAspectRatio="none" aria-hidden="true"><path d="M0 1 12 3M0 3h12M0 5 12 3"/></svg>
+      <b>Reduce</b>
+      <i class="kf-arrow" aria-hidden="true"></i>
+      <ul><li>one volume, named by <code>output</code></li></ul>
+    </div>
+  </figure>
+  <figure class="kf-fan kf-h-violet">
+    <figcaption>Expand: one case to N</figcaption>
+    <div>
+      <ul><li>one case</li></ul>
+      <i class="kf-arrow" aria-hidden="true"></i>
+      <b>Expand</b>
+      <svg viewBox="0 0 12 6" preserveAspectRatio="none" aria-hidden="true"><path d="M0 3 12 1M0 3h12M0 3 12 5"/></svg>
+      <ul><li>copy 01</li><li>copy 02</li><li>copy N</li></ul>
+    </div>
+  </figure>
+</div>
 ```
 
 A chain changes its cardinality at most once. To augment a cohort and then fold
@@ -134,26 +139,15 @@ Each case gets a verdict:
   CT -> CT_iso: 120 case(s) -- 100 STREAM, 18 LOAD, 2 WHOLE-VOLUME, 0 SKIP (output already written)
 ```
 
-```{mermaid}
-flowchart TB
-    A{already<br/>written?} -- yes --> SKIP([SKIP]):::skip
-    A -- no --> B{a Reduce<br/>in the chain?}
-    B -- yes --> RED([REDUCE]):::fold
-    B -- no --> C{every stage<br/>streamable?}
-    C -- no --> WV([WHOLE-VOLUME]):::load
-    C -- yes --> D{the format reads regions,<br/>or the case exceeds the budget?}
-    D -- no --> LOAD([LOAD]):::load
-    D -- yes --> STR([STREAM]):::stream
+The plan asks these questions in order, and the first yes gives the verdict:
 
-```
-
-| Verdict | Meaning |
-| --- | --- |
-| `SKIP` | The output is already written, so the run resumes. |
-| `REDUCE` | The cohort is folded. |
-| `WHOLE-VOLUME` | A stage needs the whole volume, and the plan names it. |
-| `STREAM` | The case is read and written region by region. |
-| `LOAD` | The format cannot read regions (GIPL, TIFF) and the case fits the budget, so it is read once. |
+| Question | Verdict | Meaning |
+| --- | --- | --- |
+| Is the output already written? | `SKIP` | The run resumes where it stopped. |
+| Does the chain hold a `Reduce`? | `REDUCE` | The cohort is folded. |
+| Does a stage need the whole volume? | `WHOLE-VOLUME` | The plan names the stage. |
+| Does the format read regions, or is the case over the budget? | `STREAM` | The case is read and written region by region. |
+| Otherwise | `LOAD` | The format cannot read regions (GIPL, TIFF) and the case fits the budget, so it is read once. |
 
 The run's log in `./Transforms/<name>/` holds the full plan.
 

@@ -3,21 +3,9 @@
 Use region-readable storage and compatible transforms to process images larger than RAM.
 This guide explains storage choices, memory settings and stages that require a whole volume.
 
-<figure class="kf-visual kf-visual--wide">
-  <a class="kf-visual-frame" href="../_static/gallery/scale-omezarr.webp" aria-label="Open the OME-Zarr regional-read figure at full resolution">
-    <picture>
-      <source media="(max-width: 640px)" srcset="../_static/gallery/scale-omezarr-mobile.webp" width="500" height="2147">
-      <img src="../_static/gallery/scale-omezarr.webp" alt="A real ExaSPIM OME-Zarr pyramid showing a coarse overview, the selected native-resolution source region with chunk boundaries, and its matching mask." width="1530" height="900" fetchpriority="high" decoding="async">
-    </picture>
-  </a>
-  <figcaption>
-    <span class="kf-visual-copy">
-      <strong>One bounded request through KonfAI's OME-Zarr backend.</strong>
-      <span class="kf-visual-meta">1.98 GiB source volume · 0.50 MiB native image window · matching mask region</span>
-    </span>
-    <a class="kf-visual-inspect" href="../_static/gallery/scale-omezarr.webp">Inspect 1530 × 900 <span aria-hidden="true">↗</span></a>
-  </figcaption>
-</figure>
+```{raw} html
+:file: ../_includes/scale-figure.html
+```
 
 A real read from AIND ExaSPIM specimen `822175` (CC BY 4.0): one coarse plane to find the field of view,
 then one 512² region at full resolution and the same region of the mask. 0.50 MiB is read out of 1.98 GiB.
@@ -102,21 +90,18 @@ When every stage of a chain can work on a region, each patch reads only the part
 the output is written slab by slab as it completes. KonfAI chooses the route from the chain. Stages that need
 a whole volume and `OutputLayerDataset` require additional case-sized memory.
 
-```{mermaid}
-flowchart TB
-    F[(the file on disk)]:::disk
-    subgraph one[" per patch "]
-        direction TB
-        RR[read one source region]:::step
-        CH[run the chain on it]:::step
-        M[[model]]:::model
-        RR --> CH --> M
-    end
-    F -- "only the region<br/>the patch needs" --> RR
-    M --> AC[accumulate,<br/>overlap blended]:::step
-    AC --> WS[write slab by slab]:::step
-    WS --> OUT[(the result on disk)]:::disk
-
+```{raw} html
+<figure class="kf-diagram">
+  <ol class="kf-flow" style="--n: 5" aria-label="One patch, from the file to the result">
+    <li class="kf-over" style="grid-column: 1 / 4">per patch</li>
+    <li class="kf-over kf-h-steel" style="grid-column: 4 / 6">per slab</li>
+    <li class="kf-step"><span>Read</span><b>One region</b><small>only what the patch needs, from the file</small></li>
+    <li class="kf-step"><span>Transform</span><b>The chain</b><small>runs on the region</small></li>
+    <li class="kf-step kf-h-violet"><span>Infer</span><b>The model</b><small>one patch at a time</small></li>
+    <li class="kf-step kf-h-steel"><span>Blend</span><b>Accumulate</b><small>overlaps blended</small></li>
+    <li class="kf-step kf-h-steel"><span>Write</span><b>Slab by slab</b><small>as each one completes</small></li>
+  </ol>
+</figure>
 ```
 
 Under `TRANSFORM`, peak memory follows `memory_budget`, not the volume:
