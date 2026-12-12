@@ -173,7 +173,7 @@ MODELS_REPO = "VBoussot/impact-torchscript-models"
 
 #: The models and their registry are read at this revision of ``MODELS_REPO``, so a re-export on the Hub cannot change
 #: a result silently. A ref names another revision with ``repo@revision:path``.
-MODELS_REVISION = "08b63be03712138dcc634154b08f847cf1b4f141"
+MODELS_REVISION = "e8613ea6c29388a3297af1a201830b3d244699bd"
 
 
 def _is_local_ref(ref: str) -> bool:
