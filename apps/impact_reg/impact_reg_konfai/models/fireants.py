@@ -2162,6 +2162,12 @@ class FireANTsEngine:
         return measured
 
 
+def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
+    """The ``--set`` that leave of the model ``block`` the stages a tile runs, None when none does. The linear stage
+    aligns the pair whole, which the global pass did: a tile runs the deformable stage alone."""
+    return None if block.get("deformable_method", "syn") == "none" else ["linear_method=none"]
+
+
 class RegistrationNet(network.Network):
     """Pairwise FireANTs registration as an ``add_module`` graph (fixed = branch 0, moving = branch 1,
     fixed mask = 2, moving mask = 3; masks restrict the metric, whole-image = no restriction).

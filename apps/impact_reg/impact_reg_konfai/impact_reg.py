@@ -33,6 +33,7 @@ logic that does not fit the generic ``konfai-apps`` pipeline, split into three c
 """
 
 import dataclasses
+import importlib
 import itertools
 import json
 import math
@@ -46,6 +47,7 @@ import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -238,7 +240,7 @@ def _manifest(preset: str) -> dict:
     Read cache first, as the preset run resolves its own files: an online read moved the cache to the newest
     preset, which only the runs that read a manifest then picked up.
     """
-    app, name = split_preset(preset)
+    app = split_preset(preset)[0]
     try:
         manifest = json.loads(app_file(IMPACT_REG_KONFAI_REPO, app, "app.json").read_text(encoding="utf-8"))
     except Exception:  # an unreadable manifest declares nothing; resolving the preset reports a bad name itself
@@ -248,18 +250,17 @@ def _manifest(preset: str) -> dict:
         own_file = user_presets_file(IMPACT_REG_KONFAI_REPO.partition("@")[0], app)
         presets = merge_presets(presets, own_file, app)  # a clash is refused as konfai-apps refuses it
         manifest["presets"] = {key: entry.to_json() for key, entry in presets.items()}
-    chosen = presets.get(name) if name else None
-    if chosen is not None and not chosen.tiles:  # a preset that never runs in tiles: its app's tile pass is not its
-        manifest["tiling"] = {key: value for key, value in (manifest.get("tiling") or {}).items() if key == "global"}
     return manifest
 
 
-def _preset_config(preset: str, filename: str) -> dict:
-    """One of the preset's prediction configs, as data."""
+def _preset_config(preset: str) -> dict:
+    """The preset's ``Prediction.yml``, as data."""
     from ruamel.yaml import YAML
 
     app = split_preset(preset)[0]
-    return YAML(typ="safe").load(app_file(IMPACT_REG_KONFAI_REPO, app, filename).read_text(encoding="utf-8")) or {}
+    return (
+        YAML(typ="safe").load(app_file(IMPACT_REG_KONFAI_REPO, app, "Prediction.yml").read_text(encoding="utf-8")) or {}
+    )
 
 
 def _draws_with_seed(config: dict) -> bool:
@@ -285,242 +286,166 @@ def _app_preset_sets(preset: str) -> list[str]:
     return list(presets[name].overrides)
 
 
-#: A key a prediction config leaves out, at its model's default (see ``_agree``).
-_UNSET = object()
-
-#: The passes of a preset a ``--set`` scope names: the preset whole or its global pass, and its tile pass.
-_PASSES = ("global", "tile")
-
-
-def _config_value(config: dict, key: str) -> object:
-    """What ``--set key=...`` names in a prediction config, resolved as konfai-apps resolves it: a name in the model's
-    parameter block (a nested one dotted from there), one that starts at the config root from there. ``_UNSET`` when
-    the config has no such key."""
-    from_root = "." in key and key.split(".", 1)[0] in config  # Predictor.Dataset...: from the config root
-    node = config if from_root else LocalAppRepository._model_param_block(config)[1]
-    for part in filter(None, key.split(".")):
-        if not isinstance(node, dict) or part not in node:
-            return _UNSET
-        node = node[part]
-    return node
-
-
-def _agree(configs: dict[str, dict], key: str) -> bool:
-    """Whether the global and the tile config set ``key`` alike; left out of both, it is at the model's default in
-    both alike."""
-    return _config_value(configs["global"], key) == _config_value(configs["tile"], key)
-
-
-def _scopes(override: str, presets: list[str]) -> tuple[str | None, str | None, str]:
-    """``[PRESET:][global:|tile:]NAME=VALUE`` -> ``(preset, pass, NAME=VALUE)``, None for a scope left out.
+def _scope(override: str, presets: list[str]) -> tuple[str | None, str]:
+    """``[PRESET:]NAME=VALUE`` -> ``(preset, NAME=VALUE)``, None for a preset left out.
 
     A scope is what comes before a colon when it holds neither ``=`` nor ``.``, so the colon of a value
-    (``ref=repo:file.pt``) never makes one; the preset comes first.
+    (``ref=repo:file.pt``) never makes one.
     """
-    preset = stage = None
-    rest = override
-    while stage is None:
-        head, colon, tail = rest.partition(":")
-        if not colon or "=" in head or "." in head or (head not in _PASSES and preset is not None):
-            break
-        if head in _PASSES:
-            stage = head
-        elif head not in presets:
-            raise KonfAIError(
-                "ImpactReg",
-                f"--set {override} names the preset '{head}', which this run does not register with.",
-                f"Its presets: {', '.join(presets)}.",
-            )
-        else:
-            preset = head
-        rest = tail
-    return preset, stage, rest
+    head, colon, rest = override.partition(":")
+    if not colon or "=" in head or "." in head:
+        return None, override
+    if head not in presets:
+        raise KonfAIError(
+            "ImpactReg",
+            f"--set {override} names the preset '{head}', which this run does not register with.",
+            f"Its presets: {', '.join(presets)}.",
+        )
+    return head, rest
 
 
-def _preset_overrides(
-    presets: list[str],
-    overrides: list[str] | None,
-    quiet: bool = False,
-    seed: int | None = None,
-    routed: bool = False,
-) -> dict[str, dict[str, list[str]]]:
-    """Each preset's share of the ``--set`` overrides, per pass, checked against the configs they run before anything
-    runs.
+def _preset_overrides(presets: list[str], overrides: list[str] | None, seed: int | None = None) -> dict[str, list[str]]:
+    """Each preset's share of the ``--set`` overrides, checked against its ``Prediction.yml`` before anything runs.
 
     ``NAME=VALUE`` goes to every preset, ``PRESET:NAME=VALUE`` to that one alone: the engines name one knob
     differently (``deformable_iterations`` for FireANTs, ``max_iterations`` for elastix, ``iterations`` for
-    ConvexAdam), so an ensemble needs the second form.
+    ConvexAdam), so an ensemble needs the second form. A share starts with ``--seed`` where the engine draws with a
+    seed of its own and the ``--set`` of the app preset ``APP#PRESET`` names, so that a ``--set`` of either wins.
+    Every pass of the preset runs it, its tile pass included (``_tile_pass``).
 
-    A share has two passes: ``global``, the preset registered whole or its global pass (``tiling["global"]``,
-    ``Prediction.yml`` when it declares none), and ``tile``, its tile pass (``tiling["tile"]``, see
-    ``_register_tiled``). An override goes to both where their configs set its NAME alike, to the global pass alone
-    where they differ: the tile config differs from the global config only where that makes it the deformable stage
-    alone (``linear`` switched off, a ``stages`` or ``parameter_maps`` list without the linear stages,
-    ``linear_method: none``), and forwarded there, an override of such a parameter would bring a linear stage back
-    into every tile. ``global:NAME=VALUE`` and ``tile:NAME=VALUE`` (``PRESET:tile:NAME=VALUE``) give it to that pass
-    alone. Where each override goes is said here, before anything runs, and one kept from the tiles even under
-    ``quiet``.
-
-    Each pass's share is applied to a copy of its config by konfai-apps' own resolver, so a name, a value or a range
-    the pass would refuse stops the run here, that of the tiles included. A config that cannot be read (offline,
-    nothing cached) leaves its share to that resolver, in the preset's own process. With ``routed``, the global share
-    is left to ``_check_routed_shares``, once the cases are routed: the configs it is read with depend on the route.
+    The share is applied to a copy of the config by konfai-apps' own resolver, so a name, a value or a range the
+    preset would refuse stops the run here. A config that cannot be read (offline, nothing cached) leaves its share
+    to that resolver, in the preset's own process.
     """
-    shares: dict[str, list[tuple[str | None, str]]] = {
-        preset: [(None, override) for override in _app_preset_sets(preset)] for preset in presets
-    }
+    shares = {preset: _app_preset_sets(preset) for preset in presets}
     for override in overrides or []:
-        preset, stage, rest = _scopes(override, presets)
+        preset, rest = _scope(override, presets)
         for member in [preset] if preset else presets:
-            shares[member].append((stage, rest))
-    passes: dict[str, dict[str, list[str]]] = {preset: {stage: [] for stage in _PASSES} for preset in presets}
+            shares[member].append(rest)
     for preset, share in shares.items():
         if not share and seed is None:
             continue
-        tiling = _manifest(preset).get("tiling") or {}
-        files = {"global": tiling.get("global") or "Prediction.yml"}
-        files["tile"] = tiling.get("tile")
-        configs = {}
-        for stage, filename in files.items():
-            try:
-                if filename:
-                    configs[stage] = _preset_config(preset, filename)
-            except Exception:  # offline, nothing cached: konfai-apps checks this share in the preset's own process
-                continue
-        # --seed: the seed of each pass whose engine draws with one of its own, before any --set of it.
-        for stage, config in configs.items():
-            if seed is not None and _draws_with_seed(config):
-                passes[preset][stage].append(f"seed={seed}")
-        where = {
-            ("global", "tile"): "the preset and its tiles",
-            ("global",): "the preset, not its tiles" if files["tile"] else files["global"],
-            ("tile",): "its tiles, not the preset",
-        }
-        for stage, override in share:
-            name, assigned, _ = override.partition("=")
-            name = name.strip()
-            shown = f"{stage}:{override}" if stage else override
-            if not assigned:
-                raise KonfAIError("ImpactReg", f"--set {shown} assigns nothing.", "Write it NAME=VALUE.")
-            if stage == "tile" and not files["tile"]:
-                raise KonfAIError(
-                    "ImpactReg",
-                    f"--set {shown}: the preset '{preset}' has no tile pass.",
-                    "tile: names the pass of a preset whose app.json declares tiling['tile'], as"
-                    " --set PRESET:tile:NAME=VALUE.",
-                )
-            withheld = False
-            if stage:
-                targets = [stage]
-            elif not files["tile"]:
-                targets = ["global"]
-            elif tiling.get("global") and len(configs) == 2 and not _agree(configs, name):
-                targets, withheld = ["global"], True
-            else:
-                targets = ["global", "tile"]
-            if withheld:
-                held = _config_value(configs["tile"], name)
-                there = "leaves it out" if held is _UNSET else f"sets it to {held!r}"
-                print(
-                    f"[ImpactReg] {preset}: --set {shown} -> {where[('global',)]}: {files['tile']} {there}"
-                    f" (--set {preset}:tile:{override} sets it in the tiles too).",
-                    flush=True,
-                )
-            elif not quiet:
-                print(f"[ImpactReg] {preset}: --set {shown} -> {where[tuple(targets)]}.", flush=True)
-            for target in targets:
-                passes[preset][target].append(override)
-        for stage, config in configs.items():
-            if stage == "tile" or not routed:
-                _check_share(preset, files[stage], config, passes[preset][stage])
-    return passes
+        try:
+            config = _preset_config(preset)
+        except Exception:  # offline, nothing cached: konfai-apps checks this share in the preset's own process
+            continue
+        if seed is not None and _draws_with_seed(config):
+            share.insert(0, f"seed={seed}")
+        _check_share(preset, config, share)
+    return shares
 
 
-def _check_share(preset: str, filename: str, config: dict, share: list[str]) -> None:
-    """Refuse the ``--set`` of ``share`` the preset's config ``filename`` would refuse."""
+def _check_share(preset: str, config: dict, share: list[str]) -> None:
+    """Refuse the ``--set`` of ``share`` the preset's ``config`` would refuse."""
     try:
         check_overrides(config, share)
     except AppRepositoryError as error:
         raise KonfAIError(
             "ImpactReg",
-            f"{preset} ({filename}): {error.args[0]}",
+            f"{preset}: {error.args[0]}",
             f"'impact-reg-konfai show {preset}' lists its parameters. A nested one is dotted from the model,"
             f" a NAME from Predictor. is a path from the config root, and --set {preset}:NAME=VALUE sets it"
             " for this preset alone.",
         ) from None
 
 
-def _check_routed_shares(passes: dict[str, dict[str, list[str]]], routes: dict[str, "_Route"]) -> None:
-    """Each preset's global share checked against every config its route reads it with, once a config:
-    ``Prediction.yml`` for the cases registered whole or sampled, the global pass's own (``tiling["global"]``) for
-    those tiled. A config that cannot be read leaves the share to konfai-apps, in the preset's own process."""
-    for preset, route in routes.items():
-        tiling = _manifest(preset).get("tiling") or {}
-        files = {"Prediction.yml"} if route.sampled or not route.tiled else set()
-        if route.tiled and tiling.get("global"):
-            files.add(tiling["global"])
-        for filename in sorted(files):
-            try:
-                config = _preset_config(preset, filename)
-            except Exception:  # offline, nothing cached
-                continue
-            _check_share(preset, filename, config, passes[preset]["global"])
+def _engine_module(preset: str, engine: str) -> ModuleType:
+    """The module of ``engine``, one of ``_SAMPLED_ENGINES``, imported here with the requirements the preset's app
+    installs, which it imports."""
+    from konfai_apps.app_repository import get_app_repository_info
+
+    get_app_repository_info(app_id(IMPACT_REG_KONFAI_REPO, split_preset(preset)[0]), False).install_requirements()
+    try:
+        return importlib.import_module(f".models.{engine}", __package__)
+    except ModuleNotFoundError as error:
+        raise KonfAIError(
+            "ImpactReg",
+            f"{preset}: its engine is read in this process, which needs {error.name}.",
+            "Install the preset's requirements (KONFAI_APPS_INSTALL_REQUIREMENTS=0 turns their installation off).",
+        ) from error
+
+
+def _tile_pass(preset: str, share: list[str]) -> list[str] | None:
+    """The ``--set`` that run the preset's ``Prediction.yml`` as its tile pass: ``share``, then what its engine's
+    ``tile_pass`` sets to leave the stages a tile runs, then KonfAI's ``mode: tile``. None when the preset has no tile
+    pass: it never runs in tiles (``"tiles": false``), its engine is not one of this package's, or every stage it
+    keeps moves the pair whole."""
+    app, name = split_preset(preset)
+    if name is not None and not read_presets(_manifest(app).get("presets"), f"the app.json of '{app}'")[name].tiles:
+        return None
+    config = _preset_config(preset)
+    engine = _config_engine(model_config(config, share))
+    if engine is None:
+        return None
+    module = _engine_module(preset, engine)
+    apply_overrides(config, share, lambda config: module.RegistrationNet)
+    block = LocalAppRepository._model_param_block(config)[1] or {}
+    lines = module.tile_pass(
+        block, lambda name: app_file(IMPACT_REG_KONFAI_REPO, app, name).read_text(encoding="utf-8")
+    )
+    return None if lines is None else [*share, *lines, "Predictor.Dataset.Patch.mode=tile"]
 
 
 def _plan(
     manifest: dict, gpu: list[int], max_voxels: int | None, remote_server: RemoteServer | None = None
 ) -> tuple[int | None, int | None]:
     """The voxels a preset registers whole and those one of its tiles holds (see ``register``): what the device holds
-    at the peak costs its ``app.json`` declares (KonfAI's ``max_voxels``), None for a pass that declares none; or
-    ``max_voxels`` for the whole pass, the tiles in proportion to their cost. With ``remote_server``, the device
-    is the server's."""
+    at the peak costs its ``app.json`` declares (KonfAI's ``max_voxels``), in tiles those its ``tiling`` declares, None
+    for a pass priced at none; or ``max_voxels`` for the whole pass, the tiles in proportion to their cost. With
+    ``remote_server``, the device is the server's."""
     from konfai.utils.vram import max_voxels as voxels_on
 
-    tiling = manifest.get("tiling") or {}
-    whole = pass_cost(manifest, tiling.get("global") or "Prediction.yml")
-    tile = pass_cost(manifest, tiling["tile"]) if tiling.get("tile") else None
+    whole, tile = pass_cost(manifest), pass_cost(manifest, tiled=True)
     if max_voxels:
         device = "vram" if gpu else "ram"
-        ratio = whole.get(device, 0) / tile[device] if tile and tile.get(device) else 0
+        ratio = whole.get(device, 0) / tile[device] if tile.get(device) else 0
         return max_voxels, int(max_voxels * ratio) if ratio else max_voxels
     at = gpu[0] if gpu else None
     return voxels_on(whole.get("vram"), whole.get("ram"), at, remote_server), voxels_on(
         tile.get("vram"), tile.get("ram"), at, remote_server
-    ) if tile else None
+    )
 
 
 @dataclass(frozen=True)
 class _Route:
     """Where the cases of one preset register: those of ``sampled`` (by index) sampled, the others whole, or in two
-    passes with ``tiled``; ``budget`` and ``tile_budget`` are the preset's plan (``_plan``)."""
+    passes with ``tile``, the ``--set`` of the tile pass (``_tile_pass``); ``budget`` and ``tile_budget`` are the
+    preset's plan (``_plan``)."""
 
     budget: int | None
     tile_budget: int | None
     sampled: list[int]
-    tiled: bool
+    tile: list[str] | None = None
+
+    @property
+    def tiled(self) -> bool:
+        return self.tile is not None
 
 
 def _route(
-    choice: str, preset: str, voxels: list[int], plan: tuple[int | None, int | None], overrides: Sequence[str] = ()
+    choice: str, preset: str, voxels: list[int], plan: tuple[int | None, int | None], share: Sequence[str] = ()
 ) -> _Route:
-    """Each case's route under ``choice`` (``ROUTES``), from ``voxels``, the largest image of each case, and the
-    preset's ``plan``. Under auto, a case over the budget goes where the preset can take it: sampled for an engine the
-    sampled route drives, else in two passes where the preset declares them, else whole on a grid KonfAI resamples to
-    fit. tiled refuses a preset with no tile pass or no declared cost to size it by."""
+    """Each case's route under ``choice`` (``ROUTES``), from ``voxels``, the largest image of each case, the
+    preset's ``plan`` and its ``--set`` ``share``. Under auto, a case over the budget goes where the preset can take
+    it: sampled for an engine the sampled route drives, else in two passes where the preset has a tile pass, else
+    whole on a grid KonfAI resamples to fit. tiled refuses a preset with no tile pass or no cost to size one by."""
     budget, tile_budget = plan
-    tiles = bool((_manifest(preset).get("tiling") or {}).get("tile")) and bool(budget and tile_budget)
-    if choice == "tiled" and not tiles:
-        raise KonfAIError(
-            "ImpactReg",
-            f"{preset} declares no tile pass, or no memory cost to size one by, which --out-of-core tiled needs.",
-            "Choose --out-of-core auto, whole or sampled.",
-        )
     over = [index for index, size in enumerate(voxels) if budget and size > budget]
     if choice == "sampled":
-        return _Route(budget, tile_budget, list(range(len(voxels))), False)
-    if choice == "auto" and over and _sampled_engine(preset, overrides):
-        return _Route(budget, tile_budget, over, False)
-    return _Route(budget, tile_budget, [], choice == "tiled" or (choice == "auto" and bool(over) and tiles))
+        return _Route(budget, tile_budget, list(range(len(voxels))))
+    if choice == "auto" and over and _sampled_engine(preset, share):
+        return _Route(budget, tile_budget, over)
+    tile = None
+    if budget and tile_budget and (choice == "tiled" or (choice == "auto" and over)):
+        tile = _tile_pass(preset, list(share))
+    if choice == "tiled" and tile is None:
+        raise KonfAIError(
+            "ImpactReg",
+            f"{preset} has no tile pass (it never runs in tiles, or every stage it keeps moves the pair whole), or no"
+            " memory cost to size one by, which --out-of-core tiled needs.",
+            "Choose --out-of-core auto, whole or sampled.",
+        )
+    return _Route(budget, tile_budget, [], tile)
 
 
 def _find_output_group(root: Path) -> str:
@@ -1170,7 +1095,7 @@ def _tta_mirrors(config: dict, copies: int, preset: str) -> list[tuple[int, ...]
 def _sampled_engine(preset: str, overrides: Sequence[str] = ()) -> str | None:
     """The engine of ``_SAMPLED_ENGINES`` the sampled route drives for ``preset``: the classpath of its config, or the
     one a --set of ``overrides`` gives it; None for any other class."""
-    return _config_engine(model_config(_preset_config(preset, "Prediction.yml"), list(overrides)))
+    return _config_engine(model_config(_preset_config(preset), list(overrides)))
 
 
 @dataclass
@@ -1245,7 +1170,7 @@ def _config_output_form(preset: str, overrides: Sequence[str] = ()) -> tuple[str
     """The form a preset writes its output in (its OutputDataset's ``dataset_filename``, ``Transform:itktransform``
     an ``.h5``), as ``_asked_form`` gives it, those of the ``--set`` ``overrides`` that set its outputs applied; None
     where the config names a file without a backend token."""
-    config = _preset_config(preset, "Prediction.yml")
+    config = _preset_config(preset)
     outputs = [entry for entry in overrides if entry.partition("=")[0].strip().startswith("Predictor.outputs_dataset")]
     apply_overrides(config, outputs, lambda config: None)
     for block in _sinks(config):
@@ -1304,16 +1229,14 @@ class ImpactRegKonfAIApp:
         quiet: bool,
         tta: int = 0,
         config_overrides: list[str] | None = None,
-        prediction_file: str | None = None,
         label: str | None = None,
         max_voxels: int | None = None,
         uncertainty: bool = False,
     ) -> tuple[str, dict[str, Path]]:
         """Run one preset app on every case at once; return its output group and its transform per case.
 
-        ``prediction_file`` runs another of the preset's configs than ``Prediction.yml`` (its global or its tile
-        pass, see ``_register_tiled``), and ``label`` names the workspace so the passes of one preset do not
-        share it. ``max_voxels`` caps the pass (KonfAI's patch ``max_voxels``): the pair resampled onto a coarser
+        ``label`` names the workspace so the passes of one preset (``_register_tiled``) do not share it.
+        ``max_voxels`` caps the pass (KonfAI's patch ``max_voxels``): the pair resampled onto a coarser
         grid in ``mode: resample``, cut into tiles in ``mode: tile``; recorded in ``plans``, not in ``applied``.
 
         ONE RUN, NOT ONE PER CASE. Each ``-i`` is an input GROUP, and konfai-apps expands each group's
@@ -1357,8 +1280,6 @@ class ImpactRegKonfAIApp:
             command += ["--tta", str(tta)]
         if uncertainty:  # its copies' stack beside the field: each TTA copy is a member of the ensemble
             command += ["-uncertainty"]
-        if prediction_file:
-            command += ["--prediction-file", prediction_file]
         # Preset-parameter tuning: this pass's share of --set (see _preset_overrides), for `konfai-apps infer`.
         for override in config_overrides or []:
             command += ["--set", override]
@@ -1449,12 +1370,12 @@ class ImpactRegKonfAIApp:
         :func:`_work_dir`.
 
         A pair too large for the device is never cut in the preset's own config: KonfAI resamples it onto a coarser
-        grid and brings the field back onto the native fixed grid (its patch ``mode: resample``). A preset that
-        declares a tile pass (``tiling["tile"]`` in its ``app.json``) then refines that at native resolution: its
-        deformable stage on native tiles of the pair pre-warped through the first result, cut by KonfAI (``mode:
-        tile``); the two fields are composed on the native fixed grid (see ``_register_tiled``). The sizes are what
-        the device holds when the run starts at the peak costs the preset declares (``_plan``); ``max_voxels``
-        overrides the size registered whole, the tiles following in proportion.
+        grid and brings the field back onto the native fixed grid (its patch ``mode: resample``). A preset with a
+        tile pass (``_tile_pass``) then refines that at native resolution: the stages of its config that read the pair
+        locally, on native tiles of the pair pre-warped through the first result, cut by KonfAI (``mode: tile``); the
+        two fields are composed on the native fixed grid (see ``_register_tiled``). The sizes are what the device
+        holds when the run starts at the peak costs the preset declares (``_plan``); ``max_voxels`` overrides the
+        size registered whole, the tiles following in proportion.
 
         ``out_of_core`` "sampled" is the second strategy: a pair over the budget registers at native resolution in
         one pass, never resampled and never held whole, its engine scoring a random subset of it at every iteration
@@ -1492,7 +1413,7 @@ class ImpactRegKonfAIApp:
             )
         if samples is not None and samples < 1:  # the CLI's bound, for the Python API and the remote runner too
             raise KonfAIError("ImpactReg", f"--samples {samples} draws no point.", "Give 1 or more, or leave it out.")
-        overrides = _preset_overrides(presets, config_overrides, quiet, seed, routed=True)
+        overrides = _preset_overrides(presets, config_overrides, seed)
         self._run_args = ["--seed", str(seed)] if seed is not None else []
         self._seed = seed  # the sampled route runs here: its engine takes it from its share
         self._moved_format = None
@@ -1535,25 +1456,20 @@ class ImpactRegKonfAIApp:
                     preset,
                     voxels,
                     _plan(_manifest(preset), gpu, max_voxels, self._remote),
-                    overrides[preset]["global"],
+                    overrides[preset],
                 )
                 for preset in presets
             }
             if flat:  # a case of a 2-D pair is on its own grid for every preset of an ensemble, or one plane thick
                 sampled = sorted({index for route in routes.values() for index in route.sampled})
                 for preset, route in routes.items():
-                    if (
-                        sampled
-                        and route.sampled != sampled
-                        and _sampled_engine(preset, overrides[preset]["global"]) is None
-                    ):
+                    if sampled and route.sampled != sampled and _sampled_engine(preset, overrides[preset]) is None:
                         raise KonfAIError(
                             "ImpactReg",
                             f"{preset} has no sampled route, which the other presets of this 2-D ensemble take.",
                             "Register the presets apart, or choose --out-of-core whole or tiled.",
                         )
-                    routes[preset] = dataclasses.replace(route, sampled=sampled, tiled=route.tiled and not sampled)
-            _check_routed_shares(overrides, routes)
+                    routes[preset] = dataclasses.replace(route, sampled=sampled, tile=None if sampled else route.tile)
             sampled_presets = [preset for preset, route in routes.items() if route.sampled]
             sampled_cases = {f"P{index:03d}" for route in routes.values() for index in route.sampled}
             # The sampled route registers a case on its own grid, of any dimension; the presets a case of a 2-D pair
@@ -1589,7 +1505,7 @@ class ImpactRegKonfAIApp:
             for index, preset in enumerate(presets, 1):
                 if len(presets) > 1 and not quiet:
                     print(f"[ImpactReg] preset {index}/{len(presets)}: {preset}", flush=True)
-                tiling, route = _manifest(preset).get("tiling") or {}, routes[preset]
+                route = routes[preset]
                 self._plans[preset] = {"whole_voxels": route.budget, "tile_voxels": route.tile_budget}
                 # The cases registered sampled keep their case ID; the others register as they would alone.
                 over = route.sampled
@@ -1618,11 +1534,9 @@ class ImpactRegKonfAIApp:
                         " registered whole.",
                         flush=True,
                     )
-                tiled = route.tiled
                 # KonfAI patches each image on its own grid, and a test-time flip turns each about its own centre:
-                # the pair goes onto the fixed grid where it would be tiled as it came (tiles with no global pass
-                # before them) and wherever it is flipped.
-                onto_fixed = bool(tta or (tiled and not tiling.get("global")))
+                # the pair goes onto the fixed grid wherever it is flipped.
+                onto_fixed = bool(tta)
                 # The cases that fit, as a cohort of their own when others went sampled; onto the fixed grid alone.
                 pair = (_some_cases(lifted, rest), [headers[index] for index in rest]) if over else (lifted, headers)
                 if onto_fixed:
@@ -1630,10 +1544,10 @@ class ImpactRegKonfAIApp:
                     if key not in on_grid:
                         on_grid[key] = self._onto_fixed_grid(*pair, work / f"cases_{len(on_grid)}", gpu, cpu, quiet)
                     pair = on_grid[key]
-                if tiled:
+                if route.tiled:
                     fields_by_preset[preset] = self._register_tiled(
                         preset,
-                        tiling,
+                        route.tile,
                         *pair,
                         route.budget,
                         route.tile_budget,
@@ -1657,7 +1571,7 @@ class ImpactRegKonfAIApp:
                     cpu,
                     quiet,
                     tta,
-                    overrides[preset]["global"],
+                    overrides[preset],
                     max_voxels=max(voxels[index] for index in rest) if native else route.budget,
                     uncertainty=uncertainty and bool(tta) and not flat,
                 )
@@ -1733,7 +1647,7 @@ class ImpactRegKonfAIApp:
                 asked = (
                     self._forms.get(group)
                     or self._forms.get(None)
-                    or _config_output_form(presets[0], overrides[presets[0]]["global"])
+                    or _config_output_form(presets[0], overrides[presets[0]])
                     if case in sampled_cases
                     else None
                 )
@@ -1809,7 +1723,7 @@ class ImpactRegKonfAIApp:
             "presets": presets,
             "repository": IMPACT_REG_KONFAI_REPO,
             "overrides": list(config_overrides or []),
-            # What each preset run took of them: a tile pass keeps the stages its config sets (see _preset_overrides).
+            # What each preset run took of them: a tile pass, what its engine leaves of the preset (see _tile_pass).
             "applied": self._applied,
             "plans": self._plans,
             "ran": self._ran,
@@ -1978,7 +1892,7 @@ class ImpactRegKonfAIApp:
         gpu: list[int],
         cpu: int | None,
         quiet: bool,
-        config_overrides: dict[str, list[str]],
+        config_overrides: list[str],
         region_size: int,
         samples: int | None,
         tta: int = 0,
@@ -1987,7 +1901,7 @@ class ImpactRegKonfAIApp:
         sampled``): the preset whole (the config a pair that fits registers with) on the native pair of each of
         ``cases`` (their IDs in the cohort; ``inputs`` and ``headers`` are theirs), never resampled and never held
         whole, each engine evaluating its loss on a random subset of the pair at every iteration, as its own algorithm
-        allows. ``config_overrides`` holds the ``--set`` share of each pass; ``applied`` records the one it takes.
+        allows. ``config_overrides`` is the preset's ``--set`` share; ``applied`` records it.
 
         The native pair is first written as twins, from one read of each input by bands (``_native_twins``). Then:
 
@@ -2003,16 +1917,12 @@ class ImpactRegKonfAIApp:
         ``Flip`` flips it (``_tta_mirrors``), is registered the same way, its field brought back, and the fields'
         mean is the case's, dense.
         """
-        import importlib
-
-        from konfai_apps.app_repository import get_app_repository_info
-
         from .models.intensity import world_transform
         from .native import AxisMap, fold_mirrored, remap, to_millimetres
 
-        config = _preset_config(preset, "Prediction.yml")
+        config = _preset_config(preset)
         # A --set of the classpath may name another of ImpactReg's engines, whose class then checks the other --set.
-        module = _sampled_engine(preset, config_overrides["global"])
+        module = _sampled_engine(preset, config_overrides)
         if module is None:
             raise KonfAIError(
                 "ImpactReg",
@@ -2020,20 +1930,11 @@ class ImpactRegKonfAIApp:
                 " pair.",
                 "Choose --out-of-core auto, whole or tiled.",
             )
-        # The engine runs here: its requirements are installed as resolving the app installs them.
-        get_app_repository_info(app_id(IMPACT_REG_KONFAI_REPO, split_preset(preset)[0]), False).install_requirements()
-        try:
-            network = importlib.import_module(f".models.{module}", __package__).RegistrationNet
-        except ModuleNotFoundError as error:
-            raise KonfAIError(
-                "ImpactReg",
-                f"--out-of-core sampled runs the preset's engine in this process, which needs {error.name}.",
-                "Install the preset's requirements (KONFAI_APPS_INSTALL_REQUIREMENTS=0 turns their installation off).",
-            ) from error
+        network = _engine_module(preset, module).RegistrationNet  # the engine runs here
         # --seed as the run reads it (this config's engine draws with one), before the share's own --set of it.
         seeded = [f"seed={self._seed}"] if self._seed is not None and _draws_with_seed(config) else []
-        apply_overrides(config, [*seeded, *config_overrides["global"]], lambda config: network)
-        self._applied[f"{preset}_sampled"] = list(config_overrides["global"])
+        apply_overrides(config, [*seeded, *config_overrides], lambda config: network)
+        self._applied[f"{preset}_sampled"] = list(config_overrides)
         # The engine takes the cores a run of one rank takes: a sum split over threads (elastix's metric) then adds
         # in the same order, and the transform is the run in memory's.
         apply_cpu_thread_budget(1)
@@ -2098,7 +1999,7 @@ class ImpactRegKonfAIApp:
         gpu: list[int],
         cpu: int | None,
         quiet: bool,
-        config_overrides: dict[str, list[str]],
+        config_overrides: list[str],
         region_size: int,
         samples: int | None,
         tta: int = 0,
@@ -2112,7 +2013,7 @@ class ImpactRegKonfAIApp:
         app = split_preset(preset)[0]  # its own --set are in this pass's share (see _preset_overrides)
         names = [group for group in ("Fixed", "Moving", "FixedMask", "MovingMask") if inputs.get(group)]
         args = [f"groups={','.join(names)}", f"region_size={region_size}"]
-        args += [f"set={override}" for override in config_overrides["global"]]
+        args += [f"set={override}" for override in config_overrides]
         args += [f"samples={samples}"] if samples is not None else []
         args += [f"tta={tta}"] if tta else []
         args += [f"seed={self._seed}"] if self._seed is not None else []
@@ -2126,7 +2027,7 @@ class ImpactRegKonfAIApp:
             cpu=cpu,
             quiet=quiet,
         )
-        self._applied[f"{preset}_sampled"] = list(config_overrides["global"])
+        self._applied[f"{preset}_sampled"] = list(config_overrides)
         # The server named the cases it was sent P000, P001, ... in their order, and recorded each one's field as its
         # run named it, the --set applied; its compact transforms carry its preset's name, which publishing here
         # gives them again.
@@ -2540,7 +2441,7 @@ class ImpactRegKonfAIApp:
     def _register_tiled(
         self,
         preset: str,
-        tiling: dict,
+        tile: list[str],
         inputs: dict[str, list[Path]],
         headers: list[dict[str, _Header]],
         budget: int,
@@ -2550,17 +2451,17 @@ class ImpactRegKonfAIApp:
         cpu: int | None,
         quiet: bool,
         tta: int,
-        config_overrides: dict[str, list[str]],
+        share: list[str],
     ) -> tuple[str, dict[str, Path]]:
-        """One preset on a pair too large for the GPU, at native resolution; ``config_overrides`` holds the ``--set``
-        share of each pass (``_preset_overrides``).
+        """One preset on a pair too large for the GPU, at native resolution; ``share`` is its ``--set``
+        (``_preset_overrides``), ``tile`` those of its tile pass (``_tile_pass``).
 
-        1. Its global config (``tiling["global"]``, the preset itself: rigid, affine and deformable) runs once on
-           the whole pair, which KonfAI resamples onto a grid of at most ``budget`` voxels and whose field it brings
-           back onto the native fixed grid (the config's patch ``mode: resample``).
+        1. The preset itself (rigid, affine and deformable) runs once on the whole pair, which KonfAI resamples onto
+           a grid of at most ``budget`` voxels and whose field it brings back onto the native fixed grid (the
+           config's patch ``mode: resample``).
         2. The moving image and mask go through it onto the native fixed grid, streamed; a fixed mask on another
            grid goes onto it through the identity.
-        3. Its deformable stage alone (``tiling["tile"]``) refines that on native tiles, which KonfAI cuts to at most
+        3. Its stages that read the pair locally refine that on native tiles, which KonfAI cuts to at most
            ``tile_budget`` voxels (``mode: tile``) and blends over their overlap. A tile
            the fixed mask does not reach gets a zero field without running.
         4. The two are composed into one field on the native fixed grid.
@@ -2571,37 +2472,33 @@ class ImpactRegKonfAIApp:
         fixed = dict(zip(cases, inputs["Fixed"], strict=True))
         if not quiet:
             shape = max((case["Fixed"][0][1:] for case in headers), key=math.prod)
-            tiles = f"native tiles of at most {tile_budget:,} voxels"
             plan = (
-                f"the preset on {tiles}"
-                if not tiling.get("global")
-                else f"the preset on the whole pair resampled to fit, then its deformable stage on {tiles}"
+                "the preset on the whole pair resampled to fit, then its local stages on native tiles of at most"
+                f" {tile_budget:,} voxels"
             )
             print(
                 f"[ImpactReg] {preset}: {' x '.join(map(str, shape))} voxels, more than the {budget:,} it registers whole"
                 f" {'on this GPU' if gpu else 'on the CPU'}: {plan}.",
                 flush=True,
             )
-        global_fields = None
-        if tiling.get("global"):
-            _, global_fields = self._infer_preset(
-                preset,
-                *(inputs.get(group, []) for group in ("Fixed", "Moving", "FixedMask", "MovingMask")),
-                work,
-                gpu,
-                cpu,
-                quiet,
-                tta,
-                config_overrides["global"],
-                prediction_file=tiling["global"],
-                label=f"{preset}_global",
-                max_voxels=budget,
-            )
+        _, global_fields = self._infer_preset(
+            preset,
+            *(inputs.get(group, []) for group in ("Fixed", "Moving", "FixedMask", "MovingMask")),
+            work,
+            gpu,
+            cpu,
+            quiet,
+            tta,
+            share,
+            label=f"{preset}_global",
+            max_voxels=budget,
+        )
         tiled = dict(inputs)
         # The moving side through the global field. KonfAI cuts every group of a case at the same voxels: a fixed
         # mask on another grid than the fixed image goes onto it, through the identity.
-        moving = [side for side in ("Moving", "MovingMask") if side in inputs and global_fields is not None]
-        sides = [(side, global_fields) for side in moving]
+        sides: list[tuple[str, dict[str, Path] | None]] = [
+            (side, global_fields) for side in ("Moving", "MovingMask") if side in inputs
+        ]
         if "FixedMask" in inputs and not all(_same_grid(case["FixedMask"], case["Fixed"]) for case in headers):
             sides.append(("FixedMask", None))
         for side, through in sides:
@@ -2617,13 +2514,10 @@ class ImpactRegKonfAIApp:
             cpu,
             quiet,
             tta,
-            config_overrides["tile"],
-            prediction_file=tiling["tile"],
+            tile,
             label=f"{preset}_tiles",
             max_voxels=tile_budget,
         )
-        if global_fields is None:
-            return group, tile_fields
         # Volume-sized intermediates go as soon as nothing reads them: the pre-warped images before the composition,
         # the tiles' field after it.
         shutil.rmtree(work / _workspace(f"{preset}_prewarp"), ignore_errors=True)

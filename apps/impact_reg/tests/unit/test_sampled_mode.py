@@ -59,7 +59,7 @@ def _prediction(classpath: str, model: Path) -> dict:
 
 @pytest.fixture
 def presets(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A local preset repository: a ConvexAdam preset with a tile pass, two elastix ones and one of another engine."""
+    """A local preset repository: a ConvexAdam preset, two elastix ones and one of another engine."""
     repo = tmp_path_factory.mktemp("presets")
     model = repo / "model.pt"
     model.write_bytes(b"jit")
@@ -68,11 +68,8 @@ def presets(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.Monkey
         manifest = {"task": "registration", "vram_bytes_per_voxel": 100, "ram_bytes_per_voxel": 100}
         # What konfai-apps reads of an app it resolves, as the sampled route resolves it for its requirements.
         manifest.update(description=name, short_description=name, display_name=name, tta=0, mc_dropout=0)
-        if name == "Convex":
-            manifest["tiling"] = {"global": "Prediction.yml", "tile": "Prediction_tile.yml"}
         (repo / name / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
-        for filename in ("Prediction.yml", "Prediction_tile.yml"):
-            (repo / name / filename).write_text(json.dumps(_prediction(classpath, model)), encoding="utf-8")
+        (repo / name / "Prediction.yml").write_text(json.dumps(_prediction(classpath, model)), encoding="utf-8")
     monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", str(repo))
     return repo
 
@@ -98,7 +95,7 @@ def test_the_engine_of_a_config_carries_the_fine_stage_parameters(
     from konfai_apps.app_repository import LocalAppRepository
 
     monkeypatch.setattr(convexadam, "_itk_impact_predates_its_stages", lambda: False)  # whatever is installed here
-    config = json.loads((presets / "Convex" / "Prediction_tile.yml").read_text(encoding="utf-8"))
+    config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
     engine = engine_of(config, convexadam.RegistrationNet, convexadam.LevelSpec)
     assert engine._iterations == 12 and engine._learning_rate == 1.5 and engine._grid_shrink == 4
     assert engine._control_grid_smoothing == 2 and engine._seed == 7 and engine._stages == ["fine"]
@@ -122,7 +119,7 @@ def test_sampled_mode_refuses_a_preset_of_an_engine_it_does_not_know(
     presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, classpath: str
 ) -> None:
     fixed, moving = _pair(tmp_path)
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: _prediction(classpath, presets / "model.pt"))
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: _prediction(classpath, presets / "model.pt"))
     app = reg.ImpactRegKonfAIApp()
     app._infer_preset = lambda *args, **kwargs: pytest.fail("a preset ran")  # type: ignore[method-assign]
     with pytest.raises(KonfAIError, match="no stage that runs on a subset"):
@@ -143,7 +140,7 @@ def test_sampled_mode_runs_the_engine_a_set_of_the_classpath_names(
 
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: json.loads(json.dumps(config)))
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: json.loads(json.dumps(config)))
     monkeypatch.setattr(reg.ImpactRegKonfAIApp, "_sampled_convexadam", convexadam)
     monkeypatch.setattr(reg.ImpactRegKonfAIApp, "_sampled_elastix", lambda self, run: pytest.fail("elastix ran"))
     with pytest.raises(KonfAIError, match="stop"):
@@ -201,7 +198,7 @@ def test_sampled_mode_runs_elastix_on_the_twins_with_its_images_mapped(
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     app = reg.ImpactRegKonfAIApp()
     app.register(
         ["Elx"],
@@ -262,7 +259,7 @@ def test_sampled_elastix_registers_a_volume_one_voxel_thick_as_its_plane(
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": group}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"], [paths[0]], [paths[1]], output=tmp_path / "out", out_of_core="sampled", fields_only=True
     )
@@ -345,7 +342,7 @@ def test_an_oblique_plane_registers_in_its_own_frame_whole_and_by_boxes(
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"], [paths["fixed"]], [paths["moving"]], output=tmp_path / "out", out_of_core="sampled", fields_only=True
     )
@@ -398,7 +395,7 @@ def test_sampled_convexadam_registers_a_volume_one_voxel_thick_as_its_plane(
     monkeypatch.setattr(convexadam, "require_regions", lambda: None)
     config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": group}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Convex"], [paths[0]], [paths[1]], output=tmp_path / "out", out_of_core="sampled", fields_only=True
     )
@@ -462,7 +459,7 @@ def test_sampled_mode_takes_an_empty_mask_as_the_engines_take_it_on_the_whole_pa
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"],
         paths["fixed"],
@@ -542,7 +539,7 @@ def test_sampled_mode_takes_the_test_time_copies_a_run_of_the_preset_whole_takes
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF", "reduction": "Mean"}}}
     monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
     monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"], [paths["fixed"]], [paths["moving"]], output=tmp_path / "out", out_of_core="sampled", tta=tta,
         fields_only=True,
@@ -585,7 +582,7 @@ def test_sampled_convexadam_stages_no_mask_its_stages_do_not_read(
     monkeypatch.setattr(convexadam, "require_regions", lambda: None)
     config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Convex"],
         paths["fixed"],
@@ -637,7 +634,7 @@ def test_sampled_elastix_starts_from_the_translation_between_the_centres_of_mass
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"],
         [paths[0]],
@@ -660,7 +657,7 @@ def test_sampled_mode_refuses_the_former_affine_pre_alignment_by_name(
     config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["linear"] = True
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     app = reg.ImpactRegKonfAIApp()
     app._native_twins = lambda *args, **kwargs: pytest.fail("the twins were written")  # type: ignore[method-assign]
     with pytest.raises(KonfAIError, match="moments_init"):
@@ -677,7 +674,7 @@ def test_sampled_convexadam_probes_its_jacobian_networks_before_the_twins(
     config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["mode"] = "Jacobian"
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     monkeypatch.setattr(convexadam, "_itk_impact_predates_its_stages", lambda: False)
 
     def check(self, gradient: bool = False) -> None:
@@ -700,7 +697,7 @@ def test_sampled_convexadam_refuses_a_drawn_lncc_before_the_twins_unless_a_fixed
     config = json.loads((presets / "Convex" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["models"]["0"]["distance"] = "LNCC"
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     monkeypatch.setattr(convexadam, "require_regions", lambda: None)
 
     class Reached(Exception):
@@ -797,7 +794,7 @@ def test_a_compact_transform_never_outlives_its_field(
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     out, compact = tmp_path / "out", tmp_path / "out" / "P000" / "Elx_Transform.h5"
 
     def run(app: reg.ImpactRegKonfAIApp, **options) -> None:
@@ -903,36 +900,31 @@ def test_an_asked_form_is_the_file_its_writer_publishes(kind, published) -> None
 
 
 @pytest.mark.parametrize(
-    ("seeds", "classpath", "share"),
+    ("seed", "classpath", "share"),
     [
-        ((7, 8), "custom:RegistrationNet", ["seed=3"]),
-        ((None, None), "custom:RegistrationNet", []),
-        ((None, None), "impact_reg_konfai.models.convexadam:RegistrationNet", ["seed=3"]),
+        (7, "custom:RegistrationNet", ["seed=3"]),
+        (None, "custom:RegistrationNet", []),
+        (None, "impact_reg_konfai.models.convexadam:RegistrationNet", ["seed=3"]),
     ],
     ids=["set", "none", "engine-default"],
 )
-def test_seed_seeds_each_pass_whose_engine_draws_with_one(
-    monkeypatch: pytest.MonkeyPatch, seeds, classpath, share
+def test_seed_seeds_a_preset_whose_engine_draws_with_one(
+    monkeypatch: pytest.MonkeyPatch, seed, classpath, share
 ) -> None:
-    """The global and the tile pass each take --seed where their engine has a seed, whatever its default there: the
-    config's own, or the one every engine of ImpactReg takes when the config leaves it out."""
-
-    def config(preset, name):
-        seed = seeds[name == "Prediction_tile.yml"]
-        network = {} if seed is None else {"seed": seed}
-        return {"Predictor": {"Model": {"classpath": classpath, "RegistrationNet": network}}}
-
-    monkeypatch.setattr(reg, "_preset_config", config)
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"tiling": {"tile": "Prediction_tile.yml"}})
-    shares = reg._preset_overrides(["P"], [], quiet=True, seed=3)
-    assert shares["P"]["global"] == share and shares["P"]["tile"] == share
+    """A preset takes --seed where its engine has a seed, whatever its default there: the config's own, or the one
+    every engine of ImpactReg takes when the config leaves it out."""
+    network = {} if seed is None else {"seed": seed}
+    config = {"Predictor": {"Model": {"classpath": classpath, "RegistrationNet": network}}}
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: json.loads(json.dumps(config)))
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {})
+    assert reg._preset_overrides(["P"], [], seed=3)["P"] == share
 
 
 def test_seed_seeds_the_engine_a_sampled_run_reads(
     presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The sampled route reads Prediction.yml in this process: --seed reaches its engine even where the global pass's
-    config (tiling['global'], another engine's) takes none, and a --set of the seed still wins."""
+    """The sampled route reads Prediction.yml in this process: --seed reaches its engine, and a --set of the seed
+    still wins."""
     fixed, moving = _pair(tmp_path)
     seeds = []
 
@@ -945,13 +937,7 @@ def test_seed_seeds_the_engine_a_sampled_run_reads(
 
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    other = {"Predictor": {"Model": {"classpath": OTHER, "RegistrationNet": {}}}}
-    manifest = json.loads((presets / "Elx" / "app.json").read_text(encoding="utf-8"))
-    tiling = {"global": "Global.yml", "tile": "Prediction_tile.yml"}
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {**manifest, "tiling": tiling})
-    monkeypatch.setattr(
-        reg, "_preset_config", lambda preset, name: json.loads(json.dumps(other if name == "Global.yml" else config))
-    )
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: json.loads(json.dumps(config)))
     monkeypatch.setattr(reg.ImpactRegKonfAIApp, "_sampled_elastix", elastix)
     for overrides, expected in (([], 11), (["Elx:seed=3"], 3)):  # the preset's own seed is 7
         with pytest.raises(Reached):
@@ -1006,7 +992,7 @@ def test_sampled_mode_registers_a_plane_on_its_own_grid(
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ensemble,
         [paths[0]],
@@ -1448,8 +1434,8 @@ def test_with_a_host_a_set_of_the_output_group_brings_the_field_back_under_it(
     (presets / "Elx" / "Prediction.yml").write_text(json.dumps(config), encoding="utf-8")
 
     def sampled(self, preset, inputs, headers, cases, work, gpu, cpu, quiet, overrides, *args):
-        config = reg._preset_config(preset, "Prediction.yml")
-        reg.apply_overrides(config, overrides["global"], lambda config: None)
+        config = reg._preset_config(preset)
+        reg.apply_overrides(config, overrides, lambda config: None)
         group, fields = reg._config_output_group(config), {}
         for case in cases:
             fields[case] = Path(work) / case / f"{group}.mha"
@@ -1526,7 +1512,7 @@ def test_a_sampled_field_is_published_in_the_preset_s_own_form(monkeypatch: pyte
     config = {
         "Predictor": {"outputs_dataset": {"Field": {"OutputDataset": {"dataset_filename": "Transform:itktransform"}}}}
     }
-    monkeypatch.setattr(reg, "_preset_config", lambda preset, filename: config)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     assert reg._config_output_form("Elastix#rigid") == (".h5", "itktransform")
     # A --set of the file's form is the form the run writes, which the sampled field is published in.
     form = "Predictor.outputs_dataset.Field.OutputDataset.dataset_filename=Transform:mha"

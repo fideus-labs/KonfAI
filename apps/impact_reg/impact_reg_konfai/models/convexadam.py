@@ -35,10 +35,11 @@ NOTE: do NOT add ``from __future__ import annotations``: KonfAI's config engine 
 runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations break binding.
 """
 
+import json
 import math
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -820,6 +821,14 @@ class ConvexAdamEngine:
             bool(fine.GetResidentFeatures()),
             coarse_stats,
         )
+
+
+def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
+    """The ``--set`` that leave of the model ``block`` the stages a tile runs, None when none does. The coarse search
+    and ``moments_init`` move the pair whole, which the global pass did: a tile runs the fine stage alone on the pair
+    it brought."""
+    stages = [stage for stage in block.get("stages", ["coarse", "fine"]) if stage != "coarse"]
+    return [f"stages={json.dumps(stages)}", "moments_init=none"] if stages else None
 
 
 class RegistrationNet(network.Network):
