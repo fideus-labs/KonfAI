@@ -178,7 +178,7 @@ know how much of the surroundings to read:
 ```python
 from konfai.export import receptive_fields
 
-fields = receptive_fields("layers.onnx")  # {"encoder.0": [5, 5, 5], ..., "head": [377, 377, 377]}
+fields = receptive_fields("layers.onnx")  # {layer: [its field along each spatial axis] or None, ...}
 ```
 
 Along each spatial axis, a layer's field is `2 h + 1`. Here `h` is the farthest
