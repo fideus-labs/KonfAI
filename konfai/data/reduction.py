@@ -91,8 +91,9 @@ def _averaged_dtype(reference: torch.dtype) -> torch.dtype:
     return reference if reference.is_floating_point else torch.float32
 
 
-class Mean(Reduction):
-    """Average the cases element-wise, accumulated in float32 and returned as :func:`_averaged_dtype` says."""
+class _Running(Reduction):
+    """A float32 total the cases are added to in turn, which ``Mean`` and ``Sum`` close each their own way. A lone
+    case is the answer as it stands, in the dtype :func:`_averaged_dtype` says."""
 
     voxel_local = True
     incremental = True
@@ -121,24 +122,31 @@ class Mean(Reduction):
             self._total.add_(tensor if promoted else tensor.float())
         self._count += 1
 
-    def finalize(self) -> torch.Tensor:
+    def _closed(self) -> tuple[torch.Tensor, int]:
+        """The total and the count of the cases added, and the end of this region's state."""
         if self._total is None:
-            raise ReductionError("Mean.finalize() with no case accumulated.", "Accumulate at least one case.")
-        result = self._total.div_(self._count).to(_averaged_dtype(self._dtype))
+            name = type(self).__name__
+            raise ReductionError(f"{name}.finalize() with no case accumulated.", "Accumulate at least one case.")
+        total, count = self._total, self._count
         self._total, self._count = None, 0
-        return result
+        return total, count
 
 
-class Sum(Mean):
-    """Add the cases element-wise: ``Mean`` without the division, so it streams and folds the same way (a displacement
-    and another read at its end, composed)."""
+class Mean(_Running):
+    """Average the cases element-wise, accumulated in float32 and returned as :func:`_averaged_dtype` says."""
 
     def finalize(self) -> torch.Tensor:
-        if self._total is None:
-            raise ReductionError("Sum.finalize() with no case accumulated.", "Accumulate at least one case.")
-        result = self._total.to(self._dtype) if self._dtype.is_floating_point else self._total
-        self._total, self._count = None, 0
-        return result
+        total, count = self._closed()
+        return total.div_(count).to(_averaged_dtype(self._dtype))
+
+
+class Sum(_Running):
+    """Add the cases element-wise, as ``Mean`` adds them, so it streams and folds the same way (a displacement and
+    another read at its end, composed)."""
+
+    def finalize(self) -> torch.Tensor:
+        total, _ = self._closed()
+        return total.to(self._dtype) if self._dtype.is_floating_point else total
 
 
 class Std(Reduction):
