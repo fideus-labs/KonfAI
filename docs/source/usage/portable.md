@@ -145,6 +145,32 @@ output opens `after_reduction_transforms` with an `InferenceStack`. It records t
 stack's `members` (each copy's checkpoint and test-time pass), so a runtime can
 run a subset of them.
 
+## A network's layers for a loss
+
+`compile_layers` writes the network of a `Prediction.yml` as one ONNX graph that
+returns every output of its routed graph, each named by its dotted path as
+`outputs_criterions` names it. A consumer that weighs layers at run time (a
+registration's loss) reads the ones it needs and can drop the nodes the others
+alone need when it loads the graph. Unlike a prediction, it needs no dataset.
+
+```python
+from konfai.portable import compile_layers
+
+prepare, multiples = compile_layers("Prediction.yml", "fold_0.safetensors", "layers.onnx")
+```
+
+The graph takes `x` `[1, C, *spatial]`, its spatial axes free in multiples of
+the network's downsampling factor (`multiples`), and `stats`, the
+`[min, max, mean, std]` of `x`, its std over N − 1 as KonfAI measures a case. It keeps KonfAI's order: `prepare` lists the steps
+of the input chain the consumer runs on the case first, in order, and the graph
+runs the tail of clips, standardizations and normalizations after them, the first
+of which may read `stats`. A 2-D network that reads a volume's slices (a patch
+of one slice, with its `extend_slice` neighbours as more channels) takes the
+case, a 3-D `x`: the graph stacks each slice's neighbours, reflected past the
+first and the last slice, and returns each layer at every slice. Each output is
+checked against torch on other sizes, by its relative distance, and an
+`ArgMax`'s labels by the share of voxels they differ at.
+
 ## What the compiler warns about
 
 The compiler refuses a chain that the two engines would read differently. Where

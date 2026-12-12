@@ -2220,18 +2220,7 @@ def transform_manifest(
     _refuse_another_mirror(config, root, output)
     rank = _spatial_rank(config, root)
     first, head = heads or (1, lambda: 1)
-    roots = [str(entry) for entry in ((config.get(root) or {}).get("Dataset") or {}).get("dataset_filenames") or []]
-    pre, folds, inverted = compile_pipeline(
-        input_group_transforms(config, root),
-        fold=True,
-        invertible=True,
-        roots=roots,
-        extension=extension,
-        probe=_probe_after(rank, lambda: first),
-        planned=rank,
-        dtype=None,
-    )
-    folds += _patch_folds(config, root)
+    pre, folds, inverted = _input_chain(config, root, extension, first)
     post, per_copy = _post_chain(
         config,
         root,
@@ -2249,6 +2238,27 @@ def transform_manifest(
     if reads:
         manifest["reads"] = reads
     return manifest, folds, per_copy
+
+
+def _input_chain(
+    config: dict[str, Any], root: str, extension: bool = False, channels: int = 1
+) -> tuple[list[dict[str, Any]], list[Callable[[Any], Any]], list[str]]:
+    """The first input group's chain as the portable runtime applies it (:func:`compile_pipeline`): its steps, the
+    ``fold_pre`` callables (its pointwise steps, then the group's ``patch_transforms``) and the steps it inverts.
+    ``channels``: what the group holds per voxel."""
+    rank = _spatial_rank(config, root)
+    roots = [str(entry) for entry in ((config.get(root) or {}).get("Dataset") or {}).get("dataset_filenames") or []]
+    pre, folds, inverted = compile_pipeline(
+        input_group_transforms(config, root),
+        fold=True,
+        invertible=True,
+        roots=roots,
+        extension=extension,
+        probe=_probe_after(rank, lambda: channels),
+        planned=rank,
+        dtype=None,
+    )
+    return pre, folds + _patch_folds(config, root), inverted
 
 
 def _refuse_another_sink(config: dict[str, Any], root: str, output: str | None) -> None:
@@ -3493,6 +3503,63 @@ def _channels_after(
         extents = _probe_extents(rank) if "halo" in step or "whole" in step else (1,) * rank
         return int(_probed_in(step["class"], step["params"], (held, *extents), dtype)[0][0].shape[0])
     return int(step.get("num_classes", step.get("channels", held)))
+
+
+def compile_layers(
+    prediction_file: str | Path,
+    checkpoint: str | Path | None,
+    onnx_path: str | Path,
+    size: list[int] | None = None,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """The model of ``prediction_file``, holding ``checkpoint``'s weights, as one graph of every output of its routed
+    graph at ``onnx_path`` (:func:`konfai.export.export_layers`), its input chain compiled as for KonfAI Edge
+    (:func:`_input_chain`): its tail of intensity steps in the graph, reading the statistics of what the graph
+    receives from its ``stats`` input, and the steps before it returned, in order, for the consumer to run first. A
+    2-D network reading a volume's slices (a patch of one slice, ``extend_slice`` neighbours with it) is taken from a
+    3-D ``x``, the case, the graph stacking every slice's neighbours itself. Traced on ``size`` (``[D, H, W]`` for
+    slices), the config's patch otherwise: on a free axis 64 voxels, or their least common multiple with the network's
+    downsampling factor, and on the slices' axis twice the slices a patch reads. The output chain is not read.
+    Returns the consumer's steps and the multiple each spatial axis of ``x`` takes."""
+    import torch
+
+    from konfai.export import export_layers
+
+    root = "Predictor"
+    config_path = Path(prediction_file).resolve()
+    config = YAML(typ="safe").load(config_path.read_text(encoding="utf-8"))
+    weights = Path(checkpoint).resolve() if checkpoint is not None else None
+    with config_environment(config_path, root=root, state="PREDICTION"):
+        steps, folds, _ = _input_chain(config, root)
+        model = _loaded_model(config[root]["Model"]["classpath"], weights)
+        # The patch as it is, free axes beside fixed ones included: the graph is free on every axis.
+        patch = inference_patch(config, root)
+        raw = [int(side) for side in patch["patch_size"]] if isinstance(patch.get("patch_size"), list) else []
+        if size is None and not raw:
+            raise ConfigError("The prediction gives no patch to trace the graph on.", "Give compile_layers a size.")
+        extend = int(patch["extend_slice"]) if str(patch.get("extend_slice")).isdigit() else 0
+        # A patch of one slice is read by a 2-D network on each slice of the case.
+        slices = 1 in raw
+        if slices and raw[0] != 1:
+            raise ConfigError(
+                f"patch_size {raw} is one voxel thick on another axis than the first, the one the graph reads slices"
+                " along.",
+                "Put the slices' axis first: patch_size [1, H, W].",
+            )
+        if slices and size is not None and len(size) != 3:
+            raise ConfigError(
+                f"The network reads slices of a volume, and size {list(size)} is not a volume's.",
+                "Give compile_layers a size [D, H, W], or none.",
+            )
+        factor = getattr(model, "downsampling_factor", lambda: None)() or []
+        free = math.lcm(64, *(int(k) for k in factor))
+        shape = list(size or [side if side > 0 else free for side in raw if not slices or side != 1])
+        if slices and size is None:  # twice the slices a patch reads
+            shape = [2 * (extend + 1), *shape]
+        channels = (_in_channels(config, root) or getattr(model, "in_channels", None) or 1) // (extend + 1)
+        example = torch.randn(1, channels, *shape)
+        return export_layers(
+            model, onnx_path, example, preprocessing=steps, fold_pre=folds, extend_slice=extend if slices else None
+        )
 
 
 def _loaded_model(classpath: str, checkpoint: Path | None) -> Any:

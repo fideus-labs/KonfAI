@@ -199,6 +199,23 @@ def _refuse_one_patch_of_several(model: torch.nn.Module, outputs: list[tuple[str
         )
 
 
+def _head_shapes(model: torch.nn.Module, examples: tuple[torch.Tensor, ...], heads: list[str]) -> list[tuple[int, ...]]:
+    """Each of ``heads``' shape on ``examples``, refused when the routed graph yields no output of that name or it
+    would see one patch of several."""
+    available = list_output_modules(model, *examples)
+    shapes = []
+    for head in heads:
+        matches = [shape for name, shape in available if name == head]
+        if not matches:
+            names = [name for name, _ in available]
+            raise PredictorError(
+                f"output_module '{head}' not found in the graph. Available outputs (last few): {names[-8:]}",
+            )
+        _refuse_one_patch_of_several(model, available, head)
+        shapes.append(matches[-1])
+    return shapes
+
+
 def select_inference_head(model: torch.nn.Module, *example_input: torch.Tensor) -> str:
     """Pick the head to export: the last **floating-point** output in execution order.
 
@@ -241,6 +258,7 @@ def _write_onnx(
     folded: str | None = None,
     multiples: Sequence[int] | None = None,
     axes: list[dict[int, Any]] | None = None,
+    relative: bool = False,
 ) -> None:
     """Write ``module``, traced on ``examples``, as one self-contained ONNX file at ``onnx_path``: the weights go
     inline, also past the 1.5 GiB torch moves to a file beside the graph, up to :data:`ONE_FILE`, past which the
@@ -252,7 +270,8 @@ def _write_onnx(
     :meth:`downsampling_factor`), one size per axis for every input. ``folded``: the dtype konfai hands the
     stages the compiler folds there, refused where they cast floats to integers (:func:`floats_cast_to_integers`).
     ``axes``: for each input, the axes left free beside the others, which the trace must keep free
-    (``Dim.DYNAMIC``): a graph that fixes one is refused before it is written."""
+    (``Dim.DYNAMIC``): a graph that fixes one is refused before it is written. ``relative``: the check holds each
+    output to torch by its relative distance (:func:`_check_free_axes`)."""
     onnx = _require("onnx")
     _require("onnxscript")  # required by the torch dynamo ONNX exporter
     from onnx_ir import serde  # shipped with the dynamo exporter
@@ -314,7 +333,7 @@ def _write_onnx(
         if dynamic:
             # A dynamo export always carries the program it traced, guards and all.
             traced = cast("torch.export.ExportedProgram", program.exported_program)
-            _check_free_axes(module, examples, staged, input_names, free_from, traced, multiples is not None)
+            _check_free_axes(module, examples, staged, input_names, free_from, traced, multiples is not None, relative)
         staged.replace(owned_destination(onnx_path))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -469,6 +488,7 @@ def _check_free_axes(
     free_from: int,
     traced: torch.export.ExportedProgram,
     bounded: bool = False,
+    relative: bool = False,
 ) -> None:
     """Refuse a graph exported with the axes from ``free_from`` on free that answers for the example's shape alone.
 
@@ -483,14 +503,23 @@ def _check_free_axes(
     ``bounded``: each size is a multiple of a free window's (:func:`_write_onnx`'s ``multiples``), each symbol one
     multiple, and the graph is checked on windows no larger than the example's along any axis (one multiple shorter,
     then shorter by each axis's place, then mirrored where that fits), which a window as large as the network's
-    holds."""
+    holds. ``relative``: an output's distance to torch is relative, its L2 over torch's, as a loss reads a layer as a
+    whole: a softmax moves its largest voxel at a near tie; an ArgMax's labels, moved or cast, by the share of voxels
+    they differ at, a tie flipping one label."""
     import sympy
 
     ort = _require("onnxruntime")
     onnx = _require("onnx")
     # Run as KonfAI Edge runs it, its normalizations summed in float64 (:func:`_stable_instance_norms`).
-    graph = _stable_instance_norms(onnx.load(str(onnx_path))).SerializeToString()
-    session = ort.InferenceSession(graph, providers=["CPUExecutionProvider"])
+    model = _stable_instance_norms(onnx.load(str(onnx_path)))
+    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    # The labels an ArgMax computes, and the same values moved or cast (a float computed from them is no label).
+    moves = {"Cast", "Identity", "Reshape", "Squeeze", "Unsqueeze", "Transpose", "Slice", "Gather", "Flatten", "Expand"}
+    labels: set[str] = set()
+    for node in model.graph.node:
+        if node.op_type == "ArgMax" or (node.op_type in moves and labels.intersection(node.input[:1])):
+            labels.update(node.output)
+    counted = [relative and output.name in labels for output in model.graph.output]
     hint = (
         "Compute what depends on the input's shape with symbolic sizes (torch.sym_max, no int()), or give the model a"
         " fixed patch_size."
@@ -519,13 +548,20 @@ def _check_free_axes(
         if [head.shape for head in heads] != [head.shape for head in wanted]:
             return None, f"gives {[list(h.shape) for h in heads]}"
         gaps = []
-        for got, want in zip(heads, wanted, strict=True):
+        for got, want, count in zip(heads, wanted, counted, strict=True):
             finite = np.isfinite(want)
             if not np.array_equal(np.isfinite(got), finite) or not np.array_equal(
                 got[~finite], want[~finite], equal_nan=True
             ):
                 return None, "gives other nonfinite values"
-            gaps.append(float(np.abs(got[finite].astype(np.float64) - want[finite]).max(initial=0.0)))
+            held = want[finite].astype(np.float64)
+            off = got[finite].astype(np.float64) - held
+            if count:
+                gaps.append(float(np.count_nonzero(off) / max(off.size, 1)))
+            elif relative:
+                gaps.append(float(np.linalg.norm(off) / max(float(np.linalg.norm(held)), 1e-30)))
+            else:
+                gaps.append(float(np.abs(off).max(initial=0.0)))
         return gaps, ""
 
     shapes = [list(example.shape) for example in examples]
@@ -589,7 +625,7 @@ def _check_free_axes(
     if want is not None and (
         own is None
         or any(
-            off > 1e-4 * max(1.0, float(np.abs(head[np.isfinite(head)]).max(initial=0.0)))
+            off > 1e-4 * (1.0 if relative else max(1.0, float(np.abs(head[np.isfinite(head)]).max(initial=0.0))))
             for off, head in zip(own, want, strict=True)
         )
     ):
@@ -890,17 +926,8 @@ def export_to_onnx(
     heads = output_module or [select_inference_head(model, *examples)]
     posts = fold_post or [[] for _ in heads]
     several = len(heads) > 1
-    available = list_output_modules(model, *examples)
     output_shapes = []
-    for head, head_posts in zip(heads, posts, strict=True):
-        matches = [shape for name, shape in available if name == head]
-        if not matches:
-            names = [name for name, _ in available]
-            raise PredictorError(
-                f"output_module '{head}' not found in the graph. Available outputs (last few): {names[-8:]}",
-            )
-        _refuse_one_patch_of_several(model, available, head)
-        shape = matches[-1]
+    for head, head_posts, shape in zip(heads, posts, _head_shapes(model, examples, heads), strict=True):
         if head_posts:
             # What the graph ends on past the head: its channels, read off one voxel.
             voxel = torch.zeros(1, int(shape[1]), *[1] * (len(shape) - 2))
@@ -966,6 +993,145 @@ def export_to_onnx(
     if free is not None:
         manifest["free"] = free
     return onnx_path, manifest
+
+
+def _held_tail(steps: list[dict[str, Any]]) -> int:
+    """Where the tail of the compiled input chain ``steps`` that a graph of layers holds exactly starts: the longest run
+    at its end of clips, standardizations and normalizations measuring at most the ``[min, max, mean, std]`` of what
+    they receive, only the first measuring (a later one would measure the case past the first), and of casts to
+    float32 or float64 that do not round, which keep the values the graph holds ``x`` in. Every step before it, in
+    order, is its consumer's."""
+    start, measured = len(steps), False
+    for step in reversed(steps):
+        op = step["op"]
+        if op == "cast" and step.get("dtype") in ("float32", "float64") and not step.get("round"):
+            start -= 1
+            continue
+        bounds = [step.get(key) for key in ("min_value", "max_value")] if op == "clip" else []
+        if (
+            measured
+            or op not in ("clip", "standardize", "normalize")
+            or "mask_group" in step
+            or step.get("nonzero")
+            or any(isinstance(bound, str) and bound not in ("min", "max") for bound in bounds)
+        ):
+            break
+        measured = (
+            op == "normalize"
+            or (op == "standardize" and not {"mean", "std"} <= step.keys())
+            or any(isinstance(bound, str) for bound in bounds)
+        )
+        start -= 1
+    return start
+
+
+class _Measured(torch.nn.Module):
+    """The intensity steps of the held tail of an input chain (:func:`_held_tail`) on ``x``, the statistics the first
+    measures read from ``stats``, the ``[min, max, mean, std]`` of ``x`` as the graph receives it, then ``head``."""
+
+    def __init__(self, head: torch.nn.Module, steps: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.head, self.steps = head, [step for step in steps if step["op"] != "cast"]
+
+    def forward(self, *inputs: torch.Tensor) -> Any:
+        x, stats = inputs  # taken as ``*inputs``, as every graph ``_write_onnx`` frees the axes of
+
+        def per_channel(values: Any, measured: torch.Tensor) -> torch.Tensor:
+            if values is None:
+                return measured
+            return torch.tensor(values, dtype=x.dtype, device=x.device).reshape(1, -1, *[1] * (x.dim() - 2))
+
+        for step in self.steps:
+            if step["op"] == "clip":
+                low, high = (
+                    {"min": stats[0], "max": stats[1]}.get(step[k], step[k]) for k in ("min_value", "max_value")
+                )
+                x = torch.minimum(torch.maximum(x, torch.as_tensor(low)), torch.as_tensor(high))
+            elif step["op"] == "standardize":
+                x = (x - per_channel(step.get("mean"), stats[2])) / per_channel(step.get("std"), stats[3])
+            else:  # normalize: the case's extrema onto [min_value, max_value], a constant case onto min_value
+                span = step["max_value"] - step["min_value"]
+                extent = torch.where(stats[1] > stats[0], stats[1] - stats[0], torch.ones_like(stats[0]))
+                x = (x - stats[0]) * span / extent + step["min_value"]
+        return self.head(x)
+
+
+def _neighbours(x: torch.Tensor, extend: int) -> torch.Tensor:
+    """Each slice of ``x`` ``[1, C, D, H, W]`` with the ``extend`` around it (``extend // 2`` before), as a patch's
+    ``extend_slice`` stacks them: ``[D, (extend + 1) * C, H, W]``, each slice's channels in turn, the slices past the
+    first and the last reflected."""
+    depth = x.shape[2]
+    padded = torch.nn.functional.pad(x, (0, 0, 0, 0, extend // 2, -(-extend // 2)), mode="reflect")[0]
+    return torch.cat([padded[:, at : at + depth] for at in range(extend + 1)]).transpose(0, 1)
+
+
+class _Slices(torch.nn.Module):
+    """``head``, a 2-D network reading neighbouring slices as channels (:func:`_neighbours`), on every slice of a 3-D
+    ``x`` at once: each output ``[D, C, h, w]`` back as ``[1, C, D, h, w]``."""
+
+    def __init__(self, head: torch.nn.Module, extend: int) -> None:
+        super().__init__()
+        self.head, self.extend = head, extend
+
+    def forward(self, x: torch.Tensor) -> Any:
+        out = self.head(_neighbours(x, self.extend))
+        layers = [layer.transpose(0, 1)[None] for layer in (out if isinstance(out, tuple) else (out,))]
+        return tuple(layers) if isinstance(out, tuple) else layers[0]
+
+
+def export_layers(
+    model: torch.nn.Module,
+    onnx_path: str | Path,
+    example: torch.Tensor,
+    *,
+    preprocessing: list[dict[str, Any]] | None = None,
+    fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
+    extend_slice: int | None = None,
+    opset: int = 18,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Export every output of ``model``'s routed graph (:func:`list_output_modules`), each named by its dotted path
+    as ``outputs_criterions`` names it, as the outputs of one graph at ``onnx_path``, from one forward: a network's
+    features at every scale for a consumer that weighs them at run time (a registration's loss), and computes the
+    ones it reads alone. :func:`export_to_onnx` gives KonfAI Edge heads of the window's extent.
+
+    The graph takes ``x`` ``[1, C, *spatial]``, its spatial axes free in the network's
+    :meth:`downsampling_factor` multiples, and ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``, its std
+    over N - 1 as KonfAI measures a case; it is
+    checked on other sizes as :func:`export_to_onnx` checks a graph, each output held to torch by its relative
+    distance. ``preprocessing`` is the input chain as the portable compiler compiles it
+    (:func:`konfai.portable.compile_layers`): the graph runs its tail of intensity steps (:func:`_held_tail`), the
+    first reading ``stats``, and the steps before, in KonfAI's order, are returned for the consumer to run on the case
+    first. ``fold_pre`` (the chain's pointwise stages, as the compiler folds them) run past them. With
+    ``extend_slice`` (``0`` included), ``model`` is a 2-D network reading a slice and that many neighbouring slices as
+    more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every slice
+    (:class:`_Slices`). Returns the consumer's steps and
+    the multiple each spatial axis of ``x`` takes."""
+    if example.dtype != torch.float32:
+        raise PredictorError(
+            f"export_layers takes a float32 example, not {example.dtype}: the graph holds x in float32.",
+            "Pass example.float().",
+        )
+    steps = list(preprocessing or [])
+    held = _held_tail(steps)
+    probe = example if extend_slice is None else _neighbours(example, extend_slice)
+    for pre in fold_pre or []:  # what the network reads, as _NamedHead hands it
+        probe = pre(probe)
+    outputs = list_output_modules(model, probe)
+    layers = list(dict.fromkeys(name for name, _ in outputs))
+    for layer in layers:
+        _refuse_one_patch_of_several(model, outputs, layer)
+    head: torch.nn.Module = _NamedHead(model, layers, fold_pre=fold_pre)
+    measured = _Measured(head if extend_slice is None else _Slices(head, extend_slice), steps[held:]).eval()
+    stats = torch.stack([example.min(), example.max(), example.mean(), example.std()])
+    dim = example.dim() - 2
+    factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
+    multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
+    path = Path(onnx_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_onnx(
+        measured, (example, stats), path, ["x", "stats"], layers, opset, True, multiples=multiples, relative=True
+    )
+    return steps[:held], multiples
 
 
 @contextmanager

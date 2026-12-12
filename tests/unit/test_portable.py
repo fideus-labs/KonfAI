@@ -2422,6 +2422,23 @@ def _tiny_prediction(
     return config
 
 
+def test_the_layers_of_a_network_on_whole_slices_take_the_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A patch of one slice free in its plane ([1, 0, 0]) is a 2-D network run on every slice of the case: the graph
+    # of its layers takes the volume, traced at 64 voxels on the plane's free axes.
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    pytest.importorskip("onnxruntime")
+    from konfai.portable import compile_layers
+
+    config = _tiny_prediction(tmp_path, monkeypatch, "TinySeg:TinySegNet", "Head:Softmax")
+    app = json.loads(config.read_text())
+    app["Predictor"]["Dataset"]["Patch"]["patch_size"] = [1, 0, 0]
+    config.write_text(json.dumps(app))
+    assert compile_layers(config, None, tmp_path / "layers.onnx") == ([], [1, 1, 1])
+    x = onnx.load(str(tmp_path / "layers.onnx")).graph.input[0]
+    assert len(x.type.tensor_type.shape.dim) == 5
+
+
 def test_a_class_of_the_app_s_before_a_folded_graph_is_run_again_in_the_dtype_it_is_handed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
