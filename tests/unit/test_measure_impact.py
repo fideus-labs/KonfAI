@@ -647,6 +647,12 @@ def test_a_volume_blends_each_layer_on_its_own_grid() -> None:
     assert onto_image_grid(coarse, (40, 24, 70)).shape == (1, 5, 40, 24, 70)
 
 
+def test_a_coarse_layer_stays_constant_where_tiles_round_to_one_cell() -> None:
+    # Tiles a voxel apart start on the same cell of a layer half the resolution: each still weighs in the blend.
+    (coarse,) = _stub_model(_HalfConstant(), [1.0]).volume(torch.rand(1, 1, 40, 24, 70), patch=32, overlap=0.97)
+    assert torch.allclose(coarse, torch.full_like(coarse, 3.0), atol=1e-5)
+
+
 class _WithHead(torch.nn.Module):
     def forward(self, tile: torch.Tensor, nb_layers: torch.Tensor, stats: torch.Tensor) -> list[torch.Tensor]:
         labels = (tile > 0.5).long()
