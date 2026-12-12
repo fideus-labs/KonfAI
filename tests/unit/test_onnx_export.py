@@ -577,6 +577,7 @@ def test_a_crop_computed_from_the_input_s_shape_is_followed_on_an_input_of_that_
     ],
 )
 def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
+    pytest.importorskip("onnx")
     from konfai.export import receptive_fields
     from onnx import TensorProto, helper, numpy_helper
 
@@ -607,6 +608,7 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
 
 def test_a_mean_over_the_case_the_consumer_hands_the_graph_reads_nothing_of_x():
     # MIND's bound: a local variance clamped by its mean over the case, which a run in blocks measures first.
+    pytest.importorskip("onnx")
     from konfai.export import receptive_fields
     from onnx import TensorProto, helper, numpy_helper
 
