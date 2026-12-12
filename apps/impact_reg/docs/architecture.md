@@ -54,9 +54,12 @@ models/<engine>.py        the preset's model class (Prediction.yml names it): Re
 ## Adding an engine
 
 1. A module in `models/` with a `RegistrationNet(network.Network)` taking its settings as typed, documented arguments
-   (KonfAI binds them from `Prediction.yml` and shows them in `show NAME`), and a module returning the field.
-2. A preset folder: `app.json`, `Prediction.yml` naming `impact_reg_konfai.models.<module>:RegistrationNet`,
-   `requirements.txt`, and optionally `Prediction_tile.yml` with the `tiling` and cost declarations.
+   (KonfAI binds them from `Prediction.yml` and shows them in `show NAME`), and a module returning the field. Its
+   `tile_pass(block, read)` returns the `--set` that leave of the model's settings the stages a native tile runs
+   (those that read the pair locally), or None when every stage moves the pair whole: the tiled route runs the preset
+   once resampled, then its `Prediction.yml` with those `--set` on native tiles.
+2. A preset folder: `app.json`, `Prediction.yml` naming `impact_reg_konfai.models.<module>:RegistrationNet`, and
+   `requirements.txt`; `tiling` in `app.json` holds what its tile pass costs where that differs from the whole pass.
 3. A case in `tests/integration/test_engines_cpu.py` (a blob translated by a known vector, built through the preset's
    own `RegistrationNet`, whose field must be that vector on the fixed grid), and the preset in
    `tests/integration/test_preset_contract.py` (every published preset binds to this package's models).

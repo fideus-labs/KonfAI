@@ -39,7 +39,7 @@ A registration run combines:
 - 🤗 **Automatic preset, parameter-map, and model download** from Hugging Face
 - 🧩 **Multi-preset ensembling** (transforms averaged into a single displacement field)
 - 📏 **Large images**: a pair too large for the memory is registered whole on a grid sized to fit, then refined on
-  native tiles by the presets that declare a tile pass; the outputs are on the native fixed grid
+  native tiles by the presets with a stage that reads the pair locally; the outputs are on the native fixed grid
 - 🧠 **Semantic IMPACT metric** on deep features from pretrained segmentation / foundation models
 - 📐 **Evaluation workflows** against image, segmentation, and landmark references
 - 🧾 **Multi-format compatibility:** every format ITK reads, DICOM series, and **OME-Zarr** stores (the moved image
@@ -245,14 +245,14 @@ pooled feature maps of its control grid, on the GPU where they fit and in files 
 similarity reads N points of that grid at every iteration, drawn anew, as elastix does. FireANTs: its
 rigid, affine and deformable stages on boxes, the warps on the GPU when they fit, else in host memory while the memory
 budget holds them, in files beyond; with `--samples N` each metric reads N voxels at every iteration, drawn anew. elastix: its own samples, with its images mapped from files and paged by the
-kernel. A preset of another engine goes in two passes where it declares them, else whole on a pair KonfAI resamples
-to fit.
+kernel. A preset of another engine registers whole on a pair KonfAI resamples to fit.
 
 `--out-of-core` chooses the route for every pair instead: `whole`, `sampled`, or `tiled`, two passes:
 
 1. **Global pass:** the whole preset runs on the pair resampled onto a grid coarse enough to fit, and its field comes
    back onto the native fixed grid.
-2. **Tile pass:** the preset's deformable stage refines that result on native tiles, and the two fields are composed.
+2. **Tile pass:** the preset's stages that read the pair locally refine that result on native tiles, and the two
+   fields are composed.
 
 ```text
 [ImpactReg] FireANTs#syn: 257 x 665 x 887 voxels, more than the 19,636,779 it registers whole on this GPU: the preset
