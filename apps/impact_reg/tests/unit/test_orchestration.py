@@ -1453,7 +1453,7 @@ def test_each_route_places_every_case(monkeypatch: pytest.MonkeyPatch, choice, e
     monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: ["Predictor.Dataset.Patch.mode=tile"])
     monkeypatch.setattr(reg, "_sampled_engine", lambda preset, overrides=(): engine)
     route = reg._route(choice, "P", [10, 1000], (100, 50))
-    assert (route.sampled, route.tiled, route.budget, route.tile_budget) == (sampled, tiled, 100, 50)
+    assert (route.sampled, route.tile is not None, route.budget, route.tile_budget) == (sampled, tiled, 100, 50)
 
 
 def test_the_whole_route_refuses_a_pass_konfai_resampled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

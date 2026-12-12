@@ -417,10 +417,6 @@ class _Route:
     sampled: list[int]
     tile: list[str] | None = None
 
-    @property
-    def tiled(self) -> bool:
-        return self.tile is not None
-
 
 def _route(
     choice: str, preset: str, voxels: list[int], plan: tuple[int | None, int | None], share: Sequence[str] = ()
@@ -1544,7 +1540,7 @@ class ImpactRegKonfAIApp:
                     if key not in on_grid:
                         on_grid[key] = self._onto_fixed_grid(*pair, work / f"cases_{len(on_grid)}", gpu, cpu, quiet)
                     pair = on_grid[key]
-                if route.tiled:
+                if route.tile is not None:
                     fields_by_preset[preset] = self._register_tiled(
                         preset,
                         route.tile,
