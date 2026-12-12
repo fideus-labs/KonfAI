@@ -8,7 +8,8 @@ This guide explains storage choices, memory settings and stages that require a w
 ```
 
 A real read from AIND ExaSPIM specimen `822175` (CC BY 4.0): one coarse plane to find the field of view,
-then one 512² region at full resolution and the same region of the mask. The 512² window is 0.50 MiB of the 1.98 GiB source.
+then one 512² region at full resolution and the same region of the mask. The 512² window is 0.50 MiB of the
+1.98 GiB source. {ref}`The gallery <gallery-scale>` gives the command that writes these panels.
 
 ## A dataset that streams
 
