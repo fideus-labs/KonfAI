@@ -371,16 +371,24 @@ def is_app_repo(filenames: list[str]) -> bool:
     return "app.json" in filenames
 
 
-def pass_cost(manifest: dict[str, Any], prediction_file: str) -> dict[str, float]:
-    """The peak bytes per voxel one of an app's prediction configs costs, ``{"vram": ..., "ram": ...}``, as its
-    ``app.json`` declares them: ``tiling["tile_<device>_bytes_per_voxel"]`` for the config ``tiling["tile"]`` names
-    (the app's own figure where the tile pass declares none), ``<device>_bytes_per_voxel`` for any other."""
+#: What ``tiling`` in an ``app.json`` holds: the peak bytes per voxel of the app's prediction run in tiles.
+_TILING_KEYS = ("vram_bytes_per_voxel", "ram_bytes_per_voxel")
+
+
+def pass_cost(manifest: dict[str, Any], tiled: bool = False) -> dict[str, float]:
+    """The peak bytes per voxel an app's prediction costs, ``{"vram": ..., "ram": ...}``, as its ``app.json`` declares
+    them: ``<device>_bytes_per_voxel``, and run in tiles (``tiled``, its patch ``mode: tile``)
+    ``tiling["<device>_bytes_per_voxel"]`` where ``tiling`` declares one."""
     tiling = manifest.get("tiling") or {}
-    tile = prediction_file == tiling.get("tile")
+    if not isinstance(tiling, dict) or set(tiling) - set(_TILING_KEYS):
+        raise AppRepositoryError(
+            f"'tiling' in app.json holds {' and '.join(_TILING_KEYS)}, what the prediction run in tiles costs;"
+            f" got {tiling!r}."
+        )
     costs = {}
     for device in ("vram", "ram"):
         key = f"{device}_bytes_per_voxel"
-        cost = tiling.get(f"tile_{key}", manifest.get(key)) if tile else manifest.get(key)
+        cost = tiling.get(key, manifest.get(key)) if tiled else manifest.get(key)
         if cost:
             costs[device] = float(cost)
     return costs
@@ -1237,17 +1245,18 @@ class LocalAppRepository(AppRepositoryInfo):
             yaml.dump(data, file)
 
     def _set_pass_cost(self, prediction_file: str) -> None:
-        """Hand the prediction's ``Patch`` the peak bytes per voxel ``app.json`` declares for this config
-        (:func:`pass_cost`), which KonfAI sizes it from when it sets no ``max_voxels``."""
-        with open(self._download("app.json"), encoding="utf-8") as file:
-            costs = pass_cost(json.load(file), prediction_file)
-        if not costs:
-            return
+        """Hand the prediction's ``Patch`` the peak bytes per voxel ``app.json`` declares for it, in tiles where its
+        ``mode`` is ``tile`` (:func:`pass_cost`), which KonfAI sizes it from when it sets no ``max_voxels``; a value
+        the config sets stays."""
         yaml = YAML()
         with open(prediction_file) as file:
             data = yaml.load(file)
         patch = ((data.get("Predictor") or {}).get("Dataset") or {}).get("Patch")
         if not isinstance(patch, dict):
+            return
+        with open(self._download("app.json"), encoding="utf-8") as file:
+            costs = pass_cost(json.load(file), patch.get("mode") == "tile")
+        if not costs:
             return
         for device, cost in costs.items():
             patch.setdefault(f"{device}_bytes_per_voxel", cost)
@@ -1902,9 +1911,10 @@ class LocalAppRepository(AppRepositoryInfo):
         # An explicit patch or batch wins; otherwise the app's config decides (``batch_size: 0`` there
         # measures the batch on the GPU).
         self._set_patch_size_and_batch_size(prediction_file, forced_patch_size, forced_batch_size, forced_max_voxels)
-        self._set_pass_cost(prediction_file)
-        # Applied last, after the patch/batch override, so an explicit --set always wins.
+        # After the patch/batch override, so an explicit --set always wins.
         self._apply_config_overrides(prediction_file, config_overrides)
+        # Last: a --set may run the config in tiles, which the costs follow.
+        self._set_pass_cost(prediction_file)
 
         return models_path
 

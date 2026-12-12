@@ -1289,25 +1289,26 @@ def _local_repo_with_config(tmp_path: Path, config: str) -> tuple[object, Path]:
     return repo, prediction
 
 
-def test_each_prediction_config_gets_the_cost_app_json_declares_for_its_pass(tmp_path: Path) -> None:
-    """The tile pass takes the tile figures, any other config the app's own; an explicit value in the config stays."""
-    manifest = {
-        "vram_bytes_per_voxel": 1150,
-        "ram_bytes_per_voxel": 900,
-        "tiling": {"tile": "Prediction_tile.yml", "tile_vram_bytes_per_voxel": 620},
-    }
-    assert app_repository_module.pass_cost(manifest, "Prediction.yml") == {"vram": 1150.0, "ram": 900.0}
-    assert app_repository_module.pass_cost(manifest, "Prediction_tile.yml") == {"vram": 620.0, "ram": 900.0}
-    assert app_repository_module.pass_cost({}, "Prediction.yml") == {}
+def test_the_prediction_gets_the_cost_app_json_declares_for_its_patch_mode(tmp_path: Path) -> None:
+    """Run in tiles, the prediction takes the tiling figures, else the app's own; an explicit value in the config
+    stays, and tiling holds nothing else."""
+    manifest = {"vram_bytes_per_voxel": 1150, "ram_bytes_per_voxel": 900, "tiling": {"vram_bytes_per_voxel": 620}}
+    assert app_repository_module.pass_cost(manifest) == {"vram": 1150.0, "ram": 900.0}
+    assert app_repository_module.pass_cost(manifest, tiled=True) == {"vram": 620.0, "ram": 900.0}
+    assert app_repository_module.pass_cost({}, tiled=True) == {}
+    with pytest.raises(AppRepositoryError, match=r"'tiling' in app\.json holds"):
+        app_repository_module.pass_cost({"tiling": {"vram": 620}})
 
-    repo, prediction = _local_repo_with_config(
-        tmp_path, "Predictor:\n  Dataset:\n    Patch:\n      patch_size: [0, 0, 0]\n      ram_bytes_per_voxel: 10\n"
-    )
-    app_json = prediction.with_name("app.json")
-    app_json.write_text(json.dumps({**json.loads(app_json.read_text()), **manifest}), encoding="utf-8")
-    repo._set_pass_cost(str(prediction))
-    patch = YAML().load(prediction.read_text())["Predictor"]["Dataset"]["Patch"]
-    assert patch["vram_bytes_per_voxel"] == 1150 and patch["ram_bytes_per_voxel"] == 10
+    for mode, vram in (("resample", 1150), ("tile", 620)):
+        repo, prediction = _local_repo_with_config(
+            tmp_path / mode,
+            f"Predictor:\n  Dataset:\n    Patch:\n      mode: {mode}\n      ram_bytes_per_voxel: 10\n",
+        )
+        app_json = prediction.with_name("app.json")
+        app_json.write_text(json.dumps({**json.loads(app_json.read_text()), **manifest}), encoding="utf-8")
+        repo._set_pass_cost(str(prediction))
+        patch = YAML().load(prediction.read_text())["Predictor"]["Dataset"]["Patch"]
+        assert patch["vram_bytes_per_voxel"] == vram and patch["ram_bytes_per_voxel"] == 10
 
 
 _CONFIG = (
