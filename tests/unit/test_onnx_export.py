@@ -333,7 +333,7 @@ def test_several_heads_export_as_one_graph_that_gives_each(tmp_path):
         export_to_onnx(model, tmp_path / "low", example, ["a", "low"])
 
 
-class _Pyramid(torch.nn.Module):  # a layer at each of two scales, and a tail past them
+class _Pyramid(torch.nn.Module):  # a layer at each of two scales, and one past them
     def __init__(self) -> None:
         super().__init__()
         self.stem = torch.nn.Conv3d(1, 2, 3, padding=1)
@@ -350,32 +350,29 @@ class _Pyramid(torch.nn.Module):  # a layer at each of two scales, and a tail pa
         return [2, 2, 2]
 
 
-def test_layers_export_as_one_graph_named_by_them_that_reads_the_case_s_statistics(tmp_path):
-    # A network's layers at every scale from one forward, each output named by its layer, nothing past the deepest;
-    # the chain's intensity steps run in the graph on the case's [min, max, mean, std], its grid steps are the
-    # consumer's, and a step that measures what those four do not hold (the case past a clip) is refused.
+def test_layers_export_as_one_graph_named_by_them_after_the_steps_konfai_runs_before(tmp_path):
+    # Every output of the network from one forward, each named by its layer. The graph runs the chain's tail of
+    # intensity steps on the [min, max, mean, std] of what it receives; every step before, in KonfAI's order, is the
+    # consumer's: a clip before a resample stays before it, and a step measuring the case past another goes first.
     pytest.importorskip("onnxscript")
     onnx = pytest.importorskip("onnx")
     ort = pytest.importorskip("onnxruntime")
-    from konfai.export import export_layers
-    from konfai.utils.errors import ConfigError
+    from konfai.export import _held_tail, export_layers
 
     model, example = _Pyramid().eval(), torch.randn(1, 1, 8, 8, 8) * 100 + 40
     steps = [
         {"op": "cast", "dtype": "float32"},
         {"op": "canonical"},
+        {"op": "clip", "min_value": -50.0, "max_value": 90.0},
+        {"op": "resample"},
         {"op": "standardize"},
         {"op": "clip", "min_value": -1.5, "max_value": 0.5},
-        {"op": "resample"},
     ]
     path = tmp_path / "layers.onnx"
-    assert export_layers(model, path, example, ["stem", "down"], preprocessing=steps) == (
-        [{"op": "canonical"}, {"op": "resample"}],
-        [2, 2, 2],
-    )
+    assert export_layers(model, path, example, preprocessing=steps) == (steps[:4], [2, 2, 2])
     graph = onnx.load(str(path)).graph
-    assert [i.name for i in graph.input] == ["x", "stats"] and [o.name for o in graph.output] == ["stem", "down"]
-    assert "Sigmoid" not in {node.op_type for node in graph.node}
+    assert [i.name for i in graph.input] == ["x", "stats"]
+    assert [o.name for o in graph.output] == ["stem", "down", "tail"]
     x = torch.randn(1, 1, 6, 10, 12) * 100 + 40  # another size, in the network's multiples
     stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
@@ -383,11 +380,53 @@ def test_layers_export_as_one_graph_named_by_them_that_reads_the_case_s_statisti
     )
     with torch.no_grad():
         want = dict(model.named_forward(((x - stats[2]) / stats[3]).clamp(-1.5, 0.5)))
-    for value, layer in zip(got, ["stem", "down"], strict=True):
+    for value, layer in zip(got, ["stem", "down", "tail"], strict=True):
         np.testing.assert_allclose(value, want[layer].numpy(), atol=1e-5)
-    for refused in ([{"op": "standardize", "nonzero": True}], [{"op": "clip", "max_value": 90.0}, {"op": "normalize"}]):
-        with pytest.raises(ConfigError, match="no form in a graph of layers"):
-            export_layers(model, tmp_path / "refused.onnx", example, ["down"], preprocessing=refused)
+    measured_past_a_clip = [{"op": "resample"}, {"op": "clip", "max_value": 90.0}, {"op": "normalize"}]
+    assert _held_tail(measured_past_a_clip) == 2
+    assert _held_tail([{"op": "standardize", "nonzero": True}]) == 1
+    assert _held_tail([{"op": "standardize"}, {"op": "cast", "dtype": "int16"}]) == 2
+    assert _held_tail([{"op": "normalize"}, {"op": "cast", "dtype": "float32", "round": True}]) == 2
+
+
+class _Planes(torch.nn.Module):  # a 2-D network reading a slice and its two neighbours as channels
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = torch.nn.Conv2d(3, 4, 3, padding=1)
+        self.down = torch.nn.Conv2d(4, 2, 3, stride=2, padding=1)
+
+    def named_forward(self, x):
+        x = self.conv(x)
+        yield "conv", x
+        yield "down", self.down(x)
+
+    def downsampling_factor(self):
+        return [2, 2]
+
+
+def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_konfai_reads_them(tmp_path):
+    # A patch of one slice with extend_slice neighbours (2.5D): the graph takes the volume and gives each layer at
+    # every slice, from the stack KonfAI's patch reads there, reflected past the first and the last slice.
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.data.patching import DatasetPatch
+    from konfai.export import export_layers
+
+    model, path = _Planes().eval(), tmp_path / "planes.onnx"
+    assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=2) == ([], [1, 2, 2])
+    x = torch.randn(1, 1, 5, 8, 12)  # another size
+    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
+    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
+        None, {"x": x.numpy(), "stats": stats.numpy()}
+    )
+    patch = DatasetPatch([1, 8, 12], extend_slice=2)
+    patch.load([5, 8, 12])
+    for index in range(patch.get_size()):
+        depth = patch.get_patch_slices()[index][0].start
+        with torch.no_grad():
+            want = dict(model.named_forward(patch.get_data(x[0], index, 0, True)[None]))
+        for value, layer in zip(got, ["conv", "down"], strict=True):
+            np.testing.assert_allclose(value[0, :, depth], want[layer][0].numpy(), atol=1e-5)
 
 
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):

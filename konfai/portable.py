@@ -3509,15 +3509,16 @@ def compile_layers(
     prediction_file: str | Path,
     checkpoint: str | Path | None,
     onnx_path: str | Path,
-    layers: list[str],
     size: list[int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[int]]:
-    """The model of ``prediction_file``, holding ``checkpoint``'s weights, as a graph of its ``layers`` at
-    ``onnx_path`` (:func:`konfai.export.export_layers`), its input chain compiled as for KonfAI Edge
-    (:func:`_input_chain`): the intensity steps and the folds in the graph, the case's statistics read from its
-    ``stats`` input; traced on ``size`` (the config's patch otherwise). The output chain is not read: the graph stops
-    at its layers. Returns the steps that move the grid, left to the graph's consumer, and the multiple each spatial
-    axis takes."""
+    """The model of ``prediction_file``, holding ``checkpoint``'s weights, as one graph of every output of its routed
+    graph at ``onnx_path`` (:func:`konfai.export.export_layers`), its input chain compiled as for KonfAI Edge
+    (:func:`_input_chain`): its tail of intensity steps in the graph, reading the statistics of what the graph
+    receives from its ``stats`` input, and the steps before it returned, in order, for the consumer to run first. A
+    patch read as neighbouring slices (``extend_slice``) is taken from a 3-D ``x``, the graph stacking every slice's
+    neighbours itself. Traced on ``size``, the config's patch otherwise: 64 voxels on a free axis, and on the slices'
+    axis twice the slices a patch reads. The output chain is not read. Returns the consumer's steps and the multiple
+    each spatial axis of ``x`` takes."""
     import torch
 
     from konfai.export import export_layers
@@ -3529,12 +3530,15 @@ def compile_layers(
     with config_environment(config_path, root=root, state="PREDICTION"):
         steps, folds, _ = _input_chain(config, root)
         model = _loaded_model(config[root]["Model"]["classpath"], weights)
-        patch, channels, _, _ = derive_onnx_params(config, root)
-        shape = size or patch
-        if shape is None:
+        patch, channels, extend, _ = derive_onnx_params(config, root)
+        if size is None and patch is None:
             raise ConfigError("The prediction gives no patch to trace the graph on.", "Give compile_layers a size.")
-        example = torch.randn(1, channels or getattr(model, "in_channels", None) or 1, *shape)
-        return export_layers(model, onnx_path, example, layers, preprocessing=steps, fold_pre=folds)
+        shape = list(size or [side if side > 0 else 64 for side in patch or []])
+        if extend and size is None:  # the patch's one slice, or none past the plane a 2-D network reads
+            shape = [2 * (extend + 1), *shape[-2:]]
+        channels = (channels or getattr(model, "in_channels", None) or 1) // (extend + 1)
+        example = torch.randn(1, channels, *shape)
+        return export_layers(model, onnx_path, example, preprocessing=steps, fold_pre=folds, extend_slice=extend)
 
 
 def _loaded_model(classpath: str, checkpoint: Path | None) -> Any:
