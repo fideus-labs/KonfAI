@@ -249,6 +249,17 @@ def test_squeeze_non_singleton_axis_is_a_no_op() -> None:
     assert Squeeze(1).transform_shape("group", "case", [4, 5, 6], Attribute()) == [4, 5, 6]
 
 
+@pytest.mark.parametrize(("dim", "shape"), [(1, [2, 1, 5, 6]), (1, [2, 4, 5, 6]), (0, [1, 4, 5]), (0, [3, 4, 5])])
+def test_squeeze_inverse_puts_back_only_the_axis_it_removed(dim: int, shape: list[int]) -> None:
+    # The inverse unsqueezed whatever the squeeze did: of an axis torch kept, it added one past the case's grid.
+    # A later squeeze whose inverse never runs must not hand it its own record.
+    tensor = torch.arange(float(np.prod(shape))).reshape(shape)
+    attribute = Attribute()
+    squeeze, kept = Squeeze(dim), Squeeze(dim, inverse=False)
+    squeezed = kept("case", squeeze("case", tensor, attribute), attribute)
+    assert torch.equal(squeeze.inverse("case", squeezed, attribute), tensor)
+
+
 # --------------------------------------------------------------------------------------
 # Crop: transform_shape predicts the spatial crop exactly (patch planning depends on it)
 # --------------------------------------------------------------------------------------
@@ -272,6 +283,15 @@ def _geometry() -> Attribute:
     attribute["Spacing"] = np.ones(3)
     attribute["Direction"] = np.eye(3).reshape(-1)
     return attribute
+
+
+@pytest.mark.parametrize("stage", [Canonical(), Padding([1, 1, 1, 1, 1, 1])])
+def test_a_grid_stage_refuses_a_header_a_squeeze_left_of_another_rank(stage: Transform) -> None:
+    # Canonical stopped on an IndexError and Padding padded the channel axis of the squeezed volume.
+    attribute = _geometry()
+    squeezed = Squeeze(1)("case", torch.zeros(1, 1, 5, 6), attribute)
+    with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
+        stage("case", squeezed, attribute)
 
 
 @pytest.mark.parametrize("file_format", ["mha", "h5"])
