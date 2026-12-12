@@ -1738,6 +1738,12 @@ def test_set_applies_in_its_order_its_model_keys_checked_against_the_class_the_r
             ["Predictor.Model.classpath=last:Net", "steps=3", "Predictor.Model.classpath=first:Net"],
             model_class,
         )
+    # A model parameter set after the --set that makes the model's block lands in it, checked against its class.
+    data = {"Predictor": {"Model": {"classpath": "first:Net"}}}
+    app_repository_module.apply_overrides(
+        data, ["Predictor.Model={classpath: 'first:Net', Net: {iterations: 1}}", "iterations=2"], model_class
+    )
+    assert data["Predictor"]["Model"]["Net"] == {"iterations": 2}
     # A bare name after a --set replacing the model block is checked against the class of the new block.
     with pytest.raises(AppRepositoryError, match="iterations"):
         app_repository_module.apply_overrides(

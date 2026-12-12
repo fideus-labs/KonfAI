@@ -610,12 +610,23 @@ def model_config(data: Any, overrides: list[str], parameters: dict[str, str] | N
 def _as_written(data: Any, overrides: list[str], path: list[str], parameters: dict[str, str]) -> Any:
     """``data`` as those of the ``--set`` ``overrides`` that write the key at ``path`` or one of its parents leave it,
     applied in their order to a copy; ``data`` itself when none does."""
-    writes = [entry for entry in overrides if (keys := _override_keys(entry, data, parameters)[2]) == path[: len(keys)]]
+    writes = [entry for entry in overrides if _writes(entry, data, path, parameters)]
     if not writes:
         return data
     final = copy.deepcopy(data)
     _apply_overrides(final, writes, lambda: None, parameters, lambda key: None)
     return final
+
+
+def _writes(override: str, data: Any, path: list[str], parameters: dict[str, str]) -> bool:
+    """Whether the ``--set`` ``override`` writes the key at ``path`` or one of its parents. A name ``data`` cannot place
+    (a model parameter before an earlier override makes the model's block) writes nothing there: the ordered writer
+    resolves it, and refuses it if it must, in its turn."""
+    try:
+        keys = _override_keys(override, data, parameters)[2]
+    except AppRepositoryError:
+        return False
+    return keys == path[: len(keys)]
 
 
 def _override_keys(override: str, data: Any, parameters: dict[str, str]) -> tuple[str, str, list[str]]:
