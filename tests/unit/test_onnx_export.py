@@ -574,6 +574,8 @@ def test_a_crop_computed_from_the_input_s_shape_is_followed_on_an_input_of_that_
         ([("Pad", ["x", "pads"], ["y"])], 19),  # wrap: a block's border reads the block's other end, not the case's
         ([("Resize", ["x", "", "scales"], ["y"])], 18),  # 0.50001: output 10 reads 19, not 20
         ([("Identity", ["start"], ["offset"]), ("Slice", ["x", "offset", "six", "two"], ["y"])], 18),  # by an input
+        # in training, the batch's own statistics
+        ([("BatchNormalization", ["x", "unit", "unit", "unit", "unit"], ["y"])], 18),
     ],
 )
 def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
@@ -585,6 +587,7 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
     mean = helper.make_tensor_value_info("mean", TensorProto.FLOAT, None)
     branch = helper.make_graph([helper.make_node("ReduceMean", ["x", "two"], ["mean"])], "branch", [], [mean])
     attributes = {
+        "BatchNormalization": {"training_mode": 1},
         "If": {"then_branch": branch, "else_branch": branch},
         "Pad": {"mode": "wrap"},
         "Resize": {"mode": "nearest", "coordinate_transformation_mode": "asymmetric", "nearest_mode": "floor"},
@@ -600,7 +603,8 @@ def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
         [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
         [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
         + [numpy_helper.from_array(np.array(True), "yes")]
-        + [numpy_helper.from_array(np.array([1, 1, 0.50001], np.float32), "scales")],
+        + [numpy_helper.from_array(np.array([1, 1, 0.50001], np.float32), "scales")]
+        + [numpy_helper.from_array(np.ones(1, np.float32), "unit")],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
     assert receptive_fields(model, shape=[1, 1, 20]) == {"y": None}

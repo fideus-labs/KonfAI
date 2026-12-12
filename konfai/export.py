@@ -1368,6 +1368,8 @@ def _reached(
     def free(axes: list[int]) -> bool:  # no axis of ``axes`` reads along a spatial axis of x
         return all(s[axis % len(s)] is None for s in live for axis in axes)
 
+    if op == "BatchNormalization" and attrs.get("training_mode"):  # the batch's statistics, over every voxel
+        return _WHOLE
     if op in _POINTWISE:
         return pointwise()
     if op == "LayerNormalization" or (op in ("Softmax", "LogSoftmax") and opset < 13):  # every axis from ``axis`` on
