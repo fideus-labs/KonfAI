@@ -1269,6 +1269,8 @@ def _evaluated(model: Any, inferred: Any, x: str, names: set[str], shape: Sequen
 
     typed = {v.name: v for v in inferred.graph.value_info}
     known = sorted(name for name in names if name in typed)
+    if not known:  # nothing shape inference could type: what follows stays None
+        return {}
     probe = type(model)()
     probe.CopyFrom(model)
     del probe.graph.output[:]
