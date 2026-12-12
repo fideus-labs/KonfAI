@@ -171,6 +171,28 @@ first and the last slice, and returns each layer at every slice. Each output is
 checked against torch on other sizes, by its relative distance, and an
 `ArgMax`'s labels by the share of voxels they differ at.
 
+`receptive_fields` reads, from the graph alone, how far each output reaches
+into `x`, so that a consumer can compute a layer on a block of the case and
+know how much of the surroundings to read:
+
+```python
+from konfai.export import receptive_fields
+
+fields = receptive_fields("layers.onnx")  # {layer: [its field along each spatial axis] or None, ...}
+```
+
+Along each spatial axis, a layer's field is `2 h + 1`. Here `h` is the farthest
+that a value at index `o` of a layer at stride `S` reads from `o S`, taken
+over every phase of the upsamplings before it. Computing a block exactly means
+reading `h` voxels around it. The field follows kernels, strides, dilations,
+pads, crops and resamplings exactly. An instance normalization counts as
+pointwise: the consumer measures its statistics on the whole case first. A
+layer gets `None` when it reads the whole of `x` (a reduction over a spatial
+axis, attention) or depends on an operator that the analysis does not follow.
+A graph from an older exporter may compute a crop from `x`'s shape. Pass
+`shape=[1, C, *spatial]` to evaluate those crops on a zero input of that
+shape.
+
 ## What the compiler warns about
 
 The compiler refuses a chain that the two engines would read differently. Where
