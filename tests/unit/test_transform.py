@@ -53,6 +53,7 @@ from konfai.data.transform import (
     ThresholdLabels,
     Transform,
     Variance,
+    WorldCoordinates,
 )
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.dataset.statistics import nonzero_statistics
@@ -285,9 +286,10 @@ def _geometry() -> Attribute:
     return attribute
 
 
-@pytest.mark.parametrize("stage", [Canonical(), Padding([1, 1, 1, 1, 1, 1])])
+@pytest.mark.parametrize("stage", [Canonical(), Padding([1, 1, 1, 1, 1, 1]), WorldCoordinates()])
 def test_a_grid_stage_refuses_a_header_a_squeeze_left_of_another_rank(stage: Transform) -> None:
-    # Canonical stopped on an IndexError and Padding padded the channel axis of the squeezed volume.
+    # Canonical stopped on an IndexError, Padding padded the channel axis of the squeezed volume and WorldCoordinates
+    # stopped on a numpy reshape.
     attribute = _geometry()
     squeezed = Squeeze(1)("case", torch.zeros(1, 1, 5, 6), attribute)
     with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
