@@ -35,10 +35,11 @@ NOTE: do NOT add ``from __future__ import annotations``: KonfAI's config engine 
 runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations break binding.
 """
 
+import json
 import math
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -68,6 +69,7 @@ from .impact_loss import (
     level_models,
     per_kept_layer,
     plane_model,
+    sorted_specs,
 )
 from .intensity import EngineRegistration, center_of_mass_translation, is_partial_mask
 from .orientation import world_aligned_pair
@@ -820,6 +822,21 @@ class ConvexAdamEngine:
             bool(fine.GetResidentFeatures()),
             coarse_stats,
         )
+
+
+def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
+    """The ``--set`` that leave of the model ``block`` the stages a tile runs, None when none does. The coarse search
+    and ``moments_init`` move the pair whole, which the global pass did: a tile runs the fine stage alone on the pair
+    it brought; ``levels``, one entry per stage, loses the coarse one."""
+    stages = block.get("stages", ["coarse", "fine"])
+    kept = [k for k, stage in enumerate(stages) if stage != "coarse"]
+    if not kept:
+        return None
+    lines = [f"stages={json.dumps([stages[k] for k in kept])}", "moments_init=none"]
+    if (levels := block.get("levels")) and len(levels) == len(stages):  # another count: the run refuses it
+        per_stage = sorted_specs(levels)
+        lines.append(f"levels={json.dumps({str(i): per_stage[k] for i, k in enumerate(kept)})}")
+    return lines
 
 
 class RegistrationNet(network.Network):

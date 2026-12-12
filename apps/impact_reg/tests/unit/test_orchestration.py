@@ -859,20 +859,12 @@ _CONFIG = """Predictor:
 """
 
 
-_TILING = {"global": "Prediction.yml", "tile": "Prediction_tile.yml"}
-
-
-def _tiled_preset(name: str, config: str, tile_config: str) -> None:
-    """A preset that tiles: its global config, and its tile config, the deformable stage alone."""
+def _preset(name: str, config: str) -> None:
+    """A registration preset of ``config``, its ``app.json`` what resolving its app reads (its engine is imported)."""
     folder = Path(reg.IMPACT_REG_KONFAI_REPO) / name
-    (folder / "app.json").write_text(json.dumps({"task": "registration", "tiling": _TILING}), encoding="utf-8")
+    manifest = {"display_name": name, "short_description": "", "description": "", "tta": 0, "mc_dropout": 0}
+    (folder / "app.json").write_text(json.dumps({**manifest, "task": "registration"}), encoding="utf-8")
     (folder / "Prediction.yml").write_text(config, encoding="utf-8")
-    (folder / "Prediction_tile.yml").write_text(tile_config, encoding="utf-8")
-
-
-def _deformable_alone(config: str) -> str:
-    """The FireANTs tile config of ``config``: no linear stage."""
-    return config.replace("      seed: 42\n", "      seed: 42\n      linear_method: none\n")
 
 
 def test_set_is_scoped_per_preset_and_checked_before_any_preset_runs(tmp_path: Path) -> None:
@@ -887,11 +879,8 @@ def test_set_is_scoped_per_preset_and_checked_before_any_preset_runs(tmp_path: P
 
     common = ["Predictor.Dataset.batch_size=2"]
     shares = reg._preset_overrides(["A", "B"], ["A:deformable_iterations=[1, 1, 1]", "A:seed=3", *common])
-    assert shares == {
-        "A": {"global": ["deformable_iterations=[1, 1, 1]", "seed=3", *common], "tile": []},
-        "B": {"global": common, "tile": []},
-    }
-    with pytest.raises(KonfAIError, match=r"B \(Prediction\.yml\): .*'deformable_iterations' does not exist"):
+    assert shares == {"A": ["deformable_iterations=[1, 1, 1]", "seed=3", *common], "B": common}
+    with pytest.raises(KonfAIError, match=r"B: .*'deformable_iterations' does not exist"):
         reg._preset_overrides(["A", "B"], ["deformable_iterations=[1, 1, 1]"])
     with pytest.raises(KonfAIError, match="names the preset 'C'"):
         reg._preset_overrides(["A", "B"], ["C:max_iterations=1"])
@@ -907,22 +896,18 @@ def test_set_is_scoped_per_preset_and_checked_before_any_preset_runs(tmp_path: P
 
 def test_set_takes_a_model_argument_the_preset_leaves_at_its_default() -> None:
     """``presets NAME`` lists every argument of the preset's model, and konfai-apps sets one the preset leaves out
-    (``moments_init`` of FireANTs): register refused it before anything ran, and kept it from the tiles."""
-    config = _CONFIG.format(own="deformable_iterations: [200, 100, 50]")
-    _tiled_preset("A", config, config)
+    (``moments_init`` of FireANTs): register refused it before anything ran."""
+    _preset("A", _CONFIG.format(own="deformable_iterations: [200, 100, 50]"))
 
-    assert reg._preset_overrides(["A"], ["moments_init=com"]) == {
-        "A": {"global": ["moments_init=com"], "tile": ["moments_init=com"]}
-    }
+    assert reg._preset_overrides(["A"], ["moments_init=com"]) == {"A": ["moments_init=com"]}
     with pytest.raises(KonfAIError, match="Did you mean 'moments_init'"):
         reg._preset_overrides(["A"], ["moment_init=com"])
 
 
-def test_an_app_preset_s_set_goes_first_and_splits_between_the_passes_as_any_set_does() -> None:
-    """APP#PRESET: the preset's --set lead its share, kept from the tiles where the tile config differs, so the
-    app runs bare and nothing applies them twice; two presets of one engine ensemble, each scoped by its reference."""
-    config = _CONFIG.format(own="deformable_iterations: [200, 100, 50]")
-    _tiled_preset("A", config, _deformable_alone(config))
+def test_an_app_preset_s_set_goes_first_in_its_share() -> None:
+    """APP#PRESET: the preset's --set lead its share, so the app runs bare and nothing applies them twice; two presets
+    of one engine ensemble, each scoped by its reference."""
+    _preset("A", _CONFIG.format(own="deformable_iterations: [200, 100, 50]"))
     manifest_file = Path(reg.IMPACT_REG_KONFAI_REPO) / "A" / "app.json"
     manifest = json.loads(manifest_file.read_text())
     manifest["presets"] = {
@@ -932,27 +917,24 @@ def test_an_app_preset_s_set_goes_first_and_splits_between_the_passes_as_any_set
     manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
 
     shares = reg._preset_overrides(["A#fast", "A#affine"], ["A#fast:seed=3"])
-    assert shares["A#fast"] == {
-        "global": ["deformable_iterations=[10, 10, 10]", "seed=3"],
-        "tile": ["deformable_iterations=[10, 10, 10]", "seed=3"],
+    assert shares == {
+        "A#fast": ["deformable_iterations=[10, 10, 10]", "seed=3"],
+        "A#affine": ["linear_method=rigid_affine"],
     }
-    assert shares["A#affine"] == {"global": ["linear_method=rigid_affine"], "tile": []}  # the tiles stay deformable
     with pytest.raises(KonfAIError, match="Did you mean 'fast'"):
         reg._preset_overrides(["A#fats"], [])
 
-    # a preset that never runs in tiles: its app's tile pass is not its, so a pair too large is resampled instead
+    # a preset that never runs in tiles has no tile pass, so a pair too large is resampled instead
     manifest["presets"]["whole"] = {"description": "", "set": [], "tiles": False}
     manifest_file.write_text(json.dumps(manifest), encoding="utf-8")
-    assert reg._manifest("A#whole")["tiling"] == {"global": "Prediction.yml"}
-    assert reg._manifest("A#fast")["tiling"] == _TILING
-    assert reg._preset_overrides(["A#whole"], ["seed=3"]) == {"A#whole": {"global": ["seed=3"], "tile": []}}
+    assert reg._tile_pass("A#whole", ["seed=3"]) is None
 
 
 def test_a_hugging_face_app_s_preset_may_be_the_user_s_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A preset saved with ``konfai-apps preset save`` lives in the user's presets file, not the app's ``app.json``:
-    konfai-apps runs it, so impact-reg splits its --set and keeps its tiling choice alike."""
+    konfai-apps runs it, so impact-reg takes its --set and its tiling choice alike."""
     local = Path(reg.IMPACT_REG_KONFAI_REPO)
-    _tiled_preset("A", _CONFIG.format(own=""), _CONFIG.format(own=""))
+    _preset("A", _CONFIG.format(own=""))
     monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", "org/engines@main")
     monkeypatch.setattr(reg, "app_file", lambda repo, app, filename: local / app / filename)
     monkeypatch.setenv("KONFAI_PRESETS_DIR", str(tmp_path))
@@ -962,7 +944,7 @@ def test_a_hugging_face_app_s_preset_may_be_the_user_s_own(tmp_path: Path, monke
     )
 
     assert reg._app_preset_sets("A#mine") == ["seed=7"]
-    assert reg._manifest("A#mine")["tiling"] == {"global": "Prediction.yml"}
+    assert reg._tile_pass("A#mine", []) is None
 
     # one the app publishes too is refused, as konfai-apps refuses it: the app runs bare, its --set from here
     manifest = json.loads((local / "A" / "app.json").read_text())
@@ -990,64 +972,41 @@ def test_an_app_preset_runs_its_app_bare_with_the_run_s_own_choices(
     assert command[command.index("--output-format") + 1] == "omezarr" and command[command.index("--seed") + 1] == "7"
 
 
-def test_the_tiles_keep_the_stages_their_config_sets_unless_a_scope_names_them() -> None:
-    """``linear_method`` is what makes the tile config the deformable stage alone: forwarded to the tiles, an override
-    of it brought a linear stage back into every tile, and the blended field tore. A scope gives an override to one
-    pass: ``tile:`` a tile experiment or iterations of the tiles alone, ``global:`` the global pass alone."""
-    config = _CONFIG.format(own="deformable_iterations: [200, 100, 50]")
-    _tiled_preset("A", config, _deformable_alone(config))
+def test_the_tile_pass_runs_the_stages_its_engine_keeps_for_a_tile_whatever_the_set() -> None:
+    """``linear_method`` is what makes the FireANTs tile pass the deformable stage alone: forwarded to the tiles, an
+    override of it brought a linear stage back into every tile, and the blended field tore. The engine's lines come
+    after the share, so they win; a preset whose every stage moves the pair whole has no tile pass."""
+    _preset("A", _CONFIG.format(own="deformable_iterations: [200, 100, 50]"))
 
-    shares = reg._preset_overrides(
-        ["A"], ["seed=3", "linear_method=rigid", "A:tile:linear_method=rigid", "global:seed=4"], quiet=True
-    )
-    assert shares == {
-        "A": {"global": ["seed=3", "linear_method=rigid", "seed=4"], "tile": ["seed=3", "linear_method=rigid"]}
-    }
+    share = ["seed=3", "linear_method=rigid"]
+    assert reg._tile_pass("A", share) == [*share, "linear_method=none", "Predictor.Dataset.Patch.mode=tile"]
+    assert reg._tile_pass("A", ["deformable_method=none"]) is None
 
 
-def test_an_override_kept_from_the_tiles_is_said_before_anything_runs_even_quiet(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """It was said as the tiles started, once the global pass had run, and not at all under --quiet."""
-    config = _CONFIG.format(own="deformable_iterations: [200, 100, 50]")
-    _tiled_preset("A", config, _deformable_alone(config))
-    fixed, moving = tmp_path / "fixed.mha", tmp_path / "moving.mha"
-    for path in (fixed, moving):
-        sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32)), str(path))
-    said: list[str] = []
+def test_each_engine_keeps_the_stages_that_read_the_pair_locally() -> None:
+    """ConvexAdam's coarse stage, FireANTs' linear one and elastix's linear maps move the pair whole: the global pass
+    runs them, a tile the others."""
+    from impact_reg_konfai.models import elastix, fireants
 
-    def preset(*args, **kwargs):
-        said.append(capsys.readouterr().out)
-        raise RuntimeError("the preset ran")
-
-    app = reg.ImpactRegKonfAIApp()
-    app._infer_preset = preset  # type: ignore[method-assign]
-    with pytest.raises(RuntimeError, match="the preset ran"):
-        app.register(
-            ["A"],
-            [fixed],
-            [moving],
-            output=tmp_path / "Output",
-            config_overrides=["seed=3", "linear_method=rigid"],
-            quiet=True,
-        )
-    assert said == [
-        "[ImpactReg] A: --set linear_method=rigid -> the preset, not its tiles: Prediction_tile.yml sets it to 'none'"
-        " (--set A:tile:linear_method=rigid sets it in the tiles too).\n"
+    assert fireants.tile_pass({}, str) == ["linear_method=none"]
+    assert fireants.tile_pass({"deformable_method": "none"}, str) is None
+    maps = {"Rigid.txt": '(Transform "EulerTransform")', "BSpline.txt": '(Transform "BSplineTransform")'}
+    assert elastix.tile_pass({"parameter_maps": [*maps]}, maps.get) == [
+        'parameter_maps=["BSpline.txt"]',
+        "moments_init=cof",
     ]
+    assert elastix.tile_pass({"parameter_maps": ["Rigid.txt"]}, maps.get) is None
 
 
-def test_the_tile_share_is_checked_against_the_tile_config_before_anything_runs() -> None:
-    """konfai-apps checked the tile config in the tile pass's own process, once the global pass had run; and a tile
-    scope given a preset that does not tile would have set nothing."""
-    config = _CONFIG.format(own="deformable_iterations: [200, 100, 50]")
-    _tiled_preset("A", config, config.replace("  Dataset:\n    batch_size: 1\n", ""))
+def test_a_convexadam_tile_runs_the_fine_stage_with_its_own_models() -> None:
+    """The coarse stage leaves the tile pass, and its entry of ``levels`` with it."""
+    pytest.importorskip("itk")
+    from impact_reg_konfai.models import convexadam
 
-    assert reg._preset_overrides(["A"], ["Predictor.Dataset.batch_size=2"], quiet=True)["A"]["tile"] == []
-    with pytest.raises(KonfAIError, match=r"A \(Prediction_tile\.yml\): .*has no key 'Dataset'"):
-        reg._preset_overrides(["A"], ["tile:Predictor.Dataset.batch_size=2"])
-    with pytest.raises(KonfAIError, match="'B' has no tile pass"):
-        reg._preset_overrides(["A", "B"], ["B:tile:seed=1"])
+    assert convexadam.tile_pass({}, str) == ['stages=["fine"]', "moments_init=none"]
+    assert convexadam.tile_pass({"stages": ["coarse"]}, str) is None
+    levels = {"0": {"models": {"0": {"ref": "coarse.pt"}}}, "1": {"models": {"0": {"ref": "fine.pt"}}}}
+    assert convexadam.tile_pass({"levels": levels}, str)[2] == f"levels={json.dumps({'0': levels['1']})}"
 
 
 def test_set_reaches_a_field_of_a_feature_model_the_preset_does_not_write() -> None:
@@ -1061,7 +1020,7 @@ def test_set_reaches_a_field_of_a_feature_model_the_preset_does_not_write() -> N
     (Path(reg.IMPACT_REG_KONFAI_REPO) / "A" / "Prediction.yml").write_text(_CONFIG.format(own=models), encoding="utf-8")
 
     name = "Predictor.Model.RegistrationNet.models.0.feature_normalization"
-    assert reg._preset_overrides(["A"], [f"{name}=l2"]) == {"A": {"global": [f"{name}=l2"], "tile": []}}
+    assert reg._preset_overrides(["A"], [f"{name}=l2"]) == {"A": [f"{name}=l2"]}
     with pytest.raises(KonfAIError, match="Did you mean 'feature_normalization'"):
         reg._preset_overrides(["A"], ["Predictor.Model.RegistrationNet.models.0.feature_normalisation=l2"])
     with pytest.raises(KonfAIError, match="is not one of"):
@@ -1069,13 +1028,12 @@ def test_set_reaches_a_field_of_a_feature_model_the_preset_does_not_write() -> N
 
 
 def test_register_records_the_overrides_each_pass_took(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """register.json listed every --set as applied, those the tiles had not taken included."""
+    """register.json lists the --set each pass took: the tile pass's ends with what its engine and KonfAI set."""
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((16, 16, 16), dtype=np.float32)), str(fixed))
     moving = _ramp(tmp_path / "moving.mha", 16)
-    config = _CONFIG.format(own="deformable_iterations: [200, 100, 50]")
-    _tiled_preset("P", config, _deformable_alone(config))
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150, "tiling": _TILING})
+    _preset("P", _CONFIG.format(own="deformable_iterations: [200, 100, 50]"))
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150})
     monkeypatch.setattr(
         "konfai.utils.vram.max_voxels",
         lambda vram_cost, ram_cost, gpu, remote_server=None: int(
@@ -1104,70 +1062,16 @@ def test_register_records_the_overrides_each_pass_took(tmp_path: Path, monkeypat
 
     record = json.loads((tmp_path / "Output" / "register.json").read_text(encoding="utf-8"))
     assert record["overrides"] == overrides
-    assert record["applied"] == {"P_global": overrides, "P_tiles": ["seed=3"]}
-
-
-@pytest.mark.parametrize("route", ["auto", "whole"])
-def test_the_global_share_is_checked_against_the_config_the_routed_pass_reads(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str
-) -> None:
-    """A pair over the budget that auto routes into two passes reads the global share with the global pass's config
-    (tiling['global']): a key that config alone holds is taken there, and refused where the pair runs whole on
-    Prediction.yml."""
-    fixed = tmp_path / "fixed.mha"
-    sitk.WriteImage(sitk.GetImageFromArray(np.zeros((16, 16, 16), dtype=np.float32)), str(fixed))
-    moving = _ramp(tmp_path / "moving.mha", 16)
-    tiling = {"global": "Global.yml", "tile": "Prediction_tile.yml"}
-    config = "Predictor:\n  Model:\n    classpath: other:Net\n    Net: {}\n  Dataset:\n    batch_size: 1\n"
-    folder = Path(reg.IMPACT_REG_KONFAI_REPO) / "P"
-    for name, text in (("Prediction.yml", config), ("Prediction_tile.yml", config)):
-        (folder / name).write_text(text, encoding="utf-8")
-    (folder / "Global.yml").write_text(config + "    num_workers: 0\n", encoding="utf-8")
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150, "tiling": tiling})
-    monkeypatch.setattr(
-        "konfai.utils.vram.max_voxels",
-        lambda vram_cost, ram_cost, gpu, remote_server=None: int(
-            1000 * 1150 / (vram_cost if gpu is not None else ram_cost)
-        ),
-    )
-
-    def fake_run(command, **kwargs):
-        out = Path(command[command.index("-o") + 1]) / "reg" / "DVF" / "P000"
-        out.mkdir(parents=True)
-        _write_dvf(out / "DVF.mha", (0.0, 0.0, 0.0), sitk.ReadImage(command[command.index("-i") + 1]))
-
-    monkeypatch.setattr(reg.subprocess, "run", fake_run)
-
-    def register() -> None:
-        reg.ImpactRegKonfAIApp().register(
-            ["P"],
-            [fixed],
-            [moving],
-            output=tmp_path / "Output",
-            config_overrides=["Predictor.Dataset.num_workers=2"],
-            max_voxels=1000,
-            out_of_core=route,
-            quiet=True,
-            fields_only=True,
-        )
-
-    if route == "auto":
-        register()
-        assert json.loads((tmp_path / "Output" / "register.json").read_text())["applied"]["P_global"] == [
-            "Predictor.Dataset.num_workers=2"
-        ]
-    else:
-        with pytest.raises(KonfAIError, match=r"P \(Prediction\.yml\): .*num_workers"):
-            register()
+    tile = [*overrides, "linear_method=none", "Predictor.Dataset.Patch.mode=tile"]
+    assert record["applied"] == {"P_global": overrides, "P_tiles": tile}
 
 
 def test_a_scope_comes_before_the_name_and_the_colon_of_a_value_is_none() -> None:
     name = "Predictor.Model.RegistrationNet.models.0.ref=VBoussot/impact-torchscript-models:TS/M730.pt"
-    assert reg._scopes(f"A:tile:{name}", ["A"]) == ("A", "tile", name)
-    assert reg._scopes("ref=repo:TS/M730.pt", ["A"]) == (None, None, "ref=repo:TS/M730.pt")
-    assert reg._scopes("global:seed=3", ["A"]) == (None, "global", "seed=3")
+    assert reg._scope(f"A:{name}", ["A"]) == ("A", name)
+    assert reg._scope("ref=repo:TS/M730.pt", ["A"]) == (None, "ref=repo:TS/M730.pt")
     with pytest.raises(KonfAIError, match="names the preset 'C'"):
-        reg._scopes("C:seed=3", ["A"])
+        reg._scope("C:seed=3", ["A"])
 
 
 def test_register_records_which_input_became_which_case_and_sums_up(
@@ -1227,7 +1131,7 @@ def _ramp(path: Path, side: int) -> Path:
 
 def test_max_voxels_pins_the_tiles_too(monkeypatch: pytest.MonkeyPatch) -> None:
     # A tile holds what the pair registered whole would take, whatever the device: one plan on every machine.
-    manifest = {"vram_bytes_per_voxel": 1150, "tiling": {"tile": "P_tile.yml", "tile_vram_bytes_per_voxel": 575}}
+    manifest = {"vram_bytes_per_voxel": 1150, "tiling": {"vram_bytes_per_voxel": 575}}
     assert reg._plan(manifest, [0], 1000) == (1000, 2000)
     monkeypatch.setattr(
         "konfai.utils.vram.max_voxels",
@@ -1240,15 +1144,15 @@ def test_max_voxels_pins_the_tiles_too(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_every_preset_is_sized_from_both_costs_it_declares(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each pass goes to KonfAI's max_voxels with the VRAM and the RAM cost its preset declares, whatever the device:
-    a GPU run is bound by the host too. A preset without a tile pass is sized as well (KonfAI resamples it)."""
+    a GPU run is bound by the host too; a tile at the costs of the whole pass where ``tiling`` declares none."""
     asked: list = []
     monkeypatch.setattr(
         "konfai.utils.vram.max_voxels",
         lambda vram_cost, ram_cost, gpu, remote_server=None: asked.append((vram_cost, ram_cost, gpu)) or 10**6,
     )
     manifest = {"vram_bytes_per_voxel": 100, "ram_bytes_per_voxel": 40}
-    assert reg._plan(manifest, [], None) == (10**6, None) and asked == [(100.0, 40.0, None)]
-    assert reg._plan(manifest, [2], None) == (10**6, None) and asked[-1] == (100.0, 40.0, 2)
+    assert reg._plan(manifest, [], None) == (10**6, 10**6) and asked == [(100.0, 40.0, None)] * 2
+    assert reg._plan(manifest, [2], None) == (10**6, 10**6) and asked[-1] == (100.0, 40.0, 2)
 
 
 def test_a_pair_too_large_runs_its_global_stages_resampled_then_native_tiles_and_composes_them(
@@ -1257,15 +1161,15 @@ def test_a_pair_too_large_runs_its_global_stages_resampled_then_native_tiles_and
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((16, 16, 16), dtype=np.float32)), str(fixed))
     moving = _ramp(tmp_path / "moving.mha", 16)
-    tiling = {"global": "Prediction_global.yml", "tile": "Prediction_tile.yml"}
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150, "tiling": tiling})
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150})
+    monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: [*share, "Predictor.Dataset.Patch.mode=tile"])
     seen: dict = {}
 
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
         grid = sitk.ReadImage(str(fixed_images[0]))
         out = Path(work) / kwargs["label"] / "P000"
         out.mkdir(parents=True, exist_ok=True)
-        if kwargs["prediction_file"] == "Prediction_global.yml":
+        if kwargs["label"] == "P_global":
             seen["global"], seen["global_cap"] = grid.GetSize(), kwargs["max_voxels"]
             return "DVF", {"P000": _write_dvf(out / "DVF.mha", (2.0, 0.0, 0.0), grid)}  # +2 mm along x
         seen["tile"], seen["tile_cap"] = grid.GetSize(), kwargs["max_voxels"]
@@ -1305,8 +1209,8 @@ def test_the_tiles_get_a_fixed_mask_on_the_fixed_grid(tmp_path: Path, monkeypatc
     mask = sitk.GetImageFromArray(np.ones((8, 8, 8), dtype=np.uint8))
     mask.SetSpacing((2.0, 2.0, 2.0))  # the fixed extent at 2 mm
     sitk.WriteImage(mask, str(tmp_path / "mask.mha"))
-    tiling = {"global": "Prediction_global.yml", "tile": "Prediction_tile.yml"}
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150, "tiling": tiling})
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150})
+    monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: [*share, "Predictor.Dataset.Patch.mode=tile"])
     monkeypatch.setattr(
         "konfai.utils.vram.max_voxels",
         lambda vram_cost, ram_cost, gpu, remote_server=None: int(
@@ -1316,7 +1220,7 @@ def test_the_tiles_get_a_fixed_mask_on_the_fixed_grid(tmp_path: Path, monkeypatc
     seen: dict = {}
 
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
-        if kwargs["prediction_file"] == "Prediction_tile.yml":
+        if kwargs["label"] == "P_tiles":
             seen["mask"] = sitk.ReadImage(str(fixed_masks[0]))
         out = Path(work) / kwargs["label"] / "P000"
         out.mkdir(parents=True, exist_ok=True)
@@ -1338,7 +1242,7 @@ def test_the_tiles_get_a_fixed_mask_on_the_fixed_grid(tmp_path: Path, monkeypatc
     assert seen["mask"].GetSize() == (16, 16, 16) and seen["mask"].GetSpacing() == (1.0, 1.0, 1.0)
 
 
-def test_the_tiled_route_refuses_a_preset_that_declares_no_tile_pass(
+def test_the_tiled_route_refuses_a_preset_with_no_cost_to_size_its_tiles_by(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fixed = tmp_path / "fixed.mha"
@@ -1346,7 +1250,7 @@ def test_the_tiled_route_refuses_a_preset_that_declares_no_tile_pass(
     monkeypatch.setattr(reg, "_manifest", lambda preset: {})
     app = reg.ImpactRegKonfAIApp()
     app._infer_preset = lambda *args, **kwargs: pytest.fail("a refused route ran a pass")  # type: ignore[method-assign]
-    with pytest.raises(KonfAIError, match="declares no tile pass"):
+    with pytest.raises(KonfAIError, match="has no tile pass"):
         app.register(
             ["P"], [fixed], [_ramp(tmp_path / "moving.mha", 16)], output=tmp_path / "Output", out_of_core="tiled"
         )
@@ -1356,25 +1260,16 @@ def test_the_tiled_route_refuses_a_preset_that_declares_no_tile_pass(
 
 
 @pytest.mark.parametrize(
-    ("tiling", "flags", "onto_fixed"),
+    ("flags", "onto_fixed"),
     [
-        (None, {}, False),  # registered whole: the moving as it came, its field of view and resolution kept
-        (None, {"tta": 2}, True),  # test-time flips
-        (
-            {"tile": "Prediction_tile.yml"},
-            {"max_voxels": 500, "out_of_core": "tiled"},
-            True,
-        ),  # tiles with no global pass before them
+        ({}, False),  # registered whole: the moving as it came, its field of view and resolution kept
+        ({"tta": 2}, True),  # test-time flips
         # the global pass on the pair as it came, coarse; its tiles on the moving it pre-warped onto the fixed grid
-        (
-            {"global": "Prediction.yml", "tile": "Prediction_tile.yml"},
-            {"max_voxels": 500, "out_of_core": "tiled"},
-            False,
-        ),
+        ({"max_voxels": 500, "out_of_core": "tiled"}, False),
     ],
 )
 def test_a_pair_on_two_grids_is_patched_or_flipped_only_on_the_fixed_grid(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tiling, flags, onto_fixed
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags, onto_fixed
 ) -> None:
     """KonfAI cuts each image into patches by voxel index and hands every patch the case's geometry: a moving on
     another grid had each patch registered against another region of the fixed. It now goes onto the fixed grid
@@ -1386,12 +1281,12 @@ def test_a_pair_on_two_grids_is_patched_or_flipped_only_on_the_fixed_grid(
     image.SetSpacing((1.25, 1.25, 1.25))
     image.SetOrigin((-2.0, 1.0, 0.0))
     sitk.WriteImage(image, str(moving))
-    manifest = {"ram_bytes_per_voxel": 1150, "tiling": tiling} if tiling else {}
-    monkeypatch.setattr(reg, "_manifest", lambda preset: manifest)
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150})
+    monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: [*share, "Predictor.Dataset.Patch.mode=tile"])
     seen: list = []
 
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
-        seen.append((kwargs.get("prediction_file"), sitk.ReadImage(str(moving_images[0]))))
+        seen.append(sitk.ReadImage(str(moving_images[0])))
         grid = sitk.ReadImage(str(fixed_images[0]))
         out = Path(work) / (kwargs.get("label") or name) / "P000"
         out.mkdir(parents=True, exist_ok=True)
@@ -1401,7 +1296,7 @@ def test_a_pair_on_two_grids_is_patched_or_flipped_only_on_the_fixed_grid(
     app._infer_preset = preset  # type: ignore[method-assign]
     app.register(["P"], [fixed], [moving], output=tmp_path / "Output", quiet=True, fields_only=True, **flags)
 
-    first = seen[0][1]  # the moving the first pass saw: whole, flipped, cut in tiles, or coarse for a global pass
+    first = seen[0]  # the moving the first pass saw: whole, flipped, cut in tiles, or coarse for a global pass
     face = np.array(first.GetOrigin()) - np.array(first.GetSpacing()) / 2
     np.testing.assert_allclose(face, (-0.5, -0.5, -0.5) if onto_fixed else (-2.625, 0.375, -0.625), atol=1e-6)
     if onto_fixed:
@@ -1519,8 +1414,8 @@ def test_a_pass_out_of_gpu_memory_ends_the_run_and_the_global_pass_runs_once(
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((16, 16, 16), dtype=np.float32)), str(fixed))
     moving = _ramp(tmp_path / "moving.mha", 16)
-    tiling = {"global": "Prediction_global.yml", "tile": "Prediction_tile.yml"}
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1, "tiling": tiling})
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1})
+    monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: [*share, "Predictor.Dataset.Patch.mode=tile"])
     monkeypatch.setattr(
         "konfai.utils.vram.max_voxels",
         lambda vram_cost, ram_cost, gpu, remote_server=None: int(1000 / (vram_cost if gpu is not None else ram_cost)),
@@ -1528,8 +1423,8 @@ def test_a_pass_out_of_gpu_memory_ends_the_run_and_the_global_pass_runs_once(
     calls: list = []
 
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
-        calls.append(kwargs.get("prediction_file"))
-        if kwargs.get("prediction_file") == "Prediction_tile.yml":
+        calls.append(kwargs.get("label"))
+        if kwargs.get("label") == "P_tiles":
             raise reg.KonfAIError("ImpactReg", "ran out of GPU memory")
         out = Path(work) / kwargs.get("label", name) / "P000"
         out.mkdir(parents=True, exist_ok=True)
@@ -1541,7 +1436,7 @@ def test_a_pass_out_of_gpu_memory_ends_the_run_and_the_global_pass_runs_once(
         app.register(
             ["P"], [fixed], [moving], output=tmp_path / "Output", quiet=True, fields_only=True, out_of_core="tiled"
         )
-    assert calls == ["Prediction_global.yml", "Prediction_tile.yml"]
+    assert calls == ["P_global", "P_tiles"]
 
 
 @pytest.mark.parametrize(
@@ -1555,7 +1450,7 @@ def test_a_pass_out_of_gpu_memory_ends_the_run_and_the_global_pass_runs_once(
     ],
 )
 def test_each_route_places_every_case(monkeypatch: pytest.MonkeyPatch, choice, engine, sampled, tiled) -> None:
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"tiling": {"tile": "Prediction_tile.yml"}})
+    monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: ["Predictor.Dataset.Patch.mode=tile"])
     monkeypatch.setattr(reg, "_sampled_engine", lambda preset, overrides=(): engine)
     route = reg._route(choice, "P", [10, 1000], (100, 50))
     assert (route.sampled, route.tiled, route.budget, route.tile_budget) == (sampled, tiled, 100, 50)
@@ -1587,8 +1482,7 @@ def test_a_pair_that_fits_is_registered_whole_under_its_budget(tmp_path: Path, m
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((16, 16, 16), dtype=np.float32)), str(fixed))
     moving = _ramp(tmp_path / "moving.mha", 16)
-    tiling = {"global": "Prediction.yml", "tile": "Prediction_tile.yml"}
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1, "tiling": tiling})
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1})
     monkeypatch.setattr(
         "konfai.utils.vram.max_voxels",
         lambda vram_cost, ram_cost, gpu, remote_server=None: int(10**6 / (vram_cost if gpu is not None else ram_cost)),
@@ -1596,7 +1490,7 @@ def test_a_pair_that_fits_is_registered_whole_under_its_budget(tmp_path: Path, m
     calls: list = []
 
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
-        calls.append((kwargs.get("prediction_file"), kwargs.get("max_voxels")))
+        calls.append((kwargs.get("label"), kwargs.get("max_voxels")))
         out = Path(work) / name / "P000"
         out.mkdir(parents=True, exist_ok=True)
         return "DVF", {"P000": _write_dvf(out / "DVF.mha", (1.0, 0.0, 0.0), sitk.ReadImage(str(fixed_images[0])))}
@@ -1604,7 +1498,7 @@ def test_a_pair_that_fits_is_registered_whole_under_its_budget(tmp_path: Path, m
     app = reg.ImpactRegKonfAIApp()
     app._infer_preset = preset  # type: ignore[method-assign]
     app.register(["P"], [fixed], [moving], output=tmp_path / "Output", quiet=True, fields_only=True)
-    # One pass, its own config, capped where an out-of-memory it could not see coming would still be resampled.
+    # One pass, capped where an out-of-memory it could not see coming would still be resampled.
     assert calls == [(None, 10**6)]
 
 

@@ -33,6 +33,7 @@ from importlib import import_module
 from pathlib import Path
 
 import pytest
+from konfai_apps.app_repository import AppRepositoryError, pass_cost
 from ruamel.yaml import YAML
 
 pytestmark = [
@@ -91,11 +92,10 @@ def test_every_preset_binds_to_the_models_of_this_package() -> None:
         if manifest.get("task") != "registration":
             continue
         checked += 1
-        tiling = manifest.get("tiling") or {}
-        missing = [
-            name for name in (tiling.get("global"), tiling.get("tile")) if name and not (preset / name).is_file()
-        ]
-        problems += [f"{preset.name}: tiling names {name}, which the preset lacks" for name in missing]
+        try:
+            pass_cost(manifest, tiled=True)
+        except AppRepositoryError as error:
+            problems.append(f"{preset.name}: {error.args[0]}")
         for config in sorted(preset.glob("Prediction*.yml")):
             where, predictor = f"{preset.name}/{config.name}", YAML(typ="safe").load(config.read_text())["Predictor"]
             module, _, name = predictor["Model"]["classpath"].partition(":")
