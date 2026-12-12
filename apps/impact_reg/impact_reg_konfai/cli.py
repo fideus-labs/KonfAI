@@ -183,15 +183,13 @@ convention): resampling the moving image through it gives Moved.""",
         "--set",
         dest="config_overrides",
         action="append",
-        metavar="[PRESET:][global:|tile:]NAME=VALUE",
+        metavar="[PRESET:]NAME=VALUE",
         default=None,
         help="Tune a preset parameter (repeatable), checked against each preset before anything runs. NAME=VALUE "
         "applies to every preset, PRESET:NAME=VALUE to that one alone, since engines name their knobs differently: "
         "e.g. --set FireANTs#syn:deformable_iterations=[400,200,100] --set Elastix#rigid:max_iterations=500. "
-        "'impact-reg-konfai show NAME' lists the parameters a preset takes. A pair registered in tiles gets it "
-        "in the preset's global pass and in its tiles where their configs agree, in the global pass alone where "
-        "the tile config differs (its deformable stage alone); global: or tile: gives it to that pass alone, "
-        "e.g. --set FireANTs#syn:tile:deformable_iterations=[100,50,25].",
+        "'impact-reg-konfai show NAME' lists the parameters a preset takes. A pair registered in tiles gets it in "
+        "both passes; its tiles then leave out the stages that move the pair whole.",
     )
     reg.add_argument(
         "--out-of-core",

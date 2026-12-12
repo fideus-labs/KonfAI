@@ -30,9 +30,10 @@ NOTE: do NOT add ``from __future__ import annotations``: KonfAI's config engine 
 (``get_origin``); PEP 563 stringized annotations break arg resolution.
 """
 
+import json
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
@@ -251,6 +252,22 @@ def generate_impact_parameter_map(
     keys = {m.group(1) for m, _ in indexed if m}
     out += [line for key, line in regenerated.items() if key not in keys]
     return "\n".join(out)
+
+
+#: The elastix transforms that move the whole image at once (their stack forms too).
+_LINEAR_TRANSFORMS = ("Translation", "Euler", "Similarity", "Affine")
+
+
+def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
+    """The ``--set`` that leave of the model ``block`` the stages a tile runs, None when none does; ``read`` returns
+    the text of one of the app's files. A map of a linear transform and ``moments_init: com`` move the pair whole,
+    which the global pass did: a tile runs the other maps alone."""
+    local = [
+        name
+        for name in block.get("parameter_maps", [])
+        if not (_entry(read(name), "Transform") or [""])[0].startswith(_LINEAR_TRANSFORMS)
+    ]
+    return [f"parameter_maps={json.dumps(local)}", "moments_init=cof"] if local else None
 
 
 class RegistrationNet(network.Network):

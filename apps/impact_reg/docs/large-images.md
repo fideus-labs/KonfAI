@@ -27,20 +27,20 @@ Every published preset declares its cost, so every run is sized. A preset that d
 
 | Route | What it does |
 |---|---|
-| `auto` (default) | whole where the pair fits the device, sampled where it does not; a preset of another engine than elastix, ConvexAdam and FireANTs goes tiled where it declares a tile pass, else whole on a pair KonfAI resamples to fit |
+| `auto` (default) | whole where the pair fits the device, sampled where it does not; a preset of another engine than elastix, ConvexAdam and FireANTs whole on a pair KonfAI resamples to fit |
 | `whole` | the preset in one piece on the native pair, whatever the plan; refused if KonfAI had to resample it to fit |
-| `tiled` | two passes (below), for the presets that declare a tile pass |
+| `tiled` | two passes (below), for the presets that have a tile pass |
 | `sampled` | at native resolution, by boxes (below), even a pair that fits |
 
 ## Two passes (`--out-of-core tiled`)
 
   1. **Global pass.** The whole preset (rigid, affine, deformable) runs once on the pair, resampled by KonfAI onto a
      grid just coarse enough to fit. Its field comes back onto the native fixed grid.
-  2. **Tile pass.** The moving image is warped through that first result, then the preset's deformable stage refines
-     it on native tiles with a 20 % overlap, blended where they meet. A tile the fixed mask does not reach gets a zero
-     field without running. The two fields are composed on the native grid.
+  2. **Tile pass.** The moving image is warped through that first result, then the same `Prediction.yml`, without the
+     stages that move the pair whole, refines it on native tiles with a 20 % overlap, blended where they meet. A tile
+     the fixed mask does not reach gets a zero field without running. The two fields are composed on the native grid.
 
-Only presets with a deformable stage worth refining locally run the tile pass: `Elastix#rigid_bspline`,
+Only presets with a stage worth refining locally have a tile pass: `Elastix#rigid_bspline`,
 `ConvexAdam#composite`, `ConvexAdam#impact_cbct` and the FireANTs presets. The others stop after the global pass:
 `Elastix#rigid`, `ConvexAdam#coarse`, the elastix IMPACT presets, whose features are computed at a few millimetres
 anyway, and `ConvexAdam#impact_mrct`, whose organ-level features need the whole image around them.
