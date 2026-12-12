@@ -2779,6 +2779,9 @@ import torch
 import torch.nn.functional as F
 from konfai.network import network
 from konfai.network.prompted import boxed
+from konfai.utils.runtime import case_seed
+
+SEEDS = []
 
 
 class Encoder(torch.nn.Module):
@@ -2809,6 +2812,7 @@ class Prompted(torch.nn.Module):
         self.threshold = threshold
 
     def forward(self, image, points, attributes):
+        SEEDS.append(case_seed())
         clicks = len(json.loads(attributes[1][0]["Labels"]))
         embedding, logits = self.encoder(image), torch.zeros(1, 1, 4, 4, 4)
         for n in range(1, clicks + 1):  # the clicks so far, one decoding each
@@ -2831,7 +2835,8 @@ def test_a_model_naming_its_sub_networks_compiles_them_as_its_forward_calls_them
 ) -> None:
     # Model.graphs: KonfAI predicts the first case, each sub-network is exported as its forward called it, an axis its
     # calls handed sizes apart left free; the forward is the extension's, named by the Model's classpath, and the output
-    # it writes a box of is allocated at box_fill. The run leaves no file.
+    # it writes a box of is allocated at box_fill. The run's seed goes with it, which the case's seed the forward reads
+    # is drawn from. The run leaves no file.
     pytest.importorskip("onnx")
     pytest.importorskip("onnxscript")
     onnxruntime = pytest.importorskip("onnxruntime")
@@ -2840,6 +2845,7 @@ def test_a_model_naming_its_sub_networks_compiles_them_as_its_forward_calls_them
     from konfai.data.transform.prompts import NEGATIVE, POSITIVE
     from konfai.portable import compile_prediction
     from konfai.utils.dataset import Attribute, Dataset
+    from konfai.utils.runtime import drawn_seed
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -2854,6 +2860,7 @@ def test_a_model_naming_its_sub_networks_compiles_them_as_its_forward_calls_them
     graphs = ["Segmentation:encoder", "Segmentation:decoder"]
     tree = {
         "Predictor": {
+            "manual_seed": 7,
             "Model": {
                 "classpath": "Prompted:PromptedNet",
                 "graphs": graphs,
@@ -2882,7 +2889,7 @@ def test_a_model_naming_its_sub_networks_compiles_them_as_its_forward_calls_them
         }
     }
     config.write_text(json.dumps(tree))
-    from Prompted import PromptedNet
+    from Prompted import SEEDS, PromptedNet
 
     checkpoint = tmp_path / "model.pt"
     torch.save({"Model": PromptedNet().network_states()}, checkpoint)
@@ -2906,7 +2913,8 @@ def test_a_model_naming_its_sub_networks_compiles_them_as_its_forward_calls_them
     manifest = step["manifest"]
     # The class is built with the arguments konfai binds it with, its default among them, training's left out.
     forward = {"class": "Prompted:PromptedNet", "params": {"threshold": 0.0}, "graphs": named, "fill": 0.0}
-    assert manifest["forward"] == forward
+    assert manifest["forward"] == forward | {"manual_seed": 7}
+    assert set(SEEDS) == {drawn_seed(7, "CASE_000")}
     # KonfAI Edge reads the config with one network of the model: the sub-networks' files by the module path the
     # forward calls them by, its class; the arguments and the fill are the config's.
     (network,) = json.loads((out.parent / "networks.json").read_text())["networks"]

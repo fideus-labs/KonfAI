@@ -52,7 +52,9 @@ from konfai.utils.runtime import (
     DistributedObject,
     NullSummaryWriter,
     description,
+    drawn_seed,
 )
+from konfai.utils.runtime.distributed import CASE_SEED
 
 #: Batches between two refreshes of the progress bar's status, an NVML query plus two psutil calls.
 _DESCRIPTION_EVERY = 10
@@ -82,6 +84,13 @@ def _copied(batch_sample: BatchSample) -> BatchSample:
 
 def _patches(batch_sample: BatchSample) -> int:
     return next(iter(batch_sample.values())).tensor.shape[0]
+
+
+def _by_case(batch_sample: BatchSample) -> list[BatchSample]:
+    """The batch cut where its patches pass from one case to the next."""
+    cases = [int(index) for index in next(iter(batch_sample.values())).x]
+    cuts = [at for at in range(1, len(cases)) if cases[at] != cases[at - 1]]
+    return [slice_batch(batch_sample, start, stop) for start, stop in zip([0, *cuts], [*cuts, len(cases)], strict=True)]
 
 
 def _host_cap(batch_sample: BatchSample) -> int:
@@ -115,6 +124,12 @@ class _Predictor:
         batch_cap (int | None): The largest batch a measured one may take, after one ran out of memory.
         device (int | None): The CUDA device the model runs on, ``None`` off CUDA: a configured batch is
             weighed beside the resident ensemble members on this device.
+        manual_seed (int): The run's seed, which a forward running one case draws that case's seed from
+            (:func:`konfai.utils.runtime.case_seed`).
+        case_names (dict[str, str] | None): The case each of the run's names stands for, where the run stages
+            cases under names of its own (a session's): the case's seed is drawn from the case's.
+        one_case (bool): Each forward runs one case's patches, a batch cut where it passes from one case to the
+            next: a forward of the app's own (``Model.graphs``) runs a case, as KonfAI Edge runs it.
     """
 
     def __init__(
@@ -131,8 +146,14 @@ class _Predictor:
         measure_batch_on: int | None = None,
         batch_cap: int | None = None,
         device: int | None = None,
+        manual_seed: int = 0,
+        case_names: dict[str, str] | None = None,
+        one_case: bool = False,
     ) -> None:
         self.world_size = world_size
+        self.manual_seed = manual_seed
+        self.case_names = case_names or {}
+        self.one_case = one_case
         self.global_rank = global_rank
         self.local_rank = local_rank
 
@@ -266,7 +287,15 @@ class _Predictor:
                         if not patches:
                             progress.update(unreadable)
                             continue
-                        if not pending and patches == self.batch:
+                        if self.one_case:
+                            # One case per forward, cut to the size in force as a merged batch is.
+                            for case in _by_case(batch_sample):
+                                done = 0
+                                while done < _patches(case):
+                                    size = self.batch
+                                    self._step(slice_batch(case, done, done + size))
+                                    done += size
+                        elif not pending and patches == self.batch:
                             self._step(batch_sample)
                         else:
                             # A loader batch is a view of its cases: a merged one holds copies, so the
@@ -316,23 +345,29 @@ class _Predictor:
             self._sizes_run.add(patches)
             if self._on_cuda:
                 torch.cuda.empty_cache()
+        # A forward running one case alone has that case's seed, the forward the logging of a layer runs again too.
+        names = {self.case_names.get(name, name) for name in next(iter(batch_sample.values())).name}
+        seeded = CASE_SEED.set(drawn_seed(self.manual_seed, *names) if len(names) == 1 else None)
         try:
-            with PREDICTION_CLOCK.phase("forward"):
-                outputs = self.model_composite(
-                    batch_sample,
-                    list(self.outputs_dataset.keys()),
-                )
-        except Exception as error:  # a case the network reads by parts, which the loader left unread
-            item = next(iter(batch_sample.values()))
-            index = int(item.x[0])
-            why = self.dataset.set_aside(index, error)
-            if why is None:
-                raise
-            return self._leave_out(index, item.name[0], why)
-        self._on_cuda = any(output.is_cuda for _, _, output in outputs)
-        if device is not None:
-            spent = torch.cuda.max_memory_allocated(device) - before
-        self._predict_log(batch_sample)
+            try:
+                with PREDICTION_CLOCK.phase("forward"):
+                    outputs = self.model_composite(
+                        batch_sample,
+                        list(self.outputs_dataset.keys()),
+                    )
+            except Exception as error:  # a case the network reads by parts, which the loader left unread
+                item = next(iter(batch_sample.values()))
+                index = int(item.x[0])
+                why = self.dataset.set_aside(index, error)
+                if why is None:
+                    raise
+                return self._leave_out(index, item.name[0], why)
+            self._on_cuda = any(output.is_cuda for _, _, output in outputs)
+            if device is not None:
+                spent = torch.cuda.max_memory_allocated(device) - before
+            self._predict_log(batch_sample)
+        finally:
+            CASE_SEED.reset(seeded)
         for name, number_of_channels_per_model, output in outputs:
             output_dataset = self.outputs_dataset[name]
             group = getattr(output_dataset, "group_dest", next(iter(batch_sample)))

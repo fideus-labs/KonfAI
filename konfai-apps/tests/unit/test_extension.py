@@ -12,7 +12,7 @@ DOUBLE = """
 (module
   (memory (export "memory") 1)
   (global $top (mut i32) (i32.const 1024))
-  (func (export "ext_abi") (result i32) (i32.const 2))
+  (func (export "ext_abi") (result i32) (i32.const 1))
   (func (export "ext_buffer") (param $len i32) (result i32)
     (local $at i32)
     (local.set $at (global.get $top))
@@ -95,7 +95,7 @@ LAST = """
   (memory (export "memory") 1)
   (global $top (mut i32) (i32.const 1024))
   (global $from (mut i32) (i32.const 0))
-  (func (export "ext_abi") (result i32) (i32.const 2))
+  (func (export "ext_abi") (result i32) (i32.const 1))
   (func (export "ext_buffer") (param $len i32) (result i32)
     (local $at i32)
     (local.set $at (global.get $top))
@@ -234,9 +234,13 @@ class Last(Fold):
     ("module", "refused"),
     [
         (b"\0asm, and no module", "is no WebAssembly module"),
-        (DOUBLE.replace("(i32.const 2))", "(i32.const 1))", 1), "interface 1"),
-        (DOUBLE.replace("(module", '(module (import "konfai" "missing" (func))', 1), "does not start"),
-        (DOUBLE.replace("(result i32) (i32.const 2))", "(result f32) (f32.const 2.5))", 1), "interface none"),
+        (DOUBLE.replace("(i32.const 1))", "(i32.const 2))", 1), "interface 2"),
+        (
+            DOUBLE.replace("(module", '(module (import "konfai" "missing" (func))', 1),
+            "(?s)does not start.*lends a module konfai.read, konfai.write, konfai.graph, konfai.interactions,"
+            " konfai.draw",
+        ),
+        (DOUBLE.replace("(result i32) (i32.const 1))", "(result f32) (f32.const 2.5))", 1), "interface none"),
     ],
     ids=["no module", "another interface", "an import nothing gives", "an interface no integer names"],
 )
@@ -251,3 +255,47 @@ def test_the_module_is_checked_when_the_configs_name_no_class_of_the_app(tmp_pat
         check_extension(extension, [config])
     extension.write_bytes(wasmtime.wat2wasm(DOUBLE))
     assert check_extension(extension, [config]) == []
+
+
+#: A module holding a forward, whatever its name, that calls its sub-networks, reads the case's interactions and draws
+#: them through what KonfAI Edge lends it.
+FORWARD = DOUBLE.replace(
+    "(module",
+    """(module
+  (import "konfai" "graph" (func (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "konfai" "interactions" (func (param i32 i32 i32 i32) (result i32)))
+  (import "konfai" "draw" (func (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))""",
+    1,
+).replace("(i32.eq (local.get $kind) (i32.const 1))", "(i32.eq (local.get $kind) (i32.const 5))")
+
+
+def test_a_forward_of_the_app_s_own_is_opened_as_one(tmp_path: Path, monkeypatch) -> None:
+    # A model naming its sub-networks (Model.graphs) runs its forward from the extension: the module starts with what
+    # a forward imports, and opens the class as a forward with the arguments the compile hands it (defaults included,
+    # training's left out, the model not built); one holding the class as another kind is refused.
+    import konfai_apps.extension as extension_module
+
+    wasmtime = pytest.importorskip("wasmtime")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    (tmp_path / "Forwarded.py").write_text(
+        "class Net:\n"
+        "    def __init__(self, threshold=0.0, depth=2, outputs_criterions=None):\n"
+        "        raise AssertionError('the check builds no model')\n"
+    )
+    config = tmp_path / "Prediction.yml"
+    config.write_text(
+        "Predictor:\n  Model:\n    classpath: Forwarded:Net\n    graphs: [Session:unet]\n    Net: {threshold: 0.5}\n"
+        "  Dataset:\n    Patch: {patch_size: [0, 0, 0]}\n"
+    )
+    extension = tmp_path / "own.wasm"
+    extension.write_bytes(wasmtime.wat2wasm(FORWARD))
+    opened = []
+    real = extension_module._Opened
+    monkeypatch.setattr(extension_module, "_Opened", lambda *args: (opened.append(args[1:]), real(*args))[1])
+
+    assert check_extension(extension, [config]) == ["Forwarded:Net"]
+    assert (5, "Forwarded:Net", {"threshold": 0.5, "depth": 2, "seed": 0}) in opened
+    extension.write_bytes(wasmtime.wat2wasm(DOUBLE))
+    with pytest.raises(AppMetadataError, match="implements it as another kind: 'Forwarded:Net'"):
+        check_extension(extension, [config])

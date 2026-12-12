@@ -19,12 +19,16 @@ from typing import Any
 from .errors import AppMetadataError
 
 #: The kinds an extension opens a class as, numbered as the extension numbers them.
-PATCH_COMBINE, TRANSFORM, REDUCTION, CRITERION, VOLUME_TRANSFORM = range(5)
+PATCH_COMBINE, TRANSFORM, REDUCTION, CRITERION, VOLUME_TRANSFORM, FORWARD = range(6)
 #: The dtypes a grid's code names, in the order of their codes, as KonfAI Edge lists them.
 _DTYPES = "bool uint8 int8 uint16 int16 uint32 int32 uint64 int64 float16 float32 float64".split()
 #: The interface KonfAI Edge calls a module by (konfai-edge-ext's ``ABI``): a module built against another is
 #: refused there, so here, before a bundle carries it.
-_ABI = 2
+_ABI = 1
+#: What KonfAI Edge lends a forward (konfai-edge-ext's imports past ``read`` and ``write``), with its count of i32
+#: arguments: a sub-network's run, a case's interactions and their drawing. No check runs a forward, so each answers
+#: nothing.
+_FORWARD_IMPORTS = {"graph": 6, "interactions": 4, "draw": 8}
 #: The spatial extents of the volumes compared, the last ones for a case of fewer axes.
 _EXTENTS = (3, 4, 5)
 #: The instructions one opened class may run on those volumes, its module's start included: a class that never
@@ -57,11 +61,16 @@ class _Opened:
         read, write = wasmtime.FuncType([word] * 5, [word]), wasmtime.FuncType([word] * 4, [word])
         linker.define_func("konfai", "read", read, self._read, access_caller=True)
         linker.define_func("konfai", "write", write, self._write, access_caller=True)
+        for imported, count in _FORWARD_IMPORTS.items():
+            linker.define_func("konfai", imported, wasmtime.FuncType([word] * count, [word]), lambda *_: 0)
         self.name = name
         try:
             self.exports: Any = linker.instantiate(self.store, module).exports(self.store)
         except (wasmtime.Trap, wasmtime.WasmtimeError) as trap:  # its start traps, or it imports what nothing gives
-            raise AppMetadataError(f"The extension {extension.name} does not start: {trap}") from trap
+            lent = ", ".join(f"konfai.{name}" for name in ("read", "write", *_FORWARD_IMPORTS))
+            raise AppMetadataError(
+                f"The extension {extension.name} does not start: {trap}", f"KonfAI Edge lends a module {lent}."
+            ) from trap
         # The interface is an `() -> i32` it answers: no other function's value read as one.
         abi = self.exports.get("ext_abi")
         signature = abi.type(self.store) if isinstance(abi, wasmtime.Func) else None
@@ -183,10 +192,9 @@ def own_classes(config: Any) -> Iterator[tuple[str, dict[str, Any]]]:
         yield from own_classes(value)
 
 
-def _built(classpath: str, given: dict[str, Any], kinds: tuple[type, ...]) -> tuple[Any, dict[str, Any]] | None:
-    """The class a classpath names, built with the keys of ``given`` its constructor takes, and every argument it
-    was built with, defaults included: what the compiler hands the extension. ``None`` for a class of no kind an
-    extension implements (the model), or for no class at all."""
+def _bound(classpath: str, given: dict[str, Any]) -> tuple[Any, inspect.BoundArguments, dict[str, Any]] | None:
+    """The class a classpath names, its constructor's arguments bound from the keys of ``given`` it takes, and every
+    argument it is bound with, defaults included: what the compiler hands the extension. ``None`` for no class."""
     from konfai.portable import clean
     from konfai.utils.errors import ConfigError
     from konfai.utils.utils import get_module
@@ -199,13 +207,22 @@ def _built(classpath: str, given: dict[str, Any], kinds: tuple[type, ...]) -> tu
         raise AppMetadataError(f"'{classpath}' does not import, so the extension is not checked: {error}") from error
     except (ConfigError, AttributeError, TypeError, ValueError):  # a path, a format, a module's output: no class
         return None
-    if not (isinstance(cls, type) and issubclass(cls, kinds)):
-        return None
     bound = signature.bind_partial(**{key: clean(value) for key, value in given.items() if key in signature.parameters})
     bound.apply_defaults()
     # A `*args` or `**options` is no parameter konfai binds: it takes nothing, and the extension is handed none.
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     named = {key: value for key, value in bound.arguments.items() if signature.parameters[key].kind not in variadic}
+    return cls, bound, named
+
+
+def _built(classpath: str, given: dict[str, Any], kinds: tuple[type, ...]) -> tuple[Any, dict[str, Any]] | None:
+    """The class a classpath names, built with the keys of ``given`` its constructor takes, and every argument it
+    was built with (:func:`_bound`). ``None`` for a class of no kind an extension implements (the model), or for no
+    class at all."""
+    found = _bound(classpath, given)
+    if found is None or not (isinstance(found[0], type) and issubclass(found[0], kinds)):
+        return None
+    cls, bound, named = found
     return cls(*bound.args, **bound.kwargs), named
 
 
@@ -516,7 +533,8 @@ def check_extension(
     """Run every class of the app's own that ``configs`` name, in Python and from ``extension``, on the same random
     voxels: a transform and its inverse, a reduction, a ``patch_combine`` and a criterion. Returns the classpaths
     checked. A test-time draw is opened and not compared: the extension draws from the seed its step carries,
-    where konfai draws from torch's generator. ``runs``, the classes a compiled program runs by the extension
+    where konfai draws from torch's generator. So is a model whose forward is the app's own (``Model.graphs``):
+    its sub-networks are graphs the program carries. ``runs``, the classes a compiled program runs by the extension
     (:func:`classes_run`), leaves out those it folds into a graph.
 
     Raises ``AppMetadataError`` when the extension is no module KonfAI Edge calls, whatever class the configs name,
@@ -528,7 +546,7 @@ def check_extension(
     from konfai.data.reduction import Reduction
     from konfai.data.transform import Transform
     from konfai.metric.measure import Criterion
-    from konfai.portable import clean, inference_patch
+    from konfai.portable import TRAINING_ARGUMENTS, clean, inference_patch, model_block
 
     checks = {
         Fold: _check_fold,
@@ -549,6 +567,14 @@ def check_extension(
         root = next(iter(loaded or {}), "")
         rank = len(inference_patch(loaded, root).get("patch_size") or []) if isinstance(loaded, dict) else 0
         shape = _EXTENTS[-(rank or 3) :]
+        if isinstance(loaded, dict) and clean(((loaded.get(root) or {}).get("Model") or {}).get("graphs")):
+            # Opened with the arguments the compile hands it, defaults included and training's left out, and the seed
+            # the runtime adds; the model is not built.
+            name, params = model_block(loaded, root)
+            if (found := _bound(name, params)) is not None:
+                params = {key: value for key, value in found[2].items() if key not in TRAINING_ARGUMENTS}
+            _Opened(extension, FORWARD, name, params | {"seed": 0})
+            checked[name, json.dumps(params, sort_keys=True, default=str)] = None
         for name, given in own_classes(loaded):
             if (built := _built(name, given, tuple(checks))) is None:
                 continue

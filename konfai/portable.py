@@ -3426,8 +3426,10 @@ def export_checkpoints(
             )
             # The output the forward writes a box of, allocated at that value on the grid it is handed (box_fill).
             fill = clean(output_spec(config, root, output).get("box_fill"))
-            params = _model_block(config, root)[1]
-            forward = {"class": classpath, "params": params, "graphs": files} | (
+            params = model_block(config, root)[1]
+            # The run's seed, which the runtime draws each case's from and hands the forward (konfai's case_seed).
+            seed = int(clean(config[root].get("manual_seed")) or 0)
+            forward = {"class": classpath, "params": params, "graphs": files, "manual_seed": seed} | (
                 {} if fill is None else {"fill": float(fill)}
             )
             manifest |= {"konfai_edge_manifest": FORWARD_VERSION, "forward": forward}
@@ -3912,7 +3914,7 @@ def _publishing() -> Iterator[tuple[list[dict[str, Any]], dict[str, dict[str, An
         _published.reset(token)
 
 
-def _model_block(config: dict[str, Any], root: str) -> tuple[str, dict[str, Any]]:
+def model_block(config: dict[str, Any], root: str) -> tuple[str, dict[str, Any]]:
     """The model's classpath and its block as ``config`` binds it, without what training alone reads: the arguments
     konfai builds the model's class with."""
     from konfai.network.network import ModelLoader
@@ -3942,7 +3944,7 @@ def networks_of(
     graphs are each checkpoint's own; the arguments the model's class defaults to, and those each published stage's
     class does (``declared``); and the ``published`` steps a compile made by running the app's code (a nested app's
     model among them)."""
-    classpath, block = _model_block(config, root)
+    classpath, block = model_block(config, root)
     inputs = input_groups(config, root)
     # The graph an app's own Fold enters a mean of models by is published with the Fold (`compile_output`), and those
     # models end on their head; a model of no checkpoint enters the Fold itself, which its export froze.

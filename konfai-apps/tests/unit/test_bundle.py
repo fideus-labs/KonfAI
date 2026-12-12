@@ -1190,7 +1190,7 @@ def test_bundle_cli_maps_support_files_and_drops_local_packages_from_the_require
 
 
 #: The least module KonfAI Edge opens: it starts and calls the interface KonfAI Edge calls.
-_MODULE = '(module (memory (export "memory") 1) (func (export "ext_abi") (result i32) (i32.const 2)))'
+_MODULE = '(module (memory (export "memory") 1) (func (export "ext_abi") (result i32) (i32.const 1)))'
 
 
 def _cli(root, **more):

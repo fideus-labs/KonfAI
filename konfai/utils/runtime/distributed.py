@@ -20,6 +20,7 @@
 
 import ctypes
 import gc
+import hashlib
 import inspect
 import multiprocessing.util
 import os
@@ -35,6 +36,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -160,6 +162,36 @@ def seed_all(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+
+
+def drawn_seed(*key: object) -> int:
+    """The seed of ``key``: ``blake2b`` of its parts joined by ``|``, 4 bytes read big-endian. Not ``hash()``:
+    string hashing is salted per process."""
+    digest = hashlib.blake2b("|".join(str(part) for part in key).encode(), digest_size=4).digest()
+    return int.from_bytes(digest, "big")
+
+
+#: The seed of the case a prediction's forward runs on (:func:`case_seed`), while it runs one case alone.
+CASE_SEED: ContextVar[int | None] = ContextVar("case_seed", default=None)
+
+
+def case_seed() -> int:
+    """The seed of the case a prediction's forward runs on, ``drawn_seed(manual_seed, case)`` (``manual_seed`` 0
+    when the run sets none): what a model's forward of the app's own seeds its random draws from, so a run replays
+    them, and KonfAI Edge, which hands an extension's forward the same seed as its ``seed`` parameter, draws the
+    same.
+
+    Raises:
+        KonfAIError: outside a prediction's forward, or in a forward running several cases at once."""
+    seed = CASE_SEED.get()
+    if seed is None:
+        raise KonfAIError(
+            "Case seed",
+            "Only a prediction's forward running one case has a case seed.",
+            "A forward drawing from its case's seed runs one case at a time: name the sub-networks it calls under"
+            " Model.graphs, as an app's own forward does, or set the Dataset's batch_size to 1.",
+        )
+    return seed
 
 
 def cudnn_flags(manual_seed: int | None, benchmark: bool) -> tuple[bool, bool]:

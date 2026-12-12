@@ -1116,6 +1116,7 @@ class PredictionSession:
             self._workflow = workflow
         else:
             self._workflow.renew()
+        self._workflow.case_names = named  # a forward's case seed is the case's, not the run's name for it
         outputs = list(self._workflow.outputs_dataset.values())
         for output in outputs:
             drop(output.filename)

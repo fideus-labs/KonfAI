@@ -21,7 +21,9 @@ from konfai.utils import State as State
 from konfai.utils.runtime.distributed import DistributedObject as DistributedObject
 from konfai.utils.runtime.distributed import apply_cpu_thread_budget as apply_cpu_thread_budget
 from konfai.utils.runtime.distributed import bound_allocator_growth as bound_allocator_growth
+from konfai.utils.runtime.distributed import case_seed as case_seed
 from konfai.utils.runtime.distributed import cleanup as cleanup
+from konfai.utils.runtime.distributed import drawn_seed as drawn_seed
 from konfai.utils.runtime.distributed import execute_distributed_object as execute_distributed_object
 from konfai.utils.runtime.distributed import find_free_port as find_free_port
 from konfai.utils.runtime.distributed import map_over_rank_pool as map_over_rank_pool
@@ -76,6 +78,7 @@ __all__ = [
     "TensorBoard",
     "apply_cpu_thread_budget",
     "bound_allocator_growth",
+    "case_seed",
     "check_weights",
     "checkpoint_source",
     "cleanup",
@@ -83,6 +86,7 @@ __all__ = [
     "configure_workflow_environment",
     "confirm_overwrite_or_raise",
     "description",
+    "drawn_seed",
     "execute_distributed_object",
     "expandable_cuda_segments",
     "find_free_port",

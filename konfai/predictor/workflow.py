@@ -108,6 +108,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             raise ConfigError("Predictor requires KONFAI_CONFIG_MODE='Done' before initialization.")
         super().__init__(train_name)
         self.manual_seed = manual_seed
+        #: The case each name of the next run stands for, where a session stages its cases under names of its own.
+        self.case_names: dict[str, str] = {}
         self.dataset = dataset
         self._capture_vram_patch_template(dataset.patch)
         #: The voxel budget every case is coarsened to in ``mode: resample``, None while none is.
@@ -393,6 +395,9 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 measure_batch_on,
                 batch_cap,
                 device,
+                self.manual_seed or 0,
+                self.case_names,
+                one_case=bool(self._model_loader.graphs),
             )
             try:
                 with predictor:
