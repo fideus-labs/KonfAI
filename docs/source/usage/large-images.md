@@ -8,7 +8,7 @@ This guide explains storage choices, memory settings and stages that require a w
 ```
 
 A real read from AIND ExaSPIM specimen `822175` (CC BY 4.0): one coarse plane to find the field of view,
-then one 512² region at full resolution and the same region of the mask. 0.50 MiB is read out of 1.98 GiB.
+then one 512² region at full resolution and the same region of the mask. The 512² window is 0.50 MiB of the 1.98 GiB source.
 
 ## A dataset that streams
 
@@ -94,10 +94,10 @@ a whole volume and `OutputLayerDataset` require additional case-sized memory.
 <figure class="kf-diagram">
   <ol class="kf-flow" style="--n: 5" aria-label="One patch, from the file to the result">
     <li class="kf-over" style="grid-column: 1 / 4">per patch</li>
-    <li class="kf-over kf-h-steel" style="grid-column: 4 / 6">per slab</li>
     <li class="kf-step"><span>Read</span><b>One region</b><small>only what the patch needs, from the file</small></li>
     <li class="kf-step"><span>Transform</span><b>The chain</b><small>runs on the region</small></li>
     <li class="kf-step kf-h-violet"><span>Infer</span><b>The model</b><small>one patch at a time</small></li>
+    <li class="kf-over kf-h-steel" style="grid-column: 4 / 6">per slab</li>
     <li class="kf-step kf-h-steel"><span>Blend</span><b>Accumulate</b><small>overlaps blended</small></li>
     <li class="kf-step kf-h-steel"><span>Write</span><b>Slab by slab</b><small>as each one completes</small></li>
   </ol>

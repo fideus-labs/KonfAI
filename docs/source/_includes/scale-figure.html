@@ -1,15 +1,17 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- The scale figure of usage/large-images.md and examples/visual-gallery.md; docs/scripts/generate_scale_gallery.py writes its panels. -->
 <figure class="kf-diagram kf-scale">
   <ul class="kf-chips" aria-label="The store">
     <li>449 × 1331 × 1775</li><li>1.06 billion voxels</li><li>chunks 256³</li><li>2 pyramid levels</li>
   </ul>
   <ol class="kf-flow" style="--n: 3" aria-label="What KonfAI reads from the store">
-    <li class="kf-step"><span>1 · Overview</span><b>One coarse slice</b><img src="../_static/gallery/scale-overview.webp" alt="Level 1 of the ExaSPIM store, slice 56: the whole brain, with the region about to be read boxed in cyan." width="443" height="332" loading="lazy" decoding="async"><small>Level 1, z = 56 of 111: where to read</small></li>
-    <li class="kf-step"><span>2 · Region</span><b>512² at full resolution</b><img src="../_static/gallery/scale-region.webp" alt="The 512 by 512 region at level 0, slice 224, with the chunk boundaries it crosses drawn in cyan." width="512" height="512" loading="lazy" decoding="async"><small>Level 0, z = 224; chunk boundaries in cyan</small></li>
-    <li class="kf-step kf-h-teal"><span>3 · Mask</span><b>The same window</b><img src="../_static/gallery/scale-mask.webp" alt="The same region with its mask tinted over it." width="512" height="512" loading="lazy" decoding="async"><small>same geometry, ready for the chain</small></li>
+    <li class="kf-step"><span>1 · Overview</span><b>One coarse slice</b><a href="../_static/gallery/scale-overview.webp"><img src="../_static/gallery/scale-overview.webp" alt="Level 1 of the ExaSPIM store, slice 56: the whole brain, with the region about to be read boxed in cyan." width="443" height="332" loading="lazy" decoding="async"></a><small>Level 1, z = 56 of 111: where to read</small></li>
+    <li class="kf-step"><span>2 · Region</span><b>512² at full resolution</b><a href="../_static/gallery/scale-region.webp"><img src="../_static/gallery/scale-region.webp" alt="The 512 by 512 region at level 0, slice 224, with the chunk boundaries it crosses drawn in cyan." width="512" height="512" loading="lazy" decoding="async"></a><small>Level 0, z = 224; chunk boundaries in cyan</small></li>
+    <li class="kf-step kf-h-teal"><span>3 · Mask</span><b>The same window</b><a href="../_static/gallery/scale-mask.webp"><img src="../_static/gallery/scale-mask.webp" alt="The same region with its mask tinted over it." width="512" height="512" loading="lazy" decoding="async"></a><small>same geometry, ready for the chain</small></li>
   </ol>
   <dl class="kf-stats">
     <div><dt>Full source</dt><dd>1.98 GiB</dd></div>
-    <div><dt>Read</dt><dd>0.50 MiB</dd></div>
+    <div><dt>512² window</dt><dd>0.50 MiB</dd></div>
     <div><dt>Then</dt><dd>transform → batch → GPU</dd></div>
   </dl>
 </figure>

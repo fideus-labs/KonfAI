@@ -32,9 +32,11 @@ Choose ranges and probabilities for your own data and task.
 
 The source is a real two-level ExaSPIM OME-Zarr store from AIND specimen
 `822175` (CC BY 4.0). KonfAI reads its metadata, one coarse plane, one 512²
-native window, and the matching mask window. See
-{doc}`../usage/large-images` for the execution rules and exact reproduction
-command; the <a href="../_static/apps/ASSET_PROVENANCE.md">provenance manifest</a>
+native window, and the matching mask window. With the case stored as
+`<root>/822175/Volume.ome.zarr` and `Mask.ome.zarr`,
+`python docs/scripts/generate_scale_gallery.py --root <root> --output <folder>`
+writes the three panels and prints these numbers. {doc}`../usage/large-images`
+gives the execution rules; the <a href="../_static/apps/ASSET_PROVENANCE.md">provenance manifest</a>
 records the public source and hashes.
 
 (gallery-transforms)=

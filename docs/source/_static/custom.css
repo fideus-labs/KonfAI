@@ -815,7 +815,7 @@ article.yue:has(.kf-gallery-marker) .kf-example-grid li {
     background: var(--kf-bg);
 }
 
-.kf-step:has(+ .kf-step)::after {
+.kf-step:has(~ .kf-step)::after {
     content: "";
     position: absolute;
     top: -19px;
@@ -913,6 +913,8 @@ article.yue:has(.kf-gallery-marker) .kf-example-grid li {
     font: 0.74rem / 1.5 var(--k-mono);
 }
 
+.yue .kf-step > a { display: block; border: 0; }
+.yue .kf-step > a:focus-visible { outline: 2px solid var(--kf-fill); outline-offset: 2px; }
 .yue .kf-step img {
     display: block;
     width: 100%;
@@ -1054,13 +1056,14 @@ article.yue:has(.kf-gallery-marker) .kf-example-grid li {
     font: 600 0.82rem / 1.3 var(--k-mono);
 }
 
-/* narrow: the rail turns vertical, one step per row, as on the site; the brackets go, the return becomes a note */
+/* narrow: the rail turns vertical, one step per row, as on the site; a bracket becomes a heading, the return a note */
 @media (max-width: 720px) {
     .yue .kf-flow { grid-template-columns: minmax(0, 1fr); row-gap: 12px; padding-left: 34px; }
     .yue .kf-step { grid-row: auto; margin: 0; }
     .kf-step::before { top: 18px; left: -29px; }
-    .kf-step:has(+ .kf-step)::after { top: 30px; left: -24px; width: 2px; height: 100%; }
-    .kf-over { display: none; }
+    .kf-step:has(~ .kf-step)::after { top: 30px; left: -24px; width: 2px; height: 100%; }
+    .kf-over { grid-row: auto; grid-column: 1 !important; margin-top: 6px; padding: 0; text-align: left; }
+    .kf-over::after { display: none; }
     .kf-back { grid-row: auto; grid-column: 1 !important; height: auto; margin: 0; border: 0; }
     .kf-back::before { display: none; }
     .kf-back > span { position: static; translate: none; white-space: normal; }
