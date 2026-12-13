@@ -30,7 +30,7 @@ import math
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager
 from importlib import import_module
 from pathlib import Path
@@ -1132,6 +1132,427 @@ def export_layers(
         measured, (example, stats), path, ["x", "stats"], layers, opset, True, multiples=multiples, relative=True
     )
     return steps[:held], multiples
+
+
+class _Reach:
+    """What a tensor's index along one of its axes reads of ``x``'s spatial axis ``axis``: index ``period * t + r``
+    reads ``x`` within ``[step * t + lo[r], step * t + hi[r]]``, nothing where ``lo[r] > hi[r]``."""
+
+    def __init__(self, axis: int, period: int, step: int, lo: list[float], hi: list[float]) -> None:
+        self.axis, self.period, self.step, self.lo, self.hi = axis, period, step, lo, hi
+
+    def at(self, u: int) -> tuple[float, float]:
+        t, r = divmod(u, self.period)
+        return self.step * t + self.lo[r], self.step * t + self.hi[r]
+
+    def through(self, reads: Callable[[int], list[int]], outputs: int, inputs: int) -> _Reach:
+        """The reach of an operator's output whose index ``o`` reads the indices ``reads(o)`` of this tensor,
+        ``outputs`` indices further reading ``inputs`` further."""
+        period = outputs * self.period // math.gcd(inputs, self.period)
+        spans = [[self.at(u) for u in reads(r)] for r in range(period)]
+        lo = [min((low for low, _ in span), default=math.inf) for span in spans]
+        hi = [max((high for _, high in span), default=-math.inf) for span in spans]
+        return _Reach(self.axis, period, self.step * math.lcm(inputs, self.period) // self.period, lo, hi)
+
+    def window(self, kernel: int, stride: int, pad: int, dilation: int) -> _Reach:
+        """Through a convolution or a pooling: ``o`` reads ``stride * o - pad + j * dilation``, ``j < kernel``."""
+        return self.through(lambda o: [stride * o - pad + j * dilation for j in range(kernel)], 1, stride)
+
+    def transposed(self, kernel: int, stride: int, pad: int, dilation: int) -> _Reach:
+        """Through a transposed convolution: ``i`` writes ``stride * i - pad + j * dilation``, ``j < kernel``."""
+        taps = [pad - j * dilation for j in range(kernel)]
+        return self.through(lambda o: [(o + tap) // stride for tap in taps if (o + tap) % stride == 0], stride, 1)
+
+    def union(self, other: _Reach) -> _Reach | None:
+        """Both reaches at once, None when they read two axes of ``x`` or move at two strides."""
+        if self.axis != other.axis or self.step * other.period != other.step * self.period:
+            return None
+        period = math.lcm(self.period, other.period)
+        spans = [(self.at(r), other.at(r)) for r in range(period)]
+        lo, hi = [min(a[0], b[0]) for a, b in spans], [max(a[1], b[1]) for a, b in spans]
+        return _Reach(self.axis, period, self.step * period // self.period, lo, hi)
+
+    def field(self) -> int:
+        """``2 h + 1``, ``h`` the farthest an index ``o`` reads from its place in ``x``, ``o * step / period``."""
+        reach = [
+            max(self.step * r - self.period * lo, self.period * hi - self.step * r)
+            for r, (lo, hi) in enumerate(zip(self.lo, self.hi, strict=True))
+            if lo <= hi
+        ]
+        return int(2 * -(-max(reach, default=0) // self.period) + 1)
+
+
+_WHOLE = "whole"  # a tensor each of whose values reads the whole of x
+_POINTWISE = {
+    "Abs", "Add", "BatchNormalization", "Cast", "Ceil", "Clip", "Div", "Dropout", "Elu", "Equal", "Erf", "Exp",
+    "Expand", "Floor", "Greater", "Identity", "InstanceNormalization", "LeakyRelu", "Less", "Log", "Max", "Min",
+    "Mul", "Neg", "Not", "Pow", "PRelu", "Reciprocal", "Relu", "Round", "Selu", "Sigmoid", "Sign", "Softplus",
+    "Sqrt", "Sub", "Tanh", "Where",
+}  # fmt: skip
+_BROADCASTING = {
+    "Add", "Div", "Equal", "Expand", "Greater", "Less", "Max", "Min", "Mul", "Pow", "PRelu", "Sub", "Where",
+}  # fmt: skip
+
+
+def receptive_fields(
+    model: Any, shape: Sequence[int] | None = None, handed: Collection[str] = ()
+) -> dict[str, list[int] | None]:
+    """The receptive field of each output of ``model`` (an ONNX graph, or its path) on its input ``x``
+    ``[N, C, *spatial]``, followed through the graph's kernels, strides, pads, crops and resamplings: per spatial axis
+    ``2 h + 1``, ``h`` the farthest a value at index ``o`` of a layer at stride ``S`` reads from ``o * S``, over every
+    phase of its upsamplings. A consumer computing a layer on a block of ``x`` reads ``h`` voxels around it. An
+    ``InstanceNormalization`` counts as pointwise: its statistics are the consumer's, measured on the whole case (the
+    graph's norms). A tensor ``handed`` names, which the consumer measures on the whole case and hands the graph as it
+    does those statistics (a mean over the case), reads nothing of ``x``. The field is that of a value away from
+    ``x``'s borders: a block reaching a border is padded there by the graph as the case is. None: the output reads the
+    whole of ``x`` (a reduction over a spatial axis, attention, a value of one voxel broadcast along the axis it reads,
+    a subgraph reading it), or goes through an operator this does not follow. A crop or a pad computed from ``x``'s
+    shape is evaluated on a zero ``x`` of ``shape``; without one, what follows it is None. Extents are shape
+    inference's, with ``x`` of ``shape`` when given. One it gives neither as a number nor as one of ``x``'s names may
+    follow ``x``'s values (a NonZero's count), so a Shape of it reads them. A broadcast's operand it leaves open is
+    measured on a zero ``x`` of ``shape``; without ``shape``, it may be a single voxel, as may a name other than the
+    output's, and the broadcast is None. A single voxel broadcasts unless inference gives the output one: measured,
+    the output's extent may follow another input."""
+    import onnx
+    from onnx import numpy_helper
+
+    proto = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model), load_external_data=False)
+    graph = proto.graph
+    dims = {t.name: list(t.dims) for t in graph.initializer}
+    x = next(v.name for v in graph.input if v.name not in dims)
+    sized = onnx.ModelProto()
+    sized.CopyFrom(proto)
+    source = next(v for v in sized.graph.input if v.name == x)
+    if shape is not None:  # x's extents, for shape inference to give those a broadcast is checked on
+        for dim, extent in zip(source.type.tensor_type.shape.dim, shape, strict=True):
+            dim.dim_value = extent
+    inferred = onnx.shape_inference.infer_shapes(sized, data_prop=True)
+    named = {d.dim_param for d in source.type.tensor_type.shape.dim} - {""}
+
+    def known(d: Any) -> int | str | None:  # a number, or a name of x's: not one inference makes up (unk__0)
+        return d.dim_value if d.HasField("dim_value") else d.dim_param if d.dim_param in named else None
+
+    shapes = {
+        v.name: [known(d) for d in v.type.tensor_type.shape.dim]
+        for v in [*inferred.graph.value_info, *inferred.graph.input, *inferred.graph.output]
+        if v.type.tensor_type.HasField("shape")
+    }
+    values = {
+        t.name: numpy_helper.to_array(t)
+        for t in graph.initializer
+        if math.prod(t.dims) <= 64 and t.data_location != onnx.TensorProto.EXTERNAL
+    }
+    for node in graph.node:
+        if node.op_type == "Constant":  # value, value_float, value_ints...
+            constant = onnx.helper.get_attribute_value(node.attribute[0])
+            is_tensor = isinstance(constant, onnx.TensorProto)
+            values[node.output[0]] = numpy_helper.to_array(constant) if is_tensor else np.asarray(constant)
+
+    def reach(sources: set[str]) -> set[str]:  # the tensors the values of ``sources`` reach, not their shapes alone
+        reached = set(sources)
+        for node in graph.node:
+            if not _extents_only(node, shapes.get) and reached.intersection(_read(node)):
+                reached.update(set(node.output) - given)
+        return reached
+
+    given = set(handed)
+    valued, others = reach({x}), reach({v.name for v in graph.input if v.name not in dims} - {x} | given)
+    computed = {  # the parameters of x's operators computed from its shape alone (a crop's start)
+        name
+        for node in graph.node
+        if valued.intersection(node.input[:1])
+        for name in node.input[1:]
+        if name and name not in valued and name not in others and name not in values and name not in dims
+    }
+    measured: dict[str, list[int | str | None]] = {}
+    if shape is not None:
+        # A broadcast's operands whose extents inference leaves open, measured on x: an operator sizing its output by
+        # x's values leaves it no field, so those that matter follow x's shape alone. Not one a Shape reads, which
+        # _extents_only judges by inference alone.
+        read_as_shape = {node.input[0] for node in graph.node if node.op_type in ("Shape", "Size")}
+        doubtful = {
+            name
+            for node in graph.node
+            if node.op_type in _BROADCASTING
+            for name in node.input
+            if name and name not in dims and name not in read_as_shape and None in shapes.get(name, [None])
+        }
+        if computed or doubtful:
+            full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
+            found, measured = _evaluated(full, inferred, x, computed, shape, doubtful)
+            values |= found
+    opset = next((o.version for o in proto.opset_import if o.domain in ("", "ai.onnx")), 1)
+    return _fields(graph, x, shapes, measured, dims, values, opset, given)
+
+
+def _extents_only(node: Any, shape: Callable[[str], list[int | str | None] | None]) -> bool:
+    """Whether ``node`` is a Shape or Size of a tensor whose extents shape inference gives, as numbers or names: it
+    reads those alone."""
+    extents = shape(node.input[0]) if node.op_type in ("Shape", "Size") else None
+    return extents is not None and None not in extents
+
+
+def _read(node: Any) -> list[str]:
+    """``node``'s inputs, then the names its subgraphs (an ``If``'s branches, a ``Loop``'s body) read."""
+    bodies = (body for a in node.attribute for body in (a.g, *a.graphs))
+    return [*node.input, *(name for body in bodies for inner in body.node for name in _read(inner))]
+
+
+def _fields(
+    graph: Any,
+    x: str,
+    shapes: dict[str, list[int | str | None]],
+    measured: dict[str, list[int | str | None]],
+    dims: dict[str, list[int]],
+    values: dict[str, np.ndarray],
+    opset: int,
+    handed: set[str],
+) -> dict[str, list[int] | None]:
+    """:func:`receptive_fields` with the parameters ``values`` holds."""
+    rank = len(shapes[x])
+    state: dict[str, Any] = {x: [None, None, *(_Reach(axis, 1, 1, [0], [0]) for axis in range(2, rank))]}
+    for node in graph.node:
+        read = [state.get(name) for name in _read(node)]
+        if any(s is not None for s in read):  # a subgraph reading x is followed no further
+            out = (
+                _WHOLE
+                if len(read) > len(node.input)
+                else _reached(node, read, values.get, shapes.get, measured.get, dims, opset)
+            )
+            state.update(dict.fromkeys(set(node.output) - handed, out))
+    fields: dict[str, list[int] | None] = {}
+    for output in graph.output:
+        s = state.get(output.name)
+        reaches = {r.axis: r for r in s if r is not None} if isinstance(s, list) else {}
+        if not isinstance(s, list) or len(reaches) < sum(r is not None for r in s):  # two axes along one of x's
+            fields[output.name] = None
+            continue
+        fields[output.name] = [reaches[a].field() if a in reaches else 1 for a in range(2, rank)]
+    return fields
+
+
+def _evaluated(
+    model: Any, inferred: Any, x: str, names: set[str], shape: Sequence[int], extents: set[str]
+) -> tuple[dict[str, np.ndarray], dict[str, list[int | str | None]]]:
+    """The values of ``names`` and the extents of ``extents`` with ``x`` a zero tensor of ``shape``, the graph's other
+    inputs zero."""
+    import onnxruntime as ort
+    from onnx import TensorProto, helper
+
+    typed = {v.name: v for v in inferred.graph.value_info}
+    known, measured = sorted(name for name in names if name in typed), sorted(extents)
+    if not known and not measured:  # nothing shape inference could type: what follows stays None
+        return {}, {}
+    probe = type(model)()
+    probe.CopyFrom(model)
+    del probe.graph.output[:]
+    probe.graph.output.extend(typed[name] for name in known)
+    # a Shape of each, not the tensor: one map at a time is held, not all of them
+    probe.graph.node.extend(helper.make_node("Shape", [name], [f"{name}:extents"]) for name in measured)
+    probe.graph.output.extend(helper.make_tensor_value_info(f"{n}:extents", TensorProto.INT64, None) for n in measured)
+    initializers = {t.name for t in model.graph.initializer}
+    feeds = {
+        v.name: np.zeros(
+            list(shape) if v.name == x else [d.dim_value for d in v.type.tensor_type.shape.dim],
+            dtype=helper.tensor_dtype_to_np_dtype(v.type.tensor_type.elem_type),
+        )
+        for v in model.graph.input
+        if v.name not in initializers
+    }
+    try:
+        session = ort.InferenceSession(probe.SerializeToString(), providers=["CPUExecutionProvider"])
+        run = session.run([*known, *(f"{name}:extents" for name in measured)], feeds)
+    except Exception:  # a graph onnxruntime cannot run on that x (an operator it lacks): all of it stays open
+        return {}, {}
+    return dict(zip(known, run[: len(known)], strict=True)), {
+        n: e.tolist() for n, e in zip(measured, run[len(known) :], strict=True)
+    }
+
+
+def _reached(
+    node: Any,
+    ins: list[Any],
+    value: Callable[[str], np.ndarray | None],
+    shape: Callable[[str], list[int | str | None] | None],
+    measured: Callable[[str], list[int | str | None] | None],
+    dims: dict[str, list[int]],
+    opset: int,
+) -> Any:
+    """What each axis of ``node``'s outputs reads of ``x``, from what its inputs ``ins`` read (None: an input that
+    reads none of it), ``shape`` a tensor's extents as far as shape inference gives them, ``measured`` those of a
+    broadcast's operands it leaves open, on ``x`` of the consumer's shape."""
+    from onnx import helper
+
+    op, attrs = node.op_type, {a.name: helper.get_attribute_value(a) for a in node.attribute}
+    live = [s for s in ins if s is not None]
+    if _extents_only(node, shape):  # x's extent, not its values
+        return None
+    if any(s == _WHOLE for s in live):
+        return _WHOLE
+
+    def given(at: int, default: Any = None) -> list[Any] | None:
+        if len(node.input) <= at or not node.input[at]:
+            return default
+        found = value(node.input[at])
+        return None if found is None else np.atleast_1d(found).tolist()
+
+    def pointwise() -> Any:
+        extents = shape(node.output[0])
+        if extents is None and op in _BROADCASTING:  # its rank, the largest operand's, may be one reading no x
+            return _WHOLE
+        width = len(extents) if extents is not None else max(len(s) for s in live)
+        out: list[Any] = [None] * width
+        for name, s in zip(node.input, ins, strict=False):
+            if s is None:
+                continue
+            if len(s) > width:
+                return _WHOLE
+            # an operand carrying a field follows x's shape alone, so its measured extents hold; not the output's,
+            # which another operand may set (to 1 on the zero run)
+            known = measured(name) or shape(name) or [None] * len(s)
+            for at, (reach, extent) in enumerate(zip(s, known, strict=True), width - len(s)):
+                if reach is not None:
+                    output = None if extents is None else extents[at]
+                    # one place broadcast to every index: an extent of 1, or in a broadcast one shape inference gives
+                    # neither as a number nor as the output's name
+                    unsure = extent is None or (isinstance(extent, str) and extent != output)
+                    if (extent == 1 or (unsure and op in _BROADCASTING)) and output != 1:
+                        return _WHOLE
+                    out[at] = reach if out[at] is None else out[at].union(reach)
+                    if out[at] is None:
+                        return _WHOLE
+        return out
+
+    def free(axes: list[int]) -> bool:  # no axis of ``axes`` reads along a spatial axis of x
+        return all(s[axis % len(s)] is None for s in live for axis in axes)
+
+    # the batch's statistics, or a parameter per channel read from x: spread over every voxel of the channel
+    if op in ("BatchNormalization", "InstanceNormalization") and (
+        attrs.get("training_mode") or any(s is not None for s in ins[1:])
+    ):
+        return _WHOLE
+    if op == "Expand" and given(1) is None:  # a size x's values or another input set: one voxel to any extent
+        return _WHOLE
+    if op in _POINTWISE:
+        return pointwise()
+    if op == "LayerNormalization" or (op in ("Softmax", "LogSoftmax") and opset < 13):  # every axis from ``axis`` on
+        axis = attrs.get("axis", -1 if op == "LayerNormalization" else 1) % len(live[0])
+        return pointwise() if free(list(range(axis, len(live[0])))) else _WHOLE
+    # its extents are its data's: one inference leaves open may follow another input
+    if op == "ScatterElements" and ins[0] is None and None in (shape(node.input[0]) or [None]):
+        return _WHOLE
+    if op in ("Softmax", "LogSoftmax", "Split", "ScatterElements", "Concat"):
+        return pointwise() if free([attrs.get("axis", 0 if op in ("Split", "ScatterElements") else -1)]) else _WHOLE
+    x = ins[0]
+    if x is None or any(s is not None for s in ins[1:]):  # x reaches a weight or a parameter of the operator
+        return _WHOLE
+    if op in ("Conv", "ConvTranspose", "MaxPool", "AveragePool"):
+        kernel = attrs.get("kernel_shape") or dims.get(node.input[1], [0, 0])[2:]
+        if not kernel or x[1] is not None or attrs.get("auto_pad", b"NOTSET") != b"NOTSET" or "output_shape" in attrs:
+            return _WHOLE
+        n = len(kernel)
+        strides, pads, dilations = (
+            attrs.get("strides", [1] * n),
+            attrs.get("pads", [0] * 2 * n),
+            attrs.get("dilations", [1] * n),
+        )
+        out = list(x)
+        for i, reach in enumerate(x[2:]):
+            if reach is not None:
+                through = reach.transposed if op == "ConvTranspose" else reach.window
+                out[2 + i] = through(kernel[i], strides[i], pads[i], dilations[i])
+        return out
+    if op == "Transpose":
+        return [x[axis] for axis in attrs.get("perm", range(len(x) - 1, -1, -1))]
+    if op in ("Squeeze", "Unsqueeze"):
+        axes = given(1, attrs.get("axes"))
+        if axes is None:
+            return _WHOLE
+        if op == "Squeeze":
+            axes = [axis % len(x) for axis in axes]
+            return [r for at, r in enumerate(x) if at not in axes] if free(axes) else _WHOLE
+        out = list(x)
+        for axis in sorted(axis % (len(x) + len(axes)) for axis in axes):
+            out.insert(axis, None)
+        return out
+    if op == "Gather":
+        axis = attrs.get("axis", 0) % len(x)
+        indices = value(node.input[1])
+        return (
+            _WHOLE
+            if indices is None or x[axis] is not None
+            else [*x[:axis], *[None] * np.ndim(indices), *x[axis + 1 :]]
+        )
+    if op == "OneHot":
+        axis = attrs.get("axis", -1) % (len(x) + 1)
+        return [*x[:axis], None, *x[axis:]]
+    if op == "ArgMax" or op.startswith("Reduce"):
+        axes = [attrs.get("axis", 0)] if op == "ArgMax" else given(1, attrs.get("axes"))
+        if axes is None or (not axes and not attrs.get("noop_with_empty_axes")) or not free(axes):  # none: all
+            return _WHOLE
+        reduced = {axis % len(x) for axis in axes}
+        return list(x) if attrs.get("keepdims", 1) else [r for at, r in enumerate(x) if at not in reduced]
+    if op == "Pad":
+        pads, axes = given(1, attrs.get("pads")), given(3, list(range(len(x))))
+        if pads is None or axes is None or attrs.get("mode") == b"wrap":  # wrap: a block's border reads its other end
+            return _WHOLE
+        out = list(x)
+        for at, axis in enumerate(axes):
+            if (reach := out[axis % len(x)]) is not None:
+                out[axis % len(x)] = reach.window(1, 1, int(pads[at]), 1)
+            elif pads[at] or pads[at + len(axes)]:
+                return _WHOLE
+        return out
+    if op == "Slice":  # its ends too, which set the extent a broadcast is checked on
+        starts = given(1)
+        axes, steps = given(3, list(range(len(starts or [])))), given(4, [1] * len(starts or []))
+        if starts is None or given(2) is None or axes is None or steps is None:
+            return _WHOLE
+        out = list(x)
+        for start, axis, step in zip(starts, axes, steps, strict=True):
+            if (reach := out[axis % len(x)]) is not None:
+                if start < 0 or step < 1:  # counted from the end, which depends on x's extent
+                    return _WHOLE
+                out[axis % len(x)] = reach.window(1, int(step), -int(start), 1)
+        return out
+    if op == "Resize":
+        return _resized(x, attrs, given(2))
+    return _WHOLE
+
+
+def _resized(x: list[Any], attrs: dict[str, Any], scales: list[float] | None) -> Any:
+    """Through a ``Resize`` by constant ``scales``, nearest or linear, its coordinates half-pixel or asymmetric."""
+    from fractions import Fraction
+
+    mode = attrs.get("mode", b"nearest").decode()
+    transform = attrs.get("coordinate_transformation_mode", b"half_pixel").decode()
+    rounding = attrs.get("nearest_mode", b"round_prefer_floor").decode()
+    if (
+        not scales
+        or (attrs.get("antialias") and min(scales) < 1)  # a filter as wide as the scale shrinks
+        or mode not in ("nearest", "linear")
+        or transform not in ("half_pixel", "pytorch_half_pixel", "asymmetric")
+    ):
+        return _WHOLE
+    half, shift = Fraction(1, 2), Fraction(0 if transform == "asymmetric" else 1, 2)
+    out = list(x)
+    for at, axis in enumerate(attrs.get("axes", range(len(x)))):
+        if (reach := x[axis % len(x)]) is None:
+            continue
+        scale = Fraction(scales[at])  # the float's own value: a ratio of small integers, or phases this does not follow
+        if scale.denominator > 1024:
+            return _WHOLE
+
+        def reads(o: int, scale: Fraction = scale) -> list[int]:
+            place = (o + shift) / scale - shift  # where o falls in the input
+            if mode == "linear":
+                return [math.floor(place)] if place.denominator == 1 else [math.floor(place), math.floor(place) + 1]
+            nearest = {"floor": math.floor(place), "ceil": math.ceil(place)}
+            nearest |= {"round_prefer_floor": math.ceil(place - half), "round_prefer_ceil": math.floor(place + half)}
+            return [nearest[rounding]]
+
+        out[axis % len(x)] = reach.through(reads, scale.numerator, scale.denominator)
+    return out
 
 
 @contextmanager

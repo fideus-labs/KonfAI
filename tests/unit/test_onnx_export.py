@@ -16,7 +16,9 @@
 
 """ONNX export parity (onnxruntime vs torch) across the whole KonfAI YAML catalog."""
 
+import itertools
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -413,10 +415,12 @@ def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_kon
     pytest.importorskip("onnxscript")
     ort = pytest.importorskip("onnxruntime")
     from konfai.data.patching import DatasetPatch
-    from konfai.export import export_layers
+    from konfai.export import export_layers, receptive_fields
 
     model, path = _Planes(extend + 1).eval(), tmp_path / "planes.onnx"
     assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=extend) == ([], [1, 2, 2])
+    # its slices are cut at ends computed from x's shape: evaluated on x of that shape
+    assert receptive_fields(path, shape=[1, 1, 6, 8, 8]) == {"conv": [extend + 1, 3, 3], "down": [extend + 1, 5, 5]}
     x = torch.randn(1, 1, 5, 8, 12)  # another size
     stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
     got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
@@ -460,6 +464,313 @@ def test_features_computed_from_labels_are_held_to_torch_as_features(tmp_path):
 
     torch.manual_seed(0)
     assert export_layers(_Cascade().eval(), tmp_path / "cascade.onnx", torch.randn(1, 1, 16, 16, 16)) == ([], [1, 1, 1])
+
+
+class _Reads(torch.nn.Module):  # a layer reading around it in every way: strides, pools, resamplings, crops, dilations
+    def __init__(self) -> None:
+        super().__init__()
+        self.stem, self.down = torch.nn.Conv2d(1, 3, 3, padding=1), torch.nn.Conv2d(3, 3, 3, stride=(2, 1), padding=1)
+        self.up = torch.nn.ConvTranspose2d(3, 3, (3, 2), stride=2, padding=(1, 0), output_padding=(1, 0))
+        self.mix = torch.nn.Conv2d(6, 2, (5, 3), padding=(2, 1))
+        self.wide = torch.nn.Conv2d(3, 2, 3, padding=2, dilation=2)
+
+    def forward(self, x):
+        stem = torch.nn.functional.leaky_relu(self.stem(x), 0.1)
+        down = torch.nn.functional.leaky_relu(self.down(stem), 0.1)
+        pool = torch.nn.functional.avg_pool2d(down, 2)
+        up = torch.nn.functional.leaky_relu(self.up(pool), 0.1)
+        nearest = torch.nn.functional.interpolate(up, scale_factor=(2, 1), mode="nearest")
+        linear = torch.nn.functional.interpolate(pool, scale_factor=(2, 2), mode="bilinear")
+        half = torch.nn.functional.interpolate(stem, scale_factor=(0.5, 0.5), mode="bilinear")
+        shifted = (
+            torch.nn.functional.pad(down, (-1, 1, 1, -1)).index_select(1, torch.tensor([0, 2])).mean(1, keepdim=True)
+        )
+        mix, wide = self.mix(torch.cat([nearest, stem], 1)), self.wide(up + down)
+        return down, pool, up, nearest, linear, mix, wide, half, shifted, stem[:, :, 1::2]
+
+
+def test_a_layer_s_receptive_field_is_where_its_gradient_reaches(tmp_path):
+    # Each output's field from the graph, against the inputs its values have a gradient on: in float64, on random
+    # weights and no flat activation, at every phase of the upsamplings.
+    pytest.importorskip("onnxscript")
+    from konfai.export import receptive_fields
+
+    torch.manual_seed(0)
+    model, x, path = _Reads().eval(), torch.randn(1, 1, 64, 48), tmp_path / "reads.onnx"
+    names = ["down", "pool", "up", "nearest", "linear", "mix", "wide", "half", "shifted", "strided"]
+    torch.onnx.export(model, (x,), path, dynamo=True, input_names=["x"], output_names=names)
+    fields = receptive_fields(path)
+    x = x.double().requires_grad_()
+    for name, out in zip(names, model.double()(x), strict=True):
+        reach = [0.0, 0.0]
+        for o in itertools.product(*(range(side // 2 - 4, side // 2 + 4) for side in out.shape[2:])):
+            (grad,) = torch.autograd.grad(out[0, :, o[0], o[1]].sum(), x, retain_graph=True)
+            for axis in range(2):
+                read = (grad[0, 0] != 0).any(1 - axis).nonzero().flatten().tolist()
+                place = o[axis] * x.shape[2 + axis] / out.shape[2 + axis]
+                assert 0 < read[0] and read[-1] < x.shape[2 + axis] - 1  # the field in the input whole
+                reach[axis] = max(reach[axis], place - read[0], read[-1] - place)
+        assert fields[name] == [2 * math.ceil(r) + 1 for r in reach], name
+
+
+class _Norms(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv, self.norm = torch.nn.Conv3d(1, 2, 3, padding=1), torch.nn.InstanceNorm3d(2, affine=True)
+
+    def forward(self, x):
+        normed = self.norm(self.conv(x))
+        return normed, normed - normed.mean((2, 3, 4), keepdim=True)
+
+
+def test_an_instance_normalization_is_pointwise_and_a_mean_over_the_volume_reads_all_of_it(tmp_path):
+    # The consumer hands an instance normalization the whole case's statistics (the graph's norms).
+    pytest.importorskip("onnxscript")
+    from konfai.export import receptive_fields
+
+    path = tmp_path / "norms.onnx"
+    torch.onnx.export(
+        _Norms().eval(), (torch.randn(1, 1, 8, 8, 8),), path, dynamo=True, input_names=["x"], output_names=["n", "c"]
+    )
+    assert receptive_fields(path) == {"n": [3, 3, 3], "c": None}
+
+
+def test_a_crop_computed_from_the_input_s_shape_is_followed_on_an_input_of_that_shape():
+    # An older exporter's graph: x padded by 4 before, convolved, then cropped by the length the two add, computed
+    # from their shapes; taken from 0 the crop would read 4 voxels further back.
+    pytest.importorskip("onnxruntime")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    constants = {"pads": [0, 0, 4, 0, 0, 0], "end": [2**62], "axis": [2]}
+    graph = helper.make_graph(
+        [
+            helper.make_node("Pad", ["x", "pads"], ["padded"]),
+            helper.make_node("Conv", ["padded", "w"], ["conv"]),
+            helper.make_node("Shape", ["conv"], ["long"], start=2),
+            helper.make_node("Shape", ["x"], ["short"], start=2),
+            helper.make_node("Sub", ["long", "short"], ["start"]),
+            helper.make_node("Slice", ["conv", "start", "end", "axis"], ["y"]),
+        ],
+        "crop",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
+        + [numpy_helper.from_array(np.ones((1, 1, 3), np.float32), "w")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert receptive_fields(model) == {"y": None}
+    assert receptive_fields(model, shape=[1, 1, 10]) == {"y": [5]}
+
+
+def test_a_broadcast_shape_inference_cannot_size_is_measured_on_an_input_of_that_shape():
+    # The halves of a map added: shape inference does not follow the Div that splits it, so the extents the broadcast
+    # is checked on come from a run on x of that shape, and without one the field is None.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    constants = {"zero": [0], "two": [2], "axis": [2], "end": [2**62]}
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", ["x", "w"], ["conv"], pads=[1, 1]),
+            helper.make_node("Shape", ["x"], ["n"], start=2),
+            helper.make_node("Div", ["n", "two"], ["half"]),
+            helper.make_node("Slice", ["conv", "zero", "half", "axis"], ["first"]),
+            helper.make_node("Slice", ["conv", "half", "end", "axis"], ["second"]),
+            helper.make_node("Add", ["first", "second"], ["y"]),
+        ],
+        "halves",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
+        + [numpy_helper.from_array(np.ones((1, 1, 3), np.float32), "w")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert receptive_fields(model) == {"y": None}
+    assert receptive_fields(model, shape=[1, 1, 20]) == {"y": [23]}  # o reads conv at o and o + 10
+
+
+@pytest.mark.parametrize(
+    "nodes, opset",
+    [
+        ([("Slice", ["x", "five", "six", "two"], ["one"]), ("Add", ["x", "one"], ["y"])], 18),  # one voxel broadcast
+        ([("Slice", ["x", "five", "six", "two"], ["one"]), ("Expand", ["one", "extents"], ["y"])], 18),
+        ([("If", ["yes"], ["mean"]), ("Add", ["x", "mean"], ["y"])], 18),  # its branches read x
+        # an outer product: two axes read along one of x's
+        ([("Unsqueeze", ["x", "three"], ["a"]), ("Unsqueeze", ["x", "two"], ["b"]), ("Mul", ["a", "b"], ["y"])], 18),
+        ([("Softmax", ["x"], ["y"])], 11),  # over every axis from 1 on
+        ([("Pad", ["x", "pads"], ["y"])], 19),  # wrap: a block's border reads the block's other end, not the case's
+        ([("Resize", ["x", "", "scales"], ["y"])], 18),  # 0.50001: output 10 reads 19, not 20
+        ([("Identity", ["start"], ["offset"]), ("Slice", ["x", "offset", "six", "two"], ["y"])], 18),  # by an input
+        # a start that counts x's values: their number, not x's extent
+        ([("NonZero", ["x"], ["nz"]), ("Shape", ["nz"], ["many"]), ("Slice", ["x", "many", "six", "two"], ["y"])], 18),
+        # sized by another input: an Expand of one voxel to x's extent, a slice of x ending at its first voxel
+        (
+            [
+                ("Slice", ["x", "five", "six", "two"], ["one"]),
+                ("Add", ["start", "single"], ["size"]),
+                ("Expand", ["one", "size"], ["y"]),
+            ],
+            18,
+        ),
+        (
+            [
+                ("Add", ["start", "twenty"], ["end"]),
+                ("Slice", ["x", "zero", "end", "two"], ["head"]),
+                ("Add", ["head", "x"], ["y"]),
+            ],
+            18,
+        ),
+        # one voxel added to a tensor another input sizes: 1 on a zero run, any extent on a case
+        (
+            [
+                ("Slice", ["x", "five", "six", "two"], ["one"]),
+                ("Add", ["start", "single"], ["size"]),
+                ("Expand", ["unit", "size"], ["many"]),
+                ("Add", ["one", "many"], ["y"]),
+            ],
+            18,
+        ),
+        # added to a tensor of a rank inference cannot give: x's axis is the sum's fourth, which the mean reads whole
+        (
+            [
+                ("Expand", ["unit", "extents"], ["ones"]),
+                ("Unsqueeze", ["ones", "start"], ["planes"]),
+                ("Add", ["x", "planes"], ["sum"]),
+                ("ReduceMean", ["sum", "three"], ["y"]),
+            ],
+            18,
+        ),
+        # one voxel of x, at a place inference does not follow, scattered into data another input sizes
+        (
+            [
+                ("Shape", ["x"], ["sizes"]),
+                ("Div", ["sizes", "twenty"], ["place"]),
+                ("Add", ["place", "single"], ["past"]),
+                ("Slice", ["x", "place", "past", "both"], ["voxel"]),
+                ("Cast", ["voxel"], ["first"]),
+                ("Add", ["start", "twenty"], ["extent"]),
+                ("Concat", ["single", "single", "extent"], ["extents_of_data"]),
+                ("Expand", ["unit", "extents_of_data"], ["data"]),
+                ("ScatterElements", ["data", "first", "voxel"], ["scattered"]),
+                ("Add", ["scattered", "x"], ["y"]),
+            ],
+            18,
+        ),
+        # in training, the batch's own statistics
+        ([("BatchNormalization", ["x", "unit", "unit", "unit", "unit"], ["y"])], 18),
+    ],
+)
+def test_a_value_reading_x_at_any_distance_has_no_field(nodes, opset):
+    pytest.importorskip("onnx")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    constants = {"two": [2], "three": [3], "five": [5], "six": [6], "extents": [1, 1, 20], "pads": [0, 0, 1, 0, 0, 1]}
+    constants |= {"zero": [0], "single": [1], "twenty": [20], "both": [1, 2]}
+    mean = helper.make_tensor_value_info("mean", TensorProto.FLOAT, None)
+    branch = helper.make_graph([helper.make_node("ReduceMean", ["x", "two"], ["mean"])], "branch", [], [mean])
+    attributes = {
+        "BatchNormalization": {"training_mode": 1},
+        "Cast": {"to": TensorProto.INT64},
+        "Concat": {"axis": 0},
+        "ScatterElements": {"axis": 1},
+        "If": {"then_branch": branch, "else_branch": branch},
+        "Shape": {"start": 1},
+        "Pad": {"mode": "wrap"},
+        "Resize": {"mode": "nearest", "coordinate_transformation_mode": "asymmetric", "nearest_mode": "floor"},
+        "Softmax": {"axis": 1},
+    }
+    graph = helper.make_graph(
+        [helper.make_node(op, ins, outs, **attributes.get(op, {})) for op, ins, outs in nodes],
+        "reads",
+        [
+            helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"]),
+            helper.make_tensor_value_info("start", TensorProto.INT64, [1]),
+        ],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
+        + [numpy_helper.from_array(np.array(True), "yes")]
+        + [numpy_helper.from_array(np.array([1, 1, 0.50001], np.float32), "scales")]
+        + [numpy_helper.from_array(np.ones(1, np.float32), "unit")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", opset)])
+    assert receptive_fields(model, shape=[1, 1, 20]) == receptive_fields(model) == {"y": None}
+
+
+@pytest.mark.parametrize("op", ["BatchNormalization", "InstanceNormalization"])
+def test_a_normalization_scaled_by_x_reads_the_scale_at_every_voxel_of_its_channel(op):
+    # Its scale per channel, x's first three voxels of channel 0: channel k is scaled by voxel k wherever it is.
+    pytest.importorskip("onnx")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    constants = {"first": 0, "zero": [0], "three": [3]}
+    graph = helper.make_graph(
+        [
+            helper.make_node("Gather", ["x", "first"], ["plane"], axis=1),
+            helper.make_node("Squeeze", ["plane", "zero"], ["row"]),
+            helper.make_node("Slice", ["row", "zero", "three"], ["scale"]),
+            helper.make_node(
+                op, ["x", "scale", "zeros", "zeros", "ones"][: 5 if op == "BatchNormalization" else 3], ["y"]
+            ),
+        ],
+        "scaled",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 3, "n"])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.array(v, np.int64), k) for k, v in constants.items()]
+        + [numpy_helper.from_array(np.full(3, v, np.float32), k) for k, v in {"zeros": 0, "ones": 1}.items()],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert receptive_fields(model) == receptive_fields(model, shape=[1, 3, 20]) == {"y": None}
+
+
+def test_a_graph_onnxruntime_cannot_run_keeps_the_fields_it_does_not_need_to_run_for():
+    # An operator onnxruntime lacks, added to x: the run that measures that broadcast fails, so it stays open (None),
+    # and the convolution beside it keeps its field.
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", ["x", "w"], ["y"], pads=[1, 1]),
+            helper.make_node("Op", ["x"], ["foreign"], domain="com.example"),
+            helper.make_node("Add", ["foreign", "x"], ["z"]),
+        ],
+        "foreign",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, "n"])],
+        [helper.make_tensor_value_info(name, TensorProto.FLOAT, None) for name in ("y", "z")],
+        [numpy_helper.from_array(np.ones((1, 1, 3), np.float32), "w")],
+    )
+    opsets = [helper.make_opsetid("", 18), helper.make_opsetid("com.example", 1)]
+    model = helper.make_model(graph, opset_imports=opsets)
+    assert receptive_fields(model, shape=[1, 1, 20]) == {"y": [3], "z": None}
+
+
+def test_a_mean_over_the_case_the_consumer_hands_the_graph_reads_nothing_of_x():
+    # MIND's bound: a local variance clamped by its mean over the case, which a run in blocks measures first.
+    pytest.importorskip("onnx")
+    from konfai.export import receptive_fields
+    from onnx import TensorProto, helper, numpy_helper
+
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", ["x", "w"], ["local"], pads=[1, 1]),
+            helper.make_node("ReduceMean", ["local"], ["mean"], keepdims=0),
+            helper.make_node("Div", ["local", "mean"], ["y"]),
+        ],
+        "bound",
+        [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, 1, 20])],
+        [helper.make_tensor_value_info("y", TensorProto.FLOAT, None)],
+        [numpy_helper.from_array(np.ones((1, 1, 3), np.float32), "w")],
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    assert receptive_fields(model) == {"y": None}
+    assert receptive_fields(model, handed=["mean"]) == {"y": [3]}
 
 
 def test_a_graph_refused_leaves_the_one_it_would_replace(tmp_path):
