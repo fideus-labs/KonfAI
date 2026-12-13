@@ -84,7 +84,10 @@ def staged_entry(final: Path) -> Iterator[Path]:
     directory.mkdir(parents=True)
     try:
         yield directory / final.name
-        replaced = entry_files(final)[1:] if final.exists() else []
+        try:
+            replaced = entry_files(final)[1:] if final.exists() else []
+        except DatasetManagerError:  # an old header naming its pixels past the probe: they are left where they are
+            replaced = []
         made = sorted(directory.iterdir(), key=lambda path: path.name == final.name)
         for part in made:
             publish(part, final.with_name(part.name))
