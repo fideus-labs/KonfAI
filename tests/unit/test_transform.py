@@ -302,6 +302,12 @@ def test_a_grid_stage_refuses_a_header_a_squeeze_left_of_another_rank(stage: Tra
         stage("case", squeezed, attribute)
 
 
+def test_canonical_refuses_a_header_of_another_rank_as_the_case_is_planned() -> None:
+    # The plan reads the shape first, and the remap stopped on an IndexError before the stage was called.
+    with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
+        Canonical().transform_shape("group", "case", [5, 6], _geometry())
+
+
 @pytest.mark.parametrize("file_format", ["mha", "h5"])
 def test_crop_finds_its_box_without_holding_the_volume(tmp_path: Path, monkeypatch, file_format: str) -> None:
     """The box is the SimpleITK one (bounding box of the voxels above the 5th percentile, every

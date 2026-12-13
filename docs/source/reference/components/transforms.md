@@ -51,7 +51,7 @@ loaded whole.
 | `Canonical` | Reorient to RAS (3-D), or to `orientation` (`LPS` for a model trained on arrays in DICOM order). An oblique volume is resampled onto the nearest axis-aligned grid. With `resample=False`, it is only permuted and flipped onto the nearest axes (for RAS, nibabel's `as_closest_canonical`). | `inverse=True, fill=0.0, resample=True, orientation="RAS"` | yes | yes | yes, if not oblique (always with `resample=False`) |
 | `Permute` | Permute spatial axes (`dims="1\|0\|2"`); the geometry follows. | `dims="1\|0\|2", inverse=True` | yes | yes | yes |
 | `Flip` | Flip spatial axes; the geometry follows. | `dims="1\|0\|2", inverse=True` | no | yes | yes |
-| `Squeeze` | `tensor.squeeze(dim)`; a case's channel axis stays, one channel. | `dim`, `inverse=True` | yes | yes | no ‡ |
+| `Squeeze` | `tensor.squeeze(dim)`; a case's channel axis stays. | `dim`, `inverse=True` | yes | yes | no ‡ |
 | `Flatten` | Flatten to 1-D. | | yes | no | no ‡ |
 
 A transform group holding a stack (an ensemble's members, `InferenceStack`) is applied one member at a time.

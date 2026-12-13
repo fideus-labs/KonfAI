@@ -1125,6 +1125,7 @@ class Canonical(TransformInverse):
         remap = self._grid_remap(cache_attribute)
         if remap is None:
             return shape
+        Grid.of(shape, cache_attribute, f"case '{name}'")
         return remap_shape(shape, remap)
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
