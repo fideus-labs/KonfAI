@@ -655,6 +655,28 @@ def test_config_write_back_keeps_the_file_permissions(write_config, mode: int) -
     assert config_path.stat().st_mode & 0o7777 == mode
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need a privilege on Windows")
+def test_config_write_back_writes_a_linked_config_where_it_lives(write_config) -> None:
+    """The write-back goes to the file a link names, which stays a link: replacing the link would leave the real
+    config unchanged and a copy in its place."""
+    real = write_config("Root:\n  count: 3\n")
+    link = real.with_name("Linked.yml")
+    link.symlink_to(real.name)
+
+    _write_tree(link, _load_tree(link) | {"Other": 1})
+    assert link.is_symlink() and "Other: 1" in real.read_text(encoding="utf-8")
+
+
+def test_config_write_back_keeps_a_config_of_comments_alone(write_config) -> None:
+    """A config holding only comments (a header written before ``--init``) keeps them, as they are written."""
+    config_path = write_config("# header\n#second line\n")
+
+    tree = _load_tree(config_path)
+    tree["Root"] = {"count": 3}
+    _write_tree(config_path, tree)
+    assert config_path.read_text(encoding="utf-8") == "# header\n#second line\nRoot:\n  count: 3\n"
+
+
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX directory permissions, not as root")
 def test_config_write_back_in_a_read_only_directory_is_a_config_error(write_config) -> None:
     """The temporary file of the write-back lives beside the config: a directory that refuses it is a
