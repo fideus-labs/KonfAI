@@ -313,10 +313,8 @@ def _run_check(args: dict[str, Any]) -> None:
     TRANSFORM, which refuses it."""
     from pathlib import Path
 
-    from ruamel.yaml import YAML
-    from ruamel.yaml.error import YAMLError
-
     from konfai.config_schema import config_errors
+    from konfai.utils.config import _load_tree
     from konfai.utils.errors import KonfAIError
 
     command = args["command"]
@@ -326,8 +324,9 @@ def _run_check(args: dict[str, Any]) -> None:
         print(f"[KonfAI] '{config_path}' does not exist: 'konfai {command} --init' writes it.", file=sys.stderr)
         sys.exit(1)
     try:
-        mistakes = config_errors(YAML(typ="safe").load(config_path.read_text(encoding="utf-8")), default_name)
-    except (KonfAIError, YAMLError) as error:
+        # The document the binder reads, its includes resolved.
+        mistakes = config_errors(_load_tree(config_path), default_name)
+    except KonfAIError as error:
         print(f"[KonfAI] '{config_path}': {str(error).strip()}", file=sys.stderr)
         sys.exit(1)
     errors = 0
