@@ -1202,7 +1202,7 @@ def _binder_io(monkeypatch) -> dict[str, int]:
     from konfai.utils import config as config_module
 
     counts = {"loads": 0, "dumps": 0}
-    load, dump = config_module._load_tree, config_module.yaml.dump
+    load, dump = config_module._load_tree, config_module._write_tree
 
     def counted_load(filename):
         counts["loads"] += 1
@@ -1213,7 +1213,7 @@ def _binder_io(monkeypatch) -> dict[str, int]:
         return dump(*args, **kwargs)
 
     monkeypatch.setattr(config_module, "_load_tree", counted_load)
-    monkeypatch.setattr(config_module.yaml, "dump", counted_dump)
+    monkeypatch.setattr(config_module, "_write_tree", counted_dump)
     return counts
 
 

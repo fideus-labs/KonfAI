@@ -93,9 +93,6 @@ def _yaml() -> ruamel.yaml.YAML:
     return instance
 
 
-yaml = _yaml()
-
-
 def _hub_download(spec: str, origin: _HubOrigin) -> Path:
     """The Hub file ``origin`` in the local cache, a refusal naming the include when it cannot be had."""
     try:
@@ -241,22 +238,23 @@ def _line_ending(path: Path) -> str | None:
 
 def _write_tree(target: Path, tree: dict) -> None:
     """Write TREE to TARGET atomically (a sibling temp file, then ``os.replace``); a concurrent reader
-    never observes it truncated. A linked config is written where it lives, the link kept. A file the writer owns
-    keeps its group, its mode and its line ending."""
+    never observes it truncated. A linked config is written where it lives, the link kept. It keeps its line ending,
+    its group where the writer may give it, and its mode, whose group bits only on its own group."""
     target = Path(os.path.realpath(target))
     tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")  # one per write: concurrent writes share none
     before = target.stat() if target.exists() else None
     try:
         try:
-            # Created no wider than the config, the umask narrowing it further: the staged copy shows no more of it.
-            mode = stat.S_IMODE(before.st_mode) if before is not None else 0o666
+            # A config's copy is its owner's alone while written: the staged file has the writer's group, not the
+            # config's. A new config takes the umask's mode.
+            mode = stat.S_IMODE(before.st_mode) & 0o700 if before is not None else 0o666
             with open(
                 os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode),
                 "w",
                 encoding="utf-8",
                 newline=_line_ending(target),
             ) as yml:
-                yaml.dump(tree, yml)
+                _yaml().dump(tree, yml)  # one per write: a YAML instance holds the stream it dumps to
         except OSError as error:
             raise ConfigError(
                 f"Could not write the resolved config beside '{target}': {error}.",
@@ -264,14 +262,13 @@ def _write_tree(target: Path, tree: dict) -> None:
                 " a new file; the config was left unchanged.",
             ) from error
         if before is not None:
-            # The new file has the writer's group. The config's mode grants what it granted only on the config's owner
-            # and group: it is restored with them, and the staged file's, no wider, stays when either cannot be.
+            # The config's group first, then its mode: its group bits are granted only once the group is its own.
             with suppress(OSError):
-                staged = tmp.stat()
-                if staged.st_uid == before.st_uid:
-                    if staged.st_gid != before.st_gid:
-                        os.chown(tmp, -1, before.st_gid)
-                    os.chmod(tmp, stat.S_IMODE(before.st_mode))
+                if tmp.stat().st_gid != before.st_gid:
+                    os.chown(tmp, -1, before.st_gid)
+            with suppress(OSError):
+                granted = stat.S_IMODE(before.st_mode)
+                os.chmod(tmp, granted if tmp.stat().st_gid == before.st_gid else granted & ~0o070)
         # Windows can deny the replace while the target is briefly held: retried, then refused.
         for attempt in range(5):
             try:
