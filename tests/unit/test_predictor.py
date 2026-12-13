@@ -149,6 +149,30 @@ def test_a_built_in_reduction_binds_from_its_own_block_like_a_custom_one(write_c
     assert "Mean" in block
 
 
+def test_an_output_stage_leaves_the_input_squeeze_its_record(write_config, monkeypatch) -> None:
+    """An after_reduction Squeeze pushed its record on the case's stack, so the input Squeeze's inverse popped it
+    and left the axis it removed off the output."""
+    from konfai.data.transform import Squeeze, TransformLoader
+
+    write_config(
+        "Predictor:\n  outputs_dataset:\n    L:\n      OutputDataset:\n"
+        "        after_reduction_transforms:\n          Squeeze:\n            dim: 1\n"
+    )
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    output = OutputDataset(
+        same_as_group="a:b",
+        dataset_filename="./Out:mha",
+        before_reduction_transforms={},
+        after_reduction_transforms={"Squeeze": TransformLoader()},
+        final_transforms={},
+    )
+    output.prepare("L")
+    attribute, squeeze = Attribute(), Squeeze(1)
+    squeezed = squeeze("case", torch.zeros(1, 1, 5, 6), attribute)
+    (stage,) = output.after_reduction_transforms
+    assert squeeze.inverse("case", stage("case", squeezed, attribute), attribute).shape == (1, 1, 5, 6)
+
+
 def _output_dataset(write_config, monkeypatch) -> OutputDataset:
     """An output dataset with its declared blend window built, as ``prepare`` leaves it."""
     write_config("Predictor:\n  outputs_dataset:\n    L:\n      OutputDataset: {}\n")
