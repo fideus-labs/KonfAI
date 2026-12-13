@@ -791,6 +791,22 @@ def test_record_keeps_detail_in_the_log_without_printing_it(tmp_path, monkeypatc
     assert lines == ["line one", "line two", "printed"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need a privilege on Windows")
+def test_a_run_log_linked_out_of_the_output_directory_is_refused(tmp_path, monkeypatch) -> None:
+    """The log is opened for append, which follows a link: the run's lines would land in the file it names."""
+    monkeypatch.setenv("KONFAI_CONFIG_MODE", "Done")
+    monkeypatch.setenv("KONFAI_STATE", "TRAIN")
+    monkeypatch.setenv("KONFAI_STATISTICS_DIRECTORY", str(tmp_path / "Statistics"))
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("kept\n")
+    (tmp_path / "Statistics" / "RUN").mkdir(parents=True)
+    (tmp_path / "Statistics" / "RUN" / "log_0.txt").symlink_to(elsewhere)
+
+    with pytest.raises(ConfigError, match="links outside the output directory"):
+        rt_dist.Log("RUN", 0)
+    assert elsewhere.read_text() == "kept\n"
+
+
 @pytest.mark.parametrize("raised", [ConfigError("'Trainer.Dataset' is empty."), ZeroDivisionError("division by zero")])
 def test_the_run_log_ends_on_why_the_run_failed(tmp_path, monkeypatch, raised: Exception) -> None:
     """The file ended on the last progress line: the reason a run failed reached the console only."""

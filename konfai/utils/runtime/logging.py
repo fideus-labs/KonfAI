@@ -360,6 +360,12 @@ class Log(MinimalLog):
             )
         self.log_path.mkdir(parents=True, exist_ok=True)
         file_path = self.log_path / f"log_{rank}.txt"
+        # Opened for append, which follows a link: the file itself must stay inside the output directory too.
+        if not file_path.resolve().is_relative_to(path.resolve()):
+            raise ConfigError(
+                f"'{file_path}' links outside the output directory.",
+                "Remove the link: the run writes its log in its own directory.",
+            )
         # A rank run inline under the launcher's Log on the same file: the outer one already writes it.
         self.outer = sys.stdout if isinstance(sys.stdout, Log) and Path(sys.stdout.file.name) == file_path else None
         if self.outer is not None:
