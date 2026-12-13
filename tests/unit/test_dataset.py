@@ -2217,7 +2217,7 @@ def _detached_header(folder: Path, name: str, pixels: str, header: str = "Elemen
     """A .mhd ``name`` in ``folder`` whose ``header`` names the pixel file ``pixels`` beside it."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / pixels).write_bytes(b"pixels")
-    (folder / name).write_text(header.format(pixels), "latin-1")
+    (folder / name).write_bytes(header.format(pixels).encode("latin-1"))  # the same bytes on every platform
     return folder / name
 
 
