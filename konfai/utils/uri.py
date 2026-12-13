@@ -173,7 +173,15 @@ def list_names(path: str | Path) -> list[str]:
     a typo in a URI all raise here, each of them reading as an empty cohort otherwise.
     """
     if not is_uri(path):
-        return sorted(os.listdir(path)) if is_dir(path) else []
+        if not is_dir(path):
+            return []
+        try:
+            return sorted(os.listdir(path))
+        except OSError as exc:
+            raise DatasetManagerError(
+                f"'{path}' could not be listed: {exc}",
+                "Check the permissions of the directory and that its storage is reachable.",
+            ) from exc
     if not is_dir(path):
         return []
     fs, target = filesystem(path), str(path)
