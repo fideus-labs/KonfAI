@@ -217,7 +217,7 @@ def _load_tree(filename: Path | str) -> dict:
         return tree
     # An empty file, or comments alone, which ruamel reads as nothing: kept as they are written for the next write.
     tree = _CommentedMap()
-    text = Path(filename).read_text(encoding="utf-8")
+    text = Path(filename).read_text(encoding="utf-8-sig")
     if text.strip() and all(not line.strip() or line.lstrip().startswith("#") for line in text.splitlines()):
         # Ended by a newline, or the first key written after them would join the last comment.
         tree.ca.comment = [None, [CommentToken(text if text.endswith("\n") else text + "\n", CommentMark(0), None)]]
@@ -266,9 +266,14 @@ def _write_tree(target: Path, tree: dict) -> None:
             with suppress(OSError):
                 if tmp.stat().st_gid != before.st_gid:
                     os.chown(tmp, -1, before.st_gid)
-            with suppress(OSError):
-                granted = stat.S_IMODE(before.st_mode)
+            granted = stat.S_IMODE(before.st_mode)
+            try:
                 os.chmod(tmp, granted if tmp.stat().st_gid == before.st_gid else granted & ~0o070)
+            except OSError as error:
+                raise ConfigError(
+                    f"Could not give the resolved config the mode of '{target}': {error}.",
+                    "The config was left unchanged.",
+                ) from error
         # Windows can deny the replace while the target is briefly held: retried, then refused.
         for attempt in range(5):
             try:
