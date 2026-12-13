@@ -423,9 +423,14 @@ class Normalize(TransformInverse):
         else:
             input_min = float(cache_attribute.pop("Min"))
             input_max = float(cache_attribute.pop("Max"))
+            norm, span = input_max - input_min, self.max_value - self.min_value
+            if self.channels:  # the channels the forward rescaled, the others as they are
+                restored = tensor.to(torch.result_type(tensor, 1.0), copy=True)
+                for channel in self.channels:
+                    restored[channel].sub_(self.min_value).mul_(norm).div_(span).add_(input_min)
+                return restored
             # The product by a float is floating whatever the tensor, so the rest writes into it.
-            restored = (tensor - self.min_value) * (input_max - input_min)
-            return restored.div_(self.max_value - self.min_value).add_(input_min)
+            return ((tensor - self.min_value) * norm).div_(span).add_(input_min)
 
 
 class UnNormalize(Transform):
