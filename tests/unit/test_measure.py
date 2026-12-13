@@ -35,7 +35,7 @@ from konfai.metric.measure import (
     Variance,
 )
 from konfai.metric.measure.base import _require_optional
-from konfai.network.network import CriterionsAttr
+from konfai.network.network import CriterionsAttr, ModuleArgsDict
 from konfai.utils.errors import MeasureError
 
 
@@ -728,9 +728,13 @@ def test_perceptual_loss_forward_unpacks_targets() -> None:
     # forward(output, *targets) must hand each target to _compute(output, *targets) as its own
     # positional tensor; passing the whole tuple as a single argument hands the
     # preprocessing/feature-extraction path a tuple and crashes.
+    # On a CPU tensor, whose device has no index, the feature model is copied and kept on the CPU.
     loss = object.__new__(PerceptualLoss)
+    torch.nn.Module.__init__(loss)
     loss.shape = [128, 128, 128]  # len != 2 -> the non-slice branch is taken
-    loss.models = {None: object()}  # short-circuit the lazy model placement on device index None
+    loss.model = ModuleArgsDict()
+    loss.model.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+    loss.models = {}
 
     recorded: dict[str, tuple] = {}
 

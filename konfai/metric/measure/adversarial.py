@@ -119,7 +119,7 @@ class PerceptualLoss(Criterion):
 
         self.model.eval()
         self.model.requires_grad_(False)
-        self.models: dict[int, Network] = {}
+        self.models: dict[int | None, Network] = {}
 
     def preprocessing(self, tensor: torch.Tensor) -> torch.Tensor:
         return tensor
@@ -166,10 +166,12 @@ class PerceptualLoss(Criterion):
         return loss
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
-        if output.device.index not in self.models:
+        index = output.device.index
+        if index not in self.models:
             # `place_graph` resets its GPU-index counter per call, so the perceptual model is
-            # placed starting at this device.
-            self.models[output.device.index] = place_graph(copy.deepcopy(self.model).eval(), output.device.index).eval()
+            # placed starting at this device; a CPU tensor has no index and its copy stays on the CPU.
+            model = copy.deepcopy(self.model).eval()
+            self.models[index] = model if index is None else place_graph(model, index).eval()
         loss = torch.zeros((1), requires_grad=True).to(output.device, non_blocking=False).type(torch.float32)
         if len(output.shape) == 5 and len(self.shape) == 2:
             for i in range(output.shape[2]):
