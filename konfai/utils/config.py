@@ -31,6 +31,7 @@ import sys
 import time
 import types
 import typing
+import uuid
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager, suppress
@@ -43,6 +44,8 @@ from typing import Any, Literal, Union, get_args, get_origin
 
 import ruamel.yaml
 from ruamel.yaml.comments import CommentedMap as _CommentedMap
+from ruamel.yaml.error import CommentMark
+from ruamel.yaml.tokens import CommentToken
 
 from konfai.utils.errors import ConfigError, KonfAIWarning
 
@@ -88,9 +91,6 @@ def _yaml() -> ruamel.yaml.YAML:
     instance.width = 4096  # the write-back keeps a long line (a label list, a path) on its line
     instance.register_class(Included)
     return instance
-
-
-yaml = _yaml()
 
 
 def _hub_download(spec: str, origin: _HubOrigin) -> Path:
@@ -213,7 +213,15 @@ def _load_tree(filename: Path | str) -> dict:
             mark = getattr(exc, "problem_mark", None)
             location = f" at line {mark.line + 1}" if mark is not None else ""
             raise ConfigError(f"Invalid YAML syntax in '{filename}'{location}.", str(exc)) from exc
-    return {} if tree is None else tree
+    if tree is not None:
+        return tree
+    # An empty file, or comments alone, which ruamel reads as nothing: kept as they are written for the next write.
+    tree = _CommentedMap()
+    text = Path(filename).read_text(encoding="utf-8-sig")
+    if text.strip() and all(not line.strip() or line.lstrip().startswith("#") for line in text.splitlines()):
+        # Ended by a newline, or the first key written after them would join the last comment.
+        tree.ca.comment = [None, [CommentToken(text if text.endswith("\n") else text + "\n", CommentMark(0), None)]]
+    return tree
 
 
 def _line_ending(path: Path) -> str | None:
@@ -230,19 +238,42 @@ def _line_ending(path: Path) -> str | None:
 
 def _write_tree(target: Path, tree: dict) -> None:
     """Write TREE to TARGET atomically (a sibling temp file, then ``os.replace``); a concurrent reader
-    never observes it truncated. A file the writer owns keeps its group, its mode and its line ending."""
-    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    never observes it truncated. A linked config is written where it lives, the link kept. It keeps its line ending,
+    its group where the writer may give it, and its mode, whose group bits only on its own group."""
+    target = Path(os.path.realpath(target))
+    tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")  # one per write: concurrent writes share none
     before = target.stat() if target.exists() else None
     try:
         try:
-            with open(tmp, "w", encoding="utf-8", newline=_line_ending(target)) as yml:
-                yaml.dump(tree, yml)
+            # A config's copy is its owner's alone while written: the staged file has the writer's group, not the
+            # config's. A new config takes the umask's mode.
+            mode = stat.S_IMODE(before.st_mode) & 0o700 if before is not None else 0o666
+            with open(
+                os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode),
+                "w",
+                encoding="utf-8",
+                newline=_line_ending(target),
+            ) as yml:
+                _yaml().dump(tree, yml)  # one per write: a YAML instance holds the stream it dumps to
         except OSError as error:
             raise ConfigError(
                 f"Could not write the resolved config beside '{target}': {error}.",
                 "The config is written back through a temporary file in its own directory, which must accept"
                 " a new file; the config was left unchanged.",
             ) from error
+        if before is not None:
+            # The config's group first, then its mode: its group bits are granted only once the group is its own.
+            with suppress(OSError):
+                if tmp.stat().st_gid != before.st_gid:
+                    os.chown(tmp, -1, before.st_gid)
+            granted = stat.S_IMODE(before.st_mode)
+            try:
+                os.chmod(tmp, granted if tmp.stat().st_gid == before.st_gid else granted & ~0o070)
+            except OSError as error:
+                raise ConfigError(
+                    f"Could not give the resolved config the mode of '{target}': {error}.",
+                    "The config was left unchanged.",
+                ) from error
         # Windows can deny the replace while the target is briefly held: retried, then refused.
         for attempt in range(5):
             try:
@@ -256,17 +287,8 @@ def _write_tree(target: Path, tree: dict) -> None:
                     ) from error
                 time.sleep(0.05 * (attempt + 1))
     finally:
-        if tmp.exists():
+        with suppress(FileNotFoundError):
             tmp.unlink()
-    if before is not None:
-        # The new file has the writer's group and the umask's mode. The config's mode grants what it granted only
-        # on the config's owner and group: it is restored with them, and the new file's stays when either cannot be.
-        with suppress(OSError):
-            after = target.stat()
-            if after.st_uid == before.st_uid:
-                if after.st_gid != before.st_gid:
-                    os.chown(target, -1, before.st_gid)
-                os.chmod(target, stat.S_IMODE(before.st_mode))
 
 
 def _inline(tree: object) -> bool:
