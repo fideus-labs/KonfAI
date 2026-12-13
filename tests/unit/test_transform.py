@@ -1775,6 +1775,18 @@ def test_normalize_yields_a_floating_tensor_from_an_integer_case() -> None:
     assert out.dtype == torch.float32 and out[0].min() == -1 and out[0].max() == 1 and -1 < out[0, 0, 1] < 1
 
 
+def test_normalize_inverse_maps_back_only_the_channels_it_rescaled() -> None:
+    import torch
+    from konfai.data.transform import Normalize
+    from konfai.utils.dataset import Attribute
+
+    case = torch.tensor([[10.0, 20.0], [100.0, 200.0]])
+    attribute = Attribute()
+    normalized = Normalize(channels=[0], min_value=0, max_value=1)("CASE", case, attribute)
+    back = Normalize(channels=[0], min_value=0, max_value=1).inverse("CASE", normalized, attribute)
+    assert torch.equal(back, case)
+
+
 @pytest.mark.parametrize("stage", [Flip(), Permute()], ids=["flip", "permute"])
 def test_the_three_axis_default_is_refused_by_name_on_a_2d_case(stage) -> None:
     """``Flip()`` and ``Permute()`` name three axes by default: a 2-D case fell on torch's error."""
