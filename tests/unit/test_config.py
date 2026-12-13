@@ -669,7 +669,7 @@ def test_config_write_back_writes_a_linked_config_where_it_lives(write_config) -
 
 def test_config_write_back_keeps_a_config_of_comments_alone(write_config) -> None:
     """A config holding only comments (a header written before ``--init``) keeps them, as they are written."""
-    config_path = write_config("# header\n#second line\n")
+    config_path = write_config("# header\n#second line")  # no final newline
 
     tree = _load_tree(config_path)
     tree["Root"] = {"count": 3}

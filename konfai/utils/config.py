@@ -222,7 +222,8 @@ def _load_tree(filename: Path | str) -> dict:
     tree = _CommentedMap()
     text = Path(filename).read_text(encoding="utf-8")
     if text.strip() and all(not line.strip() or line.lstrip().startswith("#") for line in text.splitlines()):
-        tree.ca.comment = [None, [CommentToken(text, CommentMark(0), None)]]
+        # Ended by a newline, or the first key written after them would join the last comment.
+        tree.ca.comment = [None, [CommentToken(text if text.endswith("\n") else text + "\n", CommentMark(0), None)]]
     return tree
 
 
