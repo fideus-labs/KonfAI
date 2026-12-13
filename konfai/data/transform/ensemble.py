@@ -28,6 +28,7 @@ import torch
 
 from konfai.data.reduction import Vote
 from konfai.data.transform.base import _RANK_CHANGE, LocalityKind, PatchLocality, Transform
+from konfai.data.transform.labels import STACKED
 from konfai.utils.dataset import (
     AFFINE_ATTRIBUTE,
     DISPLACEMENT_FIELD_ATTRIBUTE,
@@ -164,7 +165,8 @@ def _stack_attributes(cache_attribute: Attribute, members: int, dataset: Dataset
             "Write the stack where a header holds it: InferenceStack(dataset='<path>:mha'), or nrrd, or omezarr.",
         )
     attributes = Attribute(cache_attribute)
-    for key in (AFFINE_ATTRIBUTE, TRANSFORM_FILE_ATTRIBUTE):  # the output's native form: the members are fields
+    # The output's native form (the members are fields), and the mark the predictor puts on the stack it hands over.
+    for key in (AFFINE_ATTRIBUTE, TRANSFORM_FILE_ATTRIBUTE, STACKED):
         if key in attributes:
             attributes.pop(key)
     attributes[MEMBERS_ATTRIBUTE] = members

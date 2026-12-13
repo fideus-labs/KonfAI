@@ -230,7 +230,8 @@ class Sum(Transform):
         # either way), not in the int64 torch promotes it to.
         _forget_model_channel_counts(cache_attribute)
         integral = not (tensor.is_floating_point() or tensor.is_complex() or tensor.dtype == torch.bool)
-        return torch.sum(tensor, dim=self.dim, dtype=tensor.dtype if integral else None).to(tensor.dtype)
+        keep = _keeps_channel(self.dim, tensor, cache_attribute)
+        return torch.sum(tensor, dim=self.dim, keepdim=keep, dtype=tensor.dtype if integral else None).to(tensor.dtype)
 
 
 class MergeLabels(Transform):
@@ -268,7 +269,18 @@ class MergeLabels(Transform):
             foreground = t != 0
             result[foreground] = (t[foreground] + offset).to(result.dtype)
             offset += int(number_of_channels[i + 1]) - 1
-        return result
+        return result.unsqueeze(0) if _keeps_channel(0, tensor, cache_attribute) else result
+
+
+#: The mark of a case the first after-reduction stage takes as the stack a ``Concat`` reduction left, its copies or
+#: models first, which that stage folds.
+STACKED = "stacked"
+
+
+def _keeps_channel(dim: int, tensor: torch.Tensor, cache_attribute: Attribute) -> bool:
+    """Whether a fold over axis ``dim`` of ``tensor`` keeps it, one channel, as ``transform_shape`` plans it: the
+    channels of a case, not the axis of the stack a ``Concat`` reduction left, which it takes away."""
+    return dim % tensor.dim() == 0 and STACKED not in cache_attribute
 
 
 def _reduced_shape(shape: list[int], dim: int, keep: bool) -> list[int]:

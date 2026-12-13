@@ -15,20 +15,20 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""A stage that folds the channel axis away (``Sum(dim=0)``, ``MergeLabels``: five disjoint
-tasks merged) hands back a block of the spatial rank. The whole-volume write reads that as
-a single-channel image; the region write reads it the same way, ships the same bytes and the same
-header, and refuses every rank the header does not name."""
+"""A stage that folds the channel axis (``Sum(dim=0)``, ``MergeLabels``: five disjoint tasks merged) leaves one
+channel. The region write ships the bytes and the header the whole-volume write does, and refuses a block of a rank
+the header does not name."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+from konfai import api
 from konfai.data import patching
 from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager
-from konfai.data.transform import LocalityKind, MergeLabels, PatchLocality, Save, Sum, Transform
+from konfai.data.transform import LocalityKind, MergeLabels, PatchLocality, Save, Squeeze, Sum, Transform, Write
 from konfai.utils.dataset import Attribute, Dataset
 
 #: One case, five models, disjoint label ranges: what a ``combine: Concat`` ensemble hands the fold.
@@ -83,10 +83,13 @@ def _write(source: Dataset, transforms: list[Transform], out: Path, whole_volume
     return CaseMaterializer(manager).materialize(prefer_whole=whole_volume)
 
 
+@pytest.mark.parametrize("geometry", [True, False], ids=["geometry", "no-geometry"])
 @pytest.mark.parametrize("fold", [Sum(dim=0), MergeLabels()], ids=["Sum", "MergeLabels"])
-def test_a_channel_fold_streams_the_store_the_whole_volume_pass_writes(tmp_path: Path, fold: Transform) -> None:
-    """Same bytes and same header keys on both routes."""
-    source = _source(tmp_path, geometry=True)
+def test_a_channel_fold_streams_the_store_the_whole_volume_pass_writes(
+    tmp_path: Path, fold: Transform, geometry: bool
+) -> None:
+    """Same bytes and same header keys on both routes, the case's header naming its grid or not."""
+    source = _source(tmp_path, geometry)
 
     assert _write(source, [fold], tmp_path / "swept", whole_volume=False) is Verdict.STREAM
     assert _write(source, [fold], tmp_path / "whole", whole_volume=True) is Verdict.LOAD
@@ -101,18 +104,12 @@ def test_a_channel_fold_streams_the_store_the_whole_volume_pass_writes(tmp_path:
     assert not any(key.startswith("number_of_channels_per_model") for key in swept_header.keys())
 
 
-@pytest.mark.parametrize(
-    ("chain", "geometry"),
-    [([Sum(dim=0)], False), ([_ExtraAxis()], True)],
-    ids=["no-geometry-names-the-spatial-rank", "a-rank-above-channel-first"],
-)
-def test_a_block_of_an_unwritable_rank_refuses_and_falls_back(
-    tmp_path: Path, chain: list[Transform], geometry: bool
-) -> None:
+def test_a_block_of_an_unwritable_rank_refuses_and_falls_back(tmp_path: Path) -> None:
     """Written anyway, the header would take the block's first spatial extent for a channel count and
     publish that many broadcast copies: a store whose rank disagrees with the whole-volume path, with
     no exception raised."""
-    source = _source(tmp_path, geometry)
+    source = _source(tmp_path, geometry=True)
+    chain = [_ExtraAxis()]
 
     with pytest.warns(UserWarning, match="Falling back to the whole-volume path"):
         assert _write(source, chain, tmp_path / "refused", whole_volume=False) is Verdict.WHOLE_VOLUME
@@ -124,3 +121,25 @@ def test_a_block_of_an_unwritable_rank_refuses_and_falls_back(
     whole, _ = Dataset(tmp_path / "whole", "h5").read_data("CT", "CASE_000")
     assert refused.shape == whole.shape
     assert refused.tobytes() == whole.tobytes()
+
+
+@pytest.mark.parametrize(
+    ("after", "size"),
+    [([], (5, 1, 3)), ([Squeeze(1)], (5, 1, 3)), ([Squeeze(2)], (5, 3, 1))],
+    ids=["terminal", "squeeze-an-axis-of-three", "squeeze-the-one-row"],
+)
+def test_a_later_stage_reads_the_channel_a_sum_leaves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: list[Transform], size: tuple[int, ...]
+) -> None:
+    """``Sum(dim=0)`` leaves a one-channel case, so a ``Squeeze`` after it counts the axes it counts on any other."""
+    sitk = pytest.importorskip("SimpleITK")
+    monkeypatch.chdir(tmp_path)
+    volume = np.arange(30, dtype=np.float32).reshape(3, 1, 5, 2)
+    (tmp_path / "Raw" / "P000").mkdir(parents=True)
+    sitk.WriteImage(sitk.GetImageFromArray(volume, isVector=True), str(tmp_path / "Raw" / "P000" / "CT.mha"))
+    chain = [Sum(dim=0), *after, Write(dataset="./Out:mha")]
+    api.transform("SUM", "./Raw:mha", {"CT": {"CT": chain}}, transforms_dir=tmp_path / "Transforms", quiet=True)
+
+    written = sitk.ReadImage(str(tmp_path / "Out" / "P000" / "CT.mha"))
+    assert (written.GetSize(), written.GetNumberOfComponentsPerPixel()) == (size, 1)
+    assert sitk.GetArrayFromImage(written).ravel().tolist() == volume.sum(axis=-1).ravel().tolist()

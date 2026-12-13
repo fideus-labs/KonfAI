@@ -117,7 +117,7 @@ By default, the foreground is the volume's voxels above its 5th percentile.
 | `KeepLargestComponent` | Set every voxel outside the largest component of a foreground to 0. The foreground is the non-zero voxels of channel `mask`, which the output drops, else of any channel. `connectivity` 6 joins voxels by their faces (4 in 2-D), 26 every touching voxel (8 in 2-D). `per_label` keeps the largest component of each label value. The component is found by slabs of `rows` planes. | `mask=None, rows=64, per_label=False, connectivity=6` | no | no | no |
 | `Otsu` | A body mask: 1 above Otsu's threshold of the whole case (ITK's, 128 bins), as one `uint8` channel. A multichannel image is read as the mean of its channels. | | no | no | no |
 | `Dilate` | Binary dilation. | `dilate=1` | no | no | yes |
-| `Sum` | Sum over `dim`. | `dim=0` | no † | no | yes over channels |
+| `Sum` | Sum over `dim`. Over a case's channels it leaves one channel; over the stack a `Concat` reduction leaves, the axis goes. | `dim=0` | no † | no | yes over channels |
 | `MergeLabels` | Merge the label maps of a `combine: Concat` ensemble of disjoint tasks into one (a model per group of structures). | | no | no | yes |
 | `Gradient` | Gradient magnitude, or its components. | `per_dim=False` | no † | no | yes |
 
