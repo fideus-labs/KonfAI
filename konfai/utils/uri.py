@@ -135,17 +135,18 @@ def _info(path: str | Path, action: str) -> dict[str, Any] | None:
 
 
 def _local_stat(path: str | Path) -> os.stat_result | None:
-    """What the local filesystem knows of ``path``, ``None`` when nothing is there. A parent that denies traversal
-    RAISES, as an unreachable remote root does: ``os.path.exists`` would read it as absent."""
+    """What the local filesystem knows of ``path``, ``None`` when nothing is there or the name is not one the
+    filesystem accepts (``|`` on Windows). A parent that denies traversal RAISES, as an unreachable remote root
+    does: ``os.path.exists`` would read it as absent."""
     try:
         return os.stat(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
     except PermissionError as exc:
         raise DatasetManagerError(
             f"'{path}' could not be probed: {exc}",
             "Check the permissions of the path and of each directory above it.",
         ) from exc
+    except (OSError, ValueError):
+        return None
 
 
 def exists(path: str | Path) -> bool:
