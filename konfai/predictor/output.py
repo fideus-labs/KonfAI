@@ -159,10 +159,8 @@ def _slab_context(region: slice, spatial: list[int], axis: int) -> RegionContext
 
 
 @contextmanager
-def _stacked(attribute: Attribute, result: torch.Tensor, rank: int, first: bool) -> Iterator[None]:
-    """``attribute`` marked while the first after-reduction stage takes ``result`` as the stack a ``Concat`` reduction
-    left, one axis more than a case on the accumulator's grid of ``rank`` axes, which that stage folds."""
-    stacked = first and result.dim() == rank + 2
+def _stacked(attribute: Attribute, stacked: bool) -> Iterator[None]:
+    """``attribute`` marked, when ``stacked``, while a stage takes the stack the reduction left, which it folds."""
     if stacked:
         attribute[STACKED] = 1
     try:
@@ -218,6 +216,8 @@ class _StreamPlan:
     slab_stages: frozenset[int] = frozenset()
     #: The spatial axis the slabs are cut along: the one the case's patch grid is swept along.
     axis: int = 0
+    #: The reduction leaves a stack, which the first stage folds: on the buffer when the tail starts the chain.
+    stacked: bool = False
 
     @property
     def boundary(self) -> int:
@@ -1105,9 +1105,11 @@ class OutputDataset(Dataset, NeedDevice):
         stream, or buffer. The first slab fixes the case's state (see ``_init_stream_state``)."""
         plan = cast(_StreamPlan, self._stream_plans[index])
         for region, copies in slabs:
-            block, attribute = self._finalize_slab(index, copies, number_of_channels_per_model, plan, dataset, region)
+            block, attribute, stacked = self._finalize_slab(
+                index, copies, number_of_channels_per_model, plan, dataset, region
+            )
             if index not in self._post_prefix_attributes:
-                plan = self._init_stream_state(index, plan, block, attribute)
+                plan = self._init_stream_state(index, replace(plan, stacked=stacked), block, attribute)
             state = self._region_states.get(index)
             if state is not None:
                 for target, emitted in cast(SlabRegionStream, state.stream).push(region, block):
@@ -1131,7 +1133,6 @@ class OutputDataset(Dataset, NeedDevice):
             state = self._make_pipe_state(index, plan, spatial, block)
             if state is None:
                 plan = replace(plan, pipe_start=None, tail_start=plan.pipe_start, to_sink=False)
-                self._stream_plans[index] = plan
             else:
                 self._region_states[index] = state
         if not plan.to_sink:
@@ -1141,6 +1142,7 @@ class OutputDataset(Dataset, NeedDevice):
             except torch.cuda.OutOfMemoryError:
                 buffer = torch.empty([*lead, *spatial], dtype=block.dtype, device="cpu")
             self._stream_buffers[index] = buffer
+        self._stream_plans[index] = plan
         return plan
 
     def _make_pipe_state(
@@ -1453,7 +1455,7 @@ class OutputDataset(Dataset, NeedDevice):
             return
         self._report_once("tail whole", f"streaming: case '{name}' runs its tail whole-volume on the buffer.")
         for position, stage in enumerate(plan.stages[plan.tail_start :], plan.tail_start):
-            with _stacked(attribute, result, len(spatial), position == 0):
+            with _stacked(attribute, plan.stacked and position == 0):
                 result = stage(name, result, attribute)
         self._submit_final_write(index, name, result, attribute)
 
@@ -1591,9 +1593,9 @@ class OutputDataset(Dataset, NeedDevice):
         plan: _StreamPlan,
         dataset: DatasetIter,
         region: slice,
-    ) -> tuple[torch.Tensor, Attribute]:
+    ) -> tuple[torch.Tensor, Attribute, bool]:
         """The finalize chain of ``_get_output``/``get_output``, on one slab of every copy, up to
-        the plan's prefix boundary.
+        the plan's prefix boundary, and whether the reduction left a stack.
 
         Each step is the whole-volume computation restricted to the slab (same ops, same order, same
         reduction call). Each slab gets its own copy of the case attribute.
@@ -1605,18 +1607,18 @@ class OutputDataset(Dataset, NeedDevice):
             )
             for index_augmentation, layer in copies.items()
         ]
-        result = self._reduce_copies(blocks)
+        result, stacked = self._reduce_copies(blocks)
         attribute = Attribute(self.attributes[index][0][0])
         self._split_model_chunks(next(iter(copies.values())), number_of_channels_per_model, attribute)
         context = _slab_context(region, spatial, plan.axis)
         for position, stage in enumerate(plan.stages[: plan.boundary]):
-            with _stacked(attribute, result, len(spatial), position == 0):
+            with _stacked(attribute, stacked and position == 0):
                 if position in plan.slab_stages:
                     result = stage.transform.stream_slab(self.names[index], result, region, spatial, attribute)
                 else:
                     # Told where the slab sits, so a stage reading a companion volume (Mask) reads its slab region.
                     result = stage.stream_region(self.names[index], result, context, attribute)
-        return result, attribute
+        return result, attribute, stacked
 
     def reset(self) -> None:
         """Drop every in-flight accumulation (the OOM-restart path re-runs the rank's cases from scratch)."""
@@ -1704,17 +1706,17 @@ class OutputDataset(Dataset, NeedDevice):
             return list(torch.split(layer, sizes, dim=0))
         return [layer]
 
-    def _reduce_copies(self, copies: list[torch.Tensor]) -> torch.Tensor:
-        """The cross-copy reduction, identical for a slab and a whole volume.
+    def _reduce_copies(self, copies: list[torch.Tensor]) -> tuple[torch.Tensor, bool]:
+        """The cross-copy reduction of the copies' ``[1, M, ...]`` blocks, identical for a slab and a whole volume, and
+        whether it leaves a stack: a ``Concat``'s, or the M models a fold keeps.
 
         Mixed devices (a mid-case OOM fallback) reconcile on the host. Reduce, then drop the singleton
         stack axis; a fold also drops the singleton model axis, Concat keeps ``[M, C, ...]``."""
         if len({copy.device for copy in copies}) > 1:
             copies = [copy.cpu() if copy.device.type != "cpu" else copy for copy in copies]
         result = self.reduction(copies).squeeze(0)
-        if not isinstance(self.reduction, Concat):
-            result = result.squeeze(0)
-        return result
+        stacked = isinstance(self.reduction, Concat) or copies[0].shape[1] > 1
+        return (result if stacked else result.squeeze(0)), stacked
 
     def _get_output(
         self, index: int, index_augmentation: int, number_of_channels_per_model: list[int], dataset: DatasetIter
@@ -1848,9 +1850,9 @@ class OutputDataset(Dataset, NeedDevice):
         fold = self._copy_fold()
         if fold is not None:
             result = fold.fold_copies(self.names[index], copies(), len(accumulators), self.attributes[index][0][0])
-            after_reduction = after_reduction[1:]
+            after_reduction, stacked = after_reduction[1:], False
         else:
-            result = self._reduce_copies([copy.unsqueeze(0) for copy in copies()])
+            result, stacked = self._reduce_copies([copy.unsqueeze(0) for copy in copies()])
         self.output_layer_accumulator.pop(index)
         self._accum_device.pop(index, None)
         self._reduce_device.pop(index, None)
@@ -1862,7 +1864,7 @@ class OutputDataset(Dataset, NeedDevice):
         # With a Concat at either level, the first ``after_reduction_transforms`` entry must be
         # ``InferenceStack`` or ``Sum`` so a ``[C, ...]`` follows.
         for position, transform in enumerate(after_reduction):
-            with _stacked(self.attributes[index][0][0], result, rank, position == 0):
+            with _stacked(self.attributes[index][0][0], stacked and position == 0):
                 result = transform(self.names[index], result, self.attributes[index][0][0])
 
         spatial = [int(extent) for extent in result.shape[result.dim() - rank :]]  # the accumulator's grid
