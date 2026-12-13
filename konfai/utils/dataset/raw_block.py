@@ -111,7 +111,8 @@ class _PixelBlock(NamedTuple):
 
 def _mha_header(path: str) -> tuple[dict[str, str], int] | None:
     """A MetaImage header's fields in order, up to ``ElementDataFile`` (MetaIO's last), and the offset
-    its local data starts at; ``None`` when no such field is within the probe."""
+    its local data starts at; ``None`` when no such field is within the probe. A file shorter than the probe ends its
+    last line, so a header without a final newline is read whole (its local data, if any, then starts past the file)."""
     with open(path, "rb") as file:
         head = file.read(_HEADER_PROBE_BYTES)
     fields: dict[str, str] = {}
@@ -119,7 +120,9 @@ def _mha_header(path: str) -> tuple[dict[str, str], int] | None:
     while "ElementDataFile" not in fields:
         end = head.find(b"\n", position)
         if end < 0:
-            return None
+            if len(head) == _HEADER_PROBE_BYTES or position >= len(head):
+                return None
+            end = len(head)
         key, separator, value = head[position:end].decode("latin-1").partition("=")
         position = end + 1
         if separator:
@@ -137,6 +140,7 @@ def _mha_raw_block(path: str) -> tuple[int, np.dtype] | None:
     if (
         dtype is None
         or fields["ElementDataFile"] != "LOCAL"
+        or position > os.path.getsize(path)  # an unterminated LOCAL line: no data follows it
         or "HeaderSize" in fields  # a seek MetaIO applies to LOCAL data too
         or fields.get("BinaryData", "").lower() != "true"
         or fields.get("CompressedData", "false").lower() != "false"

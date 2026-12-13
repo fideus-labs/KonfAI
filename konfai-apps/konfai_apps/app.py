@@ -46,9 +46,10 @@ from konfai.utils.dataset import (
     DENSE_TRANSFORMS_ENV,
     Attribute,
     Dataset,
-    entry_links,
     is_an_image,
     is_displacement_entry,
+    link_entry,
+    symlink,
 )
 from konfai.utils.errors import CaseReadError, KonfAIError
 from konfai.utils.runtime import MinimalLog, State, safe_torch_load, save_weights
@@ -351,16 +352,6 @@ def _multipart_body(files: list[tuple[str, Any]], data: dict[str, Any]) -> Any:
             (key, value if isinstance(value, tuple) else (os.path.basename(getattr(value, "name", key)), value))
         )
     return MultipartEncoder(fields=fields)
-
-
-def _link_or_copy(src: str | Path, dst: str | Path) -> None:
-    """A hard link to ``src`` where the filesystem makes one (same volume, no privilege needed on
-    Windows), else a copy. A link given as ``src`` is followed, as the copy does: a hard link to the
-    link itself would resolve a relative target from ``dst``."""
-    try:
-        os.link(os.path.realpath(src), dst)
-    except OSError:
-        shutil.copy2(src, dst)
 
 
 class AbstractKonfAIApp:
@@ -1568,7 +1559,7 @@ class KonfAIApp(AbstractKonfAIApp):
         backend = KonfAIApp._unit_backend(source, suffix)
         root = Path("Dataset" if backend == primary else f"Dataset_{backend}")
         # In lower case: the transform backend looks an entry up as <entry>.h5 or .tfm, an image by its stem.
-        KonfAIApp.link_entry(source, root / case / f"{entry}{suffix.lower()}")
+        link_entry(source, root / case / f"{entry}{suffix.lower()}")
         (root / _STAGED_MARKER).touch()  # konfai-apps' own root: _clear_dataset may delete it
 
     @staticmethod
@@ -1607,62 +1598,6 @@ class KonfAIApp(AbstractKonfAIApp):
                         entries.append(spec)
         with open(path, "w", encoding="utf-8") as file:
             yaml.dump(data, file)
-
-    @staticmethod
-    def link_entry(src: Path, dst: Path) -> None:
-        """Link the image entry ``src`` as ``dst``, with the pixel file a detached header (.mhd, .hdr) reads where it
-        reads it from ``dst`` (``entry_links``): the header alone reads as nothing."""
-        (header, _), *companions = entry_links(src, dst)
-        KonfAIApp.symlink(header, dst)
-        for part, companion in companions:
-            if companion.exists() and companion.resolve() != part.resolve():
-                from konfai.utils.errors import DatasetManagerError
-
-                raise DatasetManagerError(
-                    f"'{src}' and another input of its case both keep their pixels at '{companion.name}'.",
-                    "Convert one of them to .mha or .nii.gz, which hold their pixels in the same file.",
-                )
-            companion.parent.mkdir(parents=True, exist_ok=True)
-            KonfAIApp.symlink(part, companion)
-
-    @staticmethod
-    def symlink(src: Path, dst: Path) -> None:
-        """
-        Create a symlink from `dst` pointing to `src`, with safe replacement.
-
-        If `dst` already exists:
-        - directories are removed (unless they are symlinks)
-        - files are unlinked
-
-        On platforms or filesystems that do not support symlinks (Windows without
-        Developer Mode raises OSError WinError 1314), each file is hard-linked where
-        the filesystem allows it (same volume) and copied otherwise; a directory is
-        rebuilt around its files.
-
-        Parameters
-        ----------
-        src : Path
-            Source file or directory.
-        dst : Path
-            Destination symlink path.
-        """
-        # ``is_symlink()`` also catches a BROKEN link (its target is gone), which ``exists()`` reports
-        # as absent: left in place it makes both os.symlink and the copy fallback fail on FileExists.
-        if dst.is_symlink() or dst.exists():
-            if dst.is_dir() and not dst.is_symlink():
-                shutil.rmtree(dst)
-            else:
-                dst.unlink()
-        dst.parent.mkdir(parents=True, exist_ok=True)
-
-        try:
-            os.symlink(src, dst, target_is_directory=src.is_dir())
-        except OSError:
-            # Windows without Developer Mode (WinError 1314), or a filesystem without symlink support.
-            if src.is_dir():
-                shutil.copytree(src, dst, copy_function=_link_or_copy)
-            else:
-                _link_or_copy(src, dst)
 
     def _write_inputs_to_dataset(self, inputs: list[list[Path | str]]) -> list[list[Path | str]]:
         """
@@ -2629,7 +2564,7 @@ class KonfAIApp(AbstractKonfAIApp):
         selected_models = self.app_repository.install_fine_tune(
             config_file, Path("./"), name, epochs, it_validation, models, config_overrides, batch_size=batch_size
         )
-        KonfAIApp.symlink(dataset, staged.absolute())
+        symlink(dataset, staged.absolute())
         if staged.is_dir() and not staged.is_symlink():  # the copy fallback is konfai-apps' own to delete
             (staged / _STAGED_MARKER).touch()
 
