@@ -28,6 +28,7 @@ Optional dependency: the filesystem for the scheme (``pip install konfai[s3]`` f
 
 from __future__ import annotations
 
+import errno
 import os
 import posixpath
 import re
@@ -135,18 +136,20 @@ def _info(path: str | Path, action: str) -> dict[str, Any] | None:
 
 
 def _local_stat(path: str | Path) -> os.stat_result | None:
-    """What the local filesystem knows of ``path``, ``None`` when nothing is there or the name is not one the
-    filesystem accepts (``|`` on Windows). A parent that denies traversal RAISES, as an unreachable remote root
-    does: ``os.path.exists`` would read it as absent."""
+    """What the local filesystem knows of ``path``, ``None`` where ``pathlib`` reads it as absent: nothing there, a
+    link loop, or a name the filesystem refuses (``|`` on Windows). Any other failure RAISES, as an unreachable
+    remote root does (a parent that denies traversal, an I/O error): ``os.path.exists`` would read it as absent."""
     try:
         return os.stat(path)
-    except PermissionError as exc:
+    except ValueError:
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP) or getattr(exc, "winerror", None) in (21, 123, 1921):
+            return None
         raise DatasetManagerError(
             f"'{path}' could not be probed: {exc}",
-            "Check the permissions of the path and of each directory above it.",
+            "Check the permissions of the path and of each directory above it, and that its storage is reachable.",
         ) from exc
-    except (OSError, ValueError):
-        return None
 
 
 def exists(path: str | Path) -> bool:
