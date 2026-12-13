@@ -603,3 +603,8 @@ def test_check_lists_every_mistake_and_leaves_the_config_as_written(
     config.write_text(example)
     main_module.main()  # a valid config exits 0
     assert capsys.readouterr().out.startswith("[KonfAI] 0 error(s), 0 warning(s)")
+
+    (tmp_path / "block.yml").write_text(example)
+    config.write_text("Trainer: !include block.yml#Trainer\n")
+    main_module.main()  # an included block is checked as the binder reads it
+    assert capsys.readouterr().out.startswith("[KonfAI] 0 error(s), 0 warning(s)")
