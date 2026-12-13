@@ -158,7 +158,7 @@ def _drive_fine_tune(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config_bod
         torch.save({"epoch": 0, "it": 5, "loss": 0.0, "Model": {}}, produced / "out.pt")
 
     monkeypatch.setattr("konfai.trainer.train", fake_train)
-    monkeypatch.setattr(app_module.KonfAIApp, "symlink", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
         install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]

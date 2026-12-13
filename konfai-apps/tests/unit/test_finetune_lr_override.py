@@ -83,7 +83,7 @@ def _run_local_fine_tune(
         torch.save({"epoch": 0, "it": 5, "loss": 0.0, "Model": {}}, produced_dir / "out.pt")
 
     monkeypatch.setattr("konfai.trainer.train", fake_train)
-    monkeypatch.setattr(app_module.KonfAIApp, "symlink", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
@@ -141,7 +141,7 @@ def test_local_fine_tune_forwards_config_overrides_to_install(monkeypatch: pytes
         torch.save({"epoch": 0, "it": 5, "loss": 0.0, "Model": {}}, produced_dir / "out.pt")
 
     monkeypatch.setattr("konfai.trainer.train", fake_train)
-    monkeypatch.setattr(app_module.KonfAIApp, "symlink", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(install_fine_tune=fake_install_fine_tune)  # type: ignore[attr-defined]
@@ -192,7 +192,7 @@ def test_fine_tune_writes_the_run_to_artifacts_root(monkeypatch: pytest.MonkeyPa
         torch.save({"epoch": 1, "it": 10, "loss": 2.0, "Model": {}}, produced / "resume_latest.pt")
 
     monkeypatch.setattr("konfai.trainer.train", fake_train)
-    monkeypatch.setattr(app_module.KonfAIApp, "symlink", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
         install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
@@ -252,7 +252,7 @@ def test_local_fine_tune_copies_subpackage_support_files(monkeypatch: pytest.Mon
         torch.save({"epoch": 0, "it": 5, "loss": 0.0, "Model": {}}, produced_dir / "out.pt")
 
     monkeypatch.setattr("konfai.trainer.train", fake_train)
-    monkeypatch.setattr(app_module.KonfAIApp, "symlink", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
