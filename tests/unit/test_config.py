@@ -539,6 +539,18 @@ def test_apply_config_dotted_dict_key_round_trips(write_config) -> None:
     assert config_path.read_text(encoding="utf-8") == after_first
 
 
+def test_a_criterion_named_by_a_dotted_classpath_binds_its_own_block(write_config) -> None:
+    from konfai.network.network import build_configured_criterions
+
+    config_path = write_config("Root:\n  criterions_loader:\n    regression.MSE:\n      reduction: sum\n")
+
+    (criterion,) = build_configured_criterions({"regression.MSE": {}}, "Root")
+
+    assert criterion._reduction == "sum"
+    written = ruamel.yaml.YAML().load(config_path.read_text(encoding="utf-8"))
+    assert set(written["Root"]["criterions_loader"]) == {"regression.MSE"}
+
+
 def test_apply_config_colon_and_plain_dict_keys_unaffected(write_config) -> None:
     # Backward-compat guard: keys without ``.`` (``:``-separated module paths, plain
     # names) must bind as single flat keys and must not be escaped/exploded.

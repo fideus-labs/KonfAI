@@ -95,7 +95,9 @@ def build_configured_criterions(
         if configure_attr is not None:
             configure_attr(module_classpath, criterions_attr)
         criterions[
-            apply_config(f"{config_key_prefix}.criterions_loader.{module_classpath}")(module_attribute(module, name))()
+            apply_config(f"{config_key_prefix}.criterions_loader.{_escape_key_component(module_classpath)}")(
+                module_attribute(module, name)
+            )()
         ] = criterions_attr
     return criterions
 
