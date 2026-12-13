@@ -29,7 +29,9 @@ Optional dependency: the filesystem for the scheme (``pip install konfai[s3]`` f
 from __future__ import annotations
 
 import os
+import posixpath
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -70,8 +72,9 @@ def normalize(path: str | Path) -> str:
 
 
 def join(root: str, *parts: str) -> str:
-    """``root`` extended by ``parts``, on the separator both kinds of root use."""
-    return "/".join([root.rstrip("/"), *(str(part).strip("/") for part in parts if part)])
+    """``root`` extended by ``parts``, on the separator both kinds of root use; the filesystem's root stays one."""
+    parts = tuple(part for part in (str(part).strip("/") for part in parts) if part)
+    return posixpath.join(root.rstrip("/") or root[:1], *parts)
 
 
 def filesystem(path: str | Path) -> Any:
@@ -131,15 +134,30 @@ def _info(path: str | Path, action: str) -> dict[str, Any] | None:
         raise _unreachable(path, action, exc) from exc
 
 
+def _local_stat(path: str | Path) -> os.stat_result | None:
+    """What the local filesystem knows of ``path``, ``None`` when nothing is there. A parent that denies traversal
+    RAISES, as an unreachable remote root does: ``os.path.exists`` would read it as absent."""
+    try:
+        return os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except PermissionError as exc:
+        raise DatasetManagerError(
+            f"'{path}' could not be probed: {exc}",
+            "Check the permissions of the path and of each directory above it.",
+        ) from exc
+
+
 def exists(path: str | Path) -> bool:
     """Whether ``path`` is there, asked of whichever filesystem owns it."""
-    return _info(path, "probed") is not None if is_uri(path) else os.path.exists(path)
+    return _info(path, "probed") is not None if is_uri(path) else _local_stat(path) is not None
 
 
 def is_dir(path: str | Path) -> bool:
     """Whether ``path`` is a directory (a key prefix, on an object store)."""
     if not is_uri(path):
-        return os.path.isdir(path)
+        local = _local_stat(path)
+        return local is not None and stat.S_ISDIR(local.st_mode)
     info = _info(path, "probed")
     return info is not None and info.get("type") == "directory"
 
@@ -151,7 +169,7 @@ def list_names(path: str | Path) -> list[str]:
     a typo in a URI all raise here, each of them reading as an empty cohort otherwise.
     """
     if not is_uri(path):
-        return sorted(os.listdir(path)) if os.path.isdir(path) else []
+        return sorted(os.listdir(path)) if is_dir(path) else []
     if not is_dir(path):
         return []
     fs, target = filesystem(path), str(path)
