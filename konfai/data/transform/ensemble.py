@@ -305,9 +305,10 @@ class InferenceStack(Transform):
 
     def __init__(self, dataset: str | None = None, name: str | None = None, mode: str = "mean"):
         super().__init__()
-        if mode not in ("mean", "median", "Seg"):
+        if mode not in ("mean", "median", "Seg", "Labels"):
             raise TransformError(
-                f"InferenceStack mode '{mode}' is unknown.", "Set mode to 'mean', 'median' or 'Seg' (spelled so)."
+                f"InferenceStack mode '{mode}' is unknown.",
+                "Set mode to 'mean', 'median', 'Seg' or 'Labels' (spelled so).",
             )
         self.dataset = None
         if dataset:
@@ -330,10 +331,21 @@ class InferenceStack(Transform):
         output = self.datasets[-1]
         return output if holds_stack(output.file_format) else Dataset(output.filename, "mha")
 
+    def case_working_multiple(self, name: str) -> float:
+        return Vote.working_multiple if self.mode == "Labels" else self.working_multiple
+
+    def _members(self, tensors: torch.Tensor) -> torch.Tensor:
+        """The members ``[M, C, *spatial]``; in ``Labels`` mode each channel is a label map of its own, a member:
+        ``[M x C, 1, *spatial]``, member-major (a fold that leaves one label map per checkpoint)."""
+        return tensors.flatten(0, 1).unsqueeze(1) if self.mode == "Labels" else tensors
+
     def _votes(self, tensors: torch.Tensor) -> bool:
-        """Whether the members ``[M, C, *spatial]`` of a ``Seg`` stack are label maps already, which vote: one channel of
-        integers each, as an app's own ``Fold`` leaves that picks the label while it blends the patches."""
-        return self.mode == "Seg" and tensors.shape[1] == 1 and not tensors.is_floating_point()
+        """Whether the members ``[M, C, *spatial]`` are label maps already, which vote: every member in ``Labels`` mode;
+        in ``Seg`` mode one channel of integers each, as an app's own ``Fold`` leaves that picks the label while it
+        blends the patches."""
+        return self.mode == "Labels" or (
+            self.mode == "Seg" and tensors.shape[1] == 1 and not tensors.is_floating_point()
+        )
 
     def _stack(self, tensors: torch.Tensor) -> np.ndarray:
         """The members ``[M, C, *spatial]`` as a stack: member-major channels ``[M x C, *spatial]``; a label map per
@@ -356,6 +368,7 @@ class InferenceStack(Transform):
             return torch.median(tensors.float(), dim=0).values.to(tensors.dtype)
 
     def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        tensors = self._members(tensors)
         if tensors.shape[0] == 1:
             return tensors.squeeze(0)
         dataset = self._destination()
@@ -441,6 +454,7 @@ class InferenceStack(Transform):
         """The whole-volume call, region by region: reduce the members per voxel and write the slab's
         rows of the per-member stack into a region sink opened at the first slab. A destination that
         cannot serve region writes buffers until the last slab."""
+        tensor = self._members(tensor)
         if tensor.shape[0] == 1:
             return tensor.squeeze(0)
         stack = self._stack(tensor)
