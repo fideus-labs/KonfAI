@@ -325,45 +325,24 @@ class _Pyramid(torch.nn.Module):  # a layer at each of two scales, and one past 
         return [2, 2, 2]
 
 
-def test_layers_export_as_one_graph_named_by_them_after_the_steps_konfai_runs_before(tmp_path):
-    # Every output of the network from one forward, each named by its layer. The graph runs the chain's tail of
-    # intensity steps on the [min, max, mean, std] of what it receives; every step before, in KonfAI's order, is the
-    # consumer's: a clip before a resample stays before it, and a step measuring the case past another goes first.
+def test_layers_export_as_one_graph_named_by_them(tmp_path):
+    # Every output of the network from one forward, each named by its layer, on a free window of its multiples.
     pytest.importorskip("onnxscript")
     onnx = pytest.importorskip("onnx")
     ort = pytest.importorskip("onnxruntime")
-    from konfai.export import _held_tail, export_layers
+    from konfai.export import export_layers
 
-    model, example = _Pyramid().eval(), torch.randn(1, 1, 8, 8, 8) * 100 + 40
-    steps = [
-        {"op": "cast", "dtype": "float32"},
-        {"op": "canonical"},
-        {"op": "clip", "min_value": -50.0, "max_value": 90.0},
-        {"op": "resample"},
-        {"op": "standardize"},
-        {"op": "clip", "min_value": -1.5, "max_value": 0.5},
-    ]
-    path = tmp_path / "layers.onnx"
-    assert export_layers(model, path, example, preprocessing=steps) == (steps[:4], [2, 2, 2])
+    model, path = _Pyramid().eval(), tmp_path / "layers.onnx"
+    assert export_layers(model, path, torch.randn(1, 1, 8, 8, 8)) == [2, 2, 2]
     graph = onnx.load(str(path)).graph
-    assert [i.name for i in graph.input] == ["x", "stats"]
+    assert [i.name for i in graph.input] == ["x"]
     assert [o.name for o in graph.output] == ["stem", "down", "tail"]
-    x = torch.randn(1, 1, 6, 10, 12) * 100 + 40  # another size, in the network's multiples
-    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
-    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
-        None, {"x": x.numpy(), "stats": stats.numpy()}
-    )
+    x = torch.randn(1, 1, 6, 10, 12)  # another size, in the network's multiples
+    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(None, {"x": x.numpy()})
     with torch.no_grad():
-        want = dict(model.named_forward(((x - stats[2]) / stats[3]).clamp(-1.5, 0.5)))
+        want = dict(model.named_forward(x))
     for value, layer in zip(got, ["stem", "down", "tail"], strict=True):
         np.testing.assert_allclose(value, want[layer].numpy(), atol=1e-5)
-    measured_past_a_clip = [{"op": "resample"}, {"op": "clip", "max_value": 90.0}, {"op": "normalize"}]
-    assert _held_tail(measured_past_a_clip) == 2
-    assert _held_tail([{"op": "standardize", "nonzero": True}]) == 1
-    assert _held_tail([{"op": "standardize"}, {"op": "cast", "dtype": "int16"}]) == 2
-    assert _held_tail([{"op": "normalize"}, {"op": "cast", "dtype": "float32", "round": True}]) == 2
-    half = [{"op": "standardize"}, {"op": "cast", "dtype": "float16"}, {"op": "cast", "dtype": "float32"}]
-    assert _held_tail(half) == 2
 
 
 class _Planes(torch.nn.Module):  # a 2-D network reading a slice and its neighbours as channels
@@ -391,14 +370,11 @@ def test_a_network_of_neighbouring_slices_runs_on_every_slice_of_a_volume_as_kon
     from konfai.export import export_layers, receptive_fields
 
     model, path = _Planes(extend + 1).eval(), tmp_path / "planes.onnx"
-    assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=extend) == ([], [1, 2, 2])
+    assert export_layers(model, path, torch.randn(1, 1, 6, 8, 8), extend_slice=extend) == [1, 2, 2]
     # its slices are cut at ends computed from x's shape: evaluated on x of that shape
     assert receptive_fields(path, shape=[1, 1, 6, 8, 8]) == {"conv": [extend + 1, 3, 3], "down": [extend + 1, 5, 5]}
     x = torch.randn(1, 1, 5, 8, 12)  # another size
-    stats = torch.stack([x.min(), x.max(), x.mean(), x.std()])
-    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(
-        None, {"x": x.numpy(), "stats": stats.numpy()}
-    )
+    got = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]).run(None, {"x": x.numpy()})
     patch = DatasetPatch([1, 8, 12], extend_slice=extend)
     patch.load([5, 8, 12])
     for index in range(patch.get_size()):
@@ -436,7 +412,7 @@ def test_features_computed_from_labels_are_held_to_torch_as_features(tmp_path):
     from konfai.export import export_layers
 
     torch.manual_seed(0)
-    assert export_layers(_Cascade().eval(), tmp_path / "cascade.onnx", torch.randn(1, 1, 16, 16, 16)) == ([], [1, 1, 1])
+    assert export_layers(_Cascade().eval(), tmp_path / "cascade.onnx", torch.randn(1, 1, 16, 16, 16)) == [1, 1, 1]
 
 
 class _Reads(torch.nn.Module):  # a layer reading around it in every way: strides, pools, resamplings, crops, dilations
@@ -1122,7 +1098,7 @@ def test_a_model_reading_two_groups_names_each_in_its_manifest_and_keeps_a_state
     )
 
     assert manifest["input"]["group"] == "CT" and manifest["input"]["channels"] == 2
-    assert manifest["reads"] == [{"group": "MASK", "channels": 1, "preprocessing": []}]
+    assert manifest["reads"] == [{"group": "MASK", "channels": 1}]
     assert manifest["blend"] == "Gaussian"
     # An input no group binds is refused before anything is written.
     from konfai.utils.errors import PredictorError
@@ -1432,3 +1408,80 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     assert [tuple(example.shape) for example in seen["examples"]] == [(1, 2, *kept), (1, 1, *kept)]
     assert seen["input_group"] == ["CT", "MR"] and seen["heads"] == ["Head"] and seen["placement"] == "end"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["Prediction.yml"]
+
+
+def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the_first_case(tmp_path, monkeypatch):
+    # Model.graphs: KonfAI predicts the first case, the sub-network is exported as the forward called it, named in the
+    # manifest's forward.graphs and holding the checkpoint's weights under its module's names.
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxscript")
+    sitk = pytest.importorskip("SimpleITK")
+    from konfai import api
+    from konfai.export import export_prediction
+
+    monkeypatch.chdir(tmp_path)
+    torch.manual_seed(0)
+    model = torch.nn.Sequential(torch.nn.Conv2d(1, 2, 3, padding=1))
+    (tmp_path / "Raw" / "P000").mkdir(parents=True)
+    volume = np.random.default_rng(0).normal(size=(2, 8, 8)).astype(np.float32)
+    sitk.WriteImage(sitk.GetImageFromArray(volume), str(tmp_path / "Raw" / "P000" / "CT.mha"))
+    output = {"dataset_filename": "./Unused:mha", "group": "PRED", "same_as_group": "CT:CT", "reduction": "Mean"}
+    with api._registered_live_model(model) as token:
+        live = {"token": token, "in_channels": 1, "dim": 2, "outputs_criterions": None, "ModelPatch": None}
+        config = {
+            "Predictor": {
+                "Model": {"classpath": "konfai.api:live_model", "live_model": live, "graphs": ["Model:0"]},
+                "Dataset": {
+                    "groups_src": api._group_tree("CT", None, None),
+                    "Patch": api._patch_tree([1, 8, 8], None, 0),
+                    "dataset_filenames": ["./Raw:mha"],
+                    "batch_size": 1,
+                },
+                "outputs_dataset": {"Model": {"OutputDataset": output}},
+                "train_name": "GRAPHS",
+            }
+        }
+        (tmp_path / "Prediction.yml").write_text(yaml.safe_dump(config))
+        path, manifest = export_prediction("Prediction.yml", tmp_path / "out", api._live_checkpoint(model, tmp_path))
+
+    assert path == tmp_path / "out" / "manifest.json" and json.loads(path.read_text()) == manifest
+    assert manifest["forward"]["graphs"] == {"Model:0": "model.Model.0"}
+    assert manifest["output_module"] == "Model" and manifest["output"]["channels"] == 2
+    graph = onnx.load(str(tmp_path / "out" / "model.Model.0.onnx"))
+    assert {init.name for init in graph.graph.initializer} >= {"module.weight", "module.bias"}
+    x = np.random.default_rng(1).normal(size=(1, 1, 8, 8)).astype(np.float32)
+    session = ort.InferenceSession(graph.SerializeToString(), providers=["CPUExecutionProvider"])
+    feed = {session.get_inputs()[0].name: x}
+    np.testing.assert_allclose(session.run(None, feed)[0], model(torch.from_numpy(x)).detach().numpy(), atol=1e-5)
+    assert sorted(file.name for file in tmp_path.iterdir()) == ["Prediction.yml", "Raw", "live_model.pt", "out"]
+
+
+def test_every_weight_stays_an_initializer_named_after_its_parameter(tmp_path):
+    # A runtime hands another checkpoint's weights to the graph by name (KonfAI Edge's net.<key>): neither a weight read
+    # through a view nor a BatchNorm's statistics is folded into an unnamed constant.
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    from konfai.export import export_to_onnx
+    from konfai.network.network import Network
+
+    class Scale(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.weight = torch.nn.Parameter(torch.rand(2))
+
+        def forward(self, x):
+            return x * self.weight.view(1, 2, 1, 1)
+
+    class Viewed(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Conv", torch.nn.Conv2d(1, 2, 3, padding=1))
+            self.add_module("Norm", torch.nn.BatchNorm2d(2))
+            self.add_module("Scale", Scale())
+
+    model = Viewed().eval()
+    onnx_path, _ = export_to_onnx(model, tmp_path, (torch.rand(1, 1, 8, 8),), dynamic=True)
+    names = {init.name for init in onnx.load(str(onnx_path)).graph.initializer}
+    floats = {f"net.{key}" for key, value in model.state_dict().items() if value.is_floating_point()}
+    assert floats <= names, floats - names

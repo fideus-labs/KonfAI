@@ -254,9 +254,10 @@ Predictor:
     graphs: [Segmentation:image_encoder, Segmentation:mask_decoder]
 ```
 
-KonfAI runs the forward as it is. `konfai.export.captured_calls` records what the forward hands each
-sub-network while a case is predicted, and `konfai.export.export_graphs` writes each as a graph of its own,
-`<model>.<path>.onnx` with the `:` of the path written `.`. Each tensor the call hands it is an input named
+KonfAI runs the forward as it is. `konfai-apps bundle --onnx` (`konfai.export.export_prediction`) predicts
+the first case of the prediction's dataset and writes each sub-network as the forward called it, as a graph of
+its own, `model.<path>.onnx` with the `:` of the path written `.`, named in `manifest.json` under
+`forward.graphs`. Each tensor the call hands it is an input named
 by its place in the call (`0`, `image_embeddings`, `points.0`). An axis the calls handed different sizes
 (the number of clicks so far) is left free; the others keep the size they had. Under KonfAI Edge, the
 forward that calls the graphs is the app's extension's, named by the model's classpath. A path that names no

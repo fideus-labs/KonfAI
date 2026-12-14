@@ -548,8 +548,9 @@ def export_portable_into_bundle(
 ) -> Path:
     """Export the model of the bundle's prediction config as ``model.onnx`` + ``manifest.json`` beside it
     (:func:`konfai.export.export_prediction`), holding the weights of the first of ``checkpoints`` (the config's own
-    for none): each checkpoint is the same graph, which KonfAI Edge loads its weights into. Records both files under
-    app.json's ``portable_assets``. Returns the graph's path."""
+    for none): each checkpoint is the same graph, which KonfAI Edge loads its weights into. A model naming
+    sub-networks (``Model.graphs``) is a graph per sub-network instead, which the manifest names. Records the files
+    under app.json's ``portable_assets``. Returns the graph's path, the manifest's for sub-networks."""
     from konfai.export import export_prediction
 
     bundle = Path(bundle)
@@ -560,7 +561,7 @@ def export_portable_into_bundle(
     if checkpoints:
         first = Path(checkpoints[0])
         weights = first if first.is_absolute() else _bundle_checkpoint(bundle, checkpoints[0])
-    onnx_path, _ = export_prediction(
+    onnx_path, manifest = export_prediction(
         config_path,
         bundle,
         weights,
@@ -569,7 +570,8 @@ def export_portable_into_bundle(
         output_module=output_module,
         root=root,
     )
-    return _declare_portable_assets(bundle, onnx_path, {onnx_path, bundle / "manifest.json"})
+    graphs = {bundle / f"{name}.onnx" for name in manifest.get("forward", {}).get("graphs", {}).values()}
+    return _declare_portable_assets(bundle, onnx_path, {onnx_path, bundle / "manifest.json", *graphs})
 
 
 def _bundle_checkpoint(bundle: Path, name: str) -> Path:

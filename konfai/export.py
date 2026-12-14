@@ -77,29 +77,17 @@ class _NamedHead(torch.nn.Module):
     """Wrap a routed KonfAI graph to return the tensor of each of its ``heads``, from one forward: the tensor
     itself for one head.
 
-    ``named_forward`` exposes every module output as ``(dotted_name, tensor)``. ``fold_pre`` are per-patch
-    tensor->tensor callables applied to the input *inside* the graph, so they trace into the ONNX; only pointwise ops
-    are foldable.
+    ``named_forward`` exposes every module output as ``(dotted_name, tensor)``.
     """
 
-    def __init__(
-        self,
-        net: torch.nn.Module,
-        heads: list[str],
-        fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
-    ) -> None:
+    def __init__(self, net: torch.nn.Module, heads: list[str]) -> None:
         super().__init__()
         self.net = _routed(net)
         self.heads = heads
-        self.fold_pre = list(fold_pre or [])
 
     def forward(self, *inputs: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, ...]:
-        # The folds prepare the group the chain belongs to, which is the model's first input.
-        first, *rest = inputs
-        for pre in self.fold_pre:
-            first = pre(first)
-        outs = [first] * len(self.heads)
-        for name, tensor in self.net.named_forward(first, *rest):
+        outs = [inputs[0]] * len(self.heads)
+        for name, tensor in self.net.named_forward(*inputs):
             for at, head in enumerate(self.heads):
                 if name == head:
                     outs[at] = tensor
@@ -284,11 +272,19 @@ def _write_onnx(
                 input_names=input_names,
                 output_names=output_names,
                 dynamo=True,
+                optimize=False,
                 dynamic_shapes=free if dynamic else (tuple(axes),) if axes and any(axes) else None,
                 verbose=False,  # its progress, ✅ and ❌ that no code page holds, not one of konfai's lines
                 custom_translation_table={torch.ops.aten.scalar_tensor.default: _scalar_tensor},
             ),
         )
+    # The optimizer folds no node reading a graph input: the weights, inputs while it runs, stay initializers named
+    # after their parameter, which a runtime hands another checkpoint's values (KonfAI Edge's ``net.<parameter>``).
+    graph = program.model.graph
+    weights = list(graph.initializers.values())
+    graph.inputs.extend(weights)
+    program.optimize()
+    del graph.inputs[len(graph.inputs) - len(weights) :]
     ClearMetadataAndDocStringPass()(program.model)
     proto = serde.serialize_model(program.model)  # inline: ``program.save`` moves weights past 1.5 GiB beside it
     if proto.ByteSize() > ONE_FILE:
@@ -706,8 +702,7 @@ def model_manifest(
         manifest["patch"]["stride"] = patch_stride
     if len(shapes) > 1:
         manifest["reads"] = [
-            {"group": group, "channels": shape[1], "preprocessing": []}
-            for group, shape in zip(groups[1:], shapes[1:], strict=True)
+            {"group": group, "channels": shape[1]} for group, shape in zip(groups[1:], shapes[1:], strict=True)
         ]
     if extra_manifest:
         manifest.update(extra_manifest)
@@ -921,7 +916,10 @@ def export_prediction(
     placement and padding come from ``Dataset.Patch``, the groups the graph reads from the input groups of
     ``groups_src`` (one channel each past the first), the input channels from the model block. ``patch_size``,
     ``in_channels`` and ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice; a patch
-    of zeros, the whole case. The caller's file is never written."""
+    of zeros, the whole case. A model naming sub-networks (``Model.graphs``) exports each as a graph of its own
+    instead, as its forward calls them on the dataset's first case, which KonfAI predicts here
+    (:func:`export_graphs`), and the manifest's ``forward.graphs`` names them; the path returned is then the
+    manifest's. The caller's file is never written."""
     from ruamel.yaml import YAML
 
     from konfai.data.patching.blend import blend_overlap
@@ -932,7 +930,8 @@ def export_prediction(
     config_path = Path(prediction_file).resolve()
     if not config_path.is_file():
         raise ConfigError(f"The prediction config '{config_path}' does not exist.")
-    section = (YAML(typ="safe").load(config_path.read_text(encoding="utf-8")) or {}).get(root) or {}
+    tree = YAML(typ="safe").load(config_path.read_text(encoding="utf-8")) or {}
+    section = tree.get(root) or {}
     model_section: dict[str, Any] = section["Model"] if isinstance(section.get("Model"), dict) else {}
     if not model_section.get("classpath"):
         raise ConfigError(f"'{config_path}' names no {root}.Model.classpath.")
@@ -995,80 +994,78 @@ def export_prediction(
             raise ConfigError("The config and the model state no input channel count.", "Pass in_channels.")
         traced = [64] * len(size) if whole else size
         examples = tuple(torch.randn(1, count, *traced) for count in [channels] + [1] * (len(groups) - 1))
-        return export_to_onnx(
-            model,
-            output_dir,
-            examples,
-            [output_module] if output_module else None,
-            input_group=groups,
-            patch_overlap=overlap,
-            extend_slice=int(extend) if extend.lstrip("-").isdigit() else 0,
-            pad_value=pad_value,
-            placement=cast(Placement, placement),
-            patch_stride=stride,
-            dynamic=whole,
-        )
+        window: dict[str, Any] = {
+            "patch_overlap": overlap,
+            "extend_slice": int(extend) if extend.lstrip("-").isdigit() else 0,
+            "pad_value": pad_value,
+            "placement": cast(Placement, placement),
+            "patch_stride": stride,
+            "dynamic": whole,
+        }
+        graphs = list(_clean(model_section.get("graphs")) or [])
+        if not graphs:
+            return export_to_onnx(
+                model, output_dir, examples, [output_module] if output_module else None, input_group=groups, **window
+            )
+        head = output_module or next(iter(section.get("outputs_dataset") or {}), None)
+        if head is None:
+            raise ConfigError(f"'{config_path}' names no outputs_dataset.", "Pass output_module.")
+        case, calls = _graph_calls(tree, root, [checkpoint] if checkpoint else [], list(dict.fromkeys([*graphs, head])))
+        out_dir = Path(output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        files = export_graphs(model, {path: calls[path] for path in graphs}, out_dir, "model", case)
+        shapes = [tuple(example.shape) for example in examples]
+        manifest = model_manifest(None, shapes, groups, int(calls[head][0]["answered"][0][1]), head, **window)
+        manifest["forward"] = {"class": model_section["classpath"], "graphs": files}
+        path = owned_destination(out_dir / "manifest.json")
+        path.write_text(json.dumps(manifest, indent=2))
+        return path, manifest
 
 
-def _held_tail(steps: list[dict[str, Any]]) -> int:
-    """Where the tail of the compiled input chain ``steps`` that a graph of layers holds exactly starts: the longest run
-    at its end of clips, standardizations and normalizations measuring at most the ``[min, max, mean, std]`` of what
-    they receive, only the first measuring (a later one would measure the case past the first), and of casts to
-    float32 or float64 that do not round, which keep the values the graph holds ``x`` in. Every step before it, in
-    order, is its consumer's."""
-    start, measured = len(steps), False
-    for step in reversed(steps):
-        op = step["op"]
-        if op == "cast" and step.get("dtype") in ("float32", "float64") and not step.get("round"):
-            start -= 1
-            continue
-        bounds = [step.get(key) for key in ("min_value", "max_value")] if op == "clip" else []
-        if (
-            measured
-            or op not in ("clip", "standardize", "normalize")
-            or "mask_group" in step
-            or step.get("nonzero")
-            or any(isinstance(bound, str) and bound not in ("min", "max") for bound in bounds)
-        ):
-            break
-        measured = (
-            op == "normalize"
-            or (op == "standardize" and not {"mean", "std"} <= step.keys())
-            or any(isinstance(bound, str) for bound in bounds)
-        )
-        start -= 1
-    return start
+def _graph_calls(
+    tree: dict[str, Any], root: str, checkpoints: list[str | Path], paths: list[str]
+) -> tuple[str, dict[str, list[dict[str, Any]]]]:
+    """The first case of ``tree``'s dataset and what the model's forward calls each module of ``paths`` with on it
+    (:func:`captured_calls`): KonfAI predicts the case once, in this process, on the CPU, its outputs held in memory,
+    so the run leaves no file."""
+    import copy
+    import uuid
 
+    from konfai.api import _workflow_scope
+    from konfai.predictor.workflow import build_predict
+    from konfai.utils.dataset.memory_file import drop
+    from konfai.utils.runtime import execute_distributed_object
 
-class _Measured(torch.nn.Module):
-    """The intensity steps of the held tail of an input chain (:func:`_held_tail`) on ``x``, the statistics the first
-    measures read from ``stats``, the ``[min, max, mean, std]`` of ``x`` as the graph receives it, then ``head``."""
-
-    def __init__(self, head: torch.nn.Module, steps: list[dict[str, Any]]) -> None:
-        super().__init__()
-        self.head, self.steps = head, [step for step in steps if step["op"] != "cast"]
-
-    def forward(self, *inputs: torch.Tensor) -> Any:
-        x, stats = inputs  # taken as ``*inputs``, as every graph ``_write_onnx`` frees the axes of
-
-        def per_channel(values: Any, measured: torch.Tensor) -> torch.Tensor:
-            if values is None:
-                return measured
-            return torch.tensor(values, dtype=x.dtype, device=x.device).reshape(1, -1, *[1] * (x.dim() - 2))
-
-        for step in self.steps:
-            if step["op"] == "clip":
-                low, high = (
-                    {"min": stats[0], "max": stats[1]}.get(step[k], step[k]) for k in ("min_value", "max_value")
+    with tempfile.TemporaryDirectory() as scratch, _workflow_scope(1):
+        listed = build_predict(models=checkpoints, prediction_file=copy.deepcopy(tree), predictions_dir=scratch)
+        listed.dataset.prepare()
+        case = listed.dataset.case_names[0]
+        for group in listed.dataset.groups_src:
+            # a sub-network's axis is left free only where the calls hand it sizes apart, as the number of prompts
+            holder = next((d for d in listed.dataset.datasets.values() if d.is_dataset_exist(group, case)), None)
+            labels = holder.get_infos(group, case)[1] if holder is not None else {}
+            if "Labels" in labels and len(json.loads(labels["Labels"])) < 2:
+                raise ConfigError(
+                    f"Case '{case}', the one KonfAI predicts to export the sub-networks of Model.graphs, holds"
+                    f" fewer than 2 prompts in '{group}': the axis of the prompts would be fixed in their graphs.",
+                    "Export on a dataset whose first case holds at least 2 prompts.",
                 )
-                x = torch.minimum(torch.maximum(x, torch.as_tensor(low)), torch.as_tensor(high))
-            elif step["op"] == "standardize":
-                x = (x - per_channel(step.get("mean"), stats[2])) / per_channel(step.get("std"), stats[3])
-            else:  # normalize: the case's extrema onto [min_value, max_value], a constant case onto min_value
-                span = step["max_value"] - step["min_value"]
-                extent = torch.where(stats[1] > stats[0], stats[1] - stats[0], torch.ones_like(stats[0]))
-                x = (x - stats[0]) * span / extent + step["min_value"]
-        return self.head(x)
+        tree = copy.deepcopy(tree)
+        predictor = tree[root]
+        predictor["Dataset"] |= {"subset": [case], "num_workers": 0}
+        predictor["torch_compile"] = False  # the hooks run eagerly
+        for index, loaders in enumerate((predictor.get("outputs_dataset") or {}).values()):
+            for kind in list(loaders or {}):
+                store = f"konfai-export-{uuid.uuid4().hex}/output_{index}"
+                loaders[kind] = {**(loaders[kind] or {}), "dataset_filename": f"{store}:memory"}
+        workflow = build_predict(models=checkpoints, prediction_file=tree, predictions_dir=scratch)
+        try:
+            with captured_calls(workflow.model, paths) as calls:
+                execute_distributed_object(workflow, gpu=[], cpu=1, overwrite=True, quiet=True)
+        finally:
+            for output in workflow.outputs_dataset.values():
+                drop(output.filename)
+    return case, calls
 
 
 def _neighbours(x: torch.Tensor, extend: int) -> torch.Tensor:
@@ -1088,7 +1085,8 @@ class _Slices(torch.nn.Module):
         super().__init__()
         self.head, self.extend = head, extend
 
-    def forward(self, x: torch.Tensor) -> Any:
+    def forward(self, *inputs: torch.Tensor) -> Any:
+        (x,) = inputs  # taken as ``*inputs``, as every graph ``_write_onnx`` frees the axes of
         out = self.head(_neighbours(x, self.extend))
         layers = [layer.transpose(0, 1)[None] for layer in (out if isinstance(out, tuple) else (out,))]
         return tuple(layers) if isinstance(out, tuple) else layers[0]
@@ -1099,53 +1097,38 @@ def export_layers(
     onnx_path: str | Path,
     example: torch.Tensor,
     *,
-    preprocessing: list[dict[str, Any]] | None = None,
-    fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
     extend_slice: int | None = None,
     opset: int = 18,
-) -> tuple[list[dict[str, Any]], list[int]]:
+) -> list[int]:
     """Export every output of ``model``'s routed graph (:func:`list_output_modules`), each named by its dotted path
     as ``outputs_criterions`` names it, as the outputs of one graph at ``onnx_path``, from one forward: a network's
     features at every scale for a consumer that weighs them at run time (a registration's loss), and computes the
     ones it reads alone. :func:`export_to_onnx` gives KonfAI Edge heads of the window's extent.
 
-    The graph takes ``x`` ``[1, C, *spatial]``, its spatial axes free in the network's
-    :meth:`downsampling_factor` multiples, and ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``, its std
-    over N - 1 as KonfAI measures a case; it is
-    checked on other sizes as :func:`export_to_onnx` checks a graph, each output held to torch by its relative
-    distance. ``preprocessing`` is the input chain as a list of steps (``{"op": "clip", ...}``): the graph runs its
-    tail of intensity steps (:func:`_held_tail`), the first reading ``stats``, and the steps before, in KonfAI's order,
-    are returned for the consumer to run on the case first. ``fold_pre`` (pointwise tensor callables) run past them. With
-    ``extend_slice`` (``0`` included), ``model`` is a 2-D network reading a slice and that many neighbouring slices as
-    more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every slice
-    (:class:`_Slices`). Returns the consumer's steps and
-    the multiple each spatial axis of ``x`` takes."""
+    The graph takes ``x`` ``[1, C, *spatial]``, its spatial axes free in the network's :meth:`downsampling_factor`
+    multiples; it is checked on other sizes as :func:`export_to_onnx` checks a graph, each output held to torch by its
+    relative distance. With ``extend_slice`` (``0`` included), ``model`` is a 2-D network reading a slice and that many
+    neighbouring slices as more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every
+    slice (:class:`_Slices`). Returns the multiple each spatial axis of ``x`` takes."""
     if example.dtype != torch.float32:
         raise PredictorError(
             f"export_layers takes a float32 example, not {example.dtype}: the graph holds x in float32.",
             "Pass example.float().",
         )
-    steps = list(preprocessing or [])
-    held = _held_tail(steps)
     probe = example if extend_slice is None else _neighbours(example, extend_slice)
-    for pre in fold_pre or []:  # what the network reads, as _NamedHead hands it
-        probe = pre(probe)
     outputs = list_output_modules(model, probe)
     layers = list(dict.fromkeys(name for name, _ in outputs))
     for layer in layers:
         _refuse_one_patch_of_several(model, outputs, layer)
-    head: torch.nn.Module = _NamedHead(model, layers, fold_pre=fold_pre)
-    measured = _Measured(head if extend_slice is None else _Slices(head, extend_slice), steps[held:]).eval()
-    stats = torch.stack([example.min(), example.max(), example.mean(), example.std()])
+    head: torch.nn.Module = _NamedHead(model, layers)
+    graph = (head if extend_slice is None else _Slices(head, extend_slice)).eval()
     dim = example.dim() - 2
     factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
     multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
     path = Path(onnx_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _write_onnx(
-        measured, (example, stats), path, ["x", "stats"], layers, opset, True, multiples=multiples, relative=True
-    )
-    return steps[:held], multiples
+    _write_onnx(graph, (example,), path, ["x"], layers, opset, True, multiples=multiples, relative=True)
+    return multiples
 
 
 class _Reach:
