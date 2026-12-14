@@ -351,6 +351,10 @@ def test_portable_asset_roles_preserve_other_native_onnx_dependencies(tmp_path, 
     assert not set(roles) & {name for name, _ in assets}
 
 
+#: What the export declares of the classes the config names (konfai.export._declared_classes), stubbed.
+DECLARED = {"defaults": {"model:Net": {"depth": 3}}, "schemas": {"model:Net": {"type": "object"}}}
+
+
 def _stub_export(monkeypatch):
     """A model that loads from nothing, and an ONNX export that writes a stub graph and its manifest."""
     from pathlib import Path
@@ -363,12 +367,14 @@ def _stub_export(monkeypatch):
     model = SimpleNamespace(eval=lambda: None, load=lambda *args, **kwargs: None, patch=None)
     monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **kwargs: model))
     monkeypatch.setattr(runtime, "safe_torch_load", lambda *args: {})
+    monkeypatch.setattr(exporter, "_declared_classes", lambda *args: DECLARED)
 
-    def export_stub(_model, directory, _example, _head, **kwargs):
+    def export_stub(_model, directory, _example, _head, extra_manifest=None, **kwargs):
         path = Path(directory) / "model.onnx"
         path.write_bytes(b"exported model")
-        (Path(directory) / "manifest.json").write_text(json.dumps({"model": path.name}))
-        return path, {"model": path.name}
+        manifest = {"model": path.name, **(extra_manifest or {})}
+        (Path(directory) / "manifest.json").write_text(json.dumps(manifest))
+        return path, manifest
 
     monkeypatch.setattr(exporter, "export_to_onnx", export_stub)
 
@@ -389,6 +395,9 @@ def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, c
     assert result == tmp_path / "model.onnx"
     declared = set(json.loads((tmp_path / "app.json").read_text())["portable_assets"])
     assert declared == {"model.onnx", "manifest.json", "previous.onnx"}
+    # the bundle carries what KonfAI Edge reads of the app's classes in the manifest
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert {key: manifest[key] for key in DECLARED} == DECLARED
     assert (tmp_path / "native_auxiliary.onnx").read_bytes() == b"required by native custom code"
 
 

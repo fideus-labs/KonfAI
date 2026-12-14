@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import copy
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated, Literal
 
 import jsonschema
 import konfai.main as main_module
 import pytest
-from konfai.config_schema import WORKFLOWS, config_errors, config_schema
+from konfai.config_schema import WORKFLOWS, class_schema, config_errors, config_schema
+from konfai.utils.config import Choices, Range
 from ruamel.yaml import YAML
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
@@ -136,3 +139,50 @@ def test_the_spellings_the_binder_accepts_are_valid() -> None:
     tree["Trainer"]["epochs"] = "5"
     tree["Trainer"]["manual_seed"] = "None"
     assert _errors(tree) == []
+
+
+@dataclass
+class _Spec:
+    """One entry."""
+
+    ref: Annotated[str, Choices(lambda: ["a", Path("b")]), "The model."]
+    pca: Annotated[int, Range(0, 100)] = 0
+
+
+class _Net:
+    def __init__(
+        self,
+        mode: Annotated[Literal["fast", 2], "How it runs."] = "fast",
+        size: Annotated[int | None, Range(1, 8), "Its size."] = None,
+        specs: dict[str, _Spec] | None = None,
+    ) -> None:
+        pass
+
+
+def test_a_class_s_schema_carries_its_types_defaults_and_hints() -> None:
+    # KonfAI Edge imports no class: it reads a model's arguments from this schema, its constraints from the hints.
+    schema = class_schema(_Net)
+    mode, size = schema["properties"]["mode"], schema["properties"]["size"]
+    assert (mode["enum"], mode["description"], mode["default"]) == (["fast", 2, "2"], "How it runs.", "fast")
+    assert (size["anyOf"][0]["minimum"], size["anyOf"][0]["maximum"], size["description"]) == (1, 8, "Its size.")
+    spec = schema["definitions"][f"{_Spec.__module__}.{_Spec.__qualname__}"]
+    assert spec["properties"]["ref"]["examples"] == ["a", "b"] and spec["required"] == ["ref"]
+    validator = jsonschema.Draft7Validator(schema)
+    assert validator.is_valid({"mode": 2, "size": 4, "specs": {"x": {"ref": "c", "pca": 3}}})
+    for wrong in ({"mode": "slow"}, {"size": 9}, {"specs": {"x": {"pca": 3}}}, {"specs": {"x": {"ref": "a", "pc": 1}}}):
+        assert not validator.is_valid(wrong), wrong
+
+
+def _offline() -> list[str]:
+    raise OSError("the registry is out of reach")
+
+
+class _Offline:
+    def __init__(self, ref: Annotated[str, Choices(_offline), "The model."] = "a") -> None:
+        pass
+
+
+def test_a_choices_resolver_out_of_reach_leaves_no_suggestions() -> None:
+    # A model of a registry that cannot be fetched (offline) still compiles: its picker only loses its suggestions.
+    ref = class_schema(_Offline)["properties"]["ref"]
+    assert "examples" not in ref and ref["description"] == "The model."

@@ -1003,9 +1003,16 @@ def export_prediction(
             "dynamic": whole,
         }
         graphs = list(_clean(model_section.get("graphs")) or [])
+        classes = _declared_classes(model_section["classpath"], section)
         if not graphs:
             return export_to_onnx(
-                model, output_dir, examples, [output_module] if output_module else None, input_group=groups, **window
+                model,
+                output_dir,
+                examples,
+                [output_module] if output_module else None,
+                input_group=groups,
+                extra_manifest=classes,
+                **window,
             )
         head = output_module or next(iter(section.get("outputs_dataset") or {}), None)
         if head is None:
@@ -1015,11 +1022,54 @@ def export_prediction(
         out_dir.mkdir(parents=True, exist_ok=True)
         files = export_graphs(model, {path: calls[path] for path in graphs}, out_dir, "model", case)
         shapes = [tuple(example.shape) for example in examples]
-        manifest = model_manifest(None, shapes, groups, int(calls[head][0]["answered"][0][1]), head, **window)
+        channels_out = int(calls[head][0]["answered"][0][1])
+        manifest = model_manifest(None, shapes, groups, channels_out, head, extra_manifest=classes, **window)
         manifest["forward"] = {"class": model_section["classpath"], "graphs": files}
         path = owned_destination(out_dir / "manifest.json")
         path.write_text(json.dumps(manifest, indent=2))
         return path, manifest
+
+
+def _declared_classes(classpath: str, section: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What KonfAI Edge, which imports no class, reads of each class the config names by a classpath: under
+    ``defaults`` the arguments it declares a default for, under ``schemas`` the schema of the block it binds (types,
+    defaults, hints), both keyed by classpath. The model's class (a YAML model, built by no class of its own, has
+    none) and each stage of a transform chain named by a classpath (``model:Crop``): KonfAI's own stages are typed by
+    the schema of the config itself."""
+    from konfai.config_schema import class_schema, declared_defaults
+    from konfai.network.network import ModelLoader
+    from konfai.utils.utils import get_module, module_attribute
+
+    classes: dict[str, type] = {}
+    if not ModelLoader(classpath)._yaml_path():
+        # the class the classpath names, not the wrapper a module that is no Network gets
+        classes[classpath] = module_attribute(*get_module(classpath, "konfai.models.python"))
+    for name in _chain_classpaths(section):
+        classes[name] = module_attribute(*get_module(name, "konfai.data.transform"))
+    return {
+        "defaults": {name: declared_defaults(cls) for name, cls in classes.items()},
+        "schemas": {name: class_schema(cls) for name, cls in classes.items()},
+    }
+
+
+def _chain_classpaths(node: Any) -> list[str]:
+    """The stages named by a classpath in every transform chain under ``node`` (a mapping, or a list of one-entry
+    mappings, under a key ending in ``transforms``), their occurrence suffix (``#2``) dropped, in order."""
+    found: list[str] = []
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if isinstance(key, str) and key.endswith("transforms") and isinstance(value, dict | list):
+                entries = (
+                    value
+                    if isinstance(value, dict)
+                    else {k: v for e in value if isinstance(e, dict) for k, v in e.items()}
+                )
+                found += [str(name).split("#", 1)[0] for name in entries if ":" in str(name)]
+            found += _chain_classpaths(value)
+    elif isinstance(node, list):
+        for item in node:
+            found += _chain_classpaths(item)
+    return list(dict.fromkeys(found))
 
 
 def _graph_calls(

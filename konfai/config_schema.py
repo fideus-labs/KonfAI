@@ -27,10 +27,12 @@ binder accepts.
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import functools
 import importlib
 import inspect
+import json
 import re
 import types
 from collections.abc import Sequence
@@ -38,8 +40,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Union, get_args, get_origin
 
-from konfai.utils.config import Config, Range, _admits_none, _resolve_annotation, _unwrap_optional
-from konfai.utils.errors import ConfigError
+from konfai.utils.config import Choices, Config, Range, _admits_none, _resolve_annotation, _unwrap_optional
+from konfai.utils.errors import ConfigError, KonfAIError
 
 #: Each workflow's config file, root key and root class.
 WORKFLOWS: dict[str, tuple[str, str]] = {
@@ -134,10 +136,22 @@ class _SchemaBuilder:
             metadata = tuple(rest)
         annotation, optional = _unwrap_optional(annotation)
         schema = self._value(annotation)
+        hints: dict[str, Any] = {}
         for hint in metadata:
             if isinstance(hint, Range):
                 schema = {**schema, "minimum": hint.min, "maximum": hint.max}
-        return _nullable(schema) if optional else schema
+            elif isinstance(hint, Choices):  # suggested, never refused: the binder takes any value
+                try:
+                    choices = hint.resolve()
+                except (OSError, KonfAIError):  # a registry out of reach (offline): no suggestions, the export goes on
+                    continue
+                hints["examples"] = [
+                    choice if choice is None or isinstance(choice, bool | int | float | str) else str(choice)
+                    for choice in choices
+                ]  # written as JSON: a Path as the text a config holds
+            elif isinstance(hint, str) and hint.strip():
+                hints["description"] = hint.strip()
+        return {**(_nullable(schema) if optional else schema), **hints}
 
     def _value(self, annotation: object) -> dict[str, Any]:
         origin, args = get_origin(annotation), get_args(annotation)
@@ -161,6 +175,8 @@ class _SchemaBuilder:
             }
         if origin is dict:
             return {"anyOf": [{"type": "object", "additionalProperties": self.value(args[1])}, _NONE]}
+        if dataclasses.is_dataclass(annotation) and isinstance(annotation, type):  # bound field by field
+            return self.reference(annotation)
         return {}  # Any, a tensor, or a type the binder passes through
 
     def parameters(
@@ -344,6 +360,29 @@ class _SchemaBuilder:
                 if component.module is not None:
                     classes.append((getattr(importlib.import_module(component.module), component.name), 0))
         return list(dict.fromkeys(classes))  # a module may re-export a class another one defines
+
+
+def class_schema(cls: type) -> dict[str, Any]:
+    """The schema of the block ``cls`` binds (a model's arguments), the classes it nests in its own ``definitions``:
+    what KonfAI Edge, which imports no class, reads a model's types, defaults and hints from."""
+    builder = _SchemaBuilder()
+    properties, required, open_ = builder.parameters(cls)
+    return {**builder._object(properties, required, open_, cls), "definitions": builder.definitions}
+
+
+def declared_defaults(cls: type) -> dict[str, Any]:
+    """The arguments ``cls`` declares a default for, each a value a JSON file holds (a YAML ``None`` in either
+    spelling as ``None``), as konfai binds the ones a config leaves out."""
+    defaults = {}
+    for name, parameter in inspect.signature(cls.__init__).parameters.items():  # type: ignore[misc]
+        if parameter.default is inspect.Parameter.empty:
+            continue
+        default = None if parameter.default in (None, "None") else parameter.default
+        try:
+            defaults[name] = json.loads(json.dumps(default, allow_nan=False))
+        except (TypeError, ValueError):
+            continue
+    return defaults
 
 
 def config_schema(filename: str) -> dict[str, Any]:

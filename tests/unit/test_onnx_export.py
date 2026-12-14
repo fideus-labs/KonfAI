@@ -19,6 +19,7 @@
 import itertools
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1387,6 +1388,7 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
         return Path(out) / "model.onnx", {}
 
     monkeypatch.setattr(export, "export_to_onnx", exported)
+    monkeypatch.setattr(export, "_declared_classes", lambda classpath, section: {"defaults": {classpath: {}}})
     groups = {
         "CT": {"groups_dest": {"CT": {"is_input": True}, "SEG": {"is_input": False}}},
         "MR": {"groups_dest": {"MR": {}}},
@@ -1407,7 +1409,37 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     assert seen["patch_overlap"] == [size - (starts[1] - starts[0]) for size, starts in zip(kept, steps, strict=True)]
     assert [tuple(example.shape) for example in seen["examples"]] == [(1, 2, *kept), (1, 1, *kept)]
     assert seen["input_group"] == ["CT", "MR"] and seen["heads"] == ["Head"] and seen["placement"] == "end"
+    assert seen["extra_manifest"] == {"defaults": {"Probe": {}}}
     assert sorted(path.name for path in tmp_path.iterdir()) == ["Prediction.yml"]
+
+
+def test_the_manifest_declares_the_classes_the_config_names_by_a_classpath(tmp_path, monkeypatch):
+    # KonfAI Edge imports no class: the model's and each app stage's defaults and schema, keyed by classpath; KonfAI's
+    # own stages (Clip) are typed by the config's schema, a repeated stage is declared once.
+    from konfai.export import _declared_classes
+
+    (tmp_path / "model.py").write_text(
+        "from typing import Annotated, Literal\n"
+        "class Net:\n"
+        "    def __init__(self, depth: int = 3, mode: Annotated[Literal['fast', 'slow'], 'How it runs.'] = 'fast'):\n"
+        "        pass\n"
+        "class Crop:\n"
+        "    def __init__(self, shape: list[int] = [8, 8]):\n"
+        "        pass\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "model", raising=False)
+    chain = {"Clip": {"min_value": 0}, "model:Crop": {"shape": [4, 4]}, "model:Crop#2": {}}
+    section = {
+        "Model": {"classpath": "model:Net"},
+        "Dataset": {"groups_src": {"CT": {"groups_dest": {"CT": {"transforms": chain}}}}},
+        "outputs_dataset": {"Net:Head": {"OutputDataset": {"final_transforms": [{"model:Crop": None}]}}},
+    }
+    declared = _declared_classes("model:Net", section)
+    assert declared["defaults"] == {"model:Net": {"depth": 3, "mode": "fast"}, "model:Crop": {"shape": [8, 8]}}
+    assert set(declared["schemas"]) == {"model:Net", "model:Crop"}
+    mode = declared["schemas"]["model:Net"]["properties"]["mode"]
+    assert mode["enum"] == ["fast", "slow"] and mode["description"] == "How it runs."
 
 
 def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the_first_case(tmp_path, monkeypatch):
