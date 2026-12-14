@@ -53,6 +53,7 @@ from konfai.data.transform import (
     ThresholdLabels,
     Transform,
     Variance,
+    WorldCoordinates,
 )
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.dataset.statistics import nonzero_statistics
@@ -249,6 +250,23 @@ def test_squeeze_non_singleton_axis_is_a_no_op() -> None:
     assert Squeeze(1).transform_shape("group", "case", [4, 5, 6], Attribute()) == [4, 5, 6]
 
 
+@pytest.mark.parametrize(
+    ("dim", "shape"),
+    [(1, [2, 1, 5, 6]), (1, [2, 4, 5, 6]), (0, [1, 4, 5]), (0, [3, 4, 5]), (-4, [1, 4, 5, 6])],
+)
+def test_squeeze_inverse_puts_back_only_the_axis_it_removed(dim: int, shape: list[int]) -> None:
+    # The inverse unsqueezed whatever the squeeze did: of an axis torch kept, it added one past the case's grid.
+    # A later squeeze whose inverse never runs must not hand it its own record. The channel axis of a case is kept, one
+    # channel, and nothing is put back.
+    tensor = torch.arange(float(np.prod(shape))).reshape(shape)
+    attribute = Attribute()
+    squeeze, kept = Squeeze(dim), Squeeze(dim, inverse=False)
+    squeezed = kept("case", squeeze("case", tensor, attribute), attribute)
+    if dim % tensor.dim() == 0:
+        assert squeezed.shape == tensor.shape
+    assert torch.equal(squeeze.inverse("case", squeezed, attribute), tensor)
+
+
 # --------------------------------------------------------------------------------------
 # Crop: transform_shape predicts the spatial crop exactly (patch planning depends on it)
 # --------------------------------------------------------------------------------------
@@ -272,6 +290,22 @@ def _geometry() -> Attribute:
     attribute["Spacing"] = np.ones(3)
     attribute["Direction"] = np.eye(3).reshape(-1)
     return attribute
+
+
+@pytest.mark.parametrize("stage", [Canonical(), Padding([1, 1, 1, 1, 1, 1]), WorldCoordinates()])
+def test_a_grid_stage_refuses_a_header_a_squeeze_left_of_another_rank(stage: Transform) -> None:
+    # Canonical stopped on an IndexError, Padding padded the channel axis of the squeezed volume and WorldCoordinates
+    # stopped on a numpy reshape.
+    attribute = _geometry()
+    squeezed = Squeeze(1)("case", torch.zeros(1, 1, 5, 6), attribute)
+    with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
+        stage("case", squeezed, attribute)
+
+
+def test_canonical_refuses_a_header_of_another_rank_as_the_case_is_planned() -> None:
+    # The plan reads the shape first, and the remap stopped on an IndexError before the stage was called.
+    with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
+        Canonical().transform_shape("group", "case", [5, 6], _geometry())
 
 
 @pytest.mark.parametrize("file_format", ["mha", "h5"])

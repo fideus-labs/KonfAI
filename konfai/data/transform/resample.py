@@ -2479,7 +2479,6 @@ class WorldCoordinates(Transform):
         return 3  # a 2-D case holds two: three bounds every case
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        del name
         spatial = list(tensor.shape[1:])
         rank = len(spatial)
         if not all(key in cache_attribute for key in _GEOMETRY_KEYS):
@@ -2487,6 +2486,7 @@ class WorldCoordinates(Transform):
                 "'WorldCoordinates' needs the case's Origin, Spacing and Direction.",
                 "Read the case from a store that keeps its geometry (an image file, an OME-Zarr store).",
             )
+        Grid.of(spatial, cache_attribute, f"case '{name}'")
         origin = cache_attribute.get_np_array("Origin").astype(np.float64)
         spacing = cache_attribute.get_np_array("Spacing").astype(np.float64)
         direction = cache_attribute.get_np_array("Direction").astype(np.float64).reshape(rank, rank)

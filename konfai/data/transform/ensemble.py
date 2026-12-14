@@ -27,8 +27,7 @@ import numpy as np
 import torch
 
 from konfai.data.reduction import Vote
-from konfai.data.transform.base import _RANK_CHANGE, LocalityKind, PatchLocality, Transform
-from konfai.data.transform.labels import STACKED
+from konfai.data.transform.base import _RANK_CHANGE, STACKED, LocalityKind, PatchLocality, Transform
 from konfai.utils.dataset import (
     AFFINE_ATTRIBUTE,
     DISPLACEMENT_FIELD_ATTRIBUTE,

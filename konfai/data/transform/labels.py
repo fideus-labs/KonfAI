@@ -28,7 +28,15 @@ import torch
 import torch.nn.functional as F
 
 from konfai.data.sampling import _where
-from konfai.data.transform.base import LocalityKind, PatchLocality, RegionContext, Transform, TransformInverse, sitk
+from konfai.data.transform.base import (
+    LocalityKind,
+    PatchLocality,
+    RegionContext,
+    Transform,
+    TransformInverse,
+    _keeps_channel,
+    sitk,
+)
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import TransformError
 from konfai.utils.ITK import _require_simpleitk
@@ -270,17 +278,6 @@ class MergeLabels(Transform):
             result[foreground] = (t[foreground] + offset).to(result.dtype)
             offset += int(number_of_channels[i + 1]) - 1
         return result.unsqueeze(0) if _keeps_channel(0, tensor, cache_attribute) else result
-
-
-#: The mark of a case the first after-reduction stage takes as the stack a ``Concat`` reduction left, its copies or
-#: models first, which that stage folds.
-STACKED = "stacked"
-
-
-def _keeps_channel(dim: int, tensor: torch.Tensor, cache_attribute: Attribute) -> bool:
-    """Whether a fold over axis ``dim`` of ``tensor`` keeps it, one channel, as ``transform_shape`` plans it: the
-    channels of a case, not the axis of the stack a ``Concat`` reduction left, which it takes away."""
-    return dim % tensor.dim() == 0 and STACKED not in cache_attribute
 
 
 def _reduced_shape(shape: list[int], dim: int, keep: bool) -> list[int]:

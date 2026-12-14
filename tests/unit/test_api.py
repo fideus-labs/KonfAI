@@ -36,7 +36,17 @@ sitk = pytest.importorskip("SimpleITK")
 from konfai import api  # noqa: E402
 from konfai.data.augmentation import Flip  # noqa: E402
 from konfai.data.reduction import Std  # noqa: E402
-from konfai.data.transform import Clip, Crop, Expand, Magnitude, Resample, Save, Standardize, Write  # noqa: E402
+from konfai.data.transform import (  # noqa: E402
+    Clip,
+    Crop,
+    Expand,
+    Magnitude,
+    Resample,
+    Save,
+    Squeeze,
+    Standardize,
+    Write,
+)
 from konfai.metric.measure import MAE, Dice  # noqa: E402
 from konfai.predictor import OutputDataset  # noqa: E402
 from konfai.utils.errors import ConfigError, KonfAIError  # noqa: E402
@@ -630,6 +640,30 @@ def test_an_expand_in_a_prediction_or_evaluation_chain_is_refused_before_the_run
                 quiet=True,
             )
     assert not (tmp_path / "Evaluations").exists() and not (tmp_path / "Predictions").exists()
+
+
+@pytest.mark.parametrize("dim", [0, -4])
+def test_a_squeeze_of_the_channel_axis_the_model_reads_keeps_its_one_channel(
+    cohort: Path, monkeypatch: pytest.MonkeyPatch, dim: int
+) -> None:
+    """A case of one channel lost that axis and the run stopped on an IndexError assembling its prediction."""
+    monkeypatch.chdir(cohort)
+    model = torch.nn.Conv3d(1, 1, 1)
+    for name, transforms in (("PLAIN", None), ("SQUEEZE", {"CT": [Squeeze(dim)]})):
+        api.predict_model(
+            model,
+            "./Raw:mha",
+            inputs="CT",
+            patch=[6, 7, 8],
+            output=f"./{name}:mha",
+            transforms=transforms,
+            name=name,
+            predictions_dir=cohort / "Predictions",
+            quiet=True,
+        )
+    for case in ("P000", "P001"):
+        plain = cohort / "Predictions" / "PLAIN" / "PLAIN" / case / "PRED.mha"
+        assert (cohort / "Predictions" / "SQUEEZE" / "SQUEEZE" / case / "PRED.mha").read_bytes() == plain.read_bytes()
 
 
 _READ_PROBE = """

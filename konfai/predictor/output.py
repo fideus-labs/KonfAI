@@ -63,7 +63,7 @@ from konfai.data.transform import (
     TransformInverse,
     TransformLoader,
 )
-from konfai.data.transform.labels import STACKED
+from konfai.data.transform.base import STACKED
 from konfai.data.transform.resample import RANGE_KEYS, _host_array
 from konfai.data.transform.shape import foreground_spans
 from konfai.utils.budget import format_bytes, node_local_ranks, resolve_memory_budget
@@ -537,10 +537,16 @@ class OutputDataset(Dataset, NeedDevice):
         konfai_args = f"{konfai_root()}.outputs_dataset.{name_layer}.OutputDataset"
 
         def build(name: str, loaders: dict[str, TransformLoader] | None) -> list[Transform]:
-            return [
+            transforms = [
                 loader.get_transform(classpath, konfai_args=f"{konfai_args}.{name}")
                 for classpath, loader in (loaders or {}).items()
             ]
+            # Nothing inverts an output's stages (`_inverses` reads the input group's), so none may record an inverse
+            # the input's own inverse would pop from the case's stack.
+            for transform in transforms:
+                if isinstance(transform, TransformInverse):
+                    transform.apply_inverse = False
+            return transforms
 
         self.before_reduction_transforms = build("before_reduction_transforms", self._before_reduction_transforms)
         self.after_reduction_transforms = build("after_reduction_transforms", self._after_reduction_transforms)
