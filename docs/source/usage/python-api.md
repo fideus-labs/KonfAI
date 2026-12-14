@@ -221,8 +221,10 @@ export_portable_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # mode
 input groups come from the inference config (`konfai.export.export_prediction`). The manifest also holds, under
 `defaults` and `schemas`, the default arguments and the schema of each class the config names by a classpath (the
 model's, an app's own stage such as `model:Crop`): KonfAI Edge reads a model's parameters there, since it imports no
-Python class. The export takes one output of fixed shape from a feed-forward model. Models with a custom `forward`
-(diffusion, StyleGAN) do not export.
+Python class. An output whose `patch_combine` is an app's own `Fold` with an `enter` of its own also gets that
+`enter` as a graph, `model.<classpath>.enter.onnx`, named under `patch_combine` with the channels and dtype it
+returns: KonfAI Edge runs `fold` and `leave` in the app's extension and `enter` from that graph. The export takes one
+output of fixed shape from a feed-forward model. Models with a custom `forward` (diffusion, StyleGAN) do not export.
 
 ### App signatures
 

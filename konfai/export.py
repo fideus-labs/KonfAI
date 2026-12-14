@@ -24,6 +24,7 @@ external weight data so the ``.onnx`` is a single self-contained file.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import math
@@ -1004,8 +1005,9 @@ def export_prediction(
         }
         graphs = list(_clean(model_section.get("graphs")) or [])
         classes = _declared_classes(model_section["classpath"], section)
+        rank = len(declared) or len(size)
         if not graphs:
-            return export_to_onnx(
+            path, manifest = export_to_onnx(
                 model,
                 output_dir,
                 examples,
@@ -1014,6 +1016,11 @@ def export_prediction(
                 extra_manifest=classes,
                 **window,
             )
+            if entered := _export_enters(section, manifest, Path(output_dir), rank):
+                manifest |= entered
+                written = {key: value for key, value in manifest.items() if key != "free"}  # free is the caller's
+                owned_destination(Path(output_dir) / "manifest.json").write_text(json.dumps(written, indent=2))
+            return path, manifest
         head = output_module or next(iter(section.get("outputs_dataset") or {}), None)
         if head is None:
             raise ConfigError(f"'{config_path}' names no outputs_dataset.", "Pass output_module.")
@@ -1025,9 +1032,82 @@ def export_prediction(
         channels_out = int(calls[head][0]["answered"][0][1])
         manifest = model_manifest(None, shapes, groups, channels_out, head, extra_manifest=classes, **window)
         manifest["forward"] = {"class": model_section["classpath"], "graphs": files}
+        manifest |= _export_enters(section, manifest, out_dir, rank)
         path = owned_destination(out_dir / "manifest.json")
         path.write_text(json.dumps(manifest, indent=2))
         return path, manifest
+
+
+#: The dtypes a patch an app's ``Fold`` enters may hold: KonfAI Edge holds a patch in float32, which keeps their values.
+_EXACT_IN_FLOAT32 = (torch.float32, torch.float16, torch.bfloat16, torch.bool, torch.uint8, torch.int8, torch.int16)
+
+
+class _Entered(torch.nn.Module):
+    """``fold``'s :meth:`~konfai.data.patching.Fold.enter` of ``[1, C, ...]``, as float32."""
+
+    def __init__(self, fold: Any) -> None:
+        super().__init__()
+        self.fold = fold
+
+    def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
+        return self.fold.enter(inputs[0][0])[None].float()  # taken as ``*inputs``, as every graph ``_write_onnx`` frees
+
+
+def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: Path, rank: int) -> dict[str, Any]:
+    """What KonfAI Edge enters a patch of a head as where the output's ``patch_combine`` is an app's own ``Fold`` that
+    overrides :meth:`~konfai.data.patching.Fold.enter`: the graph ``model.<classpath>.enter.onnx`` in ``out_dir``, the
+    ``:`` of the classpath written ``.`` as :func:`export_graphs` names a graph, traced on the head's channels with its
+    ``rank`` spatial axes free. Under ``patch_combine``, by classpath: the graph, the channels and the dtype ``enter``
+    returns, which KonfAI Edge casts the graph's float32 back to, and the class's ``per_model``."""
+    from konfai.data.patching import Fold
+    from konfai.utils.utils import get_module, module_attribute
+
+    heads = manifest.get("outputs") or [
+        {"module": manifest.get("output_module"), "channels": (manifest.get("output") or {}).get("channels")}
+    ]
+    channels = {head["module"]: head["channels"] for head in heads}
+    entered: dict[str, dict[str, Any]] = {}
+    bound_by: dict[str, dict[str, Any]] = {}
+    for layer, loaders in (section.get("outputs_dataset") or {}).items():
+        for block in (loaders or {}).values():
+            block = block if isinstance(block, dict) else {}
+            classpath = _clean(block.get("patch_combine"))
+            if not isinstance(classpath, str) or ":" not in classpath or layer not in channels:
+                continue
+            cls = module_attribute(*get_module(classpath, "konfai.data.patching"))
+            if not (isinstance(cls, type) and issubclass(cls, Fold)) or cls.enter is Fold.enter:
+                continue
+            signature = inspect.signature(cls.__init__).parameters
+            params = {key: _clean(value) for key, value in block.items() if key in signature}
+            if bound_by.setdefault(classpath, params) != params:
+                raise ConfigError(
+                    f"Two outputs bind the patch_combine '{classpath}' with other arguments, and the export enters a"
+                    " patch by one graph per class.",
+                    "Bind it with the same arguments in every output.",
+                )
+            if classpath in entered:
+                continue
+            fold = cls(**params)
+            name = f"model.{classpath.replace(':', '.')}.enter"
+            example = torch.rand(1, int(channels[layer]), *[8] * rank)
+            with torch.no_grad():
+                out = fold.enter(example[0].clone())
+            if out.dtype not in _EXACT_IN_FLOAT32:
+                raise ConfigError(
+                    f"The patch_combine '{classpath}' enters a patch as {str(out.dtype).removeprefix('torch.')}, and"
+                    " KonfAI Edge holds a patch in float32, which would round it.",
+                    "Enter the patches as float32, or as integers of 16 bits or less.",
+                )
+            _write_onnx(
+                _Entered(fold).eval(), (example,), out_dir / f"{name}.onnx", ["input"], ["output"], dynamic=True
+            )
+            entered[classpath] = {
+                "enter": name,
+                "channels": int(out.shape[0]),
+                "dtype": str(out.dtype).removeprefix("torch."),
+                "per_model": bool(cls.per_model),
+            }
+    return {"patch_combine": entered} if entered else {}
 
 
 def _declared_classes(classpath: str, section: dict[str, Any]) -> dict[str, dict[str, Any]]:

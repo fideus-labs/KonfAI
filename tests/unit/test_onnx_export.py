@@ -1442,6 +1442,62 @@ def test_the_manifest_declares_the_classes_the_config_names_by_a_classpath(tmp_p
     assert mode["enum"] == ["fast", "slow"] and mode["description"] == "How it runs."
 
 
+def test_an_app_fold_s_enter_is_exported_as_a_graph_the_manifest_names(tmp_path, monkeypatch):
+    # KonfAI Edge runs an app's own Fold from its extension, all but enter, which is a graph traced on the head's
+    # channels with free spatial axes; a Fold that enters a patch as it comes needs none.
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxscript")
+    from konfai.export import _export_enters
+    from konfai.utils.errors import ConfigError
+
+    (tmp_path / "fusion.py").write_text(
+        "import torch\n"
+        "from konfai.data.patching import Fold\n"
+        "class Surest(Fold):\n"
+        "    def __init__(self, ignore: list[int] | None = None):\n"
+        "        super().__init__()\n"
+        "        self.ignore = list(ignore or [])\n"
+        "    def enter(self, patch):\n"
+        "        patch = patch.clone()\n"
+        "        patch[self.ignore] = 0\n"
+        "        confidence, labels = patch.max(0, keepdim=True)\n"
+        "        return torch.cat((labels.to(torch.uint8), (confidence * 255).round().to(torch.uint8)))\n"
+        "    def fold(self, held, patch):\n"
+        "        return patch\n"
+        "class Plain(Fold):\n"
+        "    def fold(self, held, patch):\n"
+        "        return patch\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "fusion", raising=False)
+    manifest = {"output_module": "Head", "output": {"channels": 4}}
+    section = {
+        "outputs_dataset": {
+            "Head": {"OutputDataset": {"patch_combine": "fusion:Surest", "ignore": [1], "group": "SEG"}},
+            "Other": {"OutputDataset": {"patch_combine": "fusion:Surest", "ignore": [2]}},
+        }
+    }
+    entered = _export_enters(section, manifest, tmp_path, 3)
+    assert entered == {
+        "patch_combine": {
+            "fusion:Surest": {"enter": "model.fusion.Surest.enter", "channels": 2, "dtype": "uint8", "per_model": False}
+        }
+    }
+    graph = onnx.load(str(tmp_path / "model.fusion.Surest.enter.onnx"))
+    session = ort.InferenceSession(graph.SerializeToString(), providers=["CPUExecutionProvider"])
+    x = torch.rand(1, 4, 5, 6, 7)
+    expected = sys.modules["fusion"].Surest([1]).enter(x[0])[None].float().numpy()
+    np.testing.assert_array_equal(session.run(None, {"input": x.numpy()})[0], expected)
+    section["outputs_dataset"]["Head"]["OutputDataset"]["patch_combine"] = "fusion:Plain"
+    assert _export_enters(section, manifest, tmp_path, 3) == {}
+    section["outputs_dataset"]["Other"] = {"OutputDataset": {"patch_combine": "fusion:Surest", "ignore": [2]}}
+    section["outputs_dataset"]["Head"]["OutputDataset"] |= {"patch_combine": "fusion:Surest"}
+    manifest = {"outputs": [{"module": "Head", "channels": 4}, {"module": "Other", "channels": 4}]}
+    with pytest.raises(ConfigError, match="with other arguments"):
+        _export_enters(section, manifest, tmp_path, 3)
+
+
 def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the_first_case(tmp_path, monkeypatch):
     # Model.graphs: KonfAI predicts the first case, the sub-network is exported as the forward called it, named in the
     # manifest's forward.graphs and holding the checkpoint's weights under its module's names.
