@@ -357,6 +357,7 @@ def _check_volume_transform(extension: Path, name: str, stage: Any, params: dict
 
     opened = _Opened(extension, VOLUME_TRANSFORM, name, params)
     source = grid(shape, geometry.__getitem__)
+    _check_described(opened, name, params, stage, attribute, volume, transformed)
     _check_halo(opened, name, stage, source, rank, attribute)
 
     def stated(notes: int = 0, count: int = 0) -> Any:
@@ -373,7 +374,7 @@ def _check_volume_transform(extension: Path, name: str, stage: Any, params: dict
 
     def typed(values: Any) -> tuple[int, int]:
         """The grid compared with the code of the dtype of ``values`` after it, and the flags saying both follow."""
-        code = _DTYPES.index(str(values.dtype).removeprefix("torch."))
+        code = _DTYPES.index(_dtype(values))
         return opened.put(np.append(source, code), "float64"), 1 | 2
 
     at, flags = typed(volume)
@@ -426,6 +427,41 @@ def _check_volume_transform(extension: Path, name: str, stage: Any, params: dict
         if not done:
             raise AppMetadataError(f"The extension's '{name}' has no inverse, and the Python class is undone.")
         _close(name, "undo itself", undone, got)
+
+
+def _dtype(values: Any) -> str:
+    """The name of the dtype of ``values``, a tensor or an array, as KonfAI Edge names it."""
+    return str(values.dtype).removeprefix("torch.")
+
+
+def _check_described(
+    opened: _Opened, name: str, params: dict[str, Any], stage: Any, attribute: Any, volume: Any, transformed: Any
+) -> None:
+    """What the extension states of the class, which KonfAI Edge plans the case by (konfai-edge-ext's ``describe``),
+    against what the Python class does: whether it reads the whole volume or a neighbourhood around each pixel, the
+    groups it reads beside the volume, in order, and the dtype it writes."""
+    from konfai.data.transform import LocalityKind
+
+    length = opened.call("ext_describe", *opened._text(name), *opened._text(json.dumps(params))) & 0xFFFFFFFF
+    at = opened.call("ext_described") & 0xFFFFFFFF
+    described = json.loads(bytes(opened.exports["memory"].read(opened.store, at, at + length)))
+
+    def reads(whole: bool) -> str:
+        return "the whole volume" if whole else "a neighbourhood around each pixel"
+
+    # KonfAI Edge streams a neighbourhood only: every other locality is read whole there.
+    whole = stage.patch_locality(attribute).kind is not LocalityKind.HALO
+    if described.get("whole", False) != whole:
+        raise AppMetadataError(f"The extension's '{name}' reads {reads(not whole)}, the Python class {reads(whole)}.")
+    groups, stated = list(stage.datasets[0].read), described.get("groups", [])
+    if stated != groups:
+        raise AppMetadataError(
+            f"The extension's '{name}' reads the groups {stated} beside the volume, the Python class {groups}."
+        )
+    # A class that states no dtype writes the one it is handed.
+    written = described.get("dtype") or _dtype(volume)
+    if written != _dtype(transformed):
+        raise AppMetadataError(f"The extension's '{name}' writes {written}, the Python class {_dtype(transformed)}.")
 
 
 def _check_halo(opened: _Opened, name: str, stage: Any, source: Any, rank: int, attribute: Any) -> None:
@@ -584,7 +620,8 @@ def check_extension(extension: str | Path, configs: Collection[str | Path]) -> l
     its sub-networks are graphs of their own.
 
     Raises ``AppMetadataError`` when the extension is no module KonfAI Edge calls, whatever class the configs name,
-    when it lacks a class, or returns other values than the Python class.
+    when it lacks a class, returns other values than the Python class, or states of a class that reads past the pixel
+    another way of reading (whole, a neighbourhood), other groups or another dtype written than the Python class has.
     """
     import yaml
     from konfai.data.augmentation import DataAugmentation
