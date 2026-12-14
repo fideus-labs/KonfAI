@@ -254,15 +254,13 @@ Predictor:
     graphs: [Segmentation:image_encoder, Segmentation:mask_decoder]
 ```
 
-KonfAI runs the forward as it is. The portable compiler predicts the first case of its dataset once, in
-memory, and exports each sub-network as the forward called it there, a graph of its own,
+KonfAI runs the forward as it is. `konfai.export.captured_calls` records what the forward hands each
+sub-network while a case is predicted, and `konfai.export.export_graphs` writes each as a graph of its own,
 `<model>.<path>.onnx` with the `:` of the path written `.`. Each tensor the call hands it is an input named
 by its place in the call (`0`, `image_embeddings`, `points.0`). An axis the calls handed different sizes
-(the number of clicks so far) is left free; the others keep the size they had. A case holding a single
-prompt never varies that number, so the compile refuses it: give a first case with at least two. The
-forward that calls the graphs is the app's extension's, named by the model's classpath, and the output it
-writes a box of is allocated at the output's `box_fill`. A path that names no module of the model is
-refused with the closest ones, and so is a sub-network the forward never calls.
+(the number of clicks so far) is left free; the others keep the size they had. Under KonfAI Edge, the
+forward that calls the graphs is the app's extension's, named by the model's classpath. A path that names no
+module of the model is refused with the closest ones, and so is a sub-network the forward never calls.
 
 ## Building blocks
 

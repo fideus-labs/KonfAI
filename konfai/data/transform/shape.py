@@ -269,8 +269,7 @@ class Crop(TransformInverse):
     axis, the spacing read as float32 as a NIfTI header stores it, clipped to the volume. Without ``source`` the box is measured on the stored volume, so an
     input a stage before moved onto another grid is refused, unless ``handed``: the box is then that of
     the volume as the stages before this one in its chain leave it, found by replaying them once on the
-    stored volume as the chain is planned (the volume is held whole, on the host, for that replay), as
-    the portable runtime crops the volume it is handed.
+    stored volume as the chain is planned (the volume is held whole, on the host, for that replay).
 
     Spacing and direction are kept and the origin moves to the box's near corner,
     ``O + D (start * spacing)`` (ITK's ``RegionOfInterest``); the inverse restores it and pads the
@@ -298,11 +297,6 @@ class Crop(TransformInverse):
     #: flat (``konfai.network.prompted.boxed``): set and not stacked (its underscore), the last answer's alone. An
     #: output declared ``box_fill`` takes it as the box this stage puts back.
     ANSWERED: ClassVar[str] = "answer_box"
-
-    #: Set by the portable compiler while it builds the workflow: a Crop whose ``source`` no dataset of the build
-    #: holds plans no box. The group is another app's output (app.json ``needs``), staged beside the case at run
-    #: time, where the runtime measures the box; a konfai run keeps refusing the absent group.
-    plan_without_source: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -456,8 +450,6 @@ class Crop(TransformInverse):
         else:
             holder = self.dataset_holding(self.source, name)
             if holder is None:
-                if Crop.plan_without_source:
-                    return shape
                 raise TransformError(
                     f"'Crop' measures its box on the group '{self.source}', and no dataset of the run holds it"
                     f" for case '{name}'.",

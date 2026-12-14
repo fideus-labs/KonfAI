@@ -34,6 +34,57 @@ _EXTENTS = (3, 4, 5)
 #: The instructions one opened class may run on those volumes, its module's start included: a class that never
 #: returns is refused instead of holding the bundle command.
 _FUEL = 10**10
+#: The arguments of konfai's ``Network`` that training reads: no part of what an extension's forward is built with.
+_TRAINING_ARGUMENTS = (
+    "optimizer",
+    "schedulers",
+    "outputs_criterions",
+    "nb_batch_per_step",
+    "init_type",
+    "init_gain",
+    "allow_head_resize",
+)
+
+
+def _clean(value: Any) -> Any:
+    """A YAML ``None`` in either spelling, as ``None``."""
+    return None if value in (None, "None") else value
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    """``value`` when it is a mapping, else ``{}``."""
+    return value if isinstance(value, dict) else {}
+
+
+def _own_class(classpath: str) -> bool:
+    """Whether a classpath names a class of the caller's own, in a module outside konfai: what an app's extension
+    of KonfAI Edge implements under the same name."""
+    module = classpath.split("#", 1)[0].rpartition(":")[0]
+    return bool(module) and module.replace(":", ".").split(".")[0] not in ("konfai", "konfai_apps")
+
+
+def _identity_attribute(rank: int) -> Any:
+    """The identity grid of ``rank`` axes."""
+    import numpy as np
+    from konfai.utils.dataset import Attribute
+
+    attribute = Attribute()
+    attribute["Origin"], attribute["Spacing"] = np.zeros(rank), np.ones(rank)
+    attribute["Direction"] = np.eye(rank).flatten()
+    return attribute
+
+
+def _model_block(config: dict[str, Any], root: str) -> tuple[str, dict[str, Any]]:
+    """The model's classpath and its block as ``config`` binds it, without what training alone reads."""
+    from konfai.network.network import ModelLoader
+    from konfai.utils.config import _unescape_key_component
+
+    model = _mapping(_mapping(config.get(root)).get("Model"))
+    classpath = str(model.get("classpath", ""))
+    block = model
+    for key in ModelLoader(classpath).block_name().split("."):  # a dotted key names nested blocks, as konfai binds it
+        block = _mapping(block.get(_unescape_key_component(key)))
+    return classpath, {key: _clean(value) for key, value in block.items() if key not in _TRAINING_ARGUMENTS}
 
 
 class _Opened:
@@ -176,17 +227,15 @@ class _Opened:
 def own_classes(config: Any) -> Iterator[tuple[str, dict[str, Any]]]:
     """Every classpath outside konfai a config names, with the mapping it is bound from: its own for a key
     (a transform, a criterion, a draw), the one that holds it for a value (a ``patch_combine``, a ``reduction``)."""
-    from konfai.portable import own_class
-
     if isinstance(config, list):
         for item in config:
             yield from own_classes(item)
     if not isinstance(config, dict):
         return
     for key, value in config.items():
-        if isinstance(key, str) and own_class(key):
+        if isinstance(key, str) and _own_class(key):
             yield key.split("#", 1)[0], value if isinstance(value, dict) else {}
-        elif isinstance(value, str) and own_class(value):
+        elif isinstance(value, str) and _own_class(value):
             bound = config.get(value)
             yield value, bound if isinstance(bound, dict) else config
         yield from own_classes(value)
@@ -194,8 +243,7 @@ def own_classes(config: Any) -> Iterator[tuple[str, dict[str, Any]]]:
 
 def _bound(classpath: str, given: dict[str, Any]) -> tuple[Any, inspect.BoundArguments, dict[str, Any]] | None:
     """The class a classpath names, its constructor's arguments bound from the keys of ``given`` it takes, and every
-    argument it is bound with, defaults included: what the compiler hands the extension. ``None`` for no class."""
-    from konfai.portable import clean
+    argument it is bound with, defaults included: what KonfAI Edge hands the extension. ``None`` for no class."""
     from konfai.utils.errors import ConfigError
     from konfai.utils.utils import get_module
 
@@ -207,7 +255,9 @@ def _bound(classpath: str, given: dict[str, Any]) -> tuple[Any, inspect.BoundArg
         raise AppMetadataError(f"'{classpath}' does not import, so the extension is not checked: {error}") from error
     except (ConfigError, AttributeError, TypeError, ValueError):  # a path, a format, a module's output: no class
         return None
-    bound = signature.bind_partial(**{key: clean(value) for key, value in given.items() if key in signature.parameters})
+    bound = signature.bind_partial(
+        **{key: _clean(value) for key, value in given.items() if key in signature.parameters}
+    )
     bound.apply_defaults()
     # A `*args` or `**options` is no parameter konfai binds: it takes nothing, and the extension is handed none.
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
@@ -382,7 +432,6 @@ def _check_halo(opened: _Opened, name: str, stage: Any, source: Any, rank: int, 
     """A class that reads its neighbours: the halo the extension states for the grid compared, or, where it states
     none, one the class keeps whatever the grid (the halo its step states)."""
     from konfai.data.transform import LocalityKind
-    from konfai.portable import _probe_attribute
 
     locality = stage.patch_locality(attribute)
     if locality.kind is not LocalityKind.HALO:
@@ -391,7 +440,7 @@ def _check_halo(opened: _Opened, name: str, stage: Any, source: Any, rank: int, 
     # An int32 to wasmtime: `None`, the class's u32::MAX, is -1.
     stated = opened.call("ext_halo", opened.put(source, "float64"), rank, 1)
     if stated == -1:
-        identity = stage.patch_locality(_probe_attribute(rank))
+        identity = stage.patch_locality(_identity_attribute(rank))
         if max(identity.halo or (0,)) != halo:
             raise AppMetadataError(
                 f"'{name}' reads {halo} pixels around each on the grid compared and another count on another grid,"
@@ -527,15 +576,12 @@ def _check_criterion(
     _close(name, "score a case", [float(scored)], measured.astype(np.float32))
 
 
-def check_extension(
-    extension: str | Path, configs: Collection[str | Path], runs: dict[str, list[dict[str, Any]] | None] | None = None
-) -> list[str]:
+def check_extension(extension: str | Path, configs: Collection[str | Path]) -> list[str]:
     """Run every class of the app's own that ``configs`` name, in Python and from ``extension``, on the same random
     voxels: a transform and its inverse, a reduction, a ``patch_combine`` and a criterion. Returns the classpaths
     checked. A test-time draw is opened and not compared: the extension draws from the seed its step carries,
     where konfai draws from torch's generator. So is a model whose forward is the app's own (``Model.graphs``):
-    its sub-networks are graphs the program carries. ``runs``, the classes a compiled program runs by the extension
-    (:func:`classes_run`), leaves out those it folds into a graph.
+    its sub-networks are graphs of their own.
 
     Raises ``AppMetadataError`` when the extension is no module KonfAI Edge calls, whatever class the configs name,
     when it lacks a class, or returns other values than the Python class.
@@ -546,7 +592,6 @@ def check_extension(
     from konfai.data.reduction import Reduction
     from konfai.data.transform import Transform
     from konfai.metric.measure import Criterion
-    from konfai.portable import TRAINING_ARGUMENTS, clean, inference_patch, model_block
 
     checks = {
         Fold: _check_fold,
@@ -565,25 +610,25 @@ def check_extension(
         loaded = yaml.safe_load(Path(config).read_text(encoding="utf-8"))
         # The axes of the config's patch, which are the case's.
         root = next(iter(loaded or {}), "")
-        rank = len(inference_patch(loaded, root).get("patch_size") or []) if isinstance(loaded, dict) else 0
+        patch = (
+            _mapping(_mapping(_mapping(loaded.get(root)).get("Dataset")).get("Patch"))
+            if isinstance(loaded, dict)
+            else {}
+        )
+        rank = len(patch.get("patch_size") or [])
         shape = _EXTENTS[-(rank or 3) :]
-        if isinstance(loaded, dict) and clean(((loaded.get(root) or {}).get("Model") or {}).get("graphs")):
-            # Opened with the arguments the compile hands it, defaults included and training's left out, and the seed
-            # the runtime adds; the model is not built.
-            name, params = model_block(loaded, root)
+        if isinstance(loaded, dict) and _clean(((loaded.get(root) or {}).get("Model") or {}).get("graphs")):
+            # Opened with the arguments KonfAI Edge builds it with, defaults included and training's left out, and the
+            # seed the runtime adds; the model is not built.
+            name, params = _model_block(loaded, root)
             if (found := _bound(name, params)) is not None:
-                params = {key: value for key, value in found[2].items() if key not in TRAINING_ARGUMENTS}
+                params = {key: value for key, value in found[2].items() if key not in _TRAINING_ARGUMENTS}
             _Opened(extension, FORWARD, name, params | {"seed": 0})
             checked[name, json.dumps(params, sort_keys=True, default=str)] = None
         for name, given in own_classes(loaded):
             if (built := _built(name, given, tuple(checks))) is None:
                 continue
             instance, params = built
-            # A class, or a binding of it, the program does not run by the extension.
-            if runs is not None:
-                bindings = runs.get(name, [])
-                if bindings is not None and {k: clean(v) for k, v in given.items()} not in bindings:
-                    continue
             # A class bound twice with other parameters is two things to check.
             bound = (name, json.dumps(params, sort_keys=True, default=str))
             if bound in checked:
@@ -593,27 +638,3 @@ def check_extension(
             )
             checked[bound] = None
     return list(dict.fromkeys(name for name, _ in checked))
-
-
-def classes_run(program: Any) -> dict[str, list[dict[str, Any]] | None]:
-    """The classes of the app's own a compiled program (a prediction or an evaluation program, a manifest) runs by its
-    extension, each with the parameters each of its transform steps binds it with, or ``None`` for a class run with the
-    parameters its config binds: a draw, a reduction, a manifest's ``blend``, a criterion."""
-    from konfai.portable import own_class
-
-    found: dict[str, list[dict[str, Any]] | None] = {}
-
-    def walk(node: Any) -> None:
-        for value in node if isinstance(node, list) else []:
-            walk(value)
-        for key, value in node.items() if isinstance(node, dict) else []:
-            if key in ("class", "blend") and isinstance(value, str) and own_class(value):
-                # A draw's step carries its own seed and no `prob`: any binding of it.
-                params = node.get("params") or {}
-                step = key == "class" and node.get("op") == "extension" and "seed" not in params
-                bound = found.get(value, [])
-                found[value] = [*bound, params] if step and bound is not None else None
-            walk(value)
-
-    walk(program)
-    return found

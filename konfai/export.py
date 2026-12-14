@@ -52,9 +52,6 @@ MANIFEST_VERSION = 5  # 5: patch.stride under the end and spread placements
 #: A manifest blending by GaussianFloat16 or by a patch combine of the app's extension: a runtime reading version 5
 #: alone refuses it rather than blend it as Cosinus.
 FLOAT16_BLEND_VERSION = 6
-#: A manifest whose network is a forward of the app's extension calling graphs of its own (``forward``): a runtime
-#: reading an earlier version alone refuses it rather than look for one graph.
-FORWARD_VERSION = 7
 #: The bytes one ONNX file holds: protobuf's limit for a message, its weights inline.
 ONE_FILE = 2**31 - 1
 
@@ -82,7 +79,7 @@ class _NamedHead(torch.nn.Module):
 
     ``named_forward`` exposes every module output as ``(dotted_name, tensor)``. ``fold_pre`` are per-patch
     tensor->tensor callables applied to the input *inside* the graph, so they trace into the ONNX; only pointwise ops
-    are foldable. ``fold_post`` are applied to the outputs alike, one chain per head.
+    are foldable.
     """
 
     def __init__(
@@ -90,12 +87,10 @@ class _NamedHead(torch.nn.Module):
         net: torch.nn.Module,
         heads: list[str],
         fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
-        fold_post: list[list[Callable[[torch.Tensor], torch.Tensor]]] | None = None,
     ) -> None:
         super().__init__()
         self.net = _routed(net)
         self.heads = heads
-        self.fold_posts = fold_post or [[] for _ in heads]
         self.fold_pre = list(fold_pre or [])
 
     def forward(self, *inputs: torch.Tensor) -> torch.Tensor | tuple[torch.Tensor, ...]:
@@ -108,9 +103,6 @@ class _NamedHead(torch.nn.Module):
             for at, head in enumerate(self.heads):
                 if name == head:
                     outs[at] = tensor
-        for at, posts in enumerate(self.fold_posts):
-            for post in posts:
-                outs[at] = post(outs[at])
         # An argmax's labels as the float the manifest declares; a float head keeps the graph's precision.
         outs = [out if out.is_floating_point() else out.float() for out in outs]
         return tuple(outs) if len(outs) > 1 else outs[0]
@@ -255,7 +247,6 @@ def _write_onnx(
     opset: int = 18,
     dynamic: bool = False,
     free_from: int = 2,
-    folded: str | None = None,
     multiples: Sequence[int] | None = None,
     axes: list[dict[int, Any]] | None = None,
     relative: bool = False,
@@ -267,8 +258,7 @@ def _write_onnx(
     ``free_from`` on (the spatial axes of ``[N, C, ...]``) is left free, and the graph is checked on other sizes of
     those axes (:func:`_check_free_axes`) before it replaces what ``onnx_path`` held: a graph refused leaves it as it
     was. ``multiples``: each of those axes, in order, takes the sizes its multiple of them alone (a network's
-    :meth:`downsampling_factor`), one size per axis for every input. ``folded``: the dtype konfai hands the
-    stages the compiler folds there, refused where they cast floats to integers (:func:`floats_cast_to_integers`).
+    :meth:`downsampling_factor`), one size per axis for every input.
     ``axes``: for each input, the axes left free beside the others, which the trace must keep free
     (``Dim.DYNAMIC``): a graph that fixes one is refused before it is written. ``relative``: the check holds each
     output to torch by its relative distance (:func:`_check_free_axes`)."""
@@ -324,12 +314,6 @@ def _write_onnx(
     staged = staging / onnx_path.name
     try:
         onnx.save(proto, staged)
-        if folded is not None and (integers := floats_cast_to_integers(staged, folded)):
-            raise ConfigError(
-                f"A graph the compiler folds casts floating values to {', '.join(integers)}, which backends run apart"
-                " past the range (one wraps where another saturates): the program runs such a cast as konfai does.",
-                "Cast with a TensorCast in the chain, a program step, or run the stage from the app's extension.",
-            )
         if dynamic:
             # A dynamo export always carries the program it traced, guards and all.
             traced = cast("torch.export.ExportedProgram", program.exported_program)
@@ -337,35 +321,6 @@ def _write_onnx(
         staged.replace(owned_destination(onnx_path))
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-
-
-def floats_cast_to_integers(path: Path, handed: str = "float32") -> list[str]:
-    """The integer or bool types the graph at ``path`` casts a floating tensor to, as its types infer, in its branches
-    and bodies too (an If's, a Loop's), each read in its own names and those around it: all but its first cast to the
-    ``handed`` dtype, of its input, the runtime's float32 buffer, holding values of that dtype."""
-    onnx = _require("onnx")
-    floating = {onnx.TensorProto.FLOAT, onnx.TensorProto.FLOAT16, onnx.TensorProto.DOUBLE, onnx.TensorProto.BFLOAT16}
-    targets: list[int] = []
-
-    def visit(graph: Any, around: dict[str, int]) -> None:
-        held = dict(around)
-        held.update({value.name: value.type.tensor_type.elem_type for value in [*graph.input, *graph.value_info]})
-        held.update({value.name: value.type.tensor_type.elem_type for value in graph.output})
-        held.update({tensor.name: tensor.data_type for tensor in graph.initializer})
-        for node in graph.node:
-            if node.op_type == "Cast" and held.get(node.input[0]) in floating:
-                targets.append(next(attribute.i for attribute in node.attribute if attribute.name == "to"))
-            for attribute in node.attribute:
-                for inner in [attribute.g] if attribute.type == onnx.AttributeProto.GRAPH else attribute.graphs:
-                    visit(inner, held)
-
-    visit(onnx.shape_inference.infer_shapes(onnx.load(str(path))).graph, {})
-    held_as = (
-        None if getattr(torch, handed).is_floating_point else onnx.helper.np_dtype_to_tensor_dtype(np.dtype(handed))
-    )
-    if held_as in targets:
-        targets.remove(held_as)
-    return list(dict.fromkeys(onnx.TensorProto.DataType.Name(to).lower() for to in targets if to not in floating))
 
 
 def _smooth(shape: list[int], dtype: torch.dtype, free_from: int) -> torch.Tensor:
@@ -696,78 +651,6 @@ def _check_free_axes(
         )
 
 
-class _Folds(torch.nn.Module):
-    """Pointwise transforms of an output chain, in order, on ``[1, C, ...]`` in the ``dtype`` konfai hands them:
-    what the last hands back, as the float32 the program holds every buffer in."""
-
-    def __init__(self, folds: list[Callable[[torch.Tensor], torch.Tensor]], dtype: torch.dtype) -> None:
-        super().__init__()
-        self.folds = list(folds)
-        self.dtype = dtype
-
-    def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
-        # Taken as ``*inputs``, as every graph ``_write_onnx`` frees the axes of.
-        out = inputs[0][0].to(self.dtype)
-        for fold in self.folds:
-            out = fold(out)
-        return out[None].to(torch.float32)
-
-
-def export_folds(
-    folds: list[Callable[[torch.Tensor], torch.Tensor]],
-    onnx_path: Path,
-    channels: int,
-    rank: int,
-    dtype: str = "float32",
-    opset: int = 18,
-    stages: bool = True,
-    extents: list[int] | None = None,
-) -> tuple[int, str]:
-    """Export pointwise transforms of an output chain to one ONNX graph at ``onnx_path``, its input ``C =
-    channels`` float32 (the runtime's buffers) cast inside the graph to the ``dtype`` konfai hands them, and its
-    ``rank`` spatial axes free; return the channel count and the dtype konfai's transforms hand back. ``stages``: the
-    transforms are a chain's stages, refused where they cast floats to integers, not an app Fold's ``enter``, which
-    holds its patches as it states. ``extents``: the spatial shape the graph is traced on and kept to, where its axes
-    are not free."""
-    example = torch.randn(1, channels, *(extents or [8] * rank))
-    with torch.no_grad():
-        out = example[0].to(getattr(torch, dtype))
-        for fold in folds:
-            out = fold(out)
-    module = _Folds(folds, getattr(torch, dtype)).eval()
-    onnx_path.parent.mkdir(parents=True, exist_ok=True)
-    folded = dtype if stages else None
-    _write_onnx(module, (example,), onnx_path, ["input"], ["output"], opset, dynamic=extents is None, folded=folded)
-    return int(out.shape[0]), str(out.dtype).removeprefix("torch.")
-
-
-class _Function(torch.nn.Module):
-    """A function of tensors as a module, its inputs taken as ``*inputs``, as every graph ``_write_onnx`` frees."""
-
-    def __init__(self, function: Callable[..., torch.Tensor]) -> None:
-        super().__init__()
-        self.function = function
-
-    def forward(self, *inputs: torch.Tensor) -> torch.Tensor:
-        return self.function(*inputs)
-
-
-def export_case_statistic(statistic: Any, partial_path: Path, finish_path: Path, rank: int, opset: int = 18) -> None:
-    """Export the class a ``CaseStatistic`` names as two float64 graphs: ``partial_path`` takes ``block`` ``[1,
-    *spatial]``, one channel (the compiler refuses a group of more), its ``rank`` spatial axes free, to ``partial``
-    ``[K]``; ``finish_path`` takes ``total`` ``[K]`` to the 0-d ``statistic``."""
-    # A region of 8 voxels and the halo on both sides, as the streamed fold hands it.
-    block = torch.rand(1, *([8 + 2 * int(statistic.halo)] * rank), dtype=torch.float64)
-    partial = _Function(statistic.partial).eval()
-    for path in (partial_path, finish_path):  # refused, or its folder made, before either graph is written
-        path.parent.mkdir(parents=True, exist_ok=True)
-        owned_destination(path)
-    _write_onnx(partial, (block,), partial_path, ["block"], ["partial"], opset, dynamic=True, free_from=1)
-    with torch.no_grad():
-        total = partial(block)
-    _write_onnx(_Function(statistic.finish).eval(), (total,), finish_path, ["total"], ["statistic"], opset)
-
-
 def model_manifest(
     model: str | None,
     shapes: list[tuple[int, ...]],
@@ -852,11 +735,7 @@ def export_to_onnx(
     pad_value: float | str | None = None,
     placement: Placement = "pad",
     patch_stride: list[float] | None = None,
-    fold_pre: list[Callable[[torch.Tensor], torch.Tensor]] | None = None,
-    fold_post: list[list[Callable[[torch.Tensor], torch.Tensor]]] | None = None,
     extra_manifest: dict[str, Any] | None = None,
-    model_filename: str = "model.onnx",
-    write_manifest: bool = True,
     dynamic: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
     """Export ``model`` to ``output_dir/model.onnx`` (+ ``manifest.json``).
@@ -876,8 +755,7 @@ def export_to_onnx(
         The group the first example holds, or one group per example. The manifest's ``input`` names the first;
         each later one is a ``reads`` entry, in graph order, unless ``extra_manifest`` states its own ``reads``.
     output_module:
-        Dotted names of the inference heads to export (see :func:`list_output_modules`), ``fold_post`` one chain per
-        head. When omitted, :func:`select_inference_head` picks the terminal floating-point head. Several heads
+        Dotted names of the inference heads to export (see :func:`list_output_modules`). When omitted, :func:`select_inference_head` picks the terminal floating-point head. Several heads
         export as one graph that gives each from one forward, as outputs ``<output_name>_<i>``: each of the window's
         extent, and the manifest's ``outputs`` lists them (``output`` is the first).
     patch_overlap:
@@ -890,11 +768,6 @@ def export_to_onnx(
         rounds; written into the manifest's patch when given.
     opset:
         ONNX opset, 18 or later (the dynamo exporter implements 18).
-    model_filename:
-        ONNX file name to write (a multi-model ensemble exports one file per fold).
-    write_manifest:
-        Write ``manifest.json`` beside the ONNX. Off for a multi-model bundle, whose
-        per-fold manifests are embedded in a single ``program.json`` instead.
     dynamic:
         Leave every spatial axis free: the graph takes the whole case as one window, which the manifest's
         ``patch.size`` of zeros says, or a smaller one of the network's :meth:`downsampling_factor` multiples, which
@@ -907,14 +780,14 @@ def export_to_onnx(
     Returns
     -------
     ``(onnx_path, manifest)``: the written ONNX path and the manifest dict (also written
-    to ``manifest.json`` when ``write_manifest``).
+    to ``manifest.json``).
     """
     if placement not in get_args(Placement):
         raise PredictorError(f"placement '{placement}' is none of {', '.join(get_args(Placement))}.")
     if isinstance(pad_value, str) and pad_value not in ("edge", "min"):
         raise PredictorError(f"pad_value '{pad_value}' is none of 'edge', 'min' or a number.")
     out_dir = Path(output_dir)
-    onnx_path = out_dir / model_filename
+    onnx_path = out_dir / "model.onnx"
 
     model.eval()
     examples = example_input if isinstance(example_input, tuple) else (example_input,)
@@ -924,16 +797,9 @@ def export_to_onnx(
             f"{len(examples)} example inputs, {len(groups)} input group(s): give one group per example."
         )
     heads = output_module or [select_inference_head(model, *examples)]
-    posts = fold_post or [[] for _ in heads]
     several = len(heads) > 1
     output_shapes = []
-    for head, head_posts, shape in zip(heads, posts, _head_shapes(model, examples, heads), strict=True):
-        if head_posts:
-            # What the graph ends on past the head: its channels, read off one voxel.
-            voxel = torch.zeros(1, int(shape[1]), *[1] * (len(shape) - 2))
-            for post in head_posts:
-                voxel = post(voxel)
-            shape = (shape[0], int(voxel.shape[1]), *shape[2:])
+    for head, shape in zip(heads, _head_shapes(model, examples, heads), strict=True):
         # Each head is assembled on the input's windows, as konfai's OutputDataset assembles each output.
         if several and tuple(shape[2:]) != tuple(examples[0].shape[2:]):
             raise PredictorError(
@@ -944,10 +810,9 @@ def export_to_onnx(
         output_shapes.append(shape)
     output_shape = output_shapes[0]
     out_dir.mkdir(parents=True, exist_ok=True)
-    if write_manifest:  # refused before the graph is written over the one beside it
-        owned_destination(out_dir / "manifest.json")
+    owned_destination(out_dir / "manifest.json")  # refused before the graph is written over the one beside it
 
-    wrapper = _NamedHead(model, heads, fold_pre=fold_pre, fold_post=posts).eval()
+    wrapper = _NamedHead(model, heads).eval()
     names = [input_name] + [f"{input_name}_{at}" for at in range(1, len(examples))]
     outputs = [f"{output_name}_{at}" for at in range(len(heads))] if several else [output_name]
     dim = examples[0].dim() - 2
@@ -988,11 +853,161 @@ def export_to_onnx(
         extra_manifest=extra_manifest,
         dynamic=dynamic,
     )
-    if write_manifest:
-        owned_destination(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    owned_destination(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
     if free is not None:
         manifest["free"] = free
     return onnx_path, manifest
+
+
+@contextmanager
+def _config_environment(config_file: Path, root: str) -> Iterator[None]:
+    """Read ``config_file`` as a PREDICTION under ``root`` would: a private copy beside it (reading rewrites a config,
+    and a relative model YAML resolves against its directory) named by ``KONFAI_config_file``, the config's directory
+    on ``sys.path`` so a classpath beside it imports. The copy and every ``KONFAI_*`` variable are restored after."""
+    import os
+    import sys
+
+    previous = {key: value for key, value in os.environ.items() if key.startswith("KONFAI_")}
+    descriptor, name = tempfile.mkstemp(
+        suffix=config_file.suffix, prefix=f".{config_file.stem}.", dir=config_file.parent
+    )
+    os.close(descriptor)
+    private = Path(name)
+    shutil.copyfile(config_file, private)
+    os.environ.update(
+        KONFAI_config_file=str(private), KONFAI_CONFIG_MODE="Done", KONFAI_ROOT=root, KONFAI_STATE="PREDICTION"
+    )
+    sys.path.insert(0, str(config_file.parent))
+    try:
+        yield
+    finally:
+        sys.path.remove(str(config_file.parent))
+        for key in [key for key in os.environ if key.startswith("KONFAI_")]:
+            del os.environ[key]
+        os.environ.update(previous)
+        private.unlink(missing_ok=True)
+
+
+def _clean(value: Any) -> Any:
+    """A YAML ``None`` in either spelling, as ``None``."""
+    return None if value in (None, "None") else value
+
+
+def _in_channels(model_section: dict[str, Any]) -> int | None:
+    """The model block's ``nb_channel``, else its ``in_channels``, else its first ``channels``."""
+    for block in model_section.values():
+        if not isinstance(block, dict):
+            continue
+        channels = block.get("channels")
+        first = channels[0] if isinstance(channels, list) and channels else None
+        for count in (block.get("nb_channel"), block.get("in_channels"), first):
+            if isinstance(count, int):
+                return count
+    return None
+
+
+def export_prediction(
+    prediction_file: str | Path,
+    output_dir: str | Path,
+    checkpoint: str | Path | None = None,
+    *,
+    patch_size: list[int] | None = None,
+    in_channels: int | None = None,
+    output_module: str | None = None,
+    root: str = "Predictor",
+) -> tuple[Path, dict[str, Any]]:
+    """The model ``prediction_file`` builds, holding ``checkpoint``'s weights (the ones it builds with for ``None``),
+    as ``model.onnx`` + ``manifest.json`` in ``output_dir`` (:func:`export_to_onnx`). The window, its overlap,
+    placement and padding come from ``Dataset.Patch``, the groups the graph reads from the input groups of
+    ``groups_src`` (one channel each past the first), the input channels from the model block. ``patch_size``,
+    ``in_channels`` and ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice; a patch
+    of zeros, the whole case. The caller's file is never written."""
+    from ruamel.yaml import YAML
+
+    from konfai.data.patching.blend import blend_overlap
+    from konfai.network.network import ModelLoader
+    from konfai.utils.runtime import safe_torch_load
+    from konfai.utils.utils import resolve_overlap
+
+    config_path = Path(prediction_file).resolve()
+    if not config_path.is_file():
+        raise ConfigError(f"The prediction config '{config_path}' does not exist.")
+    section = (YAML(typ="safe").load(config_path.read_text(encoding="utf-8")) or {}).get(root) or {}
+    model_section: dict[str, Any] = section["Model"] if isinstance(section.get("Model"), dict) else {}
+    if not model_section.get("classpath"):
+        raise ConfigError(f"'{config_path}' names no {root}.Model.classpath.")
+    dataset = section.get("Dataset") or {}
+    patch: dict[str, Any] = dataset["Patch"] if isinstance(dataset.get("Patch"), dict) else {}
+    groups = [
+        group_src
+        for group_src, src in (dataset.get("groups_src") or {}).items()
+        if isinstance(src, dict)
+        for group in (src.get("groups_dest") or {}).values()
+        if isinstance(group, dict) and group.get("is_input", True)
+    ] or ["Volume_0"]
+
+    declared = [int(side) for side in patch["patch_size"]] if isinstance(patch.get("patch_size"), list) else []
+    whole = bool(declared) and all(side <= 0 for side in declared)
+    if declared and not whole and any(side <= 0 for side in declared):
+        raise ConfigError(
+            f"patch_size {declared} frees some axes and fixes others; the export fixes every axis, or frees them all.",
+            "Set every axis of patch_size, or every axis to 0.",
+        )
+    size = list(patch_size or ([0] * len(declared) if whole else [side for side in declared if side > 1] or declared))
+    if not size:
+        raise ConfigError(f"'{config_path}' states no Dataset.Patch.patch_size.", "Pass patch_size.")
+    whole = all(side <= 0 for side in size)
+    raw_overlap = _clean(patch.get("overlap"))
+    if isinstance(raw_overlap, list) and len(raw_overlap) == len(declared) != len(size):
+        raw_overlap = [value for value, side in zip(raw_overlap, declared, strict=True) if side > 1]
+    if isinstance(raw_overlap, bool) or (isinstance(raw_overlap, int) and raw_overlap < 0):
+        raw_overlap = None
+    placement = _clean(patch.get("placement")) or "pad"
+    raw_pad = _clean(patch.get("pad_value"))
+    pad_value: float | str = (
+        float(raw_pad)
+        if isinstance(raw_pad, (int, float)) and not isinstance(raw_pad, bool)
+        else "edge"
+        if raw_pad == "edge"
+        else "min"
+    )
+    extend = str(patch.get("extend_slice", 0))
+    overlap = [0] * len(size) if whole else None if raw_overlap is None else blend_overlap(raw_overlap, size)
+    stride = (
+        None
+        if whole or placement == "pad"
+        else resolve_overlap(raw_overlap, size, [side + 1 for side in size], step=True)
+    )
+
+    with _config_environment(config_path, root):
+        model = ModelLoader(model_section["classpath"]).get_model(train=False)
+        if model.patch is not None:
+            raise ConfigError(
+                "The model tiles its input by a ModelPatch, which the export drops: the graph would run the whole"
+                " window through the network in one forward.",
+                "Set ModelPatch to None.",
+            )
+        model.eval()
+        if checkpoint is not None:
+            model.load(safe_torch_load(checkpoint, "cpu"), init=False)
+        channels = in_channels or _in_channels(model_section) or getattr(model, "in_channels", None)
+        if not channels:
+            raise ConfigError("The config and the model state no input channel count.", "Pass in_channels.")
+        traced = [64] * len(size) if whole else size
+        examples = tuple(torch.randn(1, count, *traced) for count in [channels] + [1] * (len(groups) - 1))
+        return export_to_onnx(
+            model,
+            output_dir,
+            examples,
+            [output_module] if output_module else None,
+            input_group=groups,
+            patch_overlap=overlap,
+            extend_slice=int(extend) if extend.lstrip("-").isdigit() else 0,
+            pad_value=pad_value,
+            placement=cast(Placement, placement),
+            patch_stride=stride,
+            dynamic=whole,
+        )
 
 
 def _held_tail(steps: list[dict[str, Any]]) -> int:
@@ -1098,10 +1113,9 @@ def export_layers(
     :meth:`downsampling_factor` multiples, and ``stats`` ``[4]``, the ``[min, max, mean, std]`` of ``x``, its std
     over N - 1 as KonfAI measures a case; it is
     checked on other sizes as :func:`export_to_onnx` checks a graph, each output held to torch by its relative
-    distance. ``preprocessing`` is the input chain as the portable compiler compiles it
-    (:func:`konfai.portable.compile_layers`): the graph runs its tail of intensity steps (:func:`_held_tail`), the
-    first reading ``stats``, and the steps before, in KonfAI's order, are returned for the consumer to run on the case
-    first. ``fold_pre`` (the chain's pointwise stages, as the compiler folds them) run past them. With
+    distance. ``preprocessing`` is the input chain as a list of steps (``{"op": "clip", ...}``): the graph runs its
+    tail of intensity steps (:func:`_held_tail`), the first reading ``stats``, and the steps before, in KonfAI's order,
+    are returned for the consumer to run on the case first. ``fold_pre`` (pointwise tensor callables) run past them. With
     ``extend_slice`` (``0`` included), ``model`` is a 2-D network reading a slice and that many neighbouring slices as
     more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every slice
     (:class:`_Slices`). Returns the consumer's steps and
@@ -1635,8 +1649,8 @@ def export_graphs(
     holds. The calls must agree on all but their tensors' sizes (names, containers, dtypes, other values). An axis
     the calls handed sizes apart is left free, which the trace must keep: it is traced on the first call of size
     other than 1 on each such axis (torch before 2.8 fixes an axis its example holds at 1), and a graph that fixes
-    one anyway is refused. The others are as traced. Returns each path's graph by its file's stem, the program's
-    name for it."""
+    one anyway is refused. The others are as traced. Returns each path's graph by its file's stem, the manifest's
+    name for it (``forward.graphs``)."""
     from konfai.network.network.model import graph_module
 
     def same_form(first: list[Any], other: list[Any]) -> bool:

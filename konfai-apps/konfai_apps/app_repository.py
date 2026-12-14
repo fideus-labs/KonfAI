@@ -46,7 +46,6 @@ from huggingface_hub import HfApi, constants, hf_hub_download, snapshot_download
 from huggingface_hub.hf_api import RepoFolder
 from huggingface_hub.repocard import metadata_load
 from konfai import RemoteServer
-from konfai.portable import declared_defaults
 from konfai.utils.config import Choices, Range, _coerce_config_value, _unescape_key_component
 from konfai.utils.errors import ConfigError
 from konfai.utils.utils import SUPPORTED_FORMATS, is_windows_absolute_path, split_format_level, split_path_spec
@@ -116,6 +115,21 @@ def _constraints_of_class(cls: type) -> dict[str, Any]:
         if constraint:
             out[name] = constraint
     return out
+
+
+def _declared_defaults(cls: type) -> dict[str, Any]:
+    """The arguments ``cls`` declares a default for, each a value a JSON file holds (a YAML ``None`` in either
+    spelling as ``None``), as konfai binds the ones a config leaves out."""
+    defaults = {}
+    for name, parameter in inspect.signature(cls.__init__).parameters.items():  # type: ignore[misc]
+        if parameter.default is inspect.Parameter.empty:
+            continue
+        default = None if parameter.default in (None, "None") else parameter.default
+        try:
+            defaults[name] = json.loads(json.dumps(default, allow_nan=False))
+        except (TypeError, ValueError):
+            continue
+    return defaults
 
 
 def _base(annotation: Any) -> Any:
@@ -1462,7 +1476,7 @@ class LocalAppRepository(AppRepositoryInfo):
             except Exception:  # constraints are an optional UI hint: a load/inspect failure just omits them
                 constraints = {}
             # The model's other arguments, at their defaults: --set reaches them as it reaches the listed ones.
-            for name, default in declared_defaults(model_class).items():
+            for name, default in _declared_defaults(model_class).items():
                 if name not in structural and name not in values:
                     values[name] = default
         for name, path in self._parameters.items():
@@ -1744,8 +1758,8 @@ class LocalAppRepository(AppRepositoryInfo):
         # Make every bundle asset (custom .py, elastix parameter maps, lookup tables, …) available in
         # the run workspace, as documented ("files can live in the app directory and will be available
         # at runtime"). Model weights (.safetensors, .pt) are handled separately via ``models_path``, and the
-        # files app.json declares under "portable_assets" (an ONNX export and its tensor data) are the
-        # portable runtime's: the native path does not copy them. A bundle that declares none keeps
+        # files app.json declares under "portable_assets" (an ONNX export and its manifest) are KonfAI
+        # Edge's: the native path does not copy them. A bundle that declares none keeps
         # the inclusive contract, since its assets' consumers are unknown.
         portable = set(self._portable_assets)
         for filename in filenames:

@@ -107,7 +107,6 @@ KonfAI documentation
    usage/making-data
    usage/adopting-konfai
    usage/large-images
-   usage/portable
 
 .. toctree::
    :maxdepth: 1

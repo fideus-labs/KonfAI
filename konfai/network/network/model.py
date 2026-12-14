@@ -42,8 +42,8 @@ class ModelLoader:
     """Instantiate the root model graph declared in the active configuration.
 
     ``graphs`` names sub-networks of the model by their module path, as ``outputs_criterions`` does
-    (``Segmentation:image_encoder``): a portable runtime runs each as a graph of its own, and the app's extension runs
-    the forward that calls them (:func:`konfai.portable.compile_prediction`). KonfAI itself runs the forward as it is.
+    (``Segmentation:image_encoder``): KonfAI Edge runs each as a graph of its own (:func:`konfai.export.export_graphs`),
+    and the app's extension runs the forward that calls them. KonfAI itself runs the forward as it is.
     """
 
     def __init__(

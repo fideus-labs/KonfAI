@@ -1648,7 +1648,7 @@ def test_a_classpath_whose_class_does_not_exist_is_refused_with_the_closest_name
 
 
 def test_a_model_s_graphs_bind_as_module_paths(write_config) -> None:
-    # The sub-networks a portable runtime runs apart, named as outputs_criterions names a module.
+    # The sub-networks KonfAI Edge runs apart, named as outputs_criterions names a module.
     from konfai.network.network import ModelLoader
 
     write_config(

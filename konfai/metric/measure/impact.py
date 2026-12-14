@@ -79,7 +79,7 @@ def _release_tag() -> str | None:
 def _download_model(criterion: str, repo_id: str, filename: str) -> tuple[str, str]:
     """``filename`` of the Hugging Face ``repo_id`` at the tag of this konfai release when the
     repository carries it, else at ``main``, and the file at the commit resolved, ``<repo>@<commit>:<filename>``,
-    which a portable program names it by. The commit is printed, so a run says which weights it scored with."""
+    which names the weights read. The commit is printed, so a run says which weights it scored with."""
     download = _hf_hub_download(criterion)
     errors = _require_optional("huggingface_hub", criterion=criterion, extra="all").errors
     tag = _release_tag()

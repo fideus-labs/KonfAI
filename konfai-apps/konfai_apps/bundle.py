@@ -18,8 +18,7 @@
 
 :func:`assemble_bundle` writes the bundle folder (``app.json`` + configs + checkpoints +
 optional ``Model.py`` / ``requirements.txt``) and validates the metadata. With ``--onnx``,
-:func:`export_portable_into_bundle` also emits the portable runtime's artifacts: ``model.onnx`` +
-``manifest.json`` for one checkpoint, one ``.onnx`` per checkpoint + ``program.json`` otherwise.
+:func:`export_portable_into_bundle` also exports the model's graph: ``model.onnx`` + ``manifest.json``.
 """
 
 from __future__ import annotations
@@ -34,15 +33,6 @@ from collections.abc import Callable, Collection
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from konfai.portable import (
-    aux_mask_groups,
-    compile_output,
-    config_environment,
-    declared_defaults,
-    refuse_groups_named_as_buffers,
-    tta_passes,
-    warn_unportable_keys,
-)
 from konfai.utils.utils import owned_destination, published_checkpoint
 
 from .errors import AppMetadataError
@@ -392,24 +382,23 @@ def _import_path(entries: list[str], bundle: Path, update: Path) -> list[str]:
 
 
 def _exported(name: str) -> bool:
-    """Whether the portable export writes a file of ``name`` beside the configs: its manifest, its program, a graph;
-    in any case, a file system telling no case apart."""
-    return name.lower() in ("manifest.json", "program.json") or name.lower().endswith(".onnx")
+    """Whether the graph export writes a file of ``name`` beside the configs: its manifest or a graph; in any case, a
+    file system telling no case apart."""
+    return name.lower() == "manifest.json" or name.lower().endswith(".onnx")
 
 
 def _finish_update(spec: dict[str, Any]) -> None:
-    """The portable export and the extension's check of a bundle's update (:func:`run_bundle_cli`), run in an
+    """The graph export and the extension's check of a bundle's update (:func:`run_bundle_cli`), run in an
     interpreter of its own whose working folder is the update: the app's modules are the update's, none another
     process imported. Writes to ``spec["report"]`` the artifact exported, the classes checked (``None``: not checked,
     wasmtime missing) or the refusal."""
     from konfai.utils.errors import KonfAIError
 
-    from .extension import check_extension, classes_run
+    from .extension import check_extension
 
     update = Path.cwd()
     report: dict[str, Any] = {}
     try:
-        runs = None
         if spec["onnx"]:
             artifact = export_portable_into_bundle(
                 update,
@@ -417,29 +406,21 @@ def _finish_update(spec: dict[str, Any]) -> None:
                 patch_size=spec["patch_size"],
                 in_channels=spec["in_channels"],
                 output_module=spec["output_module"],
-                extension=spec["extension"] is not None,
             )
             report["artifact"] = artifact.relative_to(update).as_posix()
-            if spec["extension"]:
-                # The classes the program runs by the extension: a class folded into a graph is no longer its.
-                # A program, or the manifest beside the one model it would run.
-                written = artifact if artifact.suffix == ".json" else update / "manifest.json"
-                runs = classes_run(json.loads(written.read_text()))
         if spec["extension"]:
             # Every config KonfAI Edge runs that the bundle holds once updated, passed or kept, runs with the
-            # extension: the compiled program's classes of the Prediction.yml, every class of the others. A config
-            # is told by its root: a Predictor's or an Evaluator's (Evaluation.yml, Uncertainty.yml) is run, a
-            # Trainer's (Config.yml) never, nor a file that reads as no YAML. The bytes checked are the ones the
-            # bundle takes.
-            compiled = [update / "Prediction.yml"] if runs is not None else []
-            others = [
+            # extension. A config is told by its root: a Predictor's or an Evaluator's (Evaluation.yml,
+            # Uncertainty.yml) is run, a Trainer's (Config.yml) never, nor a file that reads as no YAML. The bytes
+            # checked are the ones the bundle takes.
+            configs = [
                 config
                 for config in sorted([*update.glob("*.yml"), *update.glob("*.yaml")])
-                if config not in compiled and _run_by_konfai_edge(config)
+                if _run_by_konfai_edge(config)
             ]
             extension = update / spec["extension"]
             try:
-                report["checked"] = check_extension(extension, compiled, runs) + check_extension(extension, others)
+                report["checked"] = check_extension(extension, configs)
             except ModuleNotFoundError as error:
                 if error.name != "wasmtime":
                     raise
@@ -555,71 +536,6 @@ def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
     shutil.rmtree(staging)
 
 
-def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Path) -> dict[str, Any]:
-    """Resolve the app a ``KonfAIInference`` references (``repo_id:model_name``), export its single-model
-    onnx + manifest, copy the onnx into the main bundle as ``<group>.onnx``, and return ``{id, manifest,
-    checkpoint, defaults}`` for the program: the checkpoint as the app publishes it, ``<repo>@<commit>:<path>`` at the
-    commit it was read at, and the arguments ``KonfAIInference`` declares a default for. The nested model's own
-    transforms (resample / argmax / inverse) live in its manifest."""
-
-    from konfai_apps.app import KonfAIApp
-    from konfai_apps.transforms import KonfAIInference
-
-    # Its graph lands beside the configs as <group>.onnx: a group naming a path would land elsewhere.
-    if group_name in ("", ".", "..") or {Path(group_name).name, PureWindowsPath(group_name).name} != {group_name}:
-        raise AppMetadataError(f"nested model group '{group_name}' is no one name, which its graph is written under.")
-    # Several checkpoints would make the nested export emit `program.json` + per-fold onnx instead of the
-    # `model.onnx` + `manifest.json` this step copies, so refuse it here rather than fail on a missing file.
-    # KonfAIInference reads ["fold_0"] where the config names none: the same default, or the nested export
-    # would load no weights at all.
-    nested_checkpoints = list(inference.get("checkpoints_name") or ["fold_0"])
-    if len(nested_checkpoints) > 1:
-        raise AppMetadataError(
-            f"nested model '{group_name}' declares {len(nested_checkpoints)} checkpoints; the portable "
-            "runtime supports a single-checkpoint nested model (a mask/condition producer) only.",
-        )
-
-    repo_id, model_name = str(inference["repo_id"]), inference["model_name"]
-    repository = KonfAIApp(f"{repo_id}:{model_name}", False, False).app_repository
-    if (commit := repository.get_revision()) is None:
-        raise AppMetadataError(
-            f"nested model '{group_name}': {repository.get_name()} is read from no Hugging Face commit, which a"
-            " portable program names its weights at.",
-        )
-    # Every file the export reads is read at that commit, which a branch moving on the Hub meanwhile does not move:
-    # the weights exported are the ones the checkpoint names.
-    repository = KonfAIApp(f"{repo_id.partition('@')[0]}@{commit}:{model_name}", True, False).app_repository
-    with tempfile.TemporaryDirectory() as tmp:
-        # Materialise the bundle under its real filenames (the HF cache stores blobs under content hashes, but the
-        # config's bundle-relative classpaths need the real names), of its weights the one exported: another fold
-        # the Hub cannot serve does not stop it.
-        nested_dir = Path(tmp)
-        repository.export_app(nested_dir, checkpoints=[published_checkpoint(nested_checkpoints[0])])
-        weights = _bundle_checkpoint(nested_dir, published_checkpoint(nested_checkpoints[0]))
-        if weights.suffix != ".safetensors" or not weights.is_file():
-            raise AppMetadataError(
-                f"nested model '{group_name}': {repository.get_name()} publishes no '{weights.stem}.safetensors', the"
-                " weights a portable program reads.",
-            )
-        artifact = export_portable_into_bundle(nested_dir, checkpoints=[weights.name])
-        # Test-time copies or a mask of its own make the nested export a program, which this step cannot nest.
-        # The export's result says so: the app may publish a program.json of its own.
-        if artifact.name == "program.json":
-            raise AppMetadataError(
-                f"nested model '{group_name}' compiles to a program (test-time copies or a mask of its own); the"
-                " portable runtime nests one plain model."
-            )
-        shutil.copy(artifact, owned_destination(out_dir / f"{group_name}.onnx"))
-        manifest = json.loads((nested_dir / "manifest.json").read_text(encoding="utf-8"))
-    repo, _, folder = repository.get_name().rpartition(":")
-    return {
-        "id": group_name,
-        "manifest": manifest,
-        "checkpoint": f"{repo.partition('@')[0]}@{commit}:{folder}/{weights.name}",
-        "defaults": declared_defaults(KonfAIInference),
-    }
-
-
 def export_portable_into_bundle(
     bundle: str | Path,
     *,
@@ -629,87 +545,31 @@ def export_portable_into_bundle(
     prediction_config: str = "Prediction.yml",
     output_module: str | None = None,
     root: str = "Predictor",
-    extension: bool = False,
 ) -> Path:
-    """Write the bundle's portable-runtime artifacts from its prediction config.
-
-    One checkpoint, no test-time copy and no mask -> ``model.onnx`` + ``manifest.json``. Otherwise one
-    ``<id>.onnx`` per checkpoint plus ``program.json``: the program :func:`konfai.portable.compile_output`
-    assembles, every checkpoint on every test-time pass, the nested models a ``Mask`` reads, folded by the
-    reduction the config declares. The patch geometry, transforms, blend, and reduction are all read from
-    the config: nothing is per-app. Reading a config mutates it, so the export reads a private copy of it.
-
-    ``extension``: the bundle carries the app's extension of KonfAI Edge, so the classes of the app's own compile
-    to the steps the extension runs. These artifacts name no extension: the program
-    :func:`konfai.portable.compile_prediction` writes does.
-    """
-    import yaml
+    """Export the model of the bundle's prediction config as ``model.onnx`` + ``manifest.json`` beside it
+    (:func:`konfai.export.export_prediction`), holding the weights of the first of ``checkpoints`` (the config's own
+    for none): each checkpoint is the same graph, which KonfAI Edge loads its weights into. Records both files under
+    app.json's ``portable_assets``. Returns the graph's path."""
+    from konfai.export import export_prediction
 
     bundle = Path(bundle)
     config_path = bundle / prediction_config
     if not config_path.exists():
         raise AppMetadataError(f"prediction config '{prediction_config}' not found in bundle {bundle}")
-
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    model_section = (config.get(root) or {}).get("Model") if isinstance(config, dict) else None
-    if not isinstance(model_section, dict) or "classpath" not in model_section:
-        raise AppMetadataError(f"could not read {root}.Model.classpath from {config_path}")
-    warn_unportable_keys(config, root)
-
-    # `None` stands for "the config's own checkpoint", so the export is uniform over both cases.
-    selected: list[str | None] = list(checkpoints) if checkpoints else [None]
-    ensemble = len(selected) > 1
-    with config_environment(config_path, root=root, state="PREDICTION"):
-        # A relative checkpoint is the bundle's own file; `None` is the weights the model builds with.
-        weights = [
-            None
-            if checkpoint is None
-            else Path(checkpoint)
-            if Path(checkpoint).is_absolute()
-            else _bundle_checkpoint(bundle, checkpoint)
-            for checkpoint in selected
-        ]
-        ids = [Path(checkpoint).stem if ensemble and checkpoint is not None else "model" for checkpoint in selected]
-        if len(set(ids)) < len(ids):
-            raise AppMetadataError(
-                f"Two checkpoints of {selected} share a file stem, the id their exported models are written under. "
-                "Rename them (fold0_best.pt, fold1_best.pt) before exporting."
-            )
-        passes = tta_passes(config, root, extension)
-        groups = aux_mask_groups(config, root)
-        refuse_groups_named_as_buffers(config, root, groups, ids, passes)
-        # The nested models a Mask reads, exported first: a chain the program cannot run is refused before
-        # the bundle's own models are.
-        aux = {
-            name: {**export_nested_model(name, group["inference"], bundle), "ops": group["ops"]}
-            for name, group in groups.items()
-        }
-        _models, written, program = compile_output(
-            config,
-            root,
-            weights,
-            bundle,
-            ids,
-            passes=passes,
-            aux=aux,
-            head=output_module,
-            patch_size=patch_size,
-            in_channels=in_channels,
-            write_manifest=not ensemble,
-            extension=extension,
-        )
-    portable_assets = set(written) | {bundle / f"{name}.onnx" for name in aux}
-    if not ensemble:
-        portable_assets.add(bundle / "manifest.json")
-    # One model on the identity pass, masked by nothing, is its manifest: konfai's reduction of a single copy
-    # hands it back. The test-time copies, a mask, a final chain reading groups of the case and the graph an app's
-    # own Fold enters a patch by ride on a program.
-    if not (ensemble or aux or len(passes) > 1 or "enter" in program) and len(program.get("steps", [])) <= 1:
-        return _declare_portable_assets(bundle, written[-1], portable_assets)
-    program_path = bundle / "program.json"
-    owned_destination(program_path).write_text(json.dumps(program, indent=2))
-    portable_assets.add(program_path)
-    return _declare_portable_assets(bundle, program_path, portable_assets)
+    weights = None
+    if checkpoints:
+        first = Path(checkpoints[0])
+        weights = first if first.is_absolute() else _bundle_checkpoint(bundle, checkpoints[0])
+    onnx_path, _ = export_prediction(
+        config_path,
+        bundle,
+        weights,
+        patch_size=patch_size,
+        in_channels=in_channels,
+        output_module=output_module,
+        root=root,
+    )
+    return _declare_portable_assets(bundle, onnx_path, {onnx_path, bundle / "manifest.json"})
 
 
 def _bundle_checkpoint(bundle: Path, name: str) -> Path:
@@ -728,8 +588,8 @@ def _bundle_checkpoint(bundle: Path, name: str) -> Path:
 
 
 def _declare_portable_assets(bundle: Path, artifact: Path, produced: set[Path]) -> Path:
-    """Record in the bundle's ``app.json`` the files only the portable runtime consumes (the ONNX
-    models, the manifest and the program), so a native run does not copy them into its workspace
+    """Record in the bundle's ``app.json`` the files only KonfAI Edge consumes (the ONNX graph and its
+    manifest), so a native run does not copy them into its workspace
     (``download_inference``). Only artifacts this export produced receive a role: a custom native
     app can already depend on another ONNX file. The core exporter returns self-contained models
     and removes their external-data sidecars. Returns ``artifact`` unchanged."""
@@ -764,7 +624,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
     if named is not None and (named.lower() == "requirements.txt" or _exported(named)):
         raise AppMetadataError(
             f"The extension {named} takes the name of a file the bundle command writes.",
-            "Name the extension apart from the requirements, the manifest, the program and the graphs.",
+            "Name the extension apart from the requirements, the manifest and the graph.",
         )
     # The bundle the update makes, where it holds a Model.py and no requirements.txt (passed, a support file, or the
     # author's it keeps), gets one drafted from its imports, less its own modules. Packaging deliberately does not
@@ -801,7 +661,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
             owned_destination(update / "requirements.txt").write_text("\n".join(drafted) + "\n")
 
     def export_and_check(update: Path) -> None:
-        """The portable program and the extension's check, on the bundle the update makes, in an interpreter of their
+        """The graph export and the extension's check, on the bundle the update makes, in an interpreter of their
         own (:func:`_finish_update`): the bundle takes neither until both are done."""
         spec: dict[str, Any] = {
             "onnx": bool(args.get("onnx")),

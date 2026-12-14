@@ -115,33 +115,6 @@ def test_the_exported_graph_names_no_path_of_the_machine_that_exported_it(tmp_pa
         assert str(Path(installed.__file__).resolve().parent) not in graph, installed.__name__
 
 
-def test_fold_pre_bakes_a_custom_pointwise_op_into_the_graph(tmp_path):
-    # A custom pointwise transform the runtime has no primitive for is folded into the ONNX graph.
-    pytest.importorskip("onnx")
-    pytest.importorskip("onnxscript")
-    ort = pytest.importorskip("onnxruntime")
-
-    from konfai.export import _NamedHead, export_to_onnx, select_inference_head
-    from konfai.models.python.segmentation.UNet import UNet
-
-    model = UNet(dim=2, channels=[1, 8, 16], nb_class=2).eval()
-    example = torch.randn(1, 1, 64, 64)
-
-    def custom(t):  # an arbitrary pointwise op, outside the curated op registry
-        return torch.clamp(t, -0.5, 0.5) * 2.0 + 1.0
-
-    head = select_inference_head(model, example)
-    onnx_path, _ = export_to_onnx(model, tmp_path, example, [head], fold_pre=[custom])
-
-    with torch.no_grad():
-        reference = _NamedHead(model, [head], fold_pre=[custom])(example).numpy()  # custom -> model head
-    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    produced = session.run(None, {"input": example.numpy().astype(np.float32)})[0]
-
-    assert produced.shape == reference.shape
-    assert float(np.mean(np.abs(produced - reference))) < 1e-4  # the custom op is baked in the graph
-
-
 def test_any_module_exposing_named_forward_exports(tmp_path):
     pytest.importorskip("onnx")
     pytest.importorskip("onnxscript")
@@ -1133,126 +1106,6 @@ def test_a_model_on_a_device_is_checked_on_that_device(tmp_path):
     export_to_onnx(_Conv().cuda().eval(), tmp_path, example, ["head"], dynamic=True)
 
 
-def test_a_cast_of_floats_to_integers_is_found_in_a_branch_of_the_graph(tmp_path):
-    # An If holds its branches as graphs of their own: a cast in one is one of the graph's.
-    onnx = pytest.importorskip("onnx")
-    from konfai.export import floats_cast_to_integers
-    from onnx import TensorProto, helper
-
-    def branch(name: str, op: str) -> Any:
-        node = helper.make_node(op, ["x"], [f"{name}_y"], **({"to": TensorProto.INT32} if op == "Cast" else {}))
-        dtype = TensorProto.INT32 if op == "Cast" else TensorProto.FLOAT
-        return helper.make_graph([node], name, [], [helper.make_tensor_value_info(f"{name}_y", dtype, [1])])
-
-    then, otherwise = branch("then", "Cast"), branch("otherwise", "Identity")
-    node = helper.make_node("If", ["cond"], ["y"], then_branch=then, else_branch=otherwise)
-    graph = helper.make_graph(
-        [node],
-        "branched",
-        [
-            helper.make_tensor_value_info("x", TensorProto.FLOAT, [1]),
-            helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
-        ],
-        [helper.make_tensor_value_info("y", TensorProto.UNDEFINED, None)],
-    )
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)]), tmp_path / "branched.onnx")
-    assert floats_cast_to_integers(tmp_path / "branched.onnx") == ["int32"]
-
-
-def test_a_cast_in_a_branch_is_read_in_that_branch_s_names(tmp_path):
-    # Two branches name a value v of their own, a float in one and an integer in the other, which is read last: each
-    # cast is read in its branch, and the float one is found.
-    onnx = pytest.importorskip("onnx")
-    from konfai.export import floats_cast_to_integers
-    from onnx import TensorProto, helper
-
-    def branch(name: str, source: str, dtype: int) -> Any:
-        nodes = [
-            helper.make_node("Identity", [source], ["v"]),
-            helper.make_node("Cast", ["v"], [f"{name}_y"], to=TensorProto.INT32),
-        ]
-        values = [helper.make_tensor_value_info("v", dtype, [1])]
-        return helper.make_graph(
-            nodes, name, [], [helper.make_tensor_value_info(f"{name}_y", TensorProto.INT32, [1])], value_info=values
-        )
-
-    node = helper.make_node(
-        "If",
-        ["cond"],
-        ["y"],
-        then_branch=branch("then", "n", TensorProto.INT32),
-        else_branch=branch("otherwise", "x", TensorProto.FLOAT),
-    )
-    inputs = [
-        helper.make_tensor_value_info("x", TensorProto.FLOAT, [1]),
-        helper.make_tensor_value_info("n", TensorProto.INT32, [1]),
-        helper.make_tensor_value_info("cond", TensorProto.BOOL, []),
-    ]
-    graph = helper.make_graph([node], "scoped", inputs, [helper.make_tensor_value_info("y", TensorProto.INT32, [1])])
-    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)]), tmp_path / "scoped.onnx")
-    assert floats_cast_to_integers(tmp_path / "scoped.onnx") == ["int32"]
-
-
-def test_a_case_statistic_s_graphs_land_in_folders_made_for_both_before_either_is_written(tmp_path):
-    # The finish graph's folder does not exist: it is made with the partial's before either graph is written, so the
-    # partial replaces the previous one only where the finish lands too.
-    pytest.importorskip("onnx")
-    pytest.importorskip("onnxscript")
-    from konfai.export import export_case_statistic
-
-    class Mean:
-        halo = 0
-
-        def partial(self, block):
-            return torch.stack([block.sum(), torch.ones_like(block).sum()])
-
-        def finish(self, total):
-            return total[0] / total[1]
-
-    export_case_statistic(Mean(), tmp_path / "partial.onnx", tmp_path / "graphs" / "finish.onnx", rank=3)
-    assert (tmp_path / "partial.onnx").is_file() and (tmp_path / "graphs" / "finish.onnx").is_file()
-
-
-def test_a_case_statistic_is_traced_past_its_halo_and_checked_on_every_spatial_axis(tmp_path):
-    # Its partial takes ``[1, *spatial]``, the region and ``halo`` voxels on both sides: a 9-voxel stencil (halo 4)
-    # has a region to trace on, and a partial right on the first spatial axis 48 voxels longer and wrong on it twice as
-    # long is refused, on an input that varies along that axis (a mean is the same over a replicated edge otherwise).
-    pytest.importorskip("onnx")
-    pytest.importorskip("onnxscript")
-    ort = pytest.importorskip("onnxruntime")
-
-    from konfai.export import export_case_statistic
-    from konfai.utils.errors import PredictorError
-
-    class Peak:  # the mean of each region voxel's 9-voxel box maximum
-        halo = 4
-
-        def partial(self, block):
-            peak = torch.nn.functional.max_pool3d(block[None], 9, stride=1)
-            return torch.stack([peak.sum(), torch.ones_like(peak).sum()])
-
-        def finish(self, total):
-            return total[0] / total[1]
-
-    class Floored(
-        Peak
-    ):  # replicates the first axis' edge up to 60 voxels in a branch on its size, which the export keeps
-        halo = 0
-
-        def partial(self, block):
-            if block.shape[1] < 60:
-                block = torch.nn.functional.pad(block[None], (0, 0, 0, 0, 0, 60 - block.shape[1]), "replicate")[0]
-            return torch.stack([block.mean(), block.new_ones(())])
-
-    partial, finish = tmp_path / "partial.onnx", tmp_path / "finish.onnx"
-    export_case_statistic(Peak(), partial, finish, rank=3)
-    block = torch.from_numpy(np.random.default_rng(0).random((1, 11, 14, 12)))
-    got = ort.InferenceSession(str(partial), providers=["CPUExecutionProvider"]).run(None, {"block": block.numpy()})[0]
-    np.testing.assert_allclose(got, Peak().partial(block).numpy(), rtol=1e-12)
-    with pytest.raises(PredictorError, match="answers for the example's shape alone"):
-        export_case_statistic(Floored(), partial, finish, rank=3)
-
-
 def test_a_model_reading_two_groups_names_each_in_its_manifest_and_keeps_a_stated_blend(tmp_path):
     pytest.importorskip("onnx")
     pytest.importorskip("onnxscript")
@@ -1534,3 +1387,48 @@ def test_a_sub_network_s_graph_keeps_its_free_axes_or_is_refused_before_it_is_wr
     else:
         (handed,) = onnx.load(tmp_path / "model.decoder.onnx").graph.input
         assert [dim.HasField("dim_param") for dim in handed.type.tensor_type.shape.dim] == [False, True, True]
+
+
+@pytest.mark.parametrize(
+    ("patch_size", "overlap"),
+    [([128, 64], 16), ([128, 64], 0.25), ([1, 256, 256], "20%"), ([1, 256, 256], [0, 0.2, 0.2])],
+)
+def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypatch, patch_size, overlap):
+    # The window, its overlap in the pixels KonfAI's grid steps by, the input groups and the channels, from the config;
+    # a 2.5-D patch exports its slice, and the caller's file is read from a copy removed after.
+    from types import SimpleNamespace
+
+    import konfai.export as export
+    import konfai.network.network as network
+    from konfai.utils.utils import get_patch_slices_from_shape
+
+    model = SimpleNamespace(eval=lambda: None, patch=None)
+    monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **_: model))
+    seen: dict[str, Any] = {}
+
+    def exported(_model, out, examples, heads, **options):
+        seen.update(examples=examples, heads=heads, **options)
+        return Path(out) / "model.onnx", {}
+
+    monkeypatch.setattr(export, "export_to_onnx", exported)
+    groups = {
+        "CT": {"groups_dest": {"CT": {"is_input": True}, "SEG": {"is_input": False}}},
+        "MR": {"groups_dest": {"MR": {}}},
+    }
+    patch = {"patch_size": patch_size, "overlap": overlap, "placement": "end"}
+    config = {
+        "Predictor": {
+            "Model": {"classpath": "Probe", "Probe": {"in_channels": 2}},
+            "Dataset": {"groups_src": groups, "Patch": patch},
+        }
+    }
+    (tmp_path / "Prediction.yml").write_text(json.dumps(config))
+
+    export.export_prediction(tmp_path / "Prediction.yml", tmp_path, output_module="Head")
+    slices = get_patch_slices_from_shape(patch_size, [1000] * len(patch_size), overlap)
+    kept = [size for size in patch_size if size > 1]
+    steps = [sorted({region[axis].start for region in slices}) for axis, size in enumerate(patch_size) if size > 1]
+    assert seen["patch_overlap"] == [size - (starts[1] - starts[0]) for size, starts in zip(kept, steps, strict=True)]
+    assert [tuple(example.shape) for example in seen["examples"]] == [(1, 2, *kept), (1, 1, *kept)]
+    assert seen["input_group"] == ["CT", "MR"] and seen["heads"] == ["Head"] and seen["placement"] == "end"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["Prediction.yml"]

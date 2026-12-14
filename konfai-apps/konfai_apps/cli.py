@@ -1096,7 +1096,7 @@ def main_apps() -> None:
     add_run_options(ft_p, output_format=False)
 
     bundle_p = subparsers.add_parser(
-        "bundle", help="Assemble an app bundle (HF layout), optionally with a portable ONNX model."
+        "bundle", help="Assemble an app bundle (HF layout), optionally with its model's ONNX graph."
     )
     bundle_p.add_argument("name", type=str, help="Bundle/app variant name (the folder name).")
     bundle_p.add_argument("--out", required=True, help="Output directory; the bundle is written to <out>/<name>/.")
@@ -1137,11 +1137,8 @@ def main_apps() -> None:
     bundle_p.add_argument(
         "--onnx",
         action="store_true",
-        help=(
-            "Also export the portable program: model.onnx + manifest.json for one model; program.json for an"
-            " ensemble, test-time copies or a Mask reading a nested app, with one onnx per checkpoint and a"
-            " <group>.onnx per nested app."
-        ),
+        help="Also export the model's graph for KonfAI Edge: model.onnx + manifest.json, holding the first"
+        " checkpoint's weights (every checkpoint shares the graph).",
     )
     bundle_p.add_argument(
         "--patch-size", type=int, nargs="+", help="Override --onnx patch size (else read from config)."

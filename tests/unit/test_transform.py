@@ -391,7 +391,7 @@ def test_a_handed_crop_measures_its_box_on_the_volume_the_stages_before_leave(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``handed`` replays the stages before the Crop once on the stored volume and crops to the box it finds
-    there, as the portable runtime crops the volume it is handed: behind a Resample, the resampled volume's
+    there: behind a Resample, the resampled volume's
     box, which the stored-box Crop refuses. With ``nonzero`` the box is that of the voxels other than 0 (a
     face of zeros is cut), where the 5th-percentile rule would
     keep a voxel of 0.5 as foreground."""
