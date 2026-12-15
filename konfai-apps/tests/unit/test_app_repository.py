@@ -415,6 +415,16 @@ def test_a_whole_hf_app_includes_the_files_its_cache_lacks(
     assert ("MR/model.safetensors" in fetched) is whole
 
 
+def test_check_finds_the_weights_a_hub_app_has_not_fetched_yet(hub) -> None:
+    from konfai_apps.check import weights_faults
+
+    snapshot = _demo_hub(hub, _HUB_FILES, ["MR/app.json"])
+    repo = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", False)
+
+    assert weights_faults(repo, ["model.safetensors"], snapshot / "MR") == ""
+    assert weights_faults(repo, ["model", "lost"], snapshot / "MR") == "not in the app: lost"
+
+
 def test_an_hf_app_names_its_files_relative_to_its_folder(monkeypatch: pytest.MonkeyPatch, hub) -> None:
     """As in a directory app, a file name is relative to the app folder: one that starts like the app's name, or
     a subfolder named like the app, is still read under it."""

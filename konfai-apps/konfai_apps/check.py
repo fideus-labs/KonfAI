@@ -305,7 +305,6 @@ def check(
             reference = f"{folder}#{preset}" if preset else str(folder)
         manifest = json.loads(files["app.json"].read_text(encoding="utf-8"))
         models = info.get_checkpoints_name()
-        absent = sorted(set(models) - set(info.get_checkpoints_name_available()))
         problems = [f"no {key}" for key in ("inputs", "outputs") if not manifest.get(key)]
         if manifest.get("task") == "segmentation" and not info.get_terminology():
             problems.append("a segmentation without a terminology")
@@ -334,16 +333,7 @@ def check(
         if not models:
             report("weights", None, "the app has no weights of its own")
         else:
-            # app.json may name a checkpoint without its suffix: the file is the one the run would load
-            held = info._get_filenames()
-            found_in = {name: info._find_repo_filename(name, held, suffix=WEIGHTS) or name for name in models}
-            others = [
-                name for name, file in found_in.items() if name not in absent and not file.endswith(".safetensors")
-            ]
-            folder = files["app.json"].parent
-            unread = [f"{name} ({why})" for name, file in found_in.items() if (why := _unreadable(folder / file))]
-            faults = {"not safetensors": others, "not in the app": absent, "not read as safetensors": unread}
-            said = "; ".join(f"{fault}: {', '.join(names)}" for fault, names in faults.items() if names)
+            said = weights_faults(info, models, files["app.json"].parent)
             report("weights", not said, said or f"{len(models)} as safetensors")
 
         code, tail = apps("show", ["show", reference])
@@ -368,11 +358,12 @@ def check(
         terminology = set(info.get_terminology() or {})
         first = inputs[0][0]
         try:
-            data, header = _read(Path(first))
-            from .ensemble import _geometry
+            from .ensemble import _entry, _geometry
 
+            dataset, group, case = _entry(Path(first))
+            shape, header = dataset.get_infos(group, case)  # the header alone: the case may not fit in memory
             geometry = _geometry(header)
-            grid = (data.shape[1:], geometry) if geometry is not None else None
+            grid = (tuple(shape[1:]), geometry) if geometry is not None else None
         except Exception:  # a URI, a folder of cases, a transform: no grid to hold the outputs to
             grid = None
 
@@ -502,13 +493,13 @@ def check(
         elif not gt:
             report("fine-tune", None, "not run: give the case's reference (--gt)")
         else:
-            dataset, tuned_in = work / "train", work / "tuned"
+            staged, tuned_in = work / "train", work / "tuned"
             try:
-                stage_training(files["Config.yml"], Path(first), Path(gt[0][0]), dataset)
+                stage_training(files["Config.yml"], Path(first), Path(gt[0][0]), staged)
             except Exception as error:  # a URI, a folder of cases: the case given, not the app, is what does not fit
                 report("fine-tune", None, f"not run: the case cannot be staged to train on: {error}")
             else:
-                arguments = ["fine-tune", reference, "CHECK", "-d", str(dataset), "-o", str(tuned_in), "--epochs", "1"]
+                arguments = ["fine-tune", reference, "CHECK", "-d", str(staged), "-o", str(tuned_in), "--epochs", "1"]
                 code, tail = apps("fine-tune", [*arguments, *device])
                 tuned = next((path.parent for path in tuned_in.rglob("app.json")), None)
                 why = tail if code else "wrote no app" if tuned is None else None
@@ -518,6 +509,20 @@ def check(
                 report("fine-tune", not why, why or "one epoch, then the new app's inference")
 
         return _verdict(report)
+
+
+def weights_faults(info: LocalAppRepository, models: list[str], folder: Path) -> str:
+    """What is wrong with the checkpoints app.json names, or "". app.json may name one without its suffix: the file is
+    the one the run would load, listed on the Hub for an app whose weights are not fetched yet."""
+    held = info._all_repo_filenames()
+    found = {name: info._find_repo_filename(name, held, suffix=WEIGHTS) for name in models}
+    files = {name: file for name, file in found.items() if file is not None}
+    faults = {
+        "not safetensors": [name for name, file in files.items() if not file.endswith(".safetensors")],
+        "not in the app": sorted(set(models) - set(files)),
+        "not read as safetensors": [f"{n} ({why})" for n, file in files.items() if (why := _unreadable(folder / file))],
+    }
+    return "; ".join(f"{fault}: {', '.join(names)}" for fault, names in faults.items() if names)
 
 
 def _unreadable(weights: Path) -> str | None:
