@@ -1045,6 +1045,9 @@ article.yue:has(.kf-gallery-marker) .kf-example-grid li {
     border-left: 1.5px dotted var(--kf-hue);
 }
 
+/* a long name wraps in its column rather than widen the diagram */
+.kf-taps code, .kf-taps b { overflow-wrap: anywhere; }
+
 .yue .kf-taps code { display: inline-block; margin-bottom: 0.35rem; font-size: 0.72rem; }
 
 .kf-taps b {
