@@ -92,6 +92,10 @@ def test_a_method_that_does_not_repeat_itself_is_held_to_its_spread(tmp_path: Pa
     ours = _write(tmp_path, "ours", field - 0.2)
     assert not compare(ours, theirs)
     assert compare(ours, theirs, again)
+    broken = field.copy()
+    broken[0, 0, 0, 0] = np.nan
+    assert not compare(ours, theirs, _write(tmp_path, "broken", broken))  # no spread to be held to
+    assert not compare(ours, theirs, _write(tmp_path, "small", field[:, 1:]))
 
 
 def test_the_grid_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

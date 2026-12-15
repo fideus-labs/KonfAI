@@ -114,17 +114,21 @@ def compare(output: Path, expected: Path, again: Path | None = None, kind: str |
             raise AppRepositoryError(f"'{path}' does not exist.")
     (ours, header), (theirs, reference), *second = (_read(path.resolve()) for path in files)
     kind = kind or kind_of(ours)
-    ours_at, theirs_at = _geometry(header), _geometry(reference)
-    if ours.shape != theirs.shape:
-        print(f"FAILED - shapes {ours.shape} and {theirs.shape}")
-        return False
-    if ours_at is not None and theirs_at is not None and not np.allclose(ours_at, theirs_at, rtol=1e-4, atol=1e-3):
-        print("FAILED - not on the same grid: origin, spacing or direction differ")
-        return False
+    reference_at = _geometry(reference)
+    for name, data, at in (("OUTPUT", ours, _geometry(header)), *(("--again", d, _geometry(h)) for d, h in second)):
+        if data.shape != theirs.shape:
+            print(f"FAILED - {name} has the shape {data.shape}, EXPECTED {theirs.shape}")
+            return False
+        if at is not None and reference_at is not None and not np.allclose(at, reference_at, rtol=1e-4, atol=1e-3):
+            print(f"FAILED - {name} and EXPECTED are not on the same grid: origin, spacing or direction differ")
+            return False
     apart, words, why = distance(ours, theirs, kind)
     limit = LIMITS[kind]
     if second:
         spread = distance(second[0][0], theirs, kind)[0]
+        if not np.isfinite(spread):  # it would accept any output
+            print("FAILED - the two expected outputs hold non-finite values")
+            return False
         limit = max(limit, 2 * spread)
         words += f"; the two expected outputs are {spread:.3g} apart"
     passed = apart <= limit and not why
