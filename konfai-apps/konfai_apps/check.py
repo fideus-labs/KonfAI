@@ -49,7 +49,13 @@ from typing import Any
 import numpy as np
 from ruamel.yaml.error import YAMLError
 
-from .app_repository import WEIGHTS, LocalAppRepository, _resolve_local_app_path, get_app_repository_info
+from .app_repository import (
+    WEIGHTS,
+    LocalAppRepository,
+    _fetched_with_the_app,
+    _resolve_local_app_path,
+    get_app_repository_info,
+)
 from .errors import AppRepositoryError
 from .presets import split_preset
 
@@ -295,7 +301,9 @@ def check(
             info = get_app_repository_info(reference, False)
             if not isinstance(info, LocalAppRepository):
                 raise AppRepositoryError(f"'{reference}' is not a local or Hugging Face app.")
-            files = {path.name: path for path in info.download_config_file()}
+            # every file but the weights, those a cache filled by an earlier command lacks included
+            names = [name for name in info._all_repo_filenames() if _fetched_with_the_app(name)]
+            files = {path.name: path for path in map(info._download, names)}
         except Exception as error:  # an app that does not load says why, whatever raised it
             report("app.json", False, " ".join(str(error).split()))
             return _verdict(report)
@@ -310,19 +318,22 @@ def check(
             problems.append("a segmentation without a terminology")
         report("app.json", not problems, "; ".join(problems))
 
-        if "Prediction.yml" not in files:
-            report("Prediction.yml", False, "missing")
-        declared = {
-            Path(k.evaluation_file).name for k in (*info.get_evaluations_inputs(), *info.get_uncertainties_inputs())
-        }
-        for name, path in sorted(files.items()):
+        tabs = (*info.get_evaluations_inputs(), *info.get_uncertainties_inputs())
+        needed = {"Prediction.yml", *(Path(tab.evaluation_file).name for tab in tabs)}
+        for name in sorted({*files, *needed}):
+            if name not in files:
+                report(name, False, "missing")
+                continue
+            path, known = files[name], name in needed or name in _CONFIGS
+            if not known and path.suffix not in (".yml", ".yaml"):
+                continue
             try:
                 workflow = _workflow(path)
             except (UnicodeDecodeError, YAMLError) as error:
                 report(name, False, f"not read as YAML: {' '.join(str(error).split())}")
                 continue
             if workflow is None:
-                if name in _CONFIGS or name in declared:
+                if known:
                     report(name, False, f"none of {', '.join(_WORKFLOWS)} at its root")
                 continue
             code, tail = _run(
@@ -543,8 +554,6 @@ def _workflow(config: Path) -> str | None:
     """The workflow a config of the app is one of, told by its root; None for a file that is no workflow's."""
     from ruamel.yaml import YAML
 
-    if config.suffix not in (".yml", ".yaml"):
-        return None
     loaded = YAML(typ="safe").load(config.read_text(encoding="utf-8"))
     return next((name for root, name in _WORKFLOWS.items() if isinstance(loaded, dict) and root in loaded), None)
 
