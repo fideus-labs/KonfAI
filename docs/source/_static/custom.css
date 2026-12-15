@@ -139,6 +139,7 @@ html:is(.light, .dark) {
 }
 
 .localtoc > h3 { color: var(--kf-muted); }
+.localtoc code { font-family: var(--k-mono); font-size: 0.875em; }
 
 /* ---- the rail: the hue along the top edge of a card or an admonition ---- */
 .kf-nextcard::before,
@@ -153,16 +154,68 @@ html:is(.light, .dark) {
     background: linear-gradient(90deg, var(--kf-rail), transparent 85%);
 }
 
-/* ---- header: the theme's glassy sticky bar, quiet links, the site's search field ---- */
-.sy-head-links a {
+/* ---- header: the site's pill bar, floating over the page; quiet links, its search field, its GitHub button ---- */
+html:is(.light, .dark) { --sy-s-navbar-height: 80px; }
+
+.sy-head-blur { display: none; }
+
+.sy-head-inner {
+    position: relative;
+    width: calc(100% - 32px);
+    max-width: calc(90rem - 32px);
+    height: 56px;
+    margin-top: 12px;
+    padding-inline: 16px 10px;
+}
+
+/* the pill is drawn behind the bar, not on it: a backdrop-filter on the bar would contain the fixed mobile menu */
+.sy-head-inner::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border: 1px solid var(--kf-hair);
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--kf-surface) 78%, transparent);
+    backdrop-filter: blur(12px);
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.035) inset, 0 12px 40px -20px rgb(0 0 0 / 0.5);
+}
+
+html.dark .sy-head-inner::before { border-color: var(--k-line-2); background: rgb(13 18 27 / 0.78); }
+.sy-head-actions button { height: 40px; }
+
+.sy-head-links :is(a, button) {
     font-weight: 400;
+    font-size: 0.94rem;
     color: var(--kf-ink-2);
     transition: color var(--k-dur) var(--k-ease);
 }
 
+.sy-head-links > ul > li > a:hover,
+.sy-head-links > ul > li > button:hover { color: var(--kf-ink); }
+
+.sy-head-socials a[aria-label="GitHub"] {
+    gap: 7px;
+    height: 34px;
+    margin-left: 6px;
+    padding: 0 14px;
+    border-radius: 11px;
+    background: var(--kf-ink);
+    color: var(--kf-bg);
+    font-size: 0.875rem;
+    font-weight: 500;
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.7) inset, 0 8px 24px -8px rgb(0 0 0 / 0.6);
+}
+
+.sy-head-socials a[aria-label="GitHub"]::after { content: "GitHub"; }
+
+.sy-head-links ul ul small { color: var(--kf-muted); }
+
 .searchbox input {
+    height: 34px;
     border: 1px solid var(--kf-hair);
-    border-radius: var(--k-r-2);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--kf-ink) 5%, transparent);
     transition: border-color var(--k-dur) var(--k-ease);
 }
 
@@ -192,15 +245,6 @@ html:is(.light, .dark) .searchbox kbd {
 
 /* ---- a page as the site draws one: a short rule above the title and a light under the bar, the page being read
    marked in the sidebar, the previous and the next page as cards ---- */
-.sy-head-blur::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 0;
-    height: 1px;
-    background: linear-gradient(90deg, var(--k-sage), var(--k-violet) 70%, transparent);
-    opacity: 0.5;
-}
-
 article.yue:not(:has(.kf-landing)) > section > h1:first-child::before {
     content: "";
     display: block;
@@ -211,9 +255,11 @@ article.yue:not(:has(.kf-landing)) > section > h1:first-child::before {
     background: var(--kf-fill);
 }
 
-main.sy-main:not(:has(.kf-landing)) {
-    background: radial-gradient(ellipse 60% 220px at 50% 0, color-mix(in srgb, var(--kf-fill) 11%, transparent), transparent)
-        no-repeat;
+main.sy-main {
+    background:
+        radial-gradient(38% 260px at 38% 0, color-mix(in srgb, var(--k-sage) 14%, transparent), transparent 70%),
+        radial-gradient(34% 240px at 66% 0, color-mix(in srgb, var(--k-violet) 11%, transparent), transparent 70%);
+    background-repeat: no-repeat;
 }
 
 .globaltoc > ul a.current { position: relative; font-weight: 600; }
@@ -240,7 +286,7 @@ main.sy-main:not(:has(.kf-landing)) {
     overflow: hidden;
     padding: 0.95rem 1.1rem;
     border: 1px solid var(--kf-hair);
-    border-radius: var(--k-r-2);
+    border-radius: var(--k-r-3);
     background: var(--kf-surface);
 }
 
@@ -253,22 +299,25 @@ main.sy-main:not(:has(.kf-landing)) {
     color: var(--kf-hue);
 }
 
-/* tables: the theme's wrapper is the card, the head row a kicker */
-.yue .table-wrapper {
-    border-radius: var(--k-r-2);
-    background: var(--kf-surface);
-}
+/* tables as the site sets them: no box and no stripes, a hairline under each row, the head a kicker */
+.yue .table-wrapper { border: 0; border-radius: 0; }
+.yue .table-wrapper :is(th, td) { border-left: 0; }
+.yue .table-wrapper tbody tr.row-odd { background: none; }
+.yue .table-wrapper tbody tr { border-bottom: 1px solid var(--kf-hair-2); }
+.yue .table-wrapper tbody tr:last-child { border-bottom: 0; }
+.yue .table-wrapper td:first-child code { white-space: nowrap; }
 
 .yue table.docutils { font-size: 0.92rem; }
 
 .yue table.docutils thead th {
-    padding: 0.6rem 0.8rem;
-    background: var(--kf-surface-2);
+    padding: 0.6rem 1rem 0.6rem 0;
+    border-bottom: 1px solid var(--kf-hair);
+    background: none;
     color: var(--kf-muted);
 }
 
 .yue table.docutils td {
-    padding: 0.5rem 0.8rem;
+    padding: 0.6rem 1rem 0.6rem 0;
     vertical-align: top;
 }
 
@@ -374,7 +423,15 @@ article.yue:has(.kf-landing) > section > h1:first-child {
     line-height: 1.05;
 }
 
-.kf-start-title em { color: var(--kf-sage); font-style: normal; }
+.kf-start-title em {
+    background: linear-gradient(90deg, var(--kf-sage), var(--kf-teal), var(--kf-violet), var(--kf-sage)) 0 0 / 300% 100%;
+    background-clip: text;
+    color: transparent;
+    font-style: normal;
+    animation: kf-hues 12s linear infinite;
+}
+
+@keyframes kf-hues { to { background-position: 300% 0; } }
 
 .yue .kf-lede {
     max-width: 40ch;
@@ -536,6 +593,8 @@ article.yue:has(.kf-landing) > section > h1:first-child {
     .yue .kf-nextgrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+.yue .kf-example-media:focus-visible { outline: 3px solid var(--kf-fill); outline-offset: -4px; }
+
 @media (max-width: 640px) {
     .kf-start-hero { gap: 1.4rem; padding-bottom: 1rem; }
     .kf-start-preview { max-width: 22rem; }
@@ -558,7 +617,7 @@ main.sy-main:has(.kf-gallery-marker) article.yue { max-width: min(100%, 72rem); 
 
 article.yue:has(.kf-gallery-marker) > section > h1,
 article.yue:has(.kf-gallery-marker) > section > p,
-article.yue:has(.kf-gallery-marker) > section > section > :not(.kf-visual):not(.kf-example-grid) {
+article.yue:has(.kf-gallery-marker) > section > section > :not(.kf-diagram):not(.kf-example-grid) {
     max-inline-size: 48rem;
 }
 
@@ -591,8 +650,6 @@ article.yue:has(.kf-gallery-marker) > section > section > :not(.kf-visual):not(.
 
 .yue .kf-gallery-nav a::before { content: "↳"; margin-inline-end: 0.38rem; color: var(--kf-sage); }
 .yue .kf-gallery-nav a:hover { color: var(--kf-sage); text-decoration: underline; }
-
-.yue .kf-visual { margin: clamp(1.2rem, 2vw, 1.8rem) 0 clamp(2.4rem, 5vw, 4rem); }
 
 .yue .kf-example-grid {
     display: grid;
@@ -683,171 +740,345 @@ article.yue:has(.kf-gallery-marker) .kf-example-grid li {
 .yue .kf-example-caption strong { color: var(--kf-ink); font-size: 0.93rem; }
 .yue .kf-example-caption span { display: block; }
 
-.yue .kf-visual-frame {
-    display: block;
-    overflow: clip;
-    border-radius: var(--k-r-3);
-    outline: 1px solid var(--kf-hair);
-    outline-offset: -1px;
-    background: var(--k-paper);
-    text-decoration: none;
-}
-
-.yue .kf-visual-frame picture { display: block; }
-
-.yue .kf-visual-frame img {
-    display: block;
-    inline-size: 100%;
-    block-size: auto;
-    margin: 0;
-    transition: transform var(--k-dur) var(--k-ease);
-}
-
-.yue .kf-visual-frame:hover img { transform: scale(1.006); }
-
-.yue .kf-visual figcaption {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 0.7rem 1.25rem;
-    padding: 0.75rem 0.15rem 0;
-    line-height: 1.45;
-}
-
-.yue .kf-visual-copy { display: grid; gap: 0.18rem; min-inline-size: 0; }
-.yue .kf-visual figcaption strong { color: var(--kf-ink); font-size: 0.93rem; }
-.yue .kf-visual .kf-visual-meta { font-size: 0.82rem; }
-
-.yue .kf-visual-inspect {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.35rem;
-    min-block-size: 44px;
-    padding-inline: 0.8rem;
-    border: 1px solid var(--kf-hair);
-    border-radius: var(--k-r-2);
-    color: var(--kf-ink-2);
-    font: 500 0.72rem / 1.2 var(--k-mono);
-    text-decoration: none;
-    white-space: nowrap;
-}
-
-.yue .kf-visual-inspect:hover { border-color: var(--accent-a8); background: var(--accent-a3); color: var(--kf-sage); }
-
-.yue :is(.kf-example-media, .kf-visual-frame):focus-visible { outline: 3px solid var(--kf-fill); outline-offset: -4px; }
-.yue .kf-visual-inspect:focus-visible { outline: 3px solid var(--kf-fill); outline-offset: 2px; }
-
 @media (max-width: 640px) {
     .yue .kf-example-grid--registration { grid-template-columns: 1fr; }
     .yue .kf-gallery-nav { gap: 0.5rem 1rem; margin-bottom: 2.4rem; }
     .yue .kf-gallery-nav strong { flex-basis: 100%; }
-    .yue .kf-visual figcaption { grid-template-columns: 1fr; }
-    .yue .kf-visual-inspect { justify-self: start; }
 }
 
 /* ================================================================== *
- * Mermaid diagrams. Mermaid draws the shapes; the colour comes from here, so a diagram follows the theme.
- * The theme inverts diagram SVGs in dark mode (it assumes a light mermaid theme); these carry their own
- * dark side, so the inversion is off. The label font is left to mermaid: it measures its boxes with it.
+ * Diagrams, drawn in HTML on the tokens: they take the page's fonts, its hues and its dark side, and their text
+ * is text (searchable, selectable, never scaled down). Three shapes: a flow (steps in a row, a bracket above some,
+ * a return below), a fan (N to 1, 1 to N) and a nest (a module inside its parents, its outputs tapped below).
  * ================================================================== */
-html.dark .mermaid > svg { filter: none !important; }
+.kf-h-amber { --kf-hue: var(--kf-amber); --kf-rail: var(--k-amber); }
+.kf-h-coral { --kf-hue: var(--kf-coral); --kf-rail: var(--k-coral); }
 
-.mermaid {
-    display: block;
-    margin: 2rem 0 1.75rem;
-    padding: 0;
-    overflow-x: auto;
-    border: 0;
-    background: none;
+.yue .kf-diagram { margin: 1.8rem 0 2.2rem; }
+.yue .kf-diagram > figcaption {
+    margin-top: 1rem;
+    color: var(--kf-muted);
+    font-size: 0.86rem;
     text-align: center;
 }
 
-/* natural size at most: a narrow diagram is never blown up, a wide one scales down (mermaid-fit.js) */
-.mermaid > svg { display: inline-block; height: auto !important; }
-
-/* labels read as page text */
-.mermaid :is(.nodeLabel, .edgeLabel, .cluster-label, span, div, p) {
-    color: var(--kf-ink) !important;
-    fill: var(--kf-ink) !important;
-    line-height: 1.35;
+.kf-diagram :is(.kf-step > span, .kf-over, .kf-back b, .kf-fan > figcaption, .kf-box > span) {
+    font: 500 var(--k-fs-0) / 1.4 var(--k-mono);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
 }
 
-.mermaid .edgeLabel,
-.mermaid .edgeLabel p {
+/* the arrow the fan and the nest draw their links with, coloured by the element's background */
+.kf-arrow {
+    height: 10px;
+    background: var(--kf-muted);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 10' preserveAspectRatio='none'%3E%3Cpath d='M1 5h17' stroke='%23000' stroke-width='1.5'/%3E%3Cpath d='M17 1.5 23 5l-6 3.5z'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
+
+/* ---- flow: the site's loop map. The steps sit on a rail, a ring above each; a bracket spans some of them from
+   above, a return comes back from below with its own small card ---- */
+.yue .kf-flow {
+    --gap: 14px;
+    display: grid;
+    grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+    gap: 0.5rem var(--gap);
     margin: 0;
-    color: var(--kf-ink-2) !important;
-    fill: var(--kf-ink-2) !important;
+    padding: 0;
+    list-style: none;
 }
 
-/* the little yes/no tags sit on the line, so they take the page's own ground */
-.mermaid .edgeLabel :is(rect, .labelBkg, foreignObject div, span) {
-    background: transparent !important;
-    fill: transparent !important;
+.yue .kf-step {
+    grid-row: 2;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    margin: 30px 0 0;
+    padding: 14px 14px 13px;
+    border: 1px solid var(--kf-hair);
+    border-radius: var(--k-r-3);
+    background: var(--kf-surface);
+    line-height: 1.4;
 }
 
-.mermaid .edgeLabel p {
-    padding: 0 4px;
-    border-radius: 4px;
-    background: var(--kf-bg) !important;
+.kf-step::before {
+    content: "";
+    position: absolute;
+    top: -24px;
+    left: 14px;
+    width: 12px;
+    height: 12px;
+    box-sizing: border-box;
+    border: 2px solid color-mix(in srgb, var(--kf-rail) 60%, var(--kf-hair));
+    border-radius: 50%;
+    background: var(--kf-bg);
 }
 
-.mermaid .cluster-label {
-    color: var(--kf-muted) !important;
-    fill: var(--kf-muted) !important;
-    font-size: 0.8em;
+.kf-step:has(~ .kf-step)::after {
+    content: "";
+    position: absolute;
+    top: -19px;
+    left: 26px;
+    width: calc(100% + var(--gap) - 12px);
+    height: 2px;
+    border-radius: 2px;
+    background: var(--kf-hair);
 }
 
-/* edges: hairlines, not cables */
-.mermaid :is(.flowchart-link, .edgePath .path) {
-    stroke: color-mix(in srgb, var(--kf-muted) 60%, transparent) !important;
-    stroke-width: 1.4px;
+.kf-step > span { color: var(--kf-hue); }
+.kf-step > b { color: var(--kf-ink); font: 600 1.04rem / 1.2 var(--k-display); letter-spacing: -0.015em; }
+.kf-step > small { color: var(--kf-muted); font-size: 0.8rem; }
+.yue .kf-step :is(code, pre) { font-size: 0.76rem; word-break: normal; overflow-wrap: break-word; }
+.yue .kf-step pre {
+    margin: 0.15rem 0 0;
+    padding: 0.5rem 0.6rem;
+    border-radius: var(--k-r-1);
+    background: var(--yue-c-code-background);
+    color: var(--kf-ink-2);
+    white-space: pre;
+    overflow-x: auto;
 }
 
-.mermaid :is(.marker, marker path) { fill: var(--kf-muted) !important; stroke: none !important; }
-
-/* a node is a quiet surface; a decision diamond stays one, a classed box takes the hue of its role */
-.mermaid .node :is(rect, polygon, circle, path) {
-    rx: 8px;
-    ry: 8px;
-    fill: var(--kf-surface-2) !important;
-    stroke: var(--kf-hair) !important;
-    stroke-width: 1.3px;
+/* a bracket over the steps it spans */
+.kf-over {
+    grid-row: 1;
+    position: relative;
+    padding-bottom: 0.55rem;
+    color: var(--kf-hue);
+    text-align: center;
 }
 
-.mermaid :is(.cfg, .step, .yaml, .mod, .stream) :is(rect, path) {
-    fill: color-mix(in srgb, var(--k-sage) 14%, transparent) !important;
-    stroke: color-mix(in srgb, var(--k-sage) 45%, transparent) !important;
+.kf-over::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    height: 0.45rem;
+    border: 1.5px solid color-mix(in srgb, var(--kf-rail) 60%, var(--kf-hair));
+    border-bottom: 0;
+    border-radius: 6px 6px 0 0;
 }
 
-.mermaid :is(.cmd, .disk, .sig, .case, .branch, .skip) :is(rect, path) {
-    fill: color-mix(in srgb, var(--k-steel) 14%, transparent) !important;
-    stroke: color-mix(in srgb, var(--k-steel) 45%, transparent) !important;
+/* a return: from under the last step it spans back up into the first (--span: the steps it spans) */
+.kf-back {
+    grid-row: 3;
+    position: relative;
+    height: 2.4rem;
+    margin: 0.3rem 0 1.6rem;
+    margin-inline: calc((100% - (var(--span) - 1) * var(--gap)) / var(--span) / 2);
+    border: 1.5px dashed color-mix(in srgb, var(--kf-rail) 60%, var(--kf-hair));
+    border-top: 0;
+    border-radius: 0 0 12px 12px;
 }
 
-.mermaid :is(.out, .model, .obj, .crit, .fold, .marker-node) :is(rect, path) {
-    fill: color-mix(in srgb, var(--k-violet) 14%, transparent) !important;
-    stroke: color-mix(in srgb, var(--k-violet) 45%, transparent) !important;
+.kf-back::before {
+    content: "";
+    position: absolute;
+    top: -0.5rem;
+    left: -6px;
+    width: 11px;
+    height: 8px;
+    background: color-mix(in srgb, var(--kf-rail) 70%, var(--kf-hair));
+    clip-path: polygon(50% 0, 100% 100%, 0 100%);
 }
 
-.mermaid :is(.back, .load) :is(rect, path) {
-    fill: color-mix(in srgb, var(--k-amber) 14%, transparent) !important;
-    stroke: color-mix(in srgb, var(--k-amber) 45%, transparent) !important;
+.kf-back > span {
+    position: absolute;
+    bottom: 0;
+    left: 50%;
+    translate: -50% 50%;
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+    padding: 0.45rem 0.85rem;
+    border: 1px solid color-mix(in srgb, var(--kf-rail) 45%, var(--kf-hair));
+    border-radius: var(--k-r-2);
+    background: var(--kf-surface);
+    color: var(--kf-ink-2);
+    font-size: 0.84rem;
+    white-space: nowrap;
 }
 
-/* a subgraph is a grouping hint, so it whispers */
-.mermaid .cluster rect {
-    fill: transparent !important;
-    stroke: var(--kf-hair) !important;
-    stroke-dasharray: 4 4 !important;
-    stroke-width: 1px !important;
+.kf-back b { color: var(--kf-hue); }
+
+/* ---- scale: a real read, its store above, its panels on the rail, its sizes below ---- */
+.yue .kf-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 0.4rem; padding: 0; list-style: none; }
+
+.yue .kf-chips li {
+    margin: 0;
+    padding: 3px 9px;
+    border: 1px solid var(--kf-hair);
+    border-radius: var(--k-r-pill);
+    color: var(--kf-muted);
+    font: 0.74rem / 1.5 var(--k-mono);
+}
+
+.yue .kf-step > a { display: block; border: 0; }
+.yue .kf-step > a:focus-visible { outline: 2px solid var(--kf-fill); outline-offset: 2px; }
+.yue .kf-step img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    margin: 0.3rem 0 0.1rem;
+    object-fit: contain;
+    border-radius: var(--k-r-1);
+    background: #050708;
+}
+
+.yue .kf-stats {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    column-gap: clamp(24px, 6vw, 72px);
+    row-gap: 14px;
+    margin: 14px 0 0;
+    padding: 14px 18px;
+    border: 1px solid color-mix(in srgb, var(--k-sage) 35%, var(--kf-hair));
+    border-radius: var(--k-r-3);
+    background: color-mix(in srgb, var(--k-sage) 8%, var(--kf-surface));
+}
+
+.yue .kf-stats dt { margin: 0; color: var(--kf-sage); font: 500 var(--k-fs-0) / 1.4 var(--k-mono); letter-spacing: 0.1em; text-transform: uppercase; }
+.yue .kf-stats dd { margin: 0.2rem 0 0; color: var(--kf-ink); font: 600 1.35rem / 1.2 var(--k-display); letter-spacing: -0.02em; }
+
+/* ---- fan: N cases to one, one case to N ---- */
+.yue .kf-fans {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    gap: 1rem;
+}
+
+.yue .kf-fan {
+    margin: 0;
+    padding: 0.9rem 1rem 1.1rem;
+    border: 1px solid var(--kf-hair);
+    border-top: 2px solid var(--kf-rail);
+    border-radius: var(--k-r-3);
+    background: var(--kf-surface);
+}
+
+.yue .kf-fan > figcaption { margin: 0 0 0.8rem; color: var(--kf-hue); }
+
+.kf-fan > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 2rem auto 1.4rem minmax(0, 1fr);
+    align-items: center;
+}
+
+.yue .kf-fan ul {
+    display: grid;
+    grid-auto-rows: 1fr;
+    align-items: center;
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.yue .kf-fan li,
+.kf-fan b {
+    margin: 0.2rem 0;
+    padding: 0.3rem 0.55rem;
+    border: 1px solid var(--kf-hair);
+    border-radius: var(--k-r-1);
+    background: var(--kf-bg);
+    color: var(--kf-ink-2);
+    font-size: 0.84rem;
+    line-height: 1.3;
+    text-align: center;
+}
+
+.kf-fan b {
+    border-color: var(--kf-rail);
+    background: color-mix(in srgb, var(--kf-rail) 14%, var(--kf-bg));
+    color: var(--kf-ink);
+    font: 600 0.82rem / 1.3 var(--k-mono);
+}
+
+.kf-fan svg { align-self: stretch; width: 100%; height: 100%; }
+.kf-fan svg path { fill: none; stroke: var(--kf-muted); stroke-width: 1.3; vector-effect: non-scaling-stroke; }
+
+/* ---- nest: a module inside its parents, its outputs tapped below by their path ---- */
+.yue .kf-nest { --pad: 0.8rem; margin-inline: auto; max-width: 34rem; }
+
+.kf-box {
+    display: grid;
+    gap: 0.55rem;
+    padding: 0.55rem var(--pad) var(--pad);
+    border: 1px solid var(--kf-hair);
+    border-radius: var(--k-r-3);
+    background: color-mix(in srgb, var(--kf-ink) 3%, var(--kf-surface));
+}
+
+.kf-box > span { color: var(--kf-muted); }
+.kf-box > small { color: var(--kf-muted); font-size: 0.8rem; }
+.kf-box .kf-box { background: var(--kf-surface); }
+
+.kf-mods { display: grid; grid-template-columns: 1fr 1.6rem 1fr; align-items: center; }
+
+.kf-mods > b {
+    padding: 0.45rem;
+    border: 1px solid var(--kf-rail);
+    border-radius: var(--k-r-1);
+    background: color-mix(in srgb, var(--kf-rail) 14%, var(--kf-bg));
+    color: var(--kf-ink);
+    font: 600 0.86rem / 1.3 var(--k-mono);
+    text-align: center;
+}
+
+/* the taps sit under the modules: same columns, inset by the two boxes around them */
+.kf-taps {
+    display: grid;
+    grid-template-columns: 1fr 1.6rem 1fr;
+    margin: 0 calc(2 * (var(--pad) + 1px));
+    text-align: center;
+}
+
+.kf-taps > div { position: relative; padding-top: 1.4rem; }
+.kf-taps > div:last-child { grid-column: 3; }
+
+.kf-taps > div::before {
+    content: "";
+    position: absolute;
+    top: calc(-2 * var(--pad) - 2px);
+    left: 50%;
+    height: calc(2 * var(--pad) + 2px + 1.2rem);
+    border-left: 1.5px dotted var(--kf-hue);
+}
+
+/* a long name wraps in its column rather than widen the diagram */
+.kf-taps code, .kf-taps b { overflow-wrap: anywhere; }
+
+.yue .kf-taps code { display: inline-block; margin-bottom: 0.35rem; font-size: 0.72rem; }
+
+.kf-taps b {
+    display: inline-block;
+    padding: 0.3rem 0.6rem;
+    border: 1px dashed var(--kf-rail);
+    border-radius: var(--k-r-pill);
+    color: var(--kf-hue);
+    font: 600 0.82rem / 1.3 var(--k-mono);
+}
+
+/* narrow: the rail turns vertical, one step per row, as on the site; a bracket becomes a heading, the return a note */
+@media (max-width: 720px) {
+    .yue .kf-flow { grid-template-columns: minmax(0, 1fr); row-gap: 12px; padding-left: 34px; }
+    .yue .kf-step { grid-row: auto; margin: 0; }
+    .kf-step::before { top: 18px; left: -29px; }
+    .kf-step:has(~ .kf-step)::after { top: 30px; left: -24px; width: 2px; height: 100%; }
+    .kf-over { grid-row: auto; grid-column: 1 !important; margin-top: 6px; padding: 0; text-align: left; }
+    .kf-over::after { display: none; }
+    .kf-back { grid-row: auto; grid-column: 1 !important; height: auto; margin: 0; border: 0; }
+    .kf-back::before { display: none; }
+    .kf-back > span { position: static; translate: none; white-space: normal; }
+    .yue .kf-stats { grid-template-columns: 1fr; }
 }
 
 /* ---- one clock: the tokens zero every duration under reduced motion; nothing lifts either ---- */
 @media (prefers-reduced-motion: reduce) {
+    .kf-start-title em { animation: none; }
+
     .yue :is(a.kf-btn, a.kf-nextcard, .kf-example-card):hover,
-    .navigation a:hover,
-    .yue .kf-visual-frame:hover img {
+    .navigation a:hover {
         transform: none;
     }
 }

@@ -14,20 +14,6 @@ Each workflow has one file with one root key:
 | `konfai EVALUATION` | `Evaluation.yml` | `Evaluator:` | `Evaluations/<train_name>/Metric_*.json` |
 | `konfai TRANSFORM` | `Transform.yml` | `Transformer:` | wherever each `Write:` points; logs in `Transforms/<name>/` |
 
-```{mermaid}
-flowchart LR
-    C[Config.yml<br/>Trainer:]:::cfg --> T([konfai TRAIN]):::cmd
-    P[Prediction.yml<br/>Predictor:]:::cfg --> R([konfai PREDICTION]):::cmd
-    E[Evaluation.yml<br/>Evaluator:]:::cfg --> V([konfai EVALUATION]):::cmd
-    X[Transform.yml<br/>Transformer:]:::cfg --> W([konfai TRANSFORM]):::cmd
-
-    T --> TO[Checkpoints/&lt;train_name&gt;<br/>Statistics/&lt;train_name&gt;]:::out
-    R --> RO[Predictions/&lt;train_name&gt;]:::out
-    V --> VO[Evaluations/&lt;train_name&gt;<br/>Metric_*.json]:::out
-    W --> WO[wherever each Write: points<br/>Transforms/&lt;name&gt;/outputs.json]:::out
-
-```
-
 The model workflows share a workspace named by `train_name`, so use the same `train_name` in the files of
 one experiment. Read {doc}`training` first; {doc}`transform` can be read on its own.
 
@@ -36,19 +22,18 @@ one experiment. Read {doc}`training` first; {doc}`transform` can be read on its 
 Each YAML key is a constructor argument. KonfAI reads the class's signature, takes each argument from the
 key of the same name, and builds nested objects the same way:
 
-```{mermaid}
-flowchart TB
-    Y["Trainer:<br/>&nbsp;&nbsp;epochs: 100<br/>&nbsp;&nbsp;Model:<br/>&nbsp;&nbsp;&nbsp;&nbsp;classpath: UNet.yml"]:::yaml
-    S["signature of Trainer.__init__<br/>(epochs, model, dataset, …)"]:::sig
-    O["Trainer(epochs=100, model=…)"]:::obj
-    N["the Model subtree, read the same way<br/>against Network.__init__"]:::obj
-    B["the resolved defaults, written back<br/>into the same YAML file"]:::back
-
-    Y -- "the subtree this callable owns" --> S
-    S -- "one argument per parameter name" --> O
-    O -. "recurses on each nested @config object" .-> N
-    O --> B
-
+```{raw} html
+<figure class="kf-diagram">
+  <ol class="kf-flow" style="--n: 3" aria-label="How a YAML block becomes an object">
+    <li class="kf-step"><span>The YAML</span><pre>Trainer:
+  epochs: 100
+  Model:
+    classpath: UNet.yml</pre></li>
+    <li class="kf-step"><span>The object</span><code>Trainer(epochs=100, model=…)</code><small>each key is the argument of <code>Trainer.__init__</code> with its name</small></li>
+    <li class="kf-step kf-h-amber"><span>Written back</span><b>Config.yml</b><small>with every default it resolved</small></li>
+    <li class="kf-back" style="grid-column: 1 / 3; --span: 2"><span><b>Model:</b>built the same way</span></li>
+  </ol>
+</figure>
 ```
 
 ```{note}

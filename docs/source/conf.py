@@ -41,7 +41,6 @@ extensions = [
     "sphinx_copybutton",
     "sphinx_togglebutton",
     "sphinx_tabs.tabs",
-    "sphinxcontrib.mermaid",
 ]
 
 templates_path = ["_templates"]
@@ -55,7 +54,6 @@ html_favicon = os.path.abspath("../../logo.png")
 # The site's self-hosted faces, then its --k-* tokens, which custom.css maps the theme onto.
 # _templates/partials/webfonts.html replaces the theme's Google Fonts link.
 html_css_files = ["fonts.css", "tokens.css", "custom.css"]
-html_js_files = ["mermaid-fit.js"]
 
 # The KonfAI logo is a full wordmark (mark + "KonfAI"). We use transparent-
 # background versions of it derived from logo.png: the original mint art for the
@@ -68,21 +66,61 @@ html_theme_options = {
     "dark_logo": "_static/konfai-logo-dark.png",
     # The radix scale nearest the site's sage; custom.css then sets every accent step shibuya reads from the tokens.
     "accent_color": "jade",
-    # Persistent header links: the five pages a reader comes back to from anywhere, and the KonfAI site.
+    # Dark by default, as the site; the switch in the bar still offers light.
+    "color_mode": "dark",
+    # The header names the sidebar's sections, so a reader sees the whole map from any page.
     "nav_links": [
-        {"title": "Quickstart", "url": "quickstart"},
-        {"title": "Config guide", "url": "config_guide/index"},
-        {"title": "Models", "url": "reference/components/models"},
-        {"title": "CLI", "url": "reference/cli"},
-        {"title": "Apps", "url": "usage/apps"},
+        {"title": "Get started", "url": "overview"},
+        {"title": "Configuration", "url": "config_guide/index"},
+        {
+            "title": "Guides",
+            "children": [
+                {
+                    "title": "Prepare a dataset",
+                    "url": "usage/making-data",
+                    "summary": "Resample, convert or fold a cohort",
+                },
+                {
+                    "title": "Bring your own model",
+                    "url": "usage/adopting-konfai",
+                    "summary": "PyTorch, MONAI or nnU-Net",
+                },
+                {"title": "Register two images", "url": "usage/registration", "summary": "IMPACT-Reg presets"},
+                {"title": "Large images", "url": "usage/large-images", "summary": "Volumes larger than memory"},
+                {"title": "Package an app", "url": "usage/packaging-apps", "summary": "Ship a trained model"},
+                {
+                    "title": "Run without Python",
+                    "url": "usage/portable",
+                    "summary": "A config compiled for KonfAI Edge",
+                },
+            ],
+        },
+        {
+            "title": "Tools",
+            "children": [
+                {"title": "KonfAI Studio", "url": "usage/studio", "summary": "Run workflows from a chat"},
+                {"title": "KonfAI Scout", "url": "usage/scout", "summary": "Find where a result is wrong"},
+                {"title": "MCP server", "url": "usage/mcp", "summary": "Drive KonfAI from your AI assistant"},
+            ],
+        },
+        {"title": "Examples", "url": "examples/index"},
+        {
+            "title": "Reference",
+            "children": [
+                {"title": "CLI", "url": "reference/cli", "summary": "Every command and option"},
+                {"title": "Python API", "url": "usage/python-api", "summary": "The workflows as functions"},
+                {
+                    "title": "Components",
+                    "url": "reference/components/models",
+                    "summary": "Models, losses, transforms, formats",
+                },
+                {"title": "Glossary", "url": "reference/glossary", "summary": "The words KonfAI uses"},
+            ],
+        },
         {"title": "KonfAI site", "url": "https://fideus-labs.github.io/KonfAI/", "external": True},
     ],
+    "github_url": "https://github.com/fideus-labs/KonfAI",
 }
-
-# Mermaid draws the shapes; the palette comes from _static/custom.css, so a diagram
-# follows the light/dark tokens the rest of the site uses.
-mermaid_version = "11.12.1"
-mermaid_d3_zoom = False
 
 myst_enable_extensions = [
     "deflist",

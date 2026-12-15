@@ -7,16 +7,20 @@ Python class, `default|UNet.yml` for the YAML catalog, `UNet.yml` for a file nex
 
 ## Model graph and output naming
 
-```{mermaid}
-flowchart TB
-    IN[branch '0', the input]:::branch --> E[UNetBlock_0]:::mod
-    E --> H[Head]:::mod
-    H --> CV[Conv]:::mod
-    CV --> SM[Softmax]:::mod
-    SM --> OUT[out_branch]:::branch
-    CV -. "UNetBlock_0:Head:Conv" .-> L1[[CrossEntropyLoss]]:::crit
-    SM -. "UNetBlock_0:Head:Softmax" .-> L2[[Dice]]:::crit
-
+```{raw} html
+<figure class="kf-diagram">
+  <div class="kf-nest" role="img" aria-label="Conv and Softmax inside Head inside UNetBlock_0; CrossEntropyLoss reads UNetBlock_0:Head:Conv and Dice reads UNetBlock_0:Head:Softmax">
+    <div class="kf-box"><span>UNetBlock_0</span><small>encoder, decoder, …</small>
+      <div class="kf-box"><span>Head</span>
+        <div class="kf-mods"><b>Conv</b><i class="kf-arrow"></i><b>Softmax</b></div>
+      </div>
+    </div>
+    <div class="kf-taps">
+      <div><code>UNetBlock_0:Head:Conv</code><br><b>CrossEntropyLoss</b></div>
+      <div><code>UNetBlock_0:Head:Softmax</code><br><b>Dice</b></div>
+    </div>
+  </div>
+</figure>
 ```
 
 A module's path joins the names of its parents with `:`. The segmentation example attaches two losses to
