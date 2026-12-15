@@ -708,7 +708,8 @@ def test_add_layer_streams_a_full_geometry_stack_through_the_composed_pipe(
     streamed = _drive_prediction(
         tmp_path / "streamed", transforms, volume, monkeypatch, streamed=True, before=before, sweep_axis=sweep_axis
     )
-    assert "streaming:" not in capsys.readouterr().out, "the case left the streamed path"
+    said = capsys.readouterr().out
+    assert "takes the streamed path" in said and "buffer" not in said and "whole-volume" not in said, said
     reference = _drive_prediction(
         tmp_path / "reference", transforms, volume, monkeypatch, streamed=False, before=before, sweep_axis=sweep_axis
     )

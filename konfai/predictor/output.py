@@ -799,6 +799,11 @@ class OutputDataset(Dataset, NeedDevice):
                 self._report_once(
                     f"buffered: {reason}", f"streaming: case '{input_dataset.name}' takes the buffered path: {reason}."
                 )
+            elif plan is not None:
+                reason = "every stage after the reduction runs slab by slab into the output"
+                self._report_once(
+                    f"streamed: {reason}", f"streaming: case '{input_dataset.name}' takes the streamed path: {reason}."
+                )
         # Everything past this point reads the header at index 0; a patch-level inverse reads one copy
         # per patch, taken before any inverse ran.
         attributes = self.attributes[index_dataset][index_augmentation] = {0: source_attribute}

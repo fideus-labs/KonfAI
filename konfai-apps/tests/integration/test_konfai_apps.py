@@ -47,7 +47,7 @@ WORKFLOW_ASSETS_DIR = REPO_ROOT / "tests" / "assets" / "Workflows"
 SimpleITK = pytest.importorskip("SimpleITK")
 
 
-def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+def run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     pythonpath = env.get("PYTHONPATH")
     package_paths = f"{KONFAI_APPS_ROOT}{os.pathsep}{REPO_ROOT}"
@@ -58,6 +58,7 @@ def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         check=False,
         env=env,
+        cwd=cwd,
     )
 
 
@@ -740,6 +741,84 @@ def test_konfai_apps_pipeline_is_local_and_deterministic(tmp_path: Path) -> None
 
     assert _single_case_metric(evaluation_path, expected_metric_suffix="MAE") == pytest.approx(0.0, abs=3e-4)
     assert _single_case_metric(uncertainty_path, expected_metric_suffix="Uncertainty") == pytest.approx(0.0, abs=1e-6)
+
+
+def _check(tmp_path: Path, app_dir: Path, *arguments: str) -> tuple[subprocess.CompletedProcess[str], dict[str, dict]]:
+    """``konfai-apps check`` of ``app_dir``, named from the folder it is in, and the lines of its report by
+    capability."""
+    result = run([*_APPS, "check", f"./{app_dir.name}", "-o", str(tmp_path / "check"), *arguments], cwd=app_dir.parent)
+    report = _read_json(tmp_path / "check" / "check.json")
+    assert report["passed"] is (result.returncode == 0), result.stdout + result.stderr
+    return result, {line["capability"]: line for line in report["lines"]}
+
+
+def test_konfai_apps_check_says_what_the_app_supports(tmp_path: Path) -> None:
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+
+    result, lines = _check(tmp_path, app_dir, "--cpu", "1")  # no data: the check makes its case
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {name: line["status"] for name, line in lines.items()} == {
+        "app.json": "ok",
+        "Evaluation.yml": "ok",
+        "Prediction.yml": "ok",
+        "Uncertainty.yml": "ok",
+        "weights": "ok",
+        "settings": "ok",
+        "infer": "ok",
+        "streaming": "ok",
+        "eval": "ok",
+        "uncertainty": "ok",
+        "ensemble": "ok",
+        "test-time copies": "n/a",
+        "fine-tune": "n/a",
+    }
+    # A case this light is held whole by choice: made to stream, it does, and writes the same values.
+    assert lines["streaming"]["detail"].startswith("streamed"), lines["streaming"]
+    assert lines["streaming"]["detail"].endswith("the same values as held whole"), lines["streaming"]
+    assert result.stdout.rstrip().endswith("OK")
+
+
+def test_konfai_apps_check_reads_a_checkpoint_named_without_its_suffix_and_names_a_broken_config(
+    tmp_path: Path,
+) -> None:
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+    manifest = _read_json(app_dir / "app.json")
+    manifest["models"] = [name.removesuffix(".safetensors") for name in manifest["models"]]
+    manifest["inputs_evaluations"] = {"Contours": {"a/Contours.conf": {}, "b/Contours.conf": {}, "Lost.yml": {}}}
+    (app_dir / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for folder, text in (("a", "Evaluator: ["), ("b", "")):  # one name in two folders, no .yml suffix
+        (app_dir / folder).mkdir()
+        (app_dir / folder / "Contours.conf").write_text(text, encoding="utf-8")
+    (app_dir / "Evaluation.yml").write_text("Evaluator: [", encoding="utf-8")
+    (app_dir / "Uncertainty.yml").write_text("", encoding="utf-8")
+
+    result, lines = _check(tmp_path, app_dir)
+
+    assert result.returncode == 1
+    assert lines["weights"]["status"] == "ok", lines["weights"]
+    assert lines["Evaluation.yml"]["status"] == "FAILED" and "YAML" in lines["Evaluation.yml"]["detail"]
+    for config in ("Uncertainty.yml", "b/Contours.conf"):
+        assert lines[config]["status"] == "FAILED" and "at its root" in lines[config]["detail"]
+    assert "YAML" in lines["a/Contours.conf"]["detail"]
+    assert lines["Lost.yml"] == {"capability": "Lost.yml", "status": "FAILED", "detail": "missing"}
+    assert lines["infer"]["status"] == "ok", lines["infer"]
+
+
+def test_konfai_apps_check_fails_weights_that_do_not_open(tmp_path: Path) -> None:
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+    (app_dir / "tiny_0.safetensors").write_text("version https://git-lfs.github.com/spec/v1\n", encoding="utf-8")
+
+    result, lines = _check(tmp_path, app_dir)
+
+    assert result.returncode == 1
+    assert lines["weights"]["status"] == "FAILED" and "tiny_0.safetensors" in lines["weights"]["detail"]
+    assert lines["infer"]["status"] == "FAILED" and "-i gives a real case" in lines["infer"]["detail"]
+    assert {lines[name]["status"] for name in ("streaming", "eval")} == {"n/a"}  # nothing passes for run
+    assert result.stdout.rstrip().endswith("FAILED")
 
 
 @pytest.mark.parametrize("scheme", ["file", "http"])

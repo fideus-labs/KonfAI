@@ -117,6 +117,7 @@ Runs a packaged app ({doc}`../usage/apps`).
 | `inspect` | have KonfAI Scout look at a result and report what is wrong, and where |
 | `pipeline` | inference, evaluation, and optionally uncertainty and inspection; `--gt` is required |
 | `fine-tune` | fine-tune the app on a dataset |
+| `check` | say what an app supports, each capability run on a case |
 | `bundle` | build an app bundle, optionally with an ONNX model |
 | `download` | download an app's files for offline use |
 | `publish` | upload a local app folder to a Hugging Face repository |
@@ -191,6 +192,24 @@ or `--set`, it replays the same interactions with another app or setting, a benc
 A batch `infer` writes the same journal beside its outputs: the app as it ran, then each case as the `Image` of each
 input file, the `Object` of its inputs and the `Prediction` of its outputs (of its refusal, for a case the run set
 aside). `replay` takes it too, each case on its own: one that fails there ends no other.
+
+### Checking what an app supports
+
+`konfai-apps check APP` runs each capability of the app as a user runs it and prints one line each: `ok`, `FAILED`, or `n/a` with why the app has none of it or why it was not run. It exits 1 when a line
+failed.
+
+| Line | What is checked |
+| --- | --- |
+| `app.json`, each config, `weights`, `settings` | read from the app alone: the manifest, every config by `konfai <WORKFLOW> --check`, the weights as safetensors, `konfai-apps show` |
+| `infer` | one inference on the case: every output finite, a label map's labels named by the terminology, on the input's grid |
+| `streaming` | how far the case streamed, as the run's log says: `streamed`, `buffered` or held whole, with the stage that holds it; the streamed run writes the values of the run held whole |
+| `eval`, `fine-tune` | `Evaluation.yml` gives a finite score; one epoch of fine-tuning, then the new app's inference |
+| `uncertainty`, `ensemble`, `test-time copies` | the stack of an app's models or copies mapped by `Uncertainty.yml`; one model alone; the copies `app.json` allows |
+
+It needs no data: the case is a small grey volume made for the check, and the app's own output stands for the
+reference. That says what runs, not how good the app is. `-i CASE` and `--gt REFERENCE` give a real case, which an app
+that takes colour or several channels needs. `-o DIR` keeps the report (`check.json`), each command's log and its
+outputs; `--no-fine-tune` skips the training; `--timeout` bounds each command.
 
 ### Tuning an app without editing it
 

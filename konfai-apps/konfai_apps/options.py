@@ -50,8 +50,9 @@ def add_tmp_dir(parser: argparse.ArgumentParser, help: str = "Temporary director
     parser.add_argument("--tmp-dir", "--tmp_dir", dest="tmp_dir", type=local_path, default=None, help=help)
 
 
-def add_device(parser: argparse.ArgumentParser, download: bool = True) -> None:
-    """Add the device (``--gpu`` / ``--cpu``), ``--quiet`` and, with ``download``, the app-download options."""
+def add_device(parser: argparse.ArgumentParser, download: bool = True, quiet: bool = True) -> None:
+    """Add the device (``--gpu`` / ``--cpu``), with ``quiet`` ``--quiet`` and, with ``download``, the app-download
+    options."""
     device = parser.add_mutually_exclusive_group()
     device.add_argument(
         "--gpu",
@@ -62,7 +63,8 @@ def add_device(parser: argparse.ArgumentParser, download: bool = True) -> None:
         "CPU if omitted.",
     )
     device.add_argument("--cpu", type=at_least(1), default=None, help="Run on CPU using N worker processes.")
-    parser.add_argument("-q", "--quiet", action="store_true", help="Suppress console output.")
+    if quiet:
+        parser.add_argument("-q", "--quiet", action="store_true", help="Suppress console output.")
     if download:
         parser.add_argument("--download", action="store_true", help="Download the full app(s) upfront.")
         parser.add_argument(
