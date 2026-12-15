@@ -98,6 +98,18 @@ def test_a_method_that_does_not_repeat_itself_is_held_to_its_spread(tmp_path: Pa
     assert not compare(ours, theirs, _write(tmp_path, "small", field[:, 1:]))
 
 
+@pytest.mark.parametrize("kind", ["labels", "instances", "image"])
+def test_a_volume_that_is_not_finite_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str) -> None:
+    labels = np.zeros((1, 64, 64, 64), np.float32)
+    labels[0, :8, :8, :8] = 1
+    theirs, ours = _write(tmp_path, "theirs", labels), _write(tmp_path, "ours", np.roll(labels, 20, 1))
+    endless = _write(tmp_path, "endless", np.full_like(labels, np.inf))
+    assert not compare(ours, theirs, endless, kind)
+    assert "--again holds non-finite values" in capsys.readouterr().out
+    assert not compare(endless, theirs, kind=kind)
+    assert not compare(ours, endless, kind=kind)
+
+
 def test_the_grid_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ours, theirs = _write(tmp_path, "ours", _labels(), 2.0), _write(tmp_path, "theirs", _labels())
     assert not compare(ours, theirs)

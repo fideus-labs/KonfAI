@@ -94,8 +94,6 @@ def distance(ours: np.ndarray, theirs: np.ndarray, kind: str) -> tuple[float, st
             words += f", lowest Dice of a structure over {LARGE} voxels {min(dice.values()):.4f}"
         return share, words, f"structures apart: {', '.join(lost[:10])}" if lost else ""
     difference = ours.astype(np.float64) - theirs.astype(np.float64)
-    if not np.isfinite(difference).all():
-        return float("inf"), "", "non-finite values"
     if kind == "field":
         lengths = np.linalg.norm(difference, axis=0)
         p99 = float(np.percentile(lengths, 99))
@@ -115,9 +113,14 @@ def compare(output: Path, expected: Path, again: Path | None = None, kind: str |
     (ours, header), (theirs, reference), *second = (_read(path.resolve()) for path in files)
     kind = kind or kind_of(ours)
     reference_at = _geometry(reference)
-    for name, data, at in (("OUTPUT", ours, _geometry(header)), *(("--again", d, _geometry(h)) for d, h in second)):
+    volumes = [("EXPECTED", theirs, reference), ("OUTPUT", ours, header), *(("--again", *volume) for volume in second)]
+    for name, data, attributes in volumes:
+        at = _geometry(attributes)
         if data.shape != theirs.shape:
             print(f"FAILED - {name} has the shape {data.shape}, EXPECTED {theirs.shape}")
+            return False
+        if not np.isfinite(data).all():  # before any distance: a spread measured on them would accept any output
+            print(f"FAILED - {name} holds non-finite values")
             return False
         if at is not None and reference_at is not None and not np.allclose(at, reference_at, rtol=1e-4, atol=1e-3):
             print(f"FAILED - {name} and EXPECTED are not on the same grid: origin, spacing or direction differ")
@@ -126,9 +129,6 @@ def compare(output: Path, expected: Path, again: Path | None = None, kind: str |
     limit = LIMITS[kind]
     if second:
         spread = distance(second[0][0], theirs, kind)[0]
-        if not np.isfinite(spread):  # it would accept any output
-            print("FAILED - the two expected outputs hold non-finite values")
-            return False
         limit = max(limit, 2 * spread)
         words += f"; the two expected outputs are {spread:.3g} apart"
     passed = apart <= limit and not why
