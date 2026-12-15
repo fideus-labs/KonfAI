@@ -131,7 +131,7 @@ def compare(output: Path, expected: Path, again: Path | None = None, kind: str |
         spread = distance(second[0][0], theirs, kind)[0]
         limit = max(limit, 2 * spread)
         words += f"; the two expected outputs are {spread:.3g} apart"
-    passed = apart <= limit and not why
+    passed = apart <= limit < float("inf") and not why  # a spread that overflows accepts nothing
     said = "; ".join(part for part in (f"{kind}: {words}" if words else "", why) if part)
     print(f"{'OK' if passed else 'FAILED'} - {said} (limit {limit:.3g})")
     return passed
