@@ -61,7 +61,7 @@ from .presets import split_preset
 
 _KONFAI = "import sys; from konfai.main import main; sys.argv[0] = 'konfai'; main()"
 _WORKFLOWS = {"Predictor": "PREDICTION", "Evaluator": "EVALUATION", "Trainer": "TRAIN"}
-_CONFIGS = ("Prediction.yml", "Evaluation.yml", "Uncertainty.yml", "Config.yml")
+_OPTIONAL = ("Evaluation.yml", "Uncertainty.yml")
 _STREAMING = re.compile(
     r"^\[KonfAI\] streaming: case '[^']*' (takes the \S+ path: )?(.+?)\.?(?: Reported once per reason\.)?$", re.M
 )
@@ -303,7 +303,11 @@ def check(
                 raise AppRepositoryError(f"'{reference}' is not a local or Hugging Face app.")
             # every file but the weights, those a cache filled by an earlier command lacks included
             names = [name for name in info._all_repo_filenames() if _fetched_with_the_app(name)]
-            files = {path.name: path for path in map(info._download, names)}
+            files = {name: info._download(name) for name in names}
+            tabs = (*info.get_evaluations_inputs(), *info.get_uncertainties_inputs())
+            declared = ["Prediction.yml", *dict.fromkeys(tab.evaluation_file for tab in tabs)]
+            # each config as a run finds it; Config.yml is read at the app's root alone
+            found = {name: info._find_repo_filename(name, names) for name in (*declared, *_OPTIONAL)}
         except Exception as error:  # an app that does not load says why, whatever raised it
             report("app.json", False, " ".join(str(error).split()))
             return _verdict(report)
@@ -318,14 +322,12 @@ def check(
             problems.append("a segmentation without a terminology")
         report("app.json", not problems, "; ".join(problems))
 
-        tabs = (*info.get_evaluations_inputs(), *info.get_uncertainties_inputs())
-        needed = {"Prediction.yml", *(Path(tab.evaluation_file).name for tab in tabs)}
-        for name in sorted({*files, *needed}):
-            if name not in files:
+        for name in declared:
+            if found[name] is None:
                 report(name, False, "missing")
-                continue
-            path, known = files[name], name in needed or name in _CONFIGS
-            if not known and path.suffix not in (".yml", ".yaml"):
+        known = {"Config.yml", *found.values()}
+        for name, path in sorted(files.items()):
+            if name not in known and path.suffix not in (".yml", ".yaml"):
                 continue
             try:
                 workflow = _workflow(path)
@@ -333,11 +335,13 @@ def check(
                 report(name, False, f"not read as YAML: {' '.join(str(error).split())}")
                 continue
             if workflow is None:
-                if known:
+                if name in known:
                     report(name, False, f"none of {', '.join(_WORKFLOWS)} at its root")
                 continue
             code, tail = _run(
-                [sys.executable, "-c", _KONFAI, workflow, "--check", "-c", str(path)], logs / f"{name}.log", timeout
+                [sys.executable, "-c", _KONFAI, workflow, "--check", "-c", str(path)],
+                logs / f"{name.replace('/', '_')}.log",
+                timeout,
             )
             report(name, code == 0, tail.split(" | ")[-1] if code else "")
 
@@ -364,7 +368,7 @@ def check(
         copies = int(manifest.get("tta", 0))
         # What one run can stack for Uncertainty.yml: its models, or its test-time copies, which konfai-apps runs
         # none of unless told.
-        stacked = "Uncertainty.yml" in files and (len(models) > 1 or copies > 0)
+        stacked = found["Uncertainty.yml"] is not None and (len(models) > 1 or copies > 0)
         extra = ["--tta", str(copies)] if stacked and len(models) <= 1 else []
         terminology = set(info.get_terminology() or {})
         first = inputs[0][0]
@@ -437,7 +441,7 @@ def check(
         if borrowed:
             gt, truth = [[prediction]], ["--gt", str(prediction)]
         against = " against its own output (--gt gives a real reference)" if borrowed else ""
-        if "Evaluation.yml" not in files:
+        if found["Evaluation.yml"] is None:
             others = sorted(key.evaluation_file for key in info.get_evaluations_inputs())
             report("eval", None, "no Evaluation.yml" + (f": {others} take inputs of their own" if others else ""))
         elif not truth:
@@ -446,14 +450,14 @@ def check(
             code, tail = apps(
                 "eval", ["eval", reference, "-i", str(prediction), *truth, "-o", str(work / "eval"), *device]
             )
-            found = scores(work / "eval")
-            finite = sorted(name for name, value in found.items() if value is not None)
-            said = f"{len(finite)} of {len(found)} scores finite{against}"
+            scored = scores(work / "eval")
+            finite = sorted(name for name, value in scored.items() if value is not None)
+            said = f"{len(finite)} of {len(scored)} scores finite{against}"
             # an app that finds nothing in the case leaves a reference that scores nothing
-            ok = code == 0 and (bool(finite) or (None if borrowed and found else False))
+            ok = code == 0 and (bool(finite) or (None if borrowed and scored else False))
             report("eval", ok, tail if code else said)
 
-        if "Uncertainty.yml" not in files:
+        if found["Uncertainty.yml"] is None:
             report("uncertainty", None, "no Uncertainty.yml")
         elif not stacked:
             report("uncertainty", None, "one model and no test-time copy: one run stacks nothing")

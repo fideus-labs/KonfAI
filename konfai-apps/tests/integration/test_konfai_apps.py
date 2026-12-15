@@ -787,9 +787,11 @@ def test_konfai_apps_check_reads_a_checkpoint_named_without_its_suffix_and_names
     _write_local_synthesis_app(app_dir)
     manifest = _read_json(app_dir / "app.json")
     manifest["models"] = [name.removesuffix(".safetensors") for name in manifest["models"]]
-    manifest["inputs_evaluations"] = {"Contours": {"Contours.yml": {}, "Lost.yml": {}}}
+    manifest["inputs_evaluations"] = {"Contours": {"a/Contours.conf": {}, "b/Contours.conf": {}, "Lost.yml": {}}}
     (app_dir / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (app_dir / "Contours.yml").write_text("", encoding="utf-8")
+    for folder, text in (("a", "Evaluator: ["), ("b", "")):  # one name in two folders, no .yml suffix
+        (app_dir / folder).mkdir()
+        (app_dir / folder / "Contours.conf").write_text(text, encoding="utf-8")
     (app_dir / "Evaluation.yml").write_text("Evaluator: [", encoding="utf-8")
     (app_dir / "Uncertainty.yml").write_text("", encoding="utf-8")
 
@@ -798,8 +800,9 @@ def test_konfai_apps_check_reads_a_checkpoint_named_without_its_suffix_and_names
     assert result.returncode == 1
     assert lines["weights"]["status"] == "ok", lines["weights"]
     assert lines["Evaluation.yml"]["status"] == "FAILED" and "YAML" in lines["Evaluation.yml"]["detail"]
-    for config in ("Uncertainty.yml", "Contours.yml"):
+    for config in ("Uncertainty.yml", "b/Contours.conf"):
         assert lines[config]["status"] == "FAILED" and "at its root" in lines[config]["detail"]
+    assert "YAML" in lines["a/Contours.conf"]["detail"]
     assert lines["Lost.yml"] == {"capability": "Lost.yml", "status": "FAILED", "detail": "missing"}
     assert lines["infer"]["status"] == "ok", lines["infer"]
 
