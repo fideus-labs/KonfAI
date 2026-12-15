@@ -789,12 +789,14 @@ def test_konfai_apps_check_reads_a_checkpoint_named_without_its_suffix_and_names
     manifest["models"] = [name.removesuffix(".safetensors") for name in manifest["models"]]
     (app_dir / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
     (app_dir / "Evaluation.yml").write_text("Evaluator: [", encoding="utf-8")
+    (app_dir / "Uncertainty.yml").write_text("", encoding="utf-8")
 
     result, lines = _check(tmp_path, app_dir)
 
     assert result.returncode == 1
     assert lines["weights"]["status"] == "ok", lines["weights"]
     assert lines["Evaluation.yml"]["status"] == "FAILED" and "YAML" in lines["Evaluation.yml"]["detail"]
+    assert lines["Uncertainty.yml"]["status"] == "FAILED" and "at its root" in lines["Uncertainty.yml"]["detail"]
     assert lines["infer"]["status"] == "ok", lines["infer"]
 
 

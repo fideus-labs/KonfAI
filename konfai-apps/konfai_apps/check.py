@@ -55,6 +55,7 @@ from .presets import split_preset
 
 _KONFAI = "import sys; from konfai.main import main; sys.argv[0] = 'konfai'; main()"
 _WORKFLOWS = {"Predictor": "PREDICTION", "Evaluator": "EVALUATION", "Trainer": "TRAIN"}
+_CONFIGS = ("Prediction.yml", "Evaluation.yml", "Uncertainty.yml", "Config.yml")
 _STREAMING = re.compile(
     r"^\[KonfAI\] streaming: case '[^']*' (takes the \S+ path: )?(.+?)\.?(?: Reported once per reason\.)?$", re.M
 )
@@ -319,6 +320,8 @@ def check(
                 report(name, False, f"not read as YAML: {' '.join(str(error).split())}")
                 continue
             if workflow is None:
+                if name in _CONFIGS:
+                    report(name, False, f"none of {', '.join(_WORKFLOWS)} at its root")
                 continue
             code, tail = _run(
                 [sys.executable, "-c", _KONFAI, workflow, "--check", "-c", str(path)], logs / f"{name}.log", timeout
