@@ -1183,6 +1183,37 @@ def main_apps() -> None:
     show_p.add_argument(
         "app", help="'repo_id:app_name' or a local app folder, '#preset' after it for one of its presets."
     )
+    check_p = subparsers.add_parser(
+        "check", help="Say what an app supports, each capability run on a case: ok, FAILED or n/a with why."
+    )
+    check_p.add_argument("app", type=str, help="KonfAI App: repo_id:app_name or a local app folder")
+    check_p.add_argument(
+        "-i",
+        "--inputs",
+        type=_input_path,
+        nargs="+",
+        action="append",
+        help="The case the app is run on, as infer takes it. Without it, only what the app's files say is checked.",
+    )
+    _add_gt(check_p, required=False)
+    check_p.add_argument(
+        "-o",
+        "--output",
+        type=local_path,
+        default=None,
+        help="An empty folder that keeps the report (check.json), each command's log and its outputs. Default: none"
+        " is kept.",
+    )
+    add_device(check_p, download=False, quiet=False)
+    check_p.add_argument(
+        "--no-fine-tune",
+        "--no_fine_tune",
+        dest="fine_tune",
+        action="store_false",
+        help="Do not fine-tune the app for one epoch on the case.",
+    )
+    check_p.add_argument("--timeout", type=float, default=7200.0, help="Seconds each command may take.")
+
     preset_p = subparsers.add_parser("preset", help="Keep a preset of your own: a name for a list of --set.")
     preset_sub = preset_p.add_subparsers(dest="preset_command", required=True)
     save_p = preset_sub.add_parser(
@@ -1251,6 +1282,22 @@ def main_apps() -> None:
         (output / "replay.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, indent=2))
         return
+
+    if kwargs.get("command") == "check":
+        from .check import check
+
+        passed = check(
+            kwargs["app"],
+            kwargs["inputs"],
+            kwargs["gt"],
+            kwargs["output"],
+            kwargs["gpu"],
+            kwargs["cpu"],
+            kwargs["fine_tune"],
+            kwargs["timeout"],
+        )
+        raise SystemExit(0 if passed else 1)
+
     if kwargs.get("command") == "preset":
         _save_preset(kwargs["app"], kwargs["name"], kwargs["description"], kwargs["config_overrides"] or [])
         return

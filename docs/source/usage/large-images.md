@@ -176,13 +176,13 @@ The output streams too: each slab is written when its patches are done, and inve
 where streaming pays most: a multi-class probability map resampled back to the native grid can be tens of GB
 whole.
 
-A case that cannot stream its output says why, once:
+The log says once which path a case's output takes, `streamed`, `buffered` or `whole-volume`, and why:
 
 ```text
 [KonfAI] streaming: case 'CASE_000' takes the whole-volume path: <reason>.
 ```
 
-The reasons: a test-time augmentation that flips the slab axis, a case too small to be worth it, a
+The reasons of a `whole-volume` path: a test-time augmentation that flips the slab axis, a case too small to be worth it, a
 reduction that is not voxel-by-voxel, or a destination format without region writes. The patches of such a case
 are assembled in memory, on the network's grid; its inverse transforms are still applied and written block by block
 where the stages and the format allow it.
