@@ -176,16 +176,18 @@ The output streams too: each slab is written when its patches are done, and inve
 where streaming pays most: a multi-class probability map resampled back to the native grid can be tens of GB
 whole.
 
-The log says once which path a case's output takes, `streamed`, `buffered` or `whole-volume`, and why:
+The log says which path a case's output takes, `streamed`, `buffered` or `whole-volume`, and why, each reason once. A
+case announced `streamed` whose stages cannot be planned region by region is then said `buffered`:
 
 ```text
 [KonfAI] streaming: case 'CASE_000' takes the whole-volume path: <reason>.
 ```
 
-The reasons of a `whole-volume` path: a test-time augmentation that flips the slab axis, a case too small to be worth it, a
-reduction that is not voxel-by-voxel, or a destination format without region writes. The patches of such a case
-are assembled in memory, on the network's grid; its inverse transforms are still applied and written block by block
-where the stages and the format allow it.
+The reasons of a `whole-volume` path: a test-time augmentation that flips the slab axis, a case too small to be worth it,
+or a reduction that is not voxel-by-voxel. A stage that needs the whole volume, or a destination format without region
+writes, takes the `buffered` path: the slabs are gathered in one buffer, and the rest runs from it. The patches of a
+`whole-volume` case are assembled in memory, on the network's grid; its inverse transforms are still applied and
+written block by block where the stages and the format allow it.
 `KONFAI_STREAMED_WRITES=0` turns streamed writes off, to compare against.
 
 ### Is the result the same?

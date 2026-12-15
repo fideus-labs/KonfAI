@@ -47,8 +47,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from ruamel.yaml.error import YAMLError
 
-from .app_repository import LocalAppRepository, _resolve_local_app_path, get_app_repository_info
+from .app_repository import WEIGHTS, LocalAppRepository, _resolve_local_app_path, get_app_repository_info
 from .errors import AppRepositoryError
 from .presets import split_preset
 
@@ -88,7 +89,7 @@ def killed(code: int) -> str:
     number = -code if code < 0 else code - 128 if 128 < code < 160 else 0
     if not number:
         return ""
-    return "killed (memory)" if number == signal.SIGKILL else f"killed (signal {number})"
+    return "killed (memory)" if number == 9 else f"killed (signal {number})"
 
 
 def _end(process: subprocess.Popen) -> None:
@@ -117,7 +118,7 @@ def _run(
                 start_new_session=True,
             )
         except OSError as error:  # no such runner
-            return 127, str(error)
+            return 127, f"{command[0]}: {error}"
         try:
             code = process.wait(timeout)
         except BaseException as error:  # Ctrl-C too: the command is in a session of its own, which the terminal misses
@@ -312,7 +313,11 @@ def check(
         if "Prediction.yml" not in files:
             report("Prediction.yml", False, "missing")
         for name, path in sorted(files.items()):
-            workflow = _workflow(path)
+            try:
+                workflow = _workflow(path)
+            except (UnicodeDecodeError, YAMLError) as error:
+                report(name, False, f"not read as YAML: {' '.join(str(error).split())}")
+                continue
             if workflow is None:
                 continue
             code, tail = _run(
@@ -323,8 +328,14 @@ def check(
         if not models:
             report("weights", None, "the app has no weights of its own")
         else:
-            others = [model for model in models if not model.endswith(".safetensors")]
-            unread = [f"{model} ({why})" for model in models if (why := _unreadable(files["app.json"].parent / model))]
+            # app.json may name a checkpoint without its suffix: the file is the one the run would load
+            held = info._get_filenames()
+            found_in = {name: info._find_repo_filename(name, held, suffix=WEIGHTS) or name for name in models}
+            others = [
+                name for name, file in found_in.items() if name not in absent and not file.endswith(".safetensors")
+            ]
+            folder = files["app.json"].parent
+            unread = [f"{name} ({why})" for name, file in found_in.items() if (why := _unreadable(folder / file))]
             faults = {"not safetensors": others, "not in the app": absent, "not read as safetensors": unread}
             said = "; ".join(f"{fault}: {', '.join(names)}" for fault, names in faults.items() if names)
             report("weights", not said, said or f"{len(models)} as safetensors")
@@ -520,14 +531,10 @@ def _unreadable(weights: Path) -> str | None:
 def _workflow(config: Path) -> str | None:
     """The workflow a config of the app is one of, told by its root; None for a file that is no workflow's."""
     from ruamel.yaml import YAML
-    from ruamel.yaml.error import YAMLError
 
     if config.suffix not in (".yml", ".yaml"):
         return None
-    try:
-        loaded = YAML(typ="safe").load(config.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, YAMLError):
-        return None
+    loaded = YAML(typ="safe").load(config.read_text(encoding="utf-8"))
     return next((name for root, name in _WORKFLOWS.items() if isinstance(loaded, dict) and root in loaded), None)
 
 

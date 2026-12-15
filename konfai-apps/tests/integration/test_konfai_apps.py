@@ -780,6 +780,24 @@ def test_konfai_apps_check_says_what_the_app_supports(tmp_path: Path) -> None:
     assert result.stdout.rstrip().endswith("OK")
 
 
+def test_konfai_apps_check_reads_a_checkpoint_named_without_its_suffix_and_names_a_broken_config(
+    tmp_path: Path,
+) -> None:
+    app_dir = tmp_path / "TinySynthesisApp"
+    _write_local_synthesis_app(app_dir)
+    manifest = _read_json(app_dir / "app.json")
+    manifest["models"] = [name.removesuffix(".safetensors") for name in manifest["models"]]
+    (app_dir / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (app_dir / "Evaluation.yml").write_text("Evaluator: [", encoding="utf-8")
+
+    result, lines = _check(tmp_path, app_dir)
+
+    assert result.returncode == 1
+    assert lines["weights"]["status"] == "ok", lines["weights"]
+    assert lines["Evaluation.yml"]["status"] == "FAILED" and "YAML" in lines["Evaluation.yml"]["detail"]
+    assert lines["infer"]["status"] == "ok", lines["infer"]
+
+
 def test_konfai_apps_check_fails_weights_that_do_not_open(tmp_path: Path) -> None:
     app_dir = tmp_path / "TinySynthesisApp"
     _write_local_synthesis_app(app_dir)

@@ -69,7 +69,7 @@ def test_streaming_says_which_input_is_read_whole() -> None:
 
 def test_killed_names_the_signal() -> None:
     assert killed(0) == "" and killed(1) == ""
-    assert killed(-signal.SIGKILL) == "killed (memory)" == killed(128 + signal.SIGKILL)
+    assert killed(-9) == "killed (memory)" == killed(137)
     assert killed(-signal.SIGTERM) == f"killed (signal {int(signal.SIGTERM)})"
 
 
