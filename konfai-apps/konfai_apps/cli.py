@@ -1214,6 +1214,26 @@ def main_apps() -> None:
     )
     check_p.add_argument("--timeout", type=float, default=7200.0, help="Seconds each command may take.")
 
+    compare_p = subparsers.add_parser(
+        "compare", help="Hold an app's output to the one the authors' own code writes on the same case: OK or FAILED."
+    )
+    compare_p.add_argument("output", type=local_path, help="The volume the app wrote.")
+    compare_p.add_argument("expected", type=local_path, help="The volume the authors' code wrote.")
+    compare_p.add_argument(
+        "--again",
+        type=local_path,
+        default=None,
+        help="The authors' output from a second run: a method that does not repeat itself is held to its own spread.",
+    )
+    compare_p.add_argument(
+        "--as",
+        dest="kind",
+        choices=("labels", "instances", "image", "field"),
+        default=None,
+        help="What the volumes hold. Default: labels for whole numbers, a field for one component an axis, else an"
+        " image.",
+    )
+
     preset_p = subparsers.add_parser("preset", help="Keep a preset of your own: a name for a list of --set.")
     preset_sub = preset_p.add_subparsers(dest="preset_command", required=True)
     save_p = preset_sub.add_parser(
@@ -1296,6 +1316,12 @@ def main_apps() -> None:
             kwargs["fine_tune"],
             kwargs["timeout"],
         )
+        raise SystemExit(0 if passed else 1)
+
+    if kwargs.get("command") == "compare":
+        from .compare import compare
+
+        passed = compare(kwargs["output"], kwargs["expected"], kwargs["again"], kwargs["kind"])
         raise SystemExit(0 if passed else 1)
 
     if kwargs.get("command") == "preset":

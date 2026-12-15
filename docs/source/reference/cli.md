@@ -211,6 +211,24 @@ reference. That says what runs, not how good the app is. `-i CASE` and `--gt REF
 that takes colour or several channels needs. `-o DIR` keeps the report (`check.json`), each command's log and its
 outputs; `--no-fine-tune` skips the training; `--timeout` bounds each command.
 
+### Holding an app to the authors' code
+
+`konfai-apps compare OUTPUT EXPECTED` says whether an app that ports a method writes what the method's own code
+writes: OUTPUT is the app's volume, EXPECTED the one the authors' code wrote on the same case, at the same version and
+settings. It prints `OK` or `FAILED` with the distance, and exits 1 on `FAILED`.
+
+| The volumes hold | Measure | Limit |
+| --- | --- | --- |
+| `labels` | share of voxels apart; Dice of each structure over 1000 voxels | 0.1 %; 0.98 |
+| `instances` | the same, each instance first matched with the one it overlaps most | the same |
+| `image` | L2 distance relative to EXPECTED | 0.001 |
+| `field` | 99th percentile of the distance between the two vectors | 0.1 mm |
+
+It tells them apart by their values: whole numbers are labels, one component an axis a field, anything else an image.
+`--as` says it instead, for an instance map or an image of whole numbers. `--again EXPECTED_2`, the authors' output
+from a second run, is for a method that does not repeat itself: the limit becomes twice the distance between its two
+runs when that is larger. Two volumes on different grids fail, and so do two empty maps, which prove nothing.
+
 ### Tuning an app without editing it
 
 `infer` and `pipeline` take the options below. `fine-tune` takes `--set`, `--batch-size` and `--seed`.
