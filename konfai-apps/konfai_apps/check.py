@@ -313,6 +313,9 @@ def check(
 
         if "Prediction.yml" not in files:
             report("Prediction.yml", False, "missing")
+        declared = {
+            Path(k.evaluation_file).name for k in (*info.get_evaluations_inputs(), *info.get_uncertainties_inputs())
+        }
         for name, path in sorted(files.items()):
             try:
                 workflow = _workflow(path)
@@ -320,7 +323,7 @@ def check(
                 report(name, False, f"not read as YAML: {' '.join(str(error).split())}")
                 continue
             if workflow is None:
-                if name in _CONFIGS:
+                if name in _CONFIGS or name in declared:
                     report(name, False, f"none of {', '.join(_WORKFLOWS)} at its root")
                 continue
             code, tail = _run(
