@@ -42,4 +42,4 @@ grown.SetOrigin(image.GetOrigin())
 grown.SetDirection(image.GetDirection())
 sitk.WriteImage(grown, out)
 assert grown.GetSize()[2 - axes[0]] == 2 * image.GetSize()[2 - axes[0]]
-print(out, image.GetSize(), "->", grown.GetSize(), image.GetSpacing(), image.GetPixelIDTypeAsString())
+print(out, "axes", axes, image.GetSize(), "->", grown.GetSize(), image.GetSpacing(), image.GetPixelIDTypeAsString())

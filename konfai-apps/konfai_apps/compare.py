@@ -45,7 +45,7 @@ LEAST_DICE = 0.98
 
 
 def kind_of(data: np.ndarray) -> str:
-    """What an output holds, by its values: whole numbers are labels, one component an axis is a field."""
+    """What an output holds, by its type: integers are labels, floats with one component an axis a field."""
     if np.issubdtype(data.dtype, np.integer):
         return "labels"
     return "field" if data.shape[0] == data.ndim - 1 and data.shape[0] > 1 else "image"

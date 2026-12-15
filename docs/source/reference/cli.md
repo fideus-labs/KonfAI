@@ -224,10 +224,10 @@ settings. It prints `OK` or `FAILED` with the distance, and exits 1 on `FAILED`.
 | `image` | L2 distance relative to EXPECTED | 0.001 |
 | `field` | 99th percentile of the distance between the two vectors | 0.1 mm |
 
-It tells them apart by their values: whole numbers are labels, one component an axis a field, anything else an image.
-`--as` says it instead, for an instance map or an image of whole numbers. `--again EXPECTED_2`, the authors' output
-from a second run, is for a method that does not repeat itself: the limit becomes twice the distance between its two
-runs when that is larger. Two volumes on different grids fail, and so do two empty maps, which prove nothing.
+It tells them apart by how they are stored: integers are labels, floats with one component an axis a field, any other
+floats an image. `--as` says it instead, for an instance map, a label map stored as floats or an image stored as
+integers. `--again EXPECTED_2`, the authors' output from a second run, is for a method that does not repeat itself: the
+limit becomes twice the distance between its two runs when that is larger. Two volumes on different grids fail, and so do two empty maps, which prove nothing.
 
 ### Tuning an app without editing it
 

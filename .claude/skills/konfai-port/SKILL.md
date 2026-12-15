@@ -24,10 +24,10 @@ is done when it **writes what the authors' code writes**, and not before.
 
 ## Choose the form: the first yes decides
 
-1. **A trained network**, whatever the framework: port it (A). A postprocessing that is not tensors (non-maximum
-   suppression, clustering, components) does not change that: it is a Python stage.
-2. **A cascade** (a model that crops around another's organs): one app a model. The second's `app.json` `"needs"` the
+1. **A cascade** (a model that crops around another's organs): one app a model. The second's `app.json` `"needs"` the
    first, and its `Crop` reads that group (`source`, `labels`, `margin_mm`, `fill`).
+2. **A trained network**, whatever the framework: port it (A). A postprocessing that is not tensors (non-maximum
+   suppression, clustering, components) does not change that: it is a Python stage.
 3. **A registration by optimisation**: an app whose model is a registration engine (B).
 4. **No weights**: read the source. A step that reads the geometry (mm, spacing) is a KonfAI stage; anything else is a
    model without parameters (C).
@@ -89,6 +89,7 @@ that holds the case.
 ```bash
 konfai-apps infer apps/MyMethod -i case.nii.gz -o out          # the authors' settings: --tta N when they mirror the case
 konfai-apps compare out/.../Output.mha authors/case.nii.gz     # the same result: OK, or how far
+#   --as labels for a label map stored as floats; --again authors/case_run2.nii.gz when their two runs differ
 konfai-apps check apps/MyMethod -i case.nii.gz --gt truth.nii.gz   # every feature of the app runs
 ```
 
@@ -107,5 +108,5 @@ A `REPORT.md` in the app's folder: the form and why, the cases, each comparison'
 the peak memory at both sizes, what the port leaves out and what that costs, the licences of the weights and of their
 training data. It is published with the app: no local path, machine name or working note.
 
-Never change a limit, a stage of KonfAI or the authors' code to make a port pass. Never publish an app without the
-user's word.
+Never change a limit, a stage of KonfAI or the authors' code to make a port pass (`--again` changes none: it is the
+authors' own spread). Never publish an app without the user's word.

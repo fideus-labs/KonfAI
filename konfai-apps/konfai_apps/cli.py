@@ -1230,8 +1230,8 @@ def main_apps() -> None:
         dest="kind",
         choices=("labels", "instances", "image", "field"),
         default=None,
-        help="What the volumes hold. Default: labels for whole numbers, a field for one component an axis, else an"
-        " image.",
+        help="What the volumes hold. Default: labels for integers, a field for floats with one component an axis, else"
+        " an image; a label map stored as floats needs --as labels.",
     )
 
     preset_p = subparsers.add_parser("preset", help="Keep a preset of your own: a name for a list of --set.")

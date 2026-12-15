@@ -14,7 +14,8 @@
 
 `konfai-apps compare OUTPUT EXPECTED` reads the two volumes as they were written and holds one to the other; its limits
 are in `docs/source/reference/cli.md`. Give `--again` the second run of a method that does not repeat itself, and
-`--as instances` for instance maps, whose numbers mean nothing.
+`--as instances` for instance maps, whose numbers mean nothing, `--as labels` for a label map stored as floats, which is
+otherwise measured as an image.
 
 - Run the app with the settings of the authors' run: `--tta N` when they mirror the case, `--ensemble 1` against one fold.
 - EXPECTED is on the case's grid, in the app's own label numbers and units. A step between the two (a map brought back to
@@ -50,8 +51,9 @@ Measure the peak RAM and VRAM on the largest case, then on it grown twice. Scrip
 4. **Grow it four times** before blaming a stage: KonfAI sizes its batch and its reads to the memory it is given, so a
    peak can rise from one size to two and stop there. `Plan.json` gives every stage's locality.
 
-Bounded along the slices is not yet bounded: the streamed window holds whole planes. Grow the plane once too (`1`, `2`).
+Bounded along the slices is not yet bounded: the streamed window holds whole planes. Grow the plane once too, along
+each of the two axes that `s` did not take (grow.py prints the one it took).
 
 To claim a smaller card than the one at hand, KonfAI must see its size: `PYTHONPATH=.claude/skills/konfai-port/scripts/sim10g`
 makes NVML and torch report a 10 GB card, with `CUDA_DEVICE_ORDER=PCI_BUS_ID` and
-`PYTORCH_CUDA_ALLOC_CONF=per_process_memory_fraction:<9.69 GiB over the card>`.
+`PYTORCH_CUDA_ALLOC_CONF=per_process_memory_fraction:<9.69 GiB over the card>` (torch 2.12 takes it, an older one may not).
