@@ -1193,7 +1193,7 @@ def main_apps() -> None:
         type=_input_path,
         nargs="+",
         action="append",
-        help="The case the app is run on, as infer takes it. Without it, only what the app's files say is checked.",
+        help="The case the app is run on, as infer takes it. Default: a small grey volume made for the check.",
     )
     _add_gt(check_p, required=False)
     check_p.add_argument(

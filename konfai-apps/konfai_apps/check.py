@@ -20,8 +20,10 @@ One line a capability: ``ok``, ``FAILED``, or ``n/a`` with why the app has none 
 
 - **app.json**, each config (``konfai <WORKFLOW> --check``), **weights** (safetensors) and **settings**
   (``konfai-apps show``) are read from the app alone;
-- **infer**, **streaming**, **ensemble** and **test-time copies** run the app on the case ``-i`` gives;
-- **eval** and **fine-tune** also take the case's reference, ``--gt``.
+- **infer**, **streaming**, **ensemble** and **test-time copies** run the app on a case: the one ``-i`` gives, or a
+  small grey volume made here from the inputs app.json declares;
+- **eval** and **fine-tune** also take a reference: ``--gt``, or the app's own output, which says that they run, not
+  how good the app is.
 
 **streaming** says how far KonfAI streamed the case, in the words of the run's own log: ``streamed`` (bounded
 memory from the read to the write), ``buffered`` (a part of the chain holds the case) or held ``whole``, with the
@@ -220,6 +222,28 @@ def scores(evaluation: Path) -> dict[str, float | None]:
     return found
 
 
+def make_case(inputs: dict[str, dict[str, Any]], folder: Path) -> list[list[Path | str]] | None:
+    """A case for the ``inputs`` app.json declares, up to the last it requires: a ball of grey blocks in air, 64 voxels
+    a side, moved a little from one volume to the next, and the ball as a mask. None when a required input is neither."""
+    from konfai.utils.dataset import Attribute, Dataset
+
+    last = max((i for i, value in enumerate(inputs.values()) if value.get("required")), default=0)
+    declared = list(inputs.items())[: last + 1]
+    if any(value["volume_type"] not in ("VOLUME", "SEGMENTATION") for _name, value in declared):
+        return None
+    header = Attribute()
+    for key, vector in (("Origin", np.zeros(3)), ("Spacing", np.full(3, 1.5)), ("Direction", np.eye(3).ravel())):
+        header[key] = vector
+    ball = np.sum(np.square(np.indices((1, 64, 64, 64))[1:] - 31.5), axis=0) < 28**2
+    blocks = np.random.default_rng(0).integers(-100, 300, (1, 8, 8, 8)).repeat(8, 1).repeat(8, 2).repeat(8, 3)
+    volume = np.where(ball, blocks, -1000).astype(np.int16)
+    dataset = Dataset(str(folder), "mha")
+    for shift, (name, value) in enumerate(declared):
+        mask = value["volume_type"] == "SEGMENTATION"
+        dataset.write(name, "CASE", ball.astype(np.uint8) if mask else np.roll(volume, 2 * shift, -1), header)
+    return [[folder / "CASE" / f"{name}.mha"] for name, _value in declared]
+
+
 def stage_training(config: Path, image: Path, reference: Path, folder: Path) -> None:
     """The case as Config.yml's dataset reads it, twice (a training and a validation case): each input group the
     image, every other group the reference."""
@@ -310,9 +334,11 @@ def check(
         report("settings", code == 0, tail if code else f"konfai-apps show, {presets} preset(s)")
 
         runs = ("infer", "streaming", "eval", "uncertainty", "ensemble", "test-time copies", "fine-tune")
+        made = not inputs
+        inputs = inputs or make_case(manifest.get("inputs") or {}, work / "case")
         if not inputs:
             for capability in runs:
-                report(capability, None, "not run: give the case to run it on (-i)")
+                report(capability, None, "not run: no case can be made for this app's inputs, give one (-i)")
             return _verdict(report)
 
         given = [argument for group in inputs for argument in ("-i", *map(str, group))]
@@ -352,7 +378,8 @@ def check(
 
         code, tail, written, kept = infer("infer")
         why = faulty(code, tail, written)
-        inferred = report("infer", not why, why or f"{len(written)} output(s)")
+        on = " on a made grey volume (-i gives a real case)" if made else ""
+        inferred = report("infer", not why, f"{why}{on and ';' + on}" if why else f"{len(written)} output(s){on}")
         if not inferred:
             for capability in runs[1:]:
                 report(capability, None, "no inference to go on")
@@ -386,19 +413,26 @@ def check(
                     f"{how}; " + ("the same values as held whole" if distance == 0 else words),
                 )
 
+        prediction = written[sorted(written)[0]]
+        borrowed = not gt and manifest.get("task") != "registration"  # a field is no reference for a pair
+        if borrowed:
+            gt, truth = [[prediction]], ["--gt", str(prediction)]
+        against = " against its own output (--gt gives a real reference)" if borrowed else ""
         if "Evaluation.yml" not in files:
             others = sorted(key.evaluation_file for key in info.get_evaluations_inputs())
             report("eval", None, "no Evaluation.yml" + (f": {others} take inputs of their own" if others else ""))
         elif not truth:
             report("eval", None, "not run: give the case's reference (--gt)")
         else:
-            prediction = written[sorted(written)[0]]
             code, tail = apps(
                 "eval", ["eval", reference, "-i", str(prediction), *truth, "-o", str(work / "eval"), *device]
             )
             found = scores(work / "eval")
             finite = sorted(name for name, value in found.items() if value is not None)
-            report("eval", code == 0 and bool(finite), tail if code else f"{len(finite)} of {len(found)} scores finite")
+            said = f"{len(finite)} of {len(found)} scores finite{against}"
+            # an app that finds nothing in the case leaves a reference that scores nothing
+            ok = code == 0 and (bool(finite) or (None if borrowed and found else False))
+            report("eval", ok, tail if code else said)
 
         if "Uncertainty.yml" not in files:
             report("uncertainty", None, "no Uncertainty.yml")

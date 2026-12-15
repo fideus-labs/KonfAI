@@ -26,7 +26,7 @@ import numpy as np
 import psutil
 import pytest
 from konfai.utils.dataset import Attribute, Dataset
-from konfai_apps.check import _run, killed, stage_training, streaming
+from konfai_apps.check import _run, killed, make_case, stage_training, streaming
 
 _STREAMED = (
     "[KonfAI] streaming: case 'P000' takes the streamed path: every stage after the reduction runs slab by slab into"
@@ -116,3 +116,15 @@ def test_a_training_is_staged_from_any_format_konfai_reads(tmp_path: Path) -> No
     for case in ("CASE_000", "CASE_001"):
         assert np.array_equal(staged.read_data("IMAGE", case)[0], volume)
         assert np.array_equal(staged.read_data("LABEL", case)[0], volume > 60)
+
+
+def test_a_case_is_made_of_the_inputs_an_app_requires(tmp_path: Path) -> None:
+    volume, mask = {"volume_type": "VOLUME", "required": True}, {"volume_type": "SEGMENTATION", "required": True}
+    optional = {"volume_type": "SEGMENTATION", "required": False}
+    case = make_case({"Fixed": volume, "Moving": volume, "Mask": mask, "Other": optional}, tmp_path)
+    assert case is not None and [Path(group[0]).name for group in case] == ["Fixed.mha", "Moving.mha", "Mask.mha"]
+    made = Dataset(str(tmp_path), "mha")
+    fixed, moving = (made.read_data(name, "CASE")[0] for name in ("Fixed", "Moving"))
+    assert fixed.shape == moving.shape == (1, 64, 64, 64) and not np.array_equal(fixed, moving)
+    assert set(np.unique(made.read_data("Mask", "CASE")[0])) == {0, 1}
+    assert make_case({"Points": {"volume_type": "FIDUCIALS", "required": True}}, tmp_path) is None

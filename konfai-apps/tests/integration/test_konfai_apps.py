@@ -755,13 +755,8 @@ def _check(tmp_path: Path, app_dir: Path, *arguments: str) -> tuple[subprocess.C
 def test_konfai_apps_check_says_what_the_app_supports(tmp_path: Path) -> None:
     app_dir = tmp_path / "TinySynthesisApp"
     _write_local_synthesis_app(app_dir)
-    array = np.linspace(-0.8, 0.8, 16 * 16, dtype=np.float32).reshape(1, 16, 16)
-    _write_image(tmp_path / "input.mha", array, SimpleITK.sitkFloat32)
-    _write_image(tmp_path / "gt.mha", np.tanh(array).astype(np.float32), SimpleITK.sitkFloat32)
 
-    result, lines = _check(
-        tmp_path, app_dir, "-i", str(tmp_path / "input.mha"), "--gt", str(tmp_path / "gt.mha"), "--cpu", "1"
-    )
+    result, lines = _check(tmp_path, app_dir, "--cpu", "1")  # no data: the check makes its case
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert {name: line["status"] for name, line in lines.items()} == {
@@ -794,8 +789,8 @@ def test_konfai_apps_check_fails_weights_that_do_not_open(tmp_path: Path) -> Non
 
     assert result.returncode == 1
     assert lines["weights"]["status"] == "FAILED" and "tiny_0.safetensors" in lines["weights"]["detail"]
-    # Without a case nothing is run, and nothing passes for run.
-    assert {lines[name]["status"] for name in ("infer", "streaming", "eval")} == {"n/a"}
+    assert lines["infer"]["status"] == "FAILED" and "-i gives a real case" in lines["infer"]["detail"]
+    assert {lines[name]["status"] for name in ("streaming", "eval")} == {"n/a"}  # nothing passes for run
     assert result.stdout.rstrip().endswith("FAILED")
 
 
