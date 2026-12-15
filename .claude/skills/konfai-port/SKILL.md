@@ -1,0 +1,112 @@
+---
+name: konfai-port
+description: >-
+  Port a published method to a KonfAI app and prove the app writes what the authors' own code writes: its network and
+  weights, every step before and after it as KonfAI stages, its windows and blending, its training config, then the
+  proof (konfai-apps compare against the authors' output, konfai-apps check for every feature, memory that does not
+  grow with the case). Use when the user wants to port, wrap or convert a method, a model or a repository (PyTorch,
+  MONAI, nnU-Net, Keras, TorchScript) to KonfAI, replace an app that only calls the authors' code, make an app stream,
+  or find why a port differs from the original. Triggers: "port this method to KonfAI", "make a KonfAI app of this
+  repository", "convert these weights", "my port gives a different result", "make this app stream".
+---
+
+# Port a method to a KonfAI app
+
+A port rewrites a method in KonfAI's terms: the network in `model.py`, every step before and after it a KonfAI
+transform, the authors' defaults as the config's. It streams, ensembles, fine-tunes and takes `--set` like any app. It
+is done when it **writes what the authors' code writes**, and not before.
+
+- [references/porting.md](references/porting.md): what to read in the authors' code, then weights, stages, windows,
+  postprocessing, configs.
+- [references/proof.md](references/proof.md): running the authors' code, comparing, measuring memory, reading the results.
+- The stages: `docs/source/reference/components/transforms.md`. The commands: `docs/source/reference/cli.md`.
+  Packaging: `docs/source/usage/packaging-apps.md`.
+
+## Choose the form: the first yes decides
+
+1. **A cascade** (a model that crops around another's organs): one app a model. The second's `app.json` `"needs"` the
+   first, and its `Crop` reads that group (`source`, `labels`, `margin_mm`, `fill`).
+2. **A trained network**, whatever the framework: port it (A). A postprocessing that is not tensors (non-maximum
+   suppression, clustering, components) does not change that: it is a Python stage.
+3. **A registration by optimisation**: an app whose model is a registration engine (B).
+4. **No weights**: read the source. A step that reads the geometry (mm, spacing) is a KonfAI stage; anything else is a
+   model without parameters (C).
+5. **A tool that cannot be ported** (a compiled program, a pipeline of several packages): a model built on
+   `ExternalNet` (`konfai/network/external.py`) calls it. It runs, but does not stream, fine-tune or ensemble: say so
+   in `app.json`.
+
+## Before any code
+
+- **The licence**, of the code and of the weights, each on its own page. They can differ, and a newer checkpoint can
+  carry another licence than the one before. None stated: stop and ask.
+- **A pin**: a commit or a release of the code, a hash for each weights file.
+- **The authors' output first.** Run their code, untouched, on two or three cases where it finds something, the largest
+  included, and one at another spacing than the network's when the method resamples. Twice: many tools do not repeat
+  themselves.
+
+## A. A network
+
+1. **Read the authors' inference, all of it**: their config, the checkpoint's keys, the prediction code, for an archive
+   what it runs. Write one line a step in `model.py`'s docstring: theirs, then the KonfAI one. The checklist is in
+   porting.md.
+2. **The network**: KonfAI's catalogue when it is weight-exact (`konfai/models/python/segmentation/`), otherwise
+   `model.py`. It never reads the case's attributes. Networks whose outputs are summed or averaged inside the method
+   are one network with sub-modules. Models that each write their own classes into one map are `"models"` of `app.json`
+   with `combine: Concat`, an `Argmax` a model, then `MergeLabels`. A constant input that is not the image (a text
+   prompt) is computed once and kept as a buffer.
+3. **The weights**: a `convert.py` beside `model.py` fetches them by URL and SHA-256, loads them, checks the port's
+   logits against the authors' network on a random input (0 to 2e-5 when faithful) and writes `.safetensors` with
+   `save_weights` (`konfai/utils/runtime/environment.py`).
+4. **The steps**: KonfAI's built-in stages wherever one is exact. When one is only close, measure both before writing
+   your own. A custom stage goes in `model.py` and declares its `patch_locality`, or the case is held whole.
+5. **The windows and the output**: `patch_size`, `overlap`, `placement`, `patch_combine` and the blend's precision, all
+   the authors'.
+6. **The other configs**: `Evaluation.yml`, `Uncertainty.yml` when the app has several models or test-time copies,
+   `Config.yml` (the authors' training) when it can be fine-tuned.
+7. **Bundle it**:
+
+   ```bash
+   konfai-apps bundle MyMethod --out apps --app-json app.json --config Prediction.yml Evaluation.yml Config.yml \
+     --checkpoint weights.safetensors --requirements requirements.txt --support-root . --support-file model.py=model.py
+   ```
+
+8. **Prove it** (below), on the bundle.
+
+## B. A registration by optimisation
+
+A `Prediction.yml` whose model is an engine of `apps/impact_reg/`, every hyperparameter a key, the authors' settings as
+the defaults. The output is a displacement field, in mm along the world axes. Compare the field itself
+(`infer --dense-transforms`), with the authors' second run as `--again`: these tools seldom repeat themselves.
+
+## C. A model without parameters
+
+The algorithm in torch, step by step as the authors' source does it, down to its bin edges and its rounding:
+`downsampling_factor()` returns `None`, `full_precision_outputs = True`. A statistic of the whole image needs one window
+that holds the case.
+
+## Prove it
+
+```bash
+konfai-apps infer apps/MyMethod -i case.nii.gz -o out          # the authors' settings: --tta N when they mirror the case
+konfai-apps compare out/.../Output.mha authors/case.nii.gz     # the same result: OK, or how far
+#   --as labels for a label map stored as floats; --again authors/case_run2.nii.gz when their two runs differ
+konfai-apps check apps/MyMethod -i case.nii.gz --gt truth.nii.gz   # every feature of the app runs
+```
+
+| claim | proved by |
+| --- | --- |
+| the authors' result | `konfai-apps compare`, on every case of "Before any code" |
+| streaming, ensemble, copies, evaluation, uncertainty, fine-tuning | `konfai-apps check`, one line each |
+| a case of any size | the same peak memory on the largest case and on it grown twice (proof.md) |
+
+**When it differs**, find the step, never widen the limit: (a) dump the network's input on both sides, (b) dump the map
+before the way back, (c) run the authors' code with the suspected step switched to the port's, and compare both ways.
+
+## Report
+
+A `REPORT.md` in the app's folder: the form and why, the cases, each comparison's numbers with the authors' own spread,
+the peak memory at both sizes, what the port leaves out and what that costs, the licences of the weights and of their
+training data. It is published with the app: no local path, machine name or working note.
+
+Never change a limit, a stage of KonfAI or the authors' code to make a port pass (`--again` changes none: it is the
+authors' own spread). Never publish an app without the user's word.
