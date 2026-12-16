@@ -97,7 +97,6 @@ def test_a_malformed_preset_name_is_refused(reference: str) -> None:
     "entries",
     [
         ["composite"],
-        {"composite": {"set": ["iterations=3"], "tuned_on": "a dataset"}},  # only description and set
         {"composite": {"set": "iterations=3"}},
         {"composite": {"set": ["iterations"]}},
         {"composite": {"set": [], "tiles": "no"}},
@@ -107,6 +106,11 @@ def test_a_malformed_preset_name_is_refused(reference: str) -> None:
 def test_a_preset_is_a_description_and_a_list_of_name_value(entries: object) -> None:
     with pytest.raises(AppRepositoryError):
         read_presets(entries, "app.json")
+
+
+def test_a_preset_may_say_more_than_is_read_here() -> None:
+    presets = read_presets({"composite": {"set": ["iterations=3"], "tuned_on": "a dataset"}}, "app.json")
+    assert presets["composite"] == Preset("composite", "", ("iterations=3",))
 
 
 def test_a_preset_may_never_run_in_tiles() -> None:

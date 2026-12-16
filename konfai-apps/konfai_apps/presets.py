@@ -76,7 +76,8 @@ def read_presets(entries: Any, source: str) -> dict[str, Preset]:
     """The presets of an ``app.json``'s ``"presets"`` (or of a user's presets file), checked for their shape.
 
     Each is ``{"description": str, "set": [NAME=VALUE, ...]}``, and ``"tiles": false`` for one that never runs in
-    tiles; nothing else, so that a preset stays what it says.
+    tiles. Any other key is its publisher's, for what else reads the ``app.json`` (a catalogue, a benchmark): it is
+    not read here, and a preset runs by its ``set`` alone.
     Whether the overrides resolve against the app's config is checked when the preset is used.
     """
     if entries is None:
@@ -88,7 +89,7 @@ def read_presets(entries: Any, source: str) -> dict[str, Preset]:
         where = f"preset '{name}' of {source}"
         if not isinstance(name, str) or not PRESET_NAME.fullmatch(name):
             raise AppRepositoryError(f"{where}: a name is letters, digits, '_' and '-'.")
-        if not isinstance(entry, dict) or set(entry) - {"description", "set", "tiles"}:
+        if not isinstance(entry, dict):
             raise AppRepositoryError(
                 f"{where}: a preset is {{'description': str, 'set': [NAME=VALUE, ...]}}, with 'tiles': false for one "
                 "that never runs in tiles."
