@@ -34,7 +34,8 @@ dependencies = [
   # 2.3 is the first torch with the unsigned dtypes: a uint16 store (what microscopy writes) reaches
   # torch.from_numpy on the read route, and torch.uint16 is named where a label map's sign is read.
   # 2.5 is the first with torch.serialization.safe_globals, which konfai_apps.bundle loads a run's checkpoint under.
-  "torch>=2.5",
+  # 2.16 removes TorchScript (torch.jit.trace, torch.jit.load), which the IMPACT models and the bundle export use.
+  "torch>=2.5,<2.16",
   "tqdm",
   # 2.0: np._core and np.dtypes, the numpy types konfai_apps.bundle lets through for a checkpoint's numpy scalars.
   "numpy>=2",

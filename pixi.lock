@@ -2276,7 +2276,7 @@ packages:
 - pypi: ./
   name: konfai
   requires_dist:
-  - torch>=2.5
+  - torch>=2.5,<2.16
   - tqdm
   - numpy>=2
   - ruamel-yaml
