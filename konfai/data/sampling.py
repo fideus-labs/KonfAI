@@ -975,7 +975,7 @@ def _spline_reach(stage: DisplacementStage, moved: WorldBox) -> WorldBox:
     if math.prod(4 * max(1, n - 3) for n in around.shape[1:]) > _MAX_BERNSTEIN_POINTS:
         return moved.extended(range_low, range_high)
 
-    axes = [_bernstein_axis(float(index_low[axis]), float(index_high[axis]), size[axis]) for axis in range(rank)]
+    axes = [_bernstein_axis(float(low[axis]), float(index_high[axis]), size[axis]) for axis in range(rank)]
     window = tuple(slice(axes[axis][0], axes[axis][0] + axes[axis][1].shape[0] + 3) for axis in reversed(range(rank)))
     landing = stage.values[(slice(None), *window)]
     for array_axis in range(1, rank + 1):
