@@ -601,6 +601,27 @@ def test_a_resume_reuses_rows_only_under_the_config_that_scored_them(
     assert not evaluator._scored_by_this_config()
 
 
+def test_a_resume_sees_an_included_block_that_changed_since_the_rows_were_scored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The archived config is a snapshot with its included block in place: read back at resume, a copy that kept
+    the ``!include`` would take the included file as it is now and call another run's rows this one's."""
+    from konfai.utils.config import snapshot
+
+    config, metrics = tmp_path / "Evaluation.yml", tmp_path / "metrics.yml"
+    metrics.write_text("PRED:\n  SEG:\n    Dice:\n      labels: [1]\n")
+    config.write_text("Evaluator:\n  metrics: !include metrics.yml\n")
+    monkeypatch.setattr("konfai.evaluator.config_file", lambda: config)
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path / "run"
+    evaluator.metric_path.mkdir()
+    snapshot(config, evaluator.metric_path / config.name)
+
+    assert evaluator._scored_by_this_config()
+    metrics.write_text(metrics.read_text().replace("[1]", "[2]"))
+    assert not evaluator._scored_by_this_config()
+
+
 def test_an_earlier_run_of_a_yaml_config_is_seen(tmp_path: Path) -> None:
     """A run's config copy is how setup knows a run happened there; ``Evaluation.yaml`` is one too."""
     evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})

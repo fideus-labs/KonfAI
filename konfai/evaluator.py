@@ -20,7 +20,6 @@
 import json
 import math
 import os
-import shutil
 import warnings
 from collections.abc import Iterable
 from pathlib import Path
@@ -38,7 +37,7 @@ from konfai.network.network import build_configured_criterions
 from konfai.network.network.measure import CriterionResult, call_criterion, criterion_keys
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import SweepClock
-from konfai.utils.config import _record_tree, apply_config, config, strict_config
+from konfai.utils.config import _record_tree, apply_config, config, snapshot, strict_config
 from konfai.utils.dataset import Attribute, Dataset, DataStream, is_an_image, refuse_shared_single_file
 from konfai.utils.errors import ConfigError, EvaluatorError, KonfAIWarning
 from konfai.utils.ome_zarr import bound_chunk_cache
@@ -403,10 +402,8 @@ class Evaluator(DistributedObject):
                 clear_directory_except_logs(self.metric_path)
 
         os.makedirs(self.metric_path, exist_ok=True)
-        shutil.copyfile(
-            config_file(),
-            self.metric_path / config_file().name,
-        )
+        # A record that stands alone: a copy keeping an !include would read the included file as it is at resume.
+        snapshot(config_file(), self.metric_path / config_file().name)
 
         # A case an interrupted run scored is never read again: its row reaches the aggregate from disk.
         self.dataset.leave_out(
