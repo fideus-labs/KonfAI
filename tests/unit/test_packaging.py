@@ -173,7 +173,7 @@ def test_the_declared_torch_and_numpy_floors_cover_what_the_code_reads() -> None
     pyproject = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     for name, needed in (("torch", (2, 5)), ("numpy", (2,))):
         requirement = next(dep for dep in pyproject["project"]["dependencies"] if dep.startswith(name))
-        floor = requirement.removeprefix(f"{name}>=")
+        floor = requirement.removeprefix(f"{name}>=").split(",")[0]
         assert floor != requirement, f"no lower bound on {name}: {requirement!r}"
         assert tuple(int(part) for part in floor.split(".")) >= needed
 
