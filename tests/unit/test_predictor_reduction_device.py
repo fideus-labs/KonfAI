@@ -95,18 +95,18 @@ def test_folded_copies_price_what_follows_the_fold(monkeypatch: pytest.MonkeyPat
 
 
 def test_the_reduction_device_prices_a_stage_at_what_it_declares_for_the_case(monkeypatch: pytest.MonkeyPatch) -> None:
-    """KeepLargestComponent per label declares 16 volumes where the class says 6. Eight copies, the Mean's one and
-    the fold's output with the stage's working copies on it are 26 copies' worth, not 16; folded as they come, one
-    in flight, the total and the stage's are 19, not 9."""
+    """KeepLargestComponent per label declares 42 volumes where the class says 33. Eight copies, the Mean's one and
+    the fold's output with the stage's working copies on it are 52 copies' worth, not 43; folded as they come, one
+    in flight, the total and the stage's are 45, not 36."""
     copy = torch.zeros(6, 64, dtype=torch.float32)
-    room = {"copies": 20.0}
+    room = {"copies": 47.0}
     monkeypatch.setattr(output_module, "_free_vram", lambda device, needed: room["copies"] * copy.numel() * 4)
     ds = _dataset(0, nb_data_augmentation=8)
     ds.after_reduction_transforms = [KeepLargestComponent()]
     assert ds._reduction_device(copy, "case").type == "cuda"
     ds.after_reduction_transforms = [KeepLargestComponent(per_label=True)]
     assert ds._reduction_device(copy, "case").type == "cpu"
-    room["copies"] = 12.0
+    room["copies"] = 40.0
     ds.reduction, folded = Concat(), InferenceStack("", "stack", mode="Seg")
     ds.after_reduction_transforms = [folded, KeepLargestComponent()]
     assert ds._reduction_device(copy, "case").type == "cuda"

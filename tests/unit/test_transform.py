@@ -1876,6 +1876,27 @@ def test_keep_largest_component_keeps_scipys_largest_label_whatever_the_slabs(
         KeepLargestComponent()("case", torch.from_numpy(pair), Attribute())
 
 
+def test_keep_largest_component_numbers_a_slab_in_itks_uint32() -> None:
+    # Beside the boolean answer, one slab's numbers in ITK's uint32 and a mask of them: int64 numbers, or a widened
+    # copy of them to count or index with, were 10 bytes a voxel.
+    pytest.importorskip("SimpleITK")
+    import tracemalloc
+
+    from konfai.data.transform.labels import largest_component
+
+    foreground = np.zeros((32, 64, 64), dtype=bool)
+    foreground[4:28, 8:56, 8:56] = True
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        largest_component(foreground, 64)
+        held = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+    assert held <= 6.5 * foreground.size
+
+
 @pytest.mark.parametrize("rows", [1, 4, 64])
 @pytest.mark.parametrize("seed", [0, 2, 3])
 def test_keep_largest_component_per_label_is_monais_keep_largest_connected_component(rows: int, seed: int) -> None:
