@@ -662,7 +662,7 @@ class TestSSIM:
             SSIM.slab_bytes = original
 
     def test_an_extent_below_the_window_is_refused(self):
-        with pytest.raises(MeasureError, match="7-voxel window"):
+        with pytest.raises(MeasureError, match="7-pixel window"):
             SSIM(dynamic_range=1.0)(torch.rand(1, 1, 6, 9, 9), torch.rand(1, 1, 6, 9, 9))
 
     @pytest.mark.parametrize("masked", [False, True])

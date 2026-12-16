@@ -109,8 +109,8 @@ class RegionContext:
 #: told only that cannot tell a stage that truly needs the volume from one nobody described.
 _UNDECLARED_LOCALITY = (
     "nothing on the class declares a locality, so the base answers with the one that is always safe."
-    " Set the class attribute 'locality' (POINTWISE for a per-voxel change, HALO with a 'halo' radius"
-    " for a neighbourhood one, REGRID for a geometric one) to let its patches stream"
+    " Set the class attribute 'locality' (POINTWISE for a per-pixel change, HALO with a 'halo' radius"
+    " for a neighborhood one, REGRID for a geometric one) to let its patches stream"
 )
 
 #: Why a class from another framework, wrapped in ``Foreign``, needs the whole volume.

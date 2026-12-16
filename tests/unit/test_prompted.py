@@ -180,7 +180,7 @@ def test_a_fact_of_the_whole_image_is_folded_from_its_slabs_as_numpy_reads_it_wh
             read = values if dtype is None else values.astype(dtype)
             got = prompted.percentiles(passes, q, select, dtype)
             np.testing.assert_allclose(got, [np.percentile(read, each) for each in q], rtol=1e-6, atol=0)
-    with pytest.raises(ValueError, match="no voxel"):
+    with pytest.raises(ValueError, match="no pixel"):
         prompted.percentiles(passes, q, lambda slab: slab > 3000)
 
     assert prompted.box(passes, lambda slab: slab > 1500) == [slice(5, 9), slice(3, 11), slice(7, 12)]

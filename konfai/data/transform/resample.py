@@ -223,7 +223,7 @@ class _RuleGrid(_DerivedGrid):
         if np.any((n == 1) & (m > 1)):
             where = f"case '{name}'" if name else "the case"
             raise TransformError(
-                f"'Resample' on grid zoom grows a one-voxel axis of {where}: scipy's zoom copies the voxel along it,"
+                f"'Resample' on grid zoom grows a one-pixel axis of {where}: scipy's zoom copies the pixel along it,"
                 " on a grid with no extent there, which no inverse can undo.",
                 "Keep that axis (a spacing of 0 keeps it), or resample on grid konfai or faces.",
             )
@@ -293,7 +293,7 @@ class _VoxelBudgetGrid(_TargetGrid):
         return source if spacing is None else source.resampled(spacing_xyz=np.asarray(spacing), align="extent")
 
     def describe(self) -> str:
-        return f"the case's own grid within {self.max_voxels:,} voxels"
+        return f"the case's own grid within {self.max_voxels:,} pixels"
 
 
 class CoarseLabelDilate(Transform):
@@ -961,7 +961,7 @@ class Resample(TransformInverse):
             if isinstance(stated, str) and stated != "edge":
                 raise TransformError(
                     f"'Resample' has an unknown fill '{stated}'.",
-                    "Give a number, or 'edge' for the volume's edge voxel past it.",
+                    "Give a number, or 'edge' for the volume's edge pixel past it.",
                 )
         for stated in (interpolation, inverse_interpolation):
             if stated is not None and stated not in INTERPOLATIONS:
@@ -969,7 +969,7 @@ class Resample(TransformInverse):
                     f"'Resample' has an unknown interpolation '{stated}'.",
                     "Use 'linear' for an image, 'nearest' for a label map, 'cubic' (Keys/Catmull-Rom)"
                     " for a sharper image blend, 'bspline' for scipy's prefiltered cubic B-spline, or"
-                    " 'nearest_even' for a nearest neighbour whose ties go to the even voxel (torch's"
+                    " 'nearest_even' for a nearest neighbor whose ties go to the even pixel (torch's"
                     " grid_sample). Left unset, uint8, int64 and bool are taken for a label map"
                     " and everything else is interpolated linearly.",
                 )
@@ -982,8 +982,8 @@ class Resample(TransformInverse):
                 " resamples only. On the host it holds a stored field at float32 and applies it"
                 " with sitk.Warp instead of a float64 transform, which for a field STORED in"
                 " float32 is the same answer to the bit and half the field's memory."
-                " A nearest pick that lands within that band of a voxel boundary picks the other"
-                " voxel, so a label map must stay 'exact'.",
+                " A nearest pick that lands within that band of a pixel boundary picks the other"
+                " pixel, so a label map must stay 'exact'.",
             )
         self.precision = precision
         self.interpolation = interpolation
@@ -1111,7 +1111,7 @@ class Resample(TransformInverse):
             raise TransformError(
                 f"'Resample' has an unknown align '{align}'.",
                 "Use align: extent to keep the field of view (the outer faces coincide, which is what"
-                " KonfAI has always done) or align: origin to keep voxel zero's centre where it is.",
+                " KonfAI has always done) or align: origin to keep pixel zero's center where it is.",
             )
         if grid != "konfai":
             if grid not in GRID_RULES:
@@ -1122,7 +1122,7 @@ class Resample(TransformInverse):
             if spacing is None:
                 raise TransformError(
                     f"'Resample' places a grid by {grid}'s rule and names no spacing.",
-                    f"grid: {grid} counts its voxels from a spacing: give one, or leave grid at konfai.",
+                    f"grid: {grid} counts its pixels from a spacing: give one, or leave grid at konfai.",
                 )
             return _RuleGrid(spacing, grid)
         if reference:
@@ -2126,7 +2126,7 @@ class Resample(TransformInverse):
         where = f"case '{name}'" if name else "the case"
         raise TransformError(
             f"'Resample' would write {where} as nothing but 'fill': it does not overlap"
-            f" {self._target.describe()} anywhere, so no voxel of the target grid reads from it.",
+            f" {self._target.describe()} anywhere, so no pixel of the target grid reads from it.",
             "The two are in different places in physical space. Check that they share a frame (an"
             " acquisition's stage coordinates are not an anatomical one), pick a target the cohort"
             " actually surrounds, or drop this case with 'subset'.",

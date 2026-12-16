@@ -168,7 +168,7 @@ class Dilate(Transform):
     def __init__(self, dilate: int = 1) -> None:
         super().__init__()
         if dilate < 0:
-            raise TransformError(f"'Dilate' was given dilate={dilate}.", "The radius in voxels is 0 or more.")
+            raise TransformError(f"'Dilate' was given dilate={dilate}.", "The radius in pixels is 0 or more.")
         self.dilate = dilate
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
@@ -271,6 +271,12 @@ class MergeLabels(Transform):
                 "'number_of_channels_per_model' is missing from the attribute.",
             )
         number_of_channels = cache_attribute.pop_tensor("number_of_channels_per_model")
+        if len(number_of_channels) < tensor.shape[0]:
+            raise TransformError(
+                f"MergeLabels has {len(number_of_channels)} model counts in 'number_of_channels_per_model'"
+                f" for {tensor.shape[0]} label maps.",
+                "Each model of the 'combine: Concat' ensemble needs its own count.",
+            )
         result = tensor[0].clone()
         offset = int(number_of_channels[0]) - 1
         for i, t in enumerate(tensor[1:]):
@@ -340,13 +346,16 @@ def _components(labels: np.ndarray, full: bool = False, per_label: bool = False)
     unused ``per_label``), 0 outside: ITK's ``ConnectedComponentImageFilter`` and, ``per_label``,
     ``ScalarConnectedComponentImageFilter`` at distance 0."""
     _require_simpleitk()
-    foreground = sitk.GetImageFromArray((labels != 0).astype(np.uint8))
+    # a boolean foreground is handed to ITK as its own bytes, and ITK's numbers kept in its uint32
+    foreground = sitk.GetImageFromArray(
+        np.ascontiguousarray(labels if labels.dtype == np.bool_ else labels != 0).view(np.uint8)
+    )
     if per_label:
         values = labels.astype(np.float64) if labels.dtype in (np.bool_, np.float16) else labels  # none in SimpleITK
         components = sitk.ScalarConnectedComponent(sitk.GetImageFromArray(values), foreground, 0.0, full)
     else:
         components = sitk.ConnectedComponent(foreground, full)
-    return sitk.GetArrayViewFromImage(components).astype(np.int64)
+    return sitk.GetArrayFromImage(components)
 
 
 def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, full: bool = False) -> np.ndarray:
@@ -355,10 +364,11 @@ def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, fu
     Two passes over slabs of ``rows`` planes along the first axis: the first numbers each slab's components, joins
     them across the slab's face with the slab before, voxels of one value facing each other or, ``full``, touching
     (a union-find whose root is the lowest number, the first in scan order, and holds its component's size); the
-    second numbers each slab again and keeps the voxels of the kept roots. Memory: one slab's numbers beside the
-    answer, and per component of the volume its parent and its size (8 bytes each) and its value, up to one
-    component per voxel."""
+    second numbers each slab again and keeps the voxels of the kept roots. Memory: one slab's numbers (ITK's uint32)
+    beside the answer, and per component of the volume its parent and its size (8 bytes each) and its value, up to
+    one component per voxel."""
     parent, sizes = array("q", [0]), array("q", [0])
+    numbers: type[np.integer] = np.uint32 if labels.size < 2**32 else np.int64  # a component per voxel at most
     values = [np.zeros(1, dtype=labels.dtype)]
     offsets, face = [], None
     plane = labels.shape[1:]
@@ -372,14 +382,18 @@ def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, fu
 
     for start in range(0, labels.shape[0], rows):
         slab = labels[start : start + rows]
-        local = _components(slab, full, per_label)
+        local = _components(slab, full, per_label).astype(numbers, copy=False)
         offset, count = len(parent) - 1, int(local.max())
         offsets.append(offset)
         parent.extend(range(offset + 1, offset + count + 1))
-        counts = np.bincount(local.ravel(), minlength=count + 1)[1:].astype(np.int64, copy=False)
-        sizes.frombytes(memoryview(counts).cast("B"))
-        value = np.zeros(count + 1, dtype=labels.dtype)
-        value[local] = slab
+        counts = np.zeros(count + 1, dtype=np.int64)
+        np.add.at(counts, local.ravel(), 1)  # bincount would widen the numbers to int64 first
+        sizes.frombytes(memoryview(counts[1:]).cast("B"))
+        value = np.zeros(count + 1 if per_label else 1, dtype=labels.dtype)
+        if per_label:
+            for numbered, among in zip(local, slab, strict=True):  # an index is widened to intp: by planes
+                value[numbered] = among
+            del numbered, among  # views that would hold the slab's numbers past it
         values.append(value[1:])
         np.add(local, offset, out=local, where=local > 0)  # numbered across the volume, in place
         if face is not None:
@@ -406,19 +420,24 @@ def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, fu
         del values
         candidates = np.flatnonzero(totals)
         if len(candidates):
-            order = candidates[np.lexsort((-totals[candidates], value[candidates]))]
+            smaller_last = -totals[candidates]
+            del totals  # every root's size taken: the records are freed before the sort
+            sizes = array("q")
+            order = candidates[np.lexsort((smaller_last, value[candidates]))]
             keep[order[np.r_[True, value[order][1:] != value[order][:-1]]]] = True
     else:
         keep[np.argmax(totals)] = True  # the largest root, the lowest of two of one size
         keep[0] = False  # no foreground at all
+        del totals
     keep = keep[roots]  # per component, whether its root is kept; 0's root is 0, never kept
-    del roots, totals
+    del roots
     parent, sizes = array("q"), array("q")  # the records freed: the second pass holds a slab of ITK's numbers
     kept = np.zeros(labels.shape, dtype=bool)
     for start, offset in zip(range(0, labels.shape[0], rows), offsets, strict=True):
-        local = _components(labels[start : start + rows], full, per_label)
+        local = _components(labels[start : start + rows], full, per_label).astype(numbers, copy=False)
         np.add(local, offset, out=local, where=local > 0)
-        kept[start : start + rows] = keep[local]
+        for numbered, out in zip(local, kept[start : start + rows], strict=True):
+            out[...] = keep[numbered]
     return kept
 
 
@@ -435,17 +454,17 @@ class KeepLargestComponent(Transform):
     (:func:`largest_component`), but which component is largest is known once the last slab is read: the stage
     needs the whole volume."""
 
-    # The foreground, the kept voxels and a slab's int64 numbers, two slabs' worth with ITK's while one is read:
-    # measured 5.3 for a case of ``rows`` planes or fewer, one slab. Beside the numbers, a parent, a size and a value
-    # per component of the volume: 5.75 on one broken into every other voxel, the most a foreground can be.
-    working_multiple = 6.0
+    # ITK's own runs while it numbers a slab, beside the foreground and the kept voxels: measured on a uint8 case of
+    # one slab (64x256x256), 4.6 for one blob and 32.1 for a foreground broken into every other voxel, the most
+    # runs a foreground can make; 7.2 for the latter in float32.
+    working_multiple = 33.0
 
     def __init__(self, mask: int | None = None, rows: int = 64, per_label: bool = False, connectivity: int = 6) -> None:
         super().__init__()
         if connectivity not in (4, 6, 8, 26):
             raise TransformError(
                 f"'KeepLargestComponent' was given connectivity={connectivity}.",
-                "Give 6 (4 in 2-D) to join voxels face to face, 26 (8 in 2-D) to join every touching voxel.",
+                "Give 6 (4 in 2-D) to join pixels face to face, 26 (8 in 2-D) to join every touching pixel.",
             )
         self.mask = mask
         self.rows = int(rows)
@@ -453,9 +472,9 @@ class KeepLargestComponent(Transform):
         self.full = connectivity in (8, 26)
 
     def case_working_multiple(self, name: str) -> float:
-        """``per_label``, up to a component per voxel, each with its value, and a sort of their roots to find each
-        value's largest: 15.25 measured on an int64 map of a value per voxel."""
-        return 16.0 if self.per_label else self.working_multiple
+        """``per_label``, up to a component per voxel, each with its parent, size and value, and a sort of their roots
+        to find each value's largest: 41.7 measured on a uint8 map of a value per voxel, 21.4 in int16."""
+        return 42.0 if self.per_label else self.working_multiple
 
     def output_channels(self, channels: int) -> int:
         return channels - 1 if self.mask is not None else channels
@@ -487,7 +506,10 @@ class KeepLargestComponent(Transform):
             labels = tensor[mask] if self.per_label else tensor[mask] != 0
         kept = torch.zeros(labels.shape, dtype=torch.bool, device=values.device)
         others = [[o for o in range(labels.dim()) if o != axis] for axis in range(labels.dim())]
-        hits = [torch.nonzero((labels != 0).any(dim=o) if o else labels != 0) for o in others]
+        # a boolean map compared to 0 is widened to int64 first: it is its own foreground
+        foreground = labels if labels.dtype == torch.bool else labels != 0
+        hits = [torch.nonzero(foreground.any(dim=o) if o else foreground) for o in others]
+        del foreground
         if len(hits[0]):  # the foreground's box alone is read: its components, in the same scan order
             box = tuple(slice(int(hit[0]), int(hit[-1]) + 1) for hit in hits)
             found = largest_component(labels[box].cpu().numpy(), self.rows, self.per_label, self.full)
@@ -721,7 +743,6 @@ class OneHot(TransformInverse):
         return result.squeeze(0)
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        # Argmax the class axis (the one sized num_classes) and re-insert it, restoring a
-        # [.., 1, *spatial] label map. A batched [B, num_classes, *spatial] is handled too.
-        class_dim = 0 if tensor.shape[0] == self.num_classes else 1
-        return torch.argmax(tensor, dim=class_dim).unsqueeze(class_dim)
+        # Argmax the class axis, the channel axis of the [num_classes, *spatial] case, and keep it at 1:
+        # guessing a batch axis from an extent that can equal num_classes would argmax the batch.
+        return torch.argmax(tensor, dim=0).unsqueeze(0)

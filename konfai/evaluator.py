@@ -20,7 +20,6 @@
 import json
 import math
 import os
-import shutil
 import warnings
 from collections.abc import Iterable
 from pathlib import Path
@@ -38,7 +37,7 @@ from konfai.network.network import build_configured_criterions
 from konfai.network.network.measure import CriterionResult, call_criterion, criterion_keys
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import SweepClock
-from konfai.utils.config import apply_config, config, strict_config
+from konfai.utils.config import _record_tree, apply_config, config, snapshot, strict_config
 from konfai.utils.dataset import Attribute, Dataset, DataStream, is_an_image, refuse_shared_single_file
 from konfai.utils.errors import ConfigError, EvaluatorError, KonfAIWarning
 from konfai.utils.ome_zarr import bound_chunk_cache
@@ -390,20 +389,21 @@ class Evaluator(DistributedObject):
             (Dataset(filename, file_format) for filename, _, file_format in map(split_path_spec, maps)),
             EvaluatorError,
         )
-        # An interrupted run (case rows on disk, no aggregate) resumes without a prompt; a completed
-        # run keeps the overwrite confirmation; --overwrite clears everything, case rows included.
-        resumable = os.environ.get("KONFAI_OVERWRITE") != "True" and self._is_resumable()
-        if not resumable and self.metric_path.exists() and len(list(self.metric_path.rglob("*.yml"))):
+        # An interrupted run (case rows on disk, no aggregate) of this very config resumes without a
+        # prompt; a completed run, or one another config scored (other metrics, labels, cases), keeps the
+        # overwrite confirmation; --overwrite clears everything, case rows included.
+        resumable = (
+            os.environ.get("KONFAI_OVERWRITE") != "True" and self._is_resumable() and self._scored_by_this_config()
+        )
+        if not resumable and self._holds_a_run():
             confirm_overwrite_or_raise(self.metric_path, "metric", EvaluatorError)
             if self.metric_path.exists():
                 # The directory holds the rank-0 log already open: clear around it, not rmtree.
                 clear_directory_except_logs(self.metric_path)
 
         os.makedirs(self.metric_path, exist_ok=True)
-        shutil.copyfile(
-            config_file(),
-            self.metric_path / config_file().name,
-        )
+        # A record that stands alone: a copy keeping an !include would read the included file as it is at resume.
+        snapshot(config_file(), self.metric_path / config_file().name)
 
         # A case an interrupted run scored is never read again: its row reaches the aggregate from disk.
         self.dataset.leave_out(
@@ -429,6 +429,23 @@ class Evaluator(DistributedObject):
             for name, values in Statistics.load_incremental(self._incremental_case_files(statistics)).items()
             if keys <= values.keys() and all(any(key == k or key.startswith(f"{k}:") for k in keys) for key in values)
         }
+
+    def _holds_a_run(self) -> bool:
+        """Whether an earlier run left its config copy, ``.yml`` or ``.yaml``, or case rows under the metric
+        directory: rows with no archive beside them name no config, so they are cleared, never resumed."""
+        return self.metric_path.exists() and any(
+            path.suffix in (".yml", ".yaml") or path.name.endswith(".jsonl") for path in self.metric_path.rglob("*")
+        )
+
+    def _scored_by_this_config(self) -> bool:
+        """Whether the config the case rows were scored with, archived beside them, is this run's. Compared in key
+        order: a mapping of stages runs in the order it is written, so a reordered chain is another config."""
+        archived, base = self.metric_path / config_file().name, config_file().resolve().parent
+
+        def ordered(path: Path) -> str:
+            return json.dumps(_record_tree(path, base)[0], default=str)
+
+        return archived.exists() and ordered(archived) == ordered(config_file())
 
     def _is_resumable(self) -> bool:
         """Whether an interrupted run left case rows without their aggregate for some split."""
@@ -529,7 +546,7 @@ class Evaluator(DistributedObject):
             name = batch_sample[output_group].name[0]
             raise EvaluatorError(
                 f"Case '{name}': output '{output_group}' {list(output)} and target '{group}' {list(target)}"
-                f" are not on one voxel grid{where}, and {', '.join(voxelwise)} compare them voxel to voxel.",
+                f" are not on one pixel grid{where}, and {', '.join(voxelwise)} compare them pixel to pixel.",
                 f"Put both on one grid first: a Resample with a 'reference' in the chain of '{output_group}',"
                 " or the prediction written on the reference grid.",
             )
@@ -569,7 +586,7 @@ class Evaluator(DistributedObject):
                 )
         if differences:
             warnings.warn(
-                f"Case '{next(iter(batch_sample.values())).name[0]}': {'; '.join(differences)}. Each voxel is scored"
+                f"Case '{next(iter(batch_sample.values())).name[0]}': {'; '.join(differences)}. Each pixel is scored"
                 " against one at another place. Put both on one grid first: a Resample with a 'reference' in the"
                 " output's chain, or the prediction written on the reference grid.",
                 KonfAIWarning,

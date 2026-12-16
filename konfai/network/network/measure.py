@@ -74,7 +74,7 @@ class CriterionResult(NamedTuple):
             raise MeasureError(
                 f"'{criterion}' returned {type(raw).__name__} instead of a criterion result.",
                 "A criterion returns a loss Tensor, or (loss, value) with value a float, a 0-d "
-                "Tensor, a dict of floats or a (values, labels) pair, plus an optional per-voxel "
+                "Tensor, a dict of floats or a (values, labels) pair, plus an optional per-pixel "
                 "map Tensor third.",
             )
         loss, value = raw[0], raw[1]

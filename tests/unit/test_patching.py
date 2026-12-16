@@ -224,7 +224,7 @@ def test_a_voxel_overlap_is_dropped_on_an_axis_one_patch_spans() -> None:
 
     assert slices == get_patch_slices_from_shape(patch_size, shape, [32, 32, 32])
     assert _axis_overlaps(slices, [30, 128, 160]) == [0, 32, 32]
-    with pytest.raises(ConfigError, match=">= 0 voxels"):
+    with pytest.raises(ConfigError, match=">= 0 pixels"):
         get_patch_slices_from_shape(patch_size, shape, -8)
 
 
@@ -1432,3 +1432,34 @@ def test_an_apps_own_fold_keeps_what_it_returns_and_writes_what_it_leaves() -> N
     rows += [slab for _, slab in streamed.finalize()]
     assert torch.equal(whole.assemble(), value[None])
     assert torch.equal(torch.cat(rows, dim=1), value[None])
+
+
+def test_a_narrow_gaussian_blends_a_constant_back_to_itself() -> None:
+    """At sigma_scale 0.01 a 4-voxel window's edges underflow float32: a voxel only those edges cover took
+    a share of 0 / 0. Floored, every share is defined and a constant comes back whole."""
+    shape, patch = [4, 4, 12], [4, 4, 4]
+    slices = get_patch_slices_from_shape(patch, shape, 0)
+    combine = Gaussian(sigma_scale=0.01)
+    axes = blend_axes(patch)
+    combine.set_patch_config(axes, blend_overlap(0, axes))
+    accumulator = Accumulator(slices, patch, patch_combine=combine, batch=False)
+    for index, _ in enumerate(slices):
+        accumulator.add_layer(index, torch.full((1, *patch), 7.0))
+    assert torch.equal(accumulator.assemble(), torch.full((1, *shape), 7.0))
+
+
+@pytest.mark.parametrize("cls", ["Gaussian", "GaussianFloat16"])
+def test_a_gaussian_blend_refuses_a_width_of_zero(cls: str) -> None:
+    from konfai.data.patching import blend
+
+    with pytest.raises(ConfigError, match="sigma_scale=0"):
+        getattr(blend, cls)(sigma_scale=0)
+
+
+def test_a_read_drops_every_singleton_patch_axis() -> None:
+    """A [1, 1, 4] patch of a two-channel case reaches the model as [2, 4]: each axis is dropped by its
+    index in the read, not in a tensor an earlier squeeze already shortened."""
+    data = torch.rand(2, 3, 3, 4)
+    patch = DatasetPatch(patch_size=[1, 1, 4], overlap=0)
+    patch.load([3, 3, 4])
+    assert tuple(patch.get_data(data, 0, 0, True).shape) == (2, 4)

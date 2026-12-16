@@ -321,8 +321,10 @@ class Translate(EulerTransform):
     def _grid_matrix(self, index: int, a: int, shape: list[int]) -> torch.Tensor:
         # The draw is a shift in voxels, in (x, y, z). ``affine_grid`` spans [-1, 1] over whatever
         # extent it is given, so the shift is normalised against that extent.
+        # A singleton axis reads its one voxel whatever the shift (``align_corners=True``): no shift, not 0/0.
         sizes = torch.tensor(list(reversed(shape)), dtype=torch.float32)
-        return torch.unsqueeze(_translate_matrix(self.translate[index][a] * 2.0 / (sizes - 1)), dim=0)
+        shift = torch.where(sizes > 1, self.translate[index][a] * 2.0 / (sizes - 1).clamp(min=1), 0.0)
+        return torch.unsqueeze(_translate_matrix(shift), dim=0)
 
     def _patch_locality(self, index: int, a: int, cache_attribute: Attribute) -> PatchLocality:
         # One voxel past the ceiling covers the far tap. The draw is in (x, y, z), a halo in array order.

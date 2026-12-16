@@ -232,7 +232,7 @@ def test_a_window_around_the_last_interaction_is_pasted_back_onto_the_last_mask(
     # A click past the image by more than half the window: the window holds none of it.
     far = _case(tmp_path / "far", [[-10, 6, 4]], [POSITIVE])
     _, header = far.read_data("CT", "P000")
-    with pytest.raises(TransformError, match="holds no voxel"):
+    with pytest.raises(TransformError, match="holds no pixel"):
         _bound(Crop(shape=[6, 6, 6], points="Points", fill=0.0), far).transform_shape("CT", "P000", list(SHAPE), header)
 
 

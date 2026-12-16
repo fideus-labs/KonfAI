@@ -354,7 +354,7 @@ class SSIM(MaskedLoss):
     def _check_extent(x: torch.Tensor) -> None:
         if any(size < SSIM.window for size in x.shape[1:]):
             raise MeasureError(
-                f"SSIM needs every spatial extent to be at least its {SSIM.window}-voxel window.",
+                f"SSIM needs every spatial extent to be at least its {SSIM.window}-pixel window.",
                 f"Got a {tuple(x.shape[1:])} volume.",
             )
 
@@ -432,7 +432,7 @@ class SSIM(MaskedLoss):
 
     def _finish(self, total: float, count: int) -> float:
         if count == 0:
-            raise MeasureError(f"SSIM needs every spatial extent to be at least its {SSIM.window}-voxel window.")
+            raise MeasureError(f"SSIM needs every spatial extent to be at least its {SSIM.window}-pixel window.")
         return total / count
 
 
@@ -706,7 +706,7 @@ class LNCC(Criterion):
     def __init__(self, kernel: int = 9) -> None:
         super().__init__()
         if kernel < 1 or kernel % 2 == 0:
-            raise MeasureError(f"LNCC takes an odd kernel, got {kernel}.", "A window centred on its voxel: 5, 7, 9...")
+            raise MeasureError(f"LNCC takes an odd kernel, got {kernel}.", "A window centered on its pixel: 5, 7, 9...")
         self.kernel = int(kernel)
         self.halo = self.kernel // 2
 

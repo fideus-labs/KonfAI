@@ -251,6 +251,22 @@ def test_an_over_budget_reading_still_shrinks_while_old_regions_are_queued() -> 
     assert growth.after(2000, rows=8) == 8, "a stale height only prevents growth, not a needed shrink"
 
 
+def test_the_regions_stop_doubling_below_a_cap_off_the_ladder() -> None:
+    """Under a cap of 300 from 64 the height stops at 256: 300 is not 64 x 2^n, and halving it would give 150."""
+    growth = budget_module.RegionGrowth(rows=64, cap=300, budget_bytes=1000.0)
+    assert [growth.after(1) for _ in range(3)] == [128, 256, 256]
+    assert growth.after(2000) == 128
+    assert budget_module.RegionGrowth(rows=64, cap=256, budget_bytes=1000.0).after(1) == 128, "a dyadic cap"
+
+
+def test_a_reading_of_an_older_height_never_grows_the_current_one() -> None:
+    """Settled at 64 rows, a 32-row region still in flight reads low: it says nothing of what 64 rows cost."""
+    growth = budget_module.RegionGrowth(rows=32, cap=512, budget_bytes=300.0, settle=2)
+    assert [growth.after(10, rows=32) for _ in range(2)] == [32, 64]
+    assert [growth.after(150, rows=64) for _ in range(2)] == [64, 64]
+    assert growth.after(10, rows=32) == 64
+
+
 @pytest.fixture
 def two_core_rank(monkeypatch: pytest.MonkeyPatch) -> None:
     """A rank that owns two cores, so the sweep queues a read-ahead: the price, and the text of the

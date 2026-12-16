@@ -525,11 +525,11 @@ class Transformer(DistributedObject):
             key = key_of(transform)
             if key in probed:
                 continue
-            probed.add(key)
             destination, group = save_destination(transform, manager.dataset, manager.group_dest)
             failure = self._probe_destination(destination, group, [channels, *spatial], dtype, attributes)
             if failure is not None:
-                return failure
+                return failure  # not marked probed: every case writing there meets the same refusal
+            probed.add(key)
         return None
 
     @staticmethod
@@ -785,7 +785,7 @@ class Transformer(DistributedObject):
     #: interpolates through per-voxel coordinates, is told: its values differ from a taller-slab run.
     _SUB_CAP_NOTE = (
         "the landing is swept in more than one block, and a stage of the chain interpolates"
-        " through per-voxel coordinates (a resample whose map does not factorise, a free"
+        " through per-pixel coordinates (a resample whose map does not factorize, a free"
         " rotation): the streamed values then differ from an undecomposed run by ~1e-5 of the"
         " data's range"
     )

@@ -103,6 +103,14 @@ def test_expand_refuses_a_pattern_that_cannot_separate_its_entries() -> None:
         Expand(pattern="{name}_{nope}")
 
 
+@pytest.mark.parametrize("a", [0xD800, 0x110000])
+def test_expand_refuses_an_entry_its_pattern_cannot_name(a: int) -> None:
+    """A copy the constructor's two samples did not reach: a `{a:c}` on a surrogate or past the last character."""
+    expand = Expand(nb=2, pattern="{name}_{a:c}")
+    with pytest.raises(TransformError, match=f"copy {a} of case 'case_7'"):
+        expand.entry("case_7", a)
+
+
 def test_expand_refuses_a_cardinality_below_one() -> None:
     with pytest.raises(TransformError, match="at least one"):
         Expand(nb=0)

@@ -177,7 +177,7 @@ def test_crop_source_refusals(tmp_path: Path) -> None:
         missing.transform_shape("CT", "P000", [40, 36, 30], Attribute(attribute))
     empty = Crop(source="total", labels=[42])
     empty.set_datasets([dataset])
-    with pytest.raises(TransformError, match=r"no voxel holding one of the labels \[42\]\.\n.*empty: fill"):
+    with pytest.raises(TransformError, match=r"no pixel holding one of the labels \[42\]\.\n.*empty: fill"):
         empty.transform_shape("CT", "P000", [40, 36, 30], Attribute(attribute))
 
 

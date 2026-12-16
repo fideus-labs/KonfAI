@@ -142,3 +142,10 @@ def test_a_fold_over_a_case_s_channels_leaves_one_channel(
     attribute["Direction"] = np.eye(3).reshape(-1)
     folded = fold("case", torch.ones(shape, dtype=torch.uint8), attribute).shape
     assert folded == (shape[1:] if stacked else (1, *shape[1:]))
+
+
+def test_merge_labels_refuses_fewer_counts_than_label_maps() -> None:
+    """Three label maps and one count: the third model's offset cannot be known."""
+    tensor = torch.tensor([[0], [0], [2]], dtype=torch.long)
+    with pytest.raises(TransformError, match=r"1 model counts in .* for 3 label maps"):
+        MergeLabels()("case", tensor, _attr([3]))

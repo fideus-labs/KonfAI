@@ -96,8 +96,18 @@ class Noise(PlacedDraw):
         alphas_bar = alphas_bar_sqrt**2
         alphas = alphas_bar[1:] / alphas_bar[:-1]
         alphas = torch.cat([alphas_bar[0:1], alphas])
-        betas = 1 - alphas
-        return betas
+        rescaled = 1 - alphas
+        # The rescale divides by the drop of the signal and by each step's signal: none, or one float32 rounds to 0,
+        # and it is 0 / 0.
+        if not bool(((betas >= 0) & (betas < 1)).all()) or not bool(torch.isfinite(rescaled).all()):
+            raise AugmentationError(
+                f"'Noise' was given a schedule of {betas.numel()} step(s) (betas from {float(betas[0])} to"
+                f" {float(betas[-1])}) that its zero-terminal-SNR rescale cannot hold: the signal must decrease"
+                " and stay above zero in float32.",
+                "Give noise_step >= 2 and betas in [0, 1) with beta_end above zero; a signal that vanishes in"
+                " float32 needs fewer steps or smaller betas.",
+            )
+        return rescaled
 
     def load(self, prob: float):
         # Every copy is drawn: the probability scales the noise step, not whether a copy gets one.

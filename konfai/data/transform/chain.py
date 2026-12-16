@@ -65,9 +65,9 @@ def resolve_operator(reduce: "Reduce") -> Reduction:
         )
     if not operator.voxel_local:
         raise ReductionError(
-            f"'{reduce.operator_classpath}' does not declare itself voxel-local, so it cannot be"
+            f"'{reduce.operator_classpath}' does not declare itself pixel-local, so it cannot be"
             " folded one region at a time.",
-            "Set voxel_local = True when every output voxel depends only on the same voxel of each"
+            "Set voxel_local = True when every output pixel depends only on the same pixel of each"
             " case; an operator reading across space cannot stream.",
         )
     return operator
@@ -204,7 +204,15 @@ class Expand(Transform):
 
     def entry(self, name: str, a: int) -> str:
         """The entry name copy ``a`` of case ``name`` writes under."""
-        return self.pattern.format(name=name, a=a)
+        try:
+            entry = self.pattern.format(name=name, a=a)
+            entry.encode()  # a `{a:c}` on a surrogate formats a name no path can carry
+        except (KeyError, IndexError, ValueError, OverflowError) as error:
+            raise TransformError(
+                f"'Expand' cannot name copy {a} of case '{name}' with its pattern '{self.pattern}': {error}.",
+                "The pattern is a str.format template over {name} and {a}, e.g. pattern: '{name}_r{a:02d}'.",
+            ) from error
+        return entry
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         # A cardinality marker, not a per-case stage: the dispatcher splices the copy's own draw at

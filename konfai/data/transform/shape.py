@@ -317,7 +317,7 @@ class Crop(TransformInverse):
         shape: Annotated[
             list[int] | None,
             Range(0, 4096),
-            "The volume's centre, cropped and padded to exactly this many voxels per axis in array order (an axis at 0"
+            "The volume's center, cropped and padded to exactly this many pixels per axis in array order (an axis at 0"
             " kept whole); None crops to a foreground instead.",
         ] = None,
         points: str | None = None,
@@ -327,12 +327,12 @@ class Crop(TransformInverse):
         if points is not None and shape is None:
             raise TransformError(
                 f"'Crop' was given points: '{points}' and no shape.",
-                "The window around the prompts is shape voxels per axis: give its shape.",
+                "The window around the prompts is shape pixels per axis: give its shape.",
             )
         if shape is not None and (source is not None or labels is not None or nonzero or handed or margin_mm):
             raise TransformError(
                 f"'Crop' was given shape: {shape} and a foreground to find its box in.",
-                "A shape crops the volume's centre: give it without source, labels, nonzero, handed or margin_mm.",
+                "A shape crops the volume's center: give it without source, labels, nonzero, handed or margin_mm.",
             )
         if empty not in ("refuse", "fill") or (empty == "fill" and fill is None):
             raise TransformError(
@@ -508,7 +508,7 @@ class Crop(TransformInverse):
             if wanted > 0 and (start >= extent or start + wanted <= 0):
                 raise TransformError(
                     f"The window of {self.shape} around the last prompt of case '{name}', at {centre(*last).tolist()},"
-                    f" holds no voxel of the volume of {shape}.",
+                    f" holds no pixel of the volume of {shape}.",
                     "Give the prompts on the image.",
                 )
             rows.append([start, extent - (start + wanted) if wanted > 0 else 0])
@@ -586,11 +586,11 @@ class Crop(TransformInverse):
         if self.empty == "fill":
             return
         if self.labels is not None:
-            what = f"no voxel holding one of the labels {self.labels}"
+            what = f"no pixel holding one of the labels {self.labels}"
         elif self.nonzero or self.source is not None:
-            what = "no voxel other than 0"
+            what = "no pixel other than 0"
         else:
-            what = "every voxel is at or under its 5th percentile"
+            what = "every pixel is at or under its 5th percentile"
         raise TransformError(
             f"'Crop' found no foreground in {where}: {what}.",
             "There is nothing to crop to: give the Crop empty: fill to write its fill everywhere, drop it for this"

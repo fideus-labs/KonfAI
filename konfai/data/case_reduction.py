@@ -262,7 +262,7 @@ def check_post_stages(post: list[Transform], output: str) -> None:
                 f"stage {index} '{name}' follows the Reduce into '{output}' and declares {kind.name},"
                 " which reads across space: applied one region at a time it would seam at every"
                 " region boundary.",
-                f"Only voxel-local stages can follow a reduction. End this chain, and put '{name}' in a"
+                f"Only pixel-local stages can follow a reduction. End this chain, and put '{name}' in a"
                 f" second chain that reads '{output}' back.",
             )
         unseeded = sorted(locality.stat_keys - set(SEEDED_KEYS))
@@ -389,7 +389,12 @@ class CaseReduction:
         if not plan.stat_pass or not self._budget_bytes or self._budget_bytes <= 0:
             return False
         regions = budget_share("regions", self._budget_bytes)
-        return regions is not None and self._folded_output_bytes(plan) <= regions * _KEPT_FOLDS_SHARE_OF_REGIONS
+        if regions is None:
+            return False
+        folds = self._folded_output_bytes(plan)
+        # Beside one row at least: the regions are sized against what the folds leave, and a plan whose
+        # one row does not fit that remainder would hold more than the regions' share.
+        return folds <= regions * _KEPT_FOLDS_SHARE_OF_REGIONS and self._priced_peak(plan, 1) <= regions - folds
 
     # ---------------------------------------------------------------- planning
 

@@ -291,3 +291,66 @@ class TestSourceWindow:
                 assert part.start <= need_low and need_high < part.stop, (
                     f"{label}: axis {array_axis} needs [{need_low}, {need_high}] outside {part}"
                 )
+
+
+def test_an_outside_fill_does_not_depend_on_whether_the_region_holds_an_inside_sample() -> None:
+    """An int64 fill above 2**24 lands exact whether the region falls wholly outside or only in part:
+    no route fills through float32."""
+    from konfai.data.sampling import gather_separable
+
+    source, fill = torch.tensor([[[5, 6], [7, 8]]], dtype=torch.int64), 16_777_217.0
+    outside = torch.full((2, 2, 2), 100.0, dtype=torch.float64)
+    mixed = outside.clone()
+    mixed[0, 0] = 0.0
+    for mode, itk_blend in (("nearest", False), ("linear", False), ("linear", True), ("cubic", False)):
+        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).eq(16_777_217).all()
+        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1] == 16_777_217
+    for mode in ("nearest", "linear", "cubic"):
+        far = [torch.tensor([100.0, 101.0])] * 2
+        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).eq(16_777_217).all()
+        near = [torch.tensor([0.0, 101.0])] * 2
+        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1] == 16_777_217
+
+
+def test_a_fill_past_float16_s_range_is_inf_on_every_route() -> None:
+    """A float16 payload takes a fill of 1e6 as ITK's cast does, inf, whether the region falls wholly outside or
+    only in part: no route raises the overflow error torch's masked_fill would."""
+    from konfai.data.sampling import gather_separable
+
+    source, fill = torch.tensor([[[5, 6], [7, 8]]], dtype=torch.float16), 1e6
+    outside = torch.full((2, 2, 2), 100.0, dtype=torch.float64)
+    mixed = outside.clone()
+    mixed[0, 0] = 0.0
+    for mode, itk_blend in (("nearest", False), ("linear", False), ("linear", True), ("cubic", False)):
+        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).isinf().all()
+        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1].isinf()
+    for mode in ("nearest", "linear", "cubic"):
+        far = [torch.tensor([100.0, 101.0])] * 2
+        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).isinf().all()
+        near = [torch.tensor([0.0, 101.0])] * 2
+        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1].isinf()
+
+
+def test_a_spline_reach_covers_a_point_the_evaluator_reads_just_below_the_valid_end() -> None:
+    """A point one ulp past the valid end (3 on five nodes) is evaluated just below it, from node 1 on:
+    the reach must count that node's value."""
+    from konfai.data.geometry import DisplacementStage, WorldBox
+    from konfai.data.sampling import _displacement_at, _spline_reach
+
+    values = np.zeros((2, 5, 5))
+    values[0, :, 1] = 1e50  # the one value the point reads, with a weight of ~1e-47
+    stage = DisplacementStage(Grid.identity([5, 5]), values, 3)
+    point = np.array([np.nextafter(3.0, 4.0), 2.0])
+    landing = point + _displacement_at(stage, torch.tensor([point]), torch.device("cpu"))[0].numpy()
+    reach = _spline_reach(stage, WorldBox(point, point))
+    assert landing[0] > 1000 and np.all(reach.low_xyz <= landing) and np.all(landing <= reach.high_xyz)
+
+
+def test_a_cubic_axis_of_three_nodes_is_bounded_by_its_range() -> None:
+    """Four taps never fit three nodes: the stage displaces nothing, and its range bounds it."""
+    from konfai.data.geometry import DisplacementStage, WorldBox
+    from konfai.data.sampling import _spline_reach
+
+    stage = DisplacementStage(Grid.identity([3, 3]), np.full((2, 3, 3), 0.5), 3)
+    reach = _spline_reach(stage, WorldBox(np.array([1.0, 1.0]), np.array([1.0, 1.0])))
+    assert np.array_equal(reach.low_xyz, [1.0, 1.0]) and np.array_equal(reach.high_xyz, [1.5, 1.5])

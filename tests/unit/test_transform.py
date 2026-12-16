@@ -64,21 +64,13 @@ from konfai.utils.errors import TransformError
 # --------------------------------------------------------------------------------------
 
 
-def test_onehot_inverse_argmaxes_the_class_axis_batched_and_unbatched() -> None:
-    # The inverse must argmax the axis sized num_classes (the channel axis), never a batch or spatial
-    # axis. The predictor feeds a per-sample [num_classes, *spatial] (output[i]); a batched
-    # [B, num_classes, *spatial] must work too.
+def test_onehot_inverse_argmaxes_the_channel_axis() -> None:
+    """The class axis is the channel axis of the [C, *spatial] case: a first extent other than num_classes
+    never moves it onto a spatial axis whose extent happens to be num_classes."""
     one_hot = OneHot(num_classes=4)
-
-    unbatched = torch.randn(4, 5, 6, 7)  # [num_classes, *spatial]
-    decoded = one_hot.inverse("seg", unbatched, Attribute())
-    assert tuple(decoded.shape) == (1, 5, 6, 7)
-    assert torch.equal(decoded, unbatched.argmax(0).unsqueeze(0))
-
-    batched = torch.randn(2, 4, 5, 6, 7)  # [B, num_classes, *spatial]
-    decoded_b = one_hot.inverse("seg", batched, Attribute())
-    assert tuple(decoded_b.shape) == (2, 1, 5, 6, 7)
-    assert torch.equal(decoded_b, batched.argmax(1).unsqueeze(1))
+    for case in (torch.randn(4, 5, 6, 7), torch.randn(3, 4, 6, 7)):
+        decoded = one_hot.inverse("seg", case, Attribute())
+        assert torch.equal(decoded, case.argmax(0).unsqueeze(0))
 
 
 def test_onehot_refuses_a_label_map_of_several_channels() -> None:
@@ -1821,6 +1813,20 @@ def test_normalize_inverse_maps_back_only_the_channels_it_rescaled() -> None:
     assert torch.equal(back, case)
 
 
+def test_normalize_maps_a_channel_named_twice_once() -> None:
+    """``[1, -1]`` names channel 1 twice on a two-channel case: it is rescaled once, and mapped back once."""
+    import torch
+    from konfai.data.transform import Normalize
+    from konfai.utils.dataset import Attribute
+
+    case = torch.tensor([[100.0, 200.0], [4.0, 5.0]])
+    attribute = Attribute()
+    stage = Normalize(channels=[1, -1], min_value=0, max_value=1)
+    normalized = stage("CASE", case, attribute)
+    assert torch.equal(normalized, torch.tensor([[100.0, 200.0], [0.0, 1.0]]))
+    assert torch.equal(stage.inverse("CASE", normalized, attribute), case)
+
+
 @pytest.mark.parametrize("stage", [Flip(), Permute()], ids=["flip", "permute"])
 def test_the_three_axis_default_is_refused_by_name_on_a_2d_case(stage) -> None:
     """``Flip()`` and ``Permute()`` name three axes by default: a 2-D case fell on torch's error."""
@@ -1868,6 +1874,27 @@ def test_keep_largest_component_keeps_scipys_largest_label_whatever_the_slabs(
     monkeypatch.setattr("konfai.utils.ITK.sitk", None)
     with pytest.raises(TransformError, match=r"konfai\[itk\]"):
         KeepLargestComponent()("case", torch.from_numpy(pair), Attribute())
+
+
+def test_keep_largest_component_numbers_a_slab_in_itks_uint32() -> None:
+    # Beside the boolean answer, one slab's numbers in ITK's uint32 and a mask of them: int64 numbers, or a widened
+    # copy of them to count or index with, were 10 bytes a voxel.
+    pytest.importorskip("SimpleITK")
+    import tracemalloc
+
+    from konfai.data.transform.labels import largest_component
+
+    foreground = np.zeros((32, 64, 64), dtype=bool)
+    foreground[4:28, 8:56, 8:56] = True
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        largest_component(foreground, 64)
+        held = tracemalloc.get_traced_memory()[1] - before
+    finally:
+        tracemalloc.stop()
+    assert held <= 6.5 * foreground.size
 
 
 @pytest.mark.parametrize("rows", [1, 4, 64])

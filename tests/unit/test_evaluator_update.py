@@ -327,7 +327,7 @@ class TestGeometryMismatch:
         assert 0.0 <= result["DVF:MASK:JacobianFolding"] <= 1.0
 
         other = _headed(_batch("CASE_1", DVF=field, MASK=mask[..., :5]), DVF=_header(), MASK=_header())
-        with pytest.raises(EvaluatorError, match="not on one voxel grid"):
+        with pytest.raises(EvaluatorError, match="not on one pixel grid"):
             _stored_as(_evaluator({"DVF": {"MASK": {JacobianFolding(): None}}})).update(other, Statistics(None))
 
     @pytest.mark.parametrize(
@@ -580,6 +580,79 @@ def test_a_resumed_run_reuses_the_cases_scored_with_the_same_metrics(tmp_path: P
     report = json.loads(statistics.filename.read_text())
     assert report["case"]["PRED:SEG:MAE"] == {"CASE_0": 0.5, "CASE_1": 0.0}
     assert report["case"]["PRED:SEG:Dice:1"] == {"CASE_0": 0.25, "CASE_1": 1.0}
+
+
+def test_a_resume_reuses_rows_only_under_the_config_that_scored_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows scored with other labels, or another subset, carry the same metric keys: only the config archived
+    beside them says which run they belong to, and another one is a new run."""
+    config = tmp_path / "Evaluation.yml"
+    config.write_text("Evaluator:\n  metrics:\n    PRED:\n      SEG:\n        Dice:\n          labels: [1]\n")
+    monkeypatch.setattr("konfai.evaluator.config_file", lambda: config)
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path / "run"
+    evaluator.metric_path.mkdir()
+
+    assert not evaluator._scored_by_this_config(), "no archive: nothing says which config scored the rows"
+    (evaluator.metric_path / config.name).write_text(config.read_text())
+    assert evaluator._scored_by_this_config()
+    config.write_text(config.read_text().replace("[1]", "[2]"))
+    assert not evaluator._scored_by_this_config()
+
+
+def test_a_resume_refuses_a_chain_whose_stages_were_reordered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mapping of stages runs in the order it is written: the same stages reordered score other rows."""
+    config = tmp_path / "Evaluation.yml"
+    config.write_text("Evaluator:\n  transforms:\n    Clip: {}\n    Normalize: {}\n")
+    monkeypatch.setattr("konfai.evaluator.config_file", lambda: config)
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path / "run"
+    evaluator.metric_path.mkdir()
+    (evaluator.metric_path / config.name).write_text(config.read_text())
+
+    assert evaluator._scored_by_this_config()
+    config.write_text("Evaluator:\n  transforms:\n    Normalize: {}\n    Clip: {}\n")
+    assert not evaluator._scored_by_this_config()
+
+
+def test_a_resume_sees_an_included_block_that_changed_since_the_rows_were_scored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The archived config is a snapshot with its included block in place: read back at resume, a copy that kept
+    the ``!include`` would take the included file as it is now and call another run's rows this one's."""
+    from konfai.utils.config import snapshot
+
+    config, metrics = tmp_path / "Evaluation.yml", tmp_path / "metrics.yml"
+    metrics.write_text("PRED:\n  SEG:\n    Dice:\n      labels: [1]\n")
+    config.write_text("Evaluator:\n  metrics: !include metrics.yml\n")
+    monkeypatch.setattr("konfai.evaluator.config_file", lambda: config)
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path / "run"
+    evaluator.metric_path.mkdir()
+    snapshot(config, evaluator.metric_path / config.name)
+
+    assert evaluator._scored_by_this_config()
+    metrics.write_text(metrics.read_text().replace("[1]", "[2]"))
+    assert not evaluator._scored_by_this_config()
+
+
+def test_an_earlier_run_of_a_yaml_config_is_seen(tmp_path: Path) -> None:
+    """A run's config copy is how setup knows a run happened there; ``Evaluation.yaml`` is one too."""
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path
+    (tmp_path / "Evaluation.log").write_text("")
+    assert not evaluator._holds_a_run(), "the rank-0 log alone is no run"
+    (tmp_path / "Evaluation.yaml").write_text("Evaluator: {}\n")
+    assert evaluator._holds_a_run()
+
+
+def test_case_rows_with_no_archive_are_a_run_to_clear(tmp_path: Path) -> None:
+    """Rows left with no config beside them cannot be told this run's: setup clears them instead of resuming."""
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path
+    (tmp_path / "Metric_TRAIN.cases.0.jsonl").write_text("")
+    assert evaluator._holds_a_run()
 
 
 def test_a_case_set_aside_mid_stream_is_scored_neither_in_part_nor_after(tmp_path: Path) -> None:

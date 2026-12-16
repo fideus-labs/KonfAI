@@ -49,7 +49,7 @@ def _check_patch_transform_locality(transform: Transform, group_src: str, group_
     reasons = {
         LocalityKind.SLAB: (f"'{name}' needs the output's slabs in order, which only the whole-volume write hands it."),
         LocalityKind.HALO: (
-            f"'{name}' reads a neighbourhood around each voxel, so run per-patch it would see no data"
+            f"'{name}' reads a neighborhood around each pixel, so run per-patch it would see no data"
             " beyond the patch border and corrupt every patch edge. Running it per-patch is not"
             " supported yet."
         ),
