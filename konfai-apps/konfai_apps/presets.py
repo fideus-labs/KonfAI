@@ -76,7 +76,7 @@ def read_presets(entries: Any, source: str) -> dict[str, Preset]:
     """The presets of an ``app.json``'s ``"presets"`` (or of a user's presets file), checked for their shape.
 
     Each is ``{"description": str, "set": [NAME=VALUE, ...]}``, and ``"tiles": false`` for one that never runs in
-    tiles. Any other key is its publisher's, for what else reads the ``app.json`` (a catalogue, a benchmark): it is
+    tiles. Any other key is its publisher's, for what else reads the ``app.json`` (a catalog, a benchmark): it is
     not read here, and a preset runs by its ``set`` alone.
     Whether the overrides resolve against the app's config is checked when the preset is used.
     """
