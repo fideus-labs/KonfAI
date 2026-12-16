@@ -721,7 +721,6 @@ class OneHot(TransformInverse):
         return result.squeeze(0)
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        # Argmax the class axis (the one sized num_classes) and re-insert it, restoring a
-        # [.., 1, *spatial] label map. A batched [B, num_classes, *spatial] is handled too.
-        class_dim = 0 if tensor.shape[0] == self.num_classes else 1
-        return torch.argmax(tensor, dim=class_dim).unsqueeze(class_dim)
+        # Argmax the class axis, the channel axis of the [num_classes, *spatial] case, and keep it at 1:
+        # guessing a batch axis from an extent that can equal num_classes would argmax the batch.
+        return torch.argmax(tensor, dim=0).unsqueeze(0)

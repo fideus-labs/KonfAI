@@ -64,21 +64,13 @@ from konfai.utils.errors import TransformError
 # --------------------------------------------------------------------------------------
 
 
-def test_onehot_inverse_argmaxes_the_class_axis_batched_and_unbatched() -> None:
-    # The inverse must argmax the axis sized num_classes (the channel axis), never a batch or spatial
-    # axis. The predictor feeds a per-sample [num_classes, *spatial] (output[i]); a batched
-    # [B, num_classes, *spatial] must work too.
+def test_onehot_inverse_argmaxes_the_channel_axis() -> None:
+    """The class axis is the channel axis of the [C, *spatial] case: a first extent other than num_classes
+    never moves it onto a spatial axis whose extent happens to be num_classes."""
     one_hot = OneHot(num_classes=4)
-
-    unbatched = torch.randn(4, 5, 6, 7)  # [num_classes, *spatial]
-    decoded = one_hot.inverse("seg", unbatched, Attribute())
-    assert tuple(decoded.shape) == (1, 5, 6, 7)
-    assert torch.equal(decoded, unbatched.argmax(0).unsqueeze(0))
-
-    batched = torch.randn(2, 4, 5, 6, 7)  # [B, num_classes, *spatial]
-    decoded_b = one_hot.inverse("seg", batched, Attribute())
-    assert tuple(decoded_b.shape) == (2, 1, 5, 6, 7)
-    assert torch.equal(decoded_b, batched.argmax(1).unsqueeze(1))
+    for case in (torch.randn(4, 5, 6, 7), torch.randn(3, 4, 6, 7)):
+        decoded = one_hot.inverse("seg", case, Attribute())
+        assert torch.equal(decoded, case.argmax(0).unsqueeze(0))
 
 
 def test_onehot_refuses_a_label_map_of_several_channels() -> None:
