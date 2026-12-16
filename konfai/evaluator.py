@@ -38,7 +38,7 @@ from konfai.network.network import build_configured_criterions
 from konfai.network.network.measure import CriterionResult, call_criterion, criterion_keys
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import SweepClock
-from konfai.utils.config import apply_config, config, strict_config
+from konfai.utils.config import _record_tree, apply_config, config, strict_config
 from konfai.utils.dataset import Attribute, Dataset, DataStream, is_an_image, refuse_shared_single_file
 from konfai.utils.errors import ConfigError, EvaluatorError, KonfAIWarning
 from konfai.utils.ome_zarr import bound_chunk_cache
@@ -390,10 +390,13 @@ class Evaluator(DistributedObject):
             (Dataset(filename, file_format) for filename, _, file_format in map(split_path_spec, maps)),
             EvaluatorError,
         )
-        # An interrupted run (case rows on disk, no aggregate) resumes without a prompt; a completed
-        # run keeps the overwrite confirmation; --overwrite clears everything, case rows included.
-        resumable = os.environ.get("KONFAI_OVERWRITE") != "True" and self._is_resumable()
-        if not resumable and self.metric_path.exists() and len(list(self.metric_path.rglob("*.yml"))):
+        # An interrupted run (case rows on disk, no aggregate) of this very config resumes without a
+        # prompt; a completed run, or one another config scored (other metrics, labels, cases), keeps the
+        # overwrite confirmation; --overwrite clears everything, case rows included.
+        resumable = (
+            os.environ.get("KONFAI_OVERWRITE") != "True" and self._is_resumable() and self._scored_by_this_config()
+        )
+        if not resumable and self._holds_a_run():
             confirm_overwrite_or_raise(self.metric_path, "metric", EvaluatorError)
             if self.metric_path.exists():
                 # The directory holds the rank-0 log already open: clear around it, not rmtree.
@@ -429,6 +432,17 @@ class Evaluator(DistributedObject):
             for name, values in Statistics.load_incremental(self._incremental_case_files(statistics)).items()
             if keys <= values.keys() and all(any(key == k or key.startswith(f"{k}:") for k in keys) for key in values)
         }
+
+    def _holds_a_run(self) -> bool:
+        """Whether an earlier run left its config copy, ``.yml`` or ``.yaml``, under the metric directory."""
+        return self.metric_path.exists() and any(
+            path.suffix in (".yml", ".yaml") for path in self.metric_path.rglob("*")
+        )
+
+    def _scored_by_this_config(self) -> bool:
+        """Whether the config the case rows were scored with, archived beside them, is this run's."""
+        archived, base = self.metric_path / config_file().name, config_file().resolve().parent
+        return archived.exists() and _record_tree(archived, base)[0] == _record_tree(config_file(), base)[0]
 
     def _is_resumable(self) -> bool:
         """Whether an interrupted run left case rows without their aggregate for some split."""

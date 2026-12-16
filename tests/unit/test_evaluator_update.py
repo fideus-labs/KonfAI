@@ -582,6 +582,35 @@ def test_a_resumed_run_reuses_the_cases_scored_with_the_same_metrics(tmp_path: P
     assert report["case"]["PRED:SEG:Dice:1"] == {"CASE_0": 0.25, "CASE_1": 1.0}
 
 
+def test_a_resume_reuses_rows_only_under_the_config_that_scored_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows scored with other labels, or another subset, carry the same metric keys: only the config archived
+    beside them says which run they belong to, and another one is a new run."""
+    config = tmp_path / "Evaluation.yml"
+    config.write_text("Evaluator:\n  metrics:\n    PRED:\n      SEG:\n        Dice:\n          labels: [1]\n")
+    monkeypatch.setattr("konfai.evaluator.config_file", lambda: config)
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path / "run"
+    evaluator.metric_path.mkdir()
+
+    assert not evaluator._scored_by_this_config(), "no archive: nothing says which config scored the rows"
+    (evaluator.metric_path / config.name).write_text(config.read_text())
+    assert evaluator._scored_by_this_config()
+    config.write_text(config.read_text().replace("[1]", "[2]"))
+    assert not evaluator._scored_by_this_config()
+
+
+def test_an_earlier_run_of_a_yaml_config_is_seen(tmp_path: Path) -> None:
+    """A run's config copy is how setup knows a run happened there; ``Evaluation.yaml`` is one too."""
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path
+    (tmp_path / "Evaluation.log").write_text("")
+    assert not evaluator._holds_a_run(), "the rank-0 log alone is no run"
+    (tmp_path / "Evaluation.yaml").write_text("Evaluator: {}\n")
+    assert evaluator._holds_a_run()
+
+
 def test_a_case_set_aside_mid_stream_is_scored_neither_in_part_nor_after(tmp_path: Path) -> None:
     """A chunk of CASE_1 the loader cannot read: its patches read before it are dropped, the ones read
     after it are skipped, and the report lists it beside the other cases' values."""
