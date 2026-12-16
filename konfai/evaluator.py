@@ -431,9 +431,10 @@ class Evaluator(DistributedObject):
         }
 
     def _holds_a_run(self) -> bool:
-        """Whether an earlier run left its config copy, ``.yml`` or ``.yaml``, under the metric directory."""
+        """Whether an earlier run left its config copy, ``.yml`` or ``.yaml``, or case rows under the metric
+        directory: rows with no archive beside them name no config, so they are cleared, never resumed."""
         return self.metric_path.exists() and any(
-            path.suffix in (".yml", ".yaml") for path in self.metric_path.rglob("*")
+            path.suffix in (".yml", ".yaml") or path.name.endswith(".jsonl") for path in self.metric_path.rglob("*")
         )
 
     def _scored_by_this_config(self) -> bool:

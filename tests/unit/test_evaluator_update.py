@@ -632,6 +632,14 @@ def test_an_earlier_run_of_a_yaml_config_is_seen(tmp_path: Path) -> None:
     assert evaluator._holds_a_run()
 
 
+def test_case_rows_with_no_archive_are_a_run_to_clear(tmp_path: Path) -> None:
+    """Rows left with no config beside them cannot be told this run's: setup clears them instead of resuming."""
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path
+    (tmp_path / "Metric_TRAIN.cases.0.jsonl").write_text("")
+    assert evaluator._holds_a_run()
+
+
 def test_a_case_set_aside_mid_stream_is_scored_neither_in_part_nor_after(tmp_path: Path) -> None:
     """A chunk of CASE_1 the loader cannot read: its patches read before it are dropped, the ones read
     after it are skipped, and the report lists it beside the other cases' values."""
