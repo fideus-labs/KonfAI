@@ -560,6 +560,23 @@ def test_translate_is_int_rounds_to_whole_voxels():
     assert not torch.allclose(column, torch.full((3,), 5.3), atol=1e-6)
 
 
+def test_translate_leaves_a_singleton_axis_unshifted():
+    """A one-voxel axis reads its voxel whatever the shift: the normalised shift is 0 there, not 0 / 0."""
+    aug = Translate(t_min=0.0, t_max=0.0)
+    aug._state_init(0, [[1, 6, 10]], [Attribute()])
+    matrix = aug._grid_matrix(0, 0, [1, 6, 10])
+    assert torch.isfinite(matrix).all() and matrix[0, 2, 3] == 0
+    case = torch.rand(1, 1, 6, 10)
+    assert torch.allclose(aug._compute("CASE", 0, 0, case), case, atol=1e-6)
+
+
+@pytest.mark.parametrize(("steps", "beta_start", "beta_end"), [(4, 0.0, 0.0), (1, 1e-4, 0.02)])
+def test_noise_refuses_a_schedule_whose_signal_does_not_decrease(steps, beta_start, beta_end):
+    """The zero-terminal-SNR rescale divides by the drop of the signal over the schedule: none, and it is 0 / 0."""
+    with pytest.raises(AugmentationError, match="does not decrease"):
+        Noise(n_std=1.0, noise_step=steps, beta_start=beta_start, beta_end=beta_end)
+
+
 # --------------------------------------------------------------------------------------
 # SimpleITK-backed augmentations (Elastix / PlacedMask)
 # --------------------------------------------------------------------------------------

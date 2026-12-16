@@ -91,6 +91,12 @@ class Noise(PlacedDraw):
         alphas_bar_sqrt = alphas_bar.sqrt()
         alphas_bar_sqrt_0 = alphas_bar_sqrt[0].clone()
         alphas_bar_sqrt_t = alphas_bar_sqrt[-1].clone()
+        if not bool(torch.isfinite(alphas_bar_sqrt).all()) or not bool(alphas_bar_sqrt_0 > alphas_bar_sqrt_t):
+            raise AugmentationError(
+                f"'Noise' was given a schedule of {betas.numel()} step(s) whose signal does not decrease"
+                f" (betas from {float(betas[0])} to {float(betas[-1])}): its rescale would divide by zero.",
+                "Give noise_step >= 2 and betas in (0, 1) with beta_end above zero.",
+            )
         alphas_bar_sqrt -= alphas_bar_sqrt_t
         alphas_bar_sqrt *= alphas_bar_sqrt_0 / (alphas_bar_sqrt_0 - alphas_bar_sqrt_t)
         alphas_bar = alphas_bar_sqrt**2
