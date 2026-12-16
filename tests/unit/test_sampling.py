@@ -312,6 +312,25 @@ def test_an_outside_fill_does_not_depend_on_whether_the_region_holds_an_inside_s
         assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1] == 16_777_217
 
 
+def test_a_fill_past_float16_s_range_is_inf_on_every_route() -> None:
+    """A float16 payload takes a fill of 1e6 as ITK's cast does, inf, whether the region falls wholly outside or
+    only in part: no route raises the overflow error torch's masked_fill would."""
+    from konfai.data.sampling import gather_separable
+
+    source, fill = torch.tensor([[[5, 6], [7, 8]]], dtype=torch.float16), 1e6
+    outside = torch.full((2, 2, 2), 100.0, dtype=torch.float64)
+    mixed = outside.clone()
+    mixed[0, 0] = 0.0
+    for mode, itk_blend in (("nearest", False), ("linear", False), ("linear", True), ("cubic", False)):
+        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).isinf().all()
+        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1].isinf()
+    for mode in ("nearest", "linear", "cubic"):
+        far = [torch.tensor([100.0, 101.0])] * 2
+        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).isinf().all()
+        near = [torch.tensor([0.0, 101.0])] * 2
+        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1].isinf()
+
+
 def test_a_spline_reach_covers_a_point_the_evaluator_reads_just_below_the_valid_end() -> None:
     """A point one ulp past the valid end (3 on five nodes) is evaluated just below it, from node 1 on:
     the reach must count that node's value."""

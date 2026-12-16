@@ -193,8 +193,9 @@ def _where(condition: torch.Tensor, values: torch.Tensor, other: torch.Tensor) -
 def _masked_fill(values: torch.Tensor, mask: torch.Tensor, fill: float) -> torch.Tensor:
     """``values.masked_fill(mask, fill)`` in ``values``' own dtype, whatever it is. An integer payload
     takes the fill as ITK casts its default pixel value (-1 is 255 in a uint8 volume), and uint16,
-    uint32 and uint64 are filled through the signed view of the same bits."""
-    if values.is_floating_point() or values.dtype == torch.bool:
+    uint32 and uint64 are filled through the signed view of the same bits. A floating payload takes it the same
+    way: a fill past float16's range is inf there, as ITK's cast makes it, not an overflow error."""
+    if values.dtype == torch.bool:
         return values.masked_fill(mask, fill)
     value = torch.tensor(fill, dtype=torch.float64).to(values.dtype)
     signed = _SIGNED_VIEW.get(values.dtype)
