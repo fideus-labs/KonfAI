@@ -271,6 +271,12 @@ class MergeLabels(Transform):
                 "'number_of_channels_per_model' is missing from the attribute.",
             )
         number_of_channels = cache_attribute.pop_tensor("number_of_channels_per_model")
+        if len(number_of_channels) < tensor.shape[0]:
+            raise TransformError(
+                f"MergeLabels has {len(number_of_channels)} model counts in 'number_of_channels_per_model'"
+                f" for {tensor.shape[0]} label maps.",
+                "Each model of the 'combine: Concat' ensemble needs its own count.",
+            )
         result = tensor[0].clone()
         offset = int(number_of_channels[0]) - 1
         for i, t in enumerate(tensor[1:]):
