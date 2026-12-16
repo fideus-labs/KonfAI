@@ -438,9 +438,14 @@ class Evaluator(DistributedObject):
         )
 
     def _scored_by_this_config(self) -> bool:
-        """Whether the config the case rows were scored with, archived beside them, is this run's."""
+        """Whether the config the case rows were scored with, archived beside them, is this run's. Compared in key
+        order: a mapping of stages runs in the order it is written, so a reordered chain is another config."""
         archived, base = self.metric_path / config_file().name, config_file().resolve().parent
-        return archived.exists() and _record_tree(archived, base)[0] == _record_tree(config_file(), base)[0]
+
+        def ordered(path: Path) -> str:
+            return json.dumps(_record_tree(path, base)[0], default=str)
+
+        return archived.exists() and ordered(archived) == ordered(config_file())
 
     def _is_resumable(self) -> bool:
         """Whether an interrupted run left case rows without their aggregate for some split."""

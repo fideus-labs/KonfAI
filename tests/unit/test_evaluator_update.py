@@ -601,6 +601,21 @@ def test_a_resume_reuses_rows_only_under_the_config_that_scored_them(
     assert not evaluator._scored_by_this_config()
 
 
+def test_a_resume_refuses_a_chain_whose_stages_were_reordered(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mapping of stages runs in the order it is written: the same stages reordered score other rows."""
+    config = tmp_path / "Evaluation.yml"
+    config.write_text("Evaluator:\n  transforms:\n    Clip: {}\n    Normalize: {}\n")
+    monkeypatch.setattr("konfai.evaluator.config_file", lambda: config)
+    evaluator = _evaluator({"PRED": {"SEG": {MAE(): None}}})
+    evaluator.metric_path = tmp_path / "run"
+    evaluator.metric_path.mkdir()
+    (evaluator.metric_path / config.name).write_text(config.read_text())
+
+    assert evaluator._scored_by_this_config()
+    config.write_text("Evaluator:\n  transforms:\n    Normalize: {}\n    Clip: {}\n")
+    assert not evaluator._scored_by_this_config()
+
+
 def test_a_resume_sees_an_included_block_that_changed_since_the_rows_were_scored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
