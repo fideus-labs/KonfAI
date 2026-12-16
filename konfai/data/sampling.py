@@ -203,6 +203,12 @@ def _masked_fill(values: torch.Tensor, mask: torch.Tensor, fill: float) -> torch
     return values.view(signed).masked_fill(mask, value.view(signed).item()).view(values.dtype)
 
 
+def _filled(shape: list[int], fill: float, like: torch.Tensor) -> torch.Tensor:
+    """A tensor of ``shape`` holding ``fill`` in ``like``'s dtype and device, cast as :func:`_masked_fill` casts it."""
+    empty = torch.empty(shape, dtype=like.dtype, device=like.device)
+    return _masked_fill(empty, torch.ones((), dtype=torch.bool, device=like.device), fill)
+
+
 def _picked(values: torch.Tensor, index: tuple[slice | torch.Tensor, ...]) -> torch.Tensor:
     """``values[index]`` in ``values``' own dtype, whatever it is: CUDA has no index kernel for uint16, uint32 or
     uint64, which are read through the signed view of the same bits."""
@@ -578,8 +584,8 @@ def gather_separable(
     inside_axes = [(axis >= -0.5) & (axis < source_shape_zyx[array_axis] - 0.5) for array_axis, axis in enumerate(axes)]
     out_shape = [int(source.shape[0]), *extent_zyx]
     if not all(bool(mask.any()) for mask in inside_axes):
-        # Working dtype then cast, as the masked tail fills: a float32 detour quantizes a float64 fill.
-        return torch.full(out_shape, fill, device=device, dtype=sampling_dtype(source)).type(source.dtype)
+        # In the payload's own dtype, as the masked tail fills: a float32 detour rounds an int64 fill.
+        return _filled(out_shape, fill, source)
 
     def local(index: torch.Tensor, array_axis: int) -> torch.Tensor:
         return window_index(index, source_shape_zyx[array_axis], source_starts_zyx[array_axis], window_zyx[array_axis])
@@ -646,7 +652,7 @@ def gather_separable(
     mask = inside_axes[0]
     for array_axis in range(1, rank):
         mask = mask.unsqueeze(-1) & inside_axes[array_axis]
-    return _masked_fill(out, ~mask.unsqueeze(0), fill).type(source.dtype)
+    return _masked_fill(out.type(source.dtype), ~mask.unsqueeze(0), fill)
 
 
 #: Voxels the host takes ITK's route for at a time (:func:`gather`): a chunk's corners and values stay
@@ -710,9 +716,9 @@ def gather(
 
     out_shape = [int(source.shape[0]), *extent_zyx]
     if not bool(inside.any()):
-        # In the WORKING dtype then cast, exactly as the masked path fills: filling in float32 first
-        # quantizes a float64 fill.
-        return torch.full(out_shape, fill, device=device, dtype=sampling_dtype(source)).type(source.dtype)
+        # In the payload's own dtype, exactly as every masked path fills: a float32 detour rounds an
+        # int64 fill, so the value would depend on whether the region holds an inside sample.
+        return _filled(out_shape, fill, source)
 
     if itk_blend and mode == "linear":
         blended = _itk_cast(_itk_linear(source, coordinates_xyz, source_starts_zyx, source_shape_zyx))
@@ -736,7 +742,7 @@ def gather(
         picked = _picked(work.reshape(int(work.shape[0]), -1), (slice(None), flat.reshape(-1))).reshape(out_shape)
         if itk_blend:
             picked = _itk_cast(picked)
-        return _masked_fill(picked, ~inside.unsqueeze(0), fill).type(source.dtype)
+        return _masked_fill(picked, ~inside.unsqueeze(0), fill)
 
     if mode == "cubic":
         # Keys' four taps per axis, corner by corner over a flat index: grid_sample has no cubic in
@@ -760,7 +766,7 @@ def gather(
             gathered = work.reshape(int(work.shape[0]), -1)[:, flat.reshape(-1)].reshape(out_shape)
             out = out + gathered * weight.to(work.dtype).unsqueeze(0)
         out = _saturate_overshoot(out, source.dtype)
-        return out.masked_fill(~inside.unsqueeze(0), fill).type(source.dtype)
+        return _masked_fill(out.type(source.dtype), ~inside.unsqueeze(0), fill)
 
     # A BLEND goes through grid_sample, one fused kernel where the eight corners are eight gathers
     # over a flat index. `align_corners=False` IS ITK's domain and `padding_mode="border"` IS ITK's
@@ -788,7 +794,7 @@ def gather(
         padding_mode="border",
         align_corners=False,
     ).squeeze(0)
-    return out.masked_fill(~inside.unsqueeze(0), fill).type(source.dtype)
+    return _masked_fill(out.type(source.dtype), ~inside.unsqueeze(0), fill)
 
 
 def _itk_cast(values: torch.Tensor) -> torch.Tensor:
@@ -953,12 +959,17 @@ def _spline_reach(stage: DisplacementStage, moved: WorldBox) -> WorldBox:
     rank = grid.rank
     index_low, index_high = grid.continuous_box(moved)
     size = [int(grid.size_zyx[rank - 1 - axis]) for axis in range(rank)]  # (x, y, z)
-    first = np.clip(np.floor(index_low).astype(int) - 1, 0, np.array(size) - 1)
+    # A coordinate within 4 ulps of the valid region's end is evaluated just below it
+    # (:func:`_displacement_at`), so its taps start one node lower than its floor says.
+    end = np.array(size, dtype=np.float64) - 2.0
+    low = np.where(np.abs(index_low - end) <= 4.0 * np.spacing(np.maximum(1.0, end)), np.nextafter(end, 0.0), index_low)
+    first = np.clip(np.floor(low).astype(int) - 1, 0, np.array(size) - 1)
     last = np.clip(np.floor(index_high).astype(int) + 2, 0, np.array(size) - 1)
     around = stage.values[(slice(None), *(slice(first[axis], last[axis] + 1) for axis in reversed(range(rank))))]
     flat = around.reshape(rank, -1)
     range_low, range_high = flat.min(axis=1), flat.max(axis=1)
-    if not (np.all(index_low >= 1) and np.all(index_high <= np.array(size) - 2)):
+    # An axis of three nodes has no point whose four taps fit: the stage displaces nothing there.
+    if min(size) < 4 or not (np.all(index_low >= 1) and np.all(index_high <= end)):
         return moved.extended(np.minimum(range_low, 0.0), np.maximum(range_high, 0.0))
     if math.prod(4 * max(1, n - 3) for n in around.shape[1:]) > _MAX_BERNSTEIN_POINTS:
         return moved.extended(range_low, range_high)
