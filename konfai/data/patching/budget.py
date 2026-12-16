@@ -137,14 +137,16 @@ class RegionGrowth:
         """The next height after a region that held ``held`` bytes. Queued regions cut at an older
         height do not establish the current height's cost; over-budget readings still halve it."""
         budget = self.budget_bytes
-        if rows is None or rows == self.rows:
+        current = rows is None or rows == self.rows
+        if current:
             self._at_height += 1
         if held is None or not budget or budget <= 0:
             return self.rows
         if held > budget:
             rows = max(self.first, self.rows // 2)
-        elif held < budget * _GROW_BELOW and self.rows < self.cap and self._at_height >= self.settle:
-            rows = min(self.cap, self.rows * 2)
+        elif current and held < budget * _GROW_BELOW and self.rows * 2 <= self.cap and self._at_height >= self.settle:
+            # Doubled, never cut at the cap: a height off ``first * 2**n`` would straddle the chunk grid.
+            rows = self.rows * 2
         else:
             rows = self.rows
         if rows != self.rows:
