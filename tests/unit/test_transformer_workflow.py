@@ -474,6 +474,21 @@ def test_the_plan_reports_the_dtype_it_probed_the_destinations_with(
     assert probed and all(dtype == np.dtype("uint8") for dtype in probed)
 
 
+def test_a_refusing_destination_is_probed_again_for_every_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both cases write the destination that refuses: the second meets the refusal too, never a
+    destination the first one's probe marked as done."""
+    from konfai.transformer import Transformer
+
+    _write_source(tmp_path)
+    _write_config(tmp_path, _STREAMABLE.format(out=tmp_path / "out"))
+    monkeypatch.setattr(Transformer, "_probe_destination", staticmethod(lambda *args: "refused by the test"))
+    plan = _build(tmp_path).compute_plan(1, overwrite=False)
+
+    assert [(entry.verdict, entry.reason) for entry in plan.entries] == [
+        (Verdict.WHOLE_VOLUME, "refused by the test")
+    ] * 2
+
+
 _RESAMPLED_THEN_REFERENCED = """\
               Resample:
                 spacing: [2.0, 2.0, 2.0]

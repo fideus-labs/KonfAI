@@ -525,11 +525,11 @@ class Transformer(DistributedObject):
             key = key_of(transform)
             if key in probed:
                 continue
-            probed.add(key)
             destination, group = save_destination(transform, manager.dataset, manager.group_dest)
             failure = self._probe_destination(destination, group, [channels, *spatial], dtype, attributes)
             if failure is not None:
-                return failure
+                return failure  # not marked probed: every case writing there meets the same refusal
+            probed.add(key)
         return None
 
     @staticmethod
