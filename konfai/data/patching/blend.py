@@ -218,13 +218,21 @@ class Gaussian(PathCombine):
 
     def __init__(self, sigma_scale: float = 0.125) -> None:
         super().__init__()
+        if not sigma_scale > 0:
+            raise ConfigError(
+                f"'{type(self).__name__}' was given sigma_scale={sigma_scale}: a Gaussian window needs a positive width.",
+                "Give a positive sigma_scale (0.125 by default), or blend with 'Mean'.",
+            )
         self.sigma_scale = sigma_scale
 
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         sigma = max(size * self.sigma_scale, 1e-6)
         center = (size - 1) / 2
         coords = torch.arange(size, dtype=torch.float32)
-        return torch.exp(-((coords - center) ** 2) / (2.0 * sigma**2))
+        # Floored at the smallest normal: a narrow window's tail underflows to 0, and a voxel only zero
+        # weights cover would take a share of 0 / 0.
+        window = torch.exp(-((coords - center) ** 2) / (2.0 * sigma**2))
+        return window.clamp(min=torch.finfo(torch.float32).tiny)
 
 
 class GaussianFloat16(Gaussian):

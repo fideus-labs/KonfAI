@@ -225,8 +225,9 @@ class Patch(ABC):
             else:
                 data_sliced = self._pad_constant(data_sliced, plan.constant_padding)
         if self.patch_size is not None and not all(p == 0 for p in self.patch_size):
-            for d in [i for i, v in enumerate(reversed(self.patch_size)) if v == 1]:
-                data_sliced = torch.squeeze(data_sliced, dim=len(data_sliced.shape) - d - 1)
+            # Indexed on the shape as read: squeezing one by one would shift the next index onto another axis.
+            singletons = [data_sliced.dim() - d - 1 for d, v in enumerate(reversed(self.patch_size)) if v == 1]
+            data_sliced = torch.squeeze(data_sliced, dim=tuple(singletons)) if singletons else data_sliced
         return (
             torch.cat([data_sliced[:, i, ...] for i in range(data_sliced.shape[1])], dim=0)
             if plan.concatenate_extend_slice
