@@ -1189,6 +1189,24 @@ def test_the_folds_a_stat_pass_keeps_come_out_of_the_regions_share(tmp_path: Pat
     assert not engine.keeps_folds(engine.plan())
 
 
+def test_folds_are_kept_only_beside_one_row_of_the_regions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The regions are sized against what the kept folds leave of their share: when one row does not fit
+    that remainder the folds are not kept, or the write pass would hold more than the share."""
+    from konfai.data.transform import Standardize
+
+    engine, _destination, _volumes = _run(
+        tmp_path, [], Reduce(operator="Mean", output="t"), [Standardize()], slab_rows=3
+    )
+    plan = engine.plan()
+    output = engine._folded_output_bytes(plan)
+    budget = output / (BUDGET_SHARES["regions"] * _KEPT_FOLDS_SHARE_OF_REGIONS * 0.99)
+    left = BUDGET_SHARES["regions"] * budget - output
+    for one_row, kept in ((left, True), (left + 1, False)):
+        monkeypatch.setattr(engine, "_priced_peak", lambda plan, rows, one_row=one_row: int(one_row))
+        engine.fit_budget(budget)
+        assert engine.keeps_folds(engine.plan()) is kept
+
+
 def test_the_write_pass_replays_the_folds_the_stat_pass_kept(tmp_path: Path) -> None:
     """The run's regions are cut once, in the stat pass, at the heights the growth decided; the
     regions a stat pass keeps travel beside their folds, so the write pass replays them and folds
