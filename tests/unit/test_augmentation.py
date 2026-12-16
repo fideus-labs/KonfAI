@@ -570,10 +570,13 @@ def test_translate_leaves_a_singleton_axis_unshifted():
     assert torch.allclose(aug._compute("CASE", 0, 0, case), case, atol=1e-6)
 
 
-@pytest.mark.parametrize(("steps", "beta_start", "beta_end"), [(4, 0.0, 0.0), (1, 1e-4, 0.02)])
-def test_noise_refuses_a_schedule_whose_signal_does_not_decrease(steps, beta_start, beta_end):
-    """The zero-terminal-SNR rescale divides by the drop of the signal over the schedule: none, and it is 0 / 0."""
-    with pytest.raises(AugmentationError, match="does not decrease"):
+@pytest.mark.parametrize(
+    ("steps", "beta_start", "beta_end"), [(4, 0.0, 0.0), (1, 1e-4, 0.02), (100, 0.99, 0.99), (8, -0.5, 0.02)]
+)
+def test_noise_refuses_a_schedule_its_rescale_cannot_hold(steps, beta_start, beta_end):
+    """The zero-terminal-SNR rescale divides by the drop of the signal and by each step's signal: no drop, a signal
+    float32 rounds to 0 (0.99 over 100 steps) or a negative beta, and the multipliers are not finite."""
+    with pytest.raises(AugmentationError, match="cannot hold"):
         Noise(n_std=1.0, noise_step=steps, beta_start=beta_start, beta_end=beta_end)
 
 
