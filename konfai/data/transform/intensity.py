@@ -333,6 +333,11 @@ class Clip(Transform):
         return tensor
 
 
+def _distinct(channels: list[int], tensor: torch.Tensor) -> list[int]:
+    """``channels`` as indices of ``tensor``'s channel axis, each once: ``[1, -1]`` of two channels is ``[1]``."""
+    return list(dict.fromkeys(range(int(tensor.shape[0]))[channel] for channel in channels))
+
+
 class Normalize(TransformInverse):
     """Map intensities to a target min/max interval and optionally invert it."""
 
@@ -397,7 +402,7 @@ class Normalize(TransformInverse):
                 )
                 if self.channels:
                     tensor = tensor.to(dtype, copy=True)
-                    for channel in self.channels:
+                    for channel in _distinct(self.channels, tensor):
                         tensor[channel].fill_(self.min_value)
                 else:
                     tensor = torch.full_like(tensor, self.min_value, dtype=dtype)
@@ -406,7 +411,7 @@ class Normalize(TransformInverse):
                 span = self.max_value - self.min_value
                 if self.channels:
                     tensor = tensor.to(dtype, copy=True)
-                    for channel in self.channels:
+                    for channel in _distinct(self.channels, tensor):
                         tensor[channel].sub_(input_min).mul_(span).div_(norm).add_(self.min_value)
                 else:
                     tensor = _shifted(tensor, input_min).mul_(span).div_(norm).add_(self.min_value)
@@ -426,7 +431,7 @@ class Normalize(TransformInverse):
             norm, span = input_max - input_min, self.max_value - self.min_value
             if self.channels:  # the channels the forward rescaled, the others as they are
                 restored = tensor.to(torch.result_type(tensor, 1.0), copy=True)
-                for channel in self.channels:
+                for channel in _distinct(self.channels, restored):
                     restored[channel].sub_(self.min_value).mul_(norm).div_(span).add_(input_min)
                 return restored
             # The product by a float is floating whatever the tensor, so the rest writes into it.
