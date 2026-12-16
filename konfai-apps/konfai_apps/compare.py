@@ -89,9 +89,9 @@ def distance(ours: np.ndarray, theirs: np.ndarray, kind: str) -> tuple[float, st
             if label and max(size_a.get(label, 0), size_b.get(label, 0)) >= LARGE
         }
         lost = [f"{label} (Dice {value:.3f})" for label, value in sorted(dice.items()) if value < LEAST_DICE]
-        words = f"{share:.3%} of the voxels differ"
+        words = f"{share:.3%} of the pixels differ"
         if dice:
-            words += f", lowest Dice of a structure over {LARGE} voxels {min(dice.values()):.4f}"
+            words += f", lowest Dice of a structure over {LARGE} pixels {min(dice.values()):.4f}"
         return share, words, f"structures apart: {', '.join(lost[:10])}" if lost else ""
     difference = ours.astype(np.float64) - theirs.astype(np.float64)
     if kind == "field":

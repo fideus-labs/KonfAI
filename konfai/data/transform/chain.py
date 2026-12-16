@@ -65,9 +65,9 @@ def resolve_operator(reduce: "Reduce") -> Reduction:
         )
     if not operator.voxel_local:
         raise ReductionError(
-            f"'{reduce.operator_classpath}' does not declare itself voxel-local, so it cannot be"
+            f"'{reduce.operator_classpath}' does not declare itself pixel-local, so it cannot be"
             " folded one region at a time.",
-            "Set voxel_local = True when every output voxel depends only on the same voxel of each"
+            "Set voxel_local = True when every output pixel depends only on the same pixel of each"
             " case; an operator reading across space cannot stream.",
         )
     return operator

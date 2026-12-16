@@ -316,7 +316,7 @@ def _halo_patch() -> DatasetPatch:
 @pytest.mark.parametrize(
     ("patch", "transforms", "is_input", "expected"),
     [
-        (_halo_patch(), [], True, ["a 1-voxel halo"]),
+        (_halo_patch(), [], True, ["a 1-pixel halo"]),
         (DatasetPatch([1, 4, 4], overlap=0, extend_slice=2), [], True, ["a 2.5D stack (extend_slice: 2)"]),
         (DatasetPatch([1, 4, 4], overlap=0, extend_slice=2), [], False, []),
         (DatasetPatch([2, 2, 2], overlap=0), [Resample(shape=[6, 6, 6])], True, ["'Resample'"]),

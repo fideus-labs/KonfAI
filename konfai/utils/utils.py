@@ -237,7 +237,7 @@ def resolve_overlap(
         if isinstance(spec, str):
             text = spec.strip()
             if not text.endswith("%"):
-                raise ConfigError(f"overlap: '{spec}' is not a percentage; use e.g. '20%', a voxel int or a fraction.")
+                raise ConfigError(f"overlap: '{spec}' is not a percentage; use e.g. '20%', a pixel int or a fraction.")
             try:
                 spec = float(text[:-1]) / 100.0
             except ValueError:
@@ -247,7 +247,7 @@ def resolve_overlap(
                 raise ConfigError(f"overlap: fraction {spec} must be in [0, 1[.")
             return spec
         if spec < 0:
-            raise ConfigError(f"overlap: {spec} must be >= 0 voxels.")
+            raise ConfigError(f"overlap: {spec} must be >= 0 pixels.")
         return int(spec)
 
     if overlap is None:
@@ -263,7 +263,7 @@ def resolve_overlap(
         fraction = one(spec) if 1 < size < extent else 0
         voxels = int(size * fraction) if isinstance(fraction, float) else fraction
         if voxels >= size:
-            raise ConfigError(f"overlap: {voxels} voxels must be smaller than the patch size {size}.")
+            raise ConfigError(f"overlap: {voxels} pixels must be smaller than the patch size {size}.")
         if step:
             resolved.append(size * (1 - fraction) if isinstance(fraction, float) else size - voxels)
         else:
@@ -308,8 +308,8 @@ def resolve_patch(
     cap = (budget_bytes * PATCH_BUDGET_SAFETY_FRACTION) / (bytes_per_voxel * fixed_voxels)
     if cap < 1.0:
         raise DatasetManagerError(
-            f"The fixed patch axes alone ({fixed_voxels} voxels x {channels} channels) exceed the memory budget.",
-            f"budget: {budget_bytes / 2**30:.2f} GiB | bytes/voxel: {bytes_per_voxel:.0f}",
+            f"The fixed patch axes alone ({fixed_voxels} pixels x {channels} channels) exceed the memory budget.",
+            f"budget: {budget_bytes / 2**30:.2f} GiB | bytes/pixel: {bytes_per_voxel:.0f}",
             "Raise the budget, free an axis (0), or pin smaller sizes.",
         )
     free_extents = [int(shape[d]) for d in free]

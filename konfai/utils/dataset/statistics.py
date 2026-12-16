@@ -534,7 +534,7 @@ def read_masked_data_statistics(
     if list(shape) != list(mask_shape):
         raise DatasetManagerError(
             f"'{name}': the mask '{mask_group}' has shape {list(mask_shape)} where '{group}' has {list(shape)}.",
-            "A masked statistic reads the two volumes voxel by voxel: store the mask on the"
+            "A masked statistic reads the two volumes pixel by pixel: store the mask on the"
             " volume's own grid (same extent, same channels).",
         )
 

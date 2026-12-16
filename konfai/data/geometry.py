@@ -198,7 +198,7 @@ class Grid:
         if not np.all(spacing > 0.0):
             raise TransformError(
                 f"The Spacing of {what} is {spacing.tolist()}.",
-                "A spacing is a physical extent per voxel and must be positive on every axis.",
+                "A spacing is a physical extent per pixel and must be positive on every axis.",
             )
         return cls(identity.size_zyx, origin, spacing, direction), missing
 
@@ -319,7 +319,7 @@ class Grid:
             raise TransformError(
                 f"'{align}' is not a way to place a resampled grid.",
                 "Use align: extent to keep the field of view (the outer faces coincide) or align:"
-                " origin to keep voxel zero's centre where it is.",
+                " origin to keep pixel zero's center where it is.",
             )
         requested_xyz: np.ndarray | None = None
         if size_zyx is not None:

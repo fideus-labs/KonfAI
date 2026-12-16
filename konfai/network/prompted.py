@@ -183,7 +183,7 @@ def percentiles(
             count += held.numel()
             low, high = least if low is None else min(low, least), most if high is None else max(high, most)
     if low is None or high is None:
-        raise ValueError("percentiles of no voxel")
+        raise ValueError("percentiles of no pixel")
     bins = 1 << 16
     width = (high - low) // bins + 1  # keys a bin
     single = width == 1 and not kind.is_floating_point  # a value a bin

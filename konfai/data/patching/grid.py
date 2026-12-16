@@ -64,7 +64,7 @@ class Patch(ABC):
         if isinstance(pad_value, str) and pad_value != "edge":
             raise ConfigError(
                 f"Patch has an unknown pad_value '{pad_value}'.",
-                "Give a number, 'edge' (the volume's edge voxel), or None (the data's minimum).",
+                "Give a number, 'edge' (the volume's edge pixel), or None (the data's minimum).",
             )
         if placement not in get_args(Placement):
             raise ConfigError(f"Patch has an unknown placement '{placement}'.", f"Give one of {get_args(Placement)}.")
@@ -117,7 +117,7 @@ class Patch(ABC):
             if not self.pad_to_patch and self.placement != "pad":
                 raise ConfigError(
                     f"A reduction's patches cannot be placed '{self.placement}'.",
-                    "Its slots must not overlap, or a voxel reaches its sums twice: give it placement 'pad'.",
+                    "Its slots must not overlap, or a pixel reaches its sums twice: give it placement 'pad'.",
                 )
             shape = self._shapes[a]
             # The grid decides its own sweep axis and the reassembly reads it back (get_sweep_axis).

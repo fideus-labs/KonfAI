@@ -327,7 +327,7 @@ def test_growing_a_one_voxel_axis_on_the_zoom_grid_is_refused_by_name() -> None:
         np.zeros(3),
         np.eye(3).flatten(),
     )
-    with pytest.raises(TransformError, match="one-voxel axis of case 'c'"):
+    with pytest.raises(TransformError, match="one-pixel axis of case 'c'"):
         Resample(spacing=[1, 1, 1], grid="zoom", interpolation="linear").transform_shape("G", "c", [1, 5, 6], attribute)
 
 

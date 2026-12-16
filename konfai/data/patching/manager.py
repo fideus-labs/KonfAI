@@ -2131,7 +2131,7 @@ class DatasetManager:
                 widenings.append("overlapping patches")
                 break
         if self.patch.halo:
-            widenings.append(f"a {self.patch.halo}-voxel halo")
+            widenings.append(f"a {self.patch.halo}-pixel halo")
         if is_input and self.patch.extend_slice:
             widenings.append(f"a 2.5D stack (extend_slice: {self.patch.extend_slice})")
         source = self._resolve_patch_stream_source(a, apply_augmentations)

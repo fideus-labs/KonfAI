@@ -262,7 +262,7 @@ def check_post_stages(post: list[Transform], output: str) -> None:
                 f"stage {index} '{name}' follows the Reduce into '{output}' and declares {kind.name},"
                 " which reads across space: applied one region at a time it would seam at every"
                 " region boundary.",
-                f"Only voxel-local stages can follow a reduction. End this chain, and put '{name}' in a"
+                f"Only pixel-local stages can follow a reduction. End this chain, and put '{name}' in a"
                 f" second chain that reads '{output}' back.",
             )
         unseeded = sorted(locality.stat_keys - set(SEEDED_KEYS))

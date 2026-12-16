@@ -483,11 +483,11 @@ class Standardize(TransformInverse):
         if nonzero and mask is not None:
             raise TransformError(
                 f"'Standardize' was given nonzero=True and mask={mask!r}.",
-                "The non-zero voxels are the mask: drop one of the two.",
+                "The non-zero pixels are the mask: drop one of the two.",
             )
         if nonzero and inverse:
             raise TransformError(
-                "'Standardize' with nonzero=True cannot be inverted: a voxel at 0 and one at the mean both land on 0.",
+                "'Standardize' with nonzero=True cannot be inverted: a pixel at 0 and one at the mean both land on 0.",
                 "Set inverse: false.",
             )
         self.lazy = lazy

@@ -208,7 +208,7 @@ def extract_geometry(
     samples = sorted({int(getattr(ds, "SamplesPerPixel", 1) or 1) for ds in datasets})
     if samples != [1]:
         raise DatasetManagerError(
-            f"DICOM series with SamplesPerPixel={samples} (colour) is not supported.",
+            f"DICOM series with SamplesPerPixel={samples} (color) is not supported.",
             "KonfAI reads a series as one scalar volume: one sample per pixel.",
         )
 
@@ -229,7 +229,7 @@ def extract_geometry(
     except AttributeError as exc:
         raise DatasetManagerError(
             "DICOM tag 'PixelSpacing' is missing.",
-            "This tag is required to determine voxel dimensions.",
+            "This tag is required to determine pixel dimensions.",
         ) from exc
 
     # Slice spacing: the first computed inter-slice gap (matching SimpleITK's geometry), with the

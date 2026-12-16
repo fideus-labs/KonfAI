@@ -580,7 +580,7 @@ def test_a_custom_operator_resolves_and_keeps_its_defaults_without_config() -> N
 
 
 def test_a_custom_operator_is_refused_when_it_cannot_fold_a_region() -> None:
-    with pytest.raises(ReductionError, match="voxel-local"):
+    with pytest.raises(ReductionError, match="pixel-local"):
         resolve_operator(Reduce(operator=f"{__name__}:_NotVoxelLocal", output="t"))
 
 

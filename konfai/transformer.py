@@ -785,7 +785,7 @@ class Transformer(DistributedObject):
     #: interpolates through per-voxel coordinates, is told: its values differ from a taller-slab run.
     _SUB_CAP_NOTE = (
         "the landing is swept in more than one block, and a stage of the chain interpolates"
-        " through per-voxel coordinates (a resample whose map does not factorise, a free"
+        " through per-pixel coordinates (a resample whose map does not factorize, a free"
         " rotation): the streamed values then differ from an undecomposed run by ~1e-5 of the"
         " data's range"
     )

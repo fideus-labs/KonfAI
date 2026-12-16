@@ -327,7 +327,7 @@ class TestGeometryMismatch:
         assert 0.0 <= result["DVF:MASK:JacobianFolding"] <= 1.0
 
         other = _headed(_batch("CASE_1", DVF=field, MASK=mask[..., :5]), DVF=_header(), MASK=_header())
-        with pytest.raises(EvaluatorError, match="not on one voxel grid"):
+        with pytest.raises(EvaluatorError, match="not on one pixel grid"):
             _stored_as(_evaluator({"DVF": {"MASK": {JacobianFolding(): None}}})).update(other, Statistics(None))
 
     @pytest.mark.parametrize(

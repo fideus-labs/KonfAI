@@ -227,7 +227,7 @@ def _add_patch_overrides(parser: argparse.ArgumentParser) -> None:
         dest="max_voxels",
         type=int,
         default=None,
-        help="Override the voxels a pass holds before KonfAI resamples or tiles it (the config's Patch.max_voxels). "
+        help="Override the pixels a pass holds before KonfAI resamples or tiles it (the config's Patch.max_voxels). "
         "Default: sized from the device and the cost the app declares.",
     )
     parser.add_argument(
@@ -1132,7 +1132,7 @@ def main_apps() -> None:
     bundle_p.add_argument(
         "--extension",
         help="The app's extension of KonfAI Edge (a .wasm), copied into the bundle and, with the 'extension' extra"
-        " installed, compared with the app's own classes on random voxels.",
+        " installed, compared with the app's own classes on random pixels.",
     )
     bundle_p.add_argument(
         "--onnx",
@@ -1193,7 +1193,7 @@ def main_apps() -> None:
         type=_input_path,
         nargs="+",
         action="append",
-        help="The case the app is run on, as infer takes it. Default: a small grey volume made for the check.",
+        help="The case the app is run on, as infer takes it. Default: a small gray volume made for the check.",
     )
     _add_gt(check_p, required=False)
     check_p.add_argument(

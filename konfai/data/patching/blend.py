@@ -120,10 +120,10 @@ def blend_overlap(overlap: "int | float | str | list[int | float | str]", patch_
     """
     if isinstance(overlap, int):
         if overlap < 0:
-            raise ConfigError(f"overlap: {overlap} must be >= 0 voxels.")
+            raise ConfigError(f"overlap: {overlap} must be >= 0 pixels.")
         for size in patch_size:
             if size > 1 and overlap >= size:
-                raise ConfigError(f"overlap: {overlap} voxels must be smaller than the patch size {size}.")
+                raise ConfigError(f"overlap: {overlap} pixels must be smaller than the patch size {size}.")
         return [overlap if size > 1 else 0 for size in patch_size]
     return resolve_overlap(overlap, patch_size, [size + 1 for size in patch_size])
 

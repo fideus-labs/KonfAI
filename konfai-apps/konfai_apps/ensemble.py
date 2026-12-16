@@ -166,7 +166,7 @@ def _combine_into(sources: list[Path], operator: str, output: Path, output_token
             )
         if grid is not None and geometry[0] is not None and not np.allclose(grid, geometry[0], atol=1e-5):
             raise AppRepositoryError(
-                f"'{path}' lies on another grid than '{sources[0]}' (origin, spacing or direction): its voxels are not"
+                f"'{path}' lies on another grid than '{sources[0]}' (origin, spacing or direction): its pixels are not"
                 " the same points.",
                 "Ensemble apps whose outputs match: the same outputs, on the same grid.",
             )

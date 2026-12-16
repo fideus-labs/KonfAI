@@ -775,7 +775,7 @@ class KonfAIAppClient(AbstractKonfAIApp):
                     if lost:
                         raise KonfAIAppClientError(
                             f"The remote server did not acknowledge these parameters: {', '.join(lost)}.",
-                            "The server is running a konfai-apps version too old to honour them; it would "
+                            "The server is running a konfai-apps version too old to honor them; it would "
                             "silently ignore them.",
                             "Upgrade konfai-apps on the server, or drop these options.",
                         )

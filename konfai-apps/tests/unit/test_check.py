@@ -35,7 +35,7 @@ _STREAMED = (
 _BUFFERED = "[KonfAI] streaming: case 'P000' takes the buffered path: its region pipe could not be planned (x).\n"
 _TAIL = "[KonfAI] streaming: case 'P000' runs its tail whole-volume on the buffer.\n"
 _WHOLE = (
-    "[KonfAI] streaming: case 'P000' takes the whole-volume path: the reduction Median is not voxel-local."
+    "[KonfAI] streaming: case 'P000' takes the whole-volume path: the reduction Median is not pixel-local."
     " Reported once per reason.\n"
 )
 _READ = (
@@ -52,7 +52,7 @@ _READ = (
         # A plan that streams, then a pipe that falls back: the furthest from streaming is the level.
         (_STREAMED + _BUFFERED, "buffered", "its region pipe could not be planned (x)"),
         (_TAIL, "buffered", "runs its tail whole-volume on the buffer"),
-        (_STREAMED + _WHOLE, "whole", "the reduction Median is not voxel-local"),
+        (_STREAMED + _WHOLE, "whole", "the reduction Median is not pixel-local"),
     ],
 )
 def test_streaming_reads_the_level_konfai_said(log: str, level: str, said: str) -> None:

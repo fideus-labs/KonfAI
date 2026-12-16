@@ -224,7 +224,7 @@ def test_a_voxel_overlap_is_dropped_on_an_axis_one_patch_spans() -> None:
 
     assert slices == get_patch_slices_from_shape(patch_size, shape, [32, 32, 32])
     assert _axis_overlaps(slices, [30, 128, 160]) == [0, 32, 32]
-    with pytest.raises(ConfigError, match=">= 0 voxels"):
+    with pytest.raises(ConfigError, match=">= 0 pixels"):
         get_patch_slices_from_shape(patch_size, shape, -8)
 
 

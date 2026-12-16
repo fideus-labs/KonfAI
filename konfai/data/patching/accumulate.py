@@ -247,7 +247,7 @@ class Accumulator:
             raise PatchError(
                 f"'{type(self.patch_combine).__name__}' weights overlapping patches, and this output is "
                 f"{data.dtype}: a fractional weight cast to an integer is 0, which would erase the overlap band.",
-                "Set 'patch_combine: Trim' (each voxel keeps one patch's value), or blend the "
+                "Set 'patch_combine: Trim' (each pixel keeps one patch's value), or blend the "
                 "floating-point output the integer one is taken from (the Softmax before the Argmax).",
             )
         return share

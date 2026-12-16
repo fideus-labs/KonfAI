@@ -971,7 +971,7 @@ class OutputDataset(Dataset, NeedDevice):
         if self.nb_data_augmentation < 1:
             return "no copy of the case is planned"
         if not self.reduction.voxel_local:
-            return f"the reduction {type(self.reduction).__name__} is not voxel-local"
+            return f"the reduction {type(self.reduction).__name__} is not pixel-local"
         if layer is not None and not self._worth_streaming(dataset, index, layer):
             return (
                 "the case is too light for slab streaming to pay, its output being under"
@@ -995,7 +995,7 @@ class OutputDataset(Dataset, NeedDevice):
                         f" the case's patch grid is swept along axis {axis}"
                     )
             elif not self._voxel_local(locality, attribute):
-                return f"the before-reduction transform {type(transform).__name__} is not voxel-local"
+                return f"the before-reduction transform {type(transform).__name__} is not pixel-local"
         return None
 
     def _plan_stream(
@@ -1270,7 +1270,7 @@ class OutputDataset(Dataset, NeedDevice):
                     if not self._voxel_local(locality, walking):
                         raise PredictorError(
                             f"{type(stage.transform).__name__} is {locality.kind.name} on this case:"
-                            f" {locality.reason or 'it reads beyond its own voxels'}"
+                            f" {locality.reason or 'it reads beyond its own pixels'}"
                         )
                     pull_fns.append(lambda target: list(target))
                     shapes.append(list(shape))
@@ -1954,7 +1954,7 @@ class OutputLayerDataset(OutputDataset):
             raise PredictorError(
                 f"Output '{self.group}' of case '{input_dataset.name}' is {list(layer.shape[1:])} for a patch of"
                 f" {extent}: {error}.",
-                "A layer at another resolution needs patches whose positions scale to whole voxels: use one"
+                "A layer at another resolution needs patches whose positions scale to whole pixels: use one"
                 " patch per case (patch_size of 0), or patch sizes and overlaps divisible by the scale.",
             ) from None
         header = Attribute(attribute) if attribute is not None else Attribute(input_dataset.cache_attributes[0])

@@ -1036,8 +1036,8 @@ def _patched_pair(root: Path, fixed_shape, moving_shape, moving_geometry, patch_
         ((8, 8), (8, 8), geometry([0.0, 0.0], [1.25, 1.25]), "lies at"),  # another spacing: patch 1 is 1 mm off
         ((8, 8), (8, 8), geometry([3.0, 0.0], [1.0, 1.0]), "lies at"),  # another origin: another region everywhere
         ((8, 8), (8, 8), geometry([0.0, 0.0], [1.0, 1.0], [1, 0, 0, -1]), "lies at"),  # patches grow the other way
-        ((8, 12), (12, 8), geometry([0.0, 0.0], [1.0, 1.0]), "starts at voxel"),  # 6 patches each, other sweeps
-        ((8, 8), (8, 7), geometry([0.0, 0.0], [1.0, 1.0]), "starts at voxel"),  # the last patch pulled back
+        ((8, 12), (12, 8), geometry([0.0, 0.0], [1.0, 1.0]), "starts at pixel"),  # 6 patches each, other sweeps
+        ((8, 8), (8, 7), geometry([0.0, 0.0], [1.0, 1.0]), "starts at pixel"),  # the last patch pulled back
         ((8, 8), (8, 8), geometry([1e-4, 0.0], [1.0, 1.0]), None),  # header noise
     ],
 )

@@ -206,7 +206,7 @@ def apart(ours: Path, theirs: Path) -> tuple[float, str]:
         return float("inf"), f"{ours.name}: shapes {a.shape} and {b.shape}"
     if np.issubdtype(a.dtype, np.integer) and np.issubdtype(b.dtype, np.integer):
         share = float((a != b).mean())
-        return share, f"{ours.name}: {share:.2%} of the voxels differ"
+        return share, f"{ours.name}: {share:.2%} of the pixels differ"
     difference = a.astype(np.float64) - b.astype(np.float64)
     distance = float(np.linalg.norm(difference) / (np.linalg.norm(b.astype(np.float64)) or 1.0))
     return distance, f"{ours.name}: relative L2 {distance:.2g}, largest difference {np.abs(difference).max():.3g}"
@@ -401,7 +401,7 @@ def check(
 
         code, tail, written, kept = infer("infer")
         why = faulty(code, tail, written)
-        on = " on a made grey volume (-i gives a real case)" if made else ""
+        on = " on a made gray volume (-i gives a real case)" if made else ""
         inferred = report("infer", not why, f"{why}{on and ';' + on}" if why else f"{len(written)} output(s){on}")
         if not inferred:
             for capability in runs[1:]:

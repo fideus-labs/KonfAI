@@ -543,7 +543,7 @@ class Evaluator(DistributedObject):
             name = batch_sample[output_group].name[0]
             raise EvaluatorError(
                 f"Case '{name}': output '{output_group}' {list(output)} and target '{group}' {list(target)}"
-                f" are not on one voxel grid{where}, and {', '.join(voxelwise)} compare them voxel to voxel.",
+                f" are not on one pixel grid{where}, and {', '.join(voxelwise)} compare them pixel to pixel.",
                 f"Put both on one grid first: a Resample with a 'reference' in the chain of '{output_group}',"
                 " or the prediction written on the reference grid.",
             )
@@ -583,7 +583,7 @@ class Evaluator(DistributedObject):
                 )
         if differences:
             warnings.warn(
-                f"Case '{next(iter(batch_sample.values())).name[0]}': {'; '.join(differences)}. Each voxel is scored"
+                f"Case '{next(iter(batch_sample.values())).name[0]}': {'; '.join(differences)}. Each pixel is scored"
                 " against one at another place. Put both on one grid first: a Resample with a 'reference' in the"
                 " output's chain, or the prediction written on the reference grid.",
                 KonfAIWarning,

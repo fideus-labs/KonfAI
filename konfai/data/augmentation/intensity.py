@@ -303,7 +303,7 @@ class _CaseStatisticDraw(DataAugmentation):
             raise AugmentationError(
                 f"'{type(self).__name__}' was handed a region without {missing}, which describe the whole case.",
                 "Report this: a GLOBAL_STAT draw reaching a region unseeded is a planning fault, and"
-                " describing the region instead would make the same voxel take two values.",
+                " describing the region instead would make the same pixel take two values.",
             )
         # The scope stringifies what it holds: the array comes back through the parser, not the item.
         self.statistics[(index, a)] = {key: cache_attribute.get_tensor(key).to(tensor.device) for key in self.stat_keys}

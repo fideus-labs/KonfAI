@@ -91,7 +91,7 @@ def _patch_misplacement(reference: DatasetManager, manager: DatasetManager, a: i
     for index, (first, second) in enumerate(zip(*slots, strict=True)):
         if [axis.start for axis in first] != [axis.start for axis in second]:
             return (
-                f"patch {index} starts at voxel {[int(axis.start) for axis in first]} of one and"
+                f"patch {index} starts at pixel {[int(axis.start) for axis in first]} of one and"
                 f" {[int(axis.start) for axis in second]} of the other"
             )
     geometries = [group.landed_geometry for group in (reference, manager)]
@@ -108,7 +108,7 @@ def _patch_misplacement(reference: DatasetManager, manager: DatasetManager, a: i
             )
             if np.linalg.norm(here - there) > 0.1 * float(grids[0][1].min()):
                 return (
-                    f"voxel {list(corner)} of patch {index} lies at {np.round(here, 3).tolist()} in one and"
+                    f"pixel {list(corner)} of patch {index} lies at {np.round(here, 3).tolist()} in one and"
                     f" {np.round(there, 3).tolist()} in the other (origin {grids[0][0].tolist()} vs"
                     f" {grids[1][0].tolist()}, spacing {grids[0][1].tolist()} vs {grids[1][1].tolist()})"
                 )
@@ -945,8 +945,8 @@ class Data(DataSources):
                         raise DatasetManagerError(
                             f"Case '{reference.name}': destination groups '{reference_group}' and '{group}' are cut"
                             f" into {reference.get_size(a)} patches that do not cover the same place: {misplaced}.",
-                            "Each group is cut from voxel 0 of its own grid and every patch is handed on with its"
-                            " case's geometry, so patched groups must share one voxel grid (spacing, direction,"
+                            "Each group is cut from pixel 0 of its own grid and every patch is handed on with its"
+                            " case's geometry, so patched groups must share one pixel grid (spacing, direction,"
                             " origin); on two grids each patch of one is paired with another region of the other.",
                             f"Resample '{group}' onto the grid of '{reference_group}' (a Resample with"
                             f" reference_group: {reference_group} in its chain, or on disk), or run the case whole:"
@@ -1422,7 +1422,7 @@ class DataMetric(Data):
         if all(template):
             raise DatasetManagerError(
                 f"The memory budget ({format_bytes(budget)}) cannot hold a patch of '{worst}' "
-                f"({channels_by_name[worst]}ch x {extent}) with the {halo}-voxel halo its metrics read "
+                f"({channels_by_name[worst]}ch x {extent}) with the {halo}-pixel halo its metrics read "
                 "past each face.",
                 "Raise 'memory_budget'.",
             )

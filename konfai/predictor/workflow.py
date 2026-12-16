@@ -454,7 +454,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     vram.reset_peak(device)
                     print(
                         f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> "
-                        f"resampling each case to at most {voxels:,} voxels and restarting this rank's cases."
+                        f"resampling each case to at most {voxels:,} pixels and restarting this rank's cases."
                     )
                     self._coarsen(voxels)
                     dataloader = self._rank_dataloader(world_size, global_rank)

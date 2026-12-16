@@ -260,7 +260,7 @@ class DrawPrompts(Transform):
             raise TransformError(f"'DrawPrompts' draws the kinds {repeated} on two channels.", "Name each kind once.")
         if not 0 <= radius <= MAX_RADIUS:
             raise TransformError(
-                f"'DrawPrompts' was given radius: {radius}.", f"A ball's radius in voxels is 0 to {MAX_RADIUS}."
+                f"'DrawPrompts' was given radius: {radius}.", f"A ball's radius in pixels is 0 to {MAX_RADIUS}."
             )
         self.points = points
         self.channels = list(channels)

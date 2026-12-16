@@ -588,7 +588,7 @@ class _SliceSweep(torch.nn.Module):
                 pieces.append(self.network(slices[start : start + self.batch], nb_layers, stats, plane))
             except RuntimeError as error:
                 raise RuntimeError(
-                    f"a 2D feature network refused slices of {tuple(slices.shape[2:])} voxels: "
+                    f"a 2D feature network refused slices of {tuple(slices.shape[2:])} pixels: "
                     f"{str(error).strip().splitlines()[-1]}"
                 ) from error
         layers = [torch.cat([piece[index] for piece in pieces]) for index in range(len(pieces[0]))]
@@ -756,7 +756,7 @@ def draw_centres(
     extents = [size - patch + 1 for size in shape]
     if min(extents) < 1:
         raise ValueError(
-            f"voxel_sampling in Jacobian mode runs the network on {patch}-voxel patches, larger than the image of this "
+            f"voxel_sampling in Jacobian mode runs the network on {patch}-pixel patches, larger than the image of this "
             f"scale {list(shape)}: drop the coarsest 'scales' level, or use mode Static."
         )
     if mask is None:
@@ -1135,7 +1135,7 @@ class ImpactFeatureModel:
         if not isinstance(field, int) or field < 1:
             raise MeasureError(
                 f"The registry gives '{self.model_path}' layer {deepest + 1} the receptive field {field!r}, no number"
-                " of voxels."
+                " of pixels."
             )
         return field
 
@@ -1183,10 +1183,10 @@ class ImpactFeatureModel:
                 added = [b - a for a, b in zip(layer.shape[2:], bigger.shape[2:], strict=True)]
                 if any(cells <= 0 for cells in added):
                     raise MeasureError(
-                        f"'{self.model_path}' gives a layer of {list(layer.shape[2:])} cells for {side} voxels a side"
-                        f" and {list(bigger.shape[2:])} for {2 * side}: no lattice of the image's voxels, which blocks"
+                        f"'{self.model_path}' gives a layer of {list(layer.shape[2:])} cells for {side} pixels a side"
+                        f" and {list(bigger.shape[2:])} for {2 * side}: no lattice of the image's pixels, which blocks"
                         " need.",
-                        "Weigh layers whose cells follow the image's voxels.",
+                        "Weigh layers whose cells follow the image's pixels.",
                     )
                 measured.append(tuple(max(1, round(side / cells)) for cells in added))
             return measured

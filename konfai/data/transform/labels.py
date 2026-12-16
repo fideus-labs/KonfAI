@@ -168,7 +168,7 @@ class Dilate(Transform):
     def __init__(self, dilate: int = 1) -> None:
         super().__init__()
         if dilate < 0:
-            raise TransformError(f"'Dilate' was given dilate={dilate}.", "The radius in voxels is 0 or more.")
+            raise TransformError(f"'Dilate' was given dilate={dilate}.", "The radius in pixels is 0 or more.")
         self.dilate = dilate
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
@@ -464,7 +464,7 @@ class KeepLargestComponent(Transform):
         if connectivity not in (4, 6, 8, 26):
             raise TransformError(
                 f"'KeepLargestComponent' was given connectivity={connectivity}.",
-                "Give 6 (4 in 2-D) to join voxels face to face, 26 (8 in 2-D) to join every touching voxel.",
+                "Give 6 (4 in 2-D) to join pixels face to face, 26 (8 in 2-D) to join every touching pixel.",
             )
         self.mask = mask
         self.rows = int(rows)
