@@ -1471,3 +1471,10 @@ def _compressed(path: Path, target: Path) -> Path:
 
     sitk.WriteImage(sitk.ReadImage(str(path)), str(target), True)
     return target
+
+
+if __name__ == "__main__":
+    sys.exit(
+        "python -m konfai_apps.interactive is no longer a command: a session runs as "
+        "`konfai-apps infer <app> --session -o <folder>` (konfai_apps/session.schema.json)."
+    )
