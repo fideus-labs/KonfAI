@@ -3,6 +3,94 @@
 Each version's section is the body of its GitHub Release. How a section is written:
 [Cutting a release](docs/source/development.md#cutting-a-release).
 
+## v1.9.1 (2026-12-17)
+
+### 💥 Breaking changes
+
+- an OME-Zarr displacement-field store written by KonfAI
+1.9.0 or earlier is refused by name (before 1.8.3 its component axis is
+not discrete and holds ITK's order; from 1.8.3 it declares a
+displacements transformation on itself). Write the field again from its
+source, or convert it with the release that wrote it (TRANSFORM to .mha
+or :itktransform).
+- **apps**: `python -m konfai_apps.interactive` is gone: an interactive
+session runs as `konfai-apps infer <app> --session -o <folder>`
+(`konfai_apps/session.schema.json`), and the server's session routes take
+events (`POST /sessions/{id}/events`). Running the module now exits with
+an error naming the new command (#371, #402). SlicerKonfAI needs its
+session release (vboussot/SlicerKonfAI#10).
+- **apps**: an app's icon is read from `get_previews()`; `get_icon_path()`
+is gone (#370).
+- **impact-reg**: `impact-reg-konfai register --epochs` is gone: the sampled
+route draws its samples as points, as elastix does, and the number of
+iterations comes from the preset (#367). SlicerImpactReg drops its
+"Passes per block" setting (vboussot/SlicerImpactReg#7).
+- **impact-reg**: `--set` takes no `global:` or `tile:` prefix (#380).
+
+### 🔀 Behavior changes
+
+- a PREDICTION run that set a case aside (an unreadable input) exits with
+an error once the other cases are written (#371).
+- CPU ranks run under a host memory limit (`RLIMIT_DATA`), so a run that
+used to swap is refused instead (#373).
+- the resolved config is written through a symbolic link to the file it
+points at, rather than replacing the link; a read-only target is refused
+(#392).
+- a linear `Resample` blends exactly the same way whatever region a pixel
+falls in, about 10% slower than 1.9.0's fused blend (#371).
+
+### ✨ Features
+
+- **apps**: a preset may hold keys of its publisher's (#399)
+- **apps**: konfai-apps compare and the konfai-port skill (#398)
+- **apps**: konfai-apps check says what an app supports (#397)
+- **export**: read each layer's receptive field from its graph (#385)
+- **export**: export a network's layers as one graph for a loss (#379)
+- **apps**: an app's own forward for KonfAI Edge, seeded by its case (#378)
+- agent skills, a redesigned Studio and a site that is a hub (#370)
+- **apps**: prediction sessions, incremental outputs, prompted reads (#371)
+- **portable**: free windows, one graph for a network's heads, an app's own Fold (#373)
+- **portable**: models combined by Mean run as one, averaged on each patch (#356)
+- **portable**: an UnNormalize runs on the models' average (#355)
+- **portable**: Canonical carries its orientation into the program (#354)
+- **portable**: name each model's checkpoint in its program (#365)
+- **portable**: compile a registration's evaluations (#360)
+- **impact-reg**: run FireANTs on fusedcc, write standard RFC-5 fields (#368)
+- **impact-reg**: draw the sampled route's samples as points, as elastix does (#367)
+- **metric**: a field's Jacobian statistics within a mask (#361)
+- **apps**: inspect an app's result with KonfAI Scout (#359)
+- **scout**: lead for a label left out, greedy local decoding (#358)
+- **apps**: support a separate uncertainty prediction config
+
+### 🐛 Bug Fixes
+
+- defects found while translating KonfAI to Rust (#400)
+- **deps**: keep torch below 2.16, which removes TorchScript (#401)
+- **transform**: undo only the axis a squeeze removed, refuse the rest (#383)
+- **config**: keep a linked, private or commented config on write-back (#392)
+- **dataset**: keep a linked or transferred entry's pixels (#389)
+- **transform**: keep the channel axis a fold over the channels leaves (#386)
+- **uri**: refuse a local root behind a denied directory (#393)
+- **network**: bind a criterion named by a dotted classpath (#390)
+- **transform**: map back only the channels a Normalize rescaled (#391)
+- **cli**: let --check read a config that includes a block (#394)
+- **runtime**: refuse a run log linked out of the output directory (#395)
+- **measure**: keep the perceptual model on the CPU for a CPU output (#396)
+- **impact**: pin the registry whose fov the graphs give (#388)
+- **impact-reg**: weigh every tile on a coarse layer's blend (#382)
+- **predictor**: sum the models when combine is Sum (#381)
+- **apps**: leave an app's web/ folder to KonfAI Edge (#364)
+- **impact-reg**: replace a cached elastix-IMPACT of another release (#357)
+- **runtime**: --gpu on a torch built without CUDA (#369)
+
+### ⚡ Performance
+
+- **impact-reg**: bring the sampled route to the whole run's speed (#366)
+
+### ♻️ Refactoring
+
+- **apps**: derive ImpactReg's tile pass from Prediction.yml (#380)
+
 ## v1.9.0 (2026-11-26)
 
 ### 🌟 Highlights
