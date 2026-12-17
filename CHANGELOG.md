@@ -7,25 +7,31 @@ Each version's section is the body of its GitHub Release. How a section is writt
 
 ### 💥 Breaking changes
 
-- an OME-Zarr displacement-field store written by KonfAI
-1.9.0 or earlier is refused by name (before 1.8.3 its component axis is
-not discrete and holds ITK's order; from 1.8.3 it declares a
-displacements transformation on itself). Write the field again from its
-source, or convert it with the release that wrote it (TRANSFORM to .mha
-or :itktransform).
-- **apps**: `python -m konfai_apps.interactive` is gone: an interactive
-session runs as `konfai-apps infer <app> --session -o <folder>`
-(`konfai_apps/session.schema.json`), and the server's session routes take
-events (`POST /sessions/{id}/events`). Running the module now exits with
-an error naming the new command (#371, #402). SlicerKonfAI needs its
-session release (vboussot/SlicerKonfAI#10).
-- **apps**: an app's icon is read from `get_previews()`; `get_icon_path()`
-is gone (#370).
-- **impact-reg**: `impact-reg-konfai register --epochs` is gone: the sampled
-route draws its samples as points, as elastix does, and the number of
-iterations comes from the preset (#367). SlicerImpactReg drops its
-"Passes per block" setting (vboussot/SlicerImpactReg#7).
-- **impact-reg**: `--set` takes no `global:` or `tile:` prefix (#380).
+#### OME-Zarr displacement fields of 1.9.0 and earlier
+
+An OME-Zarr displacement-field store written by KonfAI 1.9.0 or earlier is refused by name: before 1.8.3 its component
+axis is not discrete and holds ITK's order; from 1.8.3 it declares a displacements transformation on itself. Write the
+field again from its source, or convert it with the release that wrote it (TRANSFORM to `.mha` or `:itktransform`).
+
+#### Interactive sessions: `konfai-apps infer --session`
+
+`python -m konfai_apps.interactive` is gone: an interactive session runs as `konfai-apps infer <app> --session -o
+<folder>` (`konfai_apps/session.schema.json`), and the server's session routes take events
+(`POST /sessions/{id}/events`). Running the module exits with an error naming the new command (#371, #402).
+SlicerKonfAI needs its session release (vboussot/SlicerKonfAI#10).
+
+#### An app's icon: `get_previews()`
+
+An app's icon is read from `get_previews()`; `get_icon_path()` is gone (#370).
+
+#### `impact-reg-konfai register --epochs`
+
+`--epochs` is gone: the sampled route draws its samples as points, as elastix does, and the number of iterations comes
+from the preset (#367). SlicerImpactReg drops its "Passes per block" setting (vboussot/SlicerImpactReg#7).
+
+#### `impact-reg-konfai --set` prefixes
+
+`--set` takes no `global:` or `tile:` prefix: the tile pass is derived from the app's `Prediction.yml` (#380).
 
 ### 🔀 Behavior changes
 
