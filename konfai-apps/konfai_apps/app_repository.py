@@ -1687,7 +1687,8 @@ class LocalAppRepository(AppRepositoryInfo):
             return False
 
     def download_config_file(self) -> list[Path]:
-        filenames = self._get_filenames()
+        # the complete listing: a cache that holds only the app's manifest is not the app
+        filenames = self._all_repo_filenames()
         files_path: list[Path] = []
         for filename in filenames:
             if _fetched_with_the_app(filename):

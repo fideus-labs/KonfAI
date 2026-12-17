@@ -466,6 +466,16 @@ def test_an_hf_app_leaves_its_web_folder_to_konfai_edge(monkeypatch: pytest.Monk
     assert not (snapshot / "MR" / "web").exists()
 
 
+def test_an_hf_app_whose_cache_holds_only_its_manifest_still_gives_its_configs(hub) -> None:
+    """A catalogue that read ``app.json`` alone left the rest of the app on the Hub: its configs are fetched from
+    there, so ``--output-format`` and ``--seed`` find the config they set."""
+    _demo_hub(hub, _HUB_FILES, ["CBCT/app.json"])
+
+    configs = app_repository_module.LocalAppRepositoryFromHF("org/demo", "CBCT", False).download_config_file()
+
+    assert sorted(path.name for path in configs) == ["Prediction.yml", "app.json"]
+
+
 def test_local_hf_download_syncs_non_model_files_for_current_revision(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
