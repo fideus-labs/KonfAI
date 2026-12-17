@@ -355,3 +355,27 @@ class TestSignedPermutation:
         out = apply_remap(volume, [(0, False), (1, False)])
         assert out.data_ptr() != volume.data_ptr()
         torch.testing.assert_close(out, volume, rtol=0, atol=0)
+
+
+class TestWindowsOfRegionsSharingAFace:
+    """A slab stream emits a block once the window of the rows before it has arrived, and drops the rows the rest no
+    longer reads: two regions that share a face must agree on the row it reaches, though the face lands a rounding
+    apart from one to the other. On this grid (88 rows read off 58) target face 66 is source index 43 to the bit."""
+
+    def test_a_block_s_window_ends_and_starts_where_those_of_the_rows_around_it_do(self) -> None:
+        restored = Grid(
+            size_zyx=(88, 512, 512),
+            origin_xyz=np.array([-231.99920654296875, -231.99920654296875, -86.49932098388672]),
+            spacing_xyz=np.array([0.9080203771591187, 0.9080203771591187, 1.988490104675293]),
+            direction_xyz=np.eye(3),
+        )
+        held = restored.resampled(size_zyx=(58, 154, 154))
+        plane = (slice(0, 512), slice(0, 512))
+
+        def rows(start: int, stop: int) -> slice:
+            return held.continuous_window(*restored.box_on(held, (slice(start, stop), *plane)), 1)[0]
+
+        for start in range(88):
+            for stop in range(start + 1, 89):
+                assert rows(start, stop).stop == rows(0, stop).stop, (start, stop)
+                assert rows(start, stop).start == rows(start, 88).start, (start, stop)

@@ -283,11 +283,13 @@ class Grid:
 
     def continuous_window(self, low: np.ndarray, high: np.ndarray, margin: int) -> tuple[slice, ...]:
         """The clamped array-order window a continuous-index box ``(x, y, z)`` needs, as
-        :meth:`index_window` reads one."""
+        :meth:`index_window` reads one. A bound within a billionth of a node is that node: a face two regions share
+        lands a rounding apart from one to the other, and their windows must end on the same row (a slab stream
+        emits a block once the window of the rows before it has arrived)."""
         window: list[slice] = []
         for axis in range(self.rank - 1, -1, -1):
-            start = int(np.floor(low[axis])) - margin
-            stop = int(np.ceil(high[axis])) + 1 + margin
+            start = int(np.floor(low[axis] + 1e-9)) - margin
+            stop = int(np.ceil(high[axis] - 1e-9)) + 1 + margin
             extent = int(self.size_zyx[self.rank - 1 - axis])
             start = min(max(start, 0), extent - 1)
             window.append(slice(start, min(max(stop, start + 1), extent)))
