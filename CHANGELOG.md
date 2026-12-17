@@ -70,6 +70,7 @@ falls in, about 10% slower than 1.9.0's fused blend (#371).
 
 ### 🐛 Bug Fixes
 
+- **geometry**: two regions that share a face read up to the same row, so a streamed inverse resample no longer stops on a row it dropped (#404)
 - defects found while translating KonfAI to Rust (#400)
 - **deps**: keep torch below 2.16, which removes TorchScript (#401)
 - **transform**: undo only the axis a squeeze removed, refuse the rest (#383)
