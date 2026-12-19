@@ -1859,9 +1859,9 @@ def test_keep_largest_component_keeps_scipys_largest_label_whatever_the_slabs(
 
     assert torch.equal(kept, torch.where(torch.from_numpy(wanted), labels, 0))
     # Without per_label, one component whatever the values it holds.
-    from konfai.data.transform.labels import largest_component
+    from konfai.data.transform.labels import kept_components
 
-    assert largest_component(np.array([[1, 0, 2], [1, 0, 0]]), rows).tolist() == [[True, False, False]] * 2
+    assert kept_components(np.array([[1, 0, 2], [1, 0, 0]]), rows).tolist() == [[True, False, False]] * 2
     with pytest.raises(TransformError, match="from -2 to 1"):  # never wrapped onto channel 0
         KeepLargestComponent(mask=2, rows=rows)("case", tensor, Attribute())
     pair = np.zeros((1, 2, 2), dtype=bool)
@@ -1882,7 +1882,7 @@ def test_keep_largest_component_numbers_a_slab_in_itks_uint32() -> None:
     pytest.importorskip("SimpleITK")
     import tracemalloc
 
-    from konfai.data.transform.labels import largest_component
+    from konfai.data.transform.labels import kept_components
 
     foreground = np.zeros((32, 64, 64), dtype=bool)
     foreground[4:28, 8:56, 8:56] = True
@@ -1890,7 +1890,7 @@ def test_keep_largest_component_numbers_a_slab_in_itks_uint32() -> None:
     try:
         before = tracemalloc.get_traced_memory()[0]
         tracemalloc.reset_peak()
-        largest_component(foreground, 64)
+        kept_components(foreground, 64)
         held = tracemalloc.get_traced_memory()[1] - before
     finally:
         tracemalloc.stop()
@@ -1931,7 +1931,7 @@ def test_keep_largest_component_holds_what_it_declares_on_the_most_broken_map(
     pytest.importorskip("SimpleITK")
     from konfai.data.patching.budget import CASE_ELEMENT_BYTES
     from konfai.data.transform import KeepLargestComponent
-    from konfai.data.transform.labels import largest_component
+    from konfai.data.transform.labels import kept_components
 
     z, y, x = np.indices((32, 32, 32))
     if per_label:
@@ -1942,7 +1942,7 @@ def test_keep_largest_component_holds_what_it_declares_on_the_most_broken_map(
     tracemalloc.start()
     try:
         for rows in (stage.rows, 4):
-            largest_component(labels, rows, per_label, stage.full)
+            kept_components(labels, rows, per_label, stage.full)
         held = tracemalloc.get_traced_memory()[1] / (labels.size * CASE_ELEMENT_BYTES)
     finally:
         tracemalloc.stop()
@@ -1986,8 +1986,8 @@ def _speckled_mask(seed: int, shape: tuple[int, ...] = (160, 200)) -> np.ndarray
     """Blobs with small holes in them and small objects between them: a smooth field thresholded, then speckled."""
     ndimage = pytest.importorskip("scipy.ndimage")
     rng = np.random.default_rng(seed)
-    blobs = ndimage.gaussian_filter(rng.normal(size=shape), 6) > 0
-    return blobs ^ (ndimage.gaussian_filter(rng.normal(size=shape), 1.2) > 0.45)
+    blobs = ndimage.gaussian_filter(rng.normal(size=shape), 12 / len(shape)) > 0
+    return blobs ^ (ndimage.gaussian_filter(rng.normal(size=shape), 2.4 / len(shape)) > 0.45)
 
 
 def _small(region: torch.Tensor, size: int) -> torch.Tensor:
@@ -2053,6 +2053,68 @@ def test_keep_largest_component_per_label_with_a_min_size_removes_the_small_labe
     wanted = masks.copy()
     wanted[np.isin(masks, np.nonzero(counts < 15)[0] + 1)] = 0
     assert 0 < len(np.unique(wanted)) < len(np.unique(masks)) and np.array_equal(got.numpy(), wanted)
+
+
+@pytest.mark.parametrize("connectivity", [4, 8, 6, 26])
+def test_fill_holes_is_scipys_binary_fill_holes(connectivity: int) -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import FillHoles
+
+    shape = (160, 200) if connectivity in (4, 8) else (12, 40, 44)
+    mask = _speckled_mask(3, shape)
+    structure = np.ones((3,) * len(shape)) if connectivity in (8, 26) else None
+    wanted = ndimage.binary_fill_holes(mask, structure=structure)
+    stage = FillHoles(connectivity=connectivity)
+    assert stage.transform_shape("M", "case", list(shape), Attribute()) == list(shape)
+    # Each channel is a foreground of its own, filled with 1 in its dtype.
+    pair = torch.from_numpy(np.stack([mask, ~mask]).astype(np.int16)) * 7
+    got = stage("case", pair, Attribute())
+    assert wanted.sum() > mask.sum() and np.array_equal(got[0].numpy() != 0, wanted)
+    assert np.array_equal(got[1].numpy() != 0, ndimage.binary_fill_holes(~mask, structure=structure))
+    assert sorted(got.unique().tolist()) == [0, 1, 7]
+
+
+def test_fill_holes_up_to_a_size_is_scikit_images_remove_small_holes() -> None:
+    morphology = pytest.importorskip("skimage.morphology")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import FillHoles
+
+    mask = _speckled_mask(0)
+    got = FillHoles(max_size=64)("case", torch.from_numpy(mask)[None], Attribute())[0]
+    wanted = torch.from_numpy(mask) | _small(torch.from_numpy(~mask), 64)  # Otsu_Nuclei's remove_small_holes
+    assert int(got.sum()) > int(mask.sum()) and torch.equal(got, wanted)
+    assert np.array_equal(got.numpy(), morphology.remove_small_holes(mask, max_size=64, connectivity=1))
+    with pytest.raises(TransformError, match="per_label"):
+        FillHoles(per_label=True, max_size=64)
+
+
+@pytest.mark.parametrize("flood", [0, 1 << 15])
+def test_fill_holes_per_label_is_cellposes_fill_of_each_mask(flood: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import FillHoles, labels
+
+    monkeypatch.setattr(labels, "_FLOOD", flood)  # every box numbered by ITK, then flooded
+
+    def cellpose(masks: np.ndarray) -> np.ndarray:
+        # The published Cellpose app's fill_holes_and_remove_small_masks, its two filters by size aside.
+        masks = masks.copy()
+        for i, slc in enumerate(ndimage.find_objects(masks.astype(np.int32))):
+            if slc is not None:
+                masks[slc][ndimage.binary_fill_holes(masks[slc] == (i + 1))] = i + 1
+        return masks
+
+    stage = FillHoles(per_label=True)
+    masks = ndimage.label(_speckled_mask(4))[0].astype(np.int32)  # instances, each in one piece
+    # A ring around an instance, numbered after it and before it: the instance is the ring's either way.
+    for ring, inside in ((masks.max() + 1, 3), (masks.max() + 1, masks.max() + 2)):
+        masks[10:21, 10:21], masks[12:19, 12:19], masks[14:17, 14:17] = ring, 0, inside
+        got = stage("case", torch.from_numpy(masks)[None], Attribute())[0].numpy()
+        assert (got[10:21, 10:21] == ring).all() and (got != masks).sum() > 49 and np.array_equal(got, cellpose(masks))
+    volume = ndimage.label(_speckled_mask(5, (10, 40, 44)))[0].astype(np.float32)
+    got = stage("case", torch.from_numpy(volume)[None], Attribute())[0].numpy()
+    assert (got != volume).any() and np.array_equal(got, cellpose(volume))
 
 
 @pytest.mark.parametrize("rows", [1, 64])

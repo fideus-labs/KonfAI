@@ -54,6 +54,7 @@ from konfai.data.transform.io import Save as Save
 from konfai.data.transform.io import Write as Write
 from konfai.data.transform.labels import Argmax as Argmax
 from konfai.data.transform.labels import Dilate as Dilate
+from konfai.data.transform.labels import FillHoles as FillHoles
 from konfai.data.transform.labels import FlatLabel as FlatLabel
 from konfai.data.transform.labels import KeepLabels as KeepLabels
 from konfai.data.transform.labels import KeepLargestComponent as KeepLargestComponent
@@ -92,6 +93,7 @@ __all__ = [
     "DrawPrompts",
     "Expand",
     "Fill",
+    "FillHoles",
     "FlatLabel",
     "Flatten",
     "Flip",
