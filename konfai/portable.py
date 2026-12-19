@@ -137,10 +137,10 @@ def _op_resample(
         # konfai places a reference by its own header and ignores align.
         step = {"op": "resample", "reference": _reference(p, str(reference), datasets)}
     else:
-        spacing, shape = clean(p.get("spacing")), clean(p.get("shape"))
+        spacing, shape, scale = clean(p.get("spacing")), clean(p.get("shape")), clean(p.get("scale"))
         # A map alone moves the case on its own grid (konfai's `_OwnGrid`), which ignores align.
         # konfai's own refuses a spacing and a shape (_built_as_konfai).
-        if spacing is None and shape is None and not (field or stored):
+        if spacing is None and shape is None and scale is None and not (field or stored):
             raise TransformError(
                 "'Resample' names neither a spacing nor a shape.",
                 "A portable Resample names a 'spacing', a 'shape' or a 'reference', exactly one, or a map alone"
@@ -152,13 +152,15 @@ def _op_resample(
             step["spacing"] = [float(s) for s in spacing]
         elif shape is not None:
             step["shape"] = [max(0, int(s)) for s in shape]
+        elif scale is not None:
+            step["scale"] = [float(s) for s in scale]
         # Written off konfai's default only, so a grid placed by extent compiles as it always has.
         align = str(clean(p.get("align")) or "extent")
         # Another library's grid rule (konfai's `Resample.grid`) counts and places the pixels itself, align aside.
         grid = str(clean(p.get("grid")) or "konfai")
         if grid != "konfai":
             step["grid"] = grid
-        elif align != "extent" and (spacing is not None or shape is not None):
+        elif align != "extent" and (spacing is not None or shape is not None or scale is not None):
             step["align"] = align
     step.update(field)
     step.update(stored)

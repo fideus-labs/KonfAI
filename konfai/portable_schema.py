@@ -79,6 +79,8 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
         {
             "spacing": _array(_NUMBER),
             "shape": _array(_INTEGER),
+            # How many times the case's density, per axis in array order.
+            "scale": _array(_NUMBER),
             "reference": _ref("reference"),
             "align": _ALIGN,
             "fill": _FILL,

@@ -42,7 +42,7 @@ loaded whole.
 
 | Name | Purpose | Key arguments (defaults) | Shape | Inv | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0` ([values](#resample-options)) | yes | yes (the grid change) | yes |
+| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `scale`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0` ([values](#resample-options)) | yes | yes (the grid change) | yes |
 | `TransformPoints` | Push landmarks (`[N, 3]`, LPS) through stored transforms. This is the map a `Resample` with the same `transforms` pulls an image back through, so fixed landmarks land in the moving image (a registration's TRE). | `transforms` | no | no | no |
 | `Displace` | Move landmarks by the case's displacement field: `TransformPoints` of that one group. | `field_group="DVF"` | no | no | no |
 | `TransformToField` | A case's transform as a displacement field, so the metrics of a field can read it. A stored field is kept as it is. An affine, a B-spline or their composite is sampled on the grid of `reference_group` (the fixed image). | `group="Volume_0", reference_group="Reference_0"` | grid, channels | no | a stored field |
@@ -76,6 +76,10 @@ from its header, so a stack of fields spreads per component.
   - `centers`: `round((n - 1) s / s' + 1)` voxels, voxel 0's center kept.
   - `ceil`: `ceil(n s / s')` voxels of `s'` exactly, the lower outer faces kept (lab2im's `resample_volume`, with
     `fill: edge`).
+  - `floor`: `floor(n s / s')` voxels, placed as `ceil`'s (torch's `interpolate(scale_factor=...)`, with
+    `fill: edge`).
+- `scale`: the density by how many times the case's it is, per axis in array order as a `shape` (0 keeps an axis):
+  `scale: [0.5, 0.5]` halves a 2D image. On grid `konfai` it is torch's `interpolate(size=floor(n * scale))`.
 - `antialias`: `triangle` (torchvision/PIL, 2D; it reads the whole image) or `gaussian` (scikit-image).
 - `antialias_border`: what the `gaussian` filter reads past the volume: `mirror` (scikit-image's default), `reflect`,
   `nearest` or `constant` (zeros).

@@ -273,6 +273,50 @@ def test_a_case_within_the_tolerance_of_the_spacing_keeps_its_grid_unfiltered() 
         Resample(spacing=[1.0, 1.0, 1.0], antialias_sigma=0.25)
 
 
+@pytest.mark.parametrize("scale", [0.46, 0.5, 1.3])
+def test_a_scale_on_the_floor_grid_is_torchs_interpolate_by_a_scale_factor(scale: float) -> None:
+    import torch.nn.functional as F
+
+    image = torch.from_numpy((_RNG.random(size=(3, 97, 130)) * 255).astype(np.float32))
+    # The published InstanSeg app's rescale to its model's pixel size.
+    want = F.interpolate(image[None], scale_factor=scale, mode="bilinear")[0]
+    stage = Resample(scale=[scale, scale], grid="floor", interpolation="linear", fill="edge")
+    case = Attribute(geometry([0.0, 0.0], [0.5 * scale, 0.5 * scale], None))
+    assert stage.transform_shape("I", "case", [97, 130], Attribute(case)) == list(want.shape[1:])
+    got = stage("case", image.clone(), case)
+    torch.testing.assert_close(got, want, rtol=0, atol=5e-3)  # of 255: torch walks its coordinates in float32
+    np.testing.assert_allclose(case.get_np_array("Spacing"), [0.5, 0.5], rtol=1e-15)
+    # The same grid named by its spacing, which a case within the tolerance of it keeps.
+    by_spacing = Resample(spacing=[0.5, 0.5], grid="floor", interpolation="linear", fill="edge", tolerance=0.005)
+    header = geometry([0.0, 0.0], [0.5 * scale, 0.5 * scale], None)
+    torch.testing.assert_close(by_spacing("case", image.clone(), Attribute(header)), want, rtol=0, atol=5e-3)
+    near = geometry([0.0, 0.0], [0.5025, 0.4975], None)
+    assert torch.equal(by_spacing("near", image.clone(), Attribute(near)), image)
+
+
+def test_a_scale_on_konfais_grid_is_torchs_interpolate_onto_the_scaled_size_and_back() -> None:
+    import torch.nn.functional as F
+
+    image = torch.from_numpy((_RNG.random(size=(2, 97, 130)) * 255).astype(np.float32))
+    rescale = 30.0 / 17.0
+    # The published Cellpose app's resize to its model's diameter, and its flows back.
+    size = (int(97 * rescale), int(130 * rescale))
+    want = F.interpolate(image[None], size=size, mode="bilinear")[0]
+    stage = Resample(scale=[rescale, rescale], interpolation="linear", fill="edge")
+    case = Attribute(geometry([0.0, 0.0], [1.0, 1.0], None))
+    assert stage.transform_shape("I", "case", [97, 130], Attribute(case)) == list(size)
+    got = stage("case", image.clone(), case)
+    torch.testing.assert_close(got, want, rtol=0, atol=5e-3)  # of 255: torch walks its coordinates in float32
+    back = stage.inverse("case", got.clone(), Attribute(case))
+    torch.testing.assert_close(back, F.interpolate(want[None], size=(97, 130), mode="bilinear")[0], rtol=0, atol=1e-2)
+    # An axis left at 0 keeps its extent; a scale is one way to name the grid.
+    assert Resample(scale=[0, 0.5]).transform_shape("I", "case", [97, 130], Attribute()) == [97, 65]
+    with pytest.raises(TransformError, match="spacing and scale"):
+        Resample(spacing=[1.0, 1.0], scale=[2.0, 2.0])
+    with pytest.raises(TransformError, match="scale of 3"):
+        Resample(scale=[2.0, 2.0, 2.0]).transform_shape("I", "case", [97, 130], Attribute())
+
+
 def test_the_centers_grid_counts_round_n_minus_one_s_over_s_prime_plus_one() -> None:
     spacing = [0.79, 0.85, 2.5]
     stage = Resample(spacing=[1.5, 1.5, 1.5], grid="centers")

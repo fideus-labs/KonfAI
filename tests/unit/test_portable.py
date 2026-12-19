@@ -1210,6 +1210,7 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
     "Resample": {
         "spacing": [3.0, 3.0, 3.0],
         "shape": [4, 4, 4],
+        "scale": [0.5, 0.5, 0.5],
         "reference": "X",
         "reference_group": test_a_resample_onto_a_reference_names_where_konfai_looks_it_up,
         "reference_dataset": test_a_resample_onto_a_reference_names_where_konfai_looks_it_up,
