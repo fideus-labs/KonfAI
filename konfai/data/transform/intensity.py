@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from konfai.data.transform.antialias import checked_border, gaussian_filter, gaussian_kernel
 from konfai.data.transform.base import (
     MEASURING_STATISTICS,
     LocalityKind,
@@ -659,6 +660,60 @@ class Fill(Transform):
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         del name, cache_attribute
         return torch.full_like(tensor, self.value, dtype=torch.float32)
+
+
+class Gaussian(Transform):
+    """A Gaussian blur of the spatial axes, ``scipy.ndimage.gaussian_filter(x, sigma, mode=border,
+    truncate=truncate)``, in the input's float dtype (float32 for an integer input). ``sigma`` counts voxels, or with
+    ``mm`` the unit of the case's ``Spacing``, each axis then blurred by its own count. ``border`` is what is read
+    past the volume: ``mirror``, ``reflect``, ``nearest`` or ``constant`` (zeros). ``recursive`` blurs with the
+    response of ITK's ``RecursiveGaussianImageFilter``, which ``truncate`` does not cut: with ``mm`` and ``border:
+    nearest``, ``SmoothingRecursiveGaussian``."""
+
+    working_multiple = 7.0  # in float64: a piece of the volume with its margins, its pairs and its sums
+    reads_input_only = True
+
+    def __init__(
+        self,
+        sigma: float = 1.0,
+        mm: bool = False,
+        border: str = "mirror",
+        truncate: float = 4.0,
+        recursive: bool = False,
+    ) -> None:
+        super().__init__()
+        if sigma <= 0 or truncate <= 0:
+            raise TransformError(f"'Gaussian' was given sigma={sigma} and truncate={truncate}.", "Both are above 0.")
+        self.sigma = float(sigma)
+        self.mm = mm
+        self.border = checked_border("Gaussian", border)
+        self.truncate = float(truncate)
+        self.recursive = recursive
+
+    def _sigmas(self, cache_attribute: Attribute) -> list[float] | None:
+        """The sigma in voxels, per axis in array order under ``mm`` (None for a case with no spacing)."""
+        if not self.mm:
+            return [self.sigma]
+        if "Spacing" not in cache_attribute:
+            return None
+        return [self.sigma / float(step) for step in cache_attribute.get_np_array("Spacing")[::-1]]
+
+    def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
+        sigmas = self._sigmas(cache_attribute)
+        if sigmas is None:
+            return PatchLocality(LocalityKind.WHOLE_VOLUME, reason="its halo is sigma over the case's spacing")
+        halo = tuple(len(gaussian_kernel(sigma, self.truncate, self.recursive)) - 1 for sigma in sigmas)
+        return PatchLocality(LocalityKind.HALO, halo=halo)
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        sigmas = self._sigmas(cache_attribute)
+        rank = tensor.dim() - 1
+        if sigmas is None or len(sigmas) not in (1, rank):
+            raise TransformError(
+                f"'Gaussian' counts its sigma in mm and case '{name}' has no spacing for its {rank} axes.",
+                "Give the case a Spacing, or count the sigma in pixels (mm: false).",
+            )
+        return gaussian_filter(tensor, sigmas * (rank // len(sigmas)), self.border, self.truncate, self.recursive)
 
 
 class TensorCast(TransformInverse):

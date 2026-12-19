@@ -34,6 +34,7 @@ loaded whole.
 | `Normalize` | Map linearly to `[min, max]`. | `min_value=-1, max_value=1, channels=None, lazy=False, inverse=True` | no | yes | yes |
 | `UnNormalize` | Map `[-1, 1]` to `[min, max]`. | `min_value=-1024, max_value=3071` | no | no | yes |
 | `Standardize` | Zero mean and unit standard deviation, measured on the volume or under a mask, or given. `nonzero` standardizes each channel over its voxels that are not 0 (population deviation) and keeps the zeros; it needs `inverse: false`. | `mean=None, std=None, mask=None, nonzero=False, lazy=False, inverse=True` | no | yes (not with `nonzero`) | yes |
+| `Gaussian` | Blur by a Gaussian, as scipy's `gaussian_filter`. `sigma` counts voxels, or with `mm` the unit of the spacing. `border` is what is read past the volume: `mirror`, `reflect`, `nearest` or `constant` (zeros). `recursive` blurs as ITK's recursive Gaussian (`SmoothingRecursiveGaussian` with `mm` and `border: nearest`). | `sigma=1.0, mm=False, border="mirror", truncate=4.0, recursive=False` | no | no | yes |
 | `HistogramMatching` | Match the histogram of a reference group. | `reference_group` | no | no | no |
 | `CaseStatistic` | One float32 channel holding a statistic of the whole volume, computed by the class `statistic` names (`model:NoiseSigma`): its `partial` of each region, read with `halo` neighbours, summed, then its `finish`. The stage's other keys go to that class (`coils: 0`). | `statistic` | channels | no | yes |
 
@@ -41,7 +42,7 @@ loaded whole.
 
 | Name | Purpose | Key arguments (defaults) | Shape | Inv | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None` ([values](#resample-options)) | yes | yes (the grid change) | yes |
+| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"` ([values](#resample-options)) | yes | yes (the grid change) | yes |
 | `TransformPoints` | Push landmarks (`[N, 3]`, LPS) through stored transforms. This is the map a `Resample` with the same `transforms` pulls an image back through, so fixed landmarks land in the moving image (a registration's TRE). | `transforms` | no | no | no |
 | `Displace` | Move landmarks by the case's displacement field: `TransformPoints` of that one group. | `field_group="DVF"` | no | no | no |
 | `TransformToField` | A case's transform as a displacement field, so the metrics of a field can read it. A stored field is kept as it is. An affine, a B-spline or their composite is sampled on the grid of `reference_group` (the fixed image). | `group="Volume_0", reference_group="Reference_0"` | grid, channels | no | a stored field |
@@ -74,6 +75,8 @@ from its header, so a stack of fields spreads per component.
   - `zoom`: scipy's `zoom` with its corners aligned (its voxel count and sums, to the bit).
   - `centers`: `round((n - 1) s / s' + 1)` voxels, voxel 0's center kept.
 - `antialias`: `triangle` (torchvision/PIL, 2D; it reads the whole image) or `gaussian` (scikit-image).
+- `antialias_border`: what the `gaussian` filter reads past the volume: `mirror` (scikit-image's default), `reflect`,
+  `nearest` or `constant` (zeros).
 - `precision`: `exact` (the default) holds a displacement field at the precision it is stored in. `fast` holds it
   in float32.
 

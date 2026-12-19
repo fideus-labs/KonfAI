@@ -25,13 +25,24 @@
   per axis, ``s`` the input extent over the output's, run before the resample, as
   ``scipy.ndimage.gaussian_filter`` (``mode='mirror'``, ``truncate=4``) runs it: each axis in float64, in
   scipy's order of terms, stored back in the input's float dtype.
+
+The same filter is the ``Gaussian`` stage's, at the sigma, the boundary and the cut it is given.
 """
+
+from functools import lru_cache
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
+from konfai.data.transform.base import sitk
+from konfai.utils.errors import TransformError
+from konfai.utils.ITK import _require_simpleitk
+
 ANTIALIAS_MODES = ("triangle", "gaussian")
+#: scipy's boundaries a Gaussian reads past the volume: ``mirror`` (d c b | a b c d | c b a), ``reflect``
+#: (d c b a | a b c d | d c b a), ``nearest`` (the edge voxel) and ``constant`` (zeros).
+BORDERS = ("mirror", "reflect", "nearest", "constant")
 
 
 def triangle_resize(tensor: torch.Tensor, size: list[int]) -> torch.Tensor:
@@ -111,54 +122,88 @@ def gaussian_sigmas(source: list[int], target: list[int]) -> list[float]:
     return [max(0.0, (n / m - 1) / 2) for n, m in zip(source, target, strict=True)]
 
 
+def checked_border(stage: str, border: str) -> str:
+    """``border``, refused in ``stage``'s name when it is none of :data:`BORDERS`."""
+    if border not in BORDERS:
+        raise TransformError(
+            f"'{stage}' has an unknown border '{border}'.",
+            "Use mirror (the edge pixel not repeated), reflect (repeated), nearest (the edge pixel) or constant"
+            " (zeros).",
+        )
+    return border
+
+
 def gaussian_radius(sigma: float, truncate: float = 4.0) -> int:
     """How far scipy's Gaussian of ``sigma`` reads on each side of a voxel."""
     return int(truncate * float(sigma) + 0.5)
 
 
-def _kernel(sigma: float, truncate: float = 4.0) -> torch.Tensor:
-    """scipy's ``_gaussian_kernel1d`` (order 0), in float64 and in NumPy, as scipy evaluates it (its polynomial
-    by Horner, NumPy's exp and pairwise sum): the half from the centre outwards."""
-    radius = gaussian_radius(sigma, truncate)
-    x = np.arange(-radius, radius + 1)
-    phi = np.exp(x * (x * (-0.5 / (sigma * sigma))), dtype=np.double)
-    phi /= phi.sum()
-    return torch.from_numpy(phi[radius:].copy())
+@lru_cache(maxsize=64)
+def gaussian_kernel(sigma: float, truncate: float = 4.0, recursive: bool = False) -> torch.Tensor:
+    """The half of a Gaussian's kernel from the centre outwards, in float64: scipy's ``_gaussian_kernel1d`` (order 0)
+    cut at ``truncate`` sigmas, in NumPy as scipy evaluates it (its polynomial by Horner, NumPy's exp and pairwise
+    sum); ``recursive``, ITK's ``RecursiveGaussianImageFilter`` (order 0) as the filter it is, its response to one
+    voxel down to 1e-10 of its peak."""
+    if not recursive:
+        radius = gaussian_radius(sigma, truncate)
+        x = np.arange(-radius, radius + 1)
+        phi = np.exp(x * (x * (-0.5 / (sigma * sigma))), dtype=np.double)
+        phi /= phi.sum()
+        return torch.from_numpy(phi[radius:].copy())
+    _require_simpleitk()
+    half = int(np.ceil(12 * sigma)) + 10
+    line = np.zeros((4, 4, 2 * half + 1))  # ITK filters four voxels an axis at least
+    line[..., half] = 1.0
+    smoother = sitk.RecursiveGaussianImageFilter()
+    smoother.SetSigma(sigma)
+    smoother.SetDirection(0)
+    response = sitk.GetArrayFromImage(smoother.Execute(sitk.GetImageFromArray(line)))[0, 0, half:]
+    return torch.from_numpy(response[: np.flatnonzero(np.abs(response) > 1e-10 * response[0])[-1] + 1].copy())
 
 
-def _mirror(index: torch.Tensor, n: int) -> torch.Tensor:
-    """scipy's ``mirror`` boundary (d c b | a b c d | c b a), however far past the edge."""
-    if n == 1:
-        return torch.zeros_like(index)
-    period = 2 * (n - 1)
+def _border_index(index: torch.Tensor, n: int, border: str) -> torch.Tensor:
+    """The voxel scipy's ``border`` reads at ``index``, however far past ``[0, n)``; the edge voxel under
+    ``constant``, whose zeros are written over it."""
+    if n == 1 or border in ("nearest", "constant"):
+        return index.clamp(0, n - 1)
+    period = 2 * (n - 1) if border == "mirror" else 2 * n
     index = index.remainder(period)
-    return torch.where(index >= n, period - index, index)
+    return torch.where(index >= n, period - int(border == "reflect") - index, index)
 
 
 #: The voxels ``gaussian_filter`` sums at once.
 _PIECE = 1 << 22
 
 
-def gaussian_filter(tensor: torch.Tensor, sigmas: list[float]) -> torch.Tensor:
-    """``scipy.ndimage.gaussian_filter(x, sigmas, mode='mirror')`` over the spatial axes of ``[C, ...]``, channel by
-    channel: an axis of sigma 0 is skipped, as scipy skips it. Each axis sums in float64 in scipy's order (the
-    centre, then the symmetric pairs from the farthest in) and is stored in the working dtype, the input's float
-    dtype (float32 for an integer input), as scipy stores each axis's output in the output array. Beside that array,
-    the float64 sums of ``_PIECE`` voxels are held: an axis is filtered by pieces, each written in place."""
+def gaussian_filter(
+    tensor: torch.Tensor, sigmas: list[float], border: str = "mirror", truncate: float = 4.0, recursive: bool = False
+) -> torch.Tensor:
+    """``scipy.ndimage.gaussian_filter(x, sigmas, mode=border, truncate=truncate)`` over the spatial axes of
+    ``[C, ...]``, channel by channel, by :func:`gaussian_kernel`: an axis of sigma 0 is skipped, as scipy skips it.
+    Each axis sums in float64 in scipy's order (the centre, then the symmetric pairs from the farthest in) and is
+    stored in the working dtype, the input's float dtype (float32 for an integer input), as scipy stores each axis's
+    output in the output array. Beside that array, the float64 sums of ``_PIECE`` voxels are held: an axis is filtered
+    by pieces, each written in place."""
     dtype = tensor.dtype if tensor.is_floating_point() else torch.float32
     result = tensor.to(dtype, copy=True)
     for axis, sigma in enumerate(sigmas, start=1):
         if sigma <= 1e-15:
             continue
-        weights = _kernel(sigma).to(tensor.device)
+        weights = gaussian_kernel(float(sigma), truncate, recursive).to(tensor.device)
         radius = len(weights) - 1
         n = result.shape[axis]
-        index = _mirror(torch.arange(-radius, n + radius, device=tensor.device), n)
+        index = _border_index(torch.arange(-radius, n + radius, device=tensor.device), n, border)
         across = axis % (result.dim() - 1) + 1  # another spatial axis
         for piece in result.split(max(1, _PIECE * result.shape[across] // max(1, result.numel())), dim=across):
-            padded = piece.to(torch.float64).index_select(axis, index)
+            padded = piece.index_select(axis, index).to(torch.float64)
+            if border == "constant":
+                padded.narrow(axis, 0, radius).zero_()
+                padded.narrow(axis, n + radius, radius).zero_()
             total = padded.narrow(axis, radius, n) * weights[0]
+            pair = torch.empty_like(total)
             for j in range(radius, 0, -1):
-                total += (padded.narrow(axis, radius - j, n) + padded.narrow(axis, radius + j, n)) * weights[j]
+                torch.add(padded.narrow(axis, radius - j, n), padded.narrow(axis, radius + j, n), out=pair)
+                total += pair.mul_(weights[j])
             piece.copy_(total)
+            del padded, total, pair  # not held while the next piece builds its own
     return result

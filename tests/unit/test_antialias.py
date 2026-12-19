@@ -23,8 +23,8 @@ import numpy as np
 import pytest
 import torch
 from konfai.data.patching import DatasetManager, DatasetPatch
-from konfai.data.transform import Canonical, Resample, antialias
-from konfai.data.transform.antialias import gaussian_filter, gaussian_sigmas
+from konfai.data.transform import Canonical, Gaussian, Resample, antialias
+from konfai.data.transform.antialias import BORDERS, gaussian_filter, gaussian_sigmas
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import TransformError
 from oracle_support import assert_same_as_scipy, geometry
@@ -116,6 +116,92 @@ def test_a_gaussian_filter_is_scipys(shape, monkeypatch: pytest.MonkeyPatch) -> 
     wide = np.random.default_rng(3).normal(size=(5, 30))
     got = gaussian_filter(torch.from_numpy(wide)[None], [3.0, 0.0])[0].numpy()
     assert_same_as_scipy(got, ndimage.gaussian_filter(wide, [3.0, 0.0], mode="mirror"))
+
+
+@pytest.mark.parametrize("border", BORDERS)
+def test_a_gaussian_stage_is_scipys_filter_at_its_border_and_cut(border) -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    # An axis shorter than the kernel's reach: every border is read more than once past the edge.
+    volume = (np.random.default_rng(6).normal(size=(5, 23, 31)) * 300).astype(np.float32)
+    stage = Gaussian(sigma=1.7, border=border, truncate=3.0)
+    assert stage.transform_shape("CT", "case", [5, 23, 31], _header(3)) == [5, 23, 31]
+    got = stage("case", torch.from_numpy(volume)[None], _header(3))[0].numpy()
+    assert_same_as_scipy(got, ndimage.gaussian_filter(volume, 1.7, mode=border, truncate=3.0))
+    labels = torch.from_numpy(volume.astype(np.int16))[None]
+    assert stage("case", labels, _header(3)).dtype == torch.float32
+
+
+def test_a_recursive_gaussian_in_mm_is_itks_smoothing_recursive_gaussian() -> None:
+    sitk = pytest.importorskip("SimpleITK")
+    spacing = [0.8, 0.9, 2.5]
+    volume = (np.random.default_rng(7).normal(size=(24, 60, 70)) * 400 - 300).astype(np.float32)
+    got = Gaussian(sigma=1.0, mm=True, border="nearest", recursive=True)(
+        "case", torch.from_numpy(volume)[None], geometry([0.0] * 3, spacing)
+    )[0].numpy()
+
+    # The published Gaussian_Blur app's stage: ITK's response to one voxel per axis as taps, the edge voxel repeated.
+    out = torch.from_numpy(volume).to(torch.float64)
+    for axis, step in enumerate(reversed(spacing)):
+        half = int(np.ceil(12 * 1.0 / step)) + 10
+        line = np.zeros((4, 4, 2 * half + 1), np.float64)
+        line[..., half] = 1
+        image = sitk.GetImageFromArray(line)
+        image.SetSpacing((step, 1.0, 1.0))
+        smoother = sitk.RecursiveGaussianImageFilter()
+        smoother.SetSigma(1.0)
+        smoother.SetDirection(0)
+        response = sitk.GetArrayFromImage(smoother.Execute(image))[0, 0]
+        kept = np.nonzero(np.abs(response) > 1e-10 * np.abs(response).max())[0]
+        radius = int(max(half - kept[0], kept[-1] - half))
+        kernel, n = response[half - radius : half + radius + 1], out.shape[axis]
+        padded = out.index_select(axis, torch.arange(-radius, n + radius).clamp_(0, n - 1))
+        out = padded.narrow(axis, 0, n) * float(kernel[0])
+        for tap in range(1, len(kernel)):
+            out.add_(padded.narrow(axis, tap, n), alpha=float(kernel[tap]))
+    np.testing.assert_allclose(got, out.to(torch.float32).numpy(), rtol=0, atol=2.5e-4)
+
+    # ITK's own filter, recursive over the whole line where the stage sums a cut response.
+    image = sitk.GetImageFromArray(volume)
+    image.SetSpacing(spacing)
+    np.testing.assert_allclose(
+        got, sitk.GetArrayFromImage(sitk.SmoothingRecursiveGaussian(image, 1.0)), rtol=0, atol=2.5e-4
+    )
+
+
+def test_a_gaussian_in_mm_reads_a_halo_of_the_cases_spacing_and_refuses_a_case_without_one() -> None:
+    stage = Gaussian(sigma=2.0, mm=True)
+    assert stage.patch_locality(geometry([0.0] * 3, [0.5, 1.0, 4.0])).halo == (2, 8, 16)
+    assert stage.patch_locality(Attribute()).kind.name == "WHOLE_VOLUME"
+    with pytest.raises(TransformError, match="no spacing"):
+        stage("case", torch.zeros(1, 4, 4, 4), Attribute())
+    with pytest.raises(TransformError, match="border"):
+        Gaussian(border="wrap")
+
+
+def test_a_gaussian_antialiasing_reads_past_the_image_what_its_border_says() -> None:
+    import torch.nn.functional as F
+
+    image = torch.from_numpy(np.random.default_rng(8).random(size=(1, 300, 300)).astype(np.float32) * 255)
+    got = Resample(shape=[128, 128], interpolation="linear", antialias="gaussian", antialias_border="constant")(
+        "case", image, _header(2)
+    )
+
+    # torchxrayvision's XRayResizer as the published TXV app computes it: scikit-image's resize in mode constant.
+    side, size = 300, 128
+    x = image[None].double()
+    sigma = max(0.0, (side / size - 1) / 2)
+    radius = int(4.0 * sigma + 0.5)
+    taps = torch.arange(-radius, radius + 1, dtype=torch.float64)
+    kernel = torch.exp(-0.5 * (taps / sigma) ** 2)
+    kernel = kernel / kernel.sum()
+    x = F.conv2d(F.pad(x, (0, 0, radius, radius)), kernel.view(1, 1, -1, 1))
+    x = F.conv2d(F.pad(x, (radius, radius, 0, 0)), kernel.view(1, 1, 1, -1))
+    centers = (torch.arange(size, dtype=x.dtype) + 0.5) / size * 2 - 1
+    grid = torch.stack(torch.meshgrid(centers, centers, indexing="xy"), dim=-1)[None]
+    expected = F.grid_sample(x, grid, mode="bilinear", padding_mode="zeros", align_corners=False)[0]
+    np.testing.assert_allclose(got.numpy(), expected.numpy(), rtol=0, atol=1e-4)
+    with pytest.raises(TransformError, match="border"):
+        Resample(shape=[8, 8], antialias="gaussian", antialias_border="wrap")
 
 
 def test_a_gaussian_antialiasing_filters_as_scikit_image_before_the_resample() -> None:

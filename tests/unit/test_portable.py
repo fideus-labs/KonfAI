@@ -1221,6 +1221,7 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
         "field_group": "G",
         "grid": "zoom",
         "antialias": "gaussian",
+        "antialias_border": "constant",
         "inverse_interpolation": test_a_resample_on_a_grid_rule_compiles_its_antialias_and_inverse,
         "inverse_fill": test_a_resample_on_a_grid_rule_compiles_its_antialias_and_inverse,
     },

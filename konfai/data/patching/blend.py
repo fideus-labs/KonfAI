@@ -263,11 +263,11 @@ class GaussianFloat16(Gaussian):
     def _compute_weights(self, shape: list[int]) -> torch.Tensor:
         # scipy's ``gaussian_filter`` of the centred impulse (mode constant): one product per axis and no sum, so
         # the outer product of scipy's truncated kernels, cut at the window's edges, is it to the bit.
-        from konfai.data.transform.antialias import _kernel
+        from konfai.data.transform.antialias import gaussian_kernel
 
         window = np.ones(())
         for size in shape:
-            half = _kernel(size * self.sigma_scale).numpy()
+            half = gaussian_kernel(size * self.sigma_scale).numpy()
             kernel, radius, centre = np.concatenate([half[::-1], half[1:]]), half.size - 1, size // 2
             axis = np.zeros(size)
             first, last = max(0, centre - radius), min(size, centre + radius + 1)

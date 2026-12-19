@@ -55,6 +55,7 @@ from konfai.data.transform import (
     FlatLabel,
     Flip,
     Foreign,
+    Gaussian,
     Gradient,
     HistogramMatching,
     InferenceStack,
@@ -590,6 +591,11 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         # A magnitude is a sum of squares under a square root, and the region's extent decides how
         # the compiler vectorises it: one voxel in 627 differed by 1.6e-07 of its own value between
         # a one-row decomposition and the whole volume on a CI runner.
+        # A halo the fixtures' patches afford (half of one), counted in voxels then in the case's own spacing.
+        "Gaussian": [
+            StageCase(Gaussian(0.5)),
+            StageCase(Gaussian(0.3, mm=True, border="nearest", truncate=2.0)),
+        ],
         "Gradient": [
             StageCase(Gradient(), rtol=VECTORISED_RTOL),
             StageCase(Gradient(per_dim=True), rtol=VECTORISED_RTOL),

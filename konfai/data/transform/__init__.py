@@ -43,6 +43,7 @@ from konfai.data.transform.ensemble import Variance as Variance
 from konfai.data.transform.intensity import CaseStatistic as CaseStatistic
 from konfai.data.transform.intensity import Clip as Clip
 from konfai.data.transform.intensity import Fill as Fill
+from konfai.data.transform.intensity import Gaussian as Gaussian
 from konfai.data.transform.intensity import HistogramMatching as HistogramMatching
 from konfai.data.transform.intensity import Normalize as Normalize
 from konfai.data.transform.intensity import Standardize as Standardize
@@ -95,6 +96,7 @@ __all__ = [
     "Flatten",
     "Flip",
     "Foreign",
+    "Gaussian",
     "Gradient",
     "HistogramMatching",
     "InferenceStack",

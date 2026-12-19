@@ -170,6 +170,8 @@ def _op_resample(
         step["fill"] = _number(float(fill))
     if (antialias := clean(p.get("antialias"))) is not None:
         step["antialias"] = str(antialias)
+    if (border := str(clean(p.get("antialias_border")) or "mirror")) != "mirror":
+        step["antialias_border"] = border
     interpolation = clean(p.get("interpolation"))
     if interpolation is not None:
         step["interpolation"] = interpolation

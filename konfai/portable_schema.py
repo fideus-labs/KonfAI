@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from konfai.data.transform.antialias import BORDERS
 from konfai.data.transform.prompts import KINDS, MAX_RADIUS, ROUNDINGS
 from konfai.data.transform.resample import GRID_RULES, INTERPOLATIONS
 from konfai.data.transform.shape import ORIENTATIONS
@@ -86,6 +87,7 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
             "grid": {"enum": list(GRID_RULES)},
             # A Gaussian before the read (scikit-image's), or torchvision's triangle.
             "antialias": {"enum": ["triangle", "gaussian"]},
+            "antialias_border": {"enum": list(BORDERS)},
             # The group holding the displacement field, one entry per case; beside the case, or in the store
             # field_dataset names.
             "field_group": _STRING,

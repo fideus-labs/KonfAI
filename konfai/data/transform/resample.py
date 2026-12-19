@@ -63,6 +63,7 @@ from konfai.data.sampling import (
 from konfai.data.spline import SLAB_VOXELS, resample_region, separate_axis, value_range, window_of, zoom_region
 from konfai.data.transform.antialias import (
     ANTIALIAS_MODES,
+    checked_border,
     gaussian_filter,
     gaussian_radius,
     gaussian_sigmas,
@@ -929,8 +930,9 @@ class Resample(TransformInverse):
     ``triangle`` is torchvision's ``Resize(antialias=True)`` and PIL's bilinear resize (a 2D image onto a
     ``shape``, linearly, no map) and reads the whole image, ``gaussian`` is scikit-image's
     ``resize(anti_aliasing=True)``, a Gaussian run before the resample, whose width follows the scale: a region reads that
-    much further (a B-spline's, the whole volume). The inverse, an enlargement, is not filtered, and reads outside the
-    grid ``inverse_fill`` when it is not ``fill``.
+    much further (a B-spline's, the whole volume), and which reads past the volume what ``antialias_border`` says
+    (``mirror`` as scikit-image, ``reflect``, ``nearest`` or ``constant``: zeros). The inverse, an enlargement, is not
+    filtered, and reads outside the grid ``inverse_fill`` when it is not ``fill``.
     """
 
     working_multiple = 6.5  # the sampling grid, the taps, and the widening a stored integer forces
@@ -954,9 +956,11 @@ class Resample(TransformInverse):
         inverse_interpolation: str | None = None,
         antialias: str | None = None,
         inverse_fill: float | str | None = None,
+        antialias_border: str = "mirror",
     ) -> None:
         super().__init__(inverse)
         self.antialias = _antialias_mode(antialias, interpolation, shape, transforms, field, field_group, align)
+        self.antialias_border = checked_border("Resample", antialias_border)
         for stated in (fill, inverse_fill):
             if isinstance(stated, str) and stated != "edge":
                 raise TransformError(
@@ -1660,7 +1664,7 @@ class Resample(TransformInverse):
         if route is not None:
             return self._spline_region(tensor, context, list(source.size_zyx), target.size_zyx, route, cache_attribute)
         if self.antialias == "gaussian":  # wrong near a side cut from the case, which the samples do not read
-            tensor = gaussian_filter(tensor, self._sigmas(name))
+            tensor = gaussian_filter(tensor, self._sigmas(name), self.antialias_border)
         return self._sample(name, tensor, tuple(context.target), [part.start for part in context.source])
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
@@ -1708,7 +1712,7 @@ class Resample(TransformInverse):
         self._record(name, shape, cache_attribute)
         source, target = self._grids_of(name)
         if self.antialias == "gaussian":  # before either route: the spline's samples are filtered too
-            tensor = gaussian_filter(tensor, self._sigmas(name))
+            tensor = gaussian_filter(tensor, self._sigmas(name), self.antialias_border)
         route = self._spline_route(source, target, name, forward=True, mode=self._mode(tensor))
         if route is not None:
             result = self._spline_resample(tensor, target.size_zyx, route, cache_attribute)
