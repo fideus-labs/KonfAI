@@ -172,6 +172,9 @@ def _op_resample(
         step["antialias"] = str(antialias)
     if (border := str(clean(p.get("antialias_border")) or "mirror")) != "mirror":
         step["antialias_border"] = border
+    for extent in ("antialias_sigma", "tolerance"):  # konfai's 0 leaves either out
+        if value := float(clean(p.get(extent)) or 0.0):
+            step[extent] = value
     interpolation = clean(p.get("interpolation"))
     if interpolation is not None:
         step["interpolation"] = interpolation

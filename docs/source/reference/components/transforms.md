@@ -42,7 +42,7 @@ loaded whole.
 
 | Name | Purpose | Key arguments (defaults) | Shape | Inv | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"` ([values](#resample-options)) | yes | yes (the grid change) | yes |
+| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0` ([values](#resample-options)) | yes | yes (the grid change) | yes |
 | `TransformPoints` | Push landmarks (`[N, 3]`, LPS) through stored transforms. This is the map a `Resample` with the same `transforms` pulls an image back through, so fixed landmarks land in the moving image (a registration's TRE). | `transforms` | no | no | no |
 | `Displace` | Move landmarks by the case's displacement field: `TransformPoints` of that one group. | `field_group="DVF"` | no | no | no |
 | `TransformToField` | A case's transform as a displacement field, so the metrics of a field can read it. A stored field is kept as it is. An affine, a B-spline or their composite is sampled on the grid of `reference_group` (the fixed image). | `group="Volume_0", reference_group="Reference_0"` | grid, channels | no | a stored field |
@@ -74,9 +74,15 @@ from its header, so a stack of fields spreads per component.
     resampled apart, by nearest neighbour.
   - `zoom`: scipy's `zoom` with its corners aligned (its voxel count and sums, to the bit).
   - `centers`: `round((n - 1) s / s' + 1)` voxels, voxel 0's center kept.
+  - `ceil`: `ceil(n s / s')` voxels of `s'` exactly, the lower outer faces kept (lab2im's `resample_volume`, with
+    `fill: edge`).
 - `antialias`: `triangle` (torchvision/PIL, 2D; it reads the whole image) or `gaussian` (scikit-image).
 - `antialias_border`: what the `gaussian` filter reads past the volume: `mirror` (scikit-image's default), `reflect`,
   `nearest` or `constant` (zeros).
+- `antialias_sigma`: the `gaussian` filter's sigma, in voxels of the grid written, along each axis the resample does
+  not refine (lab2im's rule, at 0.25). At 0, the default, the sigma is scikit-image's.
+- `tolerance`: a case whose spacing is that close to `spacing` on every axis keeps its grid, neither resampled nor
+  filtered.
 - `precision`: `exact` (the default) holds a displacement field at the precision it is stored in. `fast` holds it
   in float32.
 

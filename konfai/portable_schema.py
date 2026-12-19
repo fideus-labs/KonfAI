@@ -88,6 +88,9 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
             # A Gaussian before the read (scikit-image's), or torchvision's triangle.
             "antialias": {"enum": ["triangle", "gaussian"]},
             "antialias_border": {"enum": list(BORDERS)},
+            "antialias_sigma": _NUMBER,
+            # How far from the spacing asked for a case keeps its grid.
+            "tolerance": _NUMBER,
             # The group holding the displacement field, one entry per case; beside the case, or in the store
             # field_dataset names.
             "field_group": _STRING,

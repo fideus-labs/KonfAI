@@ -117,6 +117,11 @@ class _TargetGrid(ABC):
         """The grid the case's header records once written: the grid sampled, unless a rule writes another."""
         return self.of(source, name)
 
+    def keeps(self, source: Grid, name: str) -> bool:
+        """Whether the case is close enough to what is asked for to keep its grid, unfiltered."""
+        del source, name
+        return False
+
 
 class _OwnGrid(_TargetGrid):
     """No change of grid: the map moves what the voxels hold, not where they are."""
@@ -132,31 +137,50 @@ class _OwnGrid(_TargetGrid):
 class _DerivedGrid(_TargetGrid):
     """The case's own grid at another density: a spacing, or a count, and where it sits."""
 
-    def __init__(self, spacing: list[float] | None, shape: list[int] | None, align: str) -> None:
+    def __init__(
+        self, spacing: list[float] | None, shape: list[int] | None, align: str, tolerance: float = 0.0
+    ) -> None:
         # A value <= 0 is the KEEP-THIS-AXIS sentinel, normalised to 0 here: that axis takes the
         # source's own density/extent in `of`, so a request rescales only the axes it names.
         self.spacing = None if spacing is None else np.asarray([max(0.0, float(value)) for value in spacing])
         self.shape = None if shape is None else tuple(max(0, int(value)) for value in shape)
         self.align = align
+        self.tolerance = float(tolerance)
         # A density is meaningless without the density it starts from; a count is not.
         self.needs = frozenset({"Spacing"}) if spacing is not None else frozenset()
 
+    def _wanted(self, source: Grid, name: str) -> np.ndarray:
+        """The spacing asked for, ``(x, y, z)``, an axis left at 0 keeping the case's."""
+        spacing = cast("np.ndarray", self.spacing)
+        if spacing.size != source.rank:
+            where = f"case '{name}'" if name else "the case"
+            raise TransformError(
+                f"'Resample' was given a spacing of {spacing.size} value(s) and {where} has"
+                f" {source.rank} spatial axis/axes."
+            )
+        return np.where(spacing > 0, spacing, source.spacing_xyz)
+
+    def keeps(self, source: Grid, name: str) -> bool:
+        """Whether every axis of the case is within ``tolerance`` of the spacing asked for."""
+        if self.spacing is None or self.tolerance <= 0:
+            return False
+        return bool(np.all(np.abs(source.spacing_xyz - self._wanted(source, name)) <= self.tolerance))
+
     def of(self, source: Grid, name: str) -> Grid:
-        where = f"case '{name}'" if name else "the case"
         if self.spacing is not None:
-            if self.spacing.size != source.rank:
-                raise TransformError(
-                    f"'Resample' was given a spacing of {self.spacing.size} value(s) and {where} has"
-                    f" {source.rank} spatial axis/axes."
-                )
-            return source.resampled(spacing_xyz=self.spacing, align=self.align)
+            return source if self.keeps(source, name) else self._placed(source, name)
         shape = cast("tuple[int, ...]", self.shape)
         if len(shape) != source.rank:
+            where = f"case '{name}'" if name else "the case"
             raise TransformError(
                 f"'Resample' was given a shape of {len(shape)} value(s) and {where} has"
                 f" {source.rank} spatial axis/axes."
             )
         return source.resampled(size_zyx=shape, align=self.align)
+
+    def _placed(self, source: Grid, name: str) -> Grid:
+        """The grid at the spacing asked for."""
+        return source.resampled(spacing_xyz=self._wanted(source, name), align=self.align)
 
     def describe(self) -> str:
         if self.spacing is not None:
@@ -167,7 +191,7 @@ class _DerivedGrid(_TargetGrid):
 #: What ``Resample(interpolation=...)`` takes.
 INTERPOLATIONS = ("linear", "nearest", "cubic", "bspline", "nearest_even")
 #: The grid rules of ``Resample(grid=...)`` other than KonfAI's own.
-GRID_RULES = ("faces", "zoom", "centers")
+GRID_RULES = ("faces", "zoom", "centers", "ceil")
 
 
 class _RuleGrid(_DerivedGrid):
@@ -180,22 +204,14 @@ class _RuleGrid(_DerivedGrid):
       ``s / (s / s')``, so a grid placed after it counts from that spacing;
     - ``centers``: ``round((n - 1) s / s' + 1)`` voxels, the spacing ``s'`` exactly, voxel 0's center where it was
       when the map between the two grids is a scaling to 1e-8 of a voxel; otherwise (a direction off the axes, whose
-      columns a float32 header leaves a little skewed) index ``n / 2`` of the case on index ``m / 2`` of the grid.
+      columns a float32 header leaves a little skewed) index ``n / 2`` of the case on index ``m / 2`` of the grid;
+    - ``ceil`` (lab2im's ``resample_volume``): ``ceil(n s / s')`` voxels, the spacing ``s'`` exactly, the lower
+      outer faces where the case's are.
     """
 
-    def __init__(self, spacing: list[float], rule: str) -> None:
-        super().__init__(spacing, None, "extent")
+    def __init__(self, spacing: list[float], rule: str, tolerance: float = 0.0) -> None:
+        super().__init__(spacing, None, "extent", tolerance)
         self.rule = rule
-
-    def _wanted(self, source: Grid, name: str) -> np.ndarray:
-        spacing = cast("np.ndarray", self.spacing)
-        if spacing.size != source.rank:
-            where = f"case '{name}'" if name else "the case"
-            raise TransformError(
-                f"'Resample' was given a spacing of {spacing.size} value(s) and {where} has"
-                f" {source.rank} spatial axis/axes."
-            )
-        return np.where(spacing > 0, spacing, source.spacing_xyz)
 
     def _size(self, source: Grid, name: str) -> tuple[int, ...]:
         """The count per axis in array order, each in the library's own arithmetic (Python's ``round``: half to
@@ -207,18 +223,26 @@ class _RuleGrid(_DerivedGrid):
                 count = round(float(s) / float(t) * n)
             elif self.rule == "zoom":
                 count = round(n * (float(s) / float(t)))
-            else:
+            elif self.rule == "centers":
                 count = round((n - 1) * float(s) / float(t) + 1.0)
+            else:  # the samples np.arange lays from the lower face: ceil(n s / s') of them, to its rounding
+                factor = float(s) / float(t)
+                start, step = -(factor - 1) / (2 * factor), 1.0 / factor
+                count = len(np.arange(start, start + step * np.ceil(n * factor), step))
             sizes.append(max(1, int(count)))
         return tuple(sizes)
 
-    def of(self, source: Grid, name: str) -> Grid:
+    def _placed(self, source: Grid, name: str) -> Grid:
         size = self._size(source, name)
         if self.rule == "faces":
             return source.resampled(size_zyx=size, align="extent")
         if self.rule == "centers":
             wanted = self._wanted(source, name)
             return Grid(size, self._centers_origin(source, size, wanted), wanted, source.direction_xyz)
+        if self.rule == "ceil":
+            wanted = self._wanted(source, name)
+            lower = source.origin_xyz + 0.5 * (source.direction_xyz @ (wanted - source.spacing_xyz))
+            return Grid(size, lower, wanted, source.direction_xyz)
         n = np.array(source.size_zyx[::-1], dtype=np.float64)
         m = np.array(size[::-1], dtype=np.float64)
         if np.any((n == 1) & (m > 1)):
@@ -250,13 +274,20 @@ class _RuleGrid(_DerivedGrid):
         return source.origin_xyz + source.direction_xyz @ (source.spacing_xyz * n / 2.0 - wanted * m / 2.0)
 
     def header(self, source: Grid, name: str) -> Grid:
-        if self.rule != "zoom":
+        if self.rule != "zoom" or self.keeps(source, name):
             return self.of(source, name)
         written = source.spacing_xyz / (source.spacing_xyz / self._wanted(source, name))
         return Grid(self._size(source, name), source.origin_xyz, written, source.direction_xyz)
 
     def describe(self) -> str:
         return f"{super().describe()} on {self.rule}'s grid"
+
+
+def _own_voxels(tensor: torch.Tensor, target_slices: tuple[slice, ...], region_starts: list[int]) -> torch.Tensor:
+    """What a resample onto the case's own grid reads with no map: the voxels of ``tensor``, held from
+    ``region_starts``."""
+    held = [slice(t.start - start, t.stop - start) for t, start in zip(target_slices, region_starts, strict=True)]
+    return tensor[(slice(None),) * (tensor.dim() - len(held)) + tuple(held)]
 
 
 def coarse_spacing(size_zyx: list[int], spacing_xyz: list[float], max_voxels: int) -> list[float] | None:
@@ -893,8 +924,11 @@ class Resample(TransformInverse):
     decides), ``faces`` (``round(s / s' * n)`` voxels, extents aligned; ``linear`` and ``bspline`` are
     scikit-image's ``resize`` orders 1 and 3, clipped to the input's range, and an axis whose spacing is over
     three times the finest is resampled apart, by nearest neighbour), ``zoom`` (``scipy.ndimage.zoom`` with
-    its corners aligned, the header's spacing ``s / (s / s')``) or ``centers`` (voxel 0
-    kept, ``round((n - 1) s / s' + 1)`` voxels).
+    its corners aligned, the header's spacing ``s / (s / s')``), ``centers`` (voxel 0
+    kept, ``round((n - 1) s / s' + 1)`` voxels) or ``ceil`` (lab2im's ``resample_volume``: ``ceil(n s / s')``
+    voxels of ``s'`` exactly, the lower outer faces aligned; with ``fill: edge``, its clamped samples).
+    ``tolerance`` keeps the grid of a case whose spacing is that close to the one asked for on every axis: it is
+    neither resampled nor filtered (``mri_synthseg``'s 0.05 mm).
 
     IT STREAMS, and what a region reads is known before a voxel of the SOURCE is touched. A rigid or
     affine map is an exact affine. A BSpline and a dense field are values on a grid read through a
@@ -931,8 +965,10 @@ class Resample(TransformInverse):
     ``shape``, linearly, no map) and reads the whole image, ``gaussian`` is scikit-image's
     ``resize(anti_aliasing=True)``, a Gaussian run before the resample, whose width follows the scale: a region reads that
     much further (a B-spline's, the whole volume), and which reads past the volume what ``antialias_border`` says
-    (``mirror`` as scikit-image, ``reflect``, ``nearest`` or ``constant``: zeros). The inverse, an enlargement, is not
-    filtered, and reads outside the grid ``inverse_fill`` when it is not ``fill``.
+    (``mirror`` as scikit-image, ``reflect``, ``nearest`` or ``constant``: zeros). ``antialias_sigma`` sets its width
+    as lab2im does, that many voxels of the grid written along each axis the resample does not refine (0.25), in
+    place of scikit-image's. The inverse, an enlargement, is not filtered, and reads outside the grid
+    ``inverse_fill`` when it is not ``fill``.
     """
 
     working_multiple = 6.5  # the sampling grid, the taps, and the widening a stored integer forces
@@ -957,10 +993,23 @@ class Resample(TransformInverse):
         antialias: str | None = None,
         inverse_fill: float | str | None = None,
         antialias_border: str = "mirror",
+        antialias_sigma: float = 0.0,
+        tolerance: float = 0.0,
     ) -> None:
         super().__init__(inverse)
         self.antialias = _antialias_mode(antialias, interpolation, shape, transforms, field, field_group, align)
         self.antialias_border = checked_border("Resample", antialias_border)
+        self.antialias_sigma = float(antialias_sigma)
+        if self.antialias != "gaussian" and (self.antialias_sigma or antialias_border != "mirror"):
+            raise TransformError(
+                "'Resample' was given an antialias_border or an antialias_sigma and no Gaussian to run.",
+                "Both describe antialias: gaussian: ask for it, or drop them.",
+            )
+        if tolerance and spacing is None:
+            raise TransformError(
+                "'Resample' was given a tolerance and no spacing.",
+                "tolerance keeps the grid of a case that close to the spacing asked for: give a spacing, or drop it.",
+            )
         for stated in (fill, inverse_fill):
             if isinstance(stated, str) and stated != "edge":
                 raise TransformError(
@@ -997,7 +1046,9 @@ class Resample(TransformInverse):
         self.fill_value = _fill_value(fill)
         #: What the inverse reads outside the grid: ``fill`` unless ``inverse_fill`` says otherwise.
         self.inverse_fill = self.fill_value if inverse_fill is None else _fill_value(inverse_fill)
-        self._target = self._target_from(spacing, shape, reference, reference_group, reference_dataset, align, grid)
+        self._target = self._target_from(
+            spacing, shape, reference, reference_group, reference_dataset, align, grid, float(tolerance)
+        )
         self.grid = grid
         mapped = transforms is not None or (field is not None and str(field).strip()) or field_group is not None
         self.reads_input_only = not mapped and reference is None and reference_group is None
@@ -1098,6 +1149,7 @@ class Resample(TransformInverse):
         reference_dataset: str | None,
         align: str,
         grid: str = "konfai",
+        tolerance: float = 0.0,
     ) -> _TargetGrid:
         named = [name for name, value in (("spacing", spacing), ("shape", shape), ("reference", reference)) if value]
         if len(named) > 1:
@@ -1121,18 +1173,18 @@ class Resample(TransformInverse):
             if grid not in GRID_RULES:
                 raise TransformError(
                     f"'Resample' has an unknown grid '{grid}'.",
-                    "Use grid: konfai (the default: align decides where it sits), faces, zoom or centers.",
+                    "Use grid: konfai (the default: align decides where it sits), faces, zoom, centers or ceil.",
                 )
             if spacing is None:
                 raise TransformError(
                     f"'Resample' places a grid by {grid}'s rule and names no spacing.",
                     f"grid: {grid} counts its pixels from a spacing: give one, or leave grid at konfai.",
                 )
-            return _RuleGrid(spacing, grid)
+            return _RuleGrid(spacing, grid, tolerance)
         if reference:
             return _ReferenceGrid(reference, reference_group, reference_dataset)
         if spacing is not None or shape is not None:
-            return _DerivedGrid(spacing, shape, align)
+            return _DerivedGrid(spacing, shape, align, tolerance)
         if reference_group is not None or reference_dataset is not None:
             raise TransformError(
                 "'Resample' was told where to find a reference but not which one.",
@@ -1554,8 +1606,16 @@ class Resample(TransformInverse):
         )
 
     def _sigmas(self, name: str) -> list[float]:
-        """The Gaussian run before the resample, per axis."""
-        return gaussian_sigmas(*([int(extent) for extent in grid.size_zyx] for grid in self._grids_of(name)))
+        """The Gaussian run before the resample, per axis: scikit-image's, of the two extents; with
+        ``antialias_sigma``, that many voxels of the grid written along each axis it does not refine (lab2im's), and
+        none for a case that keeps its grid."""
+        source, target = self._grids_of(name)
+        if not self.antialias_sigma:
+            return gaussian_sigmas(*([int(extent) for extent in grid.size_zyx] for grid in (source, target)))
+        if self._target.keeps(source, name):
+            return [0.0] * source.rank
+        finer = source.spacing_xyz[::-1] / target.spacing_xyz[::-1]
+        return [self.antialias_sigma / float(f) if f <= 1 else 0.0 for f in finer]
 
     def _filtered_from(self, name: str, window: Sequence[slice]) -> list[slice]:
         """What ``window`` of the case, antialiased, is filtered from."""
@@ -1765,6 +1825,8 @@ class Resample(TransformInverse):
         source, target = self._grids_of(name)
         region = target.sub_grid(target_slices)
         stages = self._stages(name, region)
+        if not stages and target.same_as(source):
+            return _own_voxels(sub_tensor, target_slices, region_starts)
         shape, mode = list(source.size_zyx), self._mode(sub_tensor)
         if self.grid == "zoom" and mode == "linear" and not stages and target.size_zyx != source.size_zyx:
             # scipy's sum to the bit, on float64: its rounding is what a cast to integers then truncates.
@@ -2300,6 +2362,8 @@ class Resample(TransformInverse):
         region_starts: list[int],
     ) -> torch.Tensor:
         """One region of ``target``, read off ``source`` with no map between them, ``inverse_fill`` outside it."""
+        if target.same_as(source):
+            return _own_voxels(tensor, target_slices, region_starts)
         shape, mode = list(source.size_zyx), self._mode(tensor, inverse=True)
         axes = separable_source_index(target, source, (), tensor.device, target_slices)
         if axes is not None:
