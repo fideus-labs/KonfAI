@@ -1982,6 +1982,79 @@ def test_keep_largest_component_keeps_an_unsigned_map_bit_for_bit(dtype: type) -
     assert kept.numpy().dtype == dtype and kept.numpy().tolist() == [[[[top, top // 2 + 1, 0, 0]]]]
 
 
+def _speckled_mask(seed: int, shape: tuple[int, ...] = (160, 200)) -> np.ndarray:
+    """Blobs with small holes in them and small objects between them: a smooth field thresholded, then speckled."""
+    ndimage = pytest.importorskip("scipy.ndimage")
+    rng = np.random.default_rng(seed)
+    blobs = ndimage.gaussian_filter(rng.normal(size=shape), 6) > 0
+    return blobs ^ (ndimage.gaussian_filter(rng.normal(size=shape), 1.2) > 0.45)
+
+
+def _small(region: torch.Tensor, size: int) -> torch.Tensor:
+    """The published Otsu_Nuclei app's ``_small``: the pixels of ``region`` [H, W] whose 4-connected component holds
+    ``size`` pixels or fewer, each pixel taking the least id of its component by ``size`` steps of its neighbours'."""
+
+    def shifts(values: torch.Tensor, fill: float) -> list[torch.Tensor]:
+        return [
+            F.pad(values[1:], (0, 0, 0, 1), value=fill),
+            F.pad(values[:-1], (0, 0, 1, 0), value=fill),
+            F.pad(values[:, 1:], (0, 1), value=fill),
+            F.pad(values[:, :-1], (1, 0), value=fill),
+        ]
+
+    height, width = region.shape
+    outside = float(height * width + 1)
+    ids = torch.arange(1, height * width + 1, dtype=torch.float32).reshape(height, width)
+    labels = torch.where(region, ids, outside)
+    for _ in range(size):
+        least = labels
+        for neighbour in shifts(labels, outside):
+            least = torch.minimum(least, neighbour)
+        labels = torch.where(region, least, outside)
+    opened = torch.zeros_like(region)
+    for neighbour in shifts(labels, outside):
+        opened = opened | (region & (neighbour != outside) & (neighbour != labels))
+    index = labels.reshape(-1).long()
+    counts = torch.zeros(height * width + 2).scatter_add(0, index, region.reshape(-1).float())
+    still_open = torch.zeros(height * width + 2).scatter_reduce(0, index, opened.reshape(-1).float(), reduce="amax")
+    return region & (counts[index] <= size).reshape(height, width) & (still_open[index] == 0).reshape(height, width)
+
+
+@pytest.mark.parametrize("rows", [7, 64])
+def test_keep_largest_component_with_a_min_size_removes_the_small_objects_of_a_mask(rows: int) -> None:
+    morphology = pytest.importorskip("skimage.morphology")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import KeepLargestComponent
+
+    mask = _speckled_mask(0)
+    stage = KeepLargestComponent(rows=rows, min_size=65)
+    assert stage.transform_shape("M", "case", [160, 200], Attribute()) == [160, 200]
+    got = stage("case", torch.from_numpy(mask)[None], Attribute())[0]
+    wanted = torch.from_numpy(mask) & ~_small(torch.from_numpy(mask), 64)  # Otsu_Nuclei's remove_small_objects
+    assert 0 < int(got.sum()) < int(mask.sum()) and torch.equal(got, wanted)
+    assert np.array_equal(got.numpy(), morphology.remove_small_objects(mask, max_size=64, connectivity=1))
+    # Every touching pixel joined, in a volume.
+    volume = np.random.default_rng(1).random((9, 20, 21)) < 0.12
+    got = KeepLargestComponent(rows=rows, connectivity=26, min_size=4)(
+        "case", torch.from_numpy(volume)[None], Attribute()
+    )
+    assert np.array_equal(got[0].numpy(), morphology.remove_small_objects(volume, max_size=3, connectivity=3))
+
+
+def test_keep_largest_component_per_label_with_a_min_size_removes_the_small_labels() -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import KeepLargestComponent
+
+    masks = ndimage.label(_speckled_mask(2))[0].astype(np.int32)  # instances, each in one piece
+    got = KeepLargestComponent(per_label=True, min_size=15)("case", torch.from_numpy(masks)[None], Attribute())[0]
+    # The published Cellpose app's filter (fill_holes_and_remove_small_masks, min_size 15).
+    counts = np.unique(masks, return_counts=True)[1][1:]
+    wanted = masks.copy()
+    wanted[np.isin(masks, np.nonzero(counts < 15)[0] + 1)] = 0
+    assert 0 < len(np.unique(wanted)) < len(np.unique(masks)) and np.array_equal(got.numpy(), wanted)
+
+
 @pytest.mark.parametrize("rows", [1, 64])
 def test_keep_largest_component_per_label_keeps_the_first_of_two_of_one_size(rows: int) -> None:
     pytest.importorskip("SimpleITK")

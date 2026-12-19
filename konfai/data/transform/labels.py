@@ -358,9 +358,22 @@ def _components(labels: np.ndarray, full: bool = False, per_label: bool = False)
     return sitk.GetArrayFromImage(components)
 
 
-def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, full: bool = False) -> np.ndarray:
+def _touching(stage: str, connectivity: int) -> bool:
+    """Whether ``connectivity`` joins every touching voxel (8, 26) rather than those face to face (4, 6)."""
+    if connectivity not in (4, 6, 8, 26):
+        raise TransformError(
+            f"'{stage}' was given connectivity={connectivity}.",
+            "Give 6 (4 in 2-D) to join pixels face to face, 26 (8 in 2-D) to join every touching pixel.",
+        )
+    return connectivity in (8, 26)
+
+
+def largest_component(
+    labels: np.ndarray, rows: int, per_label: bool = False, full: bool = False, min_size: int = 0
+) -> np.ndarray:
     """Where the largest component of ``labels``' non-zero voxels lies (:func:`_components`), or ``per_label`` the
     largest of each value; of two of one size, the first in scan order, as ``scipy.ndimage.label`` numbers them.
+    With ``min_size``, where every component of at least that many voxels lies instead.
     Two passes over slabs of ``rows`` planes along the first axis: the first numbers each slab's components, joins
     them across the slab's face with the slab before, voxels of one value facing each other or, ``full``, touching
     (a union-find whose root is the lowest number, the first in scan order, and holds its component's size); the
@@ -414,7 +427,10 @@ def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, fu
         parent[label] = parent[parent[label]]
     roots, totals = np.frombuffer(parent, dtype=np.int64), np.frombuffer(sizes, dtype=np.int64)  # 0 but at a root
     keep = np.zeros(len(roots), dtype=bool)
-    if per_label:
+    if min_size > 0:
+        keep = totals >= min_size  # 0 off a root
+        del totals
+    elif per_label:
         # Of each value's roots, the largest; of two of one size, the lowest, the sort being stable.
         value = np.concatenate(values)
         del values
@@ -444,7 +460,8 @@ def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, fu
 class KeepLargestComponent(Transform):
     """Set every voxel outside the largest component of a foreground to 0, the component's voxels face to face
     (``connectivity: 6``, 4 in 2-D) or every touching one (26, 8 in 2-D); of two of one size, the first in scan
-    order is kept.
+    order is kept. With ``min_size``, every component of at least that many voxels is kept instead (scikit-image's
+    ``remove_small_objects`` of a mask at ``max_size = min_size - 1``).
 
     The foreground is the non-zero voxels of the channel ``mask``, which the output drops, else of any channel.
     ``per_label`` joins only voxels of one value and keeps the largest component of each value, the values read
@@ -459,17 +476,20 @@ class KeepLargestComponent(Transform):
     # runs a foreground can make; 7.2 for the latter in float32.
     working_multiple = 33.0
 
-    def __init__(self, mask: int | None = None, rows: int = 64, per_label: bool = False, connectivity: int = 6) -> None:
+    def __init__(
+        self,
+        mask: int | None = None,
+        rows: int = 64,
+        per_label: bool = False,
+        connectivity: int = 6,
+        min_size: int = 0,
+    ) -> None:
         super().__init__()
-        if connectivity not in (4, 6, 8, 26):
-            raise TransformError(
-                f"'KeepLargestComponent' was given connectivity={connectivity}.",
-                "Give 6 (4 in 2-D) to join pixels face to face, 26 (8 in 2-D) to join every touching pixel.",
-            )
         self.mask = mask
         self.rows = int(rows)
         self.per_label = bool(per_label)
-        self.full = connectivity in (8, 26)
+        self.full = _touching("KeepLargestComponent", connectivity)
+        self.min_size = int(min_size)
 
     def case_working_multiple(self, name: str) -> float:
         """``per_label``, up to a component per voxel, each with its parent, size and value, and a sort of their roots
@@ -512,7 +532,7 @@ class KeepLargestComponent(Transform):
         del foreground
         if len(hits[0]):  # the foreground's box alone is read: its components, in the same scan order
             box = tuple(slice(int(hit[0]), int(hit[-1]) + 1) for hit in hits)
-            found = largest_component(labels[box].cpu().numpy(), self.rows, self.per_label, self.full)
+            found = largest_component(labels[box].cpu().numpy(), self.rows, self.per_label, self.full, self.min_size)
             kept[box] = torch.from_numpy(found).to(values.device)
         return _where(kept, values, torch.zeros((), dtype=values.dtype, device=values.device))
 

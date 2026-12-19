@@ -491,6 +491,7 @@ def _op_keep_largest_component(p: dict[str, Any]) -> dict[str, Any]:
         **({"mask": int(p["mask"])} if clean(p.get("mask")) is not None else {}),
         **({"per_label": True} if p.get("per_label") else {}),
         **({"connectivity": connectivity} if connectivity != 6 else {}),
+        **({"min_size": int(p["min_size"])} if clean(p.get("min_size")) else {}),
     }
 
 

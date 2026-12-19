@@ -1240,7 +1240,7 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
     "Gradient": {"per_dim": True},
     "HistogramMatching": {"reference_group": "S"},
     "Percentage": {"baseline": 2.0},
-    "KeepLargestComponent": {"mask": 1, "per_label": True, "connectivity": 26},
+    "KeepLargestComponent": {"mask": 1, "per_label": True, "connectivity": 26, "min_size": 5},
     "Mask": {"path": "OTHER", "value_outside": 5.0},
     "Write": {"dataset": "./Other:mha", "group": "G2"},
     "Save": {"dataset": "./Other:mha", "group": "G2"},
