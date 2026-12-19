@@ -1097,7 +1097,7 @@ def journal_run(
     ``set_aside``: what is there is an earlier run's), the images removed after it. It holds no data: each file is
     named by its signature."""
 
-    from .app import KonfAIApp
+    from .app import KonfAIApp, case_volumes
     from .ensemble import group_of
 
     cases = [list(case) for case in zip(*units, strict=True)]
@@ -1105,7 +1105,7 @@ def journal_run(
     roots = roots or [output]  # another run's folder in output is not this run's
     found: dict[str, list[Path]] = {name: [] for name in names}
     for root in roots:
-        for case, volumes in KonfAIApp._case_volumes(root, names).items():
+        for case, volumes in case_volumes(root, len(names)).items():
             found[case] += volumes
     (output / JOURNAL).unlink(missing_ok=True)  # an earlier run's: a journal is one run's recipe
     journal = Journal(output, said=False)

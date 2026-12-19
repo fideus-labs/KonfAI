@@ -84,8 +84,9 @@ def is_stack(path: Path) -> bool:
     return group_of(path) == STACK
 
 
-def _entry(path: Path, token: str | None = None) -> tuple[Dataset, str, str]:
-    """``path`` (``<root>/<case>/<group>.<ext>``) as the dataset that holds it, its group and its case."""
+def entry_of(path: Path, token: str | None = None) -> tuple[Dataset, str, str]:
+    """``path`` (``<root>/<case>/<group>.<ext>``, a file or a store) as the dataset that holds it, its group and its
+    case: ``dataset.read_image(group, case)`` reads it in whatever format it was written."""
     return Dataset(str(path.parent.parent), token or token_of(path)), group_of(path), path.parent.name
 
 
@@ -150,7 +151,7 @@ def combine(
 
 def _combine_into(sources: list[Path], operator: str, output: Path, output_token: str, stack: Path | None) -> list[int]:
     """:func:`combine`, written where it is told."""
-    entries = [_entry(path) for path in sources]
+    entries = [entry_of(path) for path in sources]
     infos = [dataset.get_infos(group, case) for dataset, group, case in entries]
     # A stack's count is in its header (every channel a member without one); an output is one member.
     counts = [member_count(*info) if group == STACK else 1 for (_, group, _), info in zip(entries, infos, strict=True)]
@@ -177,9 +178,11 @@ def _combine_into(sources: list[Path], operator: str, output: Path, output_token
     reduce: reduction.Reduction | None = None
     stack_header = Attribute(header)
     stack_header[MEMBERS_ATTRIBUTE] = members
-    targets = [(_entry(output, output_token), [channels, *spatial], header)]
+    targets = [(entry_of(output, output_token), [channels, *spatial], header)]
     if stack is not None:
-        targets.append((_entry(stack, format_token(storage_form(stack))), [members * channels, *spatial], stack_header))
+        targets.append(
+            (entry_of(stack, format_token(storage_form(stack))), [members * channels, *spatial], stack_header)
+        )
     sinks: list[Any] = [None] * len(targets)
     buffers: list[list[np.ndarray]] = [[] for _ in targets]
     with ExitStack() as opened:  # a stream finalised on success, aborted on an error (DataStream.__exit__)

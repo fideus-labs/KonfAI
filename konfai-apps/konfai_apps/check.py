@@ -172,9 +172,9 @@ def volumes(folder: Path) -> dict[str, Path]:
 
 
 def _read(path: Path) -> tuple[np.ndarray, Any]:
-    from .ensemble import _entry
+    from .ensemble import entry_of
 
-    dataset, group, case = _entry(path)
+    dataset, group, case = entry_of(path)
     return dataset.read_data(group, case)
 
 
@@ -373,9 +373,9 @@ def check(
         terminology = set(info.get_terminology() or {})
         first = inputs[0][0]
         try:
-            from .ensemble import _entry, _geometry
+            from .ensemble import _geometry, entry_of
 
-            dataset, group, case = _entry(Path(first))
+            dataset, group, case = entry_of(Path(first))
             shape, header = dataset.get_infos(group, case)  # the header alone: the case may not fit in memory
             geometry = _geometry(header)
             grid = (tuple(shape[1:]), geometry) if geometry is not None else None
