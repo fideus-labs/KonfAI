@@ -2657,24 +2657,31 @@ class KonfAIApp(AbstractKonfAIApp):
 run_remote_job = KonfAIAppClient.run_remote_job
 
 
+def volumes(folder: Path) -> dict[str, Path]:
+    """The volumes a run wrote under ``folder``, by their path in it: a store or a series is one volume."""
+    found: dict[str, Path] = {}
+
+    def walk(path: Path) -> None:
+        if path.is_dir() and KonfAIApp._directory_volume_suffix(path) is None:
+            for child in sorted(path.iterdir()):
+                walk(child)
+        elif path.is_dir() or KonfAIApp._match_supported(path):
+            found[path.relative_to(folder).as_posix()] = path
+
+    if folder.is_dir():
+        walk(folder)
+    return found
+
+
 def case_volumes(root: Path, cases: int) -> dict[str, list[Path]]:
-    """The volumes under ``root`` (a run's output folder) of each of its first ``cases`` cases, as konfai-apps names
-    them (``P000``, ...), in their order: a destination an earlier run wrote to keeps files of cases this run does not
-    own. A directory that is itself one volume (a DICOM series, an OME-Zarr store) is one volume, not its slices or
-    chunks; a file holding the case whole (an h5's ``P000.h5``) is the case's."""
+    """The :func:`volumes` under ``root`` (a run's output folder) of each of its first ``cases`` cases, as konfai-apps
+    names them (``P000``, ...), in their order: a destination an earlier run wrote to keeps files of cases this run does
+    not own. A volume is its case's when a folder above it, or itself (an h5's ``P000.h5`` holds the case whole), is
+    named after the case."""
     found: dict[str, list[Path]] = {case: [] for case in KonfAIApp._case_names(cases)}
-
-    def walk(path: Path, case: str | None) -> None:
-        # a case's folder, or a file holding the case whole; a volume in a case's folder is its
-        if case is None:
-            case = next((name for name in (path.name, path.name.split(".", 1)[0]) if name in found), None)
-        if path.is_file() or KonfAIApp._directory_volume_suffix(path) is not None:
-            if case is not None and (path.is_dir() or KonfAIApp._match_supported(path)):
-                found[case].append(path)
-        elif path.is_dir():
-            for child in sorted(path.iterdir(), key=lambda entry: entry.name):
-                walk(child, case)
-
-    if root.exists():
-        walk(root, None)
+    for name, path in volumes(root).items():
+        parts = name.split("/")
+        case = next((case for part in parts for case in (part, part.split(".", 1)[0]) if case in found), None)
+        if case is not None:
+            found[case].append(path)
     return found

@@ -103,15 +103,14 @@ def members_of(run: Path) -> dict[tuple[str, str, str], tuple[Path, Path]]:
     """The members one run hands over, by (output folder, case, output name): the output's file, and where its
     members are read, its stack where the run wrote one, the output itself otherwise. ``run`` is an ``infer`` output,
     ``<run>/<train name>/<output folder>/<case>/<name>.<ext>``."""
-    from .app import KonfAIApp
+    from .app import volumes
 
+    cases: dict[Path, list[Path]] = {}
+    for name, path in volumes(run).items():
+        if name.count("/") == 3:
+            cases.setdefault(path.parent, []).append(path)
     found: dict[tuple[str, str, str], tuple[Path, Path]] = {}
-    for case_dir in sorted(path for path in run.glob("*/*/*") if path.is_dir()):
-        files = [
-            path
-            for path in sorted(case_dir.iterdir())
-            if KonfAIApp._match_supported(path) or KonfAIApp._directory_volume_suffix(path) is not None
-        ]
+    for case_dir, files in cases.items():
         stack = next((path for path in files if is_stack(path)), None)
         for path in files:
             if path is stack:
