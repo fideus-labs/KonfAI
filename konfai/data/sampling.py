@@ -68,10 +68,10 @@ def _walk_dtype() -> torch.dtype:
 def coordinate_precision(dtype: torch.dtype) -> Iterator[None]:
     """Run the coordinate walk under ``dtype`` for the duration of the block.
 
-    The default (float64) is the BIT-EXACT contract with SimpleITK. float32 halves the walk's bytes
-    at a coordinate error of about |world| / 2^24, and a NEAREST pick within that band of a .5
-    boundary lands on the other voxel. Intensity chains may take the trade; label chains and
-    anything that must reproduce sitk.Resample bit for bit must not.
+    The default (float64) is ITK's own, and the BIT-EXACT contract with SimpleITK of a map walked as
+    ITK walks it (:func:`scanline_map`). float32 halves the walk's bytes at a coordinate error of
+    about |world| / 2^24, and a NEAREST pick within that band of a .5 boundary lands on the other
+    voxel. Intensity chains may take the trade; label chains must not.
     """
     token = _COORDINATE_DTYPE_VAR.set(dtype)
     try:

@@ -1075,8 +1075,8 @@ class Resample(TransformInverse):
         if precision not in ("exact", "fast"):
             raise TransformError(
                 f"'Resample' has an unknown precision '{precision}'.",
-                "'exact' (the default) walks coordinates in float64, bit-identical to"
-                " sitk.Resample. 'fast' lets the device walk in float32: half the bytes and about"
+                "'exact' (the default) walks coordinates in float64, as sitk.Resample does."
+                " 'fast' lets the device walk in float32: half the bytes and about"
                 " twice the rows per slab, at ~|world|/2^24 of coordinate error -- for INTENSITY"
                 " resamples only. On the host it holds a stored field at float32 and applies it"
                 " with sitk.Warp instead of a float64 transform, which for a field STORED in"
