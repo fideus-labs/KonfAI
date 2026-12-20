@@ -458,10 +458,9 @@ def source_index_rows(
 def scanline_map(target_grid: Grid, source_grid: Grid, stages: SpatialStages) -> bool:
     """Whether a resample reads this map as ``sitk.Resample`` does (:func:`scanline_index`): a change
     of grid and nothing else, up to three axes, where ITK's linear blend is the one :func:`_itk_linear`
-    reproduces. Whatever the two directions: a target that keeps the source's direction, permuted or
-    oblique, puts target voxels EXACTLY half-way between two source voxels, where the last bit of the
-    index decides the pick. A map whose matrices are exactly diagonal is read by the separable path
-    before this is asked."""
+    reproduces. Two grids a signed permutation apart put target voxels EXACTLY half-way between two
+    source voxels, where the last bit of the index decides the pick. Two grids of one direction are
+    read by the separable path before this is asked."""
     return not stages and target_grid.rank <= 3
 
 
@@ -527,6 +526,11 @@ def separable_source_index(
     applies between its two world points (:func:`source_index_rows`'s ``pending``), and a fold that
     is exactly diagonal is applied per component as the walk applies it. A displacement stage never
     factorises. What it saves is not arithmetic but MEMORY TRAFFIC.
+
+    Two grids of ONE direction with no map between them factorise whatever that direction, which
+    cancels out of the map between their indices. They are read in the direction's own frame, as the
+    axis-aligned grids they are there: the values are those grids', and the general walk's to float
+    rounding, a tie taken on the last bit excepted.
     """
     rank = target_grid.rank
     pending = AffineMap.identity(rank)
@@ -536,7 +540,16 @@ def separable_source_index(
         pending = pending.then(stage.map)
     forward, backward = target_grid.index_to_world, source_grid.world_to_index
     if not (_is_diagonal(forward.matrix) and _is_diagonal(pending.matrix) and _is_diagonal(backward.matrix)):
-        return None
+        same_direction = np.allclose(target_grid.direction_xyz, source_grid.direction_xyz, rtol=0.0, atol=1e-9)
+        if not (pending.is_identity and same_direction):
+            return None
+        # Both origins through the SOURCE's inverse: world_to_index is that inverse, orthonormal or not.
+        frame = np.linalg.inv(source_grid.direction_xyz)
+        aligned = [
+            Grid(grid.size_zyx, frame @ grid.origin_xyz, grid.spacing_xyz, np.eye(rank))
+            for grid in (target_grid, source_grid)
+        ]
+        return separable_source_index(aligned[0], aligned[1], (), device, region_zyx)
     axes: list[torch.Tensor] = []
     for array_axis in range(rank):
         axis = rank - 1 - array_axis  # the physical component this array axis runs along

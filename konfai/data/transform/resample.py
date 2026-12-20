@@ -1308,8 +1308,8 @@ class Resample(TransformInverse):
         """Whether this case's streamed values can depend on the slab height: only a map that does
         not factorise (a rotation, a displacement field) interpolates through per-voxel coordinates
         whose float rounding differs with where the region starts, and a change of grid with no map
-        is walked as ITK walks the whole grid (``scanline_map``). True when the headers cannot settle
-        it."""
+        factorises or is walked as ITK walks the whole grid (``scanline_map``). True when the headers
+        cannot settle it."""
         try:
             source, target = self._grids_of(name)
             if self.displacement is not None:
@@ -1883,9 +1883,9 @@ class Resample(TransformInverse):
             read = [zoom_region(c, region_starts, shape, target.size_zyx, target_slices) for c in array]
             out = np.stack(read).astype(array.dtype, copy=False)
             return torch.from_numpy(np.ascontiguousarray(out)).to(device=sub_tensor.device, dtype=sub_tensor.dtype)
-        # A map that factorises is read one axis at a time, the same arithmetic without the terms
-        # that are zero and without a coordinate per voxel, and it is most maps. The general form is
-        # what a rotation or a displacement needs; the two are bit-identical wherever both apply.
+        # A map that factorises is read one axis at a time, without a coordinate per voxel, and it is
+        # most maps: any target that keeps its source's direction. The general form is what a rotation
+        # or a displacement needs.
         axes = separable_source_index(target, source, stages, sub_tensor.device, target_slices)
         if axes is not None:
             order = blend_order(target, source)
@@ -2419,8 +2419,8 @@ class Resample(TransformInverse):
             order = blend_order(target, source)
             return gather_separable(tensor, axes, region_starts, shape, mode, self.inverse_fill, order)
         # ITK's index and blend on the host, as the forward reads a region: a slab holds what the whole
-        # holds. A device keeps its fused gather, twice as fast on an oblique or permuted case. Either
-        # walks slab by slab under the budget.
+        # holds. A device keeps its fused gather, twice as fast there. Either walks slab by slab under
+        # the budget.
         own_walk = mode in ("cubic", "nearest_even")
         as_itk = not own_walk and tensor.device.type == "cpu" and scanline_map(target, source, ())
         return self._walk(
