@@ -132,6 +132,7 @@ By default, the foreground is the volume's voxels above its 5th percentile.
 | `Otsu` | A body mask: 1 above Otsu's threshold of the whole case (ITK's), as one `uint8` channel. A multichannel image is read as the mean of its channels. | `bins` (128); `midpoint` takes the middle of the chosen bin, not its upper edge: `bins: 256` with `midpoint: true` is scikit-image's `threshold_otsu` to a hundredth of a bin | no | no | no |
 | `Dilate` | Binary dilation. | `dilate=1` | no | no | yes |
 | `Sum` | Sum over `dim`. Over a case's channels it leaves one channel; over the stack a `Concat` reduction leaves, the axis goes. | `dim=0` | no † | no | yes over channels |
+| `Mean` | Mean over `dim`, as `Sum` reads it: over a case's channels, a colour image as its grey. In float32 unless the input is a float already. | `dim=0` | no † | no | yes over channels |
 | `MergeLabels` | Merge the label maps of a `combine: Concat` ensemble of disjoint tasks into one (a model per group of structures). | | no | no | yes |
 | `Gradient` | Gradient magnitude, or its components. | `per_dim=False` | no † | no | yes |
 

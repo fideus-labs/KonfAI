@@ -59,6 +59,7 @@ from konfai.data.transform.labels import FlatLabel as FlatLabel
 from konfai.data.transform.labels import KeepLabels as KeepLabels
 from konfai.data.transform.labels import KeepLargestComponent as KeepLargestComponent
 from konfai.data.transform.labels import Mask as Mask
+from konfai.data.transform.labels import Mean as Mean
 from konfai.data.transform.labels import MergeLabels as MergeLabels
 from konfai.data.transform.labels import OneHot as OneHot
 from konfai.data.transform.labels import Otsu as Otsu
@@ -107,6 +108,7 @@ __all__ = [
     "LocalityKind",
     "Magnitude",
     "Mask",
+    "Mean",
     "MergeLabels",
     "Norm",
     "Normalize",

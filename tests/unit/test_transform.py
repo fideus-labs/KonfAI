@@ -34,6 +34,7 @@ from konfai.data.transform import (
     InferenceStack,
     LocalityKind,
     Mask,
+    Mean,
     Norm,
     Normalize,
     OneHot,
@@ -80,13 +81,24 @@ def test_onehot_refuses_a_label_map_of_several_channels() -> None:
 
 
 @pytest.mark.parametrize(
-    "stage", [Argmax(0), Argmax(1), Argmax(-1), Sum(0), Sum(2), Sum(-3)], ids=lambda s: f"{type(s).__name__}({s.dim})"
+    "stage",
+    [Argmax(0), Argmax(1), Argmax(-1), Sum(0), Sum(2), Sum(-3), Mean(0), Mean(2)],
+    ids=lambda s: f"{type(s).__name__}({s.dim})",
 )
 def test_an_axis_reduction_predicts_the_spatial_shape_it_leaves(stage: Transform) -> None:
     tensor = torch.rand(3, 4, 5, 6)
     # A reduction over the channels leaves the spatial extent: the stripped channel axis is folded.
     expected = [4, 5, 6] if stage.dim == 0 else list(stage("case", tensor, Attribute()).shape[1:])
     assert stage.transform_shape("group", "case", [4, 5, 6], Attribute()) == expected
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+def test_mean_over_the_channels_is_the_grey_numpy_gives(dtype) -> None:
+    # Cellpose's grey image: pixels.mean(axis=-1) of the float32 [y, x, c] image
+    colour = np.random.default_rng(0).integers(0, 256, (3, 64, 80)).astype(dtype)
+    grey = Mean()("case", torch.from_numpy(colour), Attribute())
+    assert grey.dtype == torch.float32 and grey.shape == (1, 64, 80)
+    np.testing.assert_allclose(grey[0].numpy(), colour.transpose(1, 2, 0).astype(np.float32).mean(axis=-1), rtol=2e-7)
 
 
 @pytest.mark.parametrize("cls", [Variance, StandardDeviation])

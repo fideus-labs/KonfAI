@@ -242,6 +242,16 @@ class Sum(Transform):
         return torch.sum(tensor, dim=self.dim, keepdim=keep, dtype=tensor.dtype if integral else None).to(tensor.dtype)
 
 
+class Mean(Sum):
+    """The mean over ``dim``, in float32 unless the input is a float already: over the channels, a colour image as
+    its grey."""
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        _forget_model_channel_counts(cache_attribute)
+        keep = _keeps_channel(self.dim, tensor, cache_attribute)
+        return tensor.mean(self.dim, keepdim=keep, dtype=None if tensor.is_floating_point() else torch.float32)
+
+
 class MergeLabels(Transform):
     """Merge the per-model argmax label maps of a ``combine: Concat`` ensemble into one global map.
 

@@ -62,6 +62,7 @@ from konfai.data.transform import (
     KeepLabels,
     LocalityKind,
     Mask,
+    Mean,
     MergeLabels,
     Normalize,
     OneHot,
@@ -607,6 +608,7 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         "Mask": [StageCase(Mask(path="Labels", value_outside=-7))],
         # The integer volume keeps the values the label map holds, read block by block from the stored group.
         "KeepLabels": [StageCase(KeepLabels(group="Labels"), group="Int16")],
+        "Mean": [StageCase(Mean(0)), StageCase(Mean(0), group="Ensemble")],
         "MergeLabels": [StageCase(MergeLabels(), group="Ensemble")],
         # Its extrema, then two percentiles of its own, each seeded from the store.
         "Normalize": [StageCase(Normalize()), StageCase(Normalize(percentiles=[1.0, 99.0]))],
