@@ -148,7 +148,7 @@ The key is the model output to save ({doc}`../reference/components/models`).
 | `attributes` | Header values to set, as `key=value` (`key=` removes one). |
 | `state` | `false` by default. `true`: a prediction session keeps this output for the case's next prediction (`from_output`) and does not hand it back; a batch prediction writes it as any other. |
 | `box_fill` | Unset by default. A value: the network answers with a box of its case and not the case, and records the box on it (`konfai.network.prompted.boxed`); the output is the answer put back in the case, this value around it. The case is one patch, without test-time copies. |
-| `patch_combine` | How overlapping patches are blended: `Trim` (default), `Mean`, `Cosinus`, `Gaussian` (`sigma_scale`, default `0.125`; under `placement: end` a patch's weight is floored at `0.001`). Label maps take only `Trim`. |
+| `patch_combine` | How overlapping patches are blended: `Trim` (default), `Mean`, `Cosinus`, `Gaussian` (`sigma_scale`, default `0.125`; under `placement: end` a patch's weight is floored at `0.001`). Label maps take only `Trim`. `MostConfident` (`ignore_classes`) blends nothing: a patch of class probabilities leaves a label map, each voxel the class of the patch surest of it, and several models under `combine: Concat` leave one each. |
 
 `GaussianFloat16` is a `patch_combine` too: a Gaussian window (`sigma_scale`, default `0.125`) whose sums are
 kept in float16. Give the model `full_precision_outputs` so nothing rounds before it.

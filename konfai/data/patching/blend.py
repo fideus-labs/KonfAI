@@ -189,6 +189,9 @@ class Fold(PathCombine):
     #: folds one model at a time, runs such an ensemble.
     per_model = False
 
+    #: The models side by side in the patch :meth:`enter` is handed, which the predictor sets on a ``per_model`` fold.
+    models = 1
+
     def enter(self, patch: torch.Tensor) -> torch.Tensor:
         """What a patch ``[C, ...]`` of the model's output is folded as."""
         return patch
@@ -203,6 +206,36 @@ class Fold(PathCombine):
 
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         return torch.ones(size)
+
+
+class MostConfident(Fold):
+    """Each voxel keeps the class of the patch surest of it, as a label map.
+
+    A patch of class probabilities enters as its highest class and that class's probability, held on 8 bits. Where
+    patches overlap, the class with the highest probability stays, the later patch's at a tie. ``ignore_classes``
+    are never taken. Several models side by side (``combine: Concat``), of as many classes each, leave a label map
+    each.
+    """
+
+    per_model = True
+
+    def __init__(self, ignore_classes: list[int] | None = None) -> None:
+        super().__init__()
+        self.ignore_classes = list(ignore_classes or [])
+
+    def enter(self, patch: torch.Tensor) -> torch.Tensor:
+        patch = patch.unflatten(0, (self.models, -1))
+        if self.ignore_classes:
+            patch = patch.index_fill(1, torch.tensor(self.ignore_classes, device=patch.device), 0)
+        confidence, labels = patch.max(1)
+        return torch.cat((labels.to(torch.uint8), torch.round(confidence * 255.0).to(torch.uint8)))
+
+    def fold(self, held: torch.Tensor, patch: torch.Tensor) -> torch.Tensor:
+        surer = patch[len(patch) // 2 :] >= held[len(held) // 2 :]
+        return torch.where(torch.cat((surer, surer)), patch, held)
+
+    def leave(self, held: torch.Tensor) -> torch.Tensor:
+        return held[: len(held) // 2]
 
 
 class Gaussian(PathCombine):

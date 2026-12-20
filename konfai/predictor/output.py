@@ -680,6 +680,11 @@ class OutputDataset(Dataset, NeedDevice):
     ):
         with PREDICTION_CLOCK.phase("blend"):
             fold = self.patch_combine if isinstance(self.patch_combine, Fold) else None
+            if fold is not None:
+                models = number_of_channels_per_model or []
+                # Several models side by side, not their mean: the Fold leaves as many channels of each.
+                apart = len(models) if fold.per_model and layer.shape[0] == sum(models) else 1
+                self._models_apart = fold.models = apart
             # The case opens on what the fold holds, on the patch's grid; a patch inverse keeps the patch's shape, so
             # one voxel of the first patch entered as it came sizes it, a copy (an enter may work in place, and the
             # patch enters once) spread over the patch's grid.
@@ -702,9 +707,6 @@ class OutputDataset(Dataset, NeedDevice):
             for transform in self._inverses(dataset, patch=True):  # the model's output, undone before the fold
                 layer = transform.inverse(self.names[index_dataset], layer, attributes[index_patch])
             if fold is not None:
-                models = number_of_channels_per_model or []
-                # Several models side by side, not their mean: the Fold leaves as many channels of each.
-                self._models_apart = len(models) if fold.per_model and layer.shape[0] == sum(models) else 1
                 layer = fold.enter(layer)
             accumulator = self.output_layer_accumulator[index_dataset][index_augmentation]
             slabs = self._blend_patch(index_dataset, index_patch, layer, accumulator)

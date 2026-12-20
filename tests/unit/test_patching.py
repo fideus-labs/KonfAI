@@ -1434,6 +1434,43 @@ def test_an_apps_own_fold_keeps_what_it_returns_and_writes_what_it_leaves() -> N
     assert torch.equal(torch.cat(rows, dim=1), value[None])
 
 
+@pytest.mark.parametrize("models", [1, 2])
+def test_most_confident_keeps_the_class_of_the_surest_patch_of_each_model(models: int) -> None:
+    # IMPACT-Seg's fusion: a patch is its highest class and that class's probability on 8 bits, a model at a time;
+    # a voxel keeps the class of the highest probability, the later patch's at a tie.
+    from konfai.data.patching import MostConfident
+    from konfai.data.patching.accumulate import Accumulator, StreamingAccumulator
+    from konfai.utils.utils import get_patch_slices_from_shape
+
+    shape, patch, ignored = [9, 12, 7], [4, 6, 5], [0, 3]
+    grid = get_patch_slices_from_shape(patch, shape, [2, 3, 2], placement="spread")
+    generator = torch.Generator().manual_seed(0)
+    patches = [torch.rand(models, 5, *patch, generator=generator).softmax(1) for _ in grid]
+    label = torch.zeros(models, *shape, dtype=torch.uint8)
+    surest = torch.zeros(models, *shape, dtype=torch.uint8)
+    for piece, cut in zip(patches, grid, strict=True):
+        kept = piece.clone()
+        kept[:, ignored] = 0
+        confidence, labels = torch.max(kept, dim=1)
+        confidence, where = torch.round(confidence * 255.0).to(torch.uint8), (slice(None), *cut)
+        label[where] = torch.where(confidence >= surest[where], labels.to(torch.uint8), label[where])
+        surest[where] = torch.maximum(surest[where], confidence)
+    assert not set(label.unique().tolist()) & set(ignored) and len(surest.unique()) < surest.numel() // 8  # ties
+
+    combine = MostConfident(ignore_classes=ignored)
+    combine.models = models
+    whole = Accumulator(grid, patch, combine, batch=False)
+    streamed = StreamingAccumulator(grid, patch, combine, batch=False)
+    rows = []
+    for index, piece in enumerate(patches):
+        entered = combine.enter(piece.flatten(0, 1))
+        whole.add_layer(index, entered)
+        rows += [slab for _, slab in streamed.add_layer(index, entered)]
+    rows += [slab for _, slab in streamed.finalize()]
+    assert torch.equal(whole.assemble(), label)
+    assert torch.equal(torch.cat(rows, dim=1), label)
+
+
 def test_a_narrow_gaussian_blends_a_constant_back_to_itself() -> None:
     """At sigma_scale 0.01 a 4-voxel window's edges underflow float32: a voxel only those edges cover took
     a share of 0 / 0. Floored, every share is defined and a constant comes back whole."""
