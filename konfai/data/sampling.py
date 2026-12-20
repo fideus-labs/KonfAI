@@ -192,12 +192,12 @@ def _where(condition: torch.Tensor, values: torch.Tensor, other: torch.Tensor) -
 
 def _less(values: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
     """``values < other`` on every torch: uint16, uint32 and uint64, which torch 2.12 does not order, are compared
-    through the signed view of the same bits, the sign bit flipped so that the order is the unsigned one."""
+    through the signed view of the same bits: the signed order, flipped where the two signs differ."""
     signed = _SIGNED_VIEW.get(values.dtype)
     if signed is None:
         return values < other
-    sign = torch.iinfo(signed).min
-    return (values.view(signed) ^ sign) < (other.view(signed) ^ sign)
+    values, other = values.view(signed), other.view(signed)
+    return (values < other).logical_xor_((values ^ other) < 0)
 
 
 def _masked_fill(values: torch.Tensor, mask: torch.Tensor, fill: float) -> torch.Tensor:
