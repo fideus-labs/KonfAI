@@ -2683,7 +2683,9 @@ def case_volumes(root: Path, cases: int) -> dict[str, list[Path]]:
     named after the case."""
     found: dict[str, list[Path]] = {case: [] for case in KonfAIApp._case_names(cases)}
     for name, path in volumes(root).items():
-        parts = [root.name, *name.split("/")]  # the root itself may be the case's folder
+        # the innermost folder named after a case, the root's own name included, else the volume's (P000.h5)
+        *folders, leaf = [root.name, *name.split("/")]
+        parts = [*reversed(folders), leaf]
         case = next((case for part in parts for case in (part, part.split(".", 1)[0]) if case in found), None)
         if case is not None:
             found[case].append(path)

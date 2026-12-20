@@ -1403,3 +1403,9 @@ def test_a_run_s_volumes_are_its_files_its_stores_whole_and_a_case_held_in_one_f
         "P002": ["A.hdr", "P002.nii.gz"],  # an Analyze pair is one volume
     }
     assert app_module.case_volumes(tmp_path / "Out" / "P000", 1)["P000"] == found["P000"]  # a case's own folder
+    (tmp_path / "P000" / "P001").mkdir(parents=True)
+    (tmp_path / "P000" / "P001" / "Seg.mha").touch()  # an output folder named after a case holds the others'
+    assert app_module.case_volumes(tmp_path / "P000", 2) == {
+        "P000": [],
+        "P001": [tmp_path / "P000" / "P001" / "Seg.mha"],
+    }
