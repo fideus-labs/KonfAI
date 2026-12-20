@@ -276,6 +276,16 @@ def test_a_case_within_the_tolerance_of_the_spacing_keeps_its_grid_unfiltered() 
             Resample(spacing=[1.0, 1.0, 1.0], antialias="gaussian", antialias_sigma=width)
 
 
+@pytest.mark.parametrize(("rule", "stored", "size", "count"), [("ceil", 0.8, 320, 256), ("floor", 0.7, 3000, 2100)])
+def test_a_spacing_stored_in_float32_counts_as_its_decimal(rule: str, stored: float, size: int, count: int) -> None:
+    """320 pixels of 0.800000012 are 256.0000038 pixels of 1, and 3000 of 0.699999988 are 2099.99996: the count is
+    the decimal's, 256 and 2100, on the stage's shape and on the volume it writes."""
+    header = geometry([0.0, 0.0], [float(np.float32(stored)), 1.0], None)
+    stage = Resample(spacing=[1.0, 1.0], grid=rule, interpolation="linear", fill="edge")
+    assert stage.transform_shape("CT", "P", [4, size], Attribute(header)) == [4, count]
+    assert stage("P", torch.rand(1, 4, size), Attribute(header)).shape == (1, 4, count)
+
+
 @pytest.mark.parametrize("scale", [0.46, 0.5, 1.3])
 def test_a_scale_on_the_floor_grid_is_torchs_interpolate_by_a_scale_factor(scale: float) -> None:
     import torch.nn.functional as F

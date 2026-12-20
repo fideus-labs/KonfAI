@@ -78,6 +78,9 @@ from its header, so a stack of fields spreads per component.
     `fill: edge`).
   - `floor`: `floor(n s / s')` voxels, placed as `ceil`'s (torch's `interpolate(scale_factor=...)`, with
     `fill: edge`).
+
+  `ceil` and `floor` take `n s / s'` for the integer it is within a millionth of itself: a spacing a header stores
+  in float32 (0.8 read back as 0.800000012) keeps the count its decimal gives, 256 for 320 pixels.
 - `scale`: the density by how many times the case's it is, per axis in array order as a `shape` (0 keeps an axis):
   `scale: [0.5, 0.5]` halves a 2D image. On grid `konfai` it is torch's `interpolate(size=floor(n * scale))`.
 - `antialias`: `triangle` (torchvision/PIL, 2D; it reads the whole image) or `gaussian` (scikit-image).
