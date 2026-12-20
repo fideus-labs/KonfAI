@@ -1947,7 +1947,8 @@ def package_app_from_session(
             description=(
                 "Also export the model's graph for KonfAI Edge inside the bundle (default False): model.onnx + "
                 "manifest.json, holding the first packaged checkpoint's weights (every checkpoint shares the graph). "
-                "The result's 'onnx' names model.onnx."
+                "The result's 'onnx' names model.onnx, or manifest.json for a model naming sub-networks (Model.graphs), "
+                "each then a graph of its own."
             )
         ),
     ] = False,
