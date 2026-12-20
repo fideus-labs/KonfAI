@@ -27,6 +27,7 @@ from typing import ClassVar
 
 import torch
 
+from konfai.data.sampling import _less, _where
 from konfai.utils.errors import ReductionError
 
 
@@ -329,8 +330,11 @@ class Vote(Reduction):
         best, best_votes = tensors[0], self._votes_for(0, tensors)
         for index in range(1, len(tensors)):
             member, votes = tensors[index], self._votes_for(index, tensors)
-            better = (votes > best_votes) | ((votes == best_votes) & (member < best))
-            best = torch.where(better, member, best)
+            # Ordered before the counts are compared: the unsigned 16-bit and wider labels are ordered through two
+            # planes of their own, which must not stand beside the comparisons of the counts.
+            smaller = _less(member, best)
+            better = (votes > best_votes) | ((votes == best_votes) & smaller)
+            best = _where(better, member, best)
             best_votes = torch.where(better, votes, best_votes)
         return best
 

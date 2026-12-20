@@ -622,6 +622,18 @@ def test_vote_answers_per_voxel_not_per_volume() -> None:
     np.testing.assert_array_equal(Vote()(cases).numpy(), np.array([[[[1, 3]]]], dtype=np.uint8))
 
 
+@pytest.mark.parametrize("dtype", [torch.uint16, torch.uint32, torch.uint64])
+def test_vote_orders_wide_unsigned_labels_as_unsigned(dtype: torch.dtype) -> None:
+    """A tie goes to the smallest label in the unsigned order, past the signed half of the range too."""
+    high = torch.iinfo(dtype).max if dtype is not torch.uint64 else 2**63 + 5
+    cases = [torch.tensor([[[[label, 7]]]], dtype=dtype) for label in (high, 3, high - 1)]
+    cases[1][..., 1] = 9
+    voted = Vote()(cases)
+    assert voted.dtype is dtype
+    assert voted.flatten().tolist() == [3, 7]
+    assert Vote()([cases[0], cases[2]]).flatten().tolist() == [high - 1, 7]
+
+
 def test_a_single_case_is_its_own_vote() -> None:
     only = torch.full((1, 1, 2, 2), 6, dtype=torch.uint8)
     assert Vote()([only]).dtype is torch.uint8

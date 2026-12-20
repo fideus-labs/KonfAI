@@ -190,6 +190,16 @@ def _where(condition: torch.Tensor, values: torch.Tensor, other: torch.Tensor) -
     return torch.where(condition, values.to(dtype).view(signed), other.to(dtype).view(signed)).view(dtype)
 
 
+def _less(values: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
+    """``values < other`` on every torch: uint16, uint32 and uint64, which torch 2.12 does not order, are compared
+    through the signed view of the same bits, the sign bit flipped so that the order is the unsigned one."""
+    signed = _SIGNED_VIEW.get(values.dtype)
+    if signed is None:
+        return values < other
+    sign = torch.iinfo(signed).min
+    return (values.view(signed) ^ sign) < (other.view(signed) ^ sign)
+
+
 def _masked_fill(values: torch.Tensor, mask: torch.Tensor, fill: float) -> torch.Tensor:
     """``values.masked_fill(mask, fill)`` in ``values``' own dtype, whatever it is. An integer payload
     takes the fill as ITK casts its default pixel value (-1 is 255 in a uint8 volume), and uint16,
