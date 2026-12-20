@@ -1144,15 +1144,17 @@ def _declared_classes(classpath: str, section: dict[str, Any]) -> dict[str, dict
 
 def _chain_classpaths(node: Any) -> list[str]:
     """The stages named by a classpath in every transform chain under ``node`` (a mapping, or a list of one-entry
-    mappings, under a key ending in ``transforms``), their occurrence suffix (``#2``) dropped, in order."""
+    mappings and bare names, under a key ending in ``transforms``), their occurrence suffix (``#2``) dropped, in
+    order."""
     found: list[str] = []
     if isinstance(node, dict):
         for key, value in node.items():
             if isinstance(key, str) and key.endswith("transforms") and isinstance(value, dict | list):
+                # A list holds one-entry mappings, or a stage's bare name for one bound with no argument.
                 entries = (
                     value
                     if isinstance(value, dict)
-                    else {k: v for e in value if isinstance(e, dict) for k, v in e.items()}
+                    else [n for e in value for n in (e if isinstance(e, dict) else [e])]
                 )
                 found += [str(name).split("#", 1)[0] for name in entries if ":" in str(name)]
             found += _chain_classpaths(value)

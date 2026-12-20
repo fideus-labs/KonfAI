@@ -1444,6 +1444,9 @@ def test_the_manifest_declares_the_classes_the_config_names_by_a_classpath(tmp_p
         "class Crop:\n"
         "    def __init__(self, shape: list[int] = [8, 8]):\n"
         "        pass\n"
+        "class Plain:\n"
+        "    def __init__(self, gain: float = 2.0):\n"
+        "        pass\n"
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.delitem(sys.modules, "model", raising=False)
@@ -1451,11 +1454,16 @@ def test_the_manifest_declares_the_classes_the_config_names_by_a_classpath(tmp_p
     section = {
         "Model": {"classpath": "model:Net"},
         "Dataset": {"groups_src": {"CT": {"groups_dest": {"CT": {"transforms": chain}}}}},
-        "outputs_dataset": {"Net:Head": {"OutputDataset": {"final_transforms": [{"model:Crop": None}]}}},
+        # a list chain names a stage bound with no argument by its bare name
+        "outputs_dataset": {"Net:Head": {"OutputDataset": {"final_transforms": [{"model:Crop": None}, "model:Plain"]}}},
     }
     declared = _declared_classes("model:Net", section)
-    assert declared["defaults"] == {"model:Net": {"depth": 3, "mode": "fast"}, "model:Crop": {"shape": [8, 8]}}
-    assert set(declared["schemas"]) == {"model:Net", "model:Crop"}
+    assert declared["defaults"] == {
+        "model:Net": {"depth": 3, "mode": "fast"},
+        "model:Crop": {"shape": [8, 8]},
+        "model:Plain": {"gain": 2.0},
+    }
+    assert set(declared["schemas"]) == {"model:Net", "model:Crop", "model:Plain"}
     mode = declared["schemas"]["model:Net"]["properties"]["mode"]
     assert mode["enum"] == ["fast", "slow"] and mode["description"] == "How it runs."
 
