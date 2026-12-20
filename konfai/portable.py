@@ -2469,9 +2469,10 @@ def _post_chain(
         if (fill := _fill(clean(stated[step["id"]].get("inverse_fill")), step.get("fill"))) is not None
     }
     # A resample placed by another library's rule is undone by that library's resampling, which reads the rule and
-    # the spacing it asked for (the faces rule decides its axis apart from them).
+    # the spacing it asked for (the faces rule decides its axis apart from them), and how close to it a case kept
+    # its grid.
     rules = {
-        step["id"]: {key: step[key] for key in ("grid", "spacing") if key in step}
+        step["id"]: {key: step[key] for key in ("grid", "spacing", "tolerance") if key in step}
         for step in resamples
         if "grid" in step
     }

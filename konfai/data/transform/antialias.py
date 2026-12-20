@@ -193,7 +193,7 @@ def gaussian_filter(
         radius = len(weights) - 1
         n = result.shape[axis]
         index = _border_index(torch.arange(-radius, n + radius, device=tensor.device), n, border)
-        across = axis % (result.dim() - 1) + 1  # another spatial axis
+        across = axis % (result.dim() - 1) + 1 if result.dim() > 2 else 0  # another spatial axis, else the channels
         # of a piece with its margins: on a thin axis they are many times the piece
         rows = _PIECE * result.shape[across] * n // max(1, result.numel() * (n + 2 * radius))
         for piece in result.split(max(1, rows), dim=across):

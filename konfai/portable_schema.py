@@ -229,9 +229,10 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
             "interpolation": _INTERPOLATION,
             "vector_field": _BOOLEAN,
             "fill": _FILL,
-            # The grid rule of the resample undone and the spacing it asked for.
+            # The grid rule of the resample undone, the spacing it asked for and how close to it a case kept its grid.
             "grid": {"enum": list(GRID_RULES)},
             "spacing": _array(_NUMBER),
+            "tolerance": _NUMBER,
         },
         ["of"],
     ),

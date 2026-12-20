@@ -104,7 +104,7 @@ def test_a_uint8_triangle_antialiasing_runs_on_the_images_device() -> None:
     assert device.device.type == "cuda" and torch.equal(device.cpu(), host)
 
 
-@pytest.mark.parametrize("shape", [(40, 37), (9, 50, 61)])
+@pytest.mark.parametrize("shape", [(1000,), (40, 37), (9, 50, 61)])
 def test_a_gaussian_filter_is_scipys(shape, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(antialias, "_PIECE", 400)  # several pieces an axis
     ndimage = pytest.importorskip("scipy.ndimage")
