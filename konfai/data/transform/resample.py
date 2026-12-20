@@ -189,8 +189,13 @@ class _DerivedGrid(_TargetGrid):
         return source.resampled(size_zyx=shape, align=self.align)
 
     def _placed(self, source: Grid, name: str) -> Grid:
-        """The grid at the spacing asked for."""
-        return source.resampled(spacing_xyz=self._wanted(source, name), align=self.align)
+        """The grid at the spacing asked for; a scale over the case's extent counts as torch does."""
+        wanted = self._wanted(source, name)
+        if self.scale is None or self.align != "extent":
+            return source.resampled(spacing_xyz=wanted, align=self.align)
+        # floor(n * scale), which n s / s' rounds apart from
+        scaled = zip(source.size_zyx, self.scale[::-1], strict=True)
+        return source.resampled(size_zyx=tuple(max(1, math.floor(n * k)) if k > 0 else 0 for n, k in scaled))
 
     def describe(self) -> str:
         if self.spacing is not None:
@@ -1199,10 +1204,11 @@ class Resample(TransformInverse):
                     f"'Resample' has an unknown grid '{grid}'.",
                     "Use grid: konfai (the default: align decides where it sits), faces, zoom, centers, ceil or floor.",
                 )
-            if spacing is None and scale is None:
+            if spacing is None and (scale is None or grid == "faces"):
                 raise TransformError(
                     f"'Resample' places a grid by {grid}'s rule and names no spacing.",
-                    f"grid: {grid} counts its pixels from a spacing or a scale: give one, or leave grid at konfai.",
+                    f"grid: {grid} counts its pixels from a spacing{'' if grid == 'faces' else ' or a scale'}: give one,"
+                    " or leave grid at konfai.",
                 )
             return _RuleGrid(spacing, grid, tolerance, scale)
         if reference:

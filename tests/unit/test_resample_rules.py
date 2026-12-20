@@ -309,8 +309,11 @@ def test_a_scale_on_konfais_grid_is_torchs_interpolate_onto_the_scaled_size_and_
     torch.testing.assert_close(got, want, rtol=0, atol=5e-3)  # of 255: torch walks its coordinates in float32
     back = stage.inverse("case", got.clone(), Attribute(case))
     torch.testing.assert_close(back, F.interpolate(want[None], size=(97, 130), mode="bilinear")[0], rtol=0, atol=1e-2)
-    # An axis left at 0 keeps its extent; a scale is one way to name the grid.
+    # An axis left at 0 keeps its extent; the count is torch's floor(n * scale), here 28.999999999999996.
     assert Resample(scale=[0, 0.5]).transform_shape("I", "case", [97, 130], Attribute()) == [97, 65]
+    assert Resample(scale=[0.58, 0.58]).transform_shape("I", "case", [50, 50], Attribute(case)) == [28, 28]
+    with pytest.raises(TransformError, match="names no spacing"):
+        Resample(scale=[0.5, 0.5], grid="faces")
     with pytest.raises(TransformError, match="spacing and scale"):
         Resample(spacing=[1.0, 1.0], scale=[2.0, 2.0])
     with pytest.raises(TransformError, match="scale of 3"):

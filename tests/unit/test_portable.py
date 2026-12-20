@@ -1210,7 +1210,6 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
     "Resample": {
         "spacing": [3.0, 3.0, 3.0],
         "shape": [4, 4, 4],
-        "scale": [0.5, 0.5, 0.5],
         "reference": "X",
         "reference_group": test_a_resample_onto_a_reference_names_where_konfai_looks_it_up,
         "reference_dataset": test_a_resample_onto_a_reference_names_where_konfai_looks_it_up,
@@ -1258,7 +1257,7 @@ REFUSED_PARAMETERS: dict[str, dict[str, object]] = {
     "Clip": {"save_clip_min": True, "save_clip_max": True},
     "Standardize": {"lazy": True},
     "Normalize": {"lazy": True, "channels": [0]},
-    "Resample": {"transforms": "T"},
+    "Resample": {"transforms": "T", "scale": [0.5, 0.5, 0.5]},
     "Write": {"scale_factors": [2]},
     "Save": {"scale_factors": [2]},
     _AUG + "Brightness": {"groups": ["CT"]},
