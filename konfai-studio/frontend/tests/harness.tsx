@@ -20,7 +20,6 @@ Niivue.prototype.attachToCanvas = function (...args) {
   (window as any).__nv = this;
   return attach.apply(this, args);
 };
-const Deploy = lazy(() => import("../src/Deploy"));
 const FidLab = lazy(() => import("../src/FidLab"));
 
 function FolderPicker() {
@@ -77,7 +76,6 @@ const components: Record<string, (props: any) => React.ReactElement> = {
     />
   ),
   JsonProbe: (props) => <JsonProbe url={props.url} />,
-  Deploy: (props) => <Suspense><Deploy app={{ ref: props.ref }} onClose={() => undefined} /></Suspense>,
   StreamProbe: (props) => <StreamProbe session={props.session} />,
   FidLab: () => <Suspense><FidLab /></Suspense>,
 };
