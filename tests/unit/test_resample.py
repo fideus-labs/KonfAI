@@ -496,6 +496,32 @@ def test_a_shared_direction_is_read_one_axis_at_a_time(direction: str, interpola
             torch.testing.assert_close(got, walked, rtol=0.0, atol=tolerance)
 
 
+@pytest.mark.parametrize("interpolation", ["linear", "cubic"])
+@pytest.mark.parametrize("along", [0.0, 0.5], ids=["swept-axis-kept", "swept-axis-halved"])
+@pytest.mark.parametrize("direction", ["axial", "oblique"])
+def test_a_voxel_read_where_it_lies_keeps_its_value_whatever_its_neighbours(
+    tmp_path, direction: str, along: float, interpolation: str
+) -> None:
+    """A target voxel lying on a source voxel takes that voxel, a NaN or an infinity beside it left
+    out, whatever the direction the two grids share. A region, which reads every axis where the whole
+    volume leaves alone the ones the request keeps, then holds what the whole volume holds."""
+    rng = np.random.default_rng(3)
+    volume = (rng.normal(size=_PERMUTED_SHAPE) * 1000).astype(np.float32)[None]
+    spots = rng.choice(volume.size, 600, replace=False)
+    volume[0].flat[spots[:300]] = np.nan
+    volume[0].flat[spots[300:]] = np.inf
+    # A zero origin and unit spacings: every other target voxel lands on a source voxel to the bit.
+    case = geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], {"axial": np.eye(3), **_DIRECTIONS}[direction])
+    dataset = Dataset(tmp_path / "Dataset", "mha")
+    dataset.write("Case", "CASE", volume, case)
+    request = {"spacing": [0.5, 0.5, along], "align": "origin", "interpolation": interpolation}
+
+    whole = Resample(**request)("CASE", torch.from_numpy(volume.copy()), Attribute(case)).numpy()
+
+    np.testing.assert_array_equal(whole[:, :: 2 if along else 1, ::2, ::2], volume)
+    np.testing.assert_array_equal(_streamed(dataset, Resample(**request), rows=1), whole)
+
+
 def test_a_turned_cubic_resample_keeps_its_own_walk(tmp_path) -> None:
     """ITK has no Keys kernel to agree with: onto a turned grid a cubic resample keeps the exact index
     its own walk reads, and the far face that index puts outside."""

@@ -638,8 +638,11 @@ def gather_separable(
         if is_identity(array_axis):
             continue
         axis = axes[array_axis]
-        if mode in PICKS:
-            out = taps(out, array_axis, local(nearest_index(axis, mode), array_axis))
+        # A whole coordinate picks its voxel whatever the mode, as the axis left alone above is read: blended at
+        # weight zero it takes in a neighbour's NaN, and a region is not told which axes the whole volume skips.
+        whole, picked, read = axis == torch.floor(axis), local(nearest_index(axis, mode), array_axis), out
+        if mode in PICKS or bool(whole.all()):
+            out = taps(out, array_axis, picked)
             continue
         if mode == "cubic":
             # The same axis-by-axis reduction as the blend below, four taps instead of two. The
@@ -653,17 +656,19 @@ def gather_separable(
                 term = taps(out, array_axis, local(index + tap, array_axis)).mul_(weight)
                 blended = term if blended is None else blended.add_(term)
             out = blended if blended is not None else out
-            continue
-        # One axis at a time, not eight corners at once. The tensor product is the same sum, and
-        # blending axis by axis reduces each extent before the next axis reads it.
-        base = torch.floor(axis)
-        share = broadcast((axis - base).to(out.dtype), array_axis)
-        index = base.to(torch.long)
-        low = taps(out, array_axis, local(index, array_axis))
-        high = taps(out, array_axis, local(index + 1, array_axis))
-        # Exact at w = 0, the only endpoint reachable: w is `x - floor(x)`, so it never reaches 1.
-        # Written into a gathered copy: a third volume would cost more to allocate than the blend.
-        out = lerp(low, high, share)
+        else:
+            # One axis at a time, not eight corners at once. The tensor product is the same sum, and
+            # blending axis by axis reduces each extent before the next axis reads it.
+            base = torch.floor(axis)
+            share = broadcast((axis - base).to(out.dtype), array_axis)
+            index = base.to(torch.long)
+            low = taps(out, array_axis, local(index, array_axis))
+            high = taps(out, array_axis, local(index + 1, array_axis))
+            # Written into a gathered copy: a third volume would cost more to allocate than the blend.
+            out = lerp(low, high, share)
+        if bool(whole.any()):
+            rows = whole.nonzero().flatten()
+            out.index_copy_(array_axis + 1, rows, taps(read, array_axis, picked[rows]))
     # No float trip for a nearest pick: copies stay in the payload's own dtype the whole way, the
     # rule `gather` already holds. A float32 detour rounds every integer label above 2**24.
     if mode == "cubic":
