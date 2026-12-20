@@ -954,16 +954,16 @@ def export_prediction(
     ] or ["Volume_0"]
 
     declared = [int(side) for side in patch["patch_size"]] if isinstance(patch.get("patch_size"), list) else []
-    whole = bool(declared) and all(side <= 0 for side in declared)
-    if declared and not whole and any(side <= 0 for side in declared):
+    asked = list(patch_size or declared)
+    if not asked:
+        raise ConfigError(f"'{config_path}' states no Dataset.Patch.patch_size.", "Pass patch_size.")
+    whole = all(side <= 0 for side in asked)
+    if not whole and any(side <= 0 for side in asked):
         raise ConfigError(
-            f"patch_size {declared} frees some axes and fixes others; the export fixes every axis, or frees them all.",
+            f"patch_size {asked} frees some axes and fixes others; the export fixes every axis, or frees them all.",
             "Set every axis of patch_size, or every axis to 0.",
         )
-    size = list(patch_size or ([0] * len(declared) if whole else [side for side in declared if side > 1] or declared))
-    if not size:
-        raise ConfigError(f"'{config_path}' states no Dataset.Patch.patch_size.", "Pass patch_size.")
-    whole = all(side <= 0 for side in size)
+    size = asked if patch_size else [0] * len(asked) if whole else [side for side in asked if side > 1] or asked
     raw_overlap = _clean(patch.get("overlap"))
     if isinstance(raw_overlap, list) and len(raw_overlap) == len(declared) != len(size):
         raw_overlap = [value for value, side in zip(raw_overlap, declared, strict=True) if side > 1]

@@ -1409,6 +1409,16 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     config["Predictor"]["outputs_dataset"] = {"Net:Head;accu;": {"OutputDataset": {}}, "Aux": {"OutputDataset": {}}}
     (tmp_path / "Prediction.yml").write_text(json.dumps(config))
     assert export.export_prediction(tmp_path / "Prediction.yml", tmp_path) and seen["heads"] == ["Net.Head", "Aux"]
+    # patch_size overrides the config's before the window is checked: a mixed one is refused wherever it comes from.
+    mixed = [0, *patch_size[1:]]
+    with pytest.raises(export.ConfigError, match="frees some axes"):
+        export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=mixed)
+    config["Predictor"]["Dataset"]["Patch"]["patch_size"] = mixed
+    (tmp_path / "Prediction.yml").write_text(json.dumps(config))
+    with pytest.raises(export.ConfigError, match="frees some axes"):
+        export.export_prediction(tmp_path / "Prediction.yml", tmp_path)
+    export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[64] * len(patch_size))
+    assert tuple(seen["examples"][0].shape) == (1, 2, *[64] * len(patch_size))
     seen.clear()
     seen.update(window)
     slices = get_patch_slices_from_shape(patch_size, [1000] * len(patch_size), overlap)
