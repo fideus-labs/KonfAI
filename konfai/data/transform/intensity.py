@@ -371,6 +371,11 @@ class Normalize(TransformInverse):
                 "Give the two percentiles mapped onto min_value and max_value, low then high, in [0, 100]:"
                 " percentiles: [1, 99].",
             )
+        if lazy and percentiles is not None:
+            raise TransformError(
+                "'Normalize' was given lazy and percentiles.",
+                "A lazy Normalize leaves its extrema to a later one, which measures its own percentiles: drop one.",
+            )
         self.lazy = lazy
         self.min_value = min_value
         self.max_value = max_value

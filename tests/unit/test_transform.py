@@ -2024,6 +2024,8 @@ def test_normalize_between_percentiles_is_cellposes_normalize99_and_instansegs_p
     np.testing.assert_allclose(got.numpy(), image, rtol=0, atol=1e-3)
     with pytest.raises(TransformError, match="percentiles"):
         Normalize(percentiles=[99, 1])
+    with pytest.raises(TransformError, match="lazy and percentiles"):
+        Normalize(percentiles=[1, 99], lazy=True)
 
 
 def _speckled_mask(seed: int, shape: tuple[int, ...] = (160, 200)) -> np.ndarray:
@@ -2066,6 +2068,7 @@ def _small(region: torch.Tensor, size: int) -> torch.Tensor:
 
 @pytest.mark.parametrize("rows", [7, 64])
 def test_keep_largest_component_with_a_min_size_removes_the_small_objects_of_a_mask(rows: int) -> None:
+    pytest.importorskip("skimage", minversion="0.26")  # max_size
     morphology = pytest.importorskip("skimage.morphology")
     pytest.importorskip("SimpleITK")
     from konfai.data.transform import KeepLargestComponent
@@ -2120,6 +2123,7 @@ def test_fill_holes_is_scipys_binary_fill_holes(connectivity: int) -> None:
 
 
 def test_fill_holes_up_to_a_size_is_scikit_images_remove_small_holes() -> None:
+    pytest.importorskip("skimage", minversion="0.26")  # max_size
     morphology = pytest.importorskip("skimage.morphology")
     pytest.importorskip("SimpleITK")
     from konfai.data.transform import FillHoles
@@ -2159,6 +2163,8 @@ def test_fill_holes_per_label_is_cellposes_fill_of_each_mask(flood: int, monkeyp
     volume = ndimage.label(_speckled_mask(5, (10, 40, 44)))[0].astype(np.float32)
     got = stage("case", torch.from_numpy(volume)[None], Attribute())[0].numpy()
     assert (got != volume).any() and np.array_equal(got, cellpose(volume))
+    with pytest.raises(TransformError, match="no integers"):  # ITK would number 2.5 as 2 and fill nothing
+        stage("case", torch.from_numpy(volume + 0.5)[None], Attribute())
 
 
 @pytest.mark.parametrize("rows", [1, 64])

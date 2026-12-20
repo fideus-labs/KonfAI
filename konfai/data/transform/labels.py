@@ -618,7 +618,7 @@ class FillHoles(Transform):
         for channel in result:
             labels = channel.cpu().numpy()
             if self.per_label:
-                self._fill_labels(labels)
+                self._fill_labels(labels, name)
                 channel.copy_(torch.from_numpy(labels))
                 continue
             background = labels == 0
@@ -629,11 +629,16 @@ class FillHoles(Transform):
             channel[torch.from_numpy(holes).to(channel.device)] = 1
         return result
 
-    def _fill_labels(self, labels: np.ndarray) -> None:
+    def _fill_labels(self, labels: np.ndarray, name: str) -> None:
         """Each value's holes filled with it in ``labels``, within the value's bounding box."""
         shapes = sitk.LabelShapeStatisticsImageFilter()
         shapes.ComputePerimeterOff()
         whole = labels if labels.dtype.kind in "iu" else labels.astype(np.int64)  # ITK numbers labels by integers
+        if whole is not labels and (whole != labels).any():
+            raise TransformError(
+                f"'FillHoles' fills each label of case '{name}', which holds values that are no integers.",
+                "Give it a label map, or drop per_label to fill the holes of the foreground.",
+            )
         shapes.Execute(sitk.GetImageFromArray(whole))
         for label in sorted(shapes.GetLabels()):
             box = shapes.GetBoundingBox(label)  # x, y, (z), then the extents
@@ -655,6 +660,7 @@ class Otsu(Transform):
     working_multiple = 4.5
 
     def __init__(self, bins: int = 128, midpoint: bool = False) -> None:
+        super().__init__()
         if bins < 2:
             raise TransformError(f"'Otsu' was given bins={bins}.", "A histogram needs at least 2 bins.")
         self.bins = bins

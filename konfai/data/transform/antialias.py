@@ -182,8 +182,8 @@ def gaussian_filter(
     ``[C, ...]``, channel by channel, by :func:`gaussian_kernel`: an axis of sigma 0 is skipped, as scipy skips it.
     Each axis sums in float64 in scipy's order (the centre, then the symmetric pairs from the farthest in) and is
     stored in the working dtype, the input's float dtype (float32 for an integer input), as scipy stores each axis's
-    output in the output array. Beside that array, the float64 sums of ``_PIECE`` voxels are held: an axis is filtered
-    by pieces, each written in place."""
+    output in the output array. Beside that array, the float64 sums of ``_PIECE`` voxels are held, margins included:
+    an axis is filtered by pieces, each written in place."""
     dtype = tensor.dtype if tensor.is_floating_point() else torch.float32
     result = tensor.to(dtype, copy=True)
     for axis, sigma in enumerate(sigmas, start=1):
@@ -194,7 +194,9 @@ def gaussian_filter(
         n = result.shape[axis]
         index = _border_index(torch.arange(-radius, n + radius, device=tensor.device), n, border)
         across = axis % (result.dim() - 1) + 1  # another spatial axis
-        for piece in result.split(max(1, _PIECE * result.shape[across] // max(1, result.numel())), dim=across):
+        # of a piece with its margins: on a thin axis they are many times the piece
+        rows = _PIECE * result.shape[across] * n // max(1, result.numel() * (n + 2 * radius))
+        for piece in result.split(max(1, rows), dim=across):
             padded = piece.index_select(axis, index).to(torch.float64)
             if border == "constant":
                 padded.narrow(axis, 0, radius).zero_()
