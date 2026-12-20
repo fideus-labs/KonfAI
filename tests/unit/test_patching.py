@@ -1469,6 +1469,8 @@ def test_most_confident_keeps_the_class_of_the_surest_patch_of_each_model(models
     rows += [slab for _, slab in streamed.finalize()]
     assert torch.equal(whole.assemble(), label)
     assert torch.equal(torch.cat(rows, dim=1), label)
+    with pytest.raises(ConfigError, match="8 bits"):
+        combine.enter(torch.rand(models * 257, 2, 2, 2))
 
 
 def test_a_narrow_gaussian_blends_a_constant_back_to_itself() -> None:

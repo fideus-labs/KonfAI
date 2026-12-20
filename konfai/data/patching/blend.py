@@ -211,10 +211,10 @@ class Fold(PathCombine):
 class MostConfident(Fold):
     """Each voxel keeps the class of the patch surest of it, as a label map.
 
-    A patch of class probabilities enters as its highest class and that class's probability, held on 8 bits. Where
-    patches overlap, the class with the highest probability stays, the later patch's at a tie. ``ignore_classes``
-    are never taken. Several models side by side (``combine: Concat``), of as many classes each, leave a label map
-    each.
+    A patch of class probabilities enters as its highest class and that class's probability, each held on 8 bits
+    (256 classes at most). Where patches overlap, the class with the highest probability stays, the later patch's
+    at a tie. ``ignore_classes`` enter with a probability of 0: one is kept only where no other class has any.
+    Several models side by side (``combine: Concat``), of as many classes each, leave a label map each.
     """
 
     per_model = True
@@ -225,6 +225,11 @@ class MostConfident(Fold):
 
     def enter(self, patch: torch.Tensor) -> torch.Tensor:
         patch = patch.unflatten(0, (self.models, -1))
+        if patch.shape[1] > 256:
+            raise ConfigError(
+                f"'MostConfident' was handed {patch.shape[1]} classes and holds a label on 8 bits.",
+                "It folds 256 classes at most: blend the probabilities (Mean, Gaussian) and take their Argmax.",
+            )
         if self.ignore_classes:
             patch = patch.index_fill(1, torch.tensor(self.ignore_classes, device=patch.device), 0)
         confidence, labels = patch.max(1)
