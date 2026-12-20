@@ -306,3 +306,8 @@ def test_a_map_that_does_not_factorise_is_refused() -> None:
     assert separable_source_index(target, source, [_field((5, 5, 5), 1)], torch.device("cpu")) is None
     quiet = DisplacementStage(_grid((5, 5, 5)), np.zeros((3, 5, 5, 5)), 1)
     assert separable_source_index(target, source, [quiet], torch.device("cpu")) is None
+    # Two oblique grids factorise on one direction, and on no other however close.
+    tilted, onto = _grid((9, 8, 7), oblique=True), _grid((8, 6, 9), oblique=True)
+    assert separable_source_index(onto, tilted, [], torch.device("cpu")) is not None
+    near = Grid(onto.size_zyx, onto.origin_xyz, onto.spacing_xyz, onto.direction_xyz + 1e-12)
+    assert separable_source_index(near, tilted, [], torch.device("cpu")) is None

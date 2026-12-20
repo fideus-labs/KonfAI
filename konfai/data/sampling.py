@@ -530,7 +530,8 @@ def separable_source_index(
     Two grids of ONE direction with no map between them factorise whatever that direction, which
     cancels out of the map between their indices. They are read in the direction's own frame, as the
     axis-aligned grids they are there: the values are those grids', and the general walk's to float
-    rounding, a tie taken on the last bit excepted.
+    rounding, a tie taken on the last bit excepted. One direction to the bit, as a target that keeps
+    its source's holds it: a direction a rounding away is a rotation, however small.
     """
     rank = target_grid.rank
     pending = AffineMap.identity(rank)
@@ -540,8 +541,7 @@ def separable_source_index(
         pending = pending.then(stage.map)
     forward, backward = target_grid.index_to_world, source_grid.world_to_index
     if not (_is_diagonal(forward.matrix) and _is_diagonal(pending.matrix) and _is_diagonal(backward.matrix)):
-        same_direction = np.allclose(target_grid.direction_xyz, source_grid.direction_xyz, rtol=0.0, atol=1e-9)
-        if not (pending.is_identity and same_direction):
+        if not (pending.is_identity and np.array_equal(target_grid.direction_xyz, source_grid.direction_xyz)):
             return None
         # Both origins through the SOURCE's inverse: world_to_index is that inverse, orthonormal or not.
         frame = np.linalg.inv(source_grid.direction_xyz)
