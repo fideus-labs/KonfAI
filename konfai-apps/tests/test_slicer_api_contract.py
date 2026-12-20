@@ -51,6 +51,10 @@ CONTRACT = [
     ("konfai_apps.app_repository", "get_available_apps_on_hf_repo", "func", ["repo_id", "force_update"]),
     ("konfai_apps.app_repository", "get_available_apps_on_remote_server", "func", ["remote_server"]),
     ("konfai_apps.app_repository", "AppRepositoryInfoFromRemoteServer", "class", []),
+    # An inference's outputs, listed and read in whatever format the app wrote them.
+    ("konfai_apps", "case_volumes", "func", ["root", "cases"]),
+    ("konfai_apps", "entry_of", "func", ["path"]),
+    ("konfai_apps", "is_stack", "func", ["path"]),
 ]
 
 

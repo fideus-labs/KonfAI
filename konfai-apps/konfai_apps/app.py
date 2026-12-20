@@ -46,6 +46,7 @@ from konfai.utils.dataset import (
     DENSE_TRANSFORMS_ENV,
     Attribute,
     Dataset,
+    entry_files,
     is_an_image,
     is_displacement_entry,
     link_entry,
@@ -1909,28 +1910,6 @@ class KonfAIApp(AbstractKonfAIApp):
                 shutil.copytree(result, target, dirs_exist_ok=True)
             KonfAIApp._clear_dataset()
 
-    @staticmethod
-    def _case_volumes(root: Path, cases: list[str]) -> dict[str, list[Path]]:
-        """The volumes under ``root`` of each of ``cases``, in their order: a destination an earlier run
-        wrote to keeps files of cases this run does not own. A directory that is itself one volume (a DICOM
-        series, an OME-Zarr store) is one volume, not its slices or chunks."""
-        found: dict[str, list[Path]] = {case: [] for case in cases}
-
-        def walk(path: Path, case: str | None) -> None:
-            # a case's folder, or a file holding the case whole (an h5's P000.h5); a volume in a case's folder is its
-            if case is None:
-                case = next((name for name in (path.name, path.name.split(".", 1)[0]) if name in found), None)
-            if path.is_file() or KonfAIApp._directory_volume_suffix(path) is not None:
-                if case is not None and (path.is_dir() or KonfAIApp._match_supported(path)):
-                    found[case].append(path)
-            elif path.is_dir():
-                for child in sorted(path.iterdir(), key=lambda entry: entry.name):
-                    walk(child, case)
-
-        if root.exists():
-            walk(root, None)
-        return found
-
     @run_distributed_app
     def infer(
         self,
@@ -2014,7 +1993,7 @@ class KonfAIApp(AbstractKonfAIApp):
         # the folders the run writes: another of output, or a case set aside's, holds an earlier run's
         roots = sorted({output / root for root, _ in written_outputs(Path(prediction_file).resolve()).values()})
         for root in roots:
-            for case, volumes in KonfAIApp._case_volumes(root, names).items():
+            for case, volumes in case_volumes(root, len(names)).items():
                 if volumes and case not in set_aside:
                     print(f"[KonfAI-Apps] {case}: {', '.join(str(volume) for volume in volumes)}")
         # What ran, beside what it wrote, as a session's journal: the app, its revision, preset and --set, each case.
@@ -2157,7 +2136,7 @@ class KonfAIApp(AbstractKonfAIApp):
                 except CaseReadError as error:  # raised once every case it could read is written
                     refusals.append(set_aside := error)
                 primary = self._detect_group_format(Path("Dataset"), "Volume_0")
-                for case, volumes in self._case_volumes(output, names).items():
+                for case, volumes in case_volumes(output, len(names)).items():
                     # what is there of a case set aside is an earlier run's
                     if set_aside is not None and (case in set_aside.cases or not volumes):
                         continue
@@ -2456,7 +2435,7 @@ class KonfAIApp(AbstractKonfAIApp):
         )
         predictions_dir = output / "Predictions"
         staged = KonfAIApp._case_names(len(KonfAIApp._list_input_units(inputs[0])))
-        volumes = [volume for files in KonfAIApp._case_volumes(predictions_dir, staged).values() for volume in files]
+        volumes = [volume for files in case_volumes(predictions_dir, len(staged)).values() for volume in files]
         from .ensemble import is_stack
 
         outputs = [volume for volume in volumes if not is_stack(volume)]
@@ -2470,7 +2449,7 @@ class KonfAIApp(AbstractKonfAIApp):
             # file reads (images, landmarks), which is not Scout's reference: it is inspected without one
             produced = next(iter(self.app_repository.get_outputs()), None)
             results = []
-            for case, found in KonfAIApp._case_volumes(predictions_dir, staged).items():
+            for case, found in case_volumes(predictions_dir, len(staged)).items():
                 found = [volume for volume in found if not is_stack(volume)]
                 named = [
                     volume for volume in found if volume.name.removesuffix(self._supported_suffix(volume)) == produced
@@ -2677,3 +2656,37 @@ class KonfAIApp(AbstractKonfAIApp):
 
 
 run_remote_job = KonfAIAppClient.run_remote_job
+
+
+def volumes(folder: Path) -> dict[str, Path]:
+    """The volumes a run wrote under ``folder``, by their path in it: a store or a series is one volume."""
+    found: dict[str, Path] = {}
+
+    def walk(path: Path) -> None:
+        if path.is_dir() and KonfAIApp._directory_volume_suffix(path) is None:
+            for child in sorted(path.iterdir()):
+                walk(child)
+        elif path.is_dir() or KonfAIApp._match_supported(path):
+            found[path.relative_to(folder).as_posix()] = path
+
+    if folder.is_dir():
+        walk(folder)
+    # a detached header's pixel file (Analyze's .img, a MetaImage's .raw) is part of its entry, not a volume
+    pixels = {part for path in found.values() if path.is_file() for part in entry_files(path)[1:]}
+    return {name: path for name, path in found.items() if path not in pixels}
+
+
+def case_volumes(root: Path, cases: int) -> dict[str, list[Path]]:
+    """The :func:`volumes` under ``root`` (a run's output folder) of each of its first ``cases`` cases, as konfai-apps
+    names them (``P000``, ...), in their order: a destination an earlier run wrote to keeps files of cases this run does
+    not own. A volume is its case's when a folder above it, or itself (an h5's ``P000.h5`` holds the case whole), is
+    named after the case."""
+    found: dict[str, list[Path]] = {case: [] for case in KonfAIApp._case_names(cases)}
+    for name, path in volumes(root).items():
+        # the innermost folder named after a case, the root's own name included, else the volume's (P000.h5)
+        *folders, leaf = [root.name, *name.split("/")]
+        parts = [*reversed(folders), leaf]
+        case = next((case for part in parts for case in (part, part.split(".", 1)[0]) if case in found), None)
+        if case is not None:
+            found[case].append(path)
+    return found

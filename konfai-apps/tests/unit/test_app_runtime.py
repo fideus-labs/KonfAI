@@ -401,7 +401,9 @@ def test_fill_optional_inputs_generates_declared_defaults(
         assert np.array_equal(arr, np.full_like(arr, expected))
 
 
-def test_optional_defaults_leave_out_a_case_whose_header_cannot_be_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_optional_defaults_leave_out_a_case_whose_header_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     # the run sets such a case aside and names it: preparing defaults does not stop the others first
     data = tmp_path / "data"
     data.mkdir()
@@ -1384,13 +1386,26 @@ def test_parse_needs_refuses_what_is_not_a_group_to_app_map(needs: object) -> No
         _parse_needs(needs)
 
 
-def test_a_run_s_volumes_include_a_case_held_whole_in_one_file(tmp_path: Path) -> None:
-    for path in ("Out/P000/Seg.mha", "Out/P000/P002.mha", "Out/P001.h5", "Out/other/P002.nii.gz"):
+def test_a_run_s_volumes_are_its_files_its_stores_whole_and_a_case_held_in_one_file(tmp_path: Path) -> None:
+    files = (
+        "Out/P000/Seg.mha",
+        "Out/P000/P002.mha",
+        "Out/P000/Field.ome.zarr/zarr.json",
+        "Out/P000/Field.ome.zarr/0/c/0",
+    )
+    for path in (*files, "Out/P001.h5", "Out/P002/A.hdr", "Out/P002/A.img", "Out/other/P002.nii.gz"):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).touch()
-    found = app_module.KonfAIApp._case_volumes(tmp_path / "Out", ["P000", "P001", "P002"])
+    found = app_module.case_volumes(tmp_path / "Out", 3)
     assert {case: [path.name for path in paths] for case, paths in found.items()} == {
-        "P000": ["P002.mha", "Seg.mha"],  # an output group named as another case stays its case's
+        "P000": ["Field.ome.zarr", "P002.mha", "Seg.mha"],  # an output group named as another case stays its case's
         "P001": ["P001.h5"],
-        "P002": ["P002.nii.gz"],
+        "P002": ["A.hdr", "P002.nii.gz"],  # an Analyze pair is one volume
+    }
+    assert app_module.case_volumes(tmp_path / "Out" / "P000", 1)["P000"] == found["P000"]  # a case's own folder
+    (tmp_path / "P000" / "P001").mkdir(parents=True)
+    (tmp_path / "P000" / "P001" / "Seg.mha").touch()  # an output folder named after a case holds the others'
+    assert app_module.case_volumes(tmp_path / "P000", 2) == {
+        "P000": [],
+        "P001": [tmp_path / "P000" / "P001" / "Seg.mha"],
     }

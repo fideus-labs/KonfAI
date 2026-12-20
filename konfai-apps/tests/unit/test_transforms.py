@@ -41,30 +41,21 @@ def _ambient_ports_survive(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("KONFAI_TENSORBOARD_PORT", raising=False)
 
 
-def test_konfai_inference_reassembles_channels_in_sorted_order(tmp_path, monkeypatch):
-    """Per-channel outputs must be stacked in deterministic (sorted) case order."""
-    sitk = pytest.importorskip("SimpleITK")
+@pytest.mark.parametrize("token", ["mha", "omezarr"])
+def test_konfai_inference_reassembles_channels_in_case_order_whatever_the_output_format(tmp_path, token):
+    """Per-channel outputs are stacked in case order, read in the format the nested run wrote; its stack is not one."""
+    pytest.importorskip("zarr")
+    from konfai.utils.dataset import Dataset
 
-    output_dir = tmp_path / "Output"
-    files = []
-    for i in range(3):
-        case_dir = output_dir / f"P{i:03d}"
-        case_dir.mkdir(parents=True)
-        array = np.full((2, 2, 2), float(i * 10), dtype=np.float32)
-        path = case_dir / "Volume.mha"
-        sitk.WriteImage(sitk.GetImageFromArray(array), str(path))
-        files.append(path)
+    dataset = Dataset(str(tmp_path / "Output" / "Prediction"), token)
+    for i in reversed(range(3)):
+        dataset.write("Volume", f"P{i:03d}", np.full((1, 2, 2, 2), float(i * 10), dtype=np.float32), Attribute())
+    dataset.write("InferenceStack", "P000", np.zeros((2, 2, 2, 2), dtype=np.float32), Attribute())
 
-    # Simulate an arbitrary (here reversed) filesystem enumeration order.
-    scrambled = list(reversed(files))
-    monkeypatch.setattr(Path, "rglob", lambda self, pattern: iter(scrambled))
-
-    result = KonfAIInference._reassemble_output(output_dir)
+    result = KonfAIInference._reassemble_output(tmp_path / "Output", 3)
 
     assert list(result.shape) == [3, 2, 2, 2]
-    assert float(result[0].mean()) == 0.0
-    assert float(result[1].mean()) == 10.0
-    assert float(result[2].mean()) == 20.0
+    assert [float(result[i].mean()) for i in range(3)] == [0.0, 10.0, 20.0]
 
 
 def test_konfai_inference_default_repo_and_model_preserved():
@@ -163,7 +154,7 @@ def test_konfai_inference_targets_the_ranks_own_device(monkeypatch: pytest.Monke
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)  # local rank 1
-    monkeypatch.setattr(KonfAIInference, "_reassemble_output", staticmethod(lambda _dir: torch.zeros(1, 2, 2, 2)))
+    monkeypatch.setattr(KonfAIInference, "_reassemble_output", staticmethod(lambda _dir, _cases: torch.zeros(1, 2, 2, 2)))
     attributes = Attribute()
     attributes["Origin"] = np.zeros(3)
     attributes["Spacing"] = np.ones(3)

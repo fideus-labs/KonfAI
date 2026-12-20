@@ -153,28 +153,10 @@ def streaming(log: str) -> tuple[str, str]:
     return level, "; ".join(notes + reads)
 
 
-def volumes(folder: Path) -> dict[str, Path]:
-    """The volumes a run wrote under ``folder``, by their path in it: a store or a series is one volume."""
-    from .app import KonfAIApp
-
-    found: dict[str, Path] = {}
-
-    def walk(path: Path) -> None:
-        if path.is_dir() and KonfAIApp._directory_volume_suffix(path) is None:
-            for child in sorted(path.iterdir()):
-                walk(child)
-        elif path.is_dir() or KonfAIApp._match_supported(path):
-            found[path.relative_to(folder).as_posix()] = path
-
-    if folder.is_dir():
-        walk(folder)
-    return found
-
-
 def _read(path: Path) -> tuple[np.ndarray, Any]:
-    from .ensemble import _entry
+    from .ensemble import entry_of
 
-    dataset, group, case = _entry(path)
+    dataset, group, case = entry_of(path)
     return dataset.read_data(group, case)
 
 
@@ -282,6 +264,8 @@ def check(
     whether no line FAILED."""
     import konfai
 
+    from .app import volumes
+
     with contextlib.ExitStack() as stack:
         work = output or Path(stack.enter_context(tempfile.TemporaryDirectory()))
         work.mkdir(parents=True, exist_ok=True)
@@ -373,9 +357,9 @@ def check(
         terminology = set(info.get_terminology() or {})
         first = inputs[0][0]
         try:
-            from .ensemble import _entry, _geometry
+            from .ensemble import _geometry, entry_of
 
-            dataset, group, case = _entry(Path(first))
+            dataset, group, case = entry_of(Path(first))
             shape, header = dataset.get_infos(group, case)  # the header alone: the case may not fit in memory
             geometry = _geometry(header)
             grid = (tuple(shape[1:]), geometry) if geometry is not None else None
