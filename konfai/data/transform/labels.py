@@ -242,6 +242,16 @@ class Sum(Transform):
         return torch.sum(tensor, dim=self.dim, keepdim=keep, dtype=tensor.dtype if integral else None).to(tensor.dtype)
 
 
+class Mean(Sum):
+    """The mean over ``dim``, in float32 unless the input is a float already: over the channels, a colour image as
+    its grey."""
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        _forget_model_channel_counts(cache_attribute)
+        keep = _keeps_channel(self.dim, tensor, cache_attribute)
+        return tensor.mean(self.dim, keepdim=keep, dtype=None if tensor.is_floating_point() else torch.float32)
+
+
 class MergeLabels(Transform):
     """Merge the per-model argmax label maps of a ``combine: Concat`` ensemble into one global map.
 
@@ -358,15 +368,36 @@ def _components(labels: np.ndarray, full: bool = False, per_label: bool = False)
     return sitk.GetArrayFromImage(components)
 
 
-def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, full: bool = False) -> np.ndarray:
+def _touching(stage: str, connectivity: int) -> bool:
+    """Whether ``connectivity`` joins every touching voxel (8, 26) rather than those face to face (4, 6)."""
+    if connectivity not in (4, 6, 8, 26):
+        raise TransformError(
+            f"'{stage}' was given connectivity={connectivity}.",
+            "Give 6 (4 in 2-D) to join pixels face to face, 26 (8 in 2-D) to join every touching pixel.",
+        )
+    return connectivity in (8, 26)
+
+
+def kept_components(
+    labels: np.ndarray,
+    rows: int,
+    per_label: bool = False,
+    full: bool = False,
+    min_size: int = 0,
+    enclosed: bool = False,
+) -> np.ndarray:
     """Where the largest component of ``labels``' non-zero voxels lies (:func:`_components`), or ``per_label`` the
     largest of each value; of two of one size, the first in scan order, as ``scipy.ndimage.label`` numbers them.
+    With ``min_size``, where every component of at least that many voxels lies instead; ``enclosed``, every component
+    that reaches no face of the array.
     Two passes over slabs of ``rows`` planes along the first axis: the first numbers each slab's components, joins
     them across the slab's face with the slab before, voxels of one value facing each other or, ``full``, touching
     (a union-find whose root is the lowest number, the first in scan order, and holds its component's size); the
     second numbers each slab again and keeps the voxels of the kept roots. Memory: one slab's numbers (ITK's uint32)
     beside the answer, and per component of the volume its parent and its size (8 bytes each) and its value, up to
     one component per voxel."""
+    if enclosed:  # in a frame of foreground, all that reaches a face is the first voxel's component
+        labels = np.pad(labels != 0, 1, constant_values=True)
     parent, sizes = array("q", [0]), array("q", [0])
     numbers: type[np.integer] = np.uint32 if labels.size < 2**32 else np.int64  # a component per voxel at most
     values = [np.zeros(1, dtype=labels.dtype)]
@@ -414,7 +445,14 @@ def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, fu
         parent[label] = parent[parent[label]]
     roots, totals = np.frombuffer(parent, dtype=np.int64), np.frombuffer(sizes, dtype=np.int64)  # 0 but at a root
     keep = np.zeros(len(roots), dtype=bool)
-    if per_label:
+    if enclosed:
+        keep = totals > 0
+        keep[roots[1]] = False
+        del totals
+    elif min_size > 0:
+        keep = totals >= min_size  # 0 off a root
+        del totals
+    elif per_label:
         # Of each value's roots, the largest; of two of one size, the lowest, the sort being stable.
         value = np.concatenate(values)
         del values
@@ -438,20 +476,21 @@ def largest_component(labels: np.ndarray, rows: int, per_label: bool = False, fu
         np.add(local, offset, out=local, where=local > 0)
         for numbered, out in zip(local, kept[start : start + rows], strict=True):
             out[...] = keep[numbered]
-    return kept
+    return kept[(slice(1, -1),) * kept.ndim] if enclosed else kept
 
 
 class KeepLargestComponent(Transform):
     """Set every voxel outside the largest component of a foreground to 0, the component's voxels face to face
     (``connectivity: 6``, 4 in 2-D) or every touching one (26, 8 in 2-D); of two of one size, the first in scan
-    order is kept.
+    order is kept. With ``min_size``, every component of at least that many voxels is kept instead (scikit-image's
+    ``remove_small_objects`` of a mask at ``max_size = min_size - 1``).
 
     The foreground is the non-zero voxels of the channel ``mask``, which the output drops, else of any channel.
     ``per_label`` joins only voxels of one value and keeps the largest component of each value, the values read
     from the channel ``mask`` or from the case's one channel: ``per_label: true, connectivity: 26`` is MONAI's
     ``KeepLargestConnectedComponent()`` on a label map, which picks one of two components of one size by its sort,
     no rule, where this keeps the first in scan order. It is found by slabs of ``rows`` planes
-    (:func:`largest_component`), but which component is largest is known once the last slab is read: the stage
+    (:func:`kept_components`), but which component is largest is known once the last slab is read: the stage
     needs the whole volume."""
 
     # ITK's own runs while it numbers a slab, beside the foreground and the kept voxels: measured on a uint8 case of
@@ -459,17 +498,20 @@ class KeepLargestComponent(Transform):
     # runs a foreground can make; 7.2 for the latter in float32.
     working_multiple = 33.0
 
-    def __init__(self, mask: int | None = None, rows: int = 64, per_label: bool = False, connectivity: int = 6) -> None:
+    def __init__(
+        self,
+        mask: int | None = None,
+        rows: int = 64,
+        per_label: bool = False,
+        connectivity: int = 6,
+        min_size: int = 0,
+    ) -> None:
         super().__init__()
-        if connectivity not in (4, 6, 8, 26):
-            raise TransformError(
-                f"'KeepLargestComponent' was given connectivity={connectivity}.",
-                "Give 6 (4 in 2-D) to join pixels face to face, 26 (8 in 2-D) to join every touching pixel.",
-            )
         self.mask = mask
         self.rows = int(rows)
         self.per_label = bool(per_label)
-        self.full = connectivity in (8, 26)
+        self.full = _touching("KeepLargestComponent", connectivity)
+        self.min_size = int(min_size)
 
     def case_working_multiple(self, name: str) -> float:
         """``per_label``, up to a component per voxel, each with its parent, size and value, and a sort of their roots
@@ -512,21 +554,117 @@ class KeepLargestComponent(Transform):
         del foreground
         if len(hits[0]):  # the foreground's box alone is read: its components, in the same scan order
             box = tuple(slice(int(hit[0]), int(hit[-1]) + 1) for hit in hits)
-            found = largest_component(labels[box].cpu().numpy(), self.rows, self.per_label, self.full)
+            found = kept_components(labels[box].cpu().numpy(), self.rows, self.per_label, self.full, self.min_size)
             kept[box] = torch.from_numpy(found).to(values.device)
         return _where(kept, values, torch.zeros((), dtype=values.dtype, device=values.device))
+
+
+#: The voxels of a box past which ITK's fixed cost per call is less than a flood's sweeps.
+_FLOOD = 1 << 15
+
+
+def _filled(foreground: np.ndarray, full: bool) -> np.ndarray:
+    """``foreground`` with its holes filled: the background components that reach no face of the array, joined face
+    to face or, ``full``, by every touching voxel. A small array is flooded from a frame around it, a sweep along
+    each axis until nothing spreads."""
+    if foreground.size > _FLOOD:
+        return foreground | kept_components(~foreground, 64, full=full, enclosed=True)
+    free = np.pad(~foreground, 1, constant_values=True)
+    outside = np.ones_like(free)
+    outside[(slice(1, -1),) * free.ndim] = False
+    reached = 0
+    while reached != (reached := int(outside.sum())):
+        for axis in range(free.ndim):
+            along = np.moveaxis(outside, axis, 0)
+            spread = along.copy()
+            spread[1:] |= along[:-1]
+            spread[:-1] |= along[1:]
+            along[...] = spread
+            if not full:  # face to face: an axis at a time, through the background alone
+                outside &= free
+        outside &= free
+    return ~outside[(slice(1, -1),) * free.ndim]
+
+
+class FillHoles(Transform):
+    """Fill the holes of each channel's foreground, its non-zero voxels, with 1: the background components that reach
+    no face of the volume, joined face to face (``connectivity: 6``, 4 in 2-D: scipy's ``binary_fill_holes``) or by
+    every touching voxel (26, 8 in 2-D). With ``max_size``, every background component of at most that many voxels
+    is filled instead, one that reaches a face too (scikit-image's ``remove_small_holes``).
+
+    ``per_label`` fills the holes of each label value with that value, in ascending order, each label read from the
+    map the labels before it left, so a label lying in the hole of another is taken by it (Cellpose's
+    ``fill_holes_and_remove_small_masks``)."""
+
+    working_multiple = KeepLargestComponent.working_multiple  # the same runs, of the background
+
+    def __init__(self, connectivity: int = 6, per_label: bool = False, max_size: int = 0) -> None:
+        super().__init__()
+        self.full = _touching("FillHoles", connectivity)
+        if per_label and max_size:
+            raise TransformError(
+                "'FillHoles' was given per_label and max_size.",
+                "A label's holes are those it encloses, whatever their size: drop one of the two.",
+            )
+        self.per_label = bool(per_label)
+        self.max_size = int(max_size)
+
+    def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
+        return PatchLocality(LocalityKind.WHOLE_VOLUME, reason="a hole is known once the background around it is read")
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        _require_simpleitk()
+        result = tensor.clone()
+        for channel in result:
+            labels = channel.cpu().numpy()
+            if self.per_label:
+                self._fill_labels(labels, name)
+                channel.copy_(torch.from_numpy(labels))
+                continue
+            background = labels == 0
+            if self.max_size:
+                holes = background & ~kept_components(background, 64, full=self.full, min_size=self.max_size + 1)
+            else:
+                holes = kept_components(background, 64, full=self.full, enclosed=True)
+            channel[torch.from_numpy(holes).to(channel.device)] = 1
+        return result
+
+    def _fill_labels(self, labels: np.ndarray, name: str) -> None:
+        """Each value's holes filled with it in ``labels``, within the value's bounding box."""
+        shapes = sitk.LabelShapeStatisticsImageFilter()
+        shapes.ComputePerimeterOff()
+        whole = labels if labels.dtype.kind in "iu" else labels.astype(np.int64)  # ITK numbers labels by integers
+        if whole is not labels and (whole != labels).any():
+            raise TransformError(
+                f"'FillHoles' fills each label of case '{name}', which holds values that are no integers.",
+                "Give it a label map, or drop per_label to fill the holes of the foreground.",
+            )
+        shapes.Execute(sitk.GetImageFromArray(whole))
+        for label in sorted(shapes.GetLabels()):
+            box = shapes.GetBoundingBox(label)  # x, y, (z), then the extents
+            part = labels[tuple(slice(box[a], box[a] + box[a + labels.ndim]) for a in reversed(range(labels.ndim)))]
+            part[_filled(part == label, self.full)] = label
 
 
 class Otsu(Transform):
     """A body mask: 1 where the image is above Otsu's threshold, 0 elsewhere, one ``uint8`` channel.
 
-    The threshold is ITK's (``OtsuThresholdImageFilter``, 128 bins) of the whole case, the image in float32 and a
-    multichannel image (a colour photograph) as the mean of its channels. It needs the whole volume, which the
-    loader hands it: the stage is ``WHOLE_VOLUME``.
+    The threshold is ITK's (``OtsuThresholdImageFilter``) of the whole case, the image in float32 and a
+    multichannel image (a colour photograph) as the mean of its channels: the upper edge of the bin it picks
+    among ``bins``, or the middle of that bin under ``midpoint``. ``bins: 256`` with ``midpoint: true`` is
+    scikit-image's ``threshold_otsu`` to a hundredth of a bin, which is how far ITK widens the histogram. It
+    needs the whole volume, which the loader hands it: the stage is ``WHOLE_VOLUME``.
     """
 
     # in volumes of an int16 case: the float32 grey copy (2), SimpleITK's own of it (2) and the uint8 mask (0.5)
     working_multiple = 4.5
+
+    def __init__(self, bins: int = 128, midpoint: bool = False) -> None:
+        super().__init__()
+        if bins < 2:
+            raise TransformError(f"'Otsu' was given bins={bins}.", "A histogram needs at least 2 bins.")
+        self.bins = bins
+        self.midpoint = midpoint
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         return PatchLocality(LocalityKind.WHOLE_VOLUME, reason="Otsu's threshold is computed on the whole volume")
@@ -538,6 +676,8 @@ class Otsu(Transform):
         _require_simpleitk()
         grey = tensor.float().mean(0)
         calculator = sitk.OtsuThresholdImageFilter()
+        calculator.SetNumberOfHistogramBins(self.bins)
+        calculator.SetReturnBinMidpoint(self.midpoint)
         calculator.Execute(sitk.GetImageFromArray(grey.cpu().numpy()))
         # ITK compares in the image's own type: the float32 the volume is thresholded in
         return (grey > float(np.float32(calculator.GetThreshold()))).to(torch.uint8).unsqueeze(0)

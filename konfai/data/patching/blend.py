@@ -189,6 +189,9 @@ class Fold(PathCombine):
     #: folds one model at a time, runs such an ensemble.
     per_model = False
 
+    #: The models side by side in the patch :meth:`enter` is handed, which the predictor sets on a ``per_model`` fold.
+    models = 1
+
     def enter(self, patch: torch.Tensor) -> torch.Tensor:
         """What a patch ``[C, ...]`` of the model's output is folded as."""
         return patch
@@ -203,6 +206,41 @@ class Fold(PathCombine):
 
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         return torch.ones(size)
+
+
+class MostConfident(Fold):
+    """Each voxel keeps the class of the patch surest of it, as a label map.
+
+    A patch of class probabilities enters as its highest class and that class's probability, each held on 8 bits
+    (256 classes at most). Where patches overlap, the class with the highest probability stays, the later patch's
+    at a tie. ``ignore_classes`` enter with a probability of 0: one is kept only where no other class has any.
+    Several models side by side (``combine: Concat``), of as many classes each, leave a label map each.
+    """
+
+    per_model = True
+
+    def __init__(self, ignore_classes: list[int] | None = None) -> None:
+        super().__init__()
+        self.ignore_classes = list(ignore_classes or [])
+
+    def enter(self, patch: torch.Tensor) -> torch.Tensor:
+        patch = patch.unflatten(0, (self.models, -1))
+        if patch.shape[1] > 256:
+            raise ConfigError(
+                f"'MostConfident' was handed {patch.shape[1]} classes and holds a label on 8 bits.",
+                "It folds 256 classes at most: blend the probabilities (Mean, Gaussian) and take their Argmax.",
+            )
+        if self.ignore_classes:
+            patch = patch.index_fill(1, torch.tensor(self.ignore_classes, device=patch.device), 0)
+        confidence, labels = patch.max(1)
+        return torch.cat((labels.to(torch.uint8), torch.round(confidence * 255.0).to(torch.uint8)))
+
+    def fold(self, held: torch.Tensor, patch: torch.Tensor) -> torch.Tensor:
+        surer = patch[len(patch) // 2 :] >= held[len(held) // 2 :]
+        return torch.where(torch.cat((surer, surer)), patch, held)
+
+    def leave(self, held: torch.Tensor) -> torch.Tensor:
+        return held[: len(held) // 2]
 
 
 class Gaussian(PathCombine):
@@ -263,11 +301,11 @@ class GaussianFloat16(Gaussian):
     def _compute_weights(self, shape: list[int]) -> torch.Tensor:
         # scipy's ``gaussian_filter`` of the centred impulse (mode constant): one product per axis and no sum, so
         # the outer product of scipy's truncated kernels, cut at the window's edges, is it to the bit.
-        from konfai.data.transform.antialias import _kernel
+        from konfai.data.transform.antialias import gaussian_kernel
 
         window = np.ones(())
         for size in shape:
-            half = _kernel(size * self.sigma_scale).numpy()
+            half = gaussian_kernel(size * self.sigma_scale).numpy()
             kernel, radius, centre = np.concatenate([half[::-1], half[1:]]), half.size - 1, size // 2
             axis = np.zeros(size)
             first, last = max(0, centre - radius), min(size, centre + radius + 1)

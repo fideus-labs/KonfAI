@@ -55,13 +55,16 @@ from konfai.data.transform import (
     FlatLabel,
     Flip,
     Foreign,
+    Gaussian,
     Gradient,
     HistogramMatching,
     InferenceStack,
     KeepLabels,
     LocalityKind,
     Mask,
+    Mean,
     MergeLabels,
+    Normalize,
     OneHot,
     Padding,
     Percentage,
@@ -590,6 +593,11 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         # A magnitude is a sum of squares under a square root, and the region's extent decides how
         # the compiler vectorises it: one voxel in 627 differed by 1.6e-07 of its own value between
         # a one-row decomposition and the whole volume on a CI runner.
+        # A halo the fixtures' patches afford (half of one), counted in voxels then in the case's own spacing.
+        "Gaussian": [
+            StageCase(Gaussian(0.5)),
+            StageCase(Gaussian(0.3, mm=True, border="nearest", truncate=2.0)),
+        ],
         "Gradient": [
             StageCase(Gradient(), rtol=VECTORISED_RTOL),
             StageCase(Gradient(per_dim=True), rtol=VECTORISED_RTOL),
@@ -600,7 +608,10 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         "Mask": [StageCase(Mask(path="Labels", value_outside=-7))],
         # The integer volume keeps the values the label map holds, read block by block from the stored group.
         "KeepLabels": [StageCase(KeepLabels(group="Labels"), group="Int16")],
+        "Mean": [StageCase(Mean(0)), StageCase(Mean(0), group="Ensemble")],
         "MergeLabels": [StageCase(MergeLabels(), group="Ensemble")],
+        # Its extrema, then two percentiles of its own, each seeded from the store.
+        "Normalize": [StageCase(Normalize()), StageCase(Normalize(percentiles=[1.0, 99.0]))],
         "OneHot": [StageCase(OneHot(4), group="Labels")],
         # Pads reaching both borders of every axis, asymmetric and wider than the patch, constant,
         # reflect and replicate: the fill, the mirror and the edge all need the source rows the clamp

@@ -177,6 +177,149 @@ def test_zoom_counts_and_samples_as_scipy_and_records_the_zoomed_spacing() -> No
     np.testing.assert_allclose(back[0].numpy(), want_back, rtol=0, atol=1e-3)
 
 
+def _lab2im(**settings) -> Resample:
+    """lab2im's ``resample_volume`` onto 1 mm, as a stage."""
+    return Resample(
+        spacing=[1.0, 1.0, 1.0],
+        grid="ceil",
+        interpolation="linear",
+        fill="edge",
+        antialias="gaussian",
+        antialias_border="reflect",
+        antialias_sigma=0.25,
+        **settings,
+    )
+
+
+@pytest.mark.parametrize(
+    ("spacing", "shape"),
+    [([0.7, 0.8, 2.5], (21, 60, 70)), ([1.3, 1.0, 0.5], (40, 33, 37)), ([1.0, 1.0, 1.0], (16, 18, 20))],
+    ids=["finer-in-plane", "mixed", "at-1mm"],
+)
+def test_the_ceil_grid_with_lab2ims_sigma_is_resample_volume(spacing, shape, tmp_path) -> None:
+    ndi = _ndi()
+    interpolate = pytest.importorskip("scipy.interpolate")
+    sitk = pytest.importorskip("SimpleITK")
+    from konfai.data.patching import DatasetManager, DatasetPatch
+    from konfai.utils.dataset import Dataset
+
+    volume = (ndi.gaussian_filter(_RNG.normal(size=shape), 1.5) * 800).astype(np.float32)
+    origin, direction = np.array([-90.0, 126.0, -72.0]), np.diag([-1.0, -1.0, 1.0])
+    header = geometry(origin.tolist(), spacing)
+    header["Direction"] = direction.flatten()
+
+    # The published SynthSeg apps' stage (lab2im's resample_volume), on nibabel's (i, j, k) axes, in float64.
+    affine = np.eye(4)
+    affine[:3, :3], affine[:3, 3] = direction * np.array(spacing), origin
+    factor = np.sqrt(np.sum(affine * affine, axis=0))[:-1]
+    sigmas = 0.25 / factor
+    sigmas[factor > 1] = 0
+    start = -(factor - 1) / (2 * factor)
+    step = 1.0 / factor
+    stop = start + step * np.ceil(np.array(shape[::-1]) * factor)
+    axes = [np.clip(np.arange(start=start[d], stop=stop[d], step=step[d]), 0, shape[::-1][d] - 1) for d in range(3)]
+    new = affine.copy()
+    for c in range(3):
+        new[:-1, c] = new[:-1, c] / factor[c]
+    new[:-1, -1] = new[:-1, -1] - np.matmul(new[:-1, :-1], 0.5 * (factor - 1))
+    blurred = ndi.gaussian_filter(volume.transpose(2, 1, 0).astype(np.float64), sigmas)
+    reader = interpolate.RegularGridInterpolator(tuple(np.arange(n) for n in blurred.shape), blurred, method="linear")
+    want = reader(tuple(np.meshgrid(*axes, indexing="ij", sparse=True))).transpose(2, 1, 0)
+
+    stage, case = _lab2im(inverse_interpolation="nearest", inverse_fill=0.0), Attribute(header)
+    assert stage.transform_shape("CT", "case", list(shape), Attribute(header)) == list(want.shape)
+    got = stage("case", torch.from_numpy(volume)[None], case)
+    np.testing.assert_allclose(got[0].numpy(), want, rtol=0, atol=1e-4)
+    written = np.eye(4)
+    written[:3, :3] = case.get_np_array("Direction").reshape(3, 3) * case.get_np_array("Spacing")
+    written[:3, 3] = case.get_np_array("Origin")
+    np.testing.assert_allclose(written, new, rtol=0, atol=1e-12)
+
+    # A region is the whole volume's, read from its surroundings.
+    dataset = Dataset(tmp_path / "D", "mha")
+    dataset.write("CT", "case", volume[None], Attribute(header))
+    manager = DatasetManager(0, "CT", "CT", "case", dataset, DatasetPatch([0, 0, 0]), [_lab2im()], [])
+    assert manager.shapes[0] == list(want.shape)
+    for region in ((slice(0, 4), slice(0, 5), slice(0, 6)), (slice(9, 14), slice(7, 16), slice(11, 19))):
+        torch.testing.assert_close(manager.read_region(region), got[(slice(None), *region)], rtol=0, atol=1e-4)
+
+    # A label map comes back as the apps bring it: sitk's nearest neighbour onto the input's grid, 0 outside.
+    labels = _RNG.integers(0, 5, size=want.shape).astype(np.uint8)
+    back = stage.inverse("case", torch.from_numpy(labels)[None], Attribute(case))
+    image, reference = sitk.GetImageFromArray(labels), sitk.Image([int(n) for n in shape[::-1]], sitk.sitkUInt8)
+    for held, grid in ((image, case), (reference, header)):
+        held.SetOrigin(grid.get_np_array("Origin").tolist())
+        held.SetSpacing(grid.get_np_array("Spacing").tolist())
+        held.SetDirection(grid.get_np_array("Direction").tolist())
+    resampled = sitk.Resample(image, reference, sitk.Transform(), sitk.sitkNearestNeighbor, 0)
+    np.testing.assert_array_equal(back[0].numpy(), sitk.GetArrayFromImage(resampled))
+
+
+def test_a_case_within_the_tolerance_of_the_spacing_keeps_its_grid_unfiltered() -> None:
+    volume = torch.from_numpy((_RNG.normal(size=(1, 9, 10, 11)) * 100).astype(np.float32))
+    stage = _lab2im(tolerance=0.05)
+    near, far = geometry([3.0, -2.0, 7.0], [0.96, 1.04, 1.0]), geometry([3.0, -2.0, 7.0], [0.96, 1.06, 1.0])
+    assert stage.transform_shape("CT", "near", [9, 10, 11], Attribute(near)) == [9, 10, 11]
+    case = Attribute(near)
+    assert torch.equal(stage("near", volume.clone(), case), volume)
+    np.testing.assert_array_equal(case.get_np_array("Spacing"), [0.96, 1.04, 1.0])
+    assert torch.equal(stage.inverse("near", volume.clone(), Attribute(case)), volume)
+    # One axis past it: every axis is resampled, and filtered.
+    assert stage.transform_shape("CT", "far", [9, 10, 11], Attribute(far)) == [9, 11, 11]
+    assert not torch.equal(stage("far", volume.clone(), Attribute(far))[:, :, :10], volume[:, :, :, :])
+    with pytest.raises(TransformError, match="tolerance"):
+        Resample(shape=[4, 4, 4], tolerance=0.05)
+    with pytest.raises(TransformError, match="antialias_sigma"):
+        Resample(spacing=[1.0, 1.0, 1.0], antialias_sigma=0.25)
+
+
+@pytest.mark.parametrize("scale", [0.46, 0.5, 1.3])
+def test_a_scale_on_the_floor_grid_is_torchs_interpolate_by_a_scale_factor(scale: float) -> None:
+    import torch.nn.functional as F
+
+    image = torch.from_numpy((_RNG.random(size=(3, 97, 130)) * 255).astype(np.float32))
+    # The published InstanSeg app's rescale to its model's pixel size.
+    want = F.interpolate(image[None], scale_factor=scale, mode="bilinear")[0]
+    stage = Resample(scale=[scale, scale], grid="floor", interpolation="linear", fill="edge")
+    case = Attribute(geometry([0.0, 0.0], [0.5 * scale, 0.5 * scale], None))
+    assert stage.transform_shape("I", "case", [97, 130], Attribute(case)) == list(want.shape[1:])
+    got = stage("case", image.clone(), case)
+    torch.testing.assert_close(got, want, rtol=0, atol=5e-3)  # of 255: torch walks its coordinates in float32
+    np.testing.assert_allclose(case.get_np_array("Spacing"), [0.5, 0.5], rtol=1e-15)
+    # The same grid named by its spacing, which a case within the tolerance of it keeps.
+    by_spacing = Resample(spacing=[0.5, 0.5], grid="floor", interpolation="linear", fill="edge", tolerance=0.005)
+    header = geometry([0.0, 0.0], [0.5 * scale, 0.5 * scale], None)
+    torch.testing.assert_close(by_spacing("case", image.clone(), Attribute(header)), want, rtol=0, atol=5e-3)
+    near = geometry([0.0, 0.0], [0.5025, 0.4975], None)
+    assert torch.equal(by_spacing("near", image.clone(), Attribute(near)), image)
+
+
+def test_a_scale_on_konfais_grid_is_torchs_interpolate_onto_the_scaled_size_and_back() -> None:
+    import torch.nn.functional as F
+
+    image = torch.from_numpy((_RNG.random(size=(2, 97, 130)) * 255).astype(np.float32))
+    rescale = 30.0 / 17.0
+    # The published Cellpose app's resize to its model's diameter, and its flows back.
+    size = (int(97 * rescale), int(130 * rescale))
+    want = F.interpolate(image[None], size=size, mode="bilinear")[0]
+    stage = Resample(scale=[rescale, rescale], interpolation="linear", fill="edge")
+    case = Attribute(geometry([0.0, 0.0], [1.0, 1.0], None))
+    assert stage.transform_shape("I", "case", [97, 130], Attribute(case)) == list(size)
+    got = stage("case", image.clone(), case)
+    torch.testing.assert_close(got, want, rtol=0, atol=5e-3)  # of 255: torch walks its coordinates in float32
+    back = stage.inverse("case", got.clone(), Attribute(case))
+    torch.testing.assert_close(back, F.interpolate(want[None], size=(97, 130), mode="bilinear")[0], rtol=0, atol=1e-2)
+    # An axis left at 0 keeps its extent; the count is torch's floor(n * scale), here 28.999999999999996.
+    assert Resample(scale=[0, 0.5]).transform_shape("I", "case", [97, 130], Attribute()) == [97, 65]
+    assert Resample(scale=[0.58, 0.58]).transform_shape("I", "case", [50, 50], Attribute(case)) == [28, 28]
+    with pytest.raises(TransformError, match="names no spacing"):
+        Resample(scale=[0.5, 0.5], grid="faces")
+    with pytest.raises(TransformError, match="spacing and scale"):
+        Resample(spacing=[1.0, 1.0], scale=[2.0, 2.0])
+    with pytest.raises(TransformError, match="scale of 3"):
+        Resample(scale=[2.0, 2.0, 2.0]).transform_shape("I", "case", [97, 130], Attribute())
+
+
 def test_the_centers_grid_counts_round_n_minus_one_s_over_s_prime_plus_one() -> None:
     spacing = [0.79, 0.85, 2.5]
     stage = Resample(spacing=[1.5, 1.5, 1.5], grid="centers")

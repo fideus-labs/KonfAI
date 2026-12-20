@@ -1371,7 +1371,7 @@ def test_a_fold_enters_each_patch_once_also_the_first_of_a_case(sink: str) -> No
     assert torch.equal(output_dataset._get_output(0, 0, [2], dataset), torch.ones(1, 2, 2, 2))
 
 
-def _labels_of_three_models(after_reduction: list) -> torch.Tensor:
+def _labels_of_three_models(after_reduction: list, fold=None) -> torch.Tensor:
     """Three models of three classes, concatenated, labelling every voxel 2, 1 and 2: an app's per-model Fold reads
     each one's label, and ``after_reduction`` runs on the labels it leaves."""
     from konfai.data.patching import Fold
@@ -1389,7 +1389,7 @@ def _labels_of_three_models(after_reduction: list) -> torch.Tensor:
     output_dataset = OutputDataset(
         same_as_group="src:dest", dataset_filename="./Output:mha", group="out", patch_combine=None, reduction="Concat"
     )
-    output_dataset.patch_combine, output_dataset.reduction = Highest(), Concat()
+    output_dataset.patch_combine, output_dataset.reduction = fold or Highest(), Concat()
     output_dataset.after_reduction_transforms = after_reduction
     output_dataset._streaming_enabled = False
     dataset = _single_patch_dataset_iter()
@@ -1402,6 +1402,14 @@ def test_the_labels_an_app_s_fold_leaves_of_several_models_vote(tmp_path) -> Non
     from konfai.data.transform import InferenceStack
 
     voted = _labels_of_three_models([InferenceStack(f"{tmp_path}:mha", mode="Seg")])
+    assert voted.dtype == torch.uint8 and torch.equal(voted, torch.full((1, 2, 2), 2, dtype=torch.uint8))
+
+
+def test_most_confident_leaves_the_labels_of_several_models_to_vote(tmp_path) -> None:
+    from konfai.data.patching import MostConfident
+    from konfai.data.transform import InferenceStack
+
+    voted = _labels_of_three_models([InferenceStack(f"{tmp_path}:mha", mode="Seg")], MostConfident())
     assert voted.dtype == torch.uint8 and torch.equal(voted, torch.full((1, 2, 2), 2, dtype=torch.uint8))
 
 
