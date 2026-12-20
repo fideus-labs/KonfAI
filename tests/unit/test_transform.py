@@ -1625,8 +1625,8 @@ def test_inference_stack_median_picks_the_same_element_whatever_the_dtype(dtype:
 
 @pytest.mark.parametrize("mode", ["Median", "max", "seg"])
 def test_inference_stack_refuses_a_mode_it_does_not_know(mode: str) -> None:
-    """Any mode other than 'median' and 'Seg' reduced by the mean: 'Median' averaged in silence."""
-    with pytest.raises(TransformError, match="'mean', 'median' or 'Seg'"):
+    """Any mode other than 'median', 'Seg' and 'Labels' reduced by the mean: 'Median' averaged in silence."""
+    with pytest.raises(TransformError, match="'mean', 'median', 'Seg' or 'Labels'"):
         InferenceStack(dataset="", name="pred", mode=mode)
 
 
