@@ -2120,6 +2120,9 @@ def test_fill_holes_is_scipys_binary_fill_holes(connectivity: int) -> None:
     assert wanted.sum() > mask.sum() and np.array_equal(got[0].numpy() != 0, wanted)
     assert np.array_equal(got[1].numpy() != 0, ndimage.binary_fill_holes(~mask, structure=structure))
     assert sorted(got.unique().tolist()) == [0, 1, 7]
+    # A wide unsigned label map, which torch 2.12 fills by no mask, is filled the same.
+    wide = stage("case", pair.to(torch.uint16), Attribute())
+    assert wide.dtype is torch.uint16 and torch.equal(wide.to(torch.int16), got)
 
 
 def test_fill_holes_up_to_a_size_is_scikit_images_remove_small_holes() -> None:

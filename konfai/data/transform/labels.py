@@ -619,14 +619,14 @@ class FillHoles(Transform):
             labels = channel.cpu().numpy()
             if self.per_label:
                 self._fill_labels(labels, name)
-                channel.copy_(torch.from_numpy(labels))
-                continue
-            background = labels == 0
-            if self.max_size:
-                holes = background & ~kept_components(background, 64, full=self.full, min_size=self.max_size + 1)
             else:
-                holes = kept_components(background, 64, full=self.full, enclosed=True)
-            channel[torch.from_numpy(holes).to(channel.device)] = 1
+                background = labels == 0
+                if self.max_size:
+                    holes = background & ~kept_components(background, 64, full=self.full, min_size=self.max_size + 1)
+                else:
+                    holes = kept_components(background, 64, full=self.full, enclosed=True)
+                labels[holes] = 1
+            channel.copy_(torch.from_numpy(labels))
         return result
 
     def _fill_labels(self, labels: np.ndarray, name: str) -> None:
