@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 from konfai_apps.errors import AppMetadataError
-from konfai_apps.extension import check_extension, classes_run
+from konfai_apps.extension import check_extension
 
 #: An extension holding one transform, whatever its name: each value doubled, and halved back.
 DOUBLE = """
@@ -71,21 +71,12 @@ def test_an_extension_is_compared_with_the_class_it_stands_for(tmp_path: Path, m
     config.write_text(chain % 3.0)
     with pytest.raises(AppMetadataError, match="'OwnScale:Scale' does not transform a volume as the Python class does"):
         check_extension(extension, [config])
-    # A class the compiled program runs otherwise (folded into a graph) is left out; one it runs by the extension
-    # is compared.
-    program = {"steps": [{"op": "extension", "class": "OwnScale:Scale", "params": {"scale": 3.0}}]}
-    assert classes_run(program) == {"OwnScale:Scale": [{"scale": 3.0}]}
-    assert check_extension(extension, [config], runs={}) == []
-    # Only the binding the program runs: the config's scale: 3.0 is not it.
-    assert check_extension(extension, [config], runs={"OwnScale:Scale": [{"scale": 2.0}]}) == []
-    with pytest.raises(AppMetadataError, match="does not transform a volume"):
-        check_extension(extension, [config], runs=classes_run(program))
-    # A pointwise class the program runs by the extension must be there, though a graph could carry it.
+    # A class the extension lacks is refused.
     (tmp_path / "missing.wasm").write_bytes(
         wasmtime.wat2wasm(DOUBLE.replace("(i32.const 0) (i32.const 2)", "(i32.const 1) (i32.const 1)"))
     )
     with pytest.raises(AppMetadataError, match="implements no such class"):
-        check_extension(tmp_path / "missing.wasm", [config], runs=classes_run(program))
+        check_extension(tmp_path / "missing.wasm", [config])
 
 
 #: An extension holding one patch combine, whatever its name: the patch replaces what is held, from the first one on,
@@ -298,4 +289,61 @@ def test_a_forward_of_the_app_s_own_is_opened_as_one(tmp_path: Path, monkeypatch
     assert (5, "Forwarded:Net", {"threshold": 0.5, "depth": 2, "seed": 0}) in opened
     extension.write_bytes(wasmtime.wat2wasm(DOUBLE))
     with pytest.raises(AppMetadataError, match="implements it as another kind: 'Forwarded:Net'"):
+        check_extension(extension, [config])
+
+
+#: An extension holding one volume transform, whatever its name, that states ``{description}`` of it.
+DESCRIBED = """
+(module
+  (memory (export "memory") 1)
+  (data (i32.const 0) "{description}")
+  (global $top (mut i32) (i32.const 1024))
+  (func (export "ext_abi") (result i32) (i32.const 1))
+  (func (export "ext_buffer") (param $len i32) (result i32)
+    (local $at i32)
+    (local.set $at (global.get $top))
+    (global.set $top (i32.add (global.get $top) (i32.mul (local.get $len) (i32.const 4))))
+    (local.get $at))
+  (func (export "ext_open") (param $kind i32) (param i32 i32 i32 i32) (result i32)
+    (select (i32.const 0) (i32.const 2) (i32.eq (local.get $kind) (i32.const 4))))
+  (func (export "ext_describe") (param i32 i32 i32 i32) (result i32) (i32.const {length}))
+  (func (export "ext_described") (result i32) (i32.const 0)))
+"""
+
+
+@pytest.mark.parametrize(
+    ("description", "refused"),
+    [
+        (
+            '{"whole":true,"groups":["Mask"],"dtype":"uint8"}',
+            "reads the whole volume, the Python class a neighbourhood",
+        ),
+        ('{"halo":0,"dtype":"uint8"}', r"reads the groups \[\] beside the volume, the Python class \['Mask'\]"),
+        ('{"halo":0,"groups":["Mask"]}', "writes float32, the Python class uint8"),
+    ],
+)
+def test_a_volume_transform_is_refused_when_its_extension_describes_it_otherwise(
+    tmp_path: Path, monkeypatch, description: str, refused: str
+) -> None:
+    # KonfAI Edge plans the case by what the extension states: how far the class reads, the groups it reads beside the
+    # volume and the dtype it writes must be the Python class's, or the bundle is refused, naming the class.
+    smooth = """
+
+import torch
+from konfai.data.transform import Transform
+
+
+class Smooth(Transform):
+    def patch_locality(self, cache_attribute):
+        return PatchLocality(LocalityKind.HALO, (1, 1, 1))
+
+    def __call__(self, name, tensor, cache_attribute):
+        self.read_companion("Mask", name)
+        return tensor.to(torch.uint8)
+"""
+    module = "OwnSmooth"
+    wat = DESCRIBED.format(description=description.replace('"', '\\"'), length=len(description))
+    extension, config = _app(tmp_path, monkeypatch, module, smooth, wat, _transform(module, "Smooth"))
+
+    with pytest.raises(AppMetadataError, match=f"The extension's '{module}:Smooth' {refused}"):
         check_extension(extension, [config])

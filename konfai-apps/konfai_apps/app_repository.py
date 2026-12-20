@@ -46,7 +46,7 @@ from huggingface_hub import HfApi, constants, hf_hub_download, snapshot_download
 from huggingface_hub.hf_api import RepoFolder
 from huggingface_hub.repocard import metadata_load
 from konfai import RemoteServer
-from konfai.portable import declared_defaults
+from konfai.config_schema import declared_defaults
 from konfai.utils.config import Choices, Range, _coerce_config_value, _unescape_key_component
 from konfai.utils.errors import ConfigError
 from konfai.utils.utils import SUPPORTED_FORMATS, is_windows_absolute_path, split_format_level, split_path_spec
@@ -1745,8 +1745,8 @@ class LocalAppRepository(AppRepositoryInfo):
         # Make every bundle asset (custom .py, elastix parameter maps, lookup tables, …) available in
         # the run workspace, as documented ("files can live in the app directory and will be available
         # at runtime"). Model weights (.safetensors, .pt) are handled separately via ``models_path``, and the
-        # files app.json declares under "portable_assets" (an ONNX export and its tensor data) are the
-        # portable runtime's: the native path does not copy them. A bundle that declares none keeps
+        # files app.json declares under "portable_assets" (an ONNX export and its manifest) are KonfAI
+        # Edge's: the native path does not copy them. A bundle that declares none keeps
         # the inclusive contract, since its assets' consumers are unknown.
         portable = set(self._portable_assets)
         for filename in filenames:

@@ -203,7 +203,7 @@ On a server, the `--apps` list decides which apps can run.
 
 ### Bundles and ONNX export
 
-`konfai_apps.bundle` builds an app folder from Python, and can export an ONNX model (experimental):
+`konfai_apps.bundle` builds an app folder from Python, and can export its model as an ONNX graph (experimental):
 
 ```python
 from konfai_apps.bundle import assemble_bundle, export_portable_into_bundle
@@ -213,13 +213,18 @@ bundle = assemble_bundle(
     ["Prediction.yml", "Evaluation.yml"], ["CV_0.pt", "CV_1.pt"],
     model_py="Model.py",
 )
-export_portable_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # one onnx per checkpoint + program.json
+export_portable_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # model.onnx + manifest.json
 ```
 
-`konfai-apps bundle <name> --onnx` does the same from the command line. One checkpoint, with no test-time copy
-and no mask, writes `model.onnx` and `manifest.json`. Anything else writes one onnx per checkpoint and a
-`program.json`, compiled by `konfai.portable` from the inference config. The export takes one output of fixed
-shape from a feed-forward model. Models with a custom `forward` (diffusion, StyleGAN) do not export.
+`konfai-apps bundle <name> --onnx` does the same from the command line. It writes `model.onnx` and
+`manifest.json`, the graph holding the first checkpoint's weights: every checkpoint shares it. The window and the
+input groups come from the inference config (`konfai.export.export_prediction`). The manifest also holds, under
+`defaults` and `schemas`, the default arguments and the schema of each class the config names by a classpath (the
+model's, an app's own stage such as `model:Crop`): KonfAI Edge reads a model's parameters there, since it imports no
+Python class. An output whose `patch_combine` is an app's own `Fold` with an `enter` of its own also gets that
+`enter` as a graph, `model.<classpath>.enter.onnx`, named under `patch_combine` with the channels and dtype it
+returns: KonfAI Edge runs `fold` and `leave` in the app's extension and `enter` from that graph. The export takes one
+output of fixed shape from a feed-forward model. Models with a custom `forward` (diffusion, StyleGAN) do not export.
 
 ### App signatures
 

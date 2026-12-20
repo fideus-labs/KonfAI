@@ -1,7 +1,7 @@
 # KonfAI Studio. Spec of the final result
 
 > What a user will be able to do. Grounded in the actual `konfai-mcp` surface,
-> the `konfai-apps` remote server, and the KonfAI Edge/`konfai-web` deploy work.
+> and the `konfai-apps` remote server.
 > Visual version with UI mockups: [`spec-visual.html`](spec-visual.html). Strategy brief: [`brief-for-matt.html`](brief-for-matt.html).
 
 ![KonfAI Studio: the agent authors an MR→CT synthesis run while the live training feed, multi-run loss curves, and model-output samples stream beside the chat.](screenshot.png)
@@ -35,7 +35,7 @@ Status legend: **[MCP]** already drivable on today's MCP API · **[build]** UI/e
 | 6 | **See the result** | CT/MR with the prediction overlaid on the scan, prediction-vs-GT | `preview_volume` (PNG today); **NiiVue** for interactive 3D overlays | **[build]** viewer |
 | 7 | **Compare & rank** | Metric-by-metric comparison, config diff, leaderboard across runs and sessions | `get_run_metrics`, `compare_runs`, `diff_run_configs`, `leaderboard` | **[MCP]** |
 | 8 | **Keep & reproduce** | Every run is frozen (exact command + environment + config); export a Methods-grade record; a colleague re-imports and re-runs it | `export_run_record`, `import_experiment` (+ auto config-snapshots & manifest) | **[MCP]** |
-| 9 | **Package & deploy** | Turn a trained model into a shareable app; run it in Slicer, on an on-prem server, or export to ONNX to run 100% in a browser tab, offline | `package_app_from_session`, `export_app`; `konfai export` → `konfai-web`/KonfAI Edge | **[spike]** export = Phase 1 |
+| 9 | **Package & deploy** | Turn a trained model into a shareable app; run it in Slicer or on an on-prem server | `package_app_from_session`, `export_app` | **[MCP]** |
 
 The MCP surface is **the tools + prompts + read-only resources** (`konfai-mcp/konfai_mcp/server.py`;
 generated reference `konfai-mcp/scripts/generate_tool_reference.py`). Three modeling entry points the
@@ -61,16 +61,15 @@ UI should expose as top-level choices: *use an app as-is*, *fine-tune an app*, *
   (reflection may have rewritten it); the authoritative launch-time truth is `config_snapshots` /
   `diff_run_configs`.
 
-## 4. Where it runs: three topologies
+## 4. Where it runs: two topologies
 
-The interface is always a browser; what sits behind it changes. Data leaves the site only where the
-topology keeps compute on-prem or in the tab.
+The interface is always a browser; what sits behind it changes. Data stays on the site: compute is local or
+on-prem.
 
 | Topology | User side | Data… | Status |
 |---|---|---|---|
 | **All-local** (Jupyter model) | browser + local GPU, install once | never leaves the machine | socle ready |
 | **On-prem server** | browser / thin client, GPU on the lab server | stays in the institution's network | **already in production** (konfai-apps + SlicerKonfAI) |
-| **In-browser** | browser only, WebGPU, no server | doesn't move at all | Phase 1 (ONNX export) |
 
 **Remote already exists** (`konfai-apps` FastAPI server, `konfai-apps-server`): endpoints
 `/apps/{app}/infer|evaluate|uncertainty|pipeline|fine_tune`, async jobs with `GET /jobs/{id}`,
@@ -83,40 +82,17 @@ server; (b) remote = the data is **uploaded to the server**, so "nothing leaves 
 only if that server is on-prem (default bind is loopback `127.0.0.1`; transport is plain HTTP +
 bearer: a non-loopback deployment needs TLS).
 
-## 5. Deploy pillar: scope and gate
-
-- **Portable subset only:** frozen **feed-forward** models (segmentation / synthesis). **3D
-  registration stays Python**: Burn's `grid_sample` is 2D-only, so VoxelMorph-style models can't run
-  on Burn. TTA/ensemble/MC-dropout/diffusion also stay Python (MVP = single deterministic forward).
-- **Spike GO** (KonfAI Edge, 2026-06-29): `KonfAI → ONNX(dynamo) → burn-onnx → Burn` runs with
-  near bit-exact parity. MAE **6.3e-6** (CPU) / **5.5e-6** (WGPU) on `impact_synth` (UNet++ resnet34,
-  2.5D, 26M params) vs ONNX Runtime. WGPU is the backend that compiles to WASM/WebGPU.
-- **Two runtimes:** `konfai-web` (ONNX-Runtime-Web + WebGPU, generic: any bundle, no per-model
-  build; JS runtime complete, testable via `onnxruntime-node`) and KonfAI Edge (native Burn, one
-  artifact per architecture; CPU+WGPU proven natively).
-- **Hard gate. Phase 1 `konfai export`:** both runtimes consume `model.onnx` + `manifest.json`;
-  neither ships one (KonfAI Edge `build.rs` *panics* without it). Phase 1 = a pure-Python
-  `konfai/export/onnx.py` + an `EXPORT` CLI state, folding pre/post into the graph, keeping the
-  runtimes thin (file parse + geometry + tiling only). Manifest = input/output `{name,group,channels,
-  dtype}`, `patch {size,overlap,dim}`, `preprocess/postprocess_in_graph`, `geometry: preserve_from_input`.
-- **Still to prove/build:** real browser WebGPU run, volume tiling + overlap-blend + geometry-aware
-  NIfTI/MHA I/O, full-volume parity vs the Python `Predictor`.
-- **NiiVue** = the intended client-side WebGL2 viewer (native NIfTI + MHA, segmentation overlays,
-  MIT). **Not yet integrated**: zero references in the codebase today.
-
-## 6. Roadmap
+## 5. Roadmap
 
 | Milestone | Effort | Deliverable |
 |---|---|---|
-| Foundation | done | konfai-mcp (v1.6.0) + config-by-reflection + KonfAI Edge spike (GO) |
+| Foundation | done | konfai-mcp (v1.6.0) + config-by-reflection |
 | **M0** | ~1–2 d | BFF FastAPI holding the MCP session + a static front on localhost |
 | **M1** | ~1–2 w | Demo-able core: dataset (NiiVue) → chat/config → `run_train` → live curves → prediction-vs-GT overlay |
-| **Phase 1** | ~3–5 d | `konfai export → model.onnx + manifest.json` (Python): unlocks browser deploy |
-| **M3** | ~2–3 w | In-tab deployment: KonfAI Edge/web infers client-side → NiiVue renders; volume tiling + geometry |
 
 M0/M1 need **no new core code**: only today's MCP API.
 
-## 7. Open decisions
+## 6. Open decisions
 
 1. **The chatbot's brain is a pluggable, user-chosen LLM**: the MCP is LLM-agnostic, so the BFF can
    connect any backend. Make it a setting, not a hardcoded choice: the Claude API (best tool-use /
@@ -131,7 +107,7 @@ M0/M1 need **no new core code**: only today's MCP API.
 3. **BFF packaging**: a separate `konfai-studio` package depending on `konfai-mcp` (consistent with
    the 3-package model), vs a submodule of `konfai-mcp`. Leaning separate package.
 
-## 8. Live results: how the browser gets it in real time
+## 7. Live results: how the browser gets it in real time
 
 The tension: `konfai-mcp` is request/response (poll); jobs run in spawn subprocesses that write to
 disk (`Statistics/<name>/tb` tfevents, console log, `Checkpoints/`, `Predictions/`). The browser

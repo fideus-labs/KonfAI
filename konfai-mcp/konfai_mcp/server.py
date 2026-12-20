@@ -1945,10 +1945,9 @@ def package_app_from_session(
         bool,
         Field(
             description=(
-                "Also export every packaged checkpoint for the portable runtime inside the bundle (default False). "
-                "One checkpoint writes model.onnx + manifest.json; several (or test-time copies, or a Mask reading "
-                "a nested app) write one <stem>.onnx per checkpoint + program.json. The result's 'onnx' names "
-                "model.onnx or program.json."
+                "Also export the model's graph for KonfAI Edge inside the bundle (default False): model.onnx + "
+                "manifest.json, holding the first packaged checkpoint's weights (every checkpoint shares the graph). "
+                "The result's 'onnx' names model.onnx."
             )
         ),
     ] = False,

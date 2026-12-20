@@ -556,8 +556,7 @@ def test_package_from_session_runs_onnx_export_in_subprocess(tmp_path: Path, mon
 
     def _fake_subprocess(target: str, kwargs: dict[str, object], *rest: object) -> str:
         calls.append((target, kwargs))
-        # Two checkpoints export as a program: one <stem>.onnx each plus the bundle's program.json.
-        return kwargs["bundle"] + "/program.json"  # type: ignore[operator]
+        return kwargs["bundle"] + "/model.onnx"  # type: ignore[operator]
 
     # Patch by dotted path so it lands on the live konfai_mcp.runner module (some suites reload it),
     # which is the exact object package_from_session's `from . import runner` resolves at call time.
@@ -571,11 +570,10 @@ def test_package_from_session_runs_onnx_export_in_subprocess(tmp_path: Path, mon
     target, kwargs = calls[0]
     assert target == "konfai_apps.bundle:export_portable_into_bundle"
     assert kwargs["bundle"] == str(Path(result["bundle_path"]))
-    # Every packaged checkpoint is exported, from the weights the bundle ships (a run's .pt published as
-    # .safetensors): the program runs them as the ensemble konfai runs.
+    # The packaged checkpoints are handed as the bundle ships them (a run's .pt published as .safetensors).
     assert sorted(kwargs["checkpoints"]) == ["fold_1.safetensors", "model.safetensors"]  # type: ignore[arg-type]
     assert sorted(result["checkpoints"]) == ["fold_1.safetensors", "model.safetensors"]
-    assert result["onnx"].endswith("program.json")
+    assert result["onnx"].endswith("model.onnx")
 
 
 def test_server_registers_app_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
