@@ -634,13 +634,21 @@ class FillHoles(Transform):
 class Otsu(Transform):
     """A body mask: 1 where the image is above Otsu's threshold, 0 elsewhere, one ``uint8`` channel.
 
-    The threshold is ITK's (``OtsuThresholdImageFilter``, 128 bins) of the whole case, the image in float32 and a
-    multichannel image (a colour photograph) as the mean of its channels. It needs the whole volume, which the
-    loader hands it: the stage is ``WHOLE_VOLUME``.
+    The threshold is ITK's (``OtsuThresholdImageFilter``) of the whole case, the image in float32 and a
+    multichannel image (a colour photograph) as the mean of its channels: the upper edge of the bin it picks
+    among ``bins``, or the middle of that bin under ``midpoint``. ``bins: 256`` with ``midpoint: true`` is
+    scikit-image's ``threshold_otsu`` to a hundredth of a bin, which is how far ITK widens the histogram. It
+    needs the whole volume, which the loader hands it: the stage is ``WHOLE_VOLUME``.
     """
 
     # in volumes of an int16 case: the float32 grey copy (2), SimpleITK's own of it (2) and the uint8 mask (0.5)
     working_multiple = 4.5
+
+    def __init__(self, bins: int = 128, midpoint: bool = False) -> None:
+        if bins < 2:
+            raise TransformError(f"'Otsu' was given bins={bins}.", "A histogram needs at least 2 bins.")
+        self.bins = bins
+        self.midpoint = midpoint
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         return PatchLocality(LocalityKind.WHOLE_VOLUME, reason="Otsu's threshold is computed on the whole volume")
@@ -652,6 +660,8 @@ class Otsu(Transform):
         _require_simpleitk()
         grey = tensor.float().mean(0)
         calculator = sitk.OtsuThresholdImageFilter()
+        calculator.SetNumberOfHistogramBins(self.bins)
+        calculator.SetReturnBinMidpoint(self.midpoint)
         calculator.Execute(sitk.GetImageFromArray(grey.cpu().numpy()))
         # ITK compares in the image's own type: the float32 the volume is thresholded in
         return (grey > float(np.float32(calculator.GetThreshold()))).to(torch.uint8).unsqueeze(0)
