@@ -271,6 +271,9 @@ def test_a_case_within_the_tolerance_of_the_spacing_keeps_its_grid_unfiltered() 
         Resample(shape=[4, 4, 4], tolerance=0.05)
     with pytest.raises(TransformError, match="antialias_sigma"):
         Resample(spacing=[1.0, 1.0, 1.0], antialias_sigma=0.25)
+    for width in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(TransformError, match="antialias_sigma"):
+            Resample(spacing=[1.0, 1.0, 1.0], antialias="gaussian", antialias_sigma=width)
 
 
 @pytest.mark.parametrize("scale", [0.46, 0.5, 1.3])

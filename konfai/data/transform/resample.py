@@ -1027,6 +1027,11 @@ class Resample(TransformInverse):
         self.antialias = _antialias_mode(antialias, interpolation, shape, transforms, field, field_group, align)
         self.antialias_border = checked_border("Resample", antialias_border)
         self.antialias_sigma = float(antialias_sigma)
+        if not 0.0 <= self.antialias_sigma < math.inf:
+            raise TransformError(
+                f"'Resample' was given antialias_sigma={antialias_sigma}.",
+                "A width is a finite number of pixels, 0 (the extents' own) or more.",
+            )
         if self.antialias != "gaussian" and (self.antialias_sigma or antialias_border != "mirror"):
             raise TransformError(
                 "'Resample' was given an antialias_border or an antialias_sigma and no Gaussian to run.",
