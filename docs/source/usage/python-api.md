@@ -223,8 +223,9 @@ input groups and the outputs the graph ends on come from the inference config (`
 model's, an app's own stage such as `model:Crop`): KonfAI Edge reads a model's parameters there, since it imports no
 Python class. An output whose `patch_combine` is an app's own `Fold` with an `enter` of its own also gets that
 `enter` as a graph, `model.<classpath>.enter.onnx`, named under `patch_combine` with the channels and dtype it
-returns: KonfAI Edge runs `fold` and `leave` in the app's extension and `enter` from that graph. The export takes one
-output of fixed shape from a feed-forward model. Models with a custom `forward` (diffusion, StyleGAN) do not export.
+returns: KonfAI Edge runs `fold` and `leave` in the app's extension and `enter` from that graph. The export takes the
+outputs of a feed-forward model, of fixed shape. A model with a custom `forward` (diffusion, StyleGAN) exports the
+sub-networks it names under `graphs` instead, each as a graph of its own ({doc}`../reference/components/models`).
 
 ### App signatures
 
