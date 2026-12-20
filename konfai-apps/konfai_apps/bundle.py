@@ -570,7 +570,9 @@ def export_portable_into_bundle(
         output_module=output_module,
         root=root,
     )
-    graphs = {bundle / f"{name}.onnx" for name in manifest.get("forward", {}).get("graphs", {}).values()}
+    names = [*manifest.get("forward", {}).get("graphs", {}).values()]
+    names += [fold["enter"] for fold in manifest.get("patch_combine", {}).values()]
+    graphs = {bundle / f"{name}.onnx" for name in names}
     return _declare_portable_assets(bundle, onnx_path, {onnx_path, bundle / "manifest.json", *graphs})
 
 

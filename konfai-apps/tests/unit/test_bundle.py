@@ -395,6 +395,19 @@ def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, c
     assert result == tmp_path / "model.onnx"
     declared = set(json.loads((tmp_path / "app.json").read_text())["portable_assets"])
     assert declared == {"model.onnx", "manifest.json", "previous.onnx"}
+    # the graph an app's Fold enters a patch by is KonfAI Edge's as well
+    import konfai.export as exporter
+
+    def entered(_section, _manifest, out_dir, _rank):
+        (out_dir / "model.fusion.Surest.enter.onnx").write_bytes(b"enter")
+        return {"patch_combine": {"fusion:Surest": {"enter": "model.fusion.Surest.enter"}}}
+
+    monkeypatch.setattr(exporter, "_export_enters", entered)
+    export_portable_into_bundle(
+        tmp_path, checkpoints=checkpoints, patch_size=[4, 4], in_channels=1, output_module="Head"
+    )
+    declared = set(json.loads((tmp_path / "app.json").read_text())["portable_assets"])
+    assert declared == {"model.onnx", "manifest.json", "previous.onnx", "model.fusion.Surest.enter.onnx"}
     # the bundle carries what KonfAI Edge reads of the app's classes in the manifest
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert {key: manifest[key] for key in DECLARED} == DECLARED
