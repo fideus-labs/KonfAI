@@ -1076,7 +1076,7 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
     ]
     channels = {_module_path(str(head["module"])): head["channels"] for head in heads}
     entered: dict[str, dict[str, Any]] = {}
-    bound_by: dict[str, dict[str, Any]] = {}
+    bound_by: dict[str, tuple[dict[str, Any], int]] = {}
     for layer, loaders in (section.get("outputs_dataset") or {}).items():
         for block in (loaders or {}).values():
             block = block if isinstance(block, dict) else {}
@@ -1088,17 +1088,18 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
                 continue
             signature = inspect.signature(cls.__init__).parameters
             params = {key: _clean(value) for key, value in block.items() if key in signature}
-            if bound_by.setdefault(classpath, params) != params:
+            bound = (params, int(channels[_module_path(layer)]))
+            if bound_by.setdefault(classpath, bound) != bound:
                 raise ConfigError(
-                    f"Two outputs bind the patch_combine '{classpath}' with other arguments, and the export enters a"
-                    " patch by one graph per class.",
-                    "Bind it with the same arguments in every output.",
+                    f"Two outputs bind the patch_combine '{classpath}' with other arguments or on other channels, and"
+                    " the export enters a patch by one graph per class, traced on its channels.",
+                    "Bind it with the same arguments, on heads of the same channels, in every output.",
                 )
             if classpath in entered:
                 continue
             fold = cls(**params)
             name = f"model.{classpath.replace(':', '.')}.enter"
-            example = torch.rand(1, int(channels[_module_path(layer)]), *[8] * rank)
+            example = torch.rand(1, bound[1], *[8] * rank)
             with torch.no_grad():
                 out = fold.enter(example[0].clone())
             if out.dtype not in _EXACT_IN_FLOAT32:

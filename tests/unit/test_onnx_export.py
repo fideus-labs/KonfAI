@@ -1514,6 +1514,12 @@ def test_an_app_fold_s_enter_is_exported_as_a_graph_the_manifest_names(tmp_path,
     manifest = {"outputs": [{"module": "Head", "channels": 4}, {"module": "Other", "channels": 4}]}
     with pytest.raises(ConfigError, match="with other arguments"):
         _export_enters(section, manifest, tmp_path, 3)
+    # One graph is traced on one channel count: two heads of other channels cannot share it.
+    section["outputs_dataset"]["Other"]["OutputDataset"]["ignore"] = [1]
+    assert set(_export_enters(section, manifest, tmp_path, 3)["patch_combine"]) == {"fusion:Surest"}
+    manifest["outputs"][1]["channels"] = 3
+    with pytest.raises(ConfigError, match="on other channels"):
+        _export_enters(section, manifest, tmp_path, 3)
 
 
 def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the_first_case(tmp_path, monkeypatch):
