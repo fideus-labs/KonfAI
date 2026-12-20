@@ -397,7 +397,12 @@ def _op_normalize(p: dict[str, Any]) -> dict[str, Any]:
             " rescales every channel by the volume's.",
             _or_konfai("Drop channels"),
         )
-    return {"op": "normalize", **_bounds("Normalize", p)}
+    percentiles = clean(p.get("percentiles"))
+    return {
+        "op": "normalize",
+        **_bounds("Normalize", p),
+        **({"percentiles": [float(q) for q in percentiles]} if percentiles else {}),
+    }
 
 
 def _bounds(stage: str, p: dict[str, Any]) -> dict[str, float]:

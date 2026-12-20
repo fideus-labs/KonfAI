@@ -1234,7 +1234,7 @@ CARRIED_PARAMETERS: dict[str, dict[str, object]] = {
     "Flip": {"dims": "0", "inverse": False},
     "Permute": {"dims": "2|0|1", "inverse": False},
     "Standardize": {"mean": 3.0, "std": 2.0, "mask": "MASK", "inverse": False, "nonzero": True},
-    "Normalize": {"min_value": 0.0, "max_value": 2.0, "inverse": False},
+    "Normalize": {"min_value": 0.0, "max_value": 2.0, "inverse": False, "percentiles": [1.0, 99.0]},
     "UnNormalize": {"min_value": 0.0, "max_value": 2.0},
     "SelectLabel": {"labels": ["(1,2)"]},
     "FlatLabel": {"labels": [1]},

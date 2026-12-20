@@ -124,7 +124,10 @@ CHAIN_OPS: dict[str, tuple[dict[str, Any], list[str]]] = {
     "flip": ({"axes": _AXES, "vector_field": _BOOLEAN, **_ID}, ["axes"]),
     "permute": ({"axes": _AXES, **_ID}, ["axes"]),
     "standardize": ({"mean": _NUMBER, "std": _NUMBER, "mask_group": _STRING, "nonzero": _BOOLEAN, **_ID}, []),
-    "normalize": ({"min_value": _NUMBER, "max_value": _NUMBER, **_ID}, ["min_value", "max_value"]),
+    "normalize": (
+        {"min_value": _NUMBER, "max_value": _NUMBER, "percentiles": _array(_NUMBER), **_ID},
+        ["min_value", "max_value"],
+    ),
     "unnormalize": ({"min_value": _NUMBER, "max_value": _NUMBER}, ["min_value", "max_value"]),
     "softmax": ({"dim": {"const": 0}}, ["dim"]),
     "argmax": ({"dim": {"const": 0}}, ["dim"]),

@@ -1982,6 +1982,38 @@ def test_keep_largest_component_keeps_an_unsigned_map_bit_for_bit(dtype: type) -
     assert kept.numpy().dtype == dtype and kept.numpy().tolist() == [[[[top, top // 2 + 1, 0, 0]]]]
 
 
+def test_normalize_between_percentiles_is_cellposes_normalize99_and_instansegs_percentile_normalize() -> None:
+    rng = np.random.default_rng(0)
+    image = (rng.gamma(2.0, 400.0, size=(3, 96, 120))).astype(np.float32)
+
+    # The published Cellpose app's normalize99 of its grey channel.
+    grey = image[:1].copy()
+    x01, x99 = np.percentile(grey, 1), np.percentile(grey, 99)
+    wanted = (grey - x01) / (x99 - x01)
+    stage, case = Normalize(percentiles=[1, 99], min_value=0, max_value=1), Attribute()
+    assert stage.transform_shape("I", "case", [96, 120], Attribute()) == [96, 120]
+    got = stage("case", torch.from_numpy(grey), case)
+    np.testing.assert_allclose(got.numpy(), wanted, rtol=0, atol=2e-6)
+    assert got.min() < 0 and got.max() > 1  # nothing is clipped
+    np.testing.assert_allclose(stage.inverse("case", got.clone(), case).numpy(), grey, rtol=0, atol=1e-3)
+
+    # The published InstanSeg app's percentile_normalize: each channel by its own, one stage a channel.
+    wanted = image.copy()
+    for c in range(3):
+        p_min, p_max = np.percentile(wanted[c], [0.1, 99.9])
+        wanted[c] = (wanted[c] - p_min) / max(1e-3, p_max - p_min)
+    got, case = torch.from_numpy(image.copy()), Attribute()
+    stages = [Normalize(percentiles=[0.1, 99.9], channels=[c], min_value=0, max_value=1) for c in range(3)]
+    for stage in stages:
+        got = stage("case", got, case)
+    np.testing.assert_allclose(got.numpy(), wanted, rtol=0, atol=2e-6)
+    for stage in reversed(stages):
+        got = stage.inverse("case", got, case)
+    np.testing.assert_allclose(got.numpy(), image, rtol=0, atol=1e-3)
+    with pytest.raises(TransformError, match="percentiles"):
+        Normalize(percentiles=[99, 1])
+
+
 def _speckled_mask(seed: int, shape: tuple[int, ...] = (160, 200)) -> np.ndarray:
     """Blobs with small holes in them and small objects between them: a smooth field thresholded, then speckled."""
     ndimage = pytest.importorskip("scipy.ndimage")

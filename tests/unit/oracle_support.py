@@ -63,6 +63,7 @@ from konfai.data.transform import (
     LocalityKind,
     Mask,
     MergeLabels,
+    Normalize,
     OneHot,
     Padding,
     Percentage,
@@ -607,6 +608,8 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         # The integer volume keeps the values the label map holds, read block by block from the stored group.
         "KeepLabels": [StageCase(KeepLabels(group="Labels"), group="Int16")],
         "MergeLabels": [StageCase(MergeLabels(), group="Ensemble")],
+        # Its extrema, then two percentiles of its own, each seeded from the store.
+        "Normalize": [StageCase(Normalize()), StageCase(Normalize(percentiles=[1.0, 99.0]))],
         "OneHot": [StageCase(OneHot(4), group="Labels")],
         # Pads reaching both borders of every axis, asymmetric and wider than the patch, constant,
         # reflect and replicate: the fill, the mirror and the edge all need the source rows the clamp

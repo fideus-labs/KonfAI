@@ -340,7 +340,10 @@ def _distinct(channels: list[int], tensor: torch.Tensor) -> list[int]:
 
 
 class Normalize(TransformInverse):
-    """Map intensities to a target min/max interval and optionally invert it."""
+    """Map intensities linearly, the volume's minimum onto ``min_value`` and its maximum onto ``max_value``, and
+    optionally invert it. With ``percentiles``, two of the volume's percentiles (numpy's) are mapped in place of
+    its extrema, low then high, and what lies outside them is not clipped: ``percentiles: [1, 99]`` onto 0 and 1 is
+    Cellpose's ``normalize99``. ``channels`` restricts the statistics and the map to those channels."""
 
     # The inverse holds one intermediate volume next to its result; the forward writes into its result.
     working_multiple = 1.0
@@ -354,6 +357,7 @@ class Normalize(TransformInverse):
         min_value: float = -1,
         max_value: float = 1,
         inverse: bool = True,
+        percentiles: list[float] | None = None,
     ) -> None:
         super().__init__(inverse)
         if max_value <= min_value:
@@ -361,34 +365,47 @@ class Normalize(TransformInverse):
                 f"'Normalize' was given max_value={max_value}, which is not above min_value={min_value}.",
                 "Give a max_value greater than min_value.",
             )
+        if percentiles is not None and not (len(percentiles) == 2 and 0 <= percentiles[0] < percentiles[1] <= 100):
+            raise TransformError(
+                f"'Normalize' was given percentiles={percentiles}.",
+                "Give the two percentiles mapped onto min_value and max_value, low then high, in [0, 100]:"
+                " percentiles: [1, 99].",
+            )
         self.lazy = lazy
         self.min_value = min_value
         self.max_value = max_value
         self.channels = channels
+        self.percentiles = percentiles
+        #: The two statistics mapped onto ``min_value`` and ``max_value``, as the scope names them.
+        self._keys = ("Min", "Max") if percentiles is None else tuple(percentile_key(float(p)) for p in percentiles)
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
-        # Rescaling uses the volume-global Min/Max, seeded once so every patch sees the same range.
+        # Rescaling uses the volume-global statistics, seeded once so every patch sees the same range. Extrema
+        # already in the scope are taken (a saving Clip's); percentiles are the stage's own, as a Clip's bounds are.
         return PatchLocality(
             LocalityKind.GLOBAL_STAT,
-            stat_keys=frozenset({"Min", "Max"}),
+            stat_keys=frozenset(self._keys),
             stat_channels=self.channels,
-            takes_present=True,
+            takes_present=self.percentiles is None,
         )
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        if "Min" not in cache_attribute:
-            if self.channels:
-                cache_attribute["Min"] = torch.min(tensor[self.channels])
-            else:
-                cache_attribute["Min"] = torch.min(tensor)
-        if "Max" not in cache_attribute:
-            if self.channels:
-                cache_attribute["Max"] = torch.max(tensor[self.channels])
-            else:
-                cache_attribute["Max"] = torch.max(tensor)
+        low, high = self._keys
+        values = tensor[self.channels] if self.channels else tensor
+        if self.percentiles is None:
+            if low not in cache_attribute:
+                cache_attribute[low] = torch.min(values)
+            if high not in cache_attribute:
+                cache_attribute[high] = torch.max(values)
+        elif not ("StatisticsSeeded" in cache_attribute and low in cache_attribute and high in cache_attribute):
+            # ``np.percentile`` cannot coerce a CUDA tensor; ``.cpu()`` is a no-op on a host one. One percentile a
+            # call: numpy interpolates a scalar's in the volume's dtype, as the store's seed is, a list's in float64.
+            host = values.detach().cpu()
+            for key, percentile in zip(self._keys, self.percentiles, strict=True):
+                cache_attribute[key] = float(np.percentile(host, float(percentile)))
         if not self.lazy:
-            input_min = float(cache_attribute["Min"])
-            input_max = float(cache_attribute["Max"])
+            input_min = float(cache_attribute[low])
+            input_max = float(cache_attribute[high])
             norm = input_max - input_min
 
             # Never into the tensor handed over: a patch transform is handed a view of the loaded case,
@@ -427,8 +444,7 @@ class Normalize(TransformInverse):
         if self.lazy:
             return tensor
         else:
-            input_min = float(cache_attribute.pop("Min"))
-            input_max = float(cache_attribute.pop("Max"))
+            input_min, input_max = (float(cache_attribute.pop(key)) for key in self._keys)
             norm, span = input_max - input_min, self.max_value - self.min_value
             if self.channels:  # the channels the forward rescaled, the others as they are
                 restored = tensor.to(torch.result_type(tensor, 1.0), copy=True)
