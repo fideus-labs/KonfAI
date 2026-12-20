@@ -377,7 +377,9 @@ def declared_defaults(cls: type) -> dict[str, Any]:
     for name, parameter in inspect.signature(cls.__init__).parameters.items():  # type: ignore[misc]
         if parameter.default is inspect.Parameter.empty:
             continue
-        default = None if parameter.default in (None, "None") else parameter.default
+        default = None if parameter.default in (None, "None") else Config._default_value(parameter.default)
+        if isinstance(default, (list, tuple)):
+            default = [Config._default_value(item) for item in default]
         try:
             defaults[name] = json.loads(json.dumps(default, allow_nan=False))
         except (TypeError, ValueError):

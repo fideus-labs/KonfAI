@@ -27,7 +27,7 @@ from typing import Annotated, Literal
 import jsonschema
 import konfai.main as main_module
 import pytest
-from konfai.config_schema import WORKFLOWS, class_schema, config_errors, config_schema
+from konfai.config_schema import WORKFLOWS, class_schema, config_errors, config_schema, declared_defaults
 from konfai.utils.config import Choices, Range
 from ruamel.yaml import YAML
 
@@ -180,6 +180,22 @@ def _offline() -> list[str]:
 class _Offline:
     def __init__(self, ref: Annotated[str, Choices(_offline), "The model."] = "a") -> None:
         pass
+
+
+def test_declared_defaults_are_the_values_the_binder_materializes() -> None:
+    """A ``default|X`` marker is ``X`` for a key the config leaves out, in a list too; ``None`` in either spelling."""
+
+    class Stage:
+        def __init__(
+            self,
+            ref: str = "default|base",
+            groups: list[str] = ["default|Input", "Mask"],
+            n: int = 3,
+            mask: str | None = "None",
+            stage: object = object(),
+        ) -> None: ...
+
+    assert declared_defaults(Stage) == {"ref": "base", "groups": ["Input", "Mask"], "n": 3, "mask": None}
 
 
 def test_a_choices_resolver_out_of_reach_leaves_no_suggestions() -> None:
