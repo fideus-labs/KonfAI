@@ -1403,6 +1403,14 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     (tmp_path / "Prediction.yml").write_text(json.dumps(config))
 
     export.export_prediction(tmp_path / "Prediction.yml", tmp_path, output_module="Head")
+    window = dict(seen)
+    # The heads are the outputs the config writes, named as the routed graph names them; the last floating one for none.
+    assert export.export_prediction(tmp_path / "Prediction.yml", tmp_path) and seen["heads"] == []
+    config["Predictor"]["outputs_dataset"] = {"Net:Head;accu;": {"OutputDataset": {}}, "Aux": {"OutputDataset": {}}}
+    (tmp_path / "Prediction.yml").write_text(json.dumps(config))
+    assert export.export_prediction(tmp_path / "Prediction.yml", tmp_path) and seen["heads"] == ["Net.Head", "Aux"]
+    seen.clear()
+    seen.update(window)
     slices = get_patch_slices_from_shape(patch_size, [1000] * len(patch_size), overlap)
     kept = [size for size in patch_size if size > 1]
     steps = [sorted({region[axis].start for region in slices}) for axis, size in enumerate(patch_size) if size > 1]

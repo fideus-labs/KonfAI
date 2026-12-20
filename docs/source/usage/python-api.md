@@ -217,8 +217,8 @@ export_portable_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # mode
 ```
 
 `konfai-apps bundle <name> --onnx` does the same from the command line. It writes `model.onnx` and
-`manifest.json`, the graph holding the first checkpoint's weights: every checkpoint shares it. The window and the
-input groups come from the inference config (`konfai.export.export_prediction`). The manifest also holds, under
+`manifest.json`, the graph holding the first checkpoint's weights: every checkpoint shares it. The window, the
+input groups and the outputs the graph ends on come from the inference config (`konfai.export.export_prediction`). The manifest also holds, under
 `defaults` and `schemas`, the default arguments and the schema of each class the config names by a classpath (the
 model's, an app's own stage such as `model:Crop`): KonfAI Edge reads a model's parameters there, since it imports no
 Python class. An output whose `patch_combine` is an app's own `Fold` with an `enter` of its own also gets that

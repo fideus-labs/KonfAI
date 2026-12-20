@@ -889,6 +889,12 @@ def _clean(value: Any) -> Any:
     return None if value in (None, "None") else value
 
 
+def _module_path(layer: str) -> str:
+    """The module an ``outputs_dataset`` key names, as the routed graph names its outputs (the predictor's own
+    reading of the key)."""
+    return layer.replace(";accu;", "").replace(":", ".")
+
+
 def _in_channels(model_section: dict[str, Any]) -> int | None:
     """The model block's ``nb_channel``, else its ``in_channels``, else its first ``channels``."""
     for block in model_section.values():
@@ -915,8 +921,9 @@ def export_prediction(
     """The model ``prediction_file`` builds, holding ``checkpoint``'s weights (the ones it builds with for ``None``),
     as ``model.onnx`` + ``manifest.json`` in ``output_dir`` (:func:`export_to_onnx`). The window, its overlap,
     placement and padding come from ``Dataset.Patch``, the groups the graph reads from the input groups of
-    ``groups_src`` (one channel each past the first), the input channels from the model block. ``patch_size``,
-    ``in_channels`` and ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice; a patch
+    ``groups_src`` (one channel each past the first), the input channels from the model block, the heads the graph
+    ends on from ``outputs_dataset`` (the last floating-point output for none). ``patch_size``, ``in_channels`` and
+    ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice; a patch
     of zeros, the whole case. A model naming sub-networks (``Model.graphs``) exports each as a graph of its own
     instead, as its forward calls them on the dataset's first case, which KonfAI predicts here
     (:func:`export_graphs`), and the manifest's ``forward.graphs`` names them; the path returned is then the
@@ -1011,7 +1018,9 @@ def export_prediction(
                 model,
                 output_dir,
                 examples,
-                [output_module] if output_module else None,
+                [output_module]
+                if output_module
+                else [_module_path(key) for key in section.get("outputs_dataset") or {}],
                 input_group=groups,
                 extra_manifest=classes,
                 **window,
@@ -1065,14 +1074,14 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
     heads = manifest.get("outputs") or [
         {"module": manifest.get("output_module"), "channels": (manifest.get("output") or {}).get("channels")}
     ]
-    channels = {head["module"]: head["channels"] for head in heads}
+    channels = {_module_path(str(head["module"])): head["channels"] for head in heads}
     entered: dict[str, dict[str, Any]] = {}
     bound_by: dict[str, dict[str, Any]] = {}
     for layer, loaders in (section.get("outputs_dataset") or {}).items():
         for block in (loaders or {}).values():
             block = block if isinstance(block, dict) else {}
             classpath = _clean(block.get("patch_combine"))
-            if not isinstance(classpath, str) or ":" not in classpath or layer not in channels:
+            if not isinstance(classpath, str) or ":" not in classpath or _module_path(layer) not in channels:
                 continue
             cls = module_attribute(*get_module(classpath, "konfai.data.patching"))
             if not (isinstance(cls, type) and issubclass(cls, Fold)) or cls.enter is Fold.enter:
@@ -1089,7 +1098,7 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
                 continue
             fold = cls(**params)
             name = f"model.{classpath.replace(':', '.')}.enter"
-            example = torch.rand(1, int(channels[layer]), *[8] * rank)
+            example = torch.rand(1, int(channels[_module_path(layer)]), *[8] * rank)
             with torch.no_grad():
                 out = fold.enter(example[0].clone())
             if out.dtype not in _EXACT_IN_FLOAT32:
