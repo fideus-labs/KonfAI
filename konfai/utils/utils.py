@@ -36,7 +36,7 @@ from konfai.utils.errors import ConfigError, DatasetManagerError
 
 
 def owned_destination(path: Path) -> Path:
-    """``path`` as a destination a compile or a bundle's update writes: nothing, or a regular file of its own under
+    """``path`` as a destination an export or a bundle's update writes: nothing, or a regular file of its own under
     the name asked. A directory, a link, a file shared with another path (a hard link), or one its folder names in
     another case (one file on a file system telling no case apart) would be written into or through: refused by
     name."""

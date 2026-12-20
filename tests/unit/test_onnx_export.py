@@ -1289,7 +1289,7 @@ def test_a_sub_network_called_in_another_dtype_or_container_is_refused_before_it
 
 
 def test_a_bundle_s_graphs_are_all_kept_when_one_of_them_is_refused(tmp_path):
-    # A recompiled bundle whose decoder is refused keeps its encoder too: the program names the two together.
+    # A re-exported bundle whose decoder is refused keeps its encoder too: the manifest names the two together.
     pytest.importorskip("onnxscript")
     pytest.importorskip("onnx")
     from konfai.export import captured_calls, export_graphs

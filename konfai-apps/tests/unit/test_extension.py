@@ -262,7 +262,7 @@ FORWARD = DOUBLE.replace(
 
 def test_a_forward_of_the_app_s_own_is_opened_as_one(tmp_path: Path, monkeypatch) -> None:
     # A model naming its sub-networks (Model.graphs) runs its forward from the extension: the module starts with what
-    # a forward imports, and opens the class as a forward with the arguments the compile hands it (defaults included,
+    # a forward imports, and opens the class as a forward with the arguments the check hands it (defaults included,
     # training's left out, the model not built); one holding the class as another kind is refused.
     import konfai_apps.extension as extension_module
 
