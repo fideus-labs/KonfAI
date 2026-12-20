@@ -46,6 +46,7 @@ from konfai.utils.dataset import (
     DENSE_TRANSFORMS_ENV,
     Attribute,
     Dataset,
+    entry_files,
     is_an_image,
     is_displacement_entry,
     link_entry,
@@ -2670,7 +2671,9 @@ def volumes(folder: Path) -> dict[str, Path]:
 
     if folder.is_dir():
         walk(folder)
-    return found
+    # a detached header's pixel file (Analyze's .img, a MetaImage's .raw) is part of its entry, not a volume
+    pixels = {part for path in found.values() if path.is_file() for part in entry_files(path)[1:]}
+    return {name: path for name, path in found.items() if path not in pixels}
 
 
 def case_volumes(root: Path, cases: int) -> dict[str, list[Path]]:
@@ -2680,7 +2683,7 @@ def case_volumes(root: Path, cases: int) -> dict[str, list[Path]]:
     named after the case."""
     found: dict[str, list[Path]] = {case: [] for case in KonfAIApp._case_names(cases)}
     for name, path in volumes(root).items():
-        parts = name.split("/")
+        parts = [root.name, *name.split("/")]  # the root itself may be the case's folder
         case = next((case for part in parts for case in (part, part.split(".", 1)[0]) if case in found), None)
         if case is not None:
             found[case].append(path)
