@@ -284,6 +284,12 @@ def test_a_spacing_stored_in_float32_counts_as_its_decimal(rule: str, stored: fl
     stage = Resample(spacing=[1.0, 1.0], grid=rule, interpolation="linear", fill="edge")
     assert stage.transform_shape("CT", "P", [4, size], Attribute(header)) == [4, count]
     assert stage("P", torch.rand(1, 4, size), Attribute(header)).shape == (1, 4, count)
+    # An exact count stays itself whatever its size: a kept axis of a million pixels keeps them all.
+    halved = Resample(scale=[0, 0.5], grid=rule, interpolation="linear", fill="edge")
+    assert halved.transform_shape("CT", "P", [1_000_000, 4], Attribute(geometry([0.0, 0.0], [1.0, 1.0], None))) == [
+        1_000_000,
+        2,
+    ]
 
 
 @pytest.mark.parametrize("scale", [0.46, 0.5, 1.3])

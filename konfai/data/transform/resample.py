@@ -23,7 +23,7 @@ import itertools
 import math
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
@@ -209,9 +209,17 @@ class _DerivedGrid(_TargetGrid):
 INTERPOLATIONS = ("linear", "nearest", "cubic", "bspline", "nearest_even")
 #: The grid rules of ``Resample(grid=...)`` other than KonfAI's own.
 GRID_RULES = ("faces", "zoom", "centers", "ceil", "floor")
-#: How far past an integer a count of ``ceil`` or ``floor`` is that integer, as a share of the count: a spacing a
-#: header stores in float32 is its decimal to 6e-8, which 320 pixels of 0.8 turn into 256.0000038.
+#: How far from an integer a count of ``ceil`` or ``floor`` is that integer, as a share of the count: a spacing a
+#: header stores in float32 is its decimal to 6e-8, which 320 pixels of 0.8 turn into 256.0000038. Past 500 000
+#: pixels that is half a pixel, and the count is the nearest integer.
 _COUNT_TOLERANCE = 1e-6
+
+
+def _counted(product: float, rule: Callable[[float], int]) -> int:
+    """``rule`` (``math.ceil`` or ``math.floor``) of ``product``, which is the integer it is within the tolerance
+    of: an exact count stays itself whatever its size."""
+    nearest = round(product)
+    return nearest if abs(product - nearest) <= _COUNT_TOLERANCE * product else rule(product)
 
 
 class _RuleGrid(_DerivedGrid):
@@ -252,12 +260,12 @@ class _RuleGrid(_DerivedGrid):
                 count = round(n * (float(s) / float(t)))
             elif self.rule == "centers":
                 count = round((n - 1) * float(s) / float(t) + 1.0)
-            elif self.rule == "floor":
-                count = math.floor(n * (float(scale) or float(s) / float(t) * (1 + _COUNT_TOLERANCE)))
+            elif self.rule == "floor":  # a scale is counted as torch counts it
+                count = math.floor(n * float(scale)) if float(scale) else _counted(n * float(s) / float(t), math.floor)
             else:  # the samples np.arange lays from the lower face: ceil(n s / s') of them, to its rounding
                 factor = float(scale) or float(s) / float(t)
                 start, step = -(factor - 1) / (2 * factor), 1.0 / factor
-                count = len(np.arange(start, start + step * np.ceil(n * factor * (1 - _COUNT_TOLERANCE)), step))
+                count = len(np.arange(start, start + step * _counted(n * factor, math.ceil), step))
             sizes.append(max(1, int(count)))
         return tuple(sizes)
 
