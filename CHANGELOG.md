@@ -3,6 +3,86 @@
 Each version's section is the body of its GitHub Release. How a section is written:
 [Cutting a release](docs/source/development.md#cutting-a-release).
 
+## v1.9.2 (2026-12-21)
+
+### 💥 Breaking changes
+
+#### The portable program is gone
+
+`konfai.portable`, `konfai.portable_schema` and `konfai.portable_evaluation` no longer exist: KonfAI Edge reads the
+workflow YAML and the app's files itself, so the compiled program has no reader left. `konfai-apps bundle --onnx` writes
+`model.onnx` and `manifest.json` only, never `program.json`, and `export_portable_into_bundle` no longer takes
+`extension`.
+
+What stays is the graph export of `konfai.export`: `export_prediction()` exports the model of a `Prediction.yml` with the
+window, overlap, placement and input groups the config states. The arguments that carried program steps go with the
+compiler: `preprocessing` and `fold_pre` of `export_layers`, `fold_post`, `write_manifest` and `model_filename` of
+`export_to_onnx`, and the functions `export_folds`, `export_case_statistic` and `floats_cast_to_integers`. A stage of
+your own that declared `alters_values` can drop it: only the compiler read it.
+
+#### Studio: no Deploy pane
+
+Studio no longer serves `/api/apps/web` nor `/api/apps/web/file`, and its apps window has no Deploy button: the pane ran
+the programs `konfai.portable` compiled.
+
+### 🔀 Behavior changes
+
+- a `Resample` that changes the spacing or the size of a sagittal, coronal or oblique volume no longer gives
+`sitk.Resample`'s values to the bit. It reads as an axial volume always did: a blend agrees with ITK's to float
+rounding, a nearest pick exactly half-way between two pixels can take the other one, and a float32 infinity stays an
+infinity where ITK writes the largest float32. A resample onto a grid of another direction keeps ITK's values.
+- a linear or cubic `Resample` whose target pixel lies exactly on a source pixel takes that pixel: a NaN or an infinity
+beside it no longer enters the value.
+
+### ✨ Features
+
+New stages and arguments for a chain:
+
+- `Gaussian`: scipy's `gaussian_filter` (sigma in pixels or in mm, its four borders, `truncate`), or ITK's recursive
+filter with `recursive`.
+- `FillHoles`: the holes of a mask, or of each label with `per_label`, of any size or up to `max_size` pixels.
+- `KeepLargestComponent(min_size)`: every component of at least that many pixels instead of the largest alone.
+- `Normalize(percentiles: [1, 99])`: two percentiles of the volume mapped onto `min_value` and `max_value`.
+- `Otsu(bins, midpoint)`: `bins: 256` with `midpoint: true` is scikit-image's `threshold_otsu`.
+- `Mean`: the mean over an axis, beside `Sum`.
+- `Resample(grid: ceil)` and `Resample(grid: floor)`: `ceil(n s / s')` or `floor(n s / s')` pixels of exactly the spacing
+asked for, the lower outer faces aligned. `ceil` is lab2im's `resample_volume`, `floor` torch's
+`interpolate(scale_factor=...)`. With them: `scale` (the density as a multiple of the case's), `tolerance` (a case
+already that close to the spacing asked for keeps its grid), `antialias_sigma` and `antialias_border`.
+- `patch_combine: MostConfident`: a label map that takes each pixel from the patch surest of its class.
+- `InferenceStack(mode: Labels)`: one label map per checkpoint, voted.
+
+konfai-apps exports `case_volumes`, `entry_of` and `is_stack`: the volumes each case of a run wrote, in whatever format,
+so an app that writes OME-Zarr works inside a chain (`KonfAIInference`). konfai-apps now installs konfai's OME-Zarr
+extra.
+
+- **export**: export Model.graphs sub-networks, keep weights named
+- **export**: declare the config's classes in the prediction manifest
+- **export**: export an app Fold's enter as a graph the manifest names
+- **apps**: `check_extension` refuses a bundle whose extension states of a class another way of reading (the whole
+volume or a neighbourhood around each pixel), other groups read beside the volume or another dtype written than the
+Python class has, and names the class
+
+### 🐛 Bug Fixes
+
+- **resample**: a volume holding NaN or infinities reads the same region by region as whole when the resample leaves an
+axis alone
+- **apps**: an app's configs are read from its complete listing, not from what the cache holds (#405)
+- **reduction**: vote on wide unsigned labels under torch 2.12
+- **reduction**: keep the vote within the planes it declares
+- **schema**: resolve default markers in declared_defaults
+- **export**: end the graph on the outputs the config writes
+- **export**: check the patch size the override leaves
+
+### ⚡ Performance
+
+- **resample**: a change of spacing or size is read one axis at a time on every volume, sagittal, coronal and oblique
+included, forward and inverse; off the axes it was walked pixel by pixel. On SynthSeg's 320 × 320 × 208 oblique MR at
+0.8 mm, 12 threads, the resample to 1 mm takes 0.43 s instead of 0.72 s and its inverse 0.02 s instead of 0.41 s
+(nearest) or 0.08 s instead of 0.73 s (linear); with torch's 24 threads the inverse nearest took 22 s. End to end on the
+GPU, SynthSeg runs in 11.2 s instead of 12.8 s, SynthSeg_v1 in 8.0 s instead of 9.3 s and SynthSR in 4.3 s instead of
+5.1 s.
+
 ## v1.9.1 (2026-12-17)
 
 ### 💥 Breaking changes
