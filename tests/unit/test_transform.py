@@ -85,11 +85,12 @@ def test_onehot_refuses_a_label_map_of_several_channels() -> None:
     [Argmax(0), Argmax(1), Argmax(-1), Sum(0), Sum(2), Sum(-3), Mean(0), Mean(2)],
     ids=lambda s: f"{type(s).__name__}({s.dim})",
 )
-def test_an_axis_reduction_predicts_the_spatial_shape_it_leaves(stage: Transform) -> None:
-    tensor = torch.rand(3, 4, 5, 6)
+def test_an_axis_reduction_predicts_the_shape_it_leaves(stage: Transform) -> None:
+    out = stage("case", torch.rand(3, 4, 5, 6), Attribute())
     # A reduction over the channels leaves the spatial extent: the stripped channel axis is folded.
-    expected = [4, 5, 6] if stage.dim == 0 else list(stage("case", tensor, Attribute()).shape[1:])
+    expected = [4, 5, 6] if stage.dim == 0 else list(out.shape[1:])
     assert stage.transform_shape("group", "case", [4, 5, 6], Attribute()) == expected
+    assert stage.output_channels(3) == out.shape[0]
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])

@@ -226,6 +226,9 @@ class Sum(Transform):
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         return _reduced_shape(shape, self.dim, keep=False)
 
+    def output_channels(self, channels: int) -> int:
+        return 1 if self.dim == 0 else channels
+
     def write_stream_cache_attribute(
         self, cache_attribute: Attribute, source_spatial_shape: list[int], name: str = ""
     ) -> None:
@@ -267,6 +270,9 @@ class MergeLabels(Transform):
     reads_input_only = True
 
     locality = LocalityKind.POINTWISE
+
+    def output_channels(self, channels: int) -> int:
+        return 1
 
     def write_stream_cache_attribute(
         self, cache_attribute: Attribute, source_spatial_shape: list[int], name: str = ""
@@ -328,6 +334,9 @@ class Argmax(Transform):
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         return _reduced_shape(shape, self.dim, keep=True)
+
+    def output_channels(self, channels: int) -> int:
+        return 1 if self.dim == 0 else channels
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         return torch.argmax(tensor, dim=self.dim).unsqueeze(self.dim)
