@@ -2099,8 +2099,8 @@ class DatasetManager:
         self._declare_region_reads(reads)
 
     def streamed_read_amplification(self, a: int, is_input: bool, apply_augmentations: bool) -> float | None:
-        """How many times this case's own voxels one pass over its patches reads, or ``None`` if it
-        does not stream.
+        """How many times one pass over this case's patches reads the voxels it streams from (the case as
+        stored, or the last Save's cache), or ``None`` if it does not stream.
 
         Named from the plans alone: nothing is read. A ``REGRID`` stage pulls a window wider than the
         patch it serves, and the widening compounds with a 2.5D stack, so a patch of one landed slice
@@ -2110,7 +2110,7 @@ class DatasetManager:
         source = self._resolve_patch_stream_source(a, apply_augmentations)
         if source is None or source.pending_sweeps:
             return None
-        stored = float(np.prod(self.base_shape[1:], dtype=np.float64))
+        stored = float(np.prod(source.shape[1:], dtype=np.float64))
         if stored <= 0:
             return None
         read = 0.0
