@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 import torch
 from konfai.data.patching import DatasetManager, DatasetPatch
-from konfai.data.transform import Clip, Permute, Save, Standardize, Transform
+from konfai.data.transform import Clip, Permute, Resample, Save, Standardize, Transform
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.dataset import stream as stream_module
 from oracle_support import geometry, manager
@@ -188,6 +188,18 @@ def test_save_unlocks_a_global_statistic_after_a_value_changing_stage(tmp_path: 
         got = manager.get_data(index, 0, [], True)
         np.testing.assert_allclose(got.numpy(), reference[index].numpy(), rtol=1e-6, err_msg=str(index))
     assert not manager.loaded
+
+
+def test_what_streaming_reads_is_counted_on_the_cache_the_patches_come_from(tmp_path: Path) -> None:
+    """The cache holds the resampled grid, twelve times the voxels of the case: disjoint patches read each
+    of them once. Until it is written there is nothing to count."""
+    transforms = [Resample(spacing=[0.5, 0.5, 0.5]), Save(str(tmp_path / "cache"))]
+    manager = _manager(_source(tmp_path), transforms)
+    assert manager.streamed_read_amplification(0, True, True) is None
+
+    manager.get_data(0, 0, [], True)
+
+    assert manager.streamed_read_amplification(0, True, True) == pytest.approx(1.0)
 
 
 def test_two_saves_materialize_in_order(tmp_path: Path) -> None:

@@ -1869,6 +1869,63 @@ def test_dataset_iter_marks_items_from_its_single_pass_flag() -> None:
     assert dataset_iter(single_pass=False)[0]["dest"].aliases_cache is True
 
 
+@pytest.mark.parametrize("use_cache", [False, True], ids=["streamed", "cached"])
+def test_a_training_loader_says_what_streaming_reads_of_the_first_case_it_is_high_for(
+    streaming_dataset_stub, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], use_cache: bool
+) -> None:
+    """One patch covers the first case, overlapping ones read the second over twice: the message is the
+    second's, said once, and each case is priced once. Patches served from memory read nothing."""
+    monkeypatch.setattr(samples_module, "_said_what_streaming_reads", False)
+    priced: list[str] = []
+    price = DatasetManager.streamed_read_amplification
+    monkeypatch.setattr(
+        DatasetManager, "streamed_read_amplification", lambda self, *a: priced.append(self.name) or price(self, *a)
+    )
+    managers = [
+        DatasetManager(
+            index=index,
+            group_src="CT",
+            group_dest="CT",
+            name=f"CASE_{index:03d}",
+            dataset=cast(Dataset, streaming_dataset_stub(np.zeros((1, 1, size, size), np.float32))),
+            patch=DatasetPatch([1, 8, 8], overlap=4),
+            transforms=[TensorCast(dtype="float32")],
+            data_augmentations_list=[],
+        )
+        for index, size in enumerate((8, 32))
+    ]
+    mapping = [(case, 0, patch) for case, manager in enumerate(managers) for patch in range(manager.patch.get_size(0))]
+    dataset_iter = DatasetIter(
+        rank=0,
+        data={"CT": managers},
+        mapping=[mapping[0], *mapping],
+        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
+        inline_augmentations=False,
+        data_augmentations_list=[],
+        patch_size=[1, 8, 8],
+        overlap=4,
+        buffer_size=2,
+        use_cache=use_cache,
+    )
+    dataset_iter.load("Train")
+    capsys.readouterr()
+
+    for index in range(len(dataset_iter.mapping)):
+        dataset_iter[index]
+
+    assert capsys.readouterr().out.count("times over per pass") == (0 if use_cache else 1)
+    assert priced == ([] if use_cache else ["CASE_000", "CASE_001"])
+
+    # What a worker forked again for the second epoch holds: nothing said, nothing priced.
+    monkeypatch.setattr(samples_module, "_said_what_streaming_reads", False)
+    dataset_iter._priced_reads.clear()
+    priced.clear()
+    for _epoch in range(2):
+        dataset_iter.read_order.publish(torch.arange(len(dataset_iter.mapping)))
+    dataset_iter[0]
+    assert not priced
+
+
 class _RefusingTransform(_WholeVolumeTransform):
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         raise TransformError(f"no mask for case '{name}'.")

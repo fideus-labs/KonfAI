@@ -237,6 +237,7 @@ class DatasetIter(data.Dataset):
         self._statistics_warmed = False
         self._index_cache_lookup: set[int] = set()
         self._fits_whole: dict[int, bool] = {}
+        self._priced_reads: set[tuple[str, int, int]] = set()
         self.inline_augmentations = inline_augmentations
         self.has_augmented_samples = self.apply_augmentations and any(a > 0 for _, a, _ in mapping)
         self.read_order = PatchReadOrder(mapping, batch_size)
@@ -493,14 +494,23 @@ class DatasetIter(data.Dataset):
         over in one pass. Nothing refuses on the figure, because materializing the case instead is what
         a shuffled order over a cohort makes expensive. It is said so a reader can act on the budget,
         the patch or the chain.
+
+        A case read less than twice over says nothing and leaves the message to the next one, and so does
+        a loaded one, which reads nothing. The figure walks every patch of the case, so it is priced once,
+        in the first epoch; a chain whose Save is not written yet has none, and is asked again.
         """
         global _said_what_streaming_reads
-        _said_what_streaming_reads = True
         for _group_src, group_dest, chain in _chains(self.groups_src):
             manager = self.data[group_dest][case]
-            factor = manager.streamed_read_amplification(a, chain.is_input, self.apply_augmentations)
-            if factor is None or factor < 2.0:
+            if manager.loaded or (group_dest, case, a) in self._priced_reads:
                 continue
+            factor = manager.streamed_read_amplification(a, chain.is_input, self.apply_augmentations)
+            if factor is None:
+                continue
+            self._priced_reads.add((group_dest, case, a))
+            if factor < 2.0:
+                continue
+            _said_what_streaming_reads = True
             widenings = manager.streamed_read_widenings(a, chain.is_input, self.apply_augmentations)
             cause = f" What widens a patch's read: {', '.join(widenings)}." if widenings else ""
             # A one-pass workflow reads each case once, in order: only training draws its batches from
@@ -581,7 +591,7 @@ class DatasetIter(data.Dataset):
         )
         if needs_full_load and not _said_why_a_case_is_materialized:
             self._say_why_a_case_is_materialized(x, a)
-        elif not needs_full_load and not self.single_pass and not _said_what_streaming_reads:
+        elif not (needs_full_load or self.single_pass or _said_what_streaming_reads) and self.read_order.first_epoch():
             self._say_what_streaming_reads(x, a)
         if x not in self._index_cache_lookup and needs_full_load:
             if len(self._index_cache) >= self.buffer_size and not self.use_cache:
