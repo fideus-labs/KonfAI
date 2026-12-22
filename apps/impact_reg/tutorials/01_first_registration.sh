@@ -17,7 +17,7 @@
 
 # Tutorial 1: a first registration, from installation to the moved image.
 #
-#   pip install impact-reg-konfai "torch==2.12.*" matplotlib
+#   pip install impact-reg-konfai "torch==2.14.*" matplotlib
 #   bash 01_first_registration.sh            # GPU=0 by default; GPU= (empty) to run on the CPU
 set -euo pipefail
 cd "$(dirname "$0")"

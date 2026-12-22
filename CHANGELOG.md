@@ -25,6 +25,11 @@ your own that declared `alters_values` can drop it: only the compiler read it.
 Studio no longer serves `/api/apps/web` nor `/api/apps/web/file`, and its apps window has no Deploy button: the pane ran
 the programs `konfai.portable` compiled.
 
+#### impact-reg: the ConvexAdam presets need torch 2.14
+
+They run on itk-impact 0.2.3, whose wheels are built against torch 2.14 (0.2.2: 2.12). Install that torch alongside:
+`pip install -U impact-reg-konfai "torch==2.14.*"`. The elastix and FireANTs presets take any torch, as before.
+
 ### 🔀 Behavior changes
 
 - a `Resample` that changes the spacing or the size of a sagittal, coronal or oblique volume no longer gives

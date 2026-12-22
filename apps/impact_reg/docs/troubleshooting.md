@@ -30,8 +30,8 @@ version stops with a message naming it. Set `KONFAI_APPS_INSTALL_REQUIREMENTS=0`
 Tested on Linux x86_64. The Windows and macOS columns follow the binaries and wheels that exist for them; they are not
 tested.
 
-The ConvexAdam presets need `torch` 2.12 (`itk-impact` is built against it). Install it alongside:
-`pip install impact-reg-konfai "torch==2.12.*"`, adding `--index-url https://download.pytorch.org/whl/cu128` (or `cu130`)
+The ConvexAdam presets need `torch` 2.14 (`itk-impact` is built against it). Install it alongside:
+`pip install impact-reg-konfai "torch==2.14.*"`, adding `--index-url https://download.pytorch.org/whl/cu130` (or `cu126`)
 for a specific CUDA build.
 
 ## Devices
@@ -61,7 +61,7 @@ repository, the versions, the overrides and the inputs of each case.
 | Symptom | Cause and fix |
 |---|---|
 | `elastix` fails to start with an undefined symbol | the binary does not match your `torch`: current versions download the LibTorch it was built against; an older install can be removed from `~/.cache/konfai/elastix-impact` to start over |
-| a ConvexAdam preset stops asking for `torch==2.12.*` | see *Platforms* |
+| a ConvexAdam preset stops asking for `torch==2.14.*` | see *Platforms* |
 | a deformable MR/CT result pulls the MRI onto the CT's table or head rest, or bends it past its field of view | the metric is scored where only one image has content: give the CT a body mask, `--fixed-mask body.mha` |
 | a rigid or affine stage lands millimetres to centimetres off on an image with a few extreme voxels (light-sheet microscopy, a bright artefact) | mutual information bins each image between its minimum and maximum, so a handful of voxels far above the rest squeeze the tissue into one bin. Every intensity stage clamps each image to its 0.01 and 99.99 percentiles first (FireANTs to 0.5 and 99.5); the rigid stage of an elastix IMPACT preset reads the raw intensities its feature models need, so clamp such images yourself before an IMPACT preset |
 | `register` refuses an input "in a case directory this run writes" | the moving image is an output of an earlier run into the same `-o`: write the new run elsewhere |

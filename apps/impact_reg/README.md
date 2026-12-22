@@ -89,8 +89,8 @@ From PyPI:
 python -m pip install impact-reg-konfai
 ```
 
-The ConvexAdam presets run on `itk-impact`, whose wheels are built against torch 2.12: install that torch alongside,
-`python -m pip install impact-reg-konfai "torch==2.12.*"`. A preset's requirements never replace the torch you have.
+The ConvexAdam presets run on `itk-impact`, whose wheels are built against torch 2.14: install that torch alongside,
+`python -m pip install impact-reg-konfai "torch==2.14.*"`. A preset's requirements never replace the torch you have.
 The first elastix preset downloads the elastix-IMPACT binary (and, when your torch is another version than the one it
 was built with, the matching LibTorch), the first FireANTs preset installs `fireants`; see
 [Installation, caches and troubleshooting](docs/troubleshooting.md).
