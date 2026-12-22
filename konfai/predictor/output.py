@@ -42,6 +42,7 @@ from konfai.data.data_manager import (
 from konfai.data.patching import (
     Accumulator,
     Fold,
+    MostConfident,
     PathCombine,
     SlabAligner,
     SlabRegionStream,
@@ -686,6 +687,12 @@ class OutputDataset(Dataset, NeedDevice):
                 models = number_of_channels_per_model or []
                 # Several models side by side, not their mean: the Fold leaves as many channels of each.
                 apart = len(models) if fold.per_model and layer.shape[0] == sum(models) else 1
+                if apart > 1 and len(set(models)) > 1 and isinstance(fold, MostConfident):  # it splits them evenly
+                    raise PredictorError(
+                        f"'{type(fold).__name__}' folds several models side by side when they have as many classes each:"
+                        f" these have {models}.",
+                        "Blend their probabilities (Mean, Gaussian) and take each model's Argmax, or predict them apart.",
+                    )
                 self._models_apart = fold.models = apart
             # The case opens on what the fold holds, on the patch's grid; a patch inverse keeps the patch's shape, so
             # one voxel of the first patch entered as it came sizes it, a copy (an enter may work in place, and the

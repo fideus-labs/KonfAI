@@ -1420,6 +1420,43 @@ def test_the_labels_an_app_s_fold_leaves_of_several_models_merge_past_each_model
     assert torch.equal(_labels_of_three_models([MergeLabels()]), torch.full((1, 2, 2), 6, dtype=torch.uint8))
 
 
+def test_most_confident_refuses_models_of_different_class_counts() -> None:
+    # Two classes beside four: halves of the six channels would take the second model's first class for the first's.
+    from konfai.data.patching import MostConfident
+    from konfai.utils.errors import PredictorError
+
+    output_dataset = OutputDataset(
+        same_as_group="src:dest", dataset_filename="./Output:mha", group="out", patch_combine=None, reduction="Concat"
+    )
+    output_dataset.patch_combine = MostConfident()
+    with pytest.raises(PredictorError, match=r"\[2, 4\]"):
+        output_dataset.add_layer(0, 0, 0, torch.rand(6, 2, 2), _single_patch_dataset_iter(), Attribute(), [2, 4])
+
+
+def test_an_app_s_fold_splits_models_of_different_class_counts_itself() -> None:
+    # Two classes beside four, split where the app knows them to be: each model leaves its own label.
+    from konfai.data.patching import Fold
+
+    class Parts(Fold):
+        per_model = True
+
+        def enter(self, patch: torch.Tensor) -> torch.Tensor:
+            return torch.stack([part.argmax(0) for part in patch.split([2, 4])])
+
+        def fold(self, held: torch.Tensor, patch: torch.Tensor) -> torch.Tensor:
+            return patch
+
+    output_dataset = OutputDataset(
+        same_as_group="src:dest", dataset_filename="./Output:mha", group="out", patch_combine=None, reduction="Concat"
+    )
+    output_dataset.patch_combine = Parts()
+    output_dataset._streaming_enabled = False
+    dataset = _single_patch_dataset_iter()
+    probabilities = torch.tensor([0.0, 1, 0, 0, 0, 1])[:, None, None].expand(-1, 2, 2).clone()
+    output_dataset.add_layer(0, 0, 0, probabilities, dataset, Attribute(), [2, 4])
+    assert output_dataset._get_output(0, 0, [2, 4], dataset)[..., 0, 0].flatten().tolist() == [1, 3]
+
+
 def test_the_mean_of_several_models_folds_whole_by_an_app_s_fold() -> None:
     # Three models of three classes, averaged: the three channels the Fold leaves are classes, not a model each.
     from konfai.data.patching import Fold
