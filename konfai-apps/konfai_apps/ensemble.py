@@ -38,7 +38,7 @@ import numpy as np
 import torch
 from konfai.data import reduction
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE, holds_stack, member_count
-from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset
+from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset, entry_backend
 from konfai.utils.errors import CaseReadError
 from konfai.utils.utils import format_token, storage_form
 
@@ -66,11 +66,8 @@ def stack_file(form: str) -> str:
 def token_of(path: Path) -> str:
     """The format token a member file is read and written through: its own form (``nii.gz``, ``mha``), a store's
     or a transform file's backend."""
-    from .app import KonfAIApp
-
-    form = storage_form(path)
-    backend = KonfAIApp._unit_backend(path, form)
-    return backend if backend != "mha" else format_token(form)
+    backend = entry_backend(path)
+    return backend if backend != "mha" else format_token(storage_form(path))
 
 
 def group_of(path: Path) -> str:
@@ -86,8 +83,9 @@ def is_stack(path: Path) -> bool:
 
 def entry_of(path: Path, token: str | None = None) -> tuple[Dataset, str, str]:
     """``path`` (``<root>/<case>/<group>.<ext>``, a file or a store) as the dataset that holds it, its group and its
-    case: ``dataset.read_image(group, case)`` reads it in whatever format it was written."""
-    return Dataset(str(path.parent.parent), token or token_of(path)), group_of(path), path.parent.name
+    case: ``dataset.read_image(group, case)`` reads it in whatever format it was written, whatever lies beside it."""
+    dataset = Dataset(str(path.parent.parent), token or token_of(path), detect=False)
+    return dataset, group_of(path), path.parent.name
 
 
 def _geometry(header: Attribute) -> np.ndarray | None:
@@ -130,8 +128,7 @@ def combine(
     count.
 
     Both are written in a folder of their own, then moved into place with every file their writers left (a ``.mhd``'s
-    ``.raw``): written where they go, a folder that holds a store (an earlier run's OME-Zarr) would read as a folder of
-    stores and turn the output into one."""
+    ``.raw``): an earlier run's are replaced once both are whole."""
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".konfai_combine_", dir=output.parent) as staging:
         staged_case = Path(staging) / output.parent.name

@@ -1078,6 +1078,11 @@ def test_init_overrides_mha_token_for_ome_zarr_store(tmp_path: Path) -> None:
     assert Dataset(str(root), "mha").file_format == "omezarr"
 
 
+def test_init_keeps_the_token_of_a_caller_that_knows_the_format(tmp_path: Path) -> None:
+    root = _make_case(tmp_path / "ds", "Volume_0.ome.zarr")
+    assert Dataset(str(root), "mha", detect=False).file_format == "mha"
+
+
 def test_init_keeps_token_for_plain_file_dataset(tmp_path: Path) -> None:
     root = _make_case(tmp_path / "ds", "Volume_0.mha", is_dir=False)
     assert Dataset(str(root), "mha").file_format == "mha"

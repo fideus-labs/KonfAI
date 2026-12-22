@@ -1097,7 +1097,7 @@ class AppSession:
             for case, groups in outputs.items():
                 for group, (values, attributes) in groups.items():
                     root, file_format = self._written[group]
-                    dataset = Dataset(str(Path(output) / root), file_format)
+                    dataset = Dataset(str(Path(output) / root), file_format, detect=False)
                     dataset.write(group, case, values, attributes)
                     # <case>/<group>.<ext>, a DICOM <case>/<group>/, an h5 <case>.h5, one store; in the format
                     # written: neither seg.v1.mha nor seg.nii.gz for seg.mha

@@ -912,6 +912,7 @@ def test_a_session_s_write_names_its_own_file_and_publishes_before_another_predi
     (tmp_path / "Out" / "c").mkdir(parents=True)
     (tmp_path / "Out" / "c" / "seg.v1.mha").write_bytes(b"an older one")
     sitk.WriteImage(sitk.Image([4, 3, 2], sitk.sitkUInt8), str(tmp_path / "Out" / "c" / "seg.nii.gz"))  # another run's
+    Dataset(str(tmp_path / "Out"), "omezarr").write("prob", "c", values, Attribute(image))
     assert session.write({"c": []}, Path("."))["c"]["seg"][0] == tmp_path / "Out" / "c" / "seg.mha"
 
     inside, go, write = threading.Event(), threading.Event(), Dataset.write

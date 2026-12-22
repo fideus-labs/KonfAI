@@ -261,6 +261,8 @@ class Dataset:
         file_format: str,
         scale_factors: list[int] | str | None = None,
         downsample_method: str | None = None,
+        *,
+        detect: bool = True,
     ) -> None:
         base_format, self.level = split_format_level(file_format)
         normalized_format = base_format.lower().removeprefix(".")
@@ -279,10 +281,11 @@ class Dataset:
             self.filename, self.is_directory = uri.normalize(filename), True
         self.file_format = file_format
         # A store backend (OME-Zarr / Zarr / DICOM) is detected from disk; the token then only carries
-        # the write format and the OME-Zarr pyramid level (``@N``).
+        # the write format and the OME-Zarr pyramid level (``@N``). ``detect=False`` keeps the token: the caller
+        # knows its entry's format, and a case folder may hold a store beside a file.
         detected = (
             Dataset._detect_directory_store_format(self.filename)
-            if self.is_directory and self.manifest is None
+            if detect and self.is_directory and self.manifest is None
             else None
         )
         if detected is not None:

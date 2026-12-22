@@ -145,6 +145,42 @@ def test_members_with_the_same_shape_on_two_grids_are_refused(tmp_path: Path) ->
         ensemble.combine([one, two], "Mean", tmp_path / "out" / "P000" / "Output.mha", "mha")
 
 
+def test_a_store_whose_folder_has_no_suffix_is_read_as_a_store(tmp_path: Path) -> None:
+    pytest.importorskip("zarr")
+    Dataset(str(tmp_path), "omezarr").write("CT", "P000", sitk.Image([5, 4, 3], sitk.sitkInt16) + 7)
+    store = (tmp_path / "P000" / "CT.ome.zarr").rename(tmp_path / "P000" / "CT")
+    dataset, group, case = ensemble.entry_of(store)
+    assert np.all(dataset.read_data(group, case)[0] == 7)
+
+
+def test_a_store_and_a_stack_of_another_format_share_a_case_folder(tmp_path: Path) -> None:
+    """An OME-Zarr output beside its MetaImage stack, as an app that names its stack ``:mha`` leaves them under
+    ``--output-format omezarr``: each file is read in its own format, and the members are the stacks'."""
+    pytest.importorskip("zarr")
+    values = {"A": (1.0, 2.0), "B": (3.0, 6.0)}
+
+    class App:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def infer(self, output: Path, **_: object) -> None:
+            case = output / "App" / "Output" / "P000"
+            members = np.stack([np.full((4, 3, 3), value, np.float32) for value in values[self.name]], -1)
+            _image(members, case / "InferenceStack.mha", vector=True)
+            image = _image(members.mean(-1), tmp_path / f"{self.name}.mha")
+            Dataset(str(case.parent), "omezarr").write("Output", "P000", sitk.ReadImage(str(image)))
+
+    ct = _image(np.zeros((4, 3, 3), np.float32), tmp_path / "ct.mha")
+    out = tmp_path / "out"
+    ensemble.infer_references(["A", "B"], App, out, "Mean", True, lambda _: None, inputs=[[ct]])
+
+    case = out / "Output" / "P000"
+    assert sorted(path.name for path in case.iterdir()) == ["InferenceStack.ome.zarr", "Output.ome.zarr"]
+    for name, expected in {"Output": [3.0], "InferenceStack": [1.0, 2.0, 3.0, 6.0]}.items():
+        dataset, group, held = ensemble.entry_of(case / f"{name}.ome.zarr")
+        np.testing.assert_allclose(dataset.read_data(group, held)[0].mean((1, 2, 3)), expected)
+
+
 def test_a_run_hands_over_its_stack_where_it_wrote_one(tmp_path: Path) -> None:
     """members_of: an output and, beside it, a stack: the members are the stack's; without one, the output."""
     case = tmp_path / "run" / "App" / "Output" / "P000"
