@@ -213,7 +213,8 @@ class MostConfident(Fold):
 
     A patch of class probabilities enters as its highest class and that class's probability, each held on 8 bits
     (256 classes at most). Where patches overlap, the class with the highest probability stays, the later patch's
-    at a tie. ``ignore_classes`` enter with a probability of 0: one is kept only where no other class has any.
+    at a tie. ``ignore_classes`` enter with a probability of 0: one is kept only where no other class reaches 1/510,
+    what 8 bits tell from 0.
     Several models side by side (``combine: Concat``), of as many classes each, leave a label map each.
     """
 
