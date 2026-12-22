@@ -350,8 +350,9 @@ def _check_share(preset: str, config: dict, share: list[str]) -> None:
             f" a NAME from Predictor. is a path from the config root, and --set {preset}:NAME=VALUE sets it"
             " for this preset alone.",
         ) from None
-    if any("dataset_filename" in entry for entry in share) and (asked := _config_output_form(preset, share)):
-        _check_format(f"{preset}: --set ...dataset_filename", asked[1])
+    if any("dataset_filename" in entry for entry in share):
+        for _, token in _config_output_forms(preset, share):
+            _check_format(f"{preset}: --set ...dataset_filename", token)
 
 
 def _check_format(option: str, file_format: str) -> None:
@@ -1179,18 +1180,17 @@ def _sinks(config: dict):
             yield sink.get("OutputDataset", sink) or {}
 
 
-def _config_output_form(preset: str, overrides: Sequence[str] = ()) -> tuple[str, str] | None:
-    """The form a preset writes its output in (its OutputDataset's ``dataset_filename``, ``Transform:itktransform``
-    an ``.h5``), as ``_asked_form`` gives it, those of the ``--set`` ``overrides`` that set its outputs applied; None
-    where the config names a file without a backend token."""
+def _config_output_forms(preset: str, overrides: Sequence[str] = ()) -> Iterator[tuple[str, str]]:
+    """The form of each output a preset writes (its OutputDataset's ``dataset_filename``, ``Transform:itktransform``
+    an ``.h5``), as ``_asked_form`` gives it, those of the ``--set`` ``overrides`` that set its outputs applied; none
+    for a file named without a backend token."""
     config = _preset_config(preset)
     outputs = [entry for entry in overrides if entry.partition("=")[0].strip().startswith("Predictor.outputs_dataset")]
     apply_overrides(config, outputs, lambda config: None)
     for block in _sinks(config):
         name, _, token = split_path_spec(str(block.get("dataset_filename", "")), default_format="")
         if name and token:
-            return _asked_form(token)
-    return None
+            yield _asked_form(token)
 
 
 def _config_output_group(config: dict) -> str:
@@ -1654,7 +1654,7 @@ class ImpactRegKonfAIApp:
                 asked = (
                     self._forms.get(group)
                     or self._forms.get(None)
-                    or _config_output_form(presets[0], overrides[presets[0]])
+                    or next(_config_output_forms(presets[0], overrides[presets[0]]), None)
                     if case in sampled_cases
                     else None
                 )

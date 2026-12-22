@@ -1513,12 +1513,12 @@ def test_a_sampled_field_is_published_in_the_preset_s_own_form(monkeypatch: pyte
         "Predictor": {"outputs_dataset": {"Field": {"OutputDataset": {"dataset_filename": "Transform:itktransform"}}}}
     }
     monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
-    assert reg._config_output_form("Elastix#rigid") == (".h5", "itktransform")
+    assert list(reg._config_output_forms("Elastix#rigid")) == [(".h5", "itktransform")]
     # A --set of the file's form is the form the run writes, which the sampled field is published in.
     form = "Predictor.outputs_dataset.Field.OutputDataset.dataset_filename=Transform:mha"
-    assert reg._config_output_form("Elastix#rigid", ["max_iterations=3", form]) == (".mha", "mha")
+    assert list(reg._config_output_forms("Elastix#rigid", ["max_iterations=3", form])) == [(".mha", "mha")]
     config["Predictor"]["outputs_dataset"]["Field"]["OutputDataset"]["dataset_filename"] = "Transform.mha"
-    assert reg._config_output_form("Elastix#rigid") is None
+    assert not list(reg._config_output_forms("Elastix#rigid"))
 
 
 def test_the_static_draw_counts_the_cells_the_fixed_mask_holds_half_of() -> None:

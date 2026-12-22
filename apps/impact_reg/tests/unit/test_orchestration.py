@@ -253,13 +253,17 @@ def test_output_format_sets_the_moved_image_s_form_and_leaves_the_engine_its_own
 def test_a_set_of_an_outputs_file_takes_the_formats_output_format_takes(monkeypatch: pytest.MonkeyPatch) -> None:
     """``--set …dataset_filename=NAME:h5`` is ``--output-format h5`` spelled otherwise: refused before the run too."""
     output = {"dataset_filename": "T:itktransform"}
+    heads = ("Head:T", "Head:U")
     monkeypatch.setattr(
-        reg, "_preset_config", lambda _: {"Predictor": {"outputs_dataset": {"Head:T": {"OutputDataset": {**output}}}}}
+        reg,
+        "_preset_config",
+        lambda _: {"Predictor": {"outputs_dataset": {head: {"OutputDataset": {**output}} for head in heads}}},
     )
     name = "Predictor.outputs_dataset.Head:T.OutputDataset.dataset_filename"
     for kept in ("T", "T:mha", " 'T:nii.gz' ", "T:omezarr@1", "T:mha.gz", "T:itktransform", r"'C:\results\T'"):
         assert reg._preset_overrides(["A"], [f"{name}={kept}"]) == {"A": [f"{name}={kept}"]}
-    for one_store in (f"{name}=T:h5", f"{name.rpartition('.')[0]}={{dataset_filename: 'T:h5'}}"):
+    second = name.replace("Head:T", "Head:U")
+    for one_store in (f"{name}=T:h5", f"{second}=T:h5", f"{name.rpartition('.')[0]}={{dataset_filename: 'T:h5'}}"):
         with pytest.raises(KonfAIError, match="'h5' is not a format register writes"):
             reg._preset_overrides(["A"], [one_store])
 
