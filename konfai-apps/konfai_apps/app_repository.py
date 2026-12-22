@@ -711,7 +711,8 @@ def _apply_overrides(
 def run_overrides(config: Any, output_formats: list[str] | None = None, seed: int | None = None) -> list[str]:
     """The ``--set`` overrides that ``--output-format`` and ``--seed`` stand for, read off the config ``data`` they
     apply to: each output's ``dataset_filename`` with its format replaced, the root's ``manual_seed``. A format KonfAI
-    does not write, or an output the config has not, is refused here, before anything runs."""
+    does not write to disk, or an output the config has not, is refused here, before anything runs."""
+    formats = [file_format for file_format in SUPPORTED_FORMATS if file_format != "memory"]
     root_key = "Predictor" if (config or {}).get("Predictor") else "Trainer"
     root = (config or {}).get(root_key) or {}
     overrides = [f"{root_key}.manual_seed={seed}"] if seed is not None else []
@@ -722,10 +723,10 @@ def run_overrides(config: Any, output_formats: list[str] | None = None, seed: in
                 outputs[str(name)] = (str(key), str(dataset["dataset_filename"]))
     for spec in output_formats or []:
         name, assigned, file_format = spec.rpartition("=")
-        if split_format_level(file_format)[0] not in SUPPORTED_FORMATS:
+        if split_format_level(file_format)[0] not in formats:
             raise AppRepositoryError(
-                f"--output-format {spec}: '{file_format}' is not a format KonfAI writes.{did_you_mean(file_format, SUPPORTED_FORMATS)}",
-                f"The formats: {', '.join(SUPPORTED_FORMATS)}.",
+                f"--output-format {spec}: '{file_format}' is not a format KonfAI writes.{did_you_mean(file_format, formats)}",
+                f"The formats: {', '.join(formats)}.",
             )
         if assigned and name not in outputs:
             raise AppRepositoryError(

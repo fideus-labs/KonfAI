@@ -85,7 +85,7 @@ def test_a_format_for_every_output_of_an_app_that_writes_none_is_refused() -> No
 
 @pytest.mark.parametrize(
     ("spec", "message"),
-    [("omezar", "Did you mean 'omezarr'"), ("Sge=mha", "Did you mean 'Seg'"), ("Moved=mha", "DisplacementField, Seg")],
+    [("omezar", "Did you mean 'omezarr'"), ("memory", "not a format KonfAI writes"), ("Sge=mha", "Did you mean 'Seg'"), ("Moved=mha", "DisplacementField, Seg")],
 )
 def test_a_format_or_an_output_the_app_cannot_write_is_refused(spec: str, message: str) -> None:
     with pytest.raises(AppRepositoryError) as raised:

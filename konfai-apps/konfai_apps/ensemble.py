@@ -39,6 +39,7 @@ import torch
 from konfai.data import reduction
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE, holds_stack, member_count
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset, entry_backend
+from konfai.utils.dataset.backend import backend_for
 from konfai.utils.errors import CaseReadError
 from konfai.utils.utils import format_token, storage_form
 
@@ -65,7 +66,9 @@ def stack_file(form: str) -> str:
 
 def token_of(path: Path) -> str:
     """The format token a member file is read and written through: its own form (``nii.gz``, ``mha``), a store's
-    or a transform file's backend."""
+    or a transform file's backend; ``h5`` for the entry of an HDF5 store (:func:`members_of`), no file of its own."""
+    if path.suffix == ".h5" and not path.exists():
+        return "h5"
     backend = entry_backend(path)
     return backend if backend != "mha" else format_token(storage_form(path))
 
@@ -100,13 +103,20 @@ def _geometry(header: Attribute) -> np.ndarray | None:
 def members_of(run: Path) -> dict[tuple[str, str, str], tuple[Path, Path]]:
     """The members one run hands over, by (output folder, case, output name): the output's file, and where its
     members are read, its stack where the run wrote one, the output itself otherwise. ``run`` is an ``infer`` output,
-    ``<run>/<train name>/<output folder>/<case>/<name>.<ext>``."""
+    ``<run>/<train name>/<output folder>/<case>/<name>.<ext>``. An HDF5 output is one store of every case,
+    ``<output folder>.h5``: each of its entries is named as if it were a file, ``<output folder>/<case>/<name>.h5``."""
     from .app import volumes
 
     cases: dict[Path, list[Path]] = {}
     for name, path in volumes(run).items():
         if name.count("/") == 3:
             cases.setdefault(path.parent, []).append(path)
+        elif name.count("/") == 1 and path.suffix == ".h5":
+            folder = path.with_suffix("")
+            store = Dataset(folder, "h5")
+            for group in store.get_group():
+                for case in store.get_names(group):
+                    cases.setdefault(folder / case, []).append(folder / case / f"{group}.h5")
     found: dict[tuple[str, str, str], tuple[Path, Path]] = {}
     for case_dir, files in cases.items():
         stack = next((path for path in files if is_stack(path)), None)
@@ -128,7 +138,10 @@ def combine(
     count.
 
     Both are written in a folder of their own, then moved into place with every file their writers left (a ``.mhd``'s
-    ``.raw``): an earlier run's are replaced once both are whole."""
+    ``.raw``): an earlier run's are replaced once both are whole. An entry of an HDF5 store (``output_token`` ``h5``) is
+    written into the store, which other cases share."""
+    if backend_for(output_token).single_store:
+        return _combine_into(sources, operator, output, output_token, stack)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".konfai_combine_", dir=output.parent) as staging:
         staged_case = Path(staging) / output.parent.name
@@ -261,20 +274,26 @@ def infer_references(
                     f"'{reference}' writes {sorted(found)}; '{references[0]}' writes {sorted(keys)}.",
                     "Ensemble apps whose outputs match: the same outputs, for the same cases.",
                 )
+        if not keys and refused is None:
+            raise AppRepositoryError(
+                f"'{references[0]}' wrote no output to combine.",
+                "An ensemble reads '<output folder>/<case>/<name>', the layout of a 'dataset_filename' of one folder.",
+            )
         names: list[str] = []
         for key in sorted(keys):
             folder, case, name = key
             first_output = runs[0][2][key][0]
             target = output / folder / case / f"{name}{storage_form(first_output)}"
             stack = output / folder / case / stack_file(storage_form(first_output)) if uncertainty else None
-            counts = combine([found[key][1] for _, _, found in runs], operator, target, token_of(first_output), stack)
+            token = token_of(first_output)
+            counts = combine([found[key][1] for _, _, found in runs], operator, target, token, stack)
             if not names:
                 names = [
                     reference if count == 1 else f"{reference} [{member + 1}/{count}]"
                     for (reference, _, _), count in zip(runs, counts, strict=True)
                     for member in range(count)
                 ]
-            print(f"[KonfAI-Apps] {case}: {target}")
+            print(f"[KonfAI-Apps] {case}: {f'{output / folder}.h5' if backend_for(token).single_store else target}")
         sessions = [read_journal(run / JOURNAL)[0]["data"] for _, run, _ in runs if (run / JOURNAL).is_file()]
         session = {"ensemble": sessions, "combine": operator, "members": names}
         journal_run(output, session, units, [], set_aside)

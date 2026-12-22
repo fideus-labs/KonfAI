@@ -26,7 +26,7 @@ import pytest
 sitk = pytest.importorskip("SimpleITK")
 
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE  # noqa: E402
-from konfai.utils.dataset import Dataset  # noqa: E402
+from konfai.utils.dataset import Attribute, Dataset  # noqa: E402
 from konfai.utils.errors import CaseReadError  # noqa: E402
 from konfai_apps import ensemble  # noqa: E402
 from konfai_apps.errors import AppRepositoryError  # noqa: E402
@@ -179,6 +179,54 @@ def test_a_store_and_a_stack_of_another_format_share_a_case_folder(tmp_path: Pat
     for name, expected in {"Output": [3.0], "InferenceStack": [1.0, 2.0, 3.0, 6.0]}.items():
         dataset, group, held = ensemble.entry_of(case / f"{name}.ome.zarr")
         np.testing.assert_allclose(dataset.read_data(group, held)[0].mean((1, 2, 3)), expected)
+
+
+@pytest.mark.parametrize("stack_token", ["mha", "h5"])
+def test_an_hdf5_output_is_combined_into_one_store(tmp_path: Path, stack_token: str) -> None:
+    """``--output-format h5``: a member's run writes one store of every case, its stacks in it or beside it; so does the
+    ensemble, whose store keeps the cases it held."""
+    pytest.importorskip("h5py")
+    values = {"A": (1.0, 2.0), "B": (3.0, 6.0)}
+    grid = Attribute({"Origin": np.zeros(3), "Spacing": np.ones(3), "Direction": np.eye(3).ravel()})
+    counted = Attribute(grid)
+    counted[MEMBERS_ATTRIBUTE] = 2
+
+    class App:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def infer(self, output: Path, **_: object) -> None:
+            root = output / "App" / "Output"
+            for index, case in enumerate(("P000", "P001")):
+                members = np.stack([np.full((4, 3, 3), value + index, np.float32) for value in values[self.name]])
+                Dataset(root, "h5").write("sCT", case, members.mean(0, keepdims=True), grid)
+                Dataset(root, stack_token).write("InferenceStack", case, members, counted)
+
+    out = tmp_path / "out"
+    Dataset(out / "Output", "h5").write("sCT", "earlier", np.zeros((1, 4, 3, 3), np.float32), Attribute())
+    inputs = [[_image(np.zeros((4, 3, 3), np.float32), tmp_path / f"{name}.mha") for name in "ab"]]
+    ensemble.infer_references(["A", "B"], App, out, "Mean", True, lambda _: None, inputs=inputs)
+
+    written = Dataset(out / "Output", "h5")
+    assert written.get_names("sCT") == ["P000", "P001", "earlier"]
+    for index, case in enumerate(("P000", "P001")):
+        np.testing.assert_allclose(written.read_data("sCT", case)[0], 3.0 + index)
+        stack, header = Dataset(out / "Output", "mha").read_data("InferenceStack", case)
+        assert int(float(header[MEMBERS_ATTRIBUTE])) == 4
+        np.testing.assert_allclose(stack[:, 0, 0, 0], np.array([1.0, 2.0, 3.0, 6.0]) + index)
+
+
+def test_an_ensemble_whose_runs_wrote_nothing_it_reads_is_refused(tmp_path: Path) -> None:
+    class App:
+        def __init__(self, name: str) -> None:
+            pass
+
+        def infer(self, output: Path, **_: object) -> None:
+            _image(np.zeros((4, 3, 3), np.float32), output / "App" / "Nested" / "Output" / "P000" / "sCT.mha")
+
+    ct = _image(np.zeros((4, 3, 3), np.float32), tmp_path / "ct.mha")
+    with pytest.raises(AppRepositoryError, match="wrote no output to combine"):
+        ensemble.infer_references(["A", "B"], App, tmp_path / "out", "Mean", False, lambda _: None, inputs=[[ct]])
 
 
 def test_a_run_hands_over_its_stack_where_it_wrote_one(tmp_path: Path) -> None:
