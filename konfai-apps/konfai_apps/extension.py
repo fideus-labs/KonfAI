@@ -486,10 +486,10 @@ def _check_halo(opened: _Opened, name: str, stage: Any, source: Any, rank: int, 
         raise AppMetadataError(f"The extension's '{name}' reads {stated} pixels around each, the Python class {halo}.")
 
 
-def _taken(name: str, stage: Any, shape: tuple[int, ...]) -> Any:
-    """A random volume of ``shape`` holding the first count of channels, up to 1024, the class takes, in float32 or,
-    where it takes none, in int64 labels (past an Argmax): what its place in a chain hands it, which no config
-    states."""
+def _taken(name: str, stage: Any, params: dict[str, Any], shape: tuple[int, ...]) -> tuple[Any, Any]:
+    """``stage``, new after a try it refused, and a random volume of ``shape`` holding the first count of channels, up
+    to 1024, the class takes, in float32 or, where it takes none, in int64 labels (past an Argmax): what its place in
+    a chain hands it, which no config states."""
     import torch
 
     generator = torch.Generator().manual_seed(0)
@@ -500,14 +500,16 @@ def _taken(name: str, stage: Any, shape: tuple[int, ...]) -> Any:
         for axis in range(1, volume.dim()):
             volume.narrow(axis, 0, 1).zero_()
         attribute = _geometry(len(shape))[1]
+        stage.set_datasets([_Served(shape)])
         try:
             stage.datasets[0].own(volume)
             stage.transform_shape("check", "check", list(shape), attribute)
             stage("check", volume.clone(), attribute)
         except Exception as error:  # a count the class refuses is not the one its chain hands it
             refused = refused or error
+            stage = type(stage)(**params)  # what the refused try read or kept is not what the class reads
             continue
-        return volume
+        return stage, volume
     raise AppMetadataError(
         f"'{name}' takes no volume of 1 to 1024 channels over {list(shape)}, in float32 or int64, so it is not"
         f" checked: {refused}"
@@ -518,8 +520,7 @@ def _check_transform(extension: Path, name: str, stage: Any, params: dict[str, A
     from konfai.data.transform import LocalityKind, TransformInverse
     from konfai.utils.dataset import Attribute
 
-    stage.set_datasets([_Served(shape)])
-    volume = _taken(name, stage, shape)
+    stage, volume = _taken(name, stage, params, shape)
     pixels = math.prod(shape)
     if stage.patch_locality(Attribute()).kind is not LocalityKind.POINTWISE:
         _check_volume_transform(extension, name, stage, params, volume)

@@ -334,11 +334,17 @@ from konfai.data.transform import Transform
 
 
 class Smooth(Transform):
+    held = None
+
     def patch_locality(self, cache_attribute):
         return PatchLocality(LocalityKind.HALO, (1, 1, 1))
 
     def __call__(self, name, tensor, cache_attribute):
-        self.read_companion("Mask", name)
+        if self.held is None:  # kept from one call to the next
+            self.held = self.read_companion("Mask", name)
+        if tensor.shape[0] == 1:  # refused after a read of its own: a group of that try, not of the class
+            self.read_companion("Lone", name)
+            raise ValueError("two channels at least")
         return tensor.to(torch.uint8)
 """
     module = "OwnSmooth"
