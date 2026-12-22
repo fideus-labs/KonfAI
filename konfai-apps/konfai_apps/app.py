@@ -1085,6 +1085,7 @@ class AppSession:
         Returns each case's outputs, by group: where each went, and the hash of its data
         (:func:`konfai_apps.interactive.content_hash`)."""
         from konfai.utils.dataset import Dataset
+        from konfai.utils.utils import COMPRESSED_IN_FILE
 
         from .ensemble import group_of, token_of
         from .interactive import content_hash
@@ -1101,7 +1102,8 @@ class AppSession:
                     dataset.write(group, case, values, attributes)
                     # <case>/<group>.<ext>, a DICOM <case>/<group>/, an h5 <case>.h5, one store; in the format
                     # written: neither seg.v1.mha nor seg.nii.gz for seg.mha
-                    base, token = Path(output) / root, file_format.split("@")[0]
+                    base, token = Path(output) / root, dataset.file_format
+                    token = token.removesuffix(".gz") if token.removesuffix(".gz") in COMPRESSED_IN_FILE else token
                     found = [
                         *(f for f in (base / case).glob(f"{group}.*") if (group_of(f), token_of(f)) == (group, token)),
                         base / case / group,

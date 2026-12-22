@@ -888,25 +888,35 @@ def test_a_session_reads_a_transform_file_as_infer_stages_it(tmp_path: Path) -> 
         assert np.array_equal(held.data, staged[0]), suffix
 
 
+def _writing_session(folder: Path, file_format: str) -> tuple:
+    """A session whose every prediction is the same ``seg``, written in ``folder/Out`` as ``file_format``; with the
+    values and the header it writes."""
+    import threading
+    import types
+
+    from konfai_apps.app import AppSession
+
+    values, image = np.ones((1, 2, 3, 4), np.uint8), {"Origin": np.zeros(3), "Spacing": np.ones(3)}
+    image["Direction"] = np.eye(3).ravel()
+    session = AppSession.__new__(AppSession)
+    session._core = types.SimpleNamespace(run=lambda held: {case: {"seg": (values, Attribute(image))} for case in held})
+    session._written, session._caller_dir, session.incremental = {"seg": ("Out", file_format)}, str(folder), False
+    session._predicting, session._closed = threading.Lock(), False
+    session._groups = lambda inputs, case: {}  # type: ignore[method-assign]
+    return session, values, image
+
+
 def test_a_session_s_write_names_its_own_file_and_publishes_before_another_prediction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``write``: the file of its group in its format, never ``seg.v1.mha`` or ``seg.nii.gz`` beside it, whatever
     order the folder lists them in; and the case written and hashed before the session takes another prediction."""
     import threading
-    import types
 
     from konfai.utils.dataset import Dataset
-    from konfai_apps import app as app_module
     from konfai_apps.errors import AppRepositoryError
 
-    values, image = np.ones((1, 2, 3, 4), np.uint8), {"Origin": np.zeros(3), "Spacing": np.ones(3)}
-    image["Direction"] = np.eye(3).ravel()
-    session = app_module.AppSession.__new__(app_module.AppSession)
-    session._core = types.SimpleNamespace(run=lambda held: {case: {"seg": (values, Attribute(image))} for case in held})
-    session._written, session._caller_dir, session.incremental = {"seg": ("Out", "mha")}, str(tmp_path), False
-    session._predicting, session._closed = threading.Lock(), False
-    session._groups = lambda inputs, case: {}  # type: ignore[method-assign]
+    session, values, image = _writing_session(tmp_path, "mha")
     glob = Path.glob
     monkeypatch.setattr(Path, "glob", lambda self, pattern, **kw: sorted(glob(self, pattern, **kw), reverse=True))
     (tmp_path / "Out" / "c").mkdir(parents=True)
@@ -933,6 +943,14 @@ def test_a_session_s_write_names_its_own_file_and_publishes_before_another_predi
     finally:
         go.set()
         first.join(10)
+
+
+@pytest.mark.parametrize(
+    ("asked", "file"), [("mha.gz", "seg.mha"), ("nrrd.gz", "seg.nrrd"), ("nii.gz", "seg.nii.gz"), ("zarr", "seg.ome.zarr")]
+)
+def test_a_session_s_write_names_the_file_of_a_format_spelled_otherwise(tmp_path: Path, asked: str, file: str) -> None:
+    session, _, _ = _writing_session(tmp_path, asked)
+    assert session.write({"c": []}, Path("."))["c"]["seg"][0] == tmp_path / "Out" / "c" / file
 
 
 def test_a_dense_session_keeps_each_objects_state_under_its_own_case_until_it_goes(tmp_path: Path) -> None:
