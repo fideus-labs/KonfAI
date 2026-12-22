@@ -39,7 +39,8 @@ konfai PREDICTION -y --gpu 0 --config Prediction.yml --models ckpt_a.pt ckpt_b.p
 - **Precision.** Members are combined in float16, which halves the memory of a many-class ensemble. Values
   above 65,504 overflow: keep model outputs in a normalised range and restore the scale in the output
   transforms.
-- **Resume.** A case whose outputs are all written is skipped; `-y` predicts everything again.
+- **Resume.** A case whose outputs are all written is skipped; `-y` predicts everything again. With another
+  `Prediction.yml` or other checkpoints the run is refused, and the message says what differs.
 - **Unreadable inputs.** A case whose file cannot be read (truncated, empty, corrupt) is set aside with a
   warning, and the others are predicted. Once they are written, the run fails naming the cases set aside.
   Those get no output, so a rerun predicts them once their files are fixed. Only read errors are set aside: a

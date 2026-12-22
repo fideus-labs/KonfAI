@@ -369,31 +369,72 @@ def test_a_rerun_with_the_same_checkpoint_still_resumes(tmp_path: Path, monkeypa
         np.testing.assert_array_equal(_predicted(tmp_path, _CASES[1]), expected)
 
 
-def test_a_cohort_begun_by_an_earlier_version_resumes(tmp_path: Path, monkeypatch) -> None:
-    """A version before 1.9.2 archived its config without ``exact_format``: the default this one adds is no change."""
+def _as_list(chain: dict) -> list:
+    return [{name: parameters} for name, parameters in chain.items()]
+
+
+@pytest.mark.parametrize("spelled", [dict, _as_list], ids=["mapping", "list"])
+def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, spelled) -> None:
+    """A cohort begun by 1.9.1, which archived no ``exact_format``, resumes on its unchanged recipe, a stage's
+    parameters in another order included. The same stages in another order are another recipe, and the refusal says
+    what differs."""
     from konfai import api
 
     config, model = _tiny_synthesis(tmp_path, monkeypatch), _tiny_checkpoint(tmp_path / "a.pt", 1.0)
     run = tmp_path / "Predictions" / "RERUN"
+    output = config["Predictor"]["outputs_dataset"]["Head:Tanh"]["OutputDataset"]
+    clip, percentage = {"min_value": 0.0, "max_value": 0.1}, {"baseline": 1000.0}
 
-    def predict(tree: dict) -> None:
-        api.predict(model, tree, cpu=1, quiet=True, predictions_dir=tmp_path / "Predictions")
+    def predict(chain: dict, **changed: object) -> None:
+        output.update({"final_transforms": spelled(chain), **changed})
+        api.predict(model, config, cpu=1, quiet=True, predictions_dir=tmp_path / "Predictions")
 
-    def begun_by_1_9_1() -> None:
-        archived = (run / "Prediction.yml").read_text(encoding="utf-8").splitlines(keepends=True)
-        assert sum("exact_format" in line for line in archived) == 1
-        (run / "Prediction.yml").write_text("".join(line for line in archived if "exact_format" not in line))
-        (run / "Dataset" / _CASES[1] / "sCT.mha").unlink()
-
-    predict(config)
-    begun_by_1_9_1()
-    predict(config)
+    predict({"Clip": clip, "Percentage": percentage})
+    archived = (run / "Prediction.yml").read_text(encoding="utf-8").splitlines(keepends=True)
+    assert sum("exact_format" in line for line in archived) == 1
+    (run / "Prediction.yml").write_text("".join(line for line in archived if "exact_format" not in line))
+    (run / "Dataset" / _CASES[1] / "sCT.mha").unlink()
+    predict({"Clip": dict(reversed(clip.items())), "Percentage": percentage})
     assert (run / "Dataset" / _CASES[1] / "sCT.mha").is_file()
 
-    begun_by_1_9_1()
-    config["Predictor"]["outputs_dataset"]["Head:Tanh"]["OutputDataset"]["exact_format"] = True
-    with pytest.raises(PredictorError, match="another"):
-        predict(config)
+    with pytest.raises(PredictorError, match=r"another(?s:.*)final_transforms(?s:.*)Percentage(?s:.*)Clip"):
+        predict({"Percentage": percentage, "Clip": clip})
+    with pytest.raises(PredictorError, match=r"another(?s:.*)max_value' is 0.2, was 0.1"):
+        predict({"Clip": {**clip, "max_value": 0.2}, "Percentage": percentage})
+    with pytest.raises(PredictorError, match=r"another(?s:.*)exact_format' is True, was False"):
+        predict({"Clip": clip, "Percentage": percentage}, exact_format=True)
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "changes"),
+    [
+        # The model takes its inputs in the order of the groups, and an ordered block of its own as written.
+        (
+            "groups_dest: {T1: {}, T2: {}}",
+            "groups_dest: {T2: {}, T1: {}}",
+            ["'groups_dest' is in the order T2, T1, was"],
+        ),
+        (
+            "Model: {Net: {steps: {A: {}, B: {}}}}",
+            "Model: {Net: {steps: {B: {}, A: {}}}}",
+            ["'Model.Net.steps' is in the"],
+        ),
+        ("Model: {Net: {dim: 3, nb: 1}, classpath: N}", "Model: {classpath: N, Net: {nb: 1, dim: 3}}", []),
+        # What 1.9.2 writes beside a stage 1.9.1 archived, then what only a user writes.
+        ("Resample: {shape: None}", "Resample: {shape: None, scale: None, tolerance: 0.0, antialias_sigma: 0.0}", []),
+        ("Normalize: {}", "Normalize: {percentiles: None}", []),
+        ("Otsu: {}", "Otsu: {bins: 128, midpoint: false}", []),
+        ("Normalize: {}", "Normalize: {percentiles: [1, 99]}", ["'Normalize.percentiles' is new"]),
+        ("exact_format: false", "exact_format: true", ["'exact_format' is True, was False"]),
+        ("Fill: {value: .nan}", "Fill: {value: .nan}", []),
+        ("batch_size: '4'", "batch_size: 4", ["'batch_size' is 4, was '4'"]),
+    ],
+)
+def test_a_recipe_changes_by_what_the_run_reads_of_it(was: str, now: str, changes: list[str]) -> None:
+    from konfai.predictor.workflow import _recipe_changes
+
+    found = list(_recipe_changes(YAML().load(was), YAML().load(now)))
+    assert len(found) == len(changes) and all(map(str.startswith, found, changes)), found
 
 
 class _ArgmaxHead(ModuleArgsDict):

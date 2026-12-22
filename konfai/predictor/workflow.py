@@ -25,7 +25,7 @@ import math
 import multiprocessing
 import os
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
 from pathlib import Path
 from typing import Any
@@ -63,13 +63,39 @@ from konfai.utils.utils import concretize_patch_size, get_module, module_attribu
 
 #: The fewest voxels a case runs on in ``mode: resample``: an out-of-memory under it ends the run (exit 75).
 RESAMPLE_FLOOR_VOXELS = 32**3
+#: The blocks taken in the order they are written: a chain's stages, a case's copies, the model's inputs.
+_ORDERED_BLOCKS = ("transforms", "augmentations", "groups_src", "groups_dest")
+#: What this version writes that 1.9.1 did not, with its default: absent from a cohort's record, it changed nothing.
+_ADDED_DEFAULTS = {
+    "exact_format": False,
+    "percentiles": None,
+    "min_size": 0,
+    "bins": 128,
+    "midpoint": False,
+    "scale": None,
+    "tolerance": 0.0,
+    "antialias_sigma": 0.0,
+    "antialias_border": "mirror",
+}
 
 
-def _recipe(tree: Any) -> Any:
-    """``tree`` without the ``exact_format: false`` a version before 1.9.2 did not write: its cohorts still resume."""
-    if not isinstance(tree, dict):
-        return tree
-    return {key: _recipe(value) for key, value in tree.items() if key != "exact_format" or value}
+def _recipe_changes(was: Any, now: Any, path: str = "") -> Iterator[str]:
+    """What makes ``now`` another recipe than ``was``, two trees of a ``Prediction.yml``: a key, a value, or the order
+    of a block that is taken in order (:data:`_ORDERED_BLOCKS`, or named entries of the model's own); parameters have
+    none."""
+    if not (isinstance(was, dict) and isinstance(now, dict)):
+        if [was] != [now]:  # in a list, a NaN equals itself
+            yield f"'{path}' is {now!r}, was {was!r}"
+        return
+    for key in {**was, **now}:
+        where = f"{path}.{key}" if path else str(key)
+        if key in was and key in now:
+            yield from _recipe_changes(was[key], now[key], where)
+        elif key in was or key not in _ADDED_DEFAULTS or str(now[key]) != str(_ADDED_DEFAULTS[key]):
+            yield f"'{where}' is {'new' if key in now else 'gone'}"
+    named = "Model." in path and all(isinstance(entry, dict) for entry in now.values())
+    if (named or path.endswith(_ORDERED_BLOCKS)) and was.keys() == now.keys() and list(was) != list(now):
+        yield f"'{path}' is in the order {', '.join(map(str, now))}, was {', '.join(map(str, was))}"
 
 
 @config()
@@ -264,17 +290,21 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         archived, weights = self.predict_path / "Prediction.yml", self.predict_path / "Weights.json"
         identity = [weights_identity(source) for source in checkpoint_sources(self.path_to_models)]
         base = config_file().resolve().parent
-        if self._done_case_indices and not (
-            archived.exists()
-            and weights.exists()
-            and _recipe(_record_tree(archived, base)[0]) == _recipe(_record_tree(config_file(), base)[0])
-            and json.loads(weights.read_text()) == identity
-        ):
-            raise PredictorError(
-                f"{len(self._done_case_indices)} case(s) in '{self.predict_path}' were written by another "
-                "Prediction.yml, model or checkpoints, which this run would no longer describe.",
-                "Run with --overwrite to recompute them with this one, or give this run another train_name.",
-            )
+        if self._done_case_indices:
+            if archived.exists() and weights.exists():
+                changes = list(_recipe_changes(_record_tree(archived, base)[0], _record_tree(config_file(), base)[0]))
+                if json.loads(weights.read_text()) != identity:
+                    changes.append("the checkpoints")
+            else:
+                missing = " nor ".join(f"'{path.name}'" for path in (archived, weights) if not path.exists())
+                changes = [f"the run that wrote them left no {missing} to compare with"]
+            if changes:
+                raise PredictorError(
+                    f"{len(self._done_case_indices)} case(s) in '{self.predict_path}' were written by another "
+                    "Prediction.yml, model or checkpoints, which this run would no longer describe.",
+                    f"What differs: {'; '.join(changes[:5])}{f'; and {len(changes) - 5} more' * (len(changes) > 5)}.",
+                    "Run with --overwrite to recompute them with this one, or give this run another train_name.",
+                )
         # A predictor run again (a session) recorded its config at its first run.
         if self._composite_sources is None or not archived.exists():
             snapshot(config_file(), archived)
