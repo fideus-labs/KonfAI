@@ -74,6 +74,7 @@ from konfai.utils.utils import (
     format_token,
     path_format_token,
     split_format_level,
+    split_path_spec,
     storage_form,
 )
 from konfai_apps import KonfAIApp
@@ -1186,7 +1187,7 @@ def _config_output_form(preset: str, overrides: Sequence[str] = ()) -> tuple[str
     outputs = [entry for entry in overrides if entry.partition("=")[0].strip().startswith("Predictor.outputs_dataset")]
     apply_overrides(config, outputs, lambda config: None)
     for block in _sinks(config):
-        name, _, token = str(block.get("dataset_filename", "")).rpartition(":")
+        name, _, token = split_path_spec(str(block.get("dataset_filename", "")), default_format="")
         if name and token:
             return _asked_form(token)
     return None

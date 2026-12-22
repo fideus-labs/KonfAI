@@ -257,7 +257,7 @@ def test_a_set_of_an_outputs_file_takes_the_formats_output_format_takes(monkeypa
         reg, "_preset_config", lambda _: {"Predictor": {"outputs_dataset": {"Head:T": {"OutputDataset": {**output}}}}}
     )
     name = "Predictor.outputs_dataset.Head:T.OutputDataset.dataset_filename"
-    for kept in ("T", "T:mha", " 'T:nii.gz' ", "T:omezarr@1", "T:mha.gz", "T:itktransform"):
+    for kept in ("T", "T:mha", " 'T:nii.gz' ", "T:omezarr@1", "T:mha.gz", "T:itktransform", r"'C:\results\T'"):
         assert reg._preset_overrides(["A"], [f"{name}={kept}"]) == {"A": [f"{name}={kept}"]}
     for one_store in (f"{name}=T:h5", f"{name.rpartition('.')[0]}={{dataset_filename: 'T:h5'}}"):
         with pytest.raises(KonfAIError, match="'h5' is not a format register writes"):
