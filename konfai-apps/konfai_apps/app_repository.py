@@ -2379,6 +2379,7 @@ class AppRepositoryInfoFromRemoteServer(AppRepositoryInfo):
             inputs_evaluations=inputs_evaluations,
             inputs_uncertainties=inputs_uncertainties,
             terminology=terminology,
+            patch_size=data.get("patch_size"),
             task=data.get("task"),  # a server before 1.9.2 sends none
         )
 

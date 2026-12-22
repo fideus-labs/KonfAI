@@ -1944,6 +1944,12 @@ def test_remote_repository_relays_the_task(monkeypatch: pytest.MonkeyPatch, sent
     assert _remote_repo_from_payload(monkeypatch, _remote_info_payload(**sent)).get_task() == sent.get("task")
 
 
+@pytest.mark.parametrize("sent", [{"patch_size": [96, 96, 96]}, {"patch_size": None}, {}])
+def test_remote_repository_relays_the_patch_size(monkeypatch: pytest.MonkeyPatch, sent: dict) -> None:
+    repo = _remote_repo_from_payload(monkeypatch, _remote_info_payload(**sent))
+    assert repo.get_patch_size() == sent.get("patch_size")
+
+
 def test_remote_repository_relays_the_server_reported_finetunable(monkeypatch: pytest.MonkeyPatch) -> None:
     # Remote fine-tune runs on the user's server, so the server (which resolves the actual bundle)
     # is the source of truth; the adapter must relay its answer, not hardcode False.
