@@ -9,10 +9,11 @@ paths:
 
 - Workspace and app code runs through `run_api_in_subprocess`. A check reads a scratch copy beside the config and
   never writes the original.
-- A workspace path goes through `resolve_workspace_relative_path`. Three tools write where the caller says, by design:
-  `fetch_app(path=...)`, which refuses to replace a file without `overwrite=True`, `package_app_from_session`, and
-  `prepare_dataset_aliases`, which moves a file only with `allow_destructive=True`. A bare name that becomes part of a
-  path refuses separators.
+- A workspace path goes through `resolve_workspace_relative_path`. Four tools write where the caller says, by design:
+  `fetch_app(path=...)`, which refuses to replace a file without `overwrite=True`; `package_app_from_session`;
+  `prepare_dataset_aliases`, which replaces a file only with `overwrite=True` and moves one only with
+  `allow_destructive=True`; and `run_transform`, which writes wherever the config's `Write:` points, in the user's own
+  tree. A bare name that becomes part of a path refuses separators.
 - App code runs unasked only for an app of a catalogue source, matched exactly: never by prefix, never by where a
   folder sits. A Hugging Face source covers its branches and tags, not a pull request's ref (`refs/pr/N`) or a bare
   commit id, which anyone can publish. Everything else goes through `AppService._require_trust`.

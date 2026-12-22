@@ -7,10 +7,11 @@ paths:
 
 # Apps, Slicer and Hugging Face bundles
 
-- `konfai-apps` also imports a few private helpers of `konfai.api`, `konfai.utils.config` and `konfai.portable`:
-  search it before renaming one.
-- **Slicer.** Before changing a name, a parameter or an attribute of `konfai_apps.app_repository`, or a symbol
-  `tests/unit/test_slicer_core_api_contract.py` lists, search the SlicerKonfAI and SlicerImpactReg checkouts. Dropping
+- `konfai-apps` and `apps/impact_reg` also import private helpers of `konfai` (from `konfai.api`,
+  `konfai.utils.config`, `konfai.utils.dataset`, `konfai.data.patching`, ...): search both before renaming one.
+- **Slicer.** Before changing a name, a parameter or an attribute of `konfai_apps.app_repository`, or any public symbol
+  of `konfai`, search the SlicerKonfAI and SlicerImpactReg checkouts. The contract tests do not list every symbol they
+  use (`MEMBERS_ATTRIBUTE` and `DISPLACEMENT_FIELD_ATTRIBUTE` are missing). Dropping
   `current_free_vram` broke Slicer once, with no error here. An object Slicer passes in (its own `RemoteServer`) is
   duck-typed. The flags of the command and the JSON it prints are pinned by
   `konfai-apps/tests/test_slicer_cli_json_contract.py`.

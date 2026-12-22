@@ -32,5 +32,6 @@ The contract of a stage, a draw, a reduction or a backend is the docstring of it
   anything else stops the run.
 - `Attribute` stores strings: only scalars and flat arrays survive the round trip. Read them with `get_np_array`.
 - In `Resample`, a `spacing` or `shape` of 0 or less keeps that axis as the source has it.
-- `KONFAI_STREAMED_WRITES=0` is the control for streamed **writes** only: same values, same geometry, with an overlap.
-  Reads stream on both sides of that comparison.
+- `KONFAI_STREAMED_WRITES=0` is the control for streamed **writes**: same values, same geometry, with an overlap. In
+  PREDICTION the reads stream on both sides. A chain with a `Save` or a `Write` still to be written (every TRANSFORM)
+  reads the case whole on the control side.

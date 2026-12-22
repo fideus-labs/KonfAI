@@ -56,8 +56,8 @@ two of its tests skip and the run still reads green.
 
 SlicerKonfAI and SlicerImpactReg import symbols of `konfai` and `konfai_apps`, run the `konfai-apps` command and read
 its JSON. Hugging Face bundles hold configs written against the public API. A rename breaks them in silence.
-`tests/unit/test_slicer_core_api_contract.py` and `konfai-apps/tests/test_slicer_*.py` pin the Slicer side. A symbol
-used only by those tests is in use.
+`tests/unit/test_slicer_core_api_contract.py` and `konfai-apps/tests/test_slicer_*.py` pin most of the Slicer side, not
+all of it: search the Slicer checkouts before renaming any public symbol. A symbol used only by those tests is in use.
 
 ## 7c. Security boundaries
 
@@ -68,8 +68,8 @@ Three places decide what is trusted:
 2. **Resolving an app runs its `.py` files and pip-installs its `requirements.txt`**
    (`KONFAI_APPS_INSTALL_REQUIREMENTS=0` skips the install). Resolve only apps from sources you trust.
 3. **`konfai-mcp`** runs workspace and app code in a spawned subprocess, never in the server, and its writes stay in
-   the session, except for the tools `.claude/rules/mcp.md` names. Reads of the host are open by design; writes never
-   widen.
+   the session, except for the tools `.claude/rules/mcp.md` names (`run_transform` among them). Reads of the host are
+   open by design; writes never widen.
 
 ## 7d. What looks like proof and is not
 
