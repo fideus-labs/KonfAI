@@ -1586,6 +1586,29 @@ def test_a_one_pass_reader_loads_a_tta_case_that_fits_the_budget_whole(
     assert samples.data["CT"][0].loaded is loaded
 
 
+def test_a_case_that_cannot_stream_is_explained_after_one_loaded_for_fitting_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reason a case is read whole is said once per run, by the first case that has one: a case loaded
+    because it fits the budget has none, and does not use up the message."""
+    pytest.importorskip("SimpleITK")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40)
+    monkeypatch.setattr(samples_module, "_said_why_a_case_is_materialized", False)
+    augmentations = {"DataAugmentation_0": DataAugmentationsList(nb=1, data_augmentations={})}
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "mha", "mha", augmentations=augmentations).get_data(1)
+    samples = loaders[0].dataset
+    refused = next(index for index, (case, _a, _p) in enumerate(samples.mapping) if case == 1)
+    monkeypatch.setattr(samples.data["CT"][1], "stream_refusal", lambda *_: "its smallest region is over the budget.")
+
+    samples[0]
+    assert "cannot be read as a region" not in capsys.readouterr().out
+
+    samples[refused]
+    samples[refused + 1]
+    assert capsys.readouterr().out.count("its smallest region is over the budget.") == 1
+
+
 def test_an_explicit_worker_count_wins_over_the_read_route(tmp_path: Path) -> None:
     pytest.importorskip("SimpleITK")
 

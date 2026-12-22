@@ -463,14 +463,16 @@ class DatasetIter(data.Dataset):
 
         The check above has already resolved the plan, so the refusal is read from it rather than
         asked for: naming it costs a dictionary lookup, and the flag makes it one boolean test per
-        item after the first. What a reader can act on is the chain, so the chain is what it names.
+        item once it is said. A case loaded because it fits the budget has no refusal to name, and
+        leaves the flag to the case that has one. What a reader can act on is the chain, so the chain
+        is what it names.
         """
         global _said_why_a_case_is_materialized
-        _said_why_a_case_is_materialized = True
         for _group_src, group_dest, _chain in _chains(self.groups_src):
             refusal = self.data[group_dest][case].stream_refusal(a, self.apply_augmentations)
             if refusal is None:
                 continue
+            _said_why_a_case_is_materialized = True
             print(
                 f"[KonfAI] {group_dest}: a patch cannot be read as a region, so a case is materialized"
                 f" whole to serve its patches. {refusal}"
