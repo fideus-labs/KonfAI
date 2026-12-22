@@ -1539,6 +1539,7 @@ def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the
     sitk = pytest.importorskip("SimpleITK")
     from konfai import api
     from konfai.export import export_prediction
+    from konfai.utils.errors import ConfigError
 
     monkeypatch.chdir(tmp_path)
     torch.manual_seed(0)
@@ -1565,7 +1566,14 @@ def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the
         # The dataset's block in a file of its own, which the config includes.
         (tmp_path / "Dataset.yml").write_text(yaml.safe_dump(config["Predictor"].pop("Dataset")))
         (tmp_path / "Prediction.yml").write_text(yaml.safe_dump(config) + "  Dataset: !include Dataset.yml\n")
-        path, manifest = export_prediction("Prediction.yml", tmp_path / "out", api._live_checkpoint(model, tmp_path))
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        # A manifest.json the export would write into or through is refused before any graph is written beside it.
+        (tmp_path / "out" / "manifest.json").mkdir(parents=True)
+        with pytest.raises(ConfigError, match="is a directory"):
+            export_prediction("Prediction.yml", tmp_path / "out", checkpoint)
+        assert [file.name for file in (tmp_path / "out").iterdir()] == ["manifest.json"]
+        (tmp_path / "out" / "manifest.json").rmdir()
+        path, manifest = export_prediction("Prediction.yml", tmp_path / "out", checkpoint)
 
     assert path == tmp_path / "out" / "manifest.json" and json.loads(path.read_text()) == manifest
     assert manifest["forward"]["graphs"] == {"Model:0": "model.Model.0"}

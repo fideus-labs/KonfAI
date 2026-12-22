@@ -1036,13 +1036,13 @@ def export_prediction(
         case, calls = _graph_calls(tree, root, [checkpoint] if checkpoint else [], list(dict.fromkeys([*graphs, head])))
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
+        path = owned_destination(out_dir / "manifest.json")  # refused before a graph is written beside it
         files = export_graphs(model, {path: calls[path] for path in graphs}, out_dir, "model", case)
         shapes = [tuple(example.shape) for example in examples]
         channels_out = int(calls[head][0]["answered"][0][1])
         manifest = model_manifest(None, shapes, groups, channels_out, head, extra_manifest=classes, **window)
         manifest["forward"] = {"class": model_section["classpath"], "graphs": files}
         manifest |= _export_enters(section, manifest, out_dir, rank)
-        path = owned_destination(out_dir / "manifest.json")
         path.write_text(json.dumps(manifest, indent=2))
         return path, manifest
 
