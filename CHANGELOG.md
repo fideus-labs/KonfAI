@@ -49,7 +49,8 @@ filter with `recursive`.
 asked for, the lower outer faces aligned. `ceil` is lab2im's `resample_volume`, `floor` torch's
 `interpolate(scale_factor=...)`. With them: `scale` (the density as a multiple of the case's), `tolerance` (a case
 already that close to the spacing asked for keeps its grid), `antialias_sigma` and `antialias_border`.
-- `patch_combine: MostConfident`: a label map that takes each pixel from the patch surest of its class.
+- `patch_combine: MostConfident`: a label map that takes each pixel from the patch surest of its class. The models of an
+ensemble (`combine: Concat`) fold side by side when they have as many classes each, and are refused otherwise.
 - `InferenceStack(mode: Labels)`: one label map per checkpoint, voted.
 
 konfai-apps exports `case_volumes`, `entry_of` and `is_stack`: the volumes each case of a run wrote, in whatever format,
@@ -89,6 +90,7 @@ runs; it registered, then failed, or with `--fields-only` wrote the field outsid
 another format, and a session writes each output in its own format beside an OME-Zarr store
 - **apps**: a session's `write` names the file of an output in a compressed format (`mha.gz`, `nrrd.gz`) or spelled
 `zarr`, not its folder
+- **apps**: `check_extension` no longer counts among the groups a class reads those of a volume the class refused
 - **apps**: a remote app reports its task (`get_task()`) and its patch size (`get_patch_size()`), as a local one does. A
 server before 1.9.2 sends no task, which still reads as none
 
