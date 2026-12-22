@@ -367,6 +367,7 @@ def test_a_store_moving_named_without_a_suffix_keeps_its_moved_image(tmp_path: P
     """An HCS well's image (``plate.zarr/C/02/1``) and a symlink, which inputs are resolved through, carry no suffix:
     their form must still be the store's, or the moved image the writer puts down as ``Moved.ome.zarr`` is removed
     as another form and register fails after the whole run."""
+    zarr = pytest.importorskip("zarr")
     ome_zarr = pytest.importorskip("konfai.utils.ome_zarr")
     volume = np.arange(8**3, dtype=np.float32).reshape(8, 8, 8)
     store = tmp_path / "moving.ome.zarr"
@@ -379,6 +380,7 @@ def test_a_store_moving_named_without_a_suffix_keeps_its_moved_image(tmp_path: P
         except OSError:
             pytest.skip("this machine refuses symlinks (Windows without Developer Mode)")
     else:
+        zarr.open_group(tmp_path / "plate.zarr", mode="a")  # a plate is a group, which ngff-zarr opens a well through
         store.rename(moving)
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32)), str(fixed))
