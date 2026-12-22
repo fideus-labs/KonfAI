@@ -62,7 +62,7 @@ CASE = "CASE"
 SIDE = 512
 ROWS = 128
 QUICK_ROWS = 64
-#: Ten degrees about z: a map that no longer factorises per axis.
+#: Ten degrees about z. Onto a grid of another direction the map no longer factorises per axis.
 _OBLIQUE = np.array(
     [[np.cos(np.pi / 18), -np.sin(np.pi / 18), 0.0], [np.sin(np.pi / 18), np.cos(np.pi / 18), 0.0], [0.0, 0.0, 1.0]]
 )
@@ -113,7 +113,7 @@ SCENARIOS: dict[str, Scenario] = {
     "clip_int16": Scenario(lambda: Clip(min_value=-200, max_value=1500), torch.int16, 0.0, _clipped, in_place=True),
     "resample_linear": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5]), torch.int16, 2.35),
     "resample_cubic": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5], interpolation="cubic"), torch.int16, 3.0),
-    "resample_oblique": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5]), torch.int16, 1.0, oblique=True),
+    "resample_oblique": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5]), torch.int16, 2.35, oblique=True),
 }
 #: The coordinate walk of a map that does not factorise, over the rows of one slab. Its hold is in
 #: volumes of the coordinates it returns.

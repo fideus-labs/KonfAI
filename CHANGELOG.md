@@ -99,7 +99,8 @@ included, forward and inverse; off the axes it was walked pixel by pixel. On Syn
 0.8 mm, 12 threads, the resample to 1 mm takes 0.43 s instead of 0.72 s and its inverse 0.02 s instead of 0.41 s
 (nearest) or 0.08 s instead of 0.73 s (linear); with torch's 24 threads the inverse nearest took 22 s. End to end on the
 GPU, SynthSeg runs in 11.2 s instead of 12.8 s, SynthSeg_v1 in 8.0 s instead of 9.3 s and SynthSR in 4.3 s instead of
-5.1 s.
+5.1 s. On such a volume the stage now holds about 2.3 volumes in memory beside its input instead of 1, as it does on an
+axial one: less than the plan counts for it.
 
 ## v1.9.1 (2026-12-17)
 
