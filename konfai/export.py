@@ -963,10 +963,11 @@ def export_prediction(
             f"patch_size {asked} frees some axes and fixes others; the export fixes every axis, or frees them all.",
             "Set every axis of patch_size, or every axis to 0.",
         )
-    size = asked if patch_size else [0] * len(asked) if whole else [side for side in asked if side > 1] or asked
+    size = [0] * len(asked) if whole else [side for side in asked if side > 1] or asked
     raw_overlap = _clean(patch.get("overlap"))
     if isinstance(raw_overlap, list) and len(raw_overlap) == len(declared) != len(size):
-        raw_overlap = [value for value, side in zip(raw_overlap, declared, strict=True) if side > 1]
+        sides = asked if len(asked) == len(declared) else declared
+        raw_overlap = [value for value, side in zip(raw_overlap, sides, strict=True) if side > 1]
     if isinstance(raw_overlap, bool) or (isinstance(raw_overlap, int) and raw_overlap < 0):
         raw_overlap = None
     placement = _clean(patch.get("placement")) or "pad"
@@ -1012,7 +1013,7 @@ def export_prediction(
         }
         graphs = list(_clean(model_section.get("graphs")) or [])
         classes = _declared_classes(model_section["classpath"], section)
-        rank = len(declared) or len(size)
+        rank = len(declared) or len(asked)
         if not graphs:
             path, manifest = export_to_onnx(
                 model,

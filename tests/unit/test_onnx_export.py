@@ -1419,6 +1419,12 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
         export.export_prediction(tmp_path / "Prediction.yml", tmp_path)
     export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[64] * len(patch_size))
     assert tuple(seen["examples"][0].shape) == (1, 2, *[64] * len(patch_size))
+    # An override's axis of 1 is the slice of a 2.5-D patch, as the config's is, and its overlap leaves with it.
+    config["Predictor"]["Dataset"]["Patch"]["patch_size"] = [32] * len(patch_size)
+    (tmp_path / "Prediction.yml").write_text(json.dumps(config))
+    export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[1, *[64] * (len(patch_size) - 1)])
+    assert tuple(seen["examples"][0].shape) == (1, 2, *[64] * (len(patch_size) - 1))
+    assert len(seen["patch_overlap"]) == len(patch_size) - 1
     seen.clear()
     seen.update(window)
     slices = get_patch_slices_from_shape(patch_size, [1000] * len(patch_size), overlap)
