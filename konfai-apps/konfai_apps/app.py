@@ -2666,7 +2666,7 @@ def volumes(folder: Path) -> dict[str, Path]:
 
     def walk(path: Path) -> None:
         if path.is_dir() and KonfAIApp._directory_volume_suffix(path) is None:
-            for child in sorted(path.iterdir()):
+            for child in sorted(path.iterdir(), key=lambda entry: entry.name):
                 walk(child)
         elif path.is_dir() or KonfAIApp._match_supported(path):
             found[path.relative_to(folder).as_posix()] = path
