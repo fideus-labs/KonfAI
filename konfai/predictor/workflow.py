@@ -65,17 +65,13 @@ from konfai.utils.utils import concretize_patch_size, get_module, module_attribu
 RESAMPLE_FLOOR_VOXELS = 32**3
 #: The blocks taken in the order they are written: a chain's stages, a case's copies, the model's inputs.
 _ORDERED_BLOCKS = ("transforms", "augmentations", "groups_src", "groups_dest")
-#: What this version writes that 1.9.1 did not, with its default: absent from a cohort's record, it changed nothing.
-_ADDED_DEFAULTS = {
-    "exact_format": False,
-    "percentiles": None,
-    "min_size": 0,
-    "bins": 128,
-    "midpoint": False,
-    "scale": None,
-    "tolerance": 0.0,
-    "antialias_sigma": 0.0,
-    "antialias_border": "mirror",
+#: What each block gained since 1.9.1, with its default: absent from a cohort's record, it changed nothing.
+_ADDED_DEFAULTS: dict[str, dict[str, Any]] = {
+    "OutputDataset": {"exact_format": False},
+    "Normalize": {"percentiles": None},
+    "KeepLargestComponent": {"min_size": 0},
+    "Otsu": {"bins": 128, "midpoint": False},
+    "Resample": {"scale": None, "tolerance": 0.0, "antialias_sigma": 0.0, "antialias_border": "mirror"},
 }
 
 
@@ -87,11 +83,13 @@ def _recipe_changes(was: Any, now: Any, path: str = "") -> Iterator[str]:
         if [was] != [now]:  # in a list, a NaN equals itself
             yield f"'{path}' is {now!r}, was {was!r}"
         return
+    # the class of the block: `Clip`, `konfai.data.transform:Clip` or `Clip#2`
+    added = _ADDED_DEFAULTS.get(path.rpartition(".")[2].rpartition(":")[2].partition("#")[0], {})
     for key in {**was, **now}:
         where = f"{path}.{key}" if path else str(key)
         if key in was and key in now:
             yield from _recipe_changes(was[key], now[key], where)
-        elif key in was or key not in _ADDED_DEFAULTS or str(now[key]) != str(_ADDED_DEFAULTS[key]):
+        elif key in was or key not in added or str(now[key]) != str(added[key]):
             yield f"'{where}' is {'new' if key in now else 'gone'}"
     named = "Model." in path and all(isinstance(entry, dict) for entry in now.values())
     if (named or path.endswith(_ORDERED_BLOCKS)) and was.keys() == now.keys() and list(was) != list(now):

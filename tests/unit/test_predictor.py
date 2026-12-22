@@ -424,6 +424,14 @@ def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, s
         ("Resample: {shape: None}", "Resample: {shape: None, scale: None, tolerance: 0.0, antialias_sigma: 0.0}", []),
         ("Normalize: {}", "Normalize: {percentiles: None}", []),
         ("Otsu: {}", "Otsu: {bins: 128, midpoint: false}", []),
+        ("Otsu#2: {}", "Otsu#2: {bins: 128}", []),
+        ("konfai.data.transform:Otsu: {}", "konfai.data.transform:Otsu: {bins: 128}", []),
+        # A group named as one of them is the user's own.
+        (
+            "TransformPoints: {transforms: {A: false}}",
+            "TransformPoints: {transforms: {A: false, midpoint: false}}",
+            ["'TransformPoints.transforms.midpoint' is new"],
+        ),
         ("Normalize: {}", "Normalize: {percentiles: [1, 99]}", ["'Normalize.percentiles' is new"]),
         ("exact_format: false", "exact_format: true", ["'exact_format' is True, was False"]),
         ("Fill: {value: .nan}", "Fill: {value: .nan}", []),
