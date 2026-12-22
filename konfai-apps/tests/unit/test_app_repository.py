@@ -1258,7 +1258,7 @@ def test_install_requirements_protects_against_non_canonical_spellings(
 def test_install_requirements_refuses_a_dependency_that_would_replace_torch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # itk-impact pins torch==2.12.* for its C++ ABI: resolving it next to another torch made pip swap
+    # itk-impact pins torch==2.14.* for its C++ ABI: resolving it next to another torch made pip swap
     # the torch the process had already imported. A real pip run, offline, on a local wheel that pins
     # torch the same way: the constraint on the installed torch turns the swap into a refusal naming it.
     import importlib.metadata

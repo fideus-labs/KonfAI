@@ -89,6 +89,7 @@ exited 0 and wrote no volume. An ensemble whose runs wrote nothing it can read i
 DICOM input by an app whose output folder is named `Dataset`, as the inputs' is: the output took the input's form.
 Without a format asked for, it still does. In a `Prediction.yml`, `exact_format: true` beside `dataset_filename` keeps
 the format
+- **impact-reg**: `Elastix#impact_static` runs to its end; it stopped at the third level of its B-spline
 - **impact-reg**: `register --output-format h5`, or a `--set` of `dataset_filename` that names it, is refused before it
 runs; it registered, then failed, or with `--fields-only` wrote the field outside its case's folder
 - **apps**: an ensemble with `--output-format omezarr -uncertainty` no longer fails when the app writes its stack in

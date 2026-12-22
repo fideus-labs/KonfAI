@@ -1777,7 +1777,7 @@ class LocalAppRepository(AppRepositoryInfo):
         are a no-op. Core packages (torch, konfai, …) are never installed or altered: a line naming
         one is skipped, and pip is given a constraints file pinning each installed one at its
         version, so a requirement whose own dependencies would move it (itk-impact pins
-        ``torch==2.12.*`` for its C++ ABI) fails with the conflict named instead of replacing the
+        ``torch==2.14.*`` for its C++ ABI) fails with the conflict named instead of replacing the
         torch the process already imported. Other transitive dependencies are not policed. Lines
         that are not PEP 508 requirements (``-r``, ``--extra-index-url``, ``git+https``…) are skipped.
         """

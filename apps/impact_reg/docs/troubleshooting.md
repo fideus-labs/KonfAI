@@ -31,7 +31,7 @@ Tested on Linux x86_64. The Windows and macOS columns follow the binaries and wh
 tested.
 
 The ConvexAdam presets need `torch` 2.14 (`itk-impact` is built against it). Install it alongside:
-`pip install impact-reg-konfai "torch==2.14.*"`, adding `--index-url https://download.pytorch.org/whl/cu130` (or `cu126`)
+`pip install impact-reg-konfai "torch==2.14.*"`, adding `--extra-index-url https://download.pytorch.org/whl/cu130` (or `cu126`)
 for a specific CUDA build.
 
 ## Devices
