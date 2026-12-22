@@ -76,7 +76,8 @@ Segmentation, Synthesis and Registration recipes, and
 - **Reading a config rewrites it on disk.** A run materialises resolved defaults back into the
   YAML (`None` becomes the literal `"None"`) once its workflow is built; a run whose build fails
   leaves the file as written (`--init` writes what resolved). Expect a post-run git diff; keep
-  configs under version control. There is no read-only path. (Details:
+  configs under version control. To check a config without running or writing it, use `--check` (needs
+  `konfai[check]`). (Details:
   [references/workspace-and-runtime.md](references/workspace-and-runtime.md).)
 - **`train_name` is the join key.** `Prediction.yml` and `Evaluation.yml` must use the *same*
   `train_name` as the training run whose checkpoints/predictions they consume: the most common
@@ -124,4 +125,4 @@ see `docs/source/usage/python-api.md` when a script or notebook fits better than
 The authoritative user-facing catalogue lives in `docs/source/config_guide/` (`training.md`,
 `prediction.md`, `evaluation.md`, `transform.md`) and `docs/source/reference/cli.md`, and
 `docs/source/reference/glossary.md` defines the words with two meanings (group, fold, worker,
-workspace, bundle); `AGENTS.md` is the source of truth for framework internals and conventions.
+workspace, bundle); `AGENTS.md` and `.claude/rules/` hold the framework's constraints and conventions.
