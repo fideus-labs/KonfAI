@@ -64,6 +64,7 @@ from konfai.utils.dataset import (
     staged_entry,
     transfer_entry,
 )
+from konfai.utils.dataset.backend import backend_for
 from konfai.utils.errors import EXIT_OUT_OF_MEMORY, EvaluatorError, KonfAIError
 from konfai.utils.ITK import field_reach
 from konfai.utils.runtime import apply_cpu_thread_budget
@@ -1416,18 +1417,20 @@ class ImpactRegKonfAIApp:
         self._moved_format = None
         # The form each output is asked in (None: every output), for a field this layer writes itself (sampled).
         self._forms: dict[str | None, tuple[str, str]] = {}
+        # Each case's outputs are files of its own: not one store of every case (h5, memory).
+        formats = [form for form in SUPPORTED_FORMATS if not backend_for(form).single_store]
         for spec in output_format or []:
             name, assigned, file_format = spec.rpartition("=")
+            if split_format_level(file_format)[0] not in formats:
+                raise KonfAIError(
+                    "ImpactReg",
+                    f"--output-format {spec}: '{file_format}' is not a format register writes."
+                    f"{did_you_mean(file_format, formats)}",
+                    f"The formats: {', '.join(formats)}.",
+                )
             if name != "Moved":
                 self._forms[name if assigned else None] = _asked_form(split_format_level(file_format)[0])
             if not assigned or name == "Moved":  # the moved image is derived here: its format is set here
-                if split_format_level(file_format)[0] not in SUPPORTED_FORMATS:
-                    raise KonfAIError(
-                        "ImpactReg",
-                        f"--output-format {spec}: '{file_format}' is not a format KonfAI writes."
-                        f"{did_you_mean(file_format, SUPPORTED_FORMATS)}",
-                        f"The formats: {', '.join(SUPPORTED_FORMATS)}.",
-                    )
                 self._moved_format = format_token(f".{file_format}")  # one token per form: zarr is omezarr
             if name != "Moved":  # a bare FORMAT is every output's, the engine's transform included
                 self._run_args += ["--output-format", spec]

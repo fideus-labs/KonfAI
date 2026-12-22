@@ -242,8 +242,12 @@ def test_output_format_sets_the_moved_image_s_form_and_leaves_the_engine_its_own
 
     assert (out / "P000" / "Moved.nii.gz").is_file() and not (out / "P000" / "Moved.mha").exists()
     assert app._run_args == ["--output-format", "DVF=nii.gz"]
-    with pytest.raises(KonfAIError, match="not a format KonfAI writes"):
+    with pytest.raises(KonfAIError, match="not a format register writes"):
         app.register(["FireANTs"], [fixed], [moving], output=tmp_path / "Other", output_format=["Moved=bogus"])
+    app._infer_preset = lambda *_, **__: pytest.fail("registered first")  # type: ignore[method-assign]
+    for spec in ("h5", "DVF=h5", "Moved=h5", "memory"):  # one store of every case: no file of the case's own
+        with pytest.raises(KonfAIError, match="not a format register writes"):
+            app.register(["FireANTs"], [fixed], [moving], output=tmp_path / "Other", output_format=[spec])
 
 
 def test_register_multi_preset_averages_and_warps_once(tmp_path: Path) -> None:
