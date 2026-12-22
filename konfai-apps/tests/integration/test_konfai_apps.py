@@ -47,6 +47,12 @@ WORKFLOW_ASSETS_DIR = REPO_ROOT / "tests" / "assets" / "Workflows"
 SimpleITK = pytest.importorskip("SimpleITK")
 
 
+@pytest.fixture(autouse=True)
+def _own_tiny_synth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app imports its own ``TinySynth``, not the one a core test left loaded in the same process."""
+    monkeypatch.delitem(sys.modules, "TinySynth", raising=False)
+
+
 def run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     pythonpath = env.get("PYTHONPATH")
