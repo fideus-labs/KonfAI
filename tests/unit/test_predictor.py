@@ -426,6 +426,12 @@ def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, s
         ("Otsu: {}", "Otsu: {bins: 128, midpoint: false}", []),
         ("Otsu#2: {}", "Otsu#2: {bins: 128}", []),
         ("konfai.data.transform:Otsu: {}", "konfai.data.transform:Otsu: {bins: 128}", []),
+        ("konfai:data:transform:labels:Otsu: {}", "konfai:data:transform:labels:Otsu: {bins: 128}", []),
+        # The user's own class of that name has its own defaults.
+        ("konfai_own:Otsu: {}", "konfai_own:Otsu: {bins: 128}", ["'konfai_own:Otsu.bins' is new"]),
+        ("konfai: {t: {Own:Otsu: {}}}", "konfai: {t: {Own:Otsu: {bins: 128}}}", ["'konfai.t.Own:Otsu.bins' is new"]),
+        ("Own:Otsu: {}", "Own:Otsu: {bins: 128}", ["'Own:Otsu.bins' is new"]),
+        ("own.stages:Otsu: {}", "own.stages:Otsu: {bins: 128}", ["'own.stages:Otsu.bins' is new"]),
         # A group named as one of them is the user's own.
         (
             "TransformPoints: {transforms: {A: false}}",

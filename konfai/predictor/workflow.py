@@ -24,6 +24,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import zipfile
 from collections.abc import Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
@@ -83,8 +84,9 @@ def _recipe_changes(was: Any, now: Any, path: str = "") -> Iterator[str]:
         if [was] != [now]:  # in a list, a NaN equals itself
             yield f"'{path}' is {now!r}, was {was!r}"
         return
-    # the class of the block: `Clip`, `konfai.data.transform:Clip` or `Clip#2`
-    added = _ADDED_DEFAULTS.get(path.rpartition(".")[2].rpartition(":")[2].partition("#")[0], {})
+    # KonfAI's own class only: `Clip`, `konfai.data.transform:Clip` or `Clip#2`, never the `Clip` of another module
+    own = re.search(r"(?:^|\.)(?:konfai[.:]data[.:]transform(?:[.:]\w+)*:)?(\w+)(?:#\d+)?$", path)
+    added = _ADDED_DEFAULTS.get(own[1], {}) if own else {}
     for key in {**was, **now}:
         where = f"{path}.{key}" if path else str(key)
         if key in was and key in now:
