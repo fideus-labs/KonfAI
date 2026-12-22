@@ -1562,7 +1562,9 @@ def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the
                 "train_name": "GRAPHS",
             }
         }
-        (tmp_path / "Prediction.yml").write_text(yaml.safe_dump(config))
+        # The dataset's block in a file of its own, which the config includes.
+        (tmp_path / "Dataset.yml").write_text(yaml.safe_dump(config["Predictor"].pop("Dataset")))
+        (tmp_path / "Prediction.yml").write_text(yaml.safe_dump(config) + "  Dataset: !include Dataset.yml\n")
         path, manifest = export_prediction("Prediction.yml", tmp_path / "out", api._live_checkpoint(model, tmp_path))
 
     assert path == tmp_path / "out" / "manifest.json" and json.loads(path.read_text()) == manifest
@@ -1574,7 +1576,13 @@ def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the
     session = ort.InferenceSession(graph.SerializeToString(), providers=["CPUExecutionProvider"])
     feed = {session.get_inputs()[0].name: x}
     np.testing.assert_allclose(session.run(None, feed)[0], model(torch.from_numpy(x)).detach().numpy(), atol=1e-5)
-    assert sorted(file.name for file in tmp_path.iterdir()) == ["Prediction.yml", "Raw", "live_model.pt", "out"]
+    assert sorted(file.name for file in tmp_path.iterdir()) == [
+        "Dataset.yml",
+        "Prediction.yml",
+        "Raw",
+        "live_model.pt",
+        "out",
+    ]
 
 
 def test_every_weight_stays_an_initializer_named_after_its_parameter(tmp_path):

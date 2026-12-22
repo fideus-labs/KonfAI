@@ -928,17 +928,17 @@ def export_prediction(
     instead, as its forward calls them on the dataset's first case, which KonfAI predicts here
     (:func:`export_graphs`), and the manifest's ``forward.graphs`` names them; the path returned is then the
     manifest's. The caller's file is never written."""
-    from ruamel.yaml import YAML
-
     from konfai.data.patching.blend import blend_overlap
     from konfai.network.network import ModelLoader
+    from konfai.utils.config import _inline, _load_tree
     from konfai.utils.runtime import safe_torch_load
     from konfai.utils.utils import resolve_overlap
 
     config_path = Path(prediction_file).resolve()
     if not config_path.is_file():
         raise ConfigError(f"The prediction config '{config_path}' does not exist.")
-    tree = YAML(typ="safe").load(config_path.read_text(encoding="utf-8")) or {}
+    tree = _load_tree(config_path)
+    _inline(tree)  # a prediction of the first case writes the tree elsewhere, where an include would not resolve
     section = tree.get(root) or {}
     model_section: dict[str, Any] = section["Model"] if isinstance(section.get("Model"), dict) else {}
     if not model_section.get("classpath"):
