@@ -706,6 +706,8 @@ def _apply_overrides(
         if declared is not None:
             _check_value(value, declared, key_path)
         node[leaf] = value
+        if leaf == "dataset_filename":  # an output's: the format the user names, whatever the inputs' own
+            node["exact_format"] = True
 
 
 def run_overrides(config: Any, output_formats: list[str] | None = None, seed: int | None = None) -> list[str]:

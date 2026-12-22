@@ -139,7 +139,8 @@ The key is the model output to save ({doc}`../reference/components/models`).
 | --- | --- |
 | `name_class` | The writer class (`OutputDataset`). |
 | `group` | The name of the written group. |
-| `dataset_filename` | Where to write, and in which format. |
+| `dataset_filename` | Where to write, and in which format. An output named as the inputs' folder (`./Dataset`) is written as a store when they are stores (OME-Zarr, DICOM). |
+| `exact_format` | `false` by default. `true`: the output keeps the format `dataset_filename` names, whatever the inputs'. `konfai-apps --output-format` sets it. |
 | `same_as_group` | `source:destination` groups whose geometry the output takes. |
 | `before_reduction_transforms` | Transforms applied to each copy before the copies are merged. |
 | `reduction` | How the test-time augmentation copies are merged (`Mean`, `Vote` for labels, …). |

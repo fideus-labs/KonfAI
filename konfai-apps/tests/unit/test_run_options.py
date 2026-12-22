@@ -96,9 +96,8 @@ def test_a_format_or_an_output_the_app_cannot_write_is_refused(spec: str, messag
 def test_they_resolve_as_any_other_set_does() -> None:
     config = _config()
     apply_overrides(config, run_overrides(config, ["omezarr"], seed=5), lambda config: None)
-    assert config["Predictor"]["outputs_dataset"]["DisplacementField"]["OutputDataset"]["dataset_filename"] == (
-        "Transform:omezarr"
-    )
+    output = config["Predictor"]["outputs_dataset"]["DisplacementField"]["OutputDataset"]
+    assert output["dataset_filename"] == "Transform:omezarr" and output["exact_format"] is True
     assert config["Predictor"]["manual_seed"] == 5
 
 

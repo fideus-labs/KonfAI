@@ -393,9 +393,11 @@ class OutputDataset(Dataset, NeedDevice):
         attributes: list[str] | None = None,
         state: bool = False,
         box_fill: float | None = None,
+        exact_format: bool = False,
     ) -> None:
         filename, _, file_format = split_path_spec(dataset_filename)
-        super().__init__(filename, file_format)
+        # Not rebased yet: an output named as the inputs' folder (``./Dataset``) takes the store form they have.
+        super().__init__(filename, file_format, detect=not exact_format)
         # ``Dataset.__init__`` does not forward ``super().__init__()``: initialise ``NeedDevice`` here.
         NeedDevice.__init__(self)
         self.group = group
@@ -1912,6 +1914,7 @@ class OutputLayerDataset(OutputDataset):
         reduction: str = "Mean",
         attributes: list[str] | None = None,
         state: bool = False,
+        exact_format: bool = False,
     ) -> None:
         super().__init__(
             dataset_filename=dataset_filename,
@@ -1923,6 +1926,7 @@ class OutputLayerDataset(OutputDataset):
             reduction=reduction,
             attributes=attributes,
             state=state,
+            exact_format=exact_format,
         )
         self._streaming_enabled = False
 

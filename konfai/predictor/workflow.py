@@ -65,6 +65,13 @@ from konfai.utils.utils import concretize_patch_size, get_module, module_attribu
 RESAMPLE_FLOOR_VOXELS = 32**3
 
 
+def _recipe(tree: Any) -> Any:
+    """``tree`` without the ``exact_format: false`` a version before 1.9.2 did not write: its cohorts still resume."""
+    if not isinstance(tree, dict):
+        return tree
+    return {key: _recipe(value) for key, value in tree.items() if key != "exact_format" or value}
+
+
 @config()
 class Predictor(vram.VramAutoPatchMixin, DistributedObject):
     """
@@ -260,7 +267,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         if self._done_case_indices and not (
             archived.exists()
             and weights.exists()
-            and _record_tree(archived, base)[0] == _record_tree(config_file(), base)[0]
+            and _recipe(_record_tree(archived, base)[0]) == _recipe(_record_tree(config_file(), base)[0])
             and json.loads(weights.read_text()) == identity
         ):
             raise PredictorError(

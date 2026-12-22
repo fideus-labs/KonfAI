@@ -369,6 +369,33 @@ def test_a_rerun_with_the_same_checkpoint_still_resumes(tmp_path: Path, monkeypa
         np.testing.assert_array_equal(_predicted(tmp_path, _CASES[1]), expected)
 
 
+def test_a_cohort_begun_by_an_earlier_version_resumes(tmp_path: Path, monkeypatch) -> None:
+    """A version before 1.9.2 archived its config without ``exact_format``: the default this one adds is no change."""
+    from konfai import api
+
+    config, model = _tiny_synthesis(tmp_path, monkeypatch), _tiny_checkpoint(tmp_path / "a.pt", 1.0)
+    run = tmp_path / "Predictions" / "RERUN"
+
+    def predict(tree: dict) -> None:
+        api.predict(model, tree, cpu=1, quiet=True, predictions_dir=tmp_path / "Predictions")
+
+    def begun_by_1_9_1() -> None:
+        archived = (run / "Prediction.yml").read_text(encoding="utf-8").splitlines(keepends=True)
+        assert sum("exact_format" in line for line in archived) == 1
+        (run / "Prediction.yml").write_text("".join(line for line in archived if "exact_format" not in line))
+        (run / "Dataset" / _CASES[1] / "sCT.mha").unlink()
+
+    predict(config)
+    begun_by_1_9_1()
+    predict(config)
+    assert (run / "Dataset" / _CASES[1] / "sCT.mha").is_file()
+
+    begun_by_1_9_1()
+    config["Predictor"]["outputs_dataset"]["Head:Tanh"]["OutputDataset"]["exact_format"] = True
+    with pytest.raises(PredictorError, match="another"):
+        predict(config)
+
+
 class _ArgmaxHead(ModuleArgsDict):
     def __init__(self) -> None:
         super().__init__()
