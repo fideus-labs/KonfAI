@@ -250,6 +250,20 @@ def test_output_format_sets_the_moved_image_s_form_and_leaves_the_engine_its_own
             app.register(["FireANTs"], [fixed], [moving], output=tmp_path / "Other", output_format=[spec])
 
 
+def test_a_set_of_an_outputs_file_takes_the_formats_output_format_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--set …dataset_filename=NAME:h5`` is ``--output-format h5`` spelled otherwise: refused before the run too."""
+    output = {"dataset_filename": "T:itktransform"}
+    monkeypatch.setattr(
+        reg, "_preset_config", lambda _: {"Predictor": {"outputs_dataset": {"Head:T": {"OutputDataset": {**output}}}}}
+    )
+    name = "Predictor.outputs_dataset.Head:T.OutputDataset.dataset_filename"
+    for kept in ("T", "T:mha", " 'T:nii.gz' ", "T:omezarr@1", "T:mha.gz", "T:itktransform"):
+        assert reg._preset_overrides(["A"], [f"{name}={kept}"]) == {"A": [f"{name}={kept}"]}
+    for one_store in (f"{name}=T:h5", f"{name.rpartition('.')[0]}={{dataset_filename: 'T:h5'}}"):
+        with pytest.raises(KonfAIError, match="'h5' is not a format register writes"):
+            reg._preset_overrides(["A"], [one_store])
+
+
 def test_register_multi_preset_averages_and_warps_once(tmp_path: Path) -> None:
     moving = tmp_path / "moving.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.arange(8**3, dtype=np.float32).reshape(8, 8, 8)), str(moving))

@@ -349,6 +349,20 @@ def _check_share(preset: str, config: dict, share: list[str]) -> None:
             f" a NAME from Predictor. is a path from the config root, and --set {preset}:NAME=VALUE sets it"
             " for this preset alone.",
         ) from None
+    if any("dataset_filename" in entry for entry in share) and (asked := _config_output_form(preset, share)):
+        _check_format(f"{preset}: --set ...dataset_filename", asked[1])
+
+
+def _check_format(option: str, file_format: str) -> None:
+    """Refuse the format ``option`` asks for where it is not one file per case: h5 and memory keep every case in one
+    store."""
+    formats = [form for form in SUPPORTED_FORMATS if not backend_for(form).single_store]
+    if split_format_level(file_format)[0] not in formats:
+        raise KonfAIError(
+            "ImpactReg",
+            f"{option}: '{file_format}' is not a format register writes.{did_you_mean(file_format, formats)}",
+            f"The formats: {', '.join(formats)}.",
+        )
 
 
 def _engine_module(preset: str, engine: str) -> ModuleType:
@@ -1417,17 +1431,9 @@ class ImpactRegKonfAIApp:
         self._moved_format = None
         # The form each output is asked in (None: every output), for a field this layer writes itself (sampled).
         self._forms: dict[str | None, tuple[str, str]] = {}
-        # Each case's outputs are files of its own: not one store of every case (h5, memory).
-        formats = [form for form in SUPPORTED_FORMATS if not backend_for(form).single_store]
         for spec in output_format or []:
             name, assigned, file_format = spec.rpartition("=")
-            if split_format_level(file_format)[0] not in formats:
-                raise KonfAIError(
-                    "ImpactReg",
-                    f"--output-format {spec}: '{file_format}' is not a format register writes."
-                    f"{did_you_mean(file_format, formats)}",
-                    f"The formats: {', '.join(formats)}.",
-                )
+            _check_format(f"--output-format {spec}", file_format)
             if name != "Moved":
                 self._forms[name if assigned else None] = _asked_form(split_format_level(file_format)[0])
             if not assigned or name == "Moved":  # the moved image is derived here: its format is set here
