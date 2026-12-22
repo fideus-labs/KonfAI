@@ -73,6 +73,9 @@ axis alone
 - **schema**: resolve default markers in declared_defaults
 - **export**: end the graph on the outputs the config writes
 - **export**: check the patch size the override leaves
+- **predictor**: a prediction whose chain was reordered between two runs no longer resumes: it kept the cases written and
+predicted the others with the new order, without a word. The order of the stages, of the augmentations and of the input
+groups counts, a stage's parameters have none, and the refusal says what differs
 - **apps**: `--output-format h5` on an ensemble writes one `<output folder>.h5` of every case (`Output/Dataset.h5`); it
 exited 0 and wrote no volume. An ensemble whose runs wrote nothing it can read is refused, and so is
 `--output-format memory`, which leaves nothing on disk
@@ -80,8 +83,8 @@ exited 0 and wrote no volume. An ensemble whose runs wrote nothing it can read i
 DICOM input by an app whose output folder is named `Dataset`, as the inputs' is: the output took the input's form.
 Without a format asked for, it still does. In a `Prediction.yml`, `exact_format: true` beside `dataset_filename` keeps
 the format
-- **impact-reg**: `register --output-format h5` is refused before it runs; it registered, then failed, or with
-`--fields-only` wrote the field outside its case's folder
+- **impact-reg**: `register --output-format h5`, or a `--set` of `dataset_filename` that names it, is refused before it
+runs; it registered, then failed, or with `--fields-only` wrote the field outside its case's folder
 - **apps**: an ensemble with `--output-format omezarr -uncertainty` no longer fails when the app writes its stack in
 another format, and a session writes each output in its own format beside an OME-Zarr store
 - **apps**: a session's `write` names the file of an output in a compressed format (`mha.gz`, `nrrd.gz`) or spelled
