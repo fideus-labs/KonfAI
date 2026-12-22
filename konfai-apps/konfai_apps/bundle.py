@@ -434,13 +434,14 @@ def _finish_update(spec: dict[str, Any]) -> None:
 
 def _run_by_konfai_edge(config: Path) -> bool:
     """Whether ``config`` is one KonfAI Edge runs: a file, a Predictor's or an Evaluator's, told by its root."""
-    import yaml
+    from konfai.utils.config import _load_tree
+    from konfai.utils.errors import ConfigError
 
     if not config.is_file():
         return False
     try:
-        loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, yaml.YAMLError):  # no text, or no YAML: nothing KonfAI Edge reads
+        loaded = _load_tree(config)
+    except (UnicodeDecodeError, ConfigError):  # no text, or no YAML: nothing KonfAI Edge reads
         return False
     return isinstance(loaded, dict) and ("Predictor" in loaded or "Evaluator" in loaded)
 

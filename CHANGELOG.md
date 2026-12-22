@@ -91,6 +91,8 @@ another format, and a session writes each output in its own format beside an OME
 - **apps**: a session's `write` names the file of an output in a compressed format (`mha.gz`, `nrrd.gz`) or spelled
 `zarr`, not its folder
 - **apps**: `check_extension` no longer counts among the groups a class reads those of a volume the class refused
+- **apps**: `bundle --extension` checks the extension against a config that holds an `!include`; it left that config out of
+the check without a word
 - **apps**: a remote app reports its task (`get_task()`) and its patch size (`get_patch_size()`), as a local one does. A
 server before 1.9.2 sends no task, which still reads as none
 

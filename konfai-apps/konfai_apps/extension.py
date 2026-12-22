@@ -624,12 +624,12 @@ def check_extension(extension: str | Path, configs: Collection[str | Path]) -> l
     when it lacks a class, returns other values than the Python class, or states of a class that reads past the pixel
     another way of reading (whole, a neighbourhood), other groups or another dtype written than the Python class has.
     """
-    import yaml
     from konfai.data.augmentation import DataAugmentation
     from konfai.data.patching import Fold
     from konfai.data.reduction import Reduction
     from konfai.data.transform import Transform
     from konfai.metric.measure import Criterion
+    from konfai.utils.config import _load_tree
 
     checks = {
         Fold: _check_fold,
@@ -645,7 +645,7 @@ def check_extension(extension: str | Path, configs: Collection[str | Path]) -> l
     _Opened(extension)  # the module, whatever class the configs name
     checked: dict[tuple[str, str], None] = {}
     for config in configs:
-        loaded = yaml.safe_load(Path(config).read_text(encoding="utf-8"))
+        loaded = _load_tree(config)
         # The axes of the config's patch, which are the case's.
         root = next(iter(loaded or {}), "")
         patch = (

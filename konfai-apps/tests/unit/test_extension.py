@@ -4,6 +4,7 @@
 from pathlib import Path
 
 import pytest
+from konfai_apps.bundle import _run_by_konfai_edge
 from konfai_apps.errors import AppMetadataError
 from konfai_apps.extension import check_extension
 
@@ -69,6 +70,12 @@ def test_an_extension_is_compared_with_the_class_it_stands_for(tmp_path: Path, m
     config.write_text(chain % 2.0)
     assert check_extension(extension, [config]) == ["OwnScale:Scale"]
     config.write_text(chain % 3.0)
+    with pytest.raises(AppMetadataError, match="'OwnScale:Scale' does not transform a volume as the Python class does"):
+        check_extension(extension, [config])
+    # A chain another file holds is checked as one written in place, and its config is one the bundle has checked.
+    (tmp_path / "chain.yml").write_text("OwnScale:Scale: {scale: 3.0}\n")
+    config.write_text("Predictor:\n  Dataset:\n    transforms: !include chain.yml\n")
+    assert _run_by_konfai_edge(config)
     with pytest.raises(AppMetadataError, match="'OwnScale:Scale' does not transform a volume as the Python class does"):
         check_extension(extension, [config])
     # A class the extension lacks is refused.
