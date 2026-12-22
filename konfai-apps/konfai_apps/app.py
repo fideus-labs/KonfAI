@@ -52,7 +52,7 @@ from konfai.utils.dataset import (
     link_entry,
     symlink,
 )
-from konfai.utils.errors import CaseReadError, KonfAIError
+from konfai.utils.errors import CaseReadError, DatasetManagerError, KonfAIError
 from konfai.utils.runtime import MinimalLog, State, safe_torch_load, save_weights
 from konfai.utils.utils import (
     SUPPORTED_EXTENSIONS,
@@ -1700,7 +1700,6 @@ class KonfAIApp(AbstractKonfAIApp):
         stream = dataset.open_data_stream(group, name, shape, np.dtype(np.uint8), attributes, region_shape=region)
         if stream is None:
             from konfai.utils.budget import format_bytes
-            from konfai.utils.errors import DatasetManagerError
             from konfai.utils.vram import max_voxels
 
             voxels, budget = int(np.prod(shape)), max_voxels(None, 1, None)  # uint8: a byte a voxel
@@ -2674,7 +2673,11 @@ def volumes(folder: Path) -> dict[str, Path]:
     if folder.is_dir():
         walk(folder)
     # a detached header's pixel file (Analyze's .img, a MetaImage's .raw) is part of its entry, not a volume
-    pixels = {part for path in found.values() if path.is_file() for part in entry_files(path)[1:]}
+    pixels: set[Path] = set()
+    for path in found.values():
+        if path.is_file():
+            with suppress(DatasetManagerError):  # a header nothing reads, left by an earlier run: it names no pixels
+                pixels.update(entry_files(path)[1:])
     return {name: path for name, path in found.items() if path not in pixels}
 
 

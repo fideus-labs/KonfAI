@@ -1386,6 +1386,13 @@ def test_parse_needs_refuses_what_is_not_a_group_to_app_map(needs: object) -> No
         _parse_needs(needs)
 
 
+def test_an_unreadable_header_of_an_earlier_run_does_not_stop_the_listing_of_this_one_s(tmp_path: Path) -> None:
+    for path in ("P000/Seg.mha", "P999/Seg.mhd"):
+        (tmp_path / path).parent.mkdir()
+        (tmp_path / path).touch()
+    assert app_module.case_volumes(tmp_path, 1) == {"P000": [tmp_path / "P000" / "Seg.mha"]}
+
+
 def test_a_run_s_volumes_are_its_files_its_stores_whole_and_a_case_held_in_one_file(tmp_path: Path) -> None:
     files = (
         "Out/P000/Seg.mha",
