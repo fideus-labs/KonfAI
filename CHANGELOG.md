@@ -73,6 +73,21 @@ axis alone
 - **schema**: resolve default markers in declared_defaults
 - **export**: end the graph on the outputs the config writes
 - **export**: check the patch size the override leaves
+- **apps**: `--output-format h5` on an ensemble writes one `<output folder>.h5` of every case (`Output/Dataset.h5`); it
+exited 0 and wrote no volume. An ensemble whose runs wrote nothing it can read is refused, and so is
+`--output-format memory`, which leaves nothing on disk
+- **apps**: `--output-format nii.gz` (or any other format, or a `--set` of `dataset_filename`) is kept on an OME-Zarr or
+DICOM input by an app whose output folder is named `Dataset`, as the inputs' is: the output took the input's form.
+Without a format asked for, it still does. In a `Prediction.yml`, `exact_format: true` beside `dataset_filename` keeps
+the format
+- **impact-reg**: `register --output-format h5` is refused before it runs; it registered, then failed, or with
+`--fields-only` wrote the field outside its case's folder
+- **apps**: an ensemble with `--output-format omezarr -uncertainty` no longer fails when the app writes its stack in
+another format, and a session writes each output in its own format beside an OME-Zarr store
+- **apps**: a session's `write` names the file of an output in a compressed format (`mha.gz`, `nrrd.gz`) or spelled
+`zarr`, not its folder
+- **apps**: a remote app reports its task (`get_task()`) and its patch size (`get_patch_size()`), as a local one does. A
+server before 1.9.2 sends no task, which still reads as none
 
 ### ⚡ Performance
 
