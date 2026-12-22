@@ -772,6 +772,7 @@ def get_app_info(app_id: str):
         "display_name": app.get_display_name(),
         "description": app.get_description(),
         "short_description": app.get_short_description(),
+        "task": app.get_task(),
         "checkpoints_name": app.get_checkpoints_name(),
         "checkpoints_name_available": app.get_checkpoints_name_available(),
         "maximum_tta": app.get_maximum_tta(),

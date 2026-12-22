@@ -1938,6 +1938,12 @@ def test_remote_repository_reads_the_uncertainty_tabs(monkeypatch: pytest.Monkey
     assert _remote_repo_from_payload(monkeypatch, _remote_info_payload()).get_uncertainties_inputs() == {}
 
 
+@pytest.mark.parametrize("sent", [{"task": "registration"}, {"task": None}, {}])
+def test_remote_repository_relays_the_task(monkeypatch: pytest.MonkeyPatch, sent: dict) -> None:
+    """The task as the server sends it; None from an app that declares none, or from a server before 1.9.2."""
+    assert _remote_repo_from_payload(monkeypatch, _remote_info_payload(**sent)).get_task() == sent.get("task")
+
+
 def test_remote_repository_relays_the_server_reported_finetunable(monkeypatch: pytest.MonkeyPatch) -> None:
     # Remote fine-tune runs on the user's server, so the server (which resolves the actual bundle)
     # is the source of truth; the adapter must relay its answer, not hardcode False.

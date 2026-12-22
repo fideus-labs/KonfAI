@@ -2376,6 +2376,7 @@ class AppRepositoryInfoFromRemoteServer(AppRepositoryInfo):
             inputs_evaluations=inputs_evaluations,
             inputs_uncertainties=inputs_uncertainties,
             terminology=terminology,
+            task=data.get("task"),  # a server before 1.9.2 sends none
         )
 
     def has_capabilities(self) -> tuple[bool, bool, bool]:

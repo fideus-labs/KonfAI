@@ -796,7 +796,7 @@ def test_save_upload_groups_charges_extracted_directory_bytes(tmp_path: Path) ->
     assert exc.value.status_code == 413
 
 
-def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_app_info_reports_what_the_bundle_declares(monkeypatch: pytest.MonkeyPatch) -> None:
     # The server resolves the actual bundle, so it is the source of truth for remote clients:
     # the /repo_apps payload must carry the answer the remote adapter relays.
     class _FakeApp:
@@ -827,6 +827,9 @@ def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> No
         def get_patch_size(self) -> None:
             return None
 
+        def get_task(self) -> str:
+            return "registration"
+
         def has_capabilities(self) -> tuple[bool, bool, bool]:
             return (True, False, False)
 
@@ -852,7 +855,7 @@ def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(app_server, "get_app_repository_info", lambda *args, **kwargs: _FakeApp())
 
     result = app_server.get_app_info("demo/app")
-    assert result["finetunable"] is True
+    assert result["finetunable"] is True and result["task"] == "registration"
 
 
 def test_kill_job_cancels_a_job_still_waiting_for_a_gpu() -> None:
