@@ -18,7 +18,6 @@ html { -webkit-text-size-adjust: 100%; }
 }
 .inner .hero:not(.home) { padding: 1.2rem 0 0.6rem; }
 .inner .hero:not(.home) img { display: block; height: auto; max-width: 100%; }
-.inner .hero:not(.home) > img[src*="scout-logo"] { width: 300px; }
 .inner .hero:not(.home) h1 { font: var(--k-display-weight) clamp(2rem, 4.6vw, 3rem)/1.05 var(--display); letter-spacing: var(--k-display-tracking); margin: 0.4rem 0 0.9rem; color: var(--ink); }
 .inner .hero:not(.home) h1::before { /* the page's hue, a short rule above the title */
   content: ""; display: block; width: 44px; height: 3px; border-radius: 2px; margin: 0 0 18px; background: var(--k-hue);
