@@ -58,6 +58,8 @@ SlicerKonfAI and SlicerImpactReg import symbols of `konfai` and `konfai_apps`, r
 its JSON. Hugging Face bundles hold configs written against the public API. A rename breaks them in silence.
 `tests/unit/test_slicer_core_api_contract.py` and `konfai-apps/tests/test_slicer_*.py` pin most of the Slicer side, not
 all of it: search the Slicer checkouts before renaming any public symbol. A symbol used only by those tests is in use.
+`konfai-apps` and `apps/impact_reg` import private helpers of `konfai` too (`konfai.api`, `konfai.utils.config`,
+`konfai.utils.dataset`, `konfai.data.patching`, ...): search both before renaming one.
 
 ## 7c. Security boundaries
 

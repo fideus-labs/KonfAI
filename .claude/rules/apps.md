@@ -7,8 +7,6 @@ paths:
 
 # Apps, Slicer and Hugging Face bundles
 
-- `konfai-apps` and `apps/impact_reg` also import private helpers of `konfai` (from `konfai.api`,
-  `konfai.utils.config`, `konfai.utils.dataset`, `konfai.data.patching`, ...): search both before renaming one.
 - **Slicer.** Before changing a name, a parameter or an attribute of `konfai_apps.app_repository`, or any public symbol
   of `konfai`, search the SlicerKonfAI and SlicerImpactReg checkouts. The contract tests do not list every symbol they
   use (`MEMBERS_ATTRIBUTE` and `DISPLACEMENT_FIELD_ATTRIBUTE` are missing). Dropping
