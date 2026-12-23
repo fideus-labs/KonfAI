@@ -23,28 +23,18 @@ faster path that changes a voxel is a regression.
    demotes every case after the first big one to CPU; per-patch work that belongs per-case; a resident
    footprint that grows and pushes cases off the GPU-accumulate gate (which works *against* streaming).
 
-Reference bench data and harness notes live in `.audit-local/` (git-ignored) from prior campaigns.
-
 ## Release gate
 
-Versions are tag-derived (`setuptools_scm`, `^v(?P<version>.*)$`) for every package: **never hand-edit a
-version**. Pushing a `v*` tag runs `.github/workflows/publish.yml`: test (core+apps+mcp+studio) → build the
-9-package matrix (konfai, konfai-apps, konfai-mcp, konfai-studio and the 5 `apps/*` bundles) → publish via
-OIDC → build Docker once konfai is on PyPI. The `apps/*` bundles pin `konfai==` and `konfai-apps==`, and
-konfai-studio pins `konfai-mcp==`, all the same version, so the matrix releases in lockstep (AGENTS.md §6b).
+The procedure and its commands are in `docs/source/development.md` ("Cutting a release"). Before the tag:
 
-Before tagging:
-
-1. `pixi run check` green (lint + format-check + core + apps; the core tests include the wheel tests of step 4).
-2. Both sibling suites green: `pip install -e ./konfai-mcp && pixi run --environment dev python -m pytest konfai-mcp/tests`,
-   and the apps suite.
-3. `pixi run --environment dev typecheck` clean.
-4. **`pytest tests/unit/test_packaging.py -m slow`**: tests the *wheel* (a clean non-editable install),
-   which is what users receive, where the rest of the suite tests the source tree. It builds the konfai wheel
-   (or takes the one `KONFAI_WHEEL` names), checks it ships every `models/python` file and catalog `.yml` of
-   the tree and no sibling package, installs it in a fresh venv, and checks that `konfai` and
-   `konfai.models.python` import from there and `konfai --version` answers. This catches the PEP 420 /
-   `package-data` breakage an editable install hides; CI's build job runs it on the wheel it built.
-5. If you touched a public symbol, grep the SlicerKonfAI / SlicerImpactReg checkouts and confirm the contract
-   tests still pass (see SKILL.md → ecosystem compatibility).
-6. HF bundle staging: confirm the published bundles carry the checkpoints they reference before the tag.
+1. No pull request meant for this release is still open.
+2. `pixi run check` and `pixi run --environment dev typecheck` are green.
+3. The four sibling suites are green: `konfai-apps`, `konfai-mcp`, `konfai-studio`, `konfai-scout` (AGENTS.md §6).
+4. `pytest tests/unit/test_packaging.py -m slow` is green. It tests the wheel, which is what users get, where the rest of
+   the suite tests the source tree. `KONFAI_WHEEL=dist/` tests a wheel already built.
+5. `pixi run perf-check` is within its thresholds on a quiet machine, or the release notes name the regression
+   (`benchmarks/perf/README.md`).
+6. If a public symbol changed: the Slicer checkouts were searched, and the contract tests pass.
+7. `CHANGELOG.md` holds the section of this version, edited: the publish workflow fails without it.
+8. Every bundle repository on Hugging Face holds the checkpoints its configs name, and is tagged `vX.Y.Z` once they are
+   final: an app named without a version resolves to that tag.

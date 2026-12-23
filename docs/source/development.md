@@ -303,7 +303,7 @@ Everything older is summarised in the changelog's own closing section.
 ## Repository rules
 
 Read `AGENTS.md` at the repository root before making changes. It is the canonical source for branch and PR
-rules, Conventional Commits, forbidden commit branding, coding norms, checks, and project-specific pitfalls.
+rules, Conventional Commits, commit trailers, coding norms, checks, and project-specific pitfalls.
 
 ## Next steps
 

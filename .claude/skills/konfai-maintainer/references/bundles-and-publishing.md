@@ -29,45 +29,23 @@ konfai-apps bundle <name> --out ./bundles --app-json app.json \
 - Omit `--requirements` and a draft is derived from `Model.py` imports: review it; the app runtime
   pip-installs it by default (trust boundary, opt out with `KONFAI_APPS_INSTALL_REQUIREMENTS=0`).
 - `--onnx` also exports `model.onnx` + `manifest.json` (patch size / channels read from the config unless
-  overridden). From an MCP session, `package_app_from_session` / `export_app` do the equivalent.
+  overridden). From an MCP session, `package_app_from_session` does the equivalent.
 
 ## Validate before publishing
 
 - **Load the bundle's config on a COPY**: reading a config *mutates it in place*; validating the original
   rewrites the file you are about to ship.
 - Run the app end to end on a real input (`konfai-apps infer <local-bundle-dir>:<name> -i … -o …`) and open
-  the output: a green resolve is not proof (AGENTS.md §5b). For a multi-model ensemble, confirm the label
+  the output: a green resolve is not proof. For a multi-model ensemble, confirm the label
   merge is `MergeLabels`, not a cumulative `Sum` (the 1.4.0 regression).
 
-## Publish to HF (manual)
+## Publish
 
-There is no `konfai-apps` upload command. Push the assembled directory with `huggingface_hub`:
-
-```bash
-hf upload <repo_id> ./bundles/<name> <name> --repo-type model   # or HfApi().upload_folder(...)
-```
-
-The repo IDs are those in the README app table (e.g. the `VBoussot/*` family); a bundle records its own in
-`app.json`. After the push, `konfai-apps download <repo_id>:<name>` (or an `infer` that resolves it) fetches
-the new files: verify the round trip once.
+`konfai-apps publish <local app folder> <owner/name>` loads the folder as an app, then uploads it
+(`docs/source/usage/packaging-apps.md`). Fetch it back once with `konfai-apps download <repo_id>:<name>`. The repository
+IDs are in the README's app table.
 
 ## Keep the Slicer extensions working
 
-SlicerKonfAI (general apps) and SlicerImpactReg (registration) drive `konfai-apps` by CLI + JSON and import
-a **frozen public surface** from `konfai_apps.app_repository` (incl. `current_free_vram`,
-`get_app_repository_info`, `is_app_repo`, the `LocalAppRepository*` classes, `AppRepositoryError`, and the
-`get_parameters() -> {values, constraints}` primitive) plus the top-level `konfai/__init__` helpers.
-
-- The contract is locked by `konfai-apps/tests/test_slicer_*` and `tests/unit/test_slicer_core_api_contract.py`.
-  If you must change one of those symbols, **grep your local Slicer checkouts first** (repos linked from the
-  README ecosystem table): a dropped `current_free_vram` broke Slicer once (PR#33 → PR#35).
-- Publishing a new bundle does not require a Slicer code change; a Slicer *extension* change (new params
-  dialog, engine) needs a commit in its own repo **and a manual extension re-install** in 3D Slicer: that
-  last step is not automatable from here.
-
-## Checklist
-
-1. `bundle` assembled, `requirements.txt` reviewed.
-2. Config validated on a **copy**; app ran end to end on a real input; output opened; label-merge correct.
-3. `hf upload` pushed; `download`/`infer` round-trip verified against the Hub.
-4. If a Slicer symbol changed: grepped both Slicer checkouts, contract tests green, extension re-installed.
+The contract is in `.claude/rules/apps.md`. A new bundle needs no change in Slicer. A change of the extension is a commit
+in its own repository, and a manual reinstall in 3D Slicer.
