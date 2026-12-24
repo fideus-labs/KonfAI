@@ -361,6 +361,29 @@ def test_blended_reassembly_preserves_patch_dtype() -> None:
     torch.testing.assert_close(out[0], torch.ones(5, 14, 14, dtype=torch.float16), rtol=0, atol=1e-2)
 
 
+@pytest.mark.parametrize("placement", ["pad", "end"])
+@pytest.mark.parametrize("combine_cls", [Mean, Cosinus, Gaussian])
+def test_a_reassembled_output_carries_the_gradient_to_every_patch(combine_cls, placement) -> None:
+    """A network trained through a ``ModelPatch`` reads its loss on the reassembled output: the values are the
+    ones blended without a gradient, and the shares the patches receive back sum to one at every pixel."""
+    shape, patch, overlap = [10, 12], [6, 6], 2
+    slices = get_patch_slices_from_shape(patch, shape, overlap)
+    combine = combine_cls()
+    combine.set_patch_config(patch, overlap)
+    accumulators = [Accumulator(slices, patch, combine, batch=False, placement=placement) for _ in range(2)]
+    patches = _padded_patches(torch.rand(2, *shape), slices, patch)
+    for index, layer in enumerate(patches):
+        accumulators[0].add_layer(index, layer.clone())
+        accumulators[1].add_layer(index, layer.requires_grad_())
+
+    result = accumulators[1].assemble()
+    result.sum().backward()
+
+    torch.testing.assert_close(result.detach(), accumulators[0].assemble())
+    received = sum(float(cast(torch.Tensor, layer.grad).sum()) for layer in patches)
+    assert received == pytest.approx(2 * math.prod(shape), rel=1e-3)
+
+
 def test_gaussian_blend_in_fp16_has_no_nan_at_single_coverage_corners() -> None:
     # The 3-D Gaussian corner weight (~7e-10 for a 16^3 patch) underflows fp16, and the 1e-8 division
     # floor itself rounds to zero in fp16, so corner voxels covered by a single patch reassemble as

@@ -20,6 +20,7 @@
 
 import math
 from collections.abc import Callable, Iterator
+from functools import reduce
 from itertools import pairwise
 from typing import cast
 
@@ -270,8 +271,8 @@ class Accumulator:
                 view = [1] * data.ndim
                 view[self._n + dim] = -1
                 shares.append(share.view(view))
-        if not shares:
-            return data
+        if data.requires_grad or not shares:  # autograd takes no ``out=``, and each patch keeps its own product
+            return reduce(torch.mul, shares, data)
         if (
             self._weighted is None
             or self._weighted.shape != data.shape

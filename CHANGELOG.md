@@ -391,6 +391,8 @@ a text file (`.tfm`) is read whole, as ITK decodes it
 - **dataset**: `C:\out:omezarr@2` keeps its drive, and `./x:y:omezarr@2` its path `./x:y`
 - **trainer**: the validation a fine-tune runs before its first epoch puts the EMA copy in evaluation mode: its dropout
 drew, and its batch normalization read the batch and moved its statistics
+- **patching**: a model trained through a `ModelPatch` that blends its patches (`Mean`, `Cosinus`, `Gaussian`) goes
+backward through the reassembled output; torch refused the blend, which wrote each patch into a shared buffer
 - **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own
 stages add
 - **transform**: a copy resumes past the `Save` it already wrote, and a `Save` after an existing one is planned at that
