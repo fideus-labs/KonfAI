@@ -537,6 +537,12 @@ class OutputDataset(Dataset, NeedDevice):
             # Nothing inverts an output's stages (`_inverses` reads the input group's), so none may record an inverse
             # the input's own inverse would pop from the case's stack.
             for transform in transforms:
+                if isinstance(transform, Crop):
+                    raise PredictorError(
+                        f"{konfai_args}.{name}: 'Crop' finds its box as an input is planned, and crops no output.",
+                        "Crop the input group, with 'inverse: false' to write the output cropped, or crop the written"
+                        " output in a TRANSFORM run.",
+                    )
                 if isinstance(transform, TransformInverse):
                     transform.apply_inverse = False
             return transforms

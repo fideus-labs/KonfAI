@@ -475,6 +475,8 @@ was not known yet, and the box was found under the machine's memory
 one's. A `Crop` to a foreground, to another group or around a prompt is refused after a draw, which moves the copy
 - **prediction**: an output that undoes a `Crop`, a `Resample` or another stage of the grid, but not the next one
 (`inverse: false`), is refused by name: its header placed it elsewhere
+- **prediction**: a `Crop` in the `final_transforms` or another list of an output is refused by name: it cropped nothing,
+and the volume was written whole
 - **transform**: `Clip` takes a `uint16` or a `uint32` volume, and a bound its type cannot hold becomes the nearest
 value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. The volume keeps its type
 - **data**: when a `Save` sweep fails, the whole case is loaded in its place only within the memory budget, as TRANSFORM

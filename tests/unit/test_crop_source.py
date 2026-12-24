@@ -642,3 +642,11 @@ def test_an_output_that_undoes_a_crop_and_not_the_grid_stage_after_it_is_refused
 
     monkeypatch.setattr(api, "_config_copy", as_layer)
     assert _predict(refused).GetSize() == (10, 24, 14)  # a layer undoes nothing, so there is nothing to refuse
+
+
+def test_a_crop_of_an_output_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An output is not planned as an input is: the crop found no box, and the volume was written whole."""
+    monkeypatch.chdir(tmp_path)
+    _write_case(tmp_path / "Raw", "mha")
+    with pytest.raises(PredictorError, match="crops no output"):
+        _predict([], final=[Crop(shape=[6, 6, 6])])
