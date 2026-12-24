@@ -188,6 +188,17 @@ def test_voxelmorph_warps_in_two_and_three_dimensions(dim: int, rigid: bool) -> 
     assert moved.shape == (1, 1, *shape)
 
 
+def test_a_voxelmorph_training_starts_from_a_displacement_near_zero() -> None:
+    # The initialisation of the model (Network.load) draws every convolution at init_gain, and the head of the
+    # displacement field must stay near zero under it.
+    model = VoxelMorph(dim=2, shape=[32, 32])
+    model.load({}, init=True, ema=False)
+
+    head = model["Flow"]["Head"]
+    assert 0 < float(head.weight.detach().abs().max()) < 1e-4
+    assert not head.bias.any()
+
+
 def test_voxelmorph_rejects_a_shape_that_contradicts_dim() -> None:
     with pytest.raises(ConfigError, match="spatial dimensions"):
         VoxelMorph(dim=2, shape=[192, 192, 192])

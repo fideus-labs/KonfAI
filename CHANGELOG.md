@@ -201,6 +201,8 @@ says to how many pixels, with `--quiet` too. The result does not change.
 - **mcp**: the config review no longer warns (`specialized_components_require_review`) about a loss or a metric outside
 a list of eleven names.
 - **mcp**: the server no longer appends every tool call to `tool_calls.jsonl` in the workspaces root.
+- a `VoxelMorph` training starts from a displacement near zero, as its constructor stated. The initialization of the
+model redrew the head of the field at `init_gain` (0.02), so a run with the same seed ends on other weights.
 
 ### ✨ Features
 
