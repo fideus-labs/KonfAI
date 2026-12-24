@@ -256,8 +256,9 @@ def test_each_network_of_a_gan_reads_its_own_block(
     dims = {name.rsplit(".", 1)[-1]: network.dim for name, network in networks.items()}
     assert (dims[generator], dims[discriminator]) == (2, 1)
 
-    # Beside the two names, where both read them until 1.9.1: refused, saying where they go.
-    path = write_config(f"Trainer: {{Model: {{{block}: {{dim: 2}}}}}}\n")
+    # Beside the two names, where both read them until 1.9.1: refused, saying where they go, and so is one that an
+    # earlier KonfAI completed, whose blocks hold a value of their own.
+    path = write_config(f"Trainer: {{Model: {{{block}: {{dim: 2, {generator}: {{dim: 3}}}}}}}}\n")
     before = path.read_text(encoding="utf-8")
     with pytest.raises(ConfigError) as refused, strict_config("Trainer", refuse=False):
         ModelLoader(f"generation.{classpath}").get_model(train=True)

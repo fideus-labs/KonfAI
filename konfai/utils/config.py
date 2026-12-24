@@ -500,13 +500,13 @@ class _KeyLedger:
         return lines
 
     def misplaced(self, root: str) -> list[str]:
-        """One line per key under ROOT nothing read, while a block right under its level reads it and took its
-        default: the argument of a model written beside the network that takes it, for one."""
+        """One line per key under ROOT nothing read, while a block right under its level reads it: the argument of a
+        model written beside the network that takes it, for one."""
         lines = []
         for level in sorted(level for level in self.present if level[0] == root):
             blocks = sorted(block for block in self.consumed if block[:-1] == level)
             for key in sorted(self.present[level] - self.consumed[level]):
-                homes = [block for block in blocks if key in self.consumed[block] and key not in self.present[block]]
+                homes = [block for block in blocks if key in self.consumed[block]]
                 if homes:
                     paths = " and ".join(f"'{'.'.join(home)}.{key}'" for home in homes)
                     lines.append(f"'{'.'.join(level)}.{key}': move it to {paths}.")
@@ -599,7 +599,7 @@ def strict_config(root: str, refuse: bool = True) -> Iterator[None]:
         _ledgers.remove(ledger)
         unknown = ledger.unknown(root)
         # A misspelt key beside the key that took its default in its place, or a key one level above the block that
-        # reads it: the value written would be lost to the default, so the workflows that only warn about an unknown
+        # reads it: the value written would be lost, so the workflows that only warn about an unknown
         # key refuse this one.
         misspelt = ledger.misspellings(root) if completed and not refuse else []
         misplaced = ledger.misplaced(root) if completed and not refuse else []
@@ -617,8 +617,8 @@ def strict_config(root: str, refuse: bool = True) -> Iterator[None]:
         )
     if misplaced:
         raise ConfigError(
-            f"Key(s) at the wrong level of the {root} configuration: the block that reads each took its default,"
-            " so its value would be lost.",
+            f"Key(s) at the wrong level of the {root} configuration: the block that reads each does not see it there,"
+            " and its value would be lost.",
             *misplaced,
             "Move the key, or remove it.",
         )

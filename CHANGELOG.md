@@ -169,9 +169,8 @@ ignored, and the inspection ran on the default. Correct the name or remove the s
 
 #### A key one level above its block is refused
 
-A key that nothing reads, written one level above a block that reads it and took its default, stops TRAIN, PREDICTION
-and EVALUATION, with the path to move it to. It was a warning, and the run went on with the default. A misspelt key was
-already refused so.
+A key that nothing reads, written one level above a block that reads it, stops TRAIN, PREDICTION and EVALUATION, with
+the path to move it to. It was a warning, and the run went on without its value. A misspelt key was already refused so.
 
 #### Each network of a GAN reads its own block
 
