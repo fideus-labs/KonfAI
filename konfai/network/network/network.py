@@ -955,6 +955,13 @@ class Network(ModuleArgsDict, ABC):
             self.measure.init(root, group_dest)
         if self.patch is not None:
             self.patch.init(f"{konfai_root()}.Model.{key}.Patch")
+            combine = self.patch.patch_combine
+            if state != State.PREDICTION and getattr(combine, "float16_sums", False):
+                raise ConfigError(
+                    f"'{type(combine).__name__}' blends the patches of '{key}' in float16, where a gradient overflows:"
+                    " a model does not train through it.",
+                    "Train with 'patch_combine: Gaussian', and keep this blend for the prediction.",
+                )
         if state != State.PREDICTION:
             self.scaler = torch.amp.GradScaler("cuda", enabled=autocast)
             if self.measure is not None:

@@ -1191,6 +1191,19 @@ def test_polylr_fresh_run_unchanged() -> None:
     assert scheduler.last_epoch == -1
 
 
+def test_a_model_built_to_train_refuses_a_float16_blend(write_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai.data.patching import ModelPatch
+    from konfai.utils.runtime import State
+
+    write_config("Trainer: {}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    patch = ModelPatch([4, 4], 2, "GaussianFloat16")
+    network = Network(in_channels=1, dim=2, patch=patch)
+    network.init(False, State.PREDICTION, [])
+    with pytest.raises(ConfigError, match="'patch_combine: Gaussian'"):
+        network.init(False, State.TRAIN, [])
+
+
 @pytest.mark.parametrize("marker", ["", ";accu;"])
 def test_a_shared_discriminator_is_thawed_by_its_own_criteria(marker: str) -> None:
     """The flags are set up to the last module the criteria name: past it, the generator's branch freezes the same

@@ -417,6 +417,8 @@ kept the discriminator it started with. Train it again. One read patch by patch,
 the model itself does not have
 - **network**: the networks of a model step after the last backward, on one GPU as under DDP: a generator declared after its
 discriminator went backward through weights the discriminator had just moved
+- **network**: a model that trains refuses a `ModelPatch` blended by `GaussianFloat16`, whose gradient overflows; it stopped
+on an error of torch at the first batch
 - **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own
 stages add
 - **transform**: a copy resumes past the `Save` it already wrote, and a `Save` after an existing one is planned at that
