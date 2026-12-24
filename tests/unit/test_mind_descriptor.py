@@ -22,10 +22,11 @@ oracle: our KonfAI model must reproduce its descriptor bit-for-bit.
 """
 
 import numpy as np
+import pytest
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from konfai.models.python.features.mind import MIND
+from konfai.models.python.features.mind import MIND, _MindDescriptor
 from konfai.network.network import Network
 
 
@@ -95,17 +96,21 @@ def test_konfai_mind3d_matches_the_reference_descriptor() -> None:
     assert torch.allclose(ours, expected, atol=1e-6), (ours - expected).abs().max().item()
 
 
-def test_konfai_mind_is_a_frozen_network_and_survives_load_init() -> None:
+def test_konfai_mind_is_a_network_without_weights() -> None:
     model = MIND(dim=3)
     model.set_name("MIND")
     assert isinstance(model, Network)
-    # No learnable parameters (all shift kernels are frozen).
-    assert not any(p.requires_grad for p in model.parameters())
-
-    kernel_before = model["Descriptor"].conv1.weight.detach().clone()
     model.load({}, init=True)  # the trainer's fresh-start call
-    kernel_after = model["Descriptor"].conv1.weight.detach().clone()
-    assert torch.equal(kernel_before, kernel_after), "the fixed MIND kernels must survive load(init=True)"
+    assert not model.state_dict()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_konfai_mind_on_a_gpu_is_the_processors() -> None:
+    """A convolution's TF32 rounding (PyTorch's default on a GPU) moved the descriptor by up to 0.14."""
+    x = torch.rand(1, 1, 32, 32, 32, generator=torch.Generator().manual_seed(0)) * 1000
+    descriptor = _MindDescriptor(3, 1, 2)
+    with torch.no_grad():
+        assert torch.allclose(descriptor.cuda()(x.cuda()).cpu(), descriptor.cpu()(x), atol=1e-5)
 
 
 def test_konfai_mind2d_builds_and_forwards() -> None:
@@ -123,8 +128,6 @@ def test_konfai_mind2d_builds_and_forwards() -> None:
 def test_konfai_mind_constant_patch_yields_no_nan() -> None:
     # A constant patch (background is full of them) makes mind_var zero everywhere, and the
     # clamp bounds are zero with it, so an unguarded division is 0/0 and feeds NaN into the loss.
-    from konfai.models.python.features.mind import _MindDescriptor
-
     with torch.no_grad():
         out = _MindDescriptor(2, 2, 2)(torch.full((1, 1, 32, 32), 5.0))
     assert not torch.isnan(out).any()

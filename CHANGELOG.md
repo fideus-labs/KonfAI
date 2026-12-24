@@ -85,6 +85,23 @@ held the key.
 A prediction resumes only when its folder recorded every key this version writes of its recipe. One that 1.9.1 left
 unfinished is refused by a message that names the key: run it again with `--overwrite`.
 
+#### `features.mind.MIND` has no weights: its earlier checkpoints are refused
+
+The descriptor reads an image's neighborhoods by position, no longer by convolutions, which a GPU rounded (see Bug
+Fixes). A training checkpoint that holds it is refused on `Descriptor.conv1.weight` and `Descriptor.conv2.weight`. They
+were constants: remove them from the file, and the training resumes.
+
+```python
+import torch
+
+checkpoint = torch.load("checkpoint.pt", weights_only=False)
+for states in (checkpoint["Model"], checkpoint.get("Model_EMA", {})):
+    for state in states.values():
+        for key in ("Descriptor.conv1.weight", "Descriptor.conv2.weight"):
+            state.pop(key, None)
+torch.save(checkpoint, "checkpoint.pt")
+```
+
 #### A command-line option is written with dashes
 
 `konfai`, `konfai-cluster`, `konfai-apps` and `impact-reg-konfai` took some of their options with underscores as well
@@ -464,6 +481,8 @@ plan says, and a case whose write failed is no longer held in memory while the n
 - **predictor**: `Concat` with no `after_reduction_transforms` is refused before the run: no image holds the stack it
 leaves
 - **evaluator**: a run resumed after a stop in the middle of a case's row keeps the next case's score
+- **mind**: `features.mind.MIND` gives on a GPU the descriptor of the processor. PyTorch rounds a convolution's input to
+TF32 there by default, which moved the descriptor by up to 0.14, its values going from 0 to 1
 - **impact**: a model is probed at the smallest input its registry gives: `Anatomix/AnatomixDevViT`, which takes 128
 pixels, was refused
 - **impact-reg**: an elastix preset registered on a server with `--out-of-core sampled` keeps its field: its compact

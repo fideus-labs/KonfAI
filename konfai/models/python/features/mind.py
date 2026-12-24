@@ -18,11 +18,11 @@
 """MIND-SSC. The self-similarity context form (Heinrich et al., MICCAI 2013) of the
 Modality-Independent Neighborhood Descriptor (Heinrich et al. 2012).
 
-A hand-crafted, parameter-free feature extractor: fixed neighborhood-shift convolution
-kernels turn an image into a self-similarity descriptor that is robust across modalities.
-It carries no learnable weights, so it is used frozen as a feature backbone for
-feature/perceptual/registration losses (the descriptor the IMPACT loss consumes). Reference
-it as ``classpath: features.mind.MIND``; attach a loss to its ``Descriptor`` output.
+A hand-crafted feature extractor without weights: the differences between an image's shifted
+neighborhoods make a self-similarity descriptor that is robust across modalities. It serves as a
+frozen feature backbone for feature/perceptual/registration losses (the descriptor the IMPACT
+loss consumes). Reference it as ``classpath: features.mind.MIND``; attach a loss to its
+``Descriptor`` output.
 
 The descriptor maths are ported verbatim from the reference MIND implementation
 (github.com/vboussot/ImpactLoss ``Data/Models/builds/Mind``), itself adapted from Heinrich's
@@ -51,8 +51,26 @@ def _pdist_squared(x: torch.Tensor) -> torch.Tensor:
     return torch.clamp(dist, min=0.0)
 
 
+def _pair_differences(x: torch.Tensor, pairs: list[list[int]], dilation: int) -> torch.Tensor:
+    """For each pair of positions of a 3-wide neighborhood (the first's, then the second's), ``x`` ({N, 1, ...},
+    padded by ``dilation``) at the first minus ``x`` at the second: {N, pairs, ...}.
+
+    Read by position, not by two convolutions of zeros and ones: on a GPU, PyTorch rounds a convolution's input to
+    TF32 (10 bits), and the difference of two close values lost most of its digits."""
+    dim = x.dim() - 2
+    differences = []
+    for pair in pairs:
+        first, second = x, x
+        for d in range(dim):
+            size = x.size(2 + d) - 2 * dilation
+            first = first.narrow(2 + d, pair[d] * dilation, size)
+            second = second.narrow(2 + d, pair[dim + d] * dilation, size)
+        differences.append(first - second)
+    return torch.cat(differences, 1)
+
+
 class _MindDescriptor(torch.nn.Module):
-    """Compute the MIND self-similarity descriptor in 2D or 3D with fixed shift kernels."""
+    """Compute the MIND self-similarity descriptor in 2D or 3D."""
 
     def __init__(self, dim: int, radius: int, dilation: int) -> None:
         super().__init__()
@@ -72,22 +90,7 @@ class _MindDescriptor(torch.nn.Module):
         mask = (grid_x > grid_y).view(-1) & (dist == 2).view(-1)
         idx1 = neighbourhood.unsqueeze(1).repeat(1, size, 1).view(-1, dim)[mask, :]
         idx2 = neighbourhood.unsqueeze(0).repeat(size, 1, 1).view(-1, dim)[mask, :]
-        num_pairs = idx1.shape[0]
-
-        conv_module = torch.nn.Conv3d if dim == 3 else torch.nn.Conv2d
-        kernel_shape = (num_pairs, 1) + (3,) * dim
-        stride = 3**dim
-        mshift1 = torch.zeros(*kernel_shape)
-        mshift2 = torch.zeros(*kernel_shape)
-        flat1 = torch.arange(num_pairs) * stride + sum(idx1[:, d] * 3 ** (dim - 1 - d) for d in range(dim))
-        flat2 = torch.arange(num_pairs) * stride + sum(idx2[:, d] * 3 ** (dim - 1 - d) for d in range(dim))
-        mshift1.view(-1)[flat1] = 1
-        mshift2.view(-1)[flat2] = 1
-
-        self.conv1 = conv_module(1, num_pairs, kernel_size=3, stride=1, padding=0, bias=False, dilation=dilation)
-        self.conv2 = conv_module(1, num_pairs, kernel_size=3, stride=1, padding=0, bias=False, dilation=dilation)
-        self.conv1.weight = torch.nn.Parameter(mshift1, requires_grad=False)
-        self.conv2.weight = torch.nn.Parameter(mshift2, requires_grad=False)
+        self.pairs: list[list[int]] = torch.cat((idx1, idx2), 1).tolist()
 
         pad_module = torch.nn.ReplicationPad3d if dim == 3 else torch.nn.ReplicationPad2d
         self.rpad1 = pad_module(dilation)
@@ -97,7 +100,7 @@ class _MindDescriptor(torch.nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = _min_max_normalize(x)
         ssd = self.avg_pool(
-            self.rpad2((self.conv1(self.rpad1(x)) - self.conv2(self.rpad1(x))) ** 2),
+            self.rpad2(_pair_differences(self.rpad1(x), self.pairs, self.dilation) ** 2),
             self.radius * 2 + 1,
             stride=1,
         )
@@ -114,13 +117,7 @@ class _MindDescriptor(torch.nn.Module):
 
 @config()
 class MIND(network.Network):
-    """MIND descriptor as a frozen KonfAI feature model (2D or 3D).
-
-    ``load`` never re-initializes: the shift kernels are fixed by construction, and the
-    trainer's ``load(init=True)`` would overwrite them with ``init_type`` noise.
-    """
-
-    owns_initialisation = True  # the descriptor's shift kernels are fixed by construction
+    """MIND descriptor as a KonfAI feature model (2D or 3D), without weights."""
 
     def __init__(
         self,
