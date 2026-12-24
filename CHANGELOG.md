@@ -465,6 +465,8 @@ extra to install
 - **reduction**: a `Reduce` after a stage that changes the number of channels (`OneHot`, `Argmax`) is planned at the
 width its members land on: the slabs and the write probe took the stored width. The values written were right
 - **transform**: `Canonical` passes a 2-D case through, as its plan says: it stopped on a torch error
+- **transform**: `Crop` finds its own box on a `.mha` or `.h5` that an earlier run wrote cropped: it took the box that run
+left in the header and cut the volume there
 - **transform**: `Clip` takes a `uint16` or a `uint32` volume, and a bound its type cannot hold becomes the nearest
 value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. The volume keeps its type
 - **data**: when a `Save` sweep fails, the whole case is loaded in its place only within the memory budget, as TRANSFORM

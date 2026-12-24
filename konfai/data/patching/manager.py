@@ -117,6 +117,16 @@ FOLDS_KEPT = 256
 _CASE_FACTS = ("box", "boxempty")
 
 
+def _is_case_fact(key: str) -> bool:
+    return any(Attribute._is_stack_member(key, fact) for fact in _CASE_FACTS)
+
+
+def _as_stored(header: Attribute) -> Attribute:
+    """``header`` as a case starts from it: without the case facts the run that wrote the entry recorded, which are of
+    the volume that run read."""
+    return Attribute({key: value for key, value in dict.items(header) if not _is_case_fact(key)})
+
+
 def _stage_identity(stage: Stage) -> int:
     """The object a measurement belongs to: a copy's draw is rebound for every plan, the draw is not."""
     return id(stage.augmentation) if isinstance(stage, AugmentedStage) else id(stage)
@@ -155,7 +165,7 @@ class DatasetManager:
         self._folds: dict[tuple, tuple[list[int], dict[str, Any], tuple[str, ...]]] = {}
         _shape, cache_attribute = self.dataset.get_infos(self.group_src, name)
         self.base_shape = list(_shape)
-        self.cache_attributes.append(cache_attribute)
+        self.cache_attributes.append(cache_attribute := _as_stored(cache_attribute))
         _shape = list(_shape[1:])
 
         self.data: list[torch.Tensor] = []
@@ -1066,9 +1076,7 @@ class DatasetManager:
         if not stage.memoize_shape:  # it may keep records of its own, which the last fold sets
             return [int(e) for e in stage.transform_shape(self.group_src, self.name, list(shape), attribute)]
         # Less the box the case keeps from its landing fold, which its later folds start with (_adopt_case_facts).
-        state = [
-            (k, v) for k, v in dict.items(attribute) if not any(Attribute._is_stack_member(k, f) for f in _CASE_FACTS)
-        ]
+        state = [item for item in dict.items(attribute) if not _is_case_fact(item[0])]
         key = (id(stage), tuple(shape), tuple(sorted(state)))
         try:
             known = self._folds.get(key)
@@ -1112,7 +1120,7 @@ class DatasetManager:
         state. The geometry the fold evolved is the walk's own; the box is expensive, immutable per
         case, and read by every later fold, the streamed replays and the run. An empty box's mark goes with it."""
         for key, value in dict.items(folding):
-            if any(Attribute._is_stack_member(key, fact) for fact in _CASE_FACTS):
+            if _is_case_fact(key):
                 dict.setdefault(case, key, value)
 
     def chain_stages(self, a: int = 0) -> list[Stage]:
@@ -1894,7 +1902,7 @@ class DatasetManager:
                 # two disagreed wherever a kernel's arithmetic differs by device (Softmax, a std).
                 tensor = tensor.to(self._chain_device)
             cache_attribute = Attribute(self.cache_attributes_bak[a])
-            cache_attribute.update(attributes)
+            cache_attribute.update(_as_stored(attributes))
             # Says the Min/Max/Mean/Std here are the planner's DISK seeds, not a mid-chain stage's
             # own bookkeeping (a Normalize pushes 'Min' for its inverse). Set before keys_before,
             # so it never persists past this read.
@@ -2223,7 +2231,7 @@ class DatasetManager:
         scope, and the keys the scope held before or that a region stage restated on it: the case
         state holds those, so none is something the chain added.
         """
-        cache_attribute.update(attributes)
+        cache_attribute.update(_as_stored(attributes))
         cache_attribute["StatisticsSeeded"] = 1.0  # same contract as the pointwise route above
         keys_before = set(cache_attribute.keys())
         tensor = self._run_streamed_stages(

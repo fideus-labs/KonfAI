@@ -541,25 +541,24 @@ class Crop(TransformInverse):
     def _replayed_box(self, holder: Dataset, group_src: str, name: str, shape: list[int]) -> np.ndarray | None:
         """The box over the volume the stages before this one leave, whole where the memory budget holds it; else, by
         ``labels`` or ``nonzero``, over the regions those stages serve, one held at a time."""
+        from konfai.data.patching import DatasetManager  # it imports this module
+        from konfai.utils.budget import rank_budget_bytes
+
         preceding = cast("list[Any]", self.preceding)
+        case = DatasetManager(0, group_src, group_src, name, holder, None, [], [])
+        attribute = case.stored_attributes
         refusal = self._replay_refusal(holder, group_src, name, shape)
         by_rule = self.labels is not None or self.nonzero
         if refusal is not None and by_rule:
-            from konfai.data.patching import DatasetManager  # it imports this module
-            from konfai.utils.budget import rank_budget_bytes
-
-            case = DatasetManager(0, group_src, group_src, name, holder, None, [], [])
             case.set_memory_budget(rank_budget_bytes())
-            stored = case.stored_attributes
-            regions = case.received_blocks(0, preceding, holder, group_src, name, stored, case.spatial_shape)
+            regions = case.received_blocks(0, preceding, holder, group_src, name, attribute, case.spatial_shape)
             if regions is not None:
                 box = Crop._box_over(regions(), self.labels, self.nonzero)
                 case.release_case()
                 return box
         if refusal is not None:
             raise refusal
-        array, attribute = holder.read_data(group_src, name)
-        tensor, attribute = torch.from_numpy(array), Attribute(attribute)
+        tensor = torch.from_numpy(holder.read_data(group_src, name)[0])
         for stage in preceding:
             stage.transform_shape(group_src, name, list(tensor.shape[1:]), attribute)
             tensor = stage(name, tensor, attribute)

@@ -479,3 +479,41 @@ def test_a_chain_crops_twice_each_with_its_own_box(
         tensor = stage.inverse("P000", tensor, attribute)
     np.testing.assert_array_equal(tensor.numpy(), np.where(data == 7, data, 0))
     assert attribute == stored
+
+
+@pytest.mark.parametrize("stored", ["mha", "mhd"])
+def test_a_volume_written_cropped_is_cropped_to_its_own_box_by_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """The file keeps the box of the run that wrote it in its header: the next run, streamed or whole, finds its own."""
+    monkeypatch.chdir(tmp_path)
+    _write_case(tmp_path / "Raw", stored)
+    for name, source, labels in (("First", "Raw", [3, 7]), ("Second", "First", [7])):
+        chains = {"total": {"total": [Crop(labels=labels), Write(dataset=f"./{name}:{stored}")]}}
+        api.transform(
+            name, f"./{source}:{stored}", chains, transforms_dir=tmp_path / "T", memory_budget=BUDGET, quiet=True
+        )
+    first, second = (sitk.ReadImage(str(tmp_path / name / "P000" / f"total.{stored}")) for name in ("First", "Second"))
+    assert first.HasMetaDataKey("box_0")
+    assert second.GetSize() == (18, 4, 5)
+    assert (sitk.GetArrayFromImage(second) == 7).all()
+
+
+@pytest.mark.parametrize("stored", ["mha", "mhd"])
+def test_a_volume_written_to_a_shape_is_brought_to_a_larger_one_by_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """The box the file carries, larger than what it holds, places none of the regions the next run reads."""
+    monkeypatch.chdir(tmp_path)
+    _write_case(tmp_path / "Raw", stored)
+    for name, source, shape in (("First", "Raw", [20, 16, 16]), ("Second", "First", [26, 24, 20])):
+        chains = {"CT": {"CT": [Crop(shape=shape, fill=0), Write(dataset=f"./{name}:{stored}")]}}
+        api.transform(
+            name, f"./{source}:{stored}", chains, transforms_dir=tmp_path / "T", memory_budget=BUDGET, quiet=True
+        )
+    first, second = (
+        sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / name / "P000" / f"CT.{stored}")))
+        for name in ("First", "Second")
+    )
+    assert first.shape == (20, 16, 16)
+    np.testing.assert_array_equal(second, np.pad(first, ((3, 3), (4, 4), (2, 2))))
