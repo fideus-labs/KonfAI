@@ -19,6 +19,7 @@
 Network.load_state_dict, Measure (loss records, backward, scheduler selection),
 and CriterionsLoader."""
 
+import gc
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
@@ -224,6 +225,20 @@ def test_a_checkpoint_of_another_network_is_refused_naming_both() -> None:
 
     message = str(excinfo.value)
     assert "'MyNet'" in message and "'_ResizableNet'" in message
+
+
+def test_a_loaded_checkpoint_is_freed_with_its_last_reference() -> None:
+    """Nothing keeps its tensors until the collector runs."""
+    network = _ResizableNet(fc_out=4)
+    checkpoint = {key: value.clone() for key, value in network.state_dict().items()}
+    held = [weakref.ref(tensor) for tensor in checkpoint.values()]
+    gc.disable()
+    try:
+        network.load_state_dict(checkpoint)
+        del checkpoint
+        assert [tensor() for tensor in held] == [None, None]
+    finally:
+        gc.enable()
 
 
 def test_load_state_dict_shape_mismatch_raises_without_opt_in() -> None:

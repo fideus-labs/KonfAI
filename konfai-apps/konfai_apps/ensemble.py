@@ -260,7 +260,7 @@ def infer_references(
                     **infer,
                 )
             except CaseReadError as error:  # raised once every case it could read is written
-                refusals.append(error)
+                refusals.append(error.with_traceback(None))  # its trace holds that run, network included
             runs.append((reference, run, members_of(run)))
         refused = merged_refusal(refusals)
         set_aside = set(refused.cases) if refused is not None else set()

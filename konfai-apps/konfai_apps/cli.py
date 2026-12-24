@@ -480,7 +480,7 @@ def _split_app(app: str) -> tuple[str, str]:
     if path.is_dir():
         repo, name = str(path.resolve().parent), path.name
     else:
-        repo, colon, name = app.partition(":")
+        repo, colon, name = app.rpartition(":")  # the last one: a Windows folder has its drive's
         if not colon:
             raise AppRepositoryError(
                 f"'{app}' names no app.", "Name it 'repo_id:app_name', or give a local app folder."

@@ -32,7 +32,7 @@ from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager, DatasetPatch
 from konfai.data.patching import budget as budget_module
 from konfai.data.patching.budget import CASE_ELEMENT_BYTES
-from konfai.data.patching.sizer import SegmentSizer
+from konfai.data.patching.sizer import SegmentSizer, tallest_rows
 from konfai.data.patching.sweep import (
     _cubic_tile,
     _sweep_pipeline_depth,
@@ -213,6 +213,12 @@ def test_a_chain_that_widens_the_channel_axis_is_priced_on_what_it_lands(tmp_pat
     own = OneHot(classes).working_multiple * block * CASE_ELEMENT_BYTES
     assert (after - before) == widening + own
     assert after < before * classes  # the pulled regions did not widen with it
+
+
+def test_a_landing_that_fits_whole_is_priced_once() -> None:
+    asked: list[int] = []
+    assert tallest_rows(lambda rows: asked.append(rows) or rows, 100, 64, 1) == 64
+    assert asked == [64]
 
 
 def test_the_first_region_is_the_tallest_under_half_of_the_budget(tmp_path: Path) -> None:

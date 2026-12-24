@@ -500,6 +500,14 @@ over the others'
 the same browser could call a Studio running without a token
 - **network**: on the CPU, an app's external tool, and elastix in impact-reg, may take the memory the machine has free:
 the program was held to the run's memory budget, and stopped on an allocation the machine could give
+- **network**: a loaded checkpoint is freed with its last reference: its tensors stayed in memory until Python's
+garbage collector ran
+- **apps**: a needed app or a member of an ensemble that sets a case aside is freed before the next one runs: its
+network stayed in memory, on the GPU too, until the end
+- **impact-reg**: on Windows, a preset named by its folder, `C:\presets:Reg`, is read there: it was looked for in a
+Hugging Face repository named `C`
+- **impact-reg**: ConvexAdam refuses `fine` stages given different models under `levels`: the last one's ran in all of
+them, without a word
 
 ### ⚡ Performance
 
@@ -516,6 +524,10 @@ pixels 1.3 s instead of 2.3 s.
 - **network**: a branch of the graph is freed once no later module reads it. A 96 × 96 × 96 window on the CPU peaks at
 540 MiB instead of 875 MiB for a `PlainConvUNet` of 6 stages, and at 911 MiB instead of 1381 MiB with a final softmax
 over 118 classes.
+- **impact-reg**: ConvexAdam loads the ITK modules it runs, not all those itk-impact depends on: 0.5 s instead of 16 s
+on a busy laptop. A run on the demo pair peaks at 2.0 GB of host memory instead of 2.7 GB.
+- **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
+223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
 
 ## v1.9.1 (2026-12-17)
 

@@ -1345,6 +1345,14 @@ def test_a_plane_larger_than_a_band_is_read_and_written_by_rows(tmp_path: Path, 
     )
 
 
+def _held(path: Path) -> object:
+    """What a field or a transform file holds: an HDF5 file also dates its objects, to the second."""
+    if path.suffix != ".h5":
+        return path.read_bytes()
+    transform = sitk.ReadTransform(str(path))
+    return transform.GetName(), transform.GetParameters(), transform.GetFixedParameters()
+
+
 @pytest.mark.parametrize(
     ("group", "suffix", "by_id"), [("DVF", ".mha", False), ("Transform", ".h5", False), ("DVF", ".mha", True)]
 )
@@ -1410,7 +1418,7 @@ def test_with_a_host_the_server_registers_the_sampled_cases_and_their_fields_com
         local, there = (outputs[name] / case for name in ("local", "remote"))
         assert sorted(path.name for path in there.iterdir()) == sorted(path.name for path in local.iterdir())
         for name in (f"{group}{suffix}", f"{reg._workspace(preset)}_Transform.h5"):
-            assert (there / name).read_bytes() == (local / name).read_bytes()
+            assert _held(there / name) == _held(local / name)
 
 
 def test_the_server_s_runner_registers_another_repository_s_app_by_its_id(

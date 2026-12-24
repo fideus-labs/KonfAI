@@ -41,6 +41,7 @@ import os
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -89,14 +90,20 @@ def _image_f(dimension: int):
 _SLAB_BYTES = 64 << 20
 
 
+def _engine_class(name: str, suffix: str = "") -> type:
+    """The itk-impact class ``name``, from the module that wraps it: ``itk.<name>`` first loads every ITK module
+    itk-impact depends on, some 16 s, and a registration calls none of them."""
+    return getattr(import_module(f"itk.itk{name}Python"), f"itk{name}{suffix}")
+
+
 def _coarse_registration_type(dimension: int = DIM):
     """The coupled-convex initializer (itk-impact's ImpactCoarseRegistration)."""
-    return itk.ImpactCoarseRegistration[_image_f(dimension), _image_f(dimension)]
+    return _engine_class("ImpactCoarseRegistration", f"IF{dimension}IF{dimension}")
 
 
 def _fine_registration_type(dimension: int = DIM):
     """The Adam instance-optimization stage (itk-impact's ImpactFineRegistration)."""
-    return itk.ImpactFineRegistration[_image_f(dimension), _image_f(dimension)]
+    return _engine_class("ImpactFineRegistration", f"IF{dimension}IF{dimension}")
 
 
 def _sitk_to_itk(image: sitk.Image, pixel: type = np.float32) -> "itk.Image":
@@ -139,9 +146,10 @@ def _itk_impact_predates_its_stages() -> bool:
     off its symbols: 0.1.5 has ``ImpactModelConfiguration`` already and no ``SetSamplingPercentage``. A source build
     carries no distribution to read a version from, and a distribution may name another install than the one
     imported."""
-    if not hasattr(itk, "ImpactModelConfiguration") or not hasattr(itk, "ImpactFineRegistration"):
+    try:
+        return not hasattr(_fine_registration_type(DIM).New(), "SetSamplingPercentage")
+    except (ImportError, AttributeError):
         return True
-    return not hasattr(_fine_registration_type(DIM).New(), "SetSamplingPercentage")
 
 
 #: The keys of the affine pre-alignment ConvexAdam ran before ``moments_init``: refused by name, never bound.
@@ -337,7 +345,7 @@ class ConvexAdamEngine:
                 voxel = ([float(v) for v in spec.voxel_size[:dimension]] if spec.voxel_size is not None else None) or [
                     0.0
                 ] * dimension
-                configuration = itk.ImpactModelConfiguration(
+                configuration = _engine_class("ImpactModelConfiguration")(
                     model.model_path,
                     model.dim,
                     model.in_channels,
@@ -968,6 +976,11 @@ class RegistrationNet(PairRegistration):
             with Config(os.environ["KONFAI_CONFIG_PATH"]) as block:
                 refuse_linear_keys(block.config or {})
         per_stage = level_models(models, levels, len(stages), "ConvexAdam")
+        if any(stage == "fine" and given != per_stage[-1] for stage, given in zip(stages, per_stage, strict=True)):
+            raise ConfigError(
+                "ConvexAdam: the 'fine' stages have different models under 'levels', and the engine keeps one set.",
+                "Give every 'fine' stage the same models.",
+            )
         engine = ConvexAdamEngine(
             dict(zip(stages, per_stage, strict=True)),
             mixed_precision,

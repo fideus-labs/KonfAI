@@ -705,9 +705,10 @@ class Network(ModuleArgsDict, ABC):
                                         child.bias[:overlap] = state_dict[bias_key][:overlap]
                                 # Skip the normal load for this resized leaf, but keep loading its siblings.
                                 continue
-                        load(child, prefix + name + ".")
+                        load(child, prefix + name + ".")  # noqa: F821  (deleted once it has run)
 
         load(self)
+        del load  # it calls itself: a cycle, which holds the checkpoint's tensors until the collector runs
 
         if len(unexpected_keys) > 0:
             formatted_keys = ", ".join(f'"{k}"' for k in unexpected_keys)

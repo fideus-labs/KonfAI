@@ -1819,7 +1819,8 @@ class KonfAIApp(AbstractKonfAIApp):
                 try:
                     needed.infer(inputs[:declared], output, gpu=gpu, cpu=cpu, quiet=quiet)
                 except CaseReadError as error:  # raised once every case it could read is written
-                    refusals.append(set_aside := error)
+                    set_aside = error.with_traceback(None)  # its trace holds that app's run, network included
+                    refusals.append(set_aside)
                 primary = self._detect_group_format(Path("Dataset"), "Volume_0")
                 for case, volumes in case_volumes(output, len(names)).items():
                     # what is there of a case set aside is an earlier run's

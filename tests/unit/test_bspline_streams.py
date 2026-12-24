@@ -20,6 +20,9 @@ prefilter forgetting where the window starts; on the faces grid, clipped to the 
 measures by slabs through the stages before it. The whole-volume result is the reference, within the window's bound:
 16 float64 ulps of the volume's largest magnitude, a value's float32 rounding aside."""
 
+import gc
+import weakref
+
 import numpy as np
 import pytest
 import torch
@@ -125,6 +128,19 @@ def test_a_window_forgets_what_lies_past_it_within_its_bound() -> None:
         else:
             assert np.any(whole[region] != 0.0)
             assert np.abs(part - whole[region]).max() <= 16 * np.finfo(np.float64).eps
+
+
+def test_a_window_is_freed_when_its_zoom_returns() -> None:
+    """Nothing keeps the window until the collector runs: a region of a large volume holds over a gigabyte of it."""
+    window, extents = np.zeros((4, 4, 4)), [4, 4, 4]
+    held = weakref.ref(window)
+    gc.disable()
+    try:
+        spline.zoom_window(window, [0, 0, 0], extents, (6, 6, 6), (slice(0, 6),) * 3, 1)
+        del window
+        assert held() is None
+    finally:
+        gc.enable()
 
 
 def test_a_window_holds_the_taps_of_every_order() -> None:

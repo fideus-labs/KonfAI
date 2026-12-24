@@ -98,6 +98,21 @@ def _weights(cc: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray]:
     return floor.astype(np.int64) - order // 2, weights
 
 
+def _add_taps(total: np.ndarray, term: np.ndarray, picks: list[tuple[int, np.ndarray, np.ndarray]]) -> None:
+    """Add to ``total`` the products of ``term`` over ``picks``, the taps and the weights of one axis after another. Not
+    a closure of :func:`_sum_taps`: one that calls itself is a cycle, which holds the source until the collector runs."""
+    if not picks:
+        np.add(total, term, out=total)
+        return
+    (axis, index, weights), *others = picks
+    taps = index.shape[1]
+    for tap in range(taps):
+        taken = term.take(index[:, tap], axis=axis)
+        if taps > 1:  # one tap, order 0, weighs 1
+            taken *= weights[:, tap]
+        _add_taps(total, taken, others)
+
+
 def _sum_taps(
     source: np.ndarray,
     coordinates: list[np.ndarray],
@@ -117,7 +132,6 @@ def _sum_taps(
         start, weights = _weights(cc, order)
         index = np.clip(start[:, None] + np.arange(order + 1), 0, extents[axis] - 1) - starts[axis]
         taps.append((index, weights))
-    axes = range(source.ndim)[:: -1 if reverse else 1]
     out = np.empty(tuple(len(cc) for cc in coordinates))
     # A coarser grid reads several coefficients per output pixel, up to 64. Its tiles shrink by the root of that count:
     # by all of it, there would be so many that the threads wait for one another.
@@ -131,23 +145,10 @@ def _sum_taps(
             index, weights = index[part[axis]], weights[part[axis]]
             read, inverse = np.unique(index, return_inverse=True)
             reads.append(read)
-            picks.append(
-                (inverse.reshape(index.shape), weights.reshape(-1, order + 1, *[1] * (source.ndim - 1 - axis)))
-            )
+            weights = weights.reshape(-1, order + 1, *[1] * (source.ndim - 1 - axis))
+            picks.append((axis, inverse.reshape(index.shape), weights))
         total = np.zeros(out[part].shape)
-
-        def add(term: np.ndarray, depth: int) -> None:
-            if depth == source.ndim:
-                np.add(total, term, out=total)
-                return
-            index, weights = picks[axes[depth]]
-            for tap in range(order + 1):
-                taken = term.take(index[:, tap], axis=axes[depth])
-                if order > 0:
-                    taken *= weights[:, tap]
-                add(taken, depth + 1)
-
-        add(source[np.ix_(*reads)], 0)
+        _add_taps(total, source[np.ix_(*reads)], picks[::-1] if reverse else picks)
         out[part] = total
 
     map_over_rank_pool(fill, list(itertools.product(*map(range, [0] * out.ndim, out.shape, steps))))

@@ -51,6 +51,8 @@ from konfai.utils.errors import DatasetManagerError
 def tallest_rows(price: Callable[[int], int], allowance: float, cap: int, block: int) -> int | None:
     """The tallest height up to ``cap`` whose ``price`` holds inside ``allowance``; ``None`` when one row does not.
     Bisected on the price itself, then raised to the largest fraction of the store's ``block`` that holds."""
+    if price(cap) <= allowance:  # the usual case, and one row prices every row of the landing
+        return cap
     if price(1) > allowance:
         return None
     low, high = 1, cap

@@ -328,8 +328,9 @@ def test_a_case_a_member_sets_aside_is_left_out_and_named_once_the_others_are_co
 
     inputs = [_image(np.zeros((4, 3, 3), np.float32), tmp_path / f"{name}.mha") for name in ("a", "b")]
     out = tmp_path / "out"
-    with pytest.raises(CaseReadError, match="have no prediction: P001"):
+    with pytest.raises(CaseReadError, match="have no prediction: P001") as raised:
         ensemble.infer_references(["A", "B"], App, out, "Mean", False, lambda _: None, inputs=[inputs])
+    assert "infer" not in [entry.name for entry in raised.traceback]  # the member's run is freed before the next one's
 
     assert [path.parent.name for path in out.rglob("Output.mha")] == ["P000"]
     np.testing.assert_allclose(sitk.GetArrayFromImage(sitk.ReadImage(str(out / "Output/P000/Output.mha"))), 2.0)

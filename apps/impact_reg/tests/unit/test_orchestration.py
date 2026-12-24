@@ -21,6 +21,7 @@ the ``register`` single-preset (reuse) vs multi-preset (ensemble-and-warp) branc
 import itertools
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -1092,6 +1093,7 @@ def test_a_scope_comes_before_the_name_and_the_colon_of_a_value_is_none() -> Non
 def test_a_preset_named_as_konfai_apps_names_an_app_is_read_from_its_own_repository(monkeypatch) -> None:
     # <repository>[@<revision>]:<App>[#<preset>] is an app of its repository; a bare name, a preset of the presets'
     assert reg._located("me/Apps@v1:Reg") == ("me/Apps@v1", "Reg")
+    assert reg._located(r"C:\presets:Reg") == (r"C:\presets", "Reg")  # a folder of presets, its drive's colon first
     assert reg._located("A") == (reg.IMPACT_REG_KONFAI_REPO, "A")
     # its --set: the whole id is the scope, not what comes before its first colon
     assert reg._scope("me/Apps:Reg:iterations=2", ["A", "me/Apps:Reg"]) == ("me/Apps:Reg", "iterations=2")
@@ -1153,7 +1155,7 @@ def test_apply_names_the_file_it_lacks_before_it_makes_a_folder(tmp_path: Path) 
     held, absent, out = tmp_path / "image.mha", tmp_path / "absent.h5", tmp_path / "out"
     sitk.WriteImage(sitk.Image(4, 4, 4, sitk.sitkFloat32), str(held))
     for transform, fixed in ((absent, held), (held, absent)):
-        with pytest.raises(KonfAIError, match=f"'{absent}' does not exist"):
+        with pytest.raises(KonfAIError, match=re.escape(f"'{absent}' does not exist")):
             reg.ImpactRegKonfAIApp().apply(transform, fixed, [held], output=out)
     assert not out.exists()
 

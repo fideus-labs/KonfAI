@@ -75,7 +75,7 @@ def test_each_model_configuration_carries_its_voxel_size_and_feature_normalizati
         def SetFeatureNormalization(self, value: str) -> None:
             built[-1].append(value)
 
-    monkeypatch.setattr(convexadam, "itk", SimpleNamespace(ImpactModelConfiguration=_Configuration))
+    monkeypatch.setattr(convexadam, "_engine_class", lambda name: _Configuration)
     monkeypatch.setattr(convexadam, "_itk_impact_predates_its_stages", lambda: False)
     model = str(tmp_path / "model.pt")
     models = {
@@ -264,6 +264,12 @@ def test_each_stage_takes_its_level_s_models(tmp_path: Path, monkeypatch) -> Non
     assert fine.calls["SetDistance"] == (["L2", "L1"],)
     with pytest.raises(ValueError, match="one per level"):
         _net(tmp_path, levels={"0": levels["0"]})
+    from konfai.utils.errors import ConfigError
+
+    chain = ["coarse", "fine", "fine"]
+    _net(tmp_path, levels={**levels, "2": levels["1"]}, stages=chain)
+    with pytest.raises(ConfigError, match="keeps one set"):
+        _net(tmp_path, levels={**levels, "2": levels["0"]}, stages=chain)
 
 
 def test_a_mask_takes_its_image_s_grid_where_it_lies_on_it_and_is_resampled_onto_it_elsewhere() -> None:

@@ -1201,6 +1201,7 @@ def test_an_app_runs_the_app_it_needs_first_and_reads_its_output_as_a_group(
     monkeypatch.setattr(app_module, "KonfAIApp", _needed(infer))
 
     assert app._run_needs(inputs, ["P000", "P001"], [], 1, True) is (refusal if refused else None)
+    assert refusal.__traceback__ is None  # it would hold the needed app's run, network included, while this one runs
     assert ran == [("/apps/Total6mm", [[data / "a.mha", data / "b.mha"]])]
     staged = [tmp_path / "Dataset" / f"P00{i}" / "total.mha" for i in range(2)]
     assert (sitk.GetArrayFromImage(sitk.ReadImage(str(staged[0]))) == 1).all()
