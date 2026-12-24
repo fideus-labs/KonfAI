@@ -20,6 +20,7 @@ import os
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import konfai_apps.app as app_module
@@ -167,6 +168,12 @@ def test_an_app_run_in_a_project_refuses_to_delete_its_dataset(
     monkeypatch.chdir(project)
     monkeypatch.setattr(app_module, "MinimalLog", nullcontext)
     monkeypatch.setattr(app_module.KonfAIApp, "__init__", lambda self, *args: None)
+    monkeypatch.setattr(
+        app_module.KonfAIApp,
+        "app_repository",
+        SimpleNamespace(get_inputs=dict, get_name=str, held=nullcontext),
+        raising=False,
+    )
     monkeypatch.setattr(sys, "argv", ["konfai-apps", *command, "--cpu", "1"])
 
     with pytest.raises(SystemExit) as exited:
@@ -202,6 +209,20 @@ def test_a_refusal_prints_its_message_and_exits_1(
     assert exit_info.value.code == 1
     assert message.startswith(f"[App repository] No app directory at '{tmp_path / 'no_such_app'}'")
     assert "not found" not in message.lower()
+
+
+@pytest.mark.parametrize("cli", ["konfai-apps", "app-cli"])
+def test_an_option_written_with_an_underscore_is_refused_by_its_one_spelling(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cli: str
+) -> None:
+    app = ["./no_such_app"] if cli == "konfai-apps" else []
+    monkeypatch.setattr(sys, "argv", [cli, "infer", *app, "-i", "in.mha", "--ensemble_models", "CV_0.pt"])
+
+    with pytest.raises(SystemExit) as exit_info:
+        _app_cli_mains()[cli]()
+
+    assert exit_info.value.code == 2
+    assert "'--ensemble_models': it is written '--ensemble-models'" in capsys.readouterr().err
 
 
 def test_an_app_cli_hands_uncertainty_its_references(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -276,14 +297,16 @@ def test_list_and_show_read_an_app_repository(
 ) -> None:
     from konfai_apps.errors import AppRepositoryError
 
-    for name, task in (("B_app", "segmentation"), ("A_app", "registration"), ("Other", "evaluation")):
+    tasks = (("B_app", "segmentation"), ("A_app", "registration"), ("Other", "evaluation"), ("C_app", None))
+    for name, task in tasks:
         (tmp_path / name).mkdir()
         manifest = {"display_name": name.upper(), "short_description": "Does.", "description": "Does it."}
         (tmp_path / name / "app.json").write_text(json.dumps({**manifest, "task": task, "tta": 0, "mc_dropout": 0}))
     (tmp_path / "not_an_app").mkdir()
     assert apps_cli_module.app_id(str(tmp_path), "A_app") == str(tmp_path / "A_app")
     assert apps_cli_module.app_id("org/repo@v1", "A_app") == "org/repo@v1:A_app"
-    assert [name for name, _ in apps_cli_module.list_apps(str(tmp_path), "registration")] == ["A_app"]
+    # an app whose app.json writes "task": null declares none, as one that leaves the key out
+    assert [name for name, _ in apps_cli_module.list_apps(str(tmp_path), "registration")] == ["A_app", "C_app"]
 
     monkeypatch.setattr(sys, "argv", ["konfai-apps", "list", str(tmp_path)])
     apps_cli_module.main_apps()
@@ -301,6 +324,134 @@ def test_list_and_show_read_an_app_repository(
     assert "org/models:net.pt (not cached yet" in out and "model_files" not in out
     with pytest.raises(AppRepositoryError, match="Did you mean 'A_app'"):
         apps_cli_module.describe_app(str(tmp_path), "A_ap")
+
+
+def test_show_reads_the_app_s_root_files_beside_nested_ones(tmp_path: Path) -> None:
+    """A nested z/app.json or z/Prediction.yml is another file: show reads the root ones, as the run does."""
+    app = tmp_path / "App"
+    (app / "z").mkdir(parents=True)
+    manifest = {"display_name": "ROOT", "short_description": "s", "description": "d", "tta": 0, "mc_dropout": 0}
+    (app / "app.json").write_text(json.dumps(manifest))
+    (app / "z" / "app.json").write_text(json.dumps({**manifest, "display_name": "NESTED"}))
+    (app / "Prediction.yml").write_text("Predictor:\n  Model:\n    classpath: torch.nn:Identity\n")
+    (app / "z" / "Prediction.yml").write_text("Predictor:\n  Model:\n    classpath: torch.nn:Tanh\n")
+
+    described = apps_cli_module.describe_app(str(tmp_path), "App")
+
+    assert described["manifest"]["display_name"] == "ROOT" and described["classpath"] == "torch.nn:Identity"
+
+
+def test_show_names_the_model_a_preset_runs(tmp_path: Path) -> None:
+    app = tmp_path / "App"
+    app.mkdir()
+    manifest = {"display_name": "A", "short_description": "s", "description": "d", "tta": 0, "mc_dropout": 0}
+    manifest["presets"] = {"tanh": {"description": "", "set": ["Predictor.Model.classpath=torch.nn:Tanh"]}}
+    (app / "app.json").write_text(json.dumps(manifest))
+    (app / "Prediction.yml").write_text("Predictor:\n  Model:\n    classpath: torch.nn:Identity\n")
+
+    assert apps_cli_module.describe_app(str(tmp_path), "App#tanh")["classpath"] == "torch.nn:Tanh"
+
+
+def test_show_of_an_unlisted_app_with_a_wrong_preset_names_the_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A legacy app is left out of the listing and still opens by reference: a wrong #preset is the refusal."""
+    from konfai_apps.errors import AppRepositoryError
+
+    app = tmp_path / "App"
+    app.mkdir()
+    manifest = {"display_name": "A", "short_description": "s", "description": "d", "tta": 0, "mc_dropout": 0}
+    (app / "app.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(apps_cli_module, "app_names", lambda repo: [])
+
+    with pytest.raises(AppRepositoryError) as refused:
+        apps_cli_module.describe_app(str(tmp_path), "App#nope")
+    assert "No app" not in str(refused.value) and "nope" in str(refused.value)
+
+
+def test_show_of_a_local_app_whose_folder_name_holds_a_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = tmp_path / "Demo#v1.2"
+    app.mkdir()
+    manifest = {"display_name": "D", "short_description": "s", "description": "d", "tta": 0, "mc_dropout": 0}
+    (app / "app.json").write_text(json.dumps(manifest))
+    (app / "Prediction.yml").write_text("Predictor:\n  Model:\n    classpath: torch.nn:Identity\n")
+    monkeypatch.chdir(tmp_path.parent)  # 'Demo#v1.2' names nothing here: only the app's folder holds it
+
+    repo, name = apps_cli_module._split_app(str(app))
+    assert apps_cli_module.describe_app(repo, name)["manifest"]["display_name"] == "D"
+
+
+def test_show_reads_a_model_an_included_block_holds(tmp_path: Path) -> None:
+    app = tmp_path / "Demo"
+    app.mkdir()
+    manifest = {"display_name": "D", "short_description": "s", "description": "d", "tta": 0, "mc_dropout": 0}
+    (app / "app.json").write_text(json.dumps(manifest))
+    (app / "Prediction.yml").write_text("Predictor:\n  Model: !include model.yml\n")
+    (app / "model.yml").write_text("classpath: torch.nn:Identity\n")
+
+    assert apps_cli_module.describe_app(str(tmp_path), "Demo")["classpath"] == "torch.nn:Identity"
+
+
+def test_a_run_option_reads_the_shipped_config_with_its_includes(tmp_path: Path) -> None:
+    app = tmp_path / "Demo"
+    app.mkdir()
+    manifest = {"display_name": "D", "short_description": "s", "description": "d", "tta": 0, "mc_dropout": 0}
+    (app / "app.json").write_text(json.dumps(manifest))
+    (app / "Prediction.yml").write_text(
+        "Predictor:\n  Model:\n    classpath: torch.nn:Identity\n  manual_seed: !include seed.yml\n"
+    )
+    (app / "seed.yml").write_text("value: 3\n")
+
+    _info, config = apps_cli_module._shipped_config(str(app), None, "Prediction.yml")
+    assert config["Predictor"]["manual_seed"]["value"] == 3
+
+
+def test_show_takes_a_cached_empty_model_file_for_cached(capsys: pytest.CaptureFixture) -> None:
+    described = {
+        "manifest": {"display_name": "D"},
+        "classpath": "torch.nn:Identity",
+        "models": {"org/models:empty.pt": 0},
+        "requirements": [],
+        "parameters": {"values": {}, "constraints": {}},
+    }
+    apps_cli_module.print_app("D", described)
+    assert "org/models:empty.pt (0 MB)" in capsys.readouterr().out
+
+
+def test_list_reads_each_manifest_from_the_commit_it_listed(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    """Another process moving the cache's ref between the listing and the manifests' read mixes no two commits."""
+    from konfai_apps import app_repository
+
+    (hub.root / "org/demo/CT").mkdir(parents=True)
+    (hub.root / "org/demo/CT/app.json").write_text(json.dumps({"display_name": "old"}), encoding="utf-8")
+    old = Path(hub.fetch("org/demo", "CT/app.json")).parents[1]
+    hub.COMMIT = "4567cdef" * 5
+    (hub.root / "org/demo/CT/app.json").write_text(json.dumps({"display_name": "new"}), encoding="utf-8")
+    is_legacy = app_repository.is_legacy
+
+    def moved_meanwhile(app_json: Path) -> bool:
+        (old.parents[1] / "refs" / "main").write_text(old.name, encoding="utf-8")
+        return is_legacy(app_json)
+
+    monkeypatch.setattr(app_repository, "is_legacy", moved_meanwhile)
+    assert apps_cli_module.list_apps("org/demo") == [("CT", {"display_name": "new"})]
+
+
+def test_list_and_show_print_a_manifests_control_characters_escaped(capsys: pytest.CaptureFixture) -> None:
+    manifest = {"display_name": "D\x1b[2J", "short_description": "s\x07", "description": "d\r"}
+    described = {
+        "manifest": manifest,
+        "classpath": "torch.nn:Identity",
+        "models": {},
+        "requirements": [],
+        "parameters": {"values": {}, "constraints": {}},
+        "presets": {"p": {"description": "x\x9b", "set": []}},
+    }
+    apps_cli_module.print_apps("konfai-apps", [("D", manifest)])
+    apps_cli_module.print_app("D", described)
+    out = capsys.readouterr().out
+    assert not any(c in out for c in "\x1b\x07\r\x9b")
+    assert all(text in out for text in ("D\\x1b[2J", "s\\x07", "x\\x9b"))
 
 
 def test_main_apps_dispatches_infer_session_with_the_options_of_infer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -344,11 +495,22 @@ def test_main_apps_dispatches_infer_session_with_the_options_of_infer(monkeypatc
 
     ensembles: list[dict] = []
     monkeypatch.setattr(apps_cli_module, "_combine_of", lambda *args: "Mean")
-    monkeypatch.setattr(ensemble_module, "infer_references", lambda *args, **kwargs: ensembles.append(kwargs))
-    monkeypatch.setattr(sys, "argv", ["konfai-apps", "infer", "demo/a", "demo/b", "-i", "x.mha", "--cpu", "1"])
+    monkeypatch.setattr(
+        ensemble_module, "infer_references", lambda *args, **kwargs: ensembles.append({**kwargs, "taken": args[-1]})
+    )
+    inputs = {"demo/a": ["Image", "Mask"], "demo/b": ["Image"]}
+    monkeypatch.setattr(
+        apps_cli_module,
+        "get_app_repository_info",
+        lambda app, force_update: SimpleNamespace(
+            get_inputs=lambda: {name: SimpleNamespace(required=name == "Image") for name in inputs[app]}
+        ),
+    )
+    command = ["konfai-apps", "infer", "demo/a", "demo/b", "-i", "x.mha", "-i", "mask.mha", "--cpu", "1"]
+    monkeypatch.setattr(sys, "argv", command)
     apps_cli_module.main_apps()
     (kwargs,) = ensembles
-    assert "session" not in kwargs
+    assert "session" not in kwargs and kwargs["taken"] == {"demo/a": 2, "demo/b": 1}
 
 
 def test_an_ensemble_reduces_with_the_operator_its_members_run_with(
@@ -373,6 +535,7 @@ def test_an_ensemble_reduces_with_the_operator_its_members_run_with(
     assert combine_of(["demo/app"], None, "Prediction.yml", None) == "Mean"
     assert combine_of(["demo/app#median"], None, "Prediction.yml", None) == "Median"
     assert combine_of(["demo/app#median"], None, "Prediction.yml", ["Predictor.combine=Vote"]) == "Vote"
+    assert combine_of(["demo/app"], None, "Prediction.yml", ["Predictor.combine='Median'"]) == "Median"
     with pytest.raises(AppRepositoryError, match="differently"):
         combine_of(["demo/app", "demo/app#median"], None, "Prediction.yml", None)
 
@@ -434,7 +597,6 @@ def test_publish_checks_the_app_then_uploads_it_under_the_konfai_library(
 ) -> None:
     """An app whose app.json does not load or that misses a declared weight is refused before anything is sent; a
     complete one goes to the repository, created when missing, whose card then declares the KonfAI library."""
-    from types import SimpleNamespace
 
     import huggingface_hub
     import konfai_apps.app_repository as repository_module

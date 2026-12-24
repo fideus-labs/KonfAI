@@ -36,15 +36,46 @@ class _FeaturesAndHead(torch.nn.Module):
         return [x * 2.0, (x > 0).long()]
 
 
-def test_a_ref_is_fetched_at_the_pinned_revision_unless_it_names_one(tmp_path: Path, monkeypatch) -> None:
-    calls: list[dict] = []
-    monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: lambda **kw: calls.append(kw) or str(tmp_path))
-    impact.fetch_model("org/repo:TS/M730.pt")
-    impact.fetch_model("org/repo@abc123:TS/M730.pt")
-    assert [(c["repo_id"], c["revision"], c["filename"]) for c in calls] == [
-        ("org/repo", impact.MODELS_REVISION, "TS/M730.pt"),
-        ("org/repo", "abc123", "TS/M730.pt"),
+def test_every_model_is_fetched_at_a_pinned_revision_unless_its_ref_names_one(tmp_path: Path, monkeypatch) -> None:
+    calls: list[tuple] = []
+
+    def download(repo_id: str, filename: str, revision: str | None, repo_type: str) -> str:
+        calls.append((repo_id, revision, filename))
+        return str(tmp_path)
+
+    monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: download)
+    monkeypatch.setattr(impact, "_check_feature_model", lambda *args: None)
+    ours, pin, old = impact.MODELS_REPO, impact.MODELS_REVISION, "Dino/DinoV2_Small_PatchTokens.pt"
+    impact.fetch_model(f"{ours}:TS/M730.pt")
+    impact.fetch_model(f"{ours}@abc123:TS/M730.pt")
+    impact.fetch_model("org/repo:M.pt")
+    ImpactFeatureModel.download("TS/M291.pt", 1, [1.0], [0, 0])
+    ImpactFeatureModel.download(old, 3, [1.0], [0, 0], repo_id=f"{ours}@main")
+    ImpactFeatureModel.download(f"{ours}@main:{old}", 3, [1.0], [0, 0])
+    impact.SAM_Perceptual()
+    assert calls == [
+        (ours, pin, "TS/M730.pt"),
+        (ours, "abc123", "TS/M730.pt"),
+        ("org/repo", None, "M.pt"),
+        (ours, pin, "TS/M291.pt"),
+        (ours, "main", old),
+        (ours, "main", old),
+        (ours, pin, "SAM2.1/SAM2.1_Small.pt"),
+        ("VBoussot/ImpactSynth", "4da7b7b2a80a4cbafbad55f15b1e30fc949e1f72", "SAM2.1_Small.safetensors"),
     ]
+
+
+def test_a_file_the_pinned_revision_lacks_names_the_revision_and_the_way_to_another(monkeypatch) -> None:
+    errors = pytest.importorskip("huggingface_hub.errors")
+
+    def download(**kwargs: object) -> str:
+        raise errors.EntryNotFoundError("404")
+
+    monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: download)
+    with pytest.raises(MeasureError) as raised:
+        impact.fetch_model(f"{impact.MODELS_REPO}:Dino/Gone.pt")
+    assert impact.MODELS_REVISION in str(raised.value)
+    assert f"{impact.MODELS_REPO}@main:Dino/Gone.pt" in str(raised.value)
 
 
 def test_a_local_ref_must_exist_and_a_drive_letter_is_a_local_path(tmp_path: Path) -> None:
@@ -60,17 +91,26 @@ def test_a_model_takes_its_shape_from_the_registry_and_a_local_one_the_default(t
     path = tmp_path / "model.pt"
     torch.jit.script(_FeaturesAndHead()).save(str(path))
     registry = tmp_path / "models.json"
-    entry = {"dimension": "2", "numberofchannels": "3", "fov": [5, 11], "multiple": 16}
+    entry = {"dimension": "2", "numberofchannels": "3", "fov": [5, 11], "multiple": 16, "minimum": 32}
     registry.write_text(json.dumps({"VGG/VGG16.pt": entry, str(path): {**entry, "dimension": "3"}}))
     monkeypatch.setattr(impact, "fetch_model", lambda ref: path)
     monkeypatch.setenv("KONFAI_IMPACT_MODELS_REGISTRY", str(registry))
 
     model = ImpactFeatureModel.from_ref("org/repo:VGG/VGG16.pt", [1.0, 0.0])
-    assert (model.dim, model.in_channels, model.fov, model.multiple) == (2, 3, [5, 11], 16)
+    assert (model.dim, model.in_channels, model.fov, model.multiple, model.minimum) == (2, 3, [5, 11], 16, 32)
     assert ImpactFeatureModel.from_ref(str(path), [1.0, 0.0]).dim == 3  # a local model the registry names
     monkeypatch.delenv("KONFAI_IMPACT_MODELS_REGISTRY")
     local = ImpactFeatureModel.from_ref(str(path), [1.0, 0.0])
-    assert (local.dim, local.in_channels, local.fov, local.multiple) == (3, 1, None, 0)
+    assert (local.dim, local.in_channels, local.fov, local.multiple, local.minimum) == (3, 1, None, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("multiple", "minimum", "side"), [(0, 0, 64), (48, 0, 96), (0, 128, 128), (16, 72, 80), (128, 128, 128)]
+)
+def test_a_model_is_probed_at_64_pixels_at_least_its_minimum_on_its_multiple(multiple, minimum, side) -> None:
+    model = ImpactFeatureModel("model.pt", 1, [1.0], None, 3)
+    model.multiple, model.minimum = multiple, minimum
+    assert model._probe_side() == side
 
 
 def test_the_receptive_field_is_the_deepest_weighted_layer_s() -> None:
@@ -230,6 +270,13 @@ def test_the_lncc_reads_the_whole_window_around_a_voxel() -> None:
     variances = [(mean(t * t) - mean(t) ** 2).clamp_min(impact._LNCC_VARIANCE_FLOOR) for t in (moved, fixed)]
     expected = 1.0 - (covariance**2 / (variances[0] * variances[1])).mean()
     torch.testing.assert_close(distance("LNCC", moved, fixed, None, kernel, 0), expected, rtol=1e-4, atol=1e-6)
+
+
+def test_the_lncc_stays_within_its_bounds_where_single_precision_loses_a_variance() -> None:
+    """Far from 0 a window's moments cancel in float32 and its variance falls to the floor, under a covariance
+    that does not: unbounded, the squared correlation of a map with itself came out in the tens of millions."""
+    features = torch.tensor([1000.0, 1000.1, 1000.2, 1000.3, 1000.4, 1000.5, 1000.6, 1000.7]).reshape(1, 1, 1, 8)
+    assert 0.0 <= distance("LNCC", features, features.clone(), None, 5, 0).item() <= 1.0
 
 
 class _TwoLayers(torch.nn.Module):

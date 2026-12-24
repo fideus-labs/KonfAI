@@ -775,26 +775,26 @@ def test_a_config_tree_must_hold_the_workflow_root() -> None:
 
 def test_list_components_names_the_config_vocabulary() -> None:
     """The catalog answers with the exact spelling a YAML config references each component by."""
-    transforms = {component.name: component for component in api.list_components("transforms")}
+    transforms = {component.name: component for component in api.list_components("transform")}
     assert transforms["Resample"].config_reference == "Resample" and transforms["Resample"].doc
 
-    assert {"Dice", "MAE"} <= {component.name for component in api.list_components("criteria")}
-    assert "Median" in {component.name for component in api.list_components("reductions")}
-    assert "CosineAnnealing" in {component.name for component in api.list_components("schedulers")}
-    assert "Flip" in {component.name for component in api.list_components("augmentations")}
-    assert "Conv" in {component.name for component in api.list_components("blocks")}
+    assert {"Dice", "MAE"} <= {component.name for component in api.list_components("criterion")}
+    assert "Median" in {component.name for component in api.list_components("reduction")}
+    assert "CosineAnnealing" in {component.name for component in api.list_components("scheduler")}
+    assert "Flip" in {component.name for component in api.list_components("augmentation")}
+    assert "Conv" in {component.name for component in api.list_components("block")}
 
-    models = {component.config_reference for component in api.list_components("models")}
+    models = {component.config_reference for component in api.list_components("model")}
     assert "default|UNet.yml" in models  # the declarative catalog
     assert "segmentation.UNet.UNet" in models  # the Python catalog, in Model.classpath spelling
 
 
 def test_a_declarative_model_is_listed_with_the_summary_of_its_header() -> None:
-    """``konfai list models`` prints one line per model: a declarative file's summary is its header's
+    """``konfai list model`` prints one line per model: a declarative file's summary is its header's
     first paragraph, not the whole header (up to 67 comment lines)."""
     docs = {
         component.config_reference: component.doc
-        for component in api.list_components("models")
+        for component in api.list_components("model")
         if component.config_reference.startswith("default|")
     }
     assert docs["default|DynUNet.yml"] == "Declarative KonfAI DynUNet (nnU-Net-style dynamic U-Net)."
@@ -805,9 +805,10 @@ def test_a_declarative_model_is_listed_with_the_summary_of_its_header() -> None:
     assert all(doc and len(doc) < 400 for doc in docs.values()), docs
 
 
-def test_list_components_refuses_an_unknown_kind() -> None:
-    with pytest.raises(ConfigError, match="component kind"):
-        api.list_components("optimizers")
+@pytest.mark.parametrize("kind", ["optimizer", "transforms", "loss"])
+def test_list_components_refuses_a_name_that_is_no_kind(kind: str) -> None:
+    with pytest.raises(ConfigError, match="Expected one of: transform, augmentation, criterion"):
+        api.list_components(kind)
 
 
 # ------------------------------------------------------------- a model YAML named by a relative path

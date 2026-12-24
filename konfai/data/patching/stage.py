@@ -21,7 +21,7 @@
 import contextlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol, TypeGuard, cast
+from typing import Protocol, TypeGuard
 
 import torch
 
@@ -58,6 +58,8 @@ class Stage(Protocol):
 
     def output_channels(self, channels: int) -> int: ...
 
+    def case_working_multiple(self, name: str) -> float: ...
+
     def stream_region_source(
         self,
         name: str,
@@ -77,12 +79,6 @@ class Stage(Protocol):
     def plan_region_reads(self, name: str, contexts: Sequence[RegionContext]) -> None: ...
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor: ...
-
-
-def _spatial(shape: object) -> list[int]:
-    """A folded shape as plain Python ints: a stage's ``transform_shape`` may hand back torch or numpy
-    scalars."""
-    return [int(extent) for extent in cast("Sequence[Any]", shape)]
 
 
 def _is_draw(stage: object) -> TypeGuard[DataAugmentation]:
@@ -176,7 +172,7 @@ class AugmentedStage:
     def write_stream_cache_attribute(
         self, cache_attribute: Attribute, source_spatial_shape: list[int], name: str = ""
     ) -> None:
-        """A copy an ``Expand`` writes follows a draw that swaps axes with its header, every voxel on its
+        """A copy an ``Expand`` writes follows a draw that swaps axes with its header, every pixel on its
         world point. Any other draw, and a training copy, keep the case's."""
         del name
         remap = self.augmentation.axis_remap(self.index, self.a) if self.expanded else None
@@ -233,7 +229,7 @@ class _ReadStagePlan:
     of its input it is computed from, bound to the case state the stages before it left.
 
     ``run_pull``, when set, is the pull the RUN walks instead; ``pull`` stays headers-only for the
-    plan's pricing: the estimator must never read a voxel. ``folds_ahead`` says whether the run pull
+    plan's pricing: the estimator must never read a pixel. ``folds_ahead`` says whether the run pull
     may be folded ahead of the reader, which one that reads data (a field) may not."""
 
     kind: LocalityKind

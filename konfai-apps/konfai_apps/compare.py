@@ -19,7 +19,7 @@
 EXPECTED is the output of the method an app ports, run outside KonfAI on the same case, at the same version and
 settings. The two files are compared as they were written, on one grid, by what they hold:
 
-- **labels**: the share of voxels apart, and the Dice of every structure over ``LARGE`` voxels: a small share apart can
+- **labels**: the share of pixels apart, and the Dice of every structure over ``LARGE`` pixels: a small share apart can
   hide one structure lost or swapped;
 - **instances**: the same, each instance of OUTPUT first renumbered as the one of EXPECTED it overlaps most;
 - **image**: the L2 distance relative to EXPECTED;
@@ -38,9 +38,9 @@ import numpy as np
 from .check import _read
 from .errors import AppRepositoryError
 
-#: The largest distance between an output and what it must reproduce: a share of voxels, a relative L2, mm.
+#: The largest distance between an output and what it must reproduce: a share of pixels, a relative L2, mm.
 LIMITS = {"labels": 1e-3, "instances": 1e-3, "image": 1e-3, "field": 0.1}
-LARGE = 1000  #: voxels: a structure this large whose Dice drops is a step that differs, not a tie at a boundary
+LARGE = 1000  #: pixels: a structure this large whose Dice drops is a step that differs, not a tie at a boundary
 LEAST_DICE = 0.98
 
 

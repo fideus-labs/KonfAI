@@ -44,14 +44,11 @@ from konfai.utils import kept as kept_module  # noqa: E402
 from konfai.utils.dataset import Attribute, Dataset, memory_file, read_landmarks, write_landmarks  # noqa: E402
 from konfai.utils.errors import CaseReadError, KonfAIError  # noqa: E402
 from konfai.utils.on_demand import OnDemand  # noqa: E402
+from oracle_support import geometry  # noqa: E402
 
 
 def _geometry() -> Attribute:
-    attribute = Attribute()
-    attribute["Origin"] = np.array([3.0, -1.0, 7.0])
-    attribute["Spacing"] = np.array([0.5, 0.5, 2.0])
-    attribute["Direction"] = np.eye(3).flatten()
-    return attribute
+    return geometry((3.0, -1.0, 7.0), (0.5, 0.5, 2.0))
 
 
 def test_prompts_give_the_clicks_in_their_order_and_the_box_its_corners_span() -> None:
@@ -628,6 +625,18 @@ def test_a_box_answered_again_replaces_the_one_before_and_leaves_the_case_s_geom
     prompted.boxed(torch.ones(1, 2, 3), [slice(1, 2), slice(0, 2), slice(3, 6)], (4, 5, 6), header)
     assert set(header) == {Crop.ANSWERED, "Origin"} and header["Origin"] == "[1. 2. 3.]"
     assert header.get_np_array(Crop.ANSWERED).tolist() == [1, 2, 0, 3, 3, 0]
+
+
+def test_the_checkpoints_of_an_ensemble_answer_with_one_box_or_are_refused() -> None:
+    header, at = Attribute(), [slice(1, 3), slice(0, 2), slice(3, 6)]
+    prompted.boxed(torch.ones(2, 2, 3), at, (4, 5, 6), header)
+    member = kept_module.MEMBER.set(1)
+    try:
+        prompted.boxed(torch.ones(2, 2, 3), at, (4, 5, 6), header)
+        with pytest.raises(KonfAIError, match="different places"):  # of one shape: they would combine in silence
+            prompted.boxed(torch.ones(2, 2, 3), [slice(0, 2), *at[1:]], (4, 5, 6), header)
+    finally:
+        kept_module.MEMBER.reset(member)
 
 
 def test_cases_holding_different_numbers_of_points_are_never_batched_together() -> None:

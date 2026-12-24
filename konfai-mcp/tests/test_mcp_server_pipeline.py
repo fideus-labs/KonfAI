@@ -16,14 +16,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import io
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any
 
 import pytest
-from mcp_test_helpers import create_synthesis_dataset, install_fake_konfai_runtime, resource_to_text, run_job
+from mcp_test_helpers import create_synthesis_dataset, install_fake_konfai_runtime, resource_to_text, run_job, yaml_dump
 from ruamel.yaml import YAML
 
 fastmcp = pytest.importorskip("fastmcp")
@@ -62,14 +60,8 @@ class TinySynthNet(network.Network):
 """.strip()
 
 
-def _yaml_dump(data: dict[str, Any]) -> str:
-    stream = io.StringIO()
-    yaml.dump(data, stream)
-    return stream.getvalue()
-
-
 def _train_config(dataset_dir: Path, train_name: str) -> str:
-    return _yaml_dump(
+    return yaml_dump(
         {
             "Trainer": {
                 "Model": {
@@ -108,7 +100,7 @@ def _train_config(dataset_dir: Path, train_name: str) -> str:
 
 
 def _prediction_config(dataset_dir: Path, train_name: str) -> str:
-    return _yaml_dump(
+    return yaml_dump(
         {
             "Predictor": {
                 "Model": {"classpath": "TinySynth:TinySynthNet", "TinySynthNet": {"outputs_criterions": None}},
@@ -152,7 +144,7 @@ def _prediction_config(dataset_dir: Path, train_name: str) -> str:
 
 
 def _evaluation_config(dataset_dir: Path, train_name: str) -> str:
-    return _yaml_dump(
+    return yaml_dump(
         {
             "Evaluator": {
                 "Dataset": {"dataset_filenames": [f"{dataset_dir}:a:mha", f"./Predictions/{train_name}/Dataset:i:mha"]},
@@ -174,7 +166,7 @@ def test_mcp_server_session_pipeline_with_local_support_files(
     create_synthesis_dataset(dataset_dir)
 
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
     client_cls = fastmcp.Client
 
     async def scenario() -> None:

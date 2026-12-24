@@ -112,6 +112,14 @@ def test_assemble_with_missing_first_patch_does_not_crash():
     assert torch.equal(out[:, :, 2:4, :], full[:, :, 2:4, :])
 
 
+def _combine(combine_cls, patch_size, overlap):
+    if combine_cls is None:
+        return None
+    combine = combine_cls()
+    combine.set_patch_config(patch_size, overlap)
+    return combine
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA for the GPU-accumulation path")
 @pytest.mark.parametrize("combine_cls", [None, Mean, Cosinus, Gaussian])
 def test_accumulator_gpu_blend_matches_cpu(combine_cls):
@@ -445,15 +453,12 @@ def test_streaming_accumulator_slabs_match_assemble(combine_cls, dtype, shape, p
     patch_slices = get_patch_slices_from_shape(patch_size, list(shape[1:]), overlap)
     patches = _padded_patches(full, patch_slices, patch_size)
 
-    def _combine():
-        if combine_cls is None:
-            return None
-        combine = combine_cls()
-        combine.set_patch_config(patch_size, overlap)
-        return combine
-
-    reference = Accumulator(patch_slices, patch_size, patch_combine=_combine(), batch=False)
-    streaming = StreamingAccumulator(patch_slices, patch_size, patch_combine=_combine(), batch=False)
+    reference = Accumulator(
+        patch_slices, patch_size, patch_combine=_combine(combine_cls, patch_size, overlap), batch=False
+    )
+    streaming = StreamingAccumulator(
+        patch_slices, patch_size, patch_combine=_combine(combine_cls, patch_size, overlap), batch=False
+    )
     slabs = []
     for index, patch in enumerate(patches):
         reference.add_layer(index, patch.clone())
@@ -1273,16 +1278,11 @@ def test_each_placement_streams_as_it_assembles_whole(placement, combine_cls):
     patch = DatasetPatch(patch_size=size, overlap=overlap, placement=placement)
     patch.load(shape)
 
-    def _combine():
-        if combine_cls is None:
-            return None
-        combine = combine_cls()
-        combine.set_patch_config(size, overlap)
-        return combine
-
     slices = patch.get_patch_slices()
-    whole = Accumulator(slices, size, _combine(), batch=False, placement=placement)
-    streaming = StreamingAccumulator(slices, size, _combine(), batch=False, placement=placement)
+    whole = Accumulator(slices, size, _combine(combine_cls, size, overlap), batch=False, placement=placement)
+    streaming = StreamingAccumulator(
+        slices, size, _combine(combine_cls, size, overlap), batch=False, placement=placement
+    )
     slabs = []
     for index in range(patch.get_size()):
         data = patch.get_data(volume, index, 0, True)
@@ -1314,15 +1314,26 @@ def test_a_short_axis_is_padded_on_both_sides_with_its_edge():
     assert torch.equal(accumulator.assemble(), volume)
 
 
-@pytest.mark.parametrize("shape, overlap", [([21, 17, 6], 0.25), ([16, 30, 11], 0.25), ([16, 30, 11], 0.0)])
-def test_a_gaussian_blends_as_a_sliding_window_inference(shape, overlap):
+@pytest.mark.parametrize(
+    "size, shape, overlap, sweep",
+    [
+        ([8, 8, 8], [21, 17, 6], 0.25, 0),
+        ([8, 8, 8], [16, 30, 11], 0.25, 0),
+        ([8, 8, 8], [16, 30, 11], 0.0, 0),
+        ([8, 6, 4], [19, 17, 11], [0.75, 0.25, 0.5], 1),  # another overlap and another sweep axis
+        ([8, 8], [21, 17], [0.0, 0.75], 1),  # 2-D
+        ([8, 8], [5, 30], 0.5, 0),  # one row of patches, longer than the case
+        ([8, 8], [5, 6], 0.5, 0),  # one patch, longer than the case on both axes
+    ],
+)
+def test_a_gaussian_blends_as_a_sliding_window_inference(size, shape, overlap, sweep):
     """Under ``placement: end``, ``Gaussian`` reassembles the patches as a sliding-window inference does: each patch
     weighted by the importance map clamped at 1e-3, divided by the sum of the maps covering the voxel, an axis shorter
     than the window padded on both sides and cropped back. At ``overlap: 0`` too: the last window, moved back, overlaps
     its neighbour, and the map weighs that band as any other."""
     torch.manual_seed(0)
-    size = [8, 8, 8]
-    starts = [_end_starts(extent, p, overlap) for extent, p in zip(shape, size, strict=True)]
+    overlaps = overlap if isinstance(overlap, list) else [overlap] * len(size)
+    starts = [_end_starts(*axis) for axis in zip(shape, size, overlaps, strict=True)]
     outputs = {start: torch.randn(2, *size) for start in itertools.product(*starts)}
 
     padded = [max(extent, p) for extent, p in zip(shape, size, strict=True)]
@@ -1335,10 +1346,10 @@ def test_a_gaussian_blends_as_a_sliding_window_inference(shape, overlap):
     crop = tuple(slice((p - e) // 2, (p - e) // 2 + e) for p, e in zip(padded, shape, strict=True))
     reference = (total / weight)[(slice(None), *crop)]
 
-    slices = get_patch_slices_from_shape(size, shape, overlap, placement="end")
+    slices = get_patch_slices_from_shape(size, shape, overlap, sweep_axis=sweep, placement="end")
     gaussian = Gaussian()
     gaussian.set_patch_config(size, blend_overlap(overlap, size))
-    accumulator = Accumulator(slices, size, gaussian, batch=False, placement="end")
+    accumulator = Accumulator(slices, size, gaussian, batch=False, sweep_axis=sweep, placement="end")
     for index, patch_slice in enumerate(slices):
         accumulator.add_layer(index, outputs[tuple(s.start for s in patch_slice)].clone())
     torch.testing.assert_close(accumulator.assemble(), reference, rtol=1e-5, atol=1e-5)

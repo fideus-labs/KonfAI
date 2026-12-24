@@ -54,8 +54,7 @@ def _sibling(name: str, version: str) -> str:
 
 _version = _release_version()
 
-# ``requests`` and ``huggingface_hub`` are declared here, not inherited: konfai core no longer
-# depends on either.
+# ``requests`` and ``huggingface_hub`` are declared here: konfai core depends on neither.
 setup(
     install_requires=[
         _sibling("konfai[check,monitoring,omezarr]", _version),

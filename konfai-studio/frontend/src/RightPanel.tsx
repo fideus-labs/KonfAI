@@ -31,17 +31,6 @@ class FeedBoundary extends Component<{ resetKey: unknown; children: ReactNode },
   }
 }
 
-function curve(points: Point[], w: number, h: number): { line: string; area: string } {
-  const ys = points.map((p) => p.y);
-  const xs = points.map((p) => p.x);
-  const ymin = Math.min(...ys);
-  const yr = Math.max(...ys) - ymin || 1;
-  const xmin = Math.min(...xs);
-  const xr = Math.max(...xs) - xmin || 1;
-  const pts = points.map((p) => `${(((p.x - xmin) / xr) * w).toFixed(1)},${(h - ((p.y - ymin) / yr) * h).toFixed(1)}`);
-  return { line: pts.join(" "), area: `${pts.join(" ")} ${w},${h} 0,${h}` };
-}
-
 function fmt(v: number | undefined): string {
   return typeof v === "number" ? v.toFixed(4) : ": ";
 }
@@ -284,7 +273,15 @@ function Samples({
   );
 }
 
-type EvalMetric = { name: string; direction?: string; mean?: number; std?: number; min?: number; max?: number };
+type EvalMetric = {
+  name: string;
+  direction?: string;
+  mean?: number;
+  std?: number;
+  min?: number;
+  "50pc"?: number;
+  max?: number;
+};
 type EvalCase = { case: string; values: Record<string, number> };
 type EvalRun = {
   run: string;
@@ -362,6 +359,7 @@ function EvaluationView({
                 <th>mean</th>
                 <th>std</th>
                 <th>min</th>
+                <th>median</th>
                 <th>max</th>
               </tr>
             </thead>
@@ -376,6 +374,7 @@ function EvaluationView({
                   <td className="num strong">{fmt(m.mean)}</td>
                   <td className="num">{fmt(m.std)}</td>
                   <td className="num">{fmt(m.min)}</td>
+                  <td className="num">{fmt(m["50pc"])}</td>
                   <td className="num">{fmt(m.max)}</td>
                 </tr>
               ))}
@@ -1154,8 +1153,15 @@ function LiveStrip({ live, active }: { live: LiveStatus; active: boolean }) {
 }
 
 function ramPoints(points: Point[]): string {
-  const c = curve(points, W, 40);
-  return c.line;
+  const ys = points.map((p) => p.y);
+  const xs = points.map((p) => p.x);
+  const ymin = Math.min(...ys);
+  const yr = Math.max(...ys) - ymin || 1;
+  const xmin = Math.min(...xs);
+  const xr = Math.max(...xs) - xmin || 1;
+  return points
+    .map((p) => `${(((p.x - xmin) / xr) * W).toFixed(1)},${(40 - ((p.y - ymin) / yr) * 40).toFixed(1)}`)
+    .join(" ");
 }
 
 function StartingStrip() {

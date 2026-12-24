@@ -57,9 +57,10 @@ config file must exist, and a missing one is refused with the way to make it,
 other mode, `Import`, binds nothing from the YAML (used internally around imports). The table
 is in `docs/source/config_guide/index.md` (Config modes).
 
-Practical consequence: **there is no read-only path**: entering and exiting any `Config`
+Practical consequence: **a run rewrites its config**: entering and exiting any `Config`
 context rewrites the file (materialising defaults; `None` round-trips as the literal string
-`"None"`). Keep configs under version control and expect a post-run diff.
+`"None"`). To check a config without running or writing it, use `konfai <COMMAND> --check`
+(needs `konfai[check]`). Keep configs under version control and expect a post-run diff.
 
 ## Parallelism and clusters
 
@@ -74,5 +75,5 @@ context rewrites the file (materialising defaults; `None` round-trips as the lit
 
 Reading the `.mha` demo data needs SimpleITK: install the imaging extra:
 `pip install "konfai[imaging]"` (a bare `pip install konfai` fails on first read). Other
-extras: `itk`, `hdf5`, `dicom`, `omezarr`, `s3`, `tensorboard`, `monitoring`, `lpips`, `ssim`, `smp`,
-`monai`, `vtk`, `export`, `cluster`.
+extras: `itk`, `hdf5`, `dicom`, `omezarr`, `s3`, `tensorboard`, `monitoring`, `lpips`, `smp`, `monai`,
+`vtk`, `export`, `check`, `cluster`.

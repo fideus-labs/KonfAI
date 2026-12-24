@@ -54,14 +54,17 @@ from konfai.data.transform import (
     Dilate,
     LocalityKind,
     Normalize,
+    OneHot,
     Reduce,
     Resample,
     Save,
+    StandardDeviation,
     TensorCast,
     Transform,
     resolve_operator,
 )
-from konfai.utils.budget import BUDGET_SHARES, budget_share
+from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE
+from konfai.utils.budget import BUDGET_SHARES, budget_share, set_per_rank_budget
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import ReductionError, TransformError
 from oracle_support import geometry
@@ -474,6 +477,39 @@ def test_a_named_reference_still_demands_equal_extents(tmp_path: Path) -> None:
     assert refusal is not None and "CASE_002" in refusal and "CASE_001" in refusal
 
 
+def test_a_cohort_that_disagrees_on_its_channels_is_refused_before_a_byte_is_written(tmp_path: Path) -> None:
+    """torch would add one channel to each of three without a word."""
+    engine, destination, volumes = _run(tmp_path, [], Reduce(operator="Mean", output="avg"), [])
+    engine.managers[2].dataset.write("CT", "CASE_002", np.repeat(volumes[2], 3, axis=0), _attributes())
+    engine.managers = _managers(engine.managers[2].dataset, [])
+
+    with pytest.raises(ReductionError, match=r"'CASE_002' lands on 3 channel\(s\)"):
+        engine.materialize()
+    assert not destination.is_dataset_exist("CT", "avg")
+
+
+def test_stacks_of_different_sizes_are_folded_once_a_stage_brings_them_to_one_channel(tmp_path: Path) -> None:
+    """A stage that narrows the channel axis may not declare it: what counts is what the case lands on."""
+    dataset = Dataset(tmp_path / "cases", "h5")
+    stacks = [np.random.default_rng(index).random((count, 8, 10, 6)) for index, count in enumerate((3, 5))]
+    for index, stack in enumerate(stacks):
+        header = _attributes()
+        header[MEMBERS_ATTRIBUTE] = len(stack)
+        dataset.write("CT", f"CASE_{index:03d}", stack, header)
+    destination = Dataset(tmp_path / "out", "h5")
+    CaseReduction(
+        managers=_managers(dataset, [StandardDeviation()], 2),
+        reduce=Reduce(operator="Mean", output="avg"),
+        post=[],
+        destination=destination,
+        group="CT",
+        slab_rows=3,
+    ).materialize()
+
+    expected = np.mean([stack.std(0, ddof=1) for stack in stacks], axis=0)
+    np.testing.assert_allclose(destination.read_data("CT", "avg")[0][0], expected, rtol=1e-5)
+
+
 def test_concat_plans_the_channel_count_it_will_actually_write(tmp_path: Path) -> None:
     """A ``Concat`` writes ``cases x channels``, and only the operator can say so.
 
@@ -488,6 +524,20 @@ def test_concat_plans_the_channel_count_it_will_actually_write(tmp_path: Path) -
     written, _attribute = destination.read_data("CT", "stacked")
     assert written.shape[0] == CASES
     np.testing.assert_allclose(written, np.concatenate(list(volumes), axis=0), rtol=1e-6)
+
+
+def test_the_plan_counts_the_channels_a_member_chain_lands_on(tmp_path: Path) -> None:
+    """A stage before the ``Reduce`` may change the channel count: the regions folded and the entry written
+    carry what the chain lands on, not what the store holds."""
+    classes = 100  # the cohort's values, cast to labels, lie in [0, 100)
+    engine, destination, _volumes = _run(
+        tmp_path, [OneHot(num_classes=classes)], Reduce(operator="Mean", output="shares"), []
+    )
+
+    plan = engine.plan()
+    assert (plan.source_channels, plan.channels) == (classes, classes)
+    engine.materialize()
+    assert destination.read_data("CT", "shares")[0].shape[0] == plan.channels
 
 
 def test_the_deliverable_carries_its_own_recipe(tmp_path: Path) -> None:
@@ -1217,6 +1267,37 @@ def test_folds_are_kept_only_beside_one_row_of_the_regions(tmp_path: Path, monke
         monkeypatch.setattr(engine, "_priced_peak", lambda plan, rows, one_row=one_row: int(one_row))
         engine.fit_budget(budget)
         assert engine.keeps_folds(engine.plan()) is kept
+
+
+@pytest.mark.parametrize(
+    ("pre", "budget_mib", "rows"),
+    [([Clip(-500.0, 500.0)], 17.5, 32), ([Clip(-500.0, 500.0)], 10.25, 8), ([], 17.5, 128), ([], 10.25, 128)],
+)
+def test_a_reduction_starts_where_each_member_chunk_is_decoded_the_fewest_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pre: list[Transform], budget_mib: float, rows: int
+) -> None:
+    """Started on the tallest region that fits, 5 rows then 2 of a 128-row chunk, a chunk was decoded 26 and 64 times
+    where 4 and 16 do. With no stage before the fold nothing priced the chunks: 140 rows and 82 straddled them."""
+    from konfai.utils import ome_zarr
+
+    monkeypatch.setattr(ome_zarr, "_CHUNK_CACHE", None)
+    dataset = Dataset(tmp_path / "cases", "omezarr")
+    for index in range(CASES):
+        dataset.write("CT", f"CASE_{index:03d}", np.zeros((1, 256, 64, 64), np.int16), _attributes())
+    budget = int(budget_mib * 2**20)
+    set_per_rank_budget(budget)
+    engine = CaseReduction(
+        managers=_managers(dataset, pre),
+        reduce=Reduce(operator="Mean", output="t"),
+        post=[],
+        destination=Dataset(tmp_path / "out", "h5"),
+        group="CT",
+    )
+    engine.fit_budget(budget)
+    assert engine.slab_rows == rows
+    engine._open_meter = lambda: None  # type: ignore[method-assign]  # every region at the starting height
+    engine.materialize()
+    assert ome_zarr.chunk_cache_counts()[1] == CASES * 256 // rows
 
 
 def test_the_write_pass_replays_the_folds_the_stat_pass_kept(tmp_path: Path) -> None:

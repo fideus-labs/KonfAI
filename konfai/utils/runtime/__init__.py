@@ -23,6 +23,7 @@ from konfai.utils.runtime.distributed import apply_cpu_thread_budget as apply_cp
 from konfai.utils.runtime.distributed import bound_allocator_growth as bound_allocator_growth
 from konfai.utils.runtime.distributed import case_seed as case_seed
 from konfai.utils.runtime.distributed import cleanup as cleanup
+from konfai.utils.runtime.distributed import default_gpus as default_gpus
 from konfai.utils.runtime.distributed import drawn_seed as drawn_seed
 from konfai.utils.runtime.distributed import execute_distributed_object as execute_distributed_object
 from konfai.utils.runtime.distributed import find_free_port as find_free_port
@@ -85,6 +86,7 @@ __all__ = [
     "clear_directory_except_logs",
     "configure_workflow_environment",
     "confirm_overwrite_or_raise",
+    "default_gpus",
     "description",
     "drawn_seed",
     "execute_distributed_object",

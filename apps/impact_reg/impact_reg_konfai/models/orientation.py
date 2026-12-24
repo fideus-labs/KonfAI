@@ -14,12 +14,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The images a feature network is run on, with their voxel axes in one order.
+"""The images a feature network is run on, with their pixel axes in one order.
 
-A network, MIND included, computes its channels along the voxel axes it is given: the same anatomy stored with
+A network, MIND included, computes its channels along the pixel axes it is given: the same anatomy stored with
 another axis order or sign (a NIfTI with diag(-1, -1, 1) beside a DICOM, a sagittal beside an axial acquisition) gives
 other channels, and comparing fixed and moving channel by channel then compares different descriptors. Handing both
-images over with their voxel axes in LPS order makes their features comparable. The registration result is physical,
+images over with their pixel axes in LPS order makes their features comparable. The registration result is physical,
 so the caller samples it on the original fixed grid: nothing downstream changes.
 """
 
@@ -28,7 +28,7 @@ import SimpleITK as sitk
 
 
 def world_aligned(image: sitk.Image) -> sitk.Image:
-    """``image`` with its voxel axes permuted and flipped into LPS order, the same voxels and physical content.
+    """``image`` with its pixel axes permuted and flipped into LPS order, the same pixels and physical content.
 
     Nothing is resampled. An oblique direction keeps the residual rotation of under 45 degrees, which the engines
     sample physically: resampling it onto world axes would pad the image by up to a third with filler that the

@@ -36,6 +36,7 @@ from pathlib import Path
 import psutil
 
 from konfai.utils.errors import ConfigError, KonfAIWarning
+from konfai.utils.utils import environment_variable
 
 # Fraction of the detected node memory an ``"auto"`` budget offers the cache; the rest is reserved for
 # the model's optimizer/gradient state, DataLoader worker copies, pinned staging buffers and allocator slack.
@@ -261,6 +262,10 @@ _host_lock = threading.Lock()
 _REPLACED_LIMIT = "KONFAI_HOST_REPLACED_DATA_LIMIT"
 
 
+#: Threads an OME-Zarr read starts: ten chunks at once, its event loop's and the codec's.
+_STORE_READER_THREADS = 16
+
+
 @contextmanager
 def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[None]:
     """Make the host say when this process outgrows ``work_bytes``, as a CUDA device says it: the process's data limit
@@ -269,7 +274,7 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
     without a word. The limit counts what the process maps, of which what it holds resident is a part, so it errs on
     the side of refusing. Linux only, where the limit binds the heap and the anonymous mappings; never above a limit
     already set, which is given back on exit. ``threads`` the process may start under it (ITK starts its pool at every
-    filter) keep room for their stacks, mapped whole though barely touched."""
+    filter) and those of a store's reader keep room for their stacks, mapped whole though barely touched."""
     global _host_limits
     mapped = _status_bytes("VmData")
     if not work_bytes or work_bytes <= 0 or mapped is None or not sys.platform.startswith("linux"):
@@ -281,26 +286,21 @@ def host_memory_limit(work_bytes: float | None, threads: int = 0) -> Iterator[No
     # Never below the smallest budget the stack can honor: a smaller one sizes the work, it cannot hold the process.
     # A thread the limit cannot start hangs ITK where it does not fail.
     stack = resource.getrlimit(resource.RLIMIT_STACK)[0]
-    stacks = threads * (stack if stack != resource.RLIM_INFINITY else 8 << 20)
+    stacks = (threads + _STORE_READER_THREADS) * (stack if stack != resource.RLIM_INFINITY else 8 << 20)
     limit = _under(soft, mapped + max(int(work_bytes), MINIMUM_DECLARED_BUDGET_BYTES) + stacks)
     files = _file_mapped_bytes()
     server = _forkserver_pid()
     _set_data_limit(limit)
     _host_limits = (limit, soft, limit - files)
-    replaced = os.environ.get(_REPLACED_LIMIT)
-    os.environ[_REPLACED_LIMIT] = str(soft)
-    try:
-        yield
-    finally:
-        _set_data_limit(soft)
-        started = _forkserver_pid()
-        if started is not None and started != server:  # started under this run's limit; one already there is not
-            _release_forkserver(started, soft)
-        _host_limits = None
-        if replaced is None:
-            os.environ.pop(_REPLACED_LIMIT, None)
-        else:
-            os.environ[_REPLACED_LIMIT] = replaced
+    with environment_variable(_REPLACED_LIMIT, str(soft)):
+        try:
+            yield
+        finally:
+            _set_data_limit(soft)
+            started = _forkserver_pid()
+            if started is not None and started != server:  # started under this run's limit; one already there is not
+                _release_forkserver(started, soft)
+            _host_limits = None
 
 
 def _forkserver_pid() -> int | None:
@@ -564,7 +564,7 @@ _cpu_quota_cores: dict[tuple[str, str], int | None] = {}
 
 
 def forget_cgroup_cpu_ceiling() -> None:
-    """Drop the memoised CPU quota, so the next :func:`available_cpus` reads the cgroup again."""
+    """Drop the memoized CPU quota, so the next :func:`available_cpus` reads the cgroup again."""
     _cpu_quota_cores.clear()
 
 
@@ -597,7 +597,7 @@ def available_cpus() -> int:
 
 
 def _held_memory_bytes(directory: Path, keys: tuple[str, ...]) -> int | None:
-    """The sum of KEYS in DIRECTORY's ``memory.stat``, or ``None`` when the file is missing or lacks them."""
+    """The sum of KEYS in DIRECTORY's ``memory.stat``, or ``None`` when the file is missing or lacks them all."""
     try:
         lines = (directory / "memory.stat").read_text().splitlines()
     except OSError:
@@ -607,9 +607,8 @@ def _held_memory_bytes(directory: Path, keys: tuple[str, ...]) -> int | None:
         key, _, raw = line.partition(" ")
         with suppress(ValueError):
             values[key] = int(raw)
-    if any(key not in values for key in keys):
-        return None
-    return sum(values[key] for key in keys)
+    held = [values[key] for key in keys if key in values]  # a kernel before 5.18 writes no ``kernel`` line
+    return sum(held) if held else None
 
 
 def _read_cgroup_memory_limit() -> tuple[int, int] | None:
@@ -722,7 +721,7 @@ def resolve_memory_budget(memory_budget: str | float | None) -> MemoryBudget:
     declared = parse_memory_budget_bytes(memory_budget)
     if declared < MINIMUM_DECLARED_BUDGET_BYTES:
         # Below this the declaration describes no process that can run: the interpreter with torch and
-        # one imaging backend is already several hundred MiB resident before the first voxel. Warned
+        # one imaging backend is already several hundred MiB resident before the first pixel. Warned
         # rather than refused: tests and probes size tiny fixtures under tiny declarations on purpose.
         warnings.warn(
             f"memory_budget {memory_budget!r} is below {MINIMUM_DECLARED_BUDGET_BYTES >> 20} MiB: the process"

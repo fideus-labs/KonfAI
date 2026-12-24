@@ -669,6 +669,17 @@ def test_add_layer_streams_a_flip_inverse_through_the_region_stage(tmp_path, mon
     assert torch.equal(streamed, volume)
 
 
+@pytest.mark.parametrize("sweep_axis", [0, 2])
+def test_a_slice_by_slice_prediction_rewrites_an_ome_zarr_chunk_eight_times_at_most(
+    tmp_path, monkeypatch, chunk_writes, sweep_axis: int
+) -> None:
+    # Chunked on the store's own 128 rows, every slice rewrote the whole chunk it lies in.
+    volume = torch.from_numpy(np.random.default_rng(0).standard_normal((1, 24, 20, 24)).astype(np.float32))
+    streamed = _drive_prediction(tmp_path, [], volume, monkeypatch, sweep_axis=sweep_axis, store=("output", "omezarr"))
+    assert torch.equal(streamed, volume)
+    assert max(chunk_writes.values()) == 8 and len(chunk_writes) == 3
+
+
 def test_add_layer_streams_a_stat_inverse_riding_the_pipe(tmp_path, monkeypatch) -> None:
     # The common synthesis finalize: the forward Normalize stacked Min/Max, so its inverse is a
     # per-voxel affine map riding the pipe behind the flip's region.

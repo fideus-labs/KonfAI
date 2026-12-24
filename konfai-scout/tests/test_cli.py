@@ -97,6 +97,8 @@ def test_a_depth_sets_the_defaults_and_an_explicit_flag_wins():
     assert (deep.effort, deep.budget.max_tool_calls, deep.second_reading) == ("medium", 40, True)
     assert config().budget.max_tool_calls == 25 and config().effort == "high"
     assert ScoutConfig.from_dict(quick.to_dict()).budget.max_tool_calls == 20  # a saved config reads back as it was
+    with pytest.raises(ValueError, match="unknown setting 'coverage_slice'; a Scout config holds: provider, model"):
+        ScoutConfig.from_dict({"coverage_slice": 5})
 
 
 def test_a_run_by_position_is_a_case_by_role(tmp_path):

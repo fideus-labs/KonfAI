@@ -312,27 +312,29 @@ body.landing:not(.inner) { --max: clamp(var(--k-max), 78vw, 1960px); }
 .look li:nth-child(2) b { color: var(--k-amber-ink); }
 .look li code { display: block; margin-top: 3px; font: 12px var(--mono); color: var(--muted); }
 @media (max-width: 620px) { .show > .viz.look { grid-template-columns: minmax(0, 1fr); } }
-/* FidOpt's corpus, a dot per dataset and a colour per task; a light passes over it: a method going through every dataset */
-.show > .viz.corpus { display: grid; align-content: center; gap: 14px; height: auto; padding: 22px 24px; }
-.corpus p { margin: 0; font-size: 15px; color: var(--muted); }
-.corpus p b { margin-right: 4px; font: var(--k-display-weight) 46px/1 var(--display); letter-spacing: -0.03em; color: var(--k-hue-ink); font-variant-numeric: tabular-nums; }
-.corpus div { position: relative; overflow: hidden; }
-.corpus svg { display: block; width: 100%; height: auto; }
-.corpus path { fill: none; stroke-width: 9; stroke-linecap: round; stroke-dasharray: 0 19; stroke: var(--dot); opacity: 0.72; }
-.corpus .seg { --dot: var(--k-teal); } .corpus .reg { --dot: var(--k-steel); } .corpus .syn { --dot: var(--k-violet); }
-.corpus ul { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; }
-.corpus li::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: var(--dot); }
-.corpus li { color: var(--muted); }
-.corpus li b { color: var(--ink); font-weight: 600; }
+/* A FidOpt board: the same cases for every method, several measures, the best of each column lit */
+.show > .viz.board { display: grid; gap: 12px; height: auto; padding: 20px 22px; font-size: 13.5px; color: var(--muted); }
+.board figcaption { font-size: 13px; } .board figcaption b { color: var(--k-hue-ink); }
+.board div { overflow-x: auto; }
+.board table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.board th, .board td { padding: 4px 8px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); }
+.board th:first-child { padding-left: 0; text-align: left; font-weight: 400; color: var(--k-ink-2); }
+.board thead th { font: 500 12px/1.3 var(--sans); color: var(--ink); vertical-align: bottom; }
+.board thead small { display: block; font: 11px var(--mono); color: var(--muted); }
+.board td.top { color: var(--k-hue-ink); font-weight: 600; background: color-mix(in srgb, var(--k-hue) 16%, transparent); border-radius: 4px; }
+.board tr.none > * { color: var(--dim); border-bottom: 0; }
+@media (max-width: 620px) { .show > .viz.board { padding: 16px 14px; } .board table { font-size: 12.5px; } .board th, .board td { padding: 4px 4px; } .board th:first-child { white-space: normal; } }
+.board p { margin: 0; } .board p:not(.all) { color: var(--ink); }
+.board .all { padding-top: 10px; border-top: 1px solid var(--line); } .board .all b { color: var(--ink); font-weight: 600; }
+.board .all b[data-count] { margin-right: 2px; font: var(--k-display-weight) 26px/1 var(--display); color: var(--k-hue-ink); }
 @media (prefers-reduced-motion: no-preference) { /* once, when the chapter is reached: a box, its line, the next, the verdict */
   .in .look i { animation: boxed 0.9s var(--k-ease) 0.6s backwards; }
   .in .look li { animation: said-so 0.6s var(--k-ease) 1.2s backwards; }
   .in .look i + i { animation-delay: 2.1s; } .in .look li:nth-child(2) { animation-delay: 2.7s; } .in .look li:nth-child(3) { animation-delay: 4s; }
-  .corpus div::after { content: ""; position: absolute; inset: 0 -50%; background: linear-gradient(100deg, #000 42%, #999 50%, #000 58%); mix-blend-mode: color-dodge; animation: beam 6s linear infinite; }
+  .in .board td.top { animation: said-so 0.6s var(--k-ease) 0.8s backwards; }
 }
 @keyframes boxed { from { clip-path: inset(-30px 100% 100% -30px); } to { clip-path: inset(-30px); } }
 @keyframes said-so { from { opacity: 0; transform: translateX(-10px); } }
-@keyframes beam { from { transform: translateX(-35%); } to { transform: translateX(35%); } }
 .viz { height: 232px; margin-bottom: 8px; padding: 12px 14px; border-radius: var(--k-r-2); border: 1px solid var(--line); background: color-mix(in srgb, var(--k-hue) 4%, var(--k-night)); overflow: hidden; }
 svg.viz { display: block; width: 100%; }
 .viz canvas { display: block; width: 100%; height: 100%; font: 500 11px/1 var(--mono); } /* the canvas writes its labels in this font */

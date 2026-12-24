@@ -17,6 +17,8 @@
 
 """Shared fixtures for the unit suite: the in-memory streaming dataset stub and the TTA case driver."""
 
+from collections import Counter
+from itertools import product
 from types import SimpleNamespace
 from typing import ClassVar, cast
 
@@ -276,3 +278,23 @@ def _drive_tta(
 def drive_tta():
     """The TTA case driver as a callable: ``drive_tta(tmp_path, monkeypatch, *, augmentation, streamed, ...)``."""
     return _drive_tta
+
+
+@pytest.fixture
+def chunk_writes(monkeypatch: pytest.MonkeyPatch) -> Counter:
+    """How many times each chunk of the OME-Zarr entries streamed by the test is written: a write into part of a
+    chunk reads it and writes it back whole."""
+    pytest.importorskip("zarr")
+    from konfai.utils.dataset.ome_zarr_file import _OmeZarrDataStream
+
+    writes: Counter = Counter()
+    write_slice = _OmeZarrDataStream.write_slice
+
+    def counted(self: _OmeZarrDataStream, slices: tuple[slice, ...], data: np.ndarray) -> None:
+        spans = [part.indices(extent)[:2] for part, extent in zip(slices, self._array.shape, strict=True)]
+        chunks = zip(spans, self._array.chunks, strict=True)
+        writes.update(product(*(range(start // chunk, -(-stop // chunk)) for (start, stop), chunk in chunks)))
+        write_slice(self, slices, data)
+
+    monkeypatch.setattr(_OmeZarrDataStream, "write_slice", counted)
+    return writes

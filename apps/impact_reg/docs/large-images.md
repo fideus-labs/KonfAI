@@ -2,7 +2,7 @@
 
 IMPACT-Reg registers a pair of any size with nothing to set: whole where it fits the device, at native resolution by
 boxes where it does not. The outputs are on the native fixed grid. The same command
-works for a brain MRI and for a light-sheet volume of a billion voxels:
+works for a brain MRI and for a light-sheet volume of a billion pixels:
 
 ```bash
 impact-reg-konfai register FireANTs#syn -f fixed.ome.zarr -m moving.ome.zarr -o Output --gpu 0
@@ -10,12 +10,12 @@ impact-reg-konfai register FireANTs#syn -f fixed.ome.zarr -m moving.ome.zarr -o 
 
 ## How a run is sized
 
-Each preset declares what one voxel of the pair costs it at its peak, on the GPU and in RAM
+Each preset declares what one pixel of the pair costs it at its peak, on the GPU and in RAM
 (`vram_bytes_per_voxel` and `ram_bytes_per_voxel` in its `app.json`, which `show NAME` prints). Before a preset runs,
-KonfAI turns that cost into the number of voxels it can register in one piece:
+KonfAI turns that cost into the number of pixels it can register in one piece:
 
 - **on a GPU**, from the memory free on the card when the run starts, keeping a 20 % margin, and from the RAM as on
-  the CPU below, whichever holds fewer voxels;
+  the CPU below, whichever holds fewer pixels;
 - **on the CPU**, from the RAM available to the run (the machine's, or its cgroup or SLURM limit), keeping a 20 %
   margin.
 
@@ -42,7 +42,7 @@ Every published preset declares its cost, so every run is sized. A preset that d
 
 Only presets with a stage worth refining locally have a tile pass: `Elastix#rigid_bspline`,
 `ConvexAdam#composite`, `ConvexAdam#impact_cbct` and the FireANTs presets. The others stop after the global pass:
-`Elastix#rigid`, `ConvexAdam#coarse`, the elastix IMPACT presets, whose features are computed at a few millimetres
+`Elastix#rigid`, `ConvexAdam#coarse`, `Elastix#impact_static`, whose features are computed at a few millimeters
 anyway, and `ConvexAdam#impact_mrct`, whose organ-level features need the whole image around them.
 
 The plan is printed before the run:
@@ -62,8 +62,8 @@ The sampled route registers a pair at native resolution in one pass,
 never resampled, never held whole. The image never changes; what an iteration looks at is the engine's: every box
 of the pair, or with `--samples` a random subset drawn anew at each one (elastix draws its own points either way). The
 inputs are first read once, by bands, and
-written as uncompressed twins the engines map or read by boxes, measured in the fixed image's finest voxel as a run on
-the whole pair is (a preset's lengths are voxels); the fields and transforms come back in millimetres. A mask lying
+written as uncompressed twins the engines map or read by boxes, measured in the fixed image's finest pixel as a run on
+the whole pair is (a preset's lengths are pixels); the fields and transforms come back in millimeters. A mask lying
 on another grid than its image goes onto it first, streamed. The strategy registers a plane as it registers a
 volume, on its own grid, once. With `--host` it runs on the konfai-apps server (the runner `impact_reg_sampled`, which
 the server's IMPACT-Reg installs): the images go up in a stream, the fields and compact transforms come back, and the
@@ -73,20 +73,20 @@ presets), as on the other routes. `--seed` seeds its draws, as it seeds the engi
 
 ### ConvexAdam
 
-1. **Twins.** Each input is read once, by bands, and written as an HDF5 image in ITK's layout with 32-voxel chunks
+1. **Twins.** Each input is read once, by bands, and written as an HDF5 image in ITK's layout with 32-pixel chunks
    (`impact_reg_konfai.native`): the stages read boxes with their halo from it, which touch the few chunks under
    them wherever they land. A mask lying on another grid than its image goes onto it first, streamed.
 2. **Coarse stage by regions.** When the preset has one (itk-impact's `ImpactCoarseRegistration`), one pass over
    the boxes pools the native MIND features to its coarse grid, which stays on the device; its cost volume is then
    built by boxes of that grid, never whole, and the coupled-convex iterations run on the pooled maps. Its field
    starts the fine stage.
-3. **Fine stage by regions.** One pass reads the pair by boxes of `--region-size` voxels through streaming readers
+3. **Fine stage by regions.** One pass reads the pair by boxes of `--region-size` pixels through streaming readers
    and pools the native MIND features to the control grid of the preset's fine stage (itk-impact's
    `ImpactFineRegistration`): the pair is read once. Where the pooled maps fit the device's budget, the preset's
    `iterations` run on them whole, ConvexAdam's own Static mode. Where they do not, the maps, the control grid
    and the optimizer's state live in files of `--tmp-dir` and every iteration steps every cell, by bricks the
    device holds: the same iterations, at any size. With `--samples N`, the similarity of every iteration reads N
-   points drawn anew at each one (cells of the control grid in Static mode, voxels of the fixed image in Jacobian
+   points drawn anew at each one (cells of the control grid in Static mode, pixels of the fixed image in Jacobian
    mode), as elastix's metric reads its points, and every cell still steps; the iterations stay the preset's. Give `--tmp-dir` a directory on a disk for a pair larger than memory.
    The dense field is written by regions; the field on the control grid is written beside it,
    `<preset>_ControlGrid.mha`. A preset with the coarse stage alone (`ConvexAdam#coarse`, `#impact_mrct`) writes
@@ -112,27 +112,28 @@ dense field is the transform sampled on the fixed grid band by band; the transfo
 
 ### FireANTs
 
-FireANTs holds both images, the warp and its Adam moments on the device and steps every voxel at every iteration.
-Here the same iteration runs on boxes, as large as the device holds; with `--samples`, the metric of an iteration
-reads that many voxels, drawn anew at each one, as elastix draws its points: greedy draws them in the fixed mask,
+FireANTs holds both images, the warp and its Adam moments on the device and steps every pixel at every iteration. Here
+the same iteration runs on boxes, as large as the device holds; with `--samples`, the metric of an iteration reads that
+many pixels, drawn anew at each one, as elastix draws its points: greedy and the B-spline draw them in the fixed mask,
 when masked, and SyN over the level, its warp moving the fixed mask too, the masked metric then weighing them. A level
-whose voxels (or greedy's mask's) `--samples` covers is scored whole, as without it, and leaves its scale once its loss
-stops falling, as FireANTs does. The pyramid levels are files of the
-workspace; the warps and their Adam moments stay on the GPU when they fit three quarters of its
-free memory, else in host memory while the memory budget holds them, and in files beyond, where every step
-writes them back to the disk.
+whose pixels (or whose mask's, when drawn in it) `--samples` covers is scored whole, as without it, and leaves its scale
+once its loss stops falling, as FireANTs does. The pyramid levels are files of the workspace; the warps and their Adam
+moments stay on the GPU when they fit three quarters of its free memory, else in host memory while the memory budget
+holds them, and in files beyond, where every step writes them back to the disk.
 
 1. **Rigid and affine.** Without `--samples`, an iteration scores every box of the level, FireANTs' own iteration.
-   With it, the fixed level is read at the voxels drawn and the moving one where the transform sends them: a noisy
+   With it, the fixed level is read at the pixels drawn and the moving one where the transform sends them: a noisy
    estimate of the whole level's gradient. The step then falls as elastix's gain does, `a / (A + k + 1)^0.602` with
    `A = 50`, and a scale ends on the mean of the transforms of its second half, where the noise of the draws
    averages out as the iterations grow. A scale runs the preset's iterations.
 2. **Greedy or SyN.** An iteration steps every box: their smoothed gradients folded into Adam's moments (a box's
-   gradient is the whole grid's over its voxels), then their steps, normalised by the largest direction, composed
-   and smoothed, which is FireANTs' iteration on the whole pair. With `--samples`, the metric is read at the voxels
-   drawn and every voxel still steps, over the preset's iterations.
-3. **IMPACT.** With `--samples`, the loss reads that share of the voxels itself (its `voxel_sampling`). Jacobian
-   mode runs the networks on each box, or on the patch of their receptive field around each voxel drawn. Static
+   gradient is the whole grid's over its pixels), then their steps, normalized by the largest direction, composed
+   and smoothed, which is FireANTs' iteration on the whole pair. With `--samples`, the metric is read at the pixels
+   drawn and every pixel still steps, over the preset's iterations.
+   With `deformable_method=bspline`, each box adds its gradient to the control points under it, which stay on the GPU
+   and step once an iteration.
+3. **IMPACT.** With `--samples`, the loss reads that share of the pixels itself (its `voxel_sampling`). Jacobian
+   mode runs the networks on each box, or on the patch of their receptive field around each pixel drawn. Static
    mode first predicts the feature volumes as a
    segmentation is predicted, block by block into files: each layer assembled on its own grid, its PCA fitted there,
    then brought onto the image's as a run on the whole pair brings it. Then it registers them.
@@ -143,9 +144,9 @@ A level the samples hold whole is registered as FireANTs registers it: each stag
 image. `feature_map_update_interval` is not
 available by boxes.
 
-The twins are written with their voxel axes along LPS, permuted and flipped as a run on the whole pair reorients its
+The twins are written with their pixel axes along LPS, permuted and flipped as a run on the whole pair reorients its
 images (nothing resampled; an oblique image keeps the rotation left), since a feature network computes its channels
-along the voxel axes. The field comes back on the fixed image's own grid.
+along the pixel axes. The field comes back on the fixed image's own grid.
 
 ## Options
 
@@ -154,8 +155,8 @@ along the voxel axes. The field comes back on the fixed image's own grid.
 | `--tmp-dir DIR` | where the intermediates go (default: a hidden directory beside `--output`) |
 | `--fields-only` | write the transform only, skip the moved image |
 | `--out-of-core ROUTE` | `auto`, `whole`, `tiled` or `sampled` (see *Routes*) |
-| `--region-size N` | side of a box of the sampled mode, in voxels (default 64; ConvexAdam, FireANTs). Without `--samples`, FireANTs' deformable stage takes larger ones when the GPU has room: the result does not depend on them |
-| `--samples N` | points the similarity reads at every iteration, drawn anew at each one, over the preset's iterations, as elastix's metric does: elastix's points, ConvexAdam's control-grid cells (voxels in Jacobian mode), FireANTs' voxels |
+| `--region-size N` | side of a box of the sampled mode, in pixels (default 64; ConvexAdam, FireANTs). Without `--samples`, FireANTs' deformable stage takes larger ones when the GPU has room: the result does not depend on them |
+| `--samples N` | points the similarity reads at every iteration, drawn anew at each one, over the preset's iterations, as elastix's metric does: elastix's points, ConvexAdam's control-grid cells (pixels in Jacobian mode), FireANTs' pixels |
 
 A tiled run is sized from the memory free when it starts, so a busy GPU can change its plan, and with it the result,
 slightly; so can it the blocks a sampled FireANTs run extracts its Static features by, at their faces. `register.json` records the plan every preset started with (`plans`) and, per rank, the final plan it ran on after
@@ -163,16 +164,16 @@ any out-of-memory re-plan (`ran`); the cases a rank finished before a restart ra
 
 ## Disk and RAM
 
-**Disk.** The intermediates are volume-sized: 24 bytes per fixed voxel for each preset's field, plus their mean when
-ensembling, and about 60 bytes per voxel at the peak of a two-pass run. The output transform alone is 24 bytes per
-voxel, 29 GB for the 1.2 billion voxels of a 40 µm mouse brain. `register` checks the free disk before it starts.
+**Disk.** The intermediates are volume-sized: 24 bytes per fixed pixel for each preset's field, plus their mean when
+ensembling, and about 60 bytes per pixel at the peak of a two-pass run. The output transform alone is 24 bytes per
+pixel, 29 GB for the 1.2 billion pixels of a 40 µm mouse brain. `register` checks the free disk before it starts.
 
 **RAM.** Resampling, warping, composing and averaging are streamed: they read and write regions, never the whole
 volume. Outputs are streamed too, in every format except DICOM: `.mha`, `.nii`, `.nii.gz`, `.nrrd` and OME-Zarr. A
 DICOM output is written whole, since its rescale slope and intercept depend on the whole volume, and so are the
 all-ones masks a DICOM pair gets when you leave its masks out: within the memory budget only, past it the run is
 refused, so give the masks yourself or convert the pair. A moved OME-Zarr store comes with a pyramid, halved down to
-about 256 voxels along its longest axis.
+about 256 pixels along its longest axis.
 
 **3D Slicer.** SlicerImpactReg holds what it shows in memory: the moved image, and for uncertainty every preset's field
 as a dense vector volume. A pair the CLI registers out of core may not fit there; run it from the CLI and load a

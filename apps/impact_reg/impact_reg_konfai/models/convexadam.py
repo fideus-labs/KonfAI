@@ -24,7 +24,7 @@ the native, in-memory itk-impact ConvexAdam pipeline (``pip install itk-impact``
 the elastix binary:
 
     ImpactCoarseRegistration                   [coupled-convex init, IMPACT features]
-      -> ImpactFineRegistration                [Adam instance optimisation, IMPACT features]
+      -> ImpactFineRegistration                [Adam instance optimization, IMPACT features]
 
 The IMPACT feature models (e.g. MIND) are TorchScript ``.pt`` files fetched from Hugging Face
 and wrapped as ``itk.ImpactModelConfiguration``: the same models the elastix and FireANTs presets use, compared by
@@ -71,7 +71,7 @@ from .impact_loss import (
     plane_model,
     sorted_specs,
 )
-from .intensity import EngineRegistration, center_of_mass_translation, is_partial_mask
+from .intensity import PairRegistration, center_of_mass_translation, is_partial_mask
 from .orientation import world_aligned_pair
 
 DIM = 3
@@ -95,7 +95,7 @@ def _coarse_registration_type(dimension: int = DIM):
 
 
 def _fine_registration_type(dimension: int = DIM):
-    """The Adam instance-optimisation stage (itk-impact's ImpactFineRegistration)."""
+    """The Adam instance-optimization stage (itk-impact's ImpactFineRegistration)."""
     return itk.ImpactFineRegistration[_image_f(dimension), _image_f(dimension)]
 
 
@@ -116,7 +116,7 @@ def _binary_mask(mask: sitk.Image, image: sitk.Image) -> sitk.Image:
     """``mask`` as 0/1 (in where not 0) on ``image``'s grid. A mask on that grid can differ from it by float rounding
     once it has crossed KonfAI's Attribute round-trip, and itk-impact would then resample it: it takes the image's
     header, so that every change of grid moves it as it moves the image. A mask on another grid is resampled onto it
-    by nearest neighbour, as elastix reads a mask in physical space."""
+    by nearest neighbor, as elastix reads a mask in physical space."""
     binary = mask != 0
     if binary.GetSize() == image.GetSize() and all(
         np.allclose(getattr(binary, query)(), getattr(image, query)(), atol=1e-4)
@@ -128,7 +128,7 @@ def _binary_mask(mask: sitk.Image, image: sitk.Image) -> sitk.Image:
 
 
 def _translated(image: sitk.Image, shift: np.ndarray) -> sitk.Image:
-    """``image`` placed ``shift`` (physical) back: ``translated(p) = image(p + shift)``, its voxels as they are."""
+    """``image`` placed ``shift`` (physical) back: ``translated(p) = image(p + shift)``, its pixels as they are."""
     moved = sitk.Image(image)
     moved.SetOrigin([float(v) for v in np.subtract(image.GetOrigin(), shift)])
     return moved
@@ -175,7 +175,7 @@ class ConvexAdamEngine:
     The IMPACT feature models are fetched and probed once, by KonfAI (``repo:filename`` on Hugging Face), and reused
     across cases.
     Masks restrict the stages' similarity to where they are not 0, as in the FireANTs engine, unless
-    deformable_masked is off; a fixed mask with no voxel in it (a tile the tissue does not reach) gives a zero field when
+    deformable_masked is off; a fixed mask with no pixel in it (a tile the tissue does not reach) gives a zero field when
     the stages read the masks, and is ignored with the image when they do not.
     """
 
@@ -205,8 +205,8 @@ class ConvexAdamEngine:
         if stages and _itk_impact_predates_its_stages():
             raise MeasureError(
                 "The ConvexAdam stages need itk-impact 0.1.6 or later.",
-                'Install it beside the torch its wheels are built against: pip install "itk-impact==0.2.3"'
-                ' "torch==2.14.*"',
+                "Install the itk-impact the preset's requirements.txt names, beside the torch its wheels are built"
+                " against.",
             )
         if any(stage not in ("coarse", "fine") for stage in stages) or "coarse" in stages[1:]:
             # The coarse stage starts from scratch: after a 'fine' it would throw the refinement away.
@@ -293,7 +293,7 @@ class ConvexAdamEngine:
 
     def _points(self, size: Sequence[int], held: int | None = None) -> int:
         """The points the fine stage's similarity draws among: ``held``, those of a fixed mask it reads, else the
-        cells of the control grid in Static mode (it reads the pooled maps) and the voxels in Jacobian mode."""
+        cells of the control grid in Static mode (it reads the pooled maps) and the pixels in Jacobian mode."""
         return held or (control_cells(size, self._grid_shrink) if self._mode == "Static" else math.prod(size))
 
     def _drawn_patches(self) -> list[int]:
@@ -303,7 +303,7 @@ class ConvexAdamEngine:
 
     def check_sampled(self, sizes: Sequence[Sequence[int]], samples: int) -> None:
         """Refuse what a draw of ``samples`` points an iteration cannot score (an LNCC, a model with no receptive
-        field) from the voxel shapes of the fixed images the fine stage reads whole, before anything is read. A fixed
+        field) from the pixel shapes of the fixed images the fine stage reads whole, before anything is read. A fixed
         mask it reads holds fewer points, counted once read, where ``refine_by_regions`` refuses: its case is not in
         ``sizes``."""
         if "fine" in self._stages and samples < max(map(self._points, sizes), default=0):
@@ -441,7 +441,7 @@ class ConvexAdamEngine:
         initial_field: "itk.Image | None",
         device: str,
     ) -> "itk.Image":
-        """Adam instance-optimisation refinement, warm-started from ``initial_field`` (zero if none)."""
+        """Adam instance-optimization refinement, warm-started from ``initial_field`` (zero if none)."""
         fine = self._new_fine(fixed, moving, fixed_mask, moving_mask, device)
         fine.SetInitialDisplacementField(initial_field if initial_field is not None else self._zero_field(fixed))
 
@@ -484,7 +484,7 @@ class ConvexAdamEngine:
         field.SetRegions(reference.GetLargestPossibleRegion())
         field.Allocate()
         zero = itk.Vector[itk.F, dimension]()
-        zero.Fill(0)  # itk::Vector default ctor does not zero-initialise
+        zero.Fill(0)  # itk::Vector default ctor does not zero-initialize
         field.FillBuffer(zero)
         return field
 
@@ -521,21 +521,21 @@ class ConvexAdamEngine:
     ) -> np.ndarray:
         """Register ``moving`` onto ``fixed``; return the displacement field, channel-first, on the fixed grid.
 
-        ``fixed_mask`` and ``moving_mask`` (each on its image's grid, or resampled onto it by nearest neighbour)
+        ``fixed_mask`` and ``moving_mask`` (each on its image's grid, or resampled onto it by nearest neighbor)
         restrict the stages' similarity to where they are not 0, unless ``deformable_masked`` is off."""
         if not self._deformable_masked:  # no stage reads them: nothing to prepare
             fixed_mask = moving_mask = None
         if fixed_mask is not None and not sitk.GetArrayViewFromImage(fixed_mask).any():
-            # A fixed mask with no voxel in it leaves nothing to register: a zero field, as the elastix engine
+            # A fixed mask with no pixel in it leaves nothing to register: a zero field, as the elastix engine
             # returns (in a tiled run, every tile the tissue does not reach).
             return np.zeros((fixed.GetDimension(), *fixed.GetSize()[::-1]), dtype=np.float32)
-        # Only a mask that restricts (some voxels in, some out) reaches the filters, decided on the mask as given:
+        # Only a mask that restricts (some pixels in, some out) reaches the filters, decided on the mask as given:
         # konfai-apps writes an all-ones default on the FIXED grid for both sides.
         fixed_mask = _binary_mask(fixed_mask, fixed) if is_partial_mask(fixed_mask) else None
         moving_mask = _binary_mask(moving_mask, moving) if is_partial_mask(moving_mask) else None
         if fixed_mask is not None and moving_mask is None:
             # As FireANTs gives the side without a mask a whole-image one: warped with the moving image, it drops the
-            # fixed voxels the field sends out of it, as elastix does too.
+            # fixed pixels the field sends out of it, as elastix does too.
             moving_mask = sitk.Image(moving.GetSize(), sitk.sitkUInt8) + 1
             moving_mask.CopyInformation(moving)
         # The starting translation, when asked for: the moving image and its mask placed by it (their origin moved,
@@ -549,8 +549,8 @@ class ConvexAdamEngine:
             moving_mask = None if moving_mask is None else _translated(moving_mask, shift)
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
         self.check_gradients()
-        # Feature networks compute their channels along the voxel axes they are given: both images go in with their
-        # voxel axes in LPS order, as in the elastix and FireANTs engines, each mask with its image. Nothing is
+        # Feature networks compute their channels along the pixel axes they are given: both images go in with their
+        # pixel axes in LPS order, as in the elastix and FireANTs engines, each mask with its image. Nothing is
         # resampled, so the physical space and every transform stay the same, and the field is sampled on the fixed
         # image as it came.
         grid = fixed
@@ -586,7 +586,7 @@ class ConvexAdamEngine:
         return dvf
 
     def region_halo(self, stage: str, region_size: int) -> int:
-        """The voxels a region of ``region_size`` of ``stage`` is read with around it: one radius of its models'
+        """The pixels a region of ``region_size`` of ``stage`` is read with around it: one radius of its models'
         receptive field, which a feature reads around it, and one more for the fine stage in Jacobian mode, whose
         gradient goes back through the network. A model that sees whole images reads a quarter of a region around it,
         as the patches of a prediction overlap."""
@@ -607,9 +607,9 @@ class ConvexAdamEngine:
         depend on the boxes."""
 
         def boxes(side: int, extent: int) -> list[tuple[int, int]]:
-            # itk-impact lays whole cells from the first voxel, the last box taken to the image's end: the fine stage's
-            # pool ``grid_shrink`` voxels (its UniformPoolWindows), a box the side rounded to the nearest cell
-            # (llround); the coarse stage's are ``grid_spacing`` voxels, a box the cells the side holds whole.
+            # itk-impact lays whole cells from the first pixel, the last box taken to the image's end: the fine stage's
+            # pool ``grid_shrink`` pixels (its UniformPoolWindows), a box the side rounded to the nearest cell
+            # (llround); the coarse stage's are ``grid_spacing`` pixels, a box the cells the side holds whole.
             from ..native import cells_along
 
             if stage == "fine":
@@ -655,7 +655,7 @@ class ConvexAdamEngine:
         holds: the pooled maps on it where they fit its budget, in files beside ``field`` otherwise. The fine stage runs
         the engine's own iterations on them, every cell stepped by bricks when they are in files. With ``samples``,
         its similarity reads that many points at every iteration, drawn anew at each one, as elastix's metric does:
-        cells of the control grid in Static mode, voxels in Jacobian mode, among the ``inside`` voxels of the fixed
+        cells of the control grid in Static mode, pixels in Jacobian mode, among the ``inside`` pixels of the fixed
         mask when the stage reads it; every cell still steps. The coarse stage is no iteration: one pass, its cost volume built by boxes of a fixed size. The field on the
         control grid is written beside ``field`` (``ControlGrid.mha``); the dense field on the fixed grid is written
         to ``field`` by regions, by an ITK streaming writer. The models' receptive field sets the halo read around a
@@ -693,7 +693,7 @@ class ConvexAdamEngine:
         moving_mask_image = reader(moving_mask, mask_type) if moving_mask is not None else None
         if fixed_mask_image is not None and moving_mask_image is None:
             # As a run on the whole pair: a whole-image mask on the moving side, warped with it, drops the fixed
-            # voxels the field sends out of the moving image. Ones wherever the moving image is, computed as a box
+            # pixels the field sends out of the moving image. Ones wherever the moving image is, computed as a box
             # asks for them.
             ones = itk.BinaryThresholdImageFilter[_image_f(dimension), mask_type].New(Input=moving_image, InsideValue=1)
             ones.UpdateOutputInformation()
@@ -701,7 +701,7 @@ class ConvexAdamEngine:
             moving_mask_image = ones.GetOutput()
         shift = None
         if self._moments_init != "none":
-            # The starting translation, its centres taken by a pass over the twins: the moving image and its mask
+            # The starting translation, its centers taken by a pass over the twins: the moving image and its mask
             # placed by it (their origin moved as they stream), and the field it leaves added to the written fields.
             from ..native import hdf5_twin, mapped_translation
 
@@ -745,7 +745,7 @@ class ConvexAdamEngine:
                     from ..native import cells_in, hdf5_twin
 
                     held = cells_in(hdf5_twin(fixed_mask), self._grid_shrink) if self._mode == "Static" else inside
-                if held == 0:  # an empty fixed mask is no case: voxels that fill no cell to half
+                if held == 0:  # an empty fixed mask is no case: pixels that fill no cell to half
                     raise ConfigError(
                         f"The fixed mask fills no cell of the fine stage's control grid ({self._grid_shrink} voxels a "
                         "side) to half, the cells Static mode scores: itk-impact has nothing to register.",
@@ -781,7 +781,7 @@ class ConvexAdamEngine:
                         coarse=coarse_stats,
                     )
             if device_index >= 0:
-                torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialised
+                torch.cuda.init()  # the peak is read off the allocator, which exists once CUDA is initialized
                 torch.cuda.reset_peak_memory_stats(device_index)
             started = time.monotonic()
             grid, values, bytes_read = coarse_grid, [], 0
@@ -839,7 +839,7 @@ def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
     return lines
 
 
-class RegistrationNet(network.Network):
+class RegistrationNet(PairRegistration):
     """Pairwise ConvexAdam registration as an ``add_module`` graph (fixed = branch 0, moving = branch 1, fixed mask = 2,
     moving mask = 3; masks restrict every stage's similarity, whole-image = no restriction).
 
@@ -847,16 +847,13 @@ class RegistrationNet(network.Network):
     DIM-component displacement field, in mm). Geometry is attached by the predictor via
     ``same_as_group: Volume_0:Fixed``.
 
-    ConvexAdam registers on the fixed image's own grid. Its sizes are counted in voxels of the fixed image, the same
+    ConvexAdam registers on the fixed image's own grid. Its sizes are counted in pixels of the fixed image, the same
     number along every axis whatever its spacing, as the authors' code counts them: grid_spacing,
-    displacement_half_width, grid_shrink, the step learning_rate sets, the gradient regularization_weight penalises
+    displacement_half_width, grid_shrink, the step learning_rate sets, the gradient regularization_weight penalizes
     and lncc_kernel. The coarse stage's cost smoothing and its NCC/LNCC window are counted in its cells,
-    control_grid_smoothing in control cells. The presets' search of +/- 24 voxels is 24 mm at 1 mm, and at
+    control_grid_smoothing in control cells. The presets' search of +/- 24 pixels is 24 mm at 1 mm, and at
     0.8 x 0.8 x 3 mm 19.2 mm in-plane and 72 mm along z.
     """
-
-    #: Its output is a displacement field in world units: KonfAI blends it in float32, not float16.
-    full_precision_outputs = True
 
     def __init__(
         self,
@@ -968,13 +965,6 @@ class RegistrationNet(network.Network):
         if "KONFAI_CONFIG_PATH" in os.environ:  # bound from a config file: the keys it sets beside the arguments
             with Config(os.environ["KONFAI_CONFIG_PATH"]) as block:
                 refuse_linear_keys(block.config or {})
-        super().__init__(
-            in_channels=1,
-            optimizer=optimizer,
-            schedulers=schedulers,
-            outputs_criterions=outputs_criterions,
-            dim=3,
-        )
         per_stage = level_models(models, levels, len(stages), "ConvexAdam")
         engine = ConvexAdamEngine(
             dict(zip(stages, per_stage, strict=True)),
@@ -997,14 +987,7 @@ class RegistrationNet(network.Network):
             deformable_masked,
             moments_init,
         )
-        self.add_module(
-            "Registration",
-            EngineRegistration(engine, fuse_texpr=False),
-            in_branch=[0, 1, 2, 3],
-            out_branch=["registration"],
-        )
-        # The output module the presets name.
-        self.add_module("DisplacementField", torch.nn.Identity(), in_branch=["registration"], out_branch=["dvf"])
+        super().__init__(engine, optimizer, schedulers, outputs_criterions, fuse_texpr=False)
 
 
 @dataclass
@@ -1033,12 +1016,13 @@ def require_regions() -> None:
     if not hasattr(_fine_registration_type(DIM).New(), "SetRegionSize"):
         raise MeasureError(
             "The fine stage by regions needs itk-impact 0.2 or later.",
-            'Install it beside the torch its wheels are built against: pip install "itk-impact>=0.2"',
+            "Install the itk-impact the preset's requirements.txt names, beside the torch its wheels are built"
+            " against.",
         )
 
 
 def control_cells(size: Sequence[int], grid_shrink: int) -> int:
-    """The cells of the control grid the fine stage lays on a fixed grid of ``size`` voxels, as itk-impact counts
+    """The cells of the control grid the fine stage lays on a fixed grid of ``size`` pixels, as itk-impact counts
     them: ``size // shrink`` along every axis."""
     from ..native import cells_along
 

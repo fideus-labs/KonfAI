@@ -134,6 +134,29 @@ def test_set_live_tunables_writes_a_revisioned_control_file(
 
 
 @pytest.mark.usefixtures("workspace_root")
+def test_validate_now_signals_a_training_job_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_mcp_server: Callable[[], ModuleType]
+) -> None:
+    """SIGUSR1 terminates a process that has no handler for it, which the ranks of a prediction are."""
+    mcp_server = load_mcp_server()
+    job = importlib.import_module("konfai_mcp.server_jobs").Job(
+        job_id="prediction1",
+        session="default",
+        kind="prediction",
+        command=["prediction"],
+        cwd=tmp_path,
+        log_path=tmp_path / "job.log",
+        config_path=tmp_path / "Prediction.yml",
+        status="running",
+    )
+    job.proc = cast(Any, _Running())
+    mcp_server.JOB_REGISTRY.jobs[job.job_id] = job
+    monkeypatch.setattr(mcp_server.JOB_REGISTRY, "notify", lambda *_: pytest.fail("a prediction was signalled"))
+
+    assert mcp_server.control_training(job_id="prediction1", validate_now=True)["ok"] is False
+
+
+@pytest.mark.usefixtures("workspace_root")
 def test_a_metric_that_is_not_a_number_reaches_the_client_as_null(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:

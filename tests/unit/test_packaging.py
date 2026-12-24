@@ -127,6 +127,23 @@ def test_itk_helper_requires_simpleitk(monkeypatch: pytest.MonkeyPatch) -> None:
         itk_module.read_displacement_field("missing.mha")
 
 
+def test_a_dataset_read_as_an_image_or_a_transform_requires_simpleitk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from konfai.utils.dataset import Dataset, sitk_file
+    from konfai.utils.errors import DatasetManagerError
+    from konfai.utils.ome_zarr import read_ome_zarr_affine
+
+    monkeypatch.setattr(sitk_file, "sitk", None)  # an install with konfai[hdf5] alone
+
+    dataset = Dataset(tmp_path / "Cases", "h5")
+    for read in (dataset.read_image, dataset.read_transform):
+        with pytest.raises(DatasetManagerError, match=r"konfai\[itk\]"):
+            read("ct", "CASE_000")
+    with pytest.raises(DatasetManagerError, match=r"konfai\[itk\]"):
+        read_ome_zarr_affine(tmp_path / "affine.zarr")
+
+
 def test_main_module_importable() -> None:
     import konfai.main
 

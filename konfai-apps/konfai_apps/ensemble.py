@@ -19,18 +19,16 @@
 A member of an ensemble is one run of a model, whatever tells it from the others: a preset, a checkpoint, a TTA copy.
 A reference's own checkpoints and TTA copies stay in its predictor run, which hands over its stack when it holds
 several members and its output when one; each reference is a run of its own. The output is every member of every run
-reduced by the combine operator (label maps, integer voxels, are voted whatever it is: a mean of labels is no label);
+reduced by the combine operator (label maps, integer pixels, are voted whatever it is: a mean of labels is no label);
 with ``-uncertainty`` the stack of them all is kept beside it, in the output's form where that form keeps the member
 count, the members named in its journal's Session event in its order.
 """
 
 from __future__ import annotations
 
-import os
-import shutil
 import tempfile
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Mapping
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -40,8 +38,9 @@ from konfai.data import reduction
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE, holds_stack, member_count
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset, entry_backend
 from konfai.utils.dataset.backend import backend_for
+from konfai.utils.dataset.staging import staged_entry
 from konfai.utils.errors import CaseReadError
-from konfai.utils.utils import format_token, storage_form
+from konfai.utils.utils import environment_variable, format_token, storage_form
 
 from .errors import AppRepositoryError
 
@@ -120,6 +119,12 @@ def members_of(run: Path) -> dict[tuple[str, str, str], tuple[Path, Path]]:
     found: dict[tuple[str, str, str], tuple[Path, Path]] = {}
     for case_dir, files in cases.items():
         stack = next((path for path in files if is_stack(path)), None)
+        if stack is not None and len(files) > 2:
+            raise AppRepositoryError(
+                f"'{case_dir}' holds {len(files) - 1} outputs and one stack,"
+                " which does not say whose members it holds.",
+                "Give each output a 'dataset_filename' folder of its own.",
+            )
         for path in files:
             if path is stack:
                 continue
@@ -133,29 +138,16 @@ def combine(
     """Reduce every member ``sources`` hold (an output, or a stack of several) into ``output``, written through
     ``output_token``, slab by slab along the first spatial axis; and the stack of them all into ``stack`` (beside
     ``output``) when given, in the form its name asks (:func:`stack_file`), whose header keeps the member count. Label
-    maps (integer voxels) are voted whatever ``operator`` says: a mean of labels is no label. The members must share a
+    maps (integer pixels) are voted whatever ``operator`` says: a mean of labels is no label. The members must share a
     grid and a channel count; the output and the stack take the first member's header. Returns each source's member
     count.
 
-    Both are written in a folder of their own, then moved into place with every file their writers left (a ``.mhd``'s
-    ``.raw``): an earlier run's are replaced once both are whole. An entry of an HDF5 store (``output_token`` ``h5``) is
-    written into the store, which other cases share."""
+    Both are staged (``staged_entry``): an earlier run's are replaced once both are whole. An entry of an HDF5 store
+    (``output_token`` ``h5``) is written into the store, which other cases share."""
     if backend_for(output_token).single_store:
         return _combine_into(sources, operator, output, output_token, stack)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".konfai_combine_", dir=output.parent) as staging:
-        staged_case = Path(staging) / output.parent.name
-        result = _combine_into(
-            sources, operator, staged_case / output.name, output_token, staged_case / stack.name if stack else None
-        )
-        for staged in staged_case.iterdir():
-            final = output.parent / staged.name
-            if final.is_dir():
-                shutil.rmtree(final)
-            elif final.exists():
-                final.unlink()
-            shutil.move(str(staged), str(final))
-    return result
+    with staged_entry(output) as staged, staged_entry(stack) if stack else nullcontext() as staged_stack:
+        return _combine_into(sources, operator, staged, output_token, staged_stack)
 
 
 def _combine_into(sources: list[Path], operator: str, output: Path, output_token: str, stack: Path | None) -> list[int]:
@@ -194,7 +186,7 @@ def _combine_into(sources: list[Path], operator: str, output: Path, output_token
         )
     sinks: list[Any] = [None] * len(targets)
     buffers: list[list[np.ndarray]] = [[] for _ in targets]
-    with ExitStack() as opened:  # a stream finalised on success, aborted on an error (DataStream.__exit__)
+    with ExitStack() as opened:  # a stream finalized on success, aborted on an error (DataStream.__exit__)
         for first in range(0, spatial[0], SLAB_PLANES):
             region = (
                 slice(None),
@@ -207,13 +199,13 @@ def _combine_into(sources: list[Path], operator: str, output: Path, output_token
                     for dataset, group, case in entries
                 ]
             )
-            if reduce is None:  # label maps (integer voxels) vote, whatever the operator: a mean of labels is no label
+            if reduce is None:  # label maps (integer pixels) vote, whatever the operator: a mean of labels is no label
                 reduce = OPERATORS[operator if rows.is_floating_point() else "Vote"]()
             reduced = reduce(list(rows.reshape(members, channels, *rows.shape[1:]))).cpu().numpy()
             for index, ((dataset, group, case), shape, attrs) in enumerate(targets):
                 data = reduced if index == 0 else rows.cpu().numpy()
                 if first == 0:
-                    sink = dataset.open_data_stream(group, case, shape, data.dtype, attrs)
+                    sink = dataset.open_data_stream(group, case, shape, data.dtype, attrs, list(data.shape))
                     sinks[index] = opened.enter_context(sink) if sink is not None else None
                 if sinks[index] is None:
                     buffers[index].append(data)
@@ -234,29 +226,38 @@ def infer_references(
     operator: str,
     uncertainty: bool,
     overrides_of: Callable[[str], list[str] | None],
+    taken: Mapping[str, int] | None = None,
     **infer: Any,
 ) -> None:
     """``konfai-apps infer`` of several app references as one ensemble: each reference's run (its own checkpoints
     and TTA copies in its stack), then every member reduced by ``operator`` into ``<output>/<output folder>/<case>/``,
     with the stack of them all beside it under ``uncertainty``, and the journal (``konfai-session.jsonl``) whose Session
-    names the members and holds each reference's. A case a member sets aside is left out of every member's combination,
-    and once the others are written the run is refused naming it."""
-    from .app import merged_refusal
+    names the members and holds each reference's. Each reference is given the first ``taken`` of the inputs, all of them
+    without (:func:`~konfai_apps.app_repository.inputs_taken`). A case a member sets aside is left out of every
+    member's combination, and once the others are written the run is refused naming it."""
+    from .app import checked_output, merged_refusal
     from .interactive import JOURNAL, input_units, journal_run, read_journal
 
-    units = input_units(infer["inputs"])
-    work = Path(tempfile.mkdtemp(prefix="konfai_ensemble_", dir=output.parent if output.parent.exists() else None))
+    output, inputs = checked_output(output), infer.pop("inputs")
+    units = input_units(inputs)
+    beside = output.parent if output.parent.exists() else None
     # Every member is averaged: none keeps a native form (a registration's affine or B-spline), each writes its field.
-    dense = os.environ.get(DENSE_TRANSFORMS_ENV)
-    os.environ[DENSE_TRANSFORMS_ENV] = "1"
-    try:
+    with (
+        tempfile.TemporaryDirectory(prefix="konfai_ensemble_", dir=beside, ignore_cleanup_errors=True) as scratch,
+        environment_variable(DENSE_TRANSFORMS_ENV, "1"),
+    ):
+        work = Path(scratch)
         runs, refusals = [], []
         for index, reference in enumerate(references):
             run = work / f"member_{index:02d}"
             # Its stack, always: checkpoints its app runs by default are members too (a run of one member writes none).
             try:
                 make_app(reference).infer(
-                    output=run, uncertainty=True, config_overrides=overrides_of(reference), **infer
+                    inputs=inputs[: (taken or {}).get(reference)],
+                    output=run,
+                    uncertainty=True,
+                    config_overrides=overrides_of(reference),
+                    **infer,
                 )
             except CaseReadError as error:  # raised once every case it could read is written
                 refusals.append(error)
@@ -299,9 +300,3 @@ def infer_references(
         journal_run(output, session, units, [], set_aside)
         if refused is not None:
             raise refused
-    finally:
-        if dense is None:
-            os.environ.pop(DENSE_TRANSFORMS_ENV, None)
-        else:
-            os.environ[DENSE_TRANSFORMS_ENV] = dense
-        shutil.rmtree(work, ignore_errors=True)

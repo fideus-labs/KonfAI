@@ -21,29 +21,18 @@ import importlib
 import importlib.util
 import inspect
 import math
-import re
 import shutil
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from konfai.utils.utils import get_statistic
 
 from .catalog import COMPONENT_BASES, builtin_inspect_classpath, model_config_reference_to_inspect_classpath
 from .classpaths import public_module
-from .config_io import _lint_config_data as _lint_config_data
 from .config_io import load_yaml
-from .config_io import validate_yaml_content as validate_yaml_content
-from .config_io import write_config as write_config
-from .config_io import yaml_dump_content as yaml_dump_content
-from .file_io import basename_without_suffixes as basename_without_suffixes
-from .file_io import full_suffix as full_suffix
-from .file_io import read_dataset_sidecar as read_dataset_sidecar
-from .file_io import read_text as read_text
-from .file_io import read_text_range as read_text_range
-from .file_io import read_text_tail as read_text_tail
 from .workspace import WORKFLOW_CONFIG_FILES, WORKFLOW_ROOT_KEYS
-from .workspace import WorkspaceLayout as WorkspaceLayout
 
 # --- Payload float economy -------------------------------------------------
 # Round display floats (metrics, statistics) to a fixed number of significant figures
@@ -106,38 +95,19 @@ class DatasetGroupUnreadableError(ValueError):
         )
 
 
-def aggregate_case_statistics(stats: dict[str, dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
-    """Aggregate per-case statistics into the KonfAI ``case``/``aggregates`` payload shape."""
-    result: dict[str, dict[str, dict[str, Any]]] = {"case": {}, "aggregates": {}}
-    if not stats:
-        return result
-
-    for name, values in stats.items():
-        for metric_name, value in values.items():
-            result["case"].setdefault(metric_name, {})[name] = value
-
+def aggregate_case_statistics(stats: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Aggregate per-case statistics over the cases, one entry per metric."""
+    result: dict[str, dict[str, Any]] = {}
     aggregate_values: dict[str, list[Any]] = {}
     for case_metrics in stats.values():
         for metric_name, value in case_metrics.items():
             aggregate_values.setdefault(metric_name, []).append(value)
 
     for metric_name, metric_values in aggregate_values.items():
-        first = metric_values[0]
-        if isinstance(first, (int, float)):
-            np_values = np.asarray(metric_values, dtype=np.float64)
-            valid = bool(np.any(~np.isnan(np_values)))
-            result["aggregates"][metric_name] = {
-                "max": float(np.nanmax(np_values)) if valid else np.nan,
-                "min": float(np.nanmin(np_values)) if valid else np.nan,
-                "std": float(np.nanstd(np_values)) if valid else np.nan,
-                "25pc": float(np.nanpercentile(np_values, 25)) if valid else np.nan,
-                "50pc": float(np.nanpercentile(np_values, 50)) if valid else np.nan,
-                "75pc": float(np.nanpercentile(np_values, 75)) if valid else np.nan,
-                "mean": float(np.nanmean(np_values)) if valid else np.nan,
-                "count": float(np.count_nonzero(~np.isnan(np_values))) if valid else np.nan,
-            }
+        if isinstance(metric_values[0], (int, float)):
+            result[metric_name] = get_statistic(metric_values)
         else:
-            result["aggregates"][metric_name] = {
+            result[metric_name] = {
                 "max": np.nanmax(metric_values, axis=0).tolist(),
                 "min": np.nanmin(metric_values, axis=0).tolist(),
                 "std": np.nanstd(metric_values, axis=0).tolist(),
@@ -212,191 +182,6 @@ def template_summary(examples_root: Path, name: str, workflows: set[str]) -> dic
     }
 
 
-def patching_rules() -> dict[str, Any]:
-    """Return generic KonfAI patching rules for agent reasoning."""
-    return {
-        "topic": "patching",
-        "intent": "Use these as reasoning heuristics, not hardcoded decisions.",
-        "concepts": {
-            "patch_size": {
-                "meaning": "Spatial crop extracted from the dataset pipeline before model execution.",
-                "typical_shapes": {
-                    "2d_or_2.5d": "[1, x, y]",
-                    "3d": "[z, x, y]",
-                },
-            },
-            "extend_slice": {
-                "meaning": (
-                    "Extra neighboring slices appended as slice-wise context when the dataset pipeline is 2D-like."
-                ),
-                "notes": [
-                    "extend_slice=0 means no inter-slice context.",
-                    "For slice-wise context, the effective number of slices typically becomes extend_slice + 1.",
-                    "3D modeling usually carries depth in patch_size rather than extend_slice.",
-                ],
-            },
-        },
-        "strategy_hints": [
-            {
-                "name": "2d",
-                "when": "Slice-wise baseline without neighboring-slice context.",
-                "typical_config_consequences": {
-                    "patch_size": "[1, x, y]",
-                    "extend_slice": 0,
-                },
-            },
-            {
-                "name": "2.5d",
-                "when": "Slice-wise modeling with neighboring-slice context.",
-                "typical_config_consequences": {
-                    "patch_size": "[1, x, y]",
-                    "extend_slice": "> 0",
-                },
-            },
-            {
-                "name": "3d",
-                "when": "Volumetric modeling where depth is part of the patch itself.",
-                "typical_config_consequences": {
-                    "patch_size": "[z, x, y]",
-                    "extend_slice": 0,
-                },
-            },
-        ],
-        "authoring_checks": [
-            "Does patch_size reflect slice-wise or volumetric intent?",
-            "If extend_slice > 0, is that consistent with a 2D-like rather than 3D strategy?",
-            (
-                "If the model expects multiple channels, are those channels produced by "
-                "modalities, slice context, or both?"
-            ),
-        ],
-    }
-
-
-def modeling_rules() -> dict[str, Any]:
-    """Return generic modeling rules for KonfAI config design."""
-    return {
-        "topic": "modeling",
-        "intent": "Explain conceptual consequences of model choices without hardcoding final answers.",
-        "concepts": {
-            "2d": "The model processes one slice at a time; patch depth is usually 1.",
-            "2.5d": "The model is still slice-wise, but neighboring slices are folded into channels or context.",
-            "3d": ("The model processes volumetric patches; depth lives in patch_size rather than extend_slice."),
-            "channels_vs_context": [
-                "Input channels can come from multiple modalities.",
-                "Input channels can also come from neighboring slices in 2.5D setups.",
-                "A model may therefore require more channels than the number of source modalities alone.",
-            ],
-        },
-        "local_vs_imported_classpaths": {
-            "local": (
-                "classpath like 'Model:UNetpp5' refers to Python code located next to the config, typically Model.py."
-            ),
-            "imported": (
-                "classpath like 'segmentation.UNet.UNet' refers to an importable Python object "
-                "outside the session workspace."
-            ),
-        },
-        "model_source_decision": {
-            "prefer_proven_first": (
-                "PREFER a shipped catalog architecture ('classpath: default|<Name>.yml', see "
-                "list_components(kind='model')) over authoring a model from scratch. Catalog entries are "
-                "pre-validated (weight-exact tests against their reference implementation, or a documented "
-                "structural check) and several load real pretrained weights: they are known-good. Author a "
-                "custom Python/YAML model only when no catalog entry and no installable class fits the task, "
-                "and then validate it before committing compute (see below)."
-            ),
-            "external_class": (
-                "Any installed nn.Module works as-is: 'classpath: monai.networks.nets:SegResNet' (or "
-                "torchvision, timm, segmentation_models_pytorch, ...). KonfAI wraps it in MinimalModel "
-                "automatically: the simplest path when one loss on the final output is enough. But it is a "
-                "BLACK BOX: only its final output is visible; internal layers are NOT addressable in "
-                "outputs_criterions, the model cannot be edited without code, and the import runs that "
-                "library's code (trust)."
-            ),
-            "what_the_konfai_contract_buys": (
-                "Expressing a model under the KonfAI contract (a default|<Name>.yml graph, or a Network "
-                "subclass) instead of importing it as a MinimalModel black box buys four things the black box "
-                "cannot give: (1) EVERY internal layer is an addressable named output: attach a loss to any "
-                "of them (deep supervision, feature/perceptual/IMPACT losses on intermediate features, "
-                "auxiliary heads); (2) no-code architecture edits (depth, norm, heads) via YAML params; "
-                "(3) safe-by-construction sharing: a registry-only YAML runs no imported code; (4) uniform "
-                "checkpoint / alias / EMA / patch handling. You can still start from the reference's pretrained "
-                "weights: load them into the addressable KonfAI graph with konfai.utils.pretrained. Rule: need "
-                "only the final output + one loss -> import is fine; need internal supervision, editability, or "
-                "safe sharing -> bring it under the contract (a catalog entry already is)."
-            ),
-            "yaml_catalog": (
-                "'classpath: default|<Name>.yml' selects a shipped declarative architecture "
-                "(list_components(kind='model') lists them; inspect_object_signature explains hyperparameters, "
-                "loss-attachable terminal_leaves, and how to adapt). Choose it to supervise internal layers "
-                "(deep supervision, feature/perceptual losses), to edit the architecture without code, or for "
-                "safe sharing (registry-only, no code execution). Weight-exact entries load the reference's "
-                "pretrained checkpoints via konfai.utils.pretrained."
-            ),
-            "custom_python": (
-                "A local 'Model:MyNet' subclassing Network is for genuinely new architectures or custom "
-                "forward logic (GAN/diffusion/registration-style) that neither an import nor a YAML graph "
-                "can express."
-            ),
-            "how_to_check_an_authored_model": (
-                "inspect_object_signature reads a model's hyperparameters, loss-attachable outputs, and "
-                "(for YAML) full content WITHOUT building it: use it to understand any of the three forms. "
-                "To confirm the architecture actually BUILDS and wires correctly, check_config(level='instantiate')"
-                "(level='instantiate') constructs the model inside its config (catching channel/shape/output "
-                "mismatches), and describe_model_outputs lists the real outputs_criterions paths of the built "
-                "model. Both build the model as part of the workflow, so the config must be complete (dataset "
-                "mapped); a catalog entry needs no such check: it is already validated."
-            ),
-        },
-        "authoring_checks": [
-            "Is the chosen model dimensionality coherent with dataset patching?",
-            "If the model expects more than one input channel, where do those channels come from?",
-            "Are losses and outputs attached to actual model outputs and target groups?",
-        ],
-    }
-
-
-def configuration_rules() -> dict[str, Any]:
-    """Return generic KonfAI configuration semantics for LLM authoring."""
-    return {
-        "topic": "configuration",
-        "root_keys": {
-            "train": "Trainer",
-            "prediction": "Predictor",
-            "evaluation": "Evaluator",
-        },
-        "dataset_semantics": {
-            "groups_src": "Defines available dataset groups and the transforms applied to them.",
-            "is_input": "Marks whether one destination group is fed into the model.",
-            "dataset_filenames": "Declares dataset sources using <path>:<flag>:<extension> syntax.",
-            "outputs_dataset": "Defines saved artifacts such as predictions or derived outputs.",
-        },
-        "model_semantics": {
-            "classpath": "Selects the Python model object to instantiate.",
-            "outputs_criterions": "Binds model outputs to target groups and loss/metric definitions.",
-            "Patch": ("Optional model-side patching metadata; dataset patching lives under Dataset.Patch."),
-        },
-        "customization": {
-            "policy": [
-                "Examples are optional scaffolding, not the only way to author KonfAI configs.",
-                "The LLM can write local Model.py, Loss.py, Transform.py, Augmentation.py, or helper modules.",
-                "Use inspect_object_signature before wiring a custom or imported component into YAML.",
-            ],
-            "local_classpath_examples": ["Model:MyNet", "Loss:DiceFocalLoss", "Transform:WindowCT"],
-        },
-        "workflow_guidance": [
-            "Write only the workflows you currently intend to run.",
-            "Prediction and evaluation configs can be omitted until that intent exists.",
-            (
-                "Use semantic review and runtime validation together: review catches suspicious "
-                "design choices, validation catches instantiation/runtime issues."
-            ),
-        ],
-        "authoring_questions": list(CONFIG_AUTHORING_QUESTIONS),
-    }
-
-
 def config_design_summary() -> dict[str, Any]:
     """Return one compact reasoning summary for LLM-driven KonfAI config design."""
     return {
@@ -456,144 +241,6 @@ def config_design_summary() -> dict[str, Any]:
             "If there are multiple candidate dataset roots, should they be merged or assigned different roles?",
             "Do you want a simple baseline first, or to adapt a more specialized example?",
         ],
-        "recommended_next_reads": [
-            "docs://patching",
-            "docs://modeling",
-            "docs://configuration",
-            "docs://dataset-mapping",
-            "docs://examples",
-        ],
-    }
-
-
-def docs_index() -> dict[str, Any]:
-    """Return the available KonfAI MCP reasoning docs."""
-    return {
-        "topic": "docs_index",
-        "docs": {
-            "tool_index": "guide://tool-index",
-            "summary": "guide://config-design",
-            "patching": "docs://patching",
-            "modeling": "docs://modeling",
-            "configuration": "docs://configuration",
-            "dataset_mapping": "docs://dataset-mapping",
-            "examples": "docs://examples",
-            "prediction": "docs://prediction",
-            "compute": "docs://compute",
-        },
-    }
-
-
-def prediction_rules() -> dict[str, Any]:
-    """Prediction-side authoring rules: TTA, multi-model ensembles, output reassembly."""
-    return {
-        "topic": "prediction",
-        "root_key": "Predictor",
-        "ensembling": {
-            "models": "run_prediction(models=[ckpt1, ckpt2, ...]) runs every checkpoint; 'combine' reduces them.",
-            "combine": "Predictor-level reduction across models (e.g. Mean / Median).",
-        },
-        "tta": {
-            "where": "Predictor.Dataset.augmentations (same DataAugmentation blocks as training).",
-            "semantics": "Each augmentation draw is predicted and inverse-mapped back before reduction; "
-            "TTA multiplies inference cost by the number of draws.",
-        },
-        "outputs_dataset": {
-            "meaning": "Declares each saved artifact: which module output to save and how to post-process it.",
-            "keys": {
-                "group": "Output group name written into Predictions/<train_name>/.",
-                "same_as_group": "Copy geometry (origin/spacing/direction) from this input group.",
-                "reduction": "Reduction across models/TTA samples (Mean / Median).",
-                "patch_combine": "Overlap blending when patch-based inference reassembles the volume.",
-                "before_reduction_transforms / after_reduction_transforms / final_transforms": "Post-processing "
-                "hooks (e.g. Argmax for segmentation, UnNormalize for synthesis).",
-            },
-        },
-        "layout": "Outputs land in Predictions/<train_name>/<dataset_filename>/<case>/<group>.<ext>.",
-        "authoring_checks": [
-            "The Model section must match the trained config (classpath, channels, patch sizes).",
-            "dataset_filenames may point at NEW unseen data; paths are checked before launch.",
-            "Uncertainty comes from TTA / MC-dropout in Prediction.yml, the apps path "
-            "(run_app action infer with uncertainty=True keeps the stacks, action uncertainty reduces them), or a custom reduction.",
-        ],
-    }
-
-
-def compute_rules() -> dict[str, Any]:
-    """Compute/device rules: device selection, DDP semantics, memory knobs, SLURM."""
-    return {
-        "topic": "compute",
-        "device_selection": [
-            "No gpu argument means CPU: KonfAI defaults to CPU when --gpu is absent - pass gpu explicitly.",
-            "gpu=[0,1] spawns one DDP process per GPU; batch_size is per process.",
-            "Jobs on DISJOINT devices run concurrently on this server; same-device jobs are refused.",
-        ],
-        "memory_knobs": {
-            "Dataset.batch_size / num_workers / pin_memory / prefetch_factor": "Loader-side memory/throughput.",
-            "Trainer.autocast": "Mixed precision (AMP) - large VRAM saver.",
-            "Trainer.gradient_checkpoints": "Trade compute for activation memory.",
-            "Trainer.gpu_checkpoints": "Pin model segments to specific GPUs (model parallelism).",
-            "Dataset.Patch.patch_size": "The dominant VRAM factor for 3D workloads.",
-        },
-        "cluster": {
-            "how": "run_train(cluster={name, memory, num_nodes, time_limit}) submits via SLURM/submitit.",
-            "requires": "pip install konfai[cluster] on a submit host.",
-        },
-        "monitoring": "server://capabilities reports per-GPU free VRAM (the OOM budget) and a recommended device.",
-    }
-
-
-def dataset_mapping_doc() -> dict[str, Any]:
-    """Explain how to reason about dataset groups and group mapping."""
-    return {
-        "topic": "dataset_mapping",
-        "layout": [
-            "KonfAI reads <root>/<case>/<group>.<ext>: one folder per case, one file per group (CT.mha, SEG.mha).",
-            "A flat folder (one file per case) or an inverted one (<group>/<case>.ext, as Learn2Reg ships) is not a "
-            "dataset: build the layout with one folder per case, symlinks are fine; inspect_dataset names both "
-            "layouts in layout_hint.",
-            "dataset_filenames entries read <path>:<flags>:<ext> as the templates write them (./Dataset:a:mha); the "
-            "template summaries and docs://configuration explain the flags, copy the template's form.",
-        ],
-        "principles": [
-            "The user should specify the task; the agent should clarify ambiguous group roles.",
-            "Inspect actual dataset groups before committing to a config.",
-            "One group can be an input, a target, or a support-only group depending on the task.",
-            "Support-only groups are often masks or metadata used for preprocessing, postprocessing, or metrics.",
-            (
-                "If the dataset contains multiple roots or cohorts, ask only if that split changes "
-                "training or evaluation intent."
-            ),
-        ],
-        "questions": [
-            "If uncertain, which group is fed into the model?",
-            "If uncertain, which group is the supervision target?",
-            "If uncertain, which groups are only used for masking, cropping, or evaluation?",
-            "If uncertain, should multiple dataset roots be merged or used as different splits?",
-        ],
-        "common_output_consequences": [
-            "is_input=true controls model inputs.",
-            "outputs_criterions should target actual supervision groups.",
-            "outputs_dataset should describe the saved prediction artifact.",
-        ],
-    }
-
-
-def examples_doc(examples_root: Path) -> dict[str, Any]:
-    """Summarize how examples should be used by agents."""
-    templates = available_templates(examples_root)
-    return {
-        "topic": "examples",
-        "templates": templates,
-        "guidance": [
-            "Examples are starting points, not mandatory recipes.",
-            "Prefer understanding what an example implies before copying it.",
-            "A template is useful when its workflow and model assumptions are close to your task.",
-            "When the task is materially different, let the LLM write more of the config itself.",
-            "When the built-in options are too weak, write local Model.py, Loss.py, Transform.py, or helper modules.",
-            "Use inspect_object_signature before wiring a custom or imported object into the config.",
-        ],
-        "related_resources": [f"template://{name}/summary" for name in templates],
     }
 
 
@@ -638,38 +285,43 @@ def _detected_contract(defaults: dict[str, Any]) -> dict[str, Any]:
     return {key: defaults[key] for key in keys if key in defaults}
 
 
-def _ast_parameter_payload(
-    args: list[ast.arg],
-    defaults: Sequence[ast.expr | None],
-    *,
-    skip_first: bool = False,
-) -> list[dict[str, Any]]:
-    payload: list[dict[str, Any]] = []
-    positional_args = args[1:] if skip_first else args
-    default_offset = len(positional_args) - len(defaults)
-    for index, arg in enumerate(positional_args):
-        default_value = defaults[index - default_offset] if index >= default_offset else None
-        payload.append(
-            {
-                "name": arg.arg,
-                "kind": "positional_or_keyword",
-                "has_default": default_value is not None,
-                "default": _ast_to_simple_value(default_value),
-                "annotation": _ast_to_simple_value(arg.annotation),
-            }
-        )
-    return payload
+def _ast_parameter_payload(arguments: ast.arguments, *, skip_first: bool = False) -> list[dict[str, Any]]:
+    """Every parameter of a signature read from its source, in the order and under the kinds ``inspect`` gives."""
+    positional = [*arguments.posonlyargs, *arguments.args]
+    kinds = ["positional_only"] * len(arguments.posonlyargs) + ["positional_or_keyword"] * len(arguments.args)
+    defaults: list[ast.expr | None] = [None] * (len(positional) - len(arguments.defaults)) + list(arguments.defaults)
+    entries = list(zip(positional, kinds, defaults, strict=True))[1 if skip_first else 0 :]
+    if arguments.vararg is not None:
+        entries.append((arguments.vararg, "var_positional", None))
+    entries += [
+        (arg, "keyword_only", default) for arg, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True)
+    ]
+    if arguments.kwarg is not None:
+        entries.append((arguments.kwarg, "var_keyword", None))
+    return [
+        {
+            "name": arg.arg,
+            "kind": kind,
+            "has_default": default is not None,
+            "default": _ast_to_simple_value(default),
+            "annotation": _ast_to_simple_value(arg.annotation),
+        }
+        for arg, kind, default in entries
+    ]
 
 
 def _ast_signature_string(name: str, parameters: list[dict[str, Any]]) -> str:
-    rendered: list[str] = []
-    for parameter in parameters:
-        piece = parameter["name"]
-        if parameter.get("has_default") is True:
-            default = parameter.get("default")
-            piece += f"={default!r}"
-        rendered.append(piece)
-    return f"{name}({', '.join(rendered)})"
+    signature = inspect.Signature(
+        [
+            inspect.Parameter(
+                parameter["name"],
+                getattr(inspect.Parameter, parameter["kind"].upper()),
+                default=parameter["default"] if parameter["has_default"] else inspect.Parameter.empty,
+            )
+            for parameter in parameters
+        ]
+    )
+    return f"{name}{signature}"
 
 
 def _local_class_detected_contract(init_node: ast.FunctionDef, defaults: dict[str, Any]) -> dict[str, Any]:
@@ -737,20 +389,19 @@ def summarize_local_python_object(source_path: Path, object_name: str) -> dict[s
         if init_node is None:
             summary["signature"] = f"{object_name}()"
             return summary
-        parameters = _ast_parameter_payload(init_node.args.args, init_node.args.defaults, skip_first=True)
-        defaults = _signature_defaults(parameters)
-        summary["parameters"] = _normalize_signature_payload(parameters)
-        summary["defaults"] = defaults
-        summary["signature"] = _ast_signature_string(object_name, parameters)
-        summary["detected_contract"] = _local_class_detected_contract(init_node, defaults)
-        return summary
+        function = init_node
+    else:
+        function = object_node
 
-    parameters = _ast_parameter_payload(object_node.args.args, object_node.args.defaults, skip_first=False)
+    is_class = object_node is not function
+    parameters = _ast_parameter_payload(function.args, skip_first=is_class)
     defaults = _signature_defaults(parameters)
     summary["parameters"] = _normalize_signature_payload(parameters)
     summary["defaults"] = defaults
     summary["signature"] = _ast_signature_string(object_name, parameters)
-    summary["detected_contract"] = _detected_contract(defaults)
+    summary["detected_contract"] = (
+        _local_class_detected_contract(function, defaults) if is_class else _detected_contract(defaults)
+    )
     return summary
 
 
@@ -789,13 +440,6 @@ def _normalize_signature_payload(parameters: list[dict[str, Any]]) -> list[dict[
             }
         )
     return normalized
-
-
-def _detected_contract_from_signature(parameters: list[dict[str, Any]]) -> dict[str, Any]:
-    defaults = {
-        parameter["name"]: parameter["default"] for parameter in parameters if parameter.get("has_default") is True
-    }
-    return _detected_contract(defaults)
 
 
 def _parse_classpath(classpath: str) -> tuple[str, str]:
@@ -1041,6 +685,22 @@ def summarize_classpath_signature(classpath: str, workspace_dir: Path | None = N
             "limitations": [] if summary.get("available") else [summary.get("warning")],
         }
 
+    def unavailable(limitation: str) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "classpath": normalized,
+            "source": "imported",
+            "module": module_name,
+            "object": object_name,
+            "summary": None,
+            "signature": None,
+            "parameters": [],
+            "defaults": {},
+            "doc_summary": None,
+            "detected_contract": {},
+            "limitations": [limitation],
+        }
+
     try:
         module = importlib.import_module(module_name)
     except Exception as exc:
@@ -1056,36 +716,10 @@ def summarize_classpath_signature(classpath: str, workspace_dir: Path | None = N
                     fallback["classpath"] = normalized
                     fallback["resolved_classpath"] = builtin
                     return fallback
-        return {
-            "ok": False,
-            "classpath": normalized,
-            "source": "imported",
-            "module": module_name,
-            "object": object_name,
-            "summary": None,
-            "signature": None,
-            "parameters": [],
-            "defaults": {},
-            "doc_summary": None,
-            "detected_contract": {},
-            "limitations": [f"Unable to import module '{module_name}': {type(exc).__name__}: {exc}"],
-        }
+        return unavailable(f"Unable to import module '{module_name}': {type(exc).__name__}: {exc}")
 
     if not hasattr(module, object_name):
-        return {
-            "ok": False,
-            "classpath": normalized,
-            "source": "imported",
-            "module": module_name,
-            "object": object_name,
-            "summary": None,
-            "signature": None,
-            "parameters": [],
-            "defaults": {},
-            "doc_summary": None,
-            "detected_contract": {},
-            "limitations": [f"Object '{object_name}' was not found in module '{module_name}'."],
-        }
+        return unavailable(f"Object '{object_name}' was not found in module '{module_name}'.")
 
     obj = getattr(module, object_name)
     object_kind = "class" if inspect.isclass(obj) else "function" if inspect.isfunction(obj) else "callable"
@@ -1116,10 +750,23 @@ def summarize_classpath_signature(classpath: str, workspace_dir: Path | None = N
         "parameters": parameters,
         "defaults": defaults,
         "doc_summary": _doc_summary(inspect.getdoc(obj)),
-        "detected_contract": _detected_contract_from_signature(raw_parameters if signature_text else []),
+        "detected_contract": _detected_contract(_signature_defaults(raw_parameters)) if signature_text else {},
         "limitations": [],
         **_imported_object_extras(obj),
     }
+
+
+def input_source_groups(groups_src: Any) -> tuple[list[str], list[str]]:
+    """The source groups of a config that feed the network, then the others. A group feeds it where one of its
+    destinations is an input, which one that leaves ``is_input`` out is (KonfAI's default)."""
+    inputs: list[str] = []
+    others: list[str] = []
+    for name, spec in groups_src.items() if isinstance(groups_src, dict) else []:
+        dests = spec.get("groups_dest", {}) if isinstance(spec, dict) else None
+        if isinstance(dests, dict):
+            feeds = any(dest.get("is_input", True) if isinstance(dest, dict) else True for dest in dests.values())
+            (inputs if feeds else others).append(name)
+    return inputs, others
 
 
 def _config_semantics_summary(workflow: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1135,23 +782,7 @@ def _config_semantics_summary(workflow: str, payload: dict[str, Any]) -> dict[st
         model_name = classpath.split(":")[-1].split(".")[-1]
     model_payload = model.get(model_name, {}) if model_name and isinstance(model, dict) else {}
     groups_src = dataset.get("groups_src", {}) if isinstance(dataset, dict) else {}
-    input_groups: list[str] = []
-    non_input_groups: list[str] = []
-    if isinstance(groups_src, dict):
-        for group_name, group_payload in groups_src.items():
-            if not isinstance(group_payload, dict):
-                continue
-            groups_dest = group_payload.get("groups_dest", {})
-            if not isinstance(groups_dest, dict):
-                continue
-            is_input = any(
-                isinstance(dest_payload, dict) and dest_payload.get("is_input") is True
-                for dest_payload in groups_dest.values()
-            )
-            if is_input:
-                input_groups.append(group_name)
-            else:
-                non_input_groups.append(group_name)
+    input_groups, non_input_groups = input_source_groups(groups_src)
     patch = dataset.get("Patch", {}) if isinstance(dataset, dict) else {}
     return {
         "root_key": workflow_root_name(workflow),
@@ -1253,10 +884,7 @@ def template_guidance_summary(examples_root: Path, name: str, workflows: set[str
         ],
         "config_summaries": config_summaries["configs"],
         "model_summaries": model_summaries["models"],
-        "related_docs": {
-            "overview": "guide://config-design",
-            "docs": "docs://index",
-        },
+        "related_docs": {"overview": "guide://config-design"},
         "authoring_questions": list(CONFIG_AUTHORING_QUESTIONS),
     }
 
@@ -1290,31 +918,6 @@ def template_groups(configs: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
         groups_src = payload.get(root_name, {}).get("Dataset", {}).get("groups_src", {})
         result[workflow] = sorted(groups_src.keys()) if isinstance(groups_src, dict) else []
     return result
-
-
-def replace_group_tokens(value: str, group_map: dict[str, str]) -> str:
-    """Rewrite ``group:subgroup`` references according to a group alias map."""
-    if value in group_map:
-        return group_map[value]
-    if not any(delimiter in value for delimiter in (":", ";", "/")):
-        return value
-    parts = re.split(r"([:;/])", value)
-    return "".join(group_map.get(part, part) for part in parts)
-
-
-def rewrite_group_references(payload: Any, group_map: dict[str, str]) -> Any:
-    """Recursively rewrite group references inside YAML-like nested structures."""
-    if isinstance(payload, dict):
-        rewritten: dict[Any, Any] = {}
-        for key, value in payload.items():
-            new_key = replace_group_tokens(key, group_map) if isinstance(key, str) else key
-            rewritten[new_key] = rewrite_group_references(value, group_map)
-        return rewritten
-    if isinstance(payload, list):
-        return [rewrite_group_references(item, group_map) for item in payload]
-    if isinstance(payload, str):
-        return replace_group_tokens(payload, group_map)
-    return payload
 
 
 def default_group_map(template_groups: list[str], dataset_groups: list[str]) -> dict[str, str]:
@@ -1362,7 +965,6 @@ def copy_template_subset(
     destination: Path,
     template_dir: Path,
     overwrite: bool,
-    include_python: bool,
     workflows: list[str] | None,
     include_support_files: bool = False,
 ) -> tuple[list[str], list[str]]:
@@ -1370,7 +972,7 @@ def copy_template_subset(
 
     Model files referenced through ``classpath`` in the selected configs are treated as
     hard dependencies: declarative ``.yml`` models are always copied so the config can be
-    built, while local ``.py`` models stay opt-in (``include_python``). Returns
+    built, while local ``.py`` models stay opt-in (``include_support_files``). Returns
     ``(copied, skipped_python)``: the referenced ``.py`` dependencies that were NOT copied;
     the seeded configs cannot resolve without them, so callers must surface the list.
     """
@@ -1395,18 +997,14 @@ def copy_template_subset(
             candidate_path = template_dir / candidate
             if not candidate_path.is_file() or candidate in workflow_filenames:
                 continue
-            if candidate.endswith((".yml", ".yaml")) or (include_python and candidate.endswith(".py")):
+            if candidate.endswith((".yml", ".yaml")) or (include_support_files and candidate.endswith(".py")):
                 selected_names.add(candidate)
             elif candidate.endswith(".py"):
                 skipped_python.add(candidate)
 
-    if include_python:
-        selected_names.update(path.name for path in template_dir.iterdir() if path.is_file() and path.suffix == ".py")
     if include_support_files:
         selected_names.update(
-            path.name
-            for path in template_dir.iterdir()
-            if path.is_file() and path.name not in workflow_filenames and path.suffix != ".py"
+            path.name for path in template_dir.iterdir() if path.is_file() and path.name not in workflow_filenames
         )
 
     for entry in sorted(path for path in template_dir.iterdir() if path.is_file()):

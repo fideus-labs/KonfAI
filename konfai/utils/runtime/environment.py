@@ -173,7 +173,8 @@ def configure_workflow_environment(
     """
     if isinstance(config_path, dict):
         config_path = _materialized_config(config_path, root)
-    os.environ["KONFAI_config_file"] = str(Path(config_path).resolve())
+    # a link as itself: what the config names is looked for beside it (konfai.utils.config.beside)
+    os.environ["KONFAI_config_file"] = str(Path(config_path).absolute())
     os.environ["KONFAI_ROOT"] = root
     os.environ["KONFAI_STATE"] = str(state)
     for env_name, env_path in (path_env or {}).items():
@@ -188,7 +189,7 @@ def memory_forecast(memory_init: float, i: int, size: int) -> str:
 
 
 def nvml_ready() -> bool:
-    """Whether NVML answers: a rank initialises it only when torch sees CUDA."""
+    """Whether NVML answers: a rank initializes it only when torch sees CUDA."""
     return _PYNVML_AVAILABLE and torch.cuda.is_available()
 
 
@@ -244,7 +245,7 @@ def expandable_cuda_segments() -> None:
     ranks it starts: a window that fits the card's live memory then does not fail on blocks it reserved but cannot
     reuse. Appended to the user's own allocator settings, ``PYTORCH_CUDA_ALLOC_CONF`` or else ``PYTORCH_ALLOC_CONF``
     (the first replaces the second when both are set), and never over an ``expandable_segments`` they set. PyTorch
-    reads them when the process first initialises CUDA: a process that already has does not change."""
+    reads them when the process first initializes CUDA: a process that already has does not change."""
     alone = "PYTORCH_ALLOC_CONF" in os.environ and "PYTORCH_CUDA_ALLOC_CONF" not in os.environ
     name = "PYTORCH_ALLOC_CONF" if alone else "PYTORCH_CUDA_ALLOC_CONF"
     settings = os.environ.get(name, "")
@@ -253,9 +254,10 @@ def expandable_cuda_segments() -> None:
 
 
 def get_device(device: int):
-    """Return a CUDA index or CPU device depending on availability. ``device_count`` and not availability
-    alone: a latched runtime keeps ``is_available()`` True after ``CUDA_VISIBLE_DEVICES`` was narrowed."""
-    return device if torch.cuda.is_available() and 0 <= device < torch.cuda.device_count() else torch.device("cpu")
+    """Return a CUDA index or CPU device depending on availability. A run on CPU empties ``CUDA_VISIBLE_DEVICES``,
+    which neither ``is_available()`` nor ``device_count()`` follows once this process has used CUDA."""
+    on_cpu = os.environ.get("CUDA_VISIBLE_DEVICES") == "" or not torch.cuda.is_available()
+    return torch.device("cpu") if on_cpu or not 0 <= device < torch.cuda.device_count() else device
 
 
 def checkpoint_source(entry: str | Path, error: type[KonfAIError]) -> str | Path:

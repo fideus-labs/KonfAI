@@ -68,7 +68,7 @@ def _carry_spacing(attribute: Attribute, remap: AxisRemap) -> None:
 
 
 def _restate_swapped_header(attribute: Attribute, remap: AxisRemap, source_spatial_shape: list[int]) -> None:
-    """The header of a copy an ``Expand`` writes, after a draw that swaps axes: every voxel keeps its
+    """The header of a copy an ``Expand`` writes, after a draw that swaps axes: every pixel keeps its
     world point, as the Permute transform records it, or the spacing alone follows the axes when the
     case has no full header of that rank. A draw that swaps no axis keeps the header."""
     if all(source == axis for axis, (source, _mirrored) in enumerate(remap)):
@@ -80,14 +80,14 @@ def _restate_swapped_header(attribute: Attribute, remap: AxisRemap, source_spati
 
 
 class EulerTransform(DataAugmentation):
-    """A draw that resamples the copy through an affine map about the volume's centre.
+    """A draw that resamples the copy through an affine map about the volume's center.
 
-    The map is stated in the normalised coordinates ``affine_grid`` spans over the whole extent
+    The map is stated in the normalized coordinates ``affine_grid`` spans over the whole extent
     (``[-1, 1]`` per axis, ``align_corners=True``), output to source. A REGRID samples the target
     region out of the source box it pulled; any other declared kind is handed the block it asked for.
     """
 
-    # A map about the centre displaces a voxel by an amount that grows with its distance to it.
+    # A map about the center displaces a pixel by an amount that grows with its distance to it.
     locality = LocalityKind.REGRID
 
     def __init__(self) -> None:
@@ -95,10 +95,10 @@ class EulerTransform(DataAugmentation):
         self.matrix: dict[int, list[torch.Tensor]] = {}
 
     def _grid_matrix(self, index: int, a: int, shape: list[int]) -> torch.Tensor:
-        """Copy *a*'s affine, in the normalised coordinates ``affine_grid`` spans over ``shape``."""
+        """Copy *a*'s affine, in the normalized coordinates ``affine_grid`` spans over ``shape``."""
         return self.matrix[index][a]
 
-    #: How far inside the grid a mapped box must lie, in voxels, for the float32 coordinates built
+    #: How far inside the grid a mapped box must lie, in pixels, for the float32 coordinates built
     #: from it to lie inside too. The larger of the two margins applies.
     _INTERIOR_MARGIN = 1e-3
     _INTERIOR_MARGIN_RELATIVE = 1e-5
@@ -107,15 +107,15 @@ class EulerTransform(DataAugmentation):
     def _mapped_box(
         matrix: torch.Tensor, target: tuple[slice, ...], full: tuple[int, ...]
     ) -> list[tuple[float, float]]:
-        """The hull of the affine image of the region's box, per array axis, in source voxel indices."""
+        """The hull of the affine image of the region's box, per array axis, in source pixel indices."""
         n = len(full)
         affine = matrix[0].to(torch.float64).numpy()
 
         def normalised(position: int, extent: int) -> float:
-            # affine_grid's coordinate of a voxel of the full extent (a singleton axis sits at 0).
+            # affine_grid's coordinate of a pixel of the full extent (a singleton axis sits at 0).
             return -1.0 + 2.0 * position / (extent - 1) if extent > 1 else 0.0
 
-        # The region's first and last voxel per axis, in (x, y, z).
+        # The region's first and last pixel per axis, in (x, y, z).
         ends = np.array(
             [
                 [normalised(part.start, extent), normalised(part.stop - 1, extent)]
@@ -145,7 +145,7 @@ class EulerTransform(DataAugmentation):
     def _source_coordinates(
         matrix: torch.Tensor, target: tuple[slice, ...], full: tuple[int, ...], device: torch.device | None = None
     ) -> torch.Tensor:
-        """Where each target voxel samples from, in source voxel indices of the full grid, per axis in
+        """Where each target pixel samples from, in source pixel indices of the full grid, per axis in
         array order: ``[*region_shape, n]``, on ``device``. Reflected as ``padding_mode='reflection'``
         would and clipped, both skipped for a region whose mapped box is interior."""
         n = len(full)
@@ -197,8 +197,8 @@ class EulerTransform(DataAugmentation):
 
         On the full grid's own indices, corner by corner: the index arithmetic is the same whatever
         region is in hand, so a region lands where the whole volume does, bit for bit (``grid_sample``
-        normalises by the extent it is handed, and a region is handed a window). Integer tensors are
-        label maps and take the nearest voxel. Walked in slabs of rows, so the temporaries stay under
+        normalizes by the extent it is handed, and a region is handed a window). Integer tensors are
+        label maps and take the nearest pixel. Walked in slabs of rows, so the temporaries stay under
         a volume's worth.
         """
         coordinates = self._source_coordinates(matrix, target, full, block.device)
@@ -319,23 +319,23 @@ class Translate(EulerTransform):
         return shapes
 
     def _grid_matrix(self, index: int, a: int, shape: list[int]) -> torch.Tensor:
-        # The draw is a shift in voxels, in (x, y, z). ``affine_grid`` spans [-1, 1] over whatever
-        # extent it is given, so the shift is normalised against that extent.
-        # A singleton axis reads its one voxel whatever the shift (``align_corners=True``): no shift, not 0/0.
+        # The draw is a shift in pixels, in (x, y, z). ``affine_grid`` spans [-1, 1] over whatever
+        # extent it is given, so the shift is normalized against that extent.
+        # A singleton axis reads its one pixel whatever the shift (``align_corners=True``): no shift, not 0/0.
         sizes = torch.tensor(list(reversed(shape)), dtype=torch.float32)
         shift = torch.where(sizes > 1, self.translate[index][a] * 2.0 / (sizes - 1).clamp(min=1), 0.0)
         return torch.unsqueeze(_translate_matrix(shift), dim=0)
 
     def _patch_locality(self, index: int, a: int, cache_attribute: Attribute) -> PatchLocality:
-        # One voxel past the ceiling covers the far tap. The draw is in (x, y, z), a halo in array order.
+        # One pixel past the ceiling covers the far tap. The draw is in (x, y, z), a halo in array order.
         radius = (torch.ceil(self.translate[index][a].abs()).to(torch.int64) + 1).tolist()
         return PatchLocality(LocalityKind.HALO, halo=tuple(int(r) for r in reversed(radius)))
 
 
 class Rotate(EulerTransform):
-    """Rotate a copy of the case about its centre, in world units: the spacing of the grid it is
-    handed, voxels without one. A spacing that does not describe the grid turns as drawn, in
-    normalised coordinates.
+    """Rotate a copy of the case about its center, in world units: the spacing of the grid it is
+    handed, pixels without one. A spacing that does not describe the grid turns as drawn, in
+    normalized coordinates.
 
     A quarter draw is a signed permutation of the axes, an exact index remap that transposes the
     extents it swaps, so the copy is cut on its own grid. A free angle resamples as a REGRID.
@@ -350,7 +350,7 @@ class Rotate(EulerTransform):
         #: Per case index and copy, the exact index remap the draw is: settled with the draw, because
         #: every window of a streamed copy asks and the permutation test costs three allclose.
         self._remaps: dict[int, list[AxisRemap | None]] = {}
-        #: Per case index and copy, the grid's half extents about its centre in world units, (x, y, z).
+        #: Per case index and copy, the grid's half extents about its center in world units, (x, y, z).
         self._half_extents: dict[int, list[torch.Tensor]] = {}
 
     def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
@@ -368,7 +368,7 @@ class Rotate(EulerTransform):
             )
 
         if self.in_plane and dim == 3:
-            # One angle, about the slice axis: a 2.5D stack carries neighbouring slices as channels,
+            # One angle, about the slice axis: a 2.5D stack carries neighboring slices as channels,
             # and a turn out of the plane draws each of them from a different place.
             angles = torch.cat((torch.zeros((len(shapes), 2)), angles[:, 2:]), dim=1)
         self.matrix[index] = [torch.unsqueeze(func(value), dim=0) for value in angles]
@@ -387,7 +387,7 @@ class Rotate(EulerTransform):
     def _world_half_extents(shape: list[int], attribute: Attribute) -> torch.Tensor:
         """``spacing * (extent - 1) / 2`` per axis in (x, y, z): the header's spacing, one without it.
         A spacing that does not describe this grid (another rank, as a Squeeze leaves it, or a step
-        that is not positive) gives equal half extents: the turn as drawn, in normalised coordinates."""
+        that is not positive) gives equal half extents: the turn as drawn, in normalized coordinates."""
         spacing = np.ones(len(shape))
         if "Spacing" in attribute:
             spacing = attribute.get_np_array("Spacing")
@@ -400,7 +400,7 @@ class Rotate(EulerTransform):
 
     def _grid_matrix(self, index: int, a: int, shape: list[int]) -> torch.Tensor:
         # A quarter turn is its index remap, read off the drawn matrix itself. A sampled angle turns
-        # the world about the centre, and ``affine_grid`` spans [-1, 1] over each extent, so the turn
+        # the world about the center, and ``affine_grid`` spans [-1, 1] over each extent, so the turn
         # is conjugated by the world half extents the draw was made on, ``S^-1 R S``: where they
         # differ, the matrix as drawn would shear. Equal half extents give a ratio of exactly 1.
         del shape
@@ -434,7 +434,7 @@ class Rotate(EulerTransform):
         remap = Rotate._index_remap(matrix) if self._remaps[index][a] is not None else None
         if remap is None:
             return self._sample(matrix, tensor)
-        # apply_remap materialises, so the copy never aliases the tensor it was drawn from.
+        # apply_remap materializes, so the copy never aliases the tensor it was drawn from.
         return apply_remap(tensor, remap)
 
     def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
@@ -444,13 +444,10 @@ class Rotate(EulerTransform):
         return self._reorient(index, a, self._grid_matrix(index, a, list(tensor.shape[1:])).inverse(), tensor)
 
     def _patch_locality(self, index: int, a: int, cache_attribute: Attribute) -> PatchLocality:
-        # Permuting and mirroring voxels is the bijection ORIENTATION promises; any angle is a REGRID.
+        # Permuting and mirroring pixels is the bijection ORIENTATION promises; any angle is a REGRID.
         if self._remaps[index][a] is None:
             return PatchLocality(LocalityKind.REGRID)
         return PatchLocality(LocalityKind.ORIENTATION)
-
-    def _stream_shape(self, index: int, a: int, shape: list[int]) -> list[int]:
-        return Rotate._draw_shape(self._remaps[index][a], list(shape))
 
     def _stream_region_source(
         self,
@@ -466,7 +463,7 @@ class Rotate(EulerTransform):
 
 
 class Scale(EulerTransform):
-    """Scale a copy about the volume centre."""
+    """Scale a copy about the volume center."""
 
     def __init__(self, s_std: float = 0.2):
         super().__init__()
@@ -516,7 +513,7 @@ class Flip(DataAugmentation):
 
     @staticmethod
     def _direction(attribute: Attribute, dim: int) -> np.ndarray:
-        """The grid's direction matrix, whose column ``j`` is voxel axis ``j``'s world direction; the
+        """The grid's direction matrix, whose column ``j`` is pixel axis ``j``'s world direction; the
         identity for a tensor that carries no geometry of its own rank."""
         if "Direction" in attribute:
             direction = attribute.get_np_array("Direction")
@@ -527,7 +524,7 @@ class Flip(DataAugmentation):
     def _flip(self, tensor: torch.Tensor, index: int, a: int) -> torch.Tensor:
         dims = self.flip[index][a]
         result = flip(tensor, dims)
-        # With the header kept, mirroring voxel axis j mirrors the world about the plane normal to that
+        # With the header kept, mirroring pixel axis j mirrors the world about the plane normal to that
         # axis's direction, so a vector (channels in world x, y, z order) is reflected by I - 2 u u^T, u
         # the direction's column j (j = tensor.dim() - 1 - dim, tensor axes being reversed). Negating
         # component j is that reflection only for an identity direction. Enable ``vector_field`` only
@@ -542,8 +539,8 @@ class Flip(DataAugmentation):
         return result
 
     def _patch_locality(self, index: int, a: int, cache_attribute: Attribute) -> PatchLocality:
-        # A mirror is a bijection on the voxels (ORIENTATION). Negating a component channel is a
-        # per-voxel map, but it changes the values, so a later GLOBAL_STAT cannot seed from the stored volume.
+        # A mirror is a bijection on the pixels (ORIENTATION). Negating a component channel is a
+        # per-pixel map, but it changes the values, so a later GLOBAL_STAT cannot seed from the stored volume.
         return PatchLocality(LocalityKind.ORIENTATION, preserves_statistics=False if self.vector_field else None)
 
     def _stream_region_source(
@@ -606,24 +603,12 @@ class Permute(DataAugmentation):
             axes = [axes[dim - 1] for dim in permute[1:]]
         return axes
 
-    # Reordering axes moves every voxel and touches none: a bijection, which ORIENTATION promises.
+    # Reordering axes moves every pixel and touches none: a bijection, which ORIENTATION promises.
     locality = LocalityKind.ORIENTATION
 
     def _axis_remap(self, index: int, a: int) -> AxisRemap:
         # Output axis k is source axis ``_source_axes()[k]``, never mirrored.
         return [(axis, False) for axis in self._source_axes(index, a)]
-
-    def _stream_shape(self, index: int, a: int, shape: list[int]) -> list[int]:
-        return remap_shape(shape, self._axis_remap(index, a))
-
-    def _stream_region_source(
-        self,
-        index: int,
-        a: int,
-        target_slices: tuple[slice, ...],
-        source_spatial_shape: list[int],
-    ) -> list[slice]:
-        return remap_region(target_slices, source_spatial_shape, self._axis_remap(index, a))
 
     def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
         for permute in self._permute_dims[self.permute[index][a]]:
@@ -636,8 +621,8 @@ class Permute(DataAugmentation):
         return tensor
 
 
-#: Voxels one chunk of an Elastix warp evaluates at once: the float64 corner walk holds tens of
-#: bytes per voxel, so the sampling grid is filled in chunks and only the grid stands at the peak.
+#: Pixels one chunk of an Elastix warp evaluates at once: the float64 corner walk holds tens of
+#: bytes per pixel, so the sampling grid is filled in chunks and only the grid stands at the peak.
 _ELASTIX_CHUNK_VOXELS = 1 << 21
 
 
@@ -645,12 +630,12 @@ class Elastix(DataAugmentation):
     """A random cubic-B-spline elastic warp, drawn as a control-point lattice per copy.
 
     The only state of a draw is its lattice (a :class:`DisplacementStage`, O(control points)); the
-    displacement at a voxel is evaluated lazily with the order-3 kernel ITK uses
+    displacement at a pixel is evaluated lazily with the order-3 kernel ITK uses
     (``konfai.data.sampling``), so a region computes exactly its part and the copies stream.
 
     ``grid_spacing`` and ``max_displacement`` are in the case's world units (its header spacing; a
-    headerless case counts voxels). Control values are uniform in ``[-max_displacement,
-    max_displacement]`` and the kernel is a convex combination of them, so no voxel's displacement
+    headerless case counts pixels). Control values are uniform in ``[-max_displacement,
+    max_displacement]`` and the kernel is a convex combination of them, so no pixel's displacement
     exceeds ``max_displacement``.
     """
 
@@ -677,7 +662,7 @@ class Elastix(DataAugmentation):
         for shape, cache_attribute in zip(shapes, caches_attribute, strict=False):
             dim = len(shape)
             grid, _missing = Grid.from_header(list(shape), cache_attribute, "the case this draw warps")
-            # The transform domain covers the volume's physical footprint (voxel edges), and the
+            # The transform domain covers the volume's physical footprint (pixel edges), and the
             # coefficient grid is what sitk.BSplineTransform(order=3) stores for it.
             physical_xyz = np.array(list(reversed(shape)), dtype=np.float64) * grid.spacing_xyz
             mesh_xyz = np.maximum(1, (physical_xyz / float(self.grid_spacing) + 0.5).astype(np.int64))
@@ -702,7 +687,7 @@ class Elastix(DataAugmentation):
         source_spatial_shape: list[int],
     ) -> list[slice]:
         # |displacement| <= max_displacement per world component by convexity, so an index axis
-        # reaches that row's L1 norm times the bound, plus one voxel for the far interpolation tap.
+        # reaches that row's L1 norm times the bound, plus one pixel for the far interpolation tap.
         _stage, grid = self.draws[index][a]
         rank = len(source_spatial_shape)
         row_reach_xyz = np.abs(grid.world_to_index.matrix).sum(axis=1)
@@ -735,9 +720,9 @@ class Elastix(DataAugmentation):
         source: tuple[slice, ...],
         device: torch.device,
     ) -> torch.Tensor:
-        """Where each target voxel samples from, normalised on the source block for ``grid_sample``.
+        """Where each target pixel samples from, normalized on the source block for ``grid_sample``.
 
-        Per target voxel: its world point, plus the lattice's displacement there, back to a
+        Per target pixel: its world point, plus the lattice's displacement there, back to a
         continuous index. Filled slab by slab along the first target axis.
         """
         target_shape = tuple(int(part.stop - part.start) for part in target)
@@ -771,7 +756,7 @@ class Elastix(DataAugmentation):
         source: tuple[slice, ...],
         target: tuple[slice, ...],
     ) -> torch.Tensor:
-        # Integer tensors are label maps: nearest-neighbour keeps class ids intact.
+        # Integer tensors are label maps: nearest-neighbor keeps class ids intact.
         mode = "nearest" if not tensor.dtype.is_floating_point else "bilinear"
         sampling = self._sampling_grid(stage, grid, target, source, tensor.device).unsqueeze(0)
         return (

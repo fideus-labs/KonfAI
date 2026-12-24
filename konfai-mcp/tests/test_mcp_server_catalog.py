@@ -23,7 +23,7 @@ MODULE_ROOT = Path(__file__).resolve().parents[1]
 if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
-from konfai_mcp.catalog import COMPONENT_KINDS, list_components, normalize_kind  # noqa: E402
+from konfai_mcp.catalog import COMPONENT_KINDS, list_components  # noqa: E402
 
 
 def test_list_components_covers_every_kind() -> None:
@@ -60,11 +60,7 @@ def test_list_components_finds_known_components() -> None:
     assert "ConvBlock" in blocks
 
 
-def test_list_components_provides_inspect_classpath_and_aliases() -> None:
-    assert list_components("loss")["kind"] == "criterion"
-    assert list_components("metric")["kind"] == "criterion"
-    assert normalize_kind("Augmentations") == "augmentation"
-
+def test_list_components_provides_inspect_classpath() -> None:
     dice = next(c for c in list_components("criterion")["components"] if c["name"] == "Dice")
     assert dice["inspect_classpath"] == "konfai.metric.measure:Dice"
 
@@ -73,8 +69,8 @@ def test_list_components_provides_inspect_classpath_and_aliases() -> None:
 
 
 def test_list_components_rejects_unknown_kind() -> None:
-    with pytest.raises(ValueError, match="Unknown component kind"):
-        list_components("widget")
+    with pytest.raises(ValueError, match="Unknown component kind 'loss'. Expected one of: .*criterion"):
+        list_components("loss")
 
 
 def test_list_components_offers_the_kinds_konfai_list_offers() -> None:
@@ -86,6 +82,6 @@ def test_list_components_offers_the_kinds_konfai_list_offers() -> None:
             c.name for c in catalog.list_components(kind)
         ]
 
-    median = next(c for c in list_components("reductions")["components"] if c["name"] == "Median")
+    median = next(c for c in list_components("reduction")["components"] if c["name"] == "Median")
     assert median["inspect_classpath"] == "konfai.data.reduction:Median"
     assert {"Constant", "CosineAnnealing"} <= {c["name"] for c in list_components("scheduler")["components"]}

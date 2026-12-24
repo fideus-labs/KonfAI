@@ -18,7 +18,7 @@
 """Operators that aggregate several tensors into one, and the contract that lets them stream.
 
 The predictor reduces the copies of one case (an ensemble, a TTA draw); the transform workflow
-reduces one region across N cases. Both fold a leading axis at fixed voxel, region by region.
+reduces one region across N cases. Both fold a leading axis at fixed pixel, region by region.
 Subclass :class:`Reduction` and reference it by classpath.
 """
 
@@ -39,8 +39,8 @@ class Reduction(ABC):
     singleton stack axis, the axis distinguishing the folded things, then the volume.
     """
 
-    #: ``True`` declares a per-voxel operation over the case axis: every output voxel depends only on
-    #: the SAME voxel of each input. Anything reading across spatial positions must stay ``False``.
+    #: ``True`` declares a per-pixel operation over the case axis: every output pixel depends only on
+    #: the SAME pixel of each input. Anything reading across spatial positions must stay ``False``.
     #: The streamed gates check nothing else: a wrong ``True`` corrupts a streamed output, a wrong
     #: ``False`` costs the whole-volume path.
     voxel_local: bool = False
@@ -194,7 +194,7 @@ class Std(Reduction):
         delta = value - self._mean
         self._mean.add_(delta / self._count)
         # A multiply then an add, each rounded. addcmul_ may fuse them on one path of its loop and not on
-        # another, and the path a voxel takes depends on the tensor's size: on ARM a region-wise fold
+        # another, and the path a pixel takes depends on the tensor's size: on ARM a region-wise fold
         # drifted from the whole volume by one ULP.
         self._m2.add_(delta.mul_(value - self._mean))
 
@@ -306,7 +306,7 @@ class Median(Reduction):
 
 
 class Vote(Reduction):
-    """The label the most cases agree on, per voxel: the operator for folding segmentations. It
+    """The label the most cases agree on, per pixel: the operator for folding segmentations. It
     picks and never blends, keeps the input's dtype, and breaks a tie on the smallest label. Not
     incremental."""
 
@@ -342,7 +342,7 @@ class Vote(Reduction):
 
     @staticmethod
     def _votes_for(index: int, tensors: list[torch.Tensor]) -> torch.Tensor:
-        """How many members hold member ``index``'s label, per voxel: its own vote and every equal
+        """How many members hold member ``index``'s label, per pixel: its own vote and every equal
         one. Counted in uint8 from the mask viewed as uint8, the same dtype on both sides of the
         add; int16 past 255 members, where uint8 would wrap."""
         member = tensors[index]
@@ -356,7 +356,7 @@ class Vote(Reduction):
 class Concat(Reduction):
     """Concatenate the cases along the channel dimension."""
 
-    voxel_local = True  # along the channel axis: per voxel
+    voxel_local = True  # along the channel axis: per pixel
     working_multiple = 0.0  # the concatenation is the output region, charged at its own width
 
     def __call__(self, tensors: list[torch.Tensor]) -> torch.Tensor:

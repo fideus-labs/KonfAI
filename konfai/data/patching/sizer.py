@@ -48,6 +48,36 @@ from konfai.utils.dataset import chunk_hull_voxels as _chunk_hull_voxels
 from konfai.utils.errors import DatasetManagerError
 
 
+def tallest_rows(price: Callable[[int], int], allowance: float, cap: int, block: int) -> int | None:
+    """The tallest height up to ``cap`` whose ``price`` holds inside ``allowance``; ``None`` when one row does not.
+    Bisected on the price itself, then raised to the largest fraction of the store's ``block`` that holds."""
+    if price(1) > allowance:
+        return None
+    low, high = 1, cap
+    while low < high:
+        middle = (low + high + 1) // 2
+        if price(middle) <= allowance:
+            low = middle
+        else:
+            high = middle - 1
+    # The price is not monotone under a stored block: a height that divides it never straddles two.
+    for rows in range(min(block, cap), low, -1):
+        if block % rows == 0 and price(rows) <= allowance:
+            return rows
+    return low
+
+
+def start_rows(price: Callable[[int], int], budget_bytes: float, cap: int, block: int, full: int) -> int:
+    """Where the growth starts: the tallest height that holds inside ``_START_SHARE`` of the budget, else ``full``,
+    the tallest the whole of it holds, on a whole number of the store's blocks where one fits."""
+    rows = tallest_rows(price, budget_bytes * _START_SHARE, cap, block) or full
+    if rows < block <= full:
+        # A region under one stored block holds the block's decoded hull all the same and only
+        # lands less of it: where a whole block fits the budget, the block is the start.
+        rows = block
+    return rows - rows % block if rows >= block else rows  # a whole number of blocks reads each stored block once
+
+
 @dataclass
 class SegmentSizer:
     """Prices one sweep segment: what a decomposition reads, what a block holds, what fits.
@@ -81,12 +111,8 @@ class SegmentSizer:
         source = held = landed = peak = max(1, int(self.channels))
         working = 0.0
         for stage in self.stages:
-            multiple = getattr(stage, "case_working_multiple", None)
-            fold = getattr(stage, "output_channels", None)
-            if multiple is None or fold is None:
-                continue
-            working = max(working, float(multiple(self.case)) * held)
-            held = landed = max(1, int(fold(held)))
+            working = max(working, float(stage.case_working_multiple(self.case)) * held)
+            held = landed = max(1, int(stage.output_channels(held)))
             peak = max(peak, held)
         return source, landed, peak, working
 
@@ -116,6 +142,10 @@ class SegmentSizer:
         reads = BlockReads(widest_pull, widest_hull, total)
         self.block_reads_memo[key] = (tuple(self.plans), reads)
         return reads
+
+    def slab_reads(self, rows: int) -> BlockReads:
+        """What a decomposition into ``rows``-row regions reads."""
+        return self.block_reads(self._slab(rows))
 
     def decomposition_reads(self, tile: Sequence[int]) -> int:
         """What sweeping the landing in ``tile`` reads from the store, all blocks together: the sum of
@@ -156,11 +186,15 @@ class SegmentSizer:
         cheaper = self.decomposition_reads(cube) <= (self.decomposition_reads(slab) * _SWEEP_TILE_MARGIN)
         return cube if cheaper else slab
 
+    @property
+    def block_rows(self) -> int:
+        """The rows of the store's block along the sweep axis, one where it serves any row alone."""
+        return int(self.granularity[0]) if self.granularity is not None else 1
+
     def unit_rows(self) -> int:
         """What a region grows by: the store's block along the sweep axis, else ``SWEEP_SLAB_ROWS``.
         A region that straddles the grid decodes both blocks it touches."""
-        block = int(self.granularity[0]) if self.granularity is not None else 1
-        return block if block > 1 else int(budget.SWEEP_SLAB_ROWS)
+        return self.block_rows if self.block_rows > 1 else int(budget.SWEEP_SLAB_ROWS)
 
     def cap_rows(self) -> int:
         """The tallest region the growth reaches: ``GROWTH_CAP_UNITS`` units, the landing at most."""
@@ -177,18 +211,10 @@ class SegmentSizer:
         return _cubic_tile(self.spatial, voxels, CHUNK_SPATIAL_TILE)
 
     def _tallest(self, allowance: float, depth: int, shape: Callable[[int], list[int]]) -> int | None:
-        """The tallest height up to the cap whose priced block, in ``shape``, holds inside
-        ``allowance``; ``None`` when one row does not. Bisected on the price itself."""
-        if self.sweep_block_bytes(shape(1), depth) > allowance:
-            return None
-        low, high = 1, self.cap_rows()
-        while low < high:
-            middle = (low + high + 1) // 2
-            if self.sweep_block_bytes(shape(middle), depth) <= allowance:
-                low = middle
-            else:
-                high = middle - 1
-        return low
+        """:func:`tallest_rows` of the priced block in ``shape``."""
+        return tallest_rows(
+            lambda rows: self.sweep_block_bytes(shape(rows), depth), allowance, self.cap_rows(), self.block_rows
+        )
 
     def start(self, depth: int | None = None) -> tuple[list[int], RegionGrowth]:
         """The block the first region covers and how the regions grow from it (:class:`RegionGrowth`).
@@ -224,14 +250,9 @@ class SegmentSizer:
             )
         if self.sweep_shape(full) != self._slab(full):
             return self._cube(full), RegionGrowth(full, cap, budget_bytes)
-        rows = self._tallest(budget_bytes * _START_SHARE, depth, self._slab) or full
-        block = int(self.granularity[0]) if self.granularity is not None else 1
-        if 1 < block and rows < block <= full:
-            # A region under one stored block holds the block's decoded hull all the same and only
-            # lands less of it: where a whole block fits the budget, the block is the start.
-            rows = block
-        if 1 < block <= rows:
-            rows -= rows % block  # a whole number of blocks reads each stored block once
+        rows = start_rows(
+            lambda rows: self.sweep_block_bytes(self._slab(rows), depth), budget_bytes, cap, self.block_rows, full
+        )
         return self._slab(rows), RegionGrowth(rows, cap, budget_bytes)
 
     def growth(self, depth: int | None = None) -> RegionGrowth:

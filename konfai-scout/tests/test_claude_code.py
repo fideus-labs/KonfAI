@@ -24,23 +24,11 @@ from konfai_scout.config import Budget
 from konfai_scout.providers import ProviderError, check_privacy, make_provider
 from konfai_scout.providers.base import ImageContent, ToolResult, without_image_data
 from konfai_scout.providers.claude_code import ClaudeCodeProvider, _mcp_result
-from test_tools import unsure_reader
+from test_tools import CONCLUDE, NOTE, VIEW, scripted_calls, unsure_reader
 
 inspect = partial(inspect, reader=unsure_reader)  # the blind readings are not sessions of the scripted client
 
 MODEL = "claude-opus-5-5"
-NOTE = {
-    "kind": "suspected_error",
-    "defect": "missing_structure",
-    "severity": "major",
-    "confidence": 0.7,
-    "description": "the cube is absent from the prediction",
-    "box_mm": None,
-    "plane": "axial",
-    "measurements": [],
-}
-VIEW = {"plane": "axial", "mode": "prediction", "position_mm": None, "index": None, "zoom": None, "window": None}
-CONCLUDE = {"verdict": "defective", "summary": "the cube is missing", "confidence": 0.7}
 
 
 def _as_cli(result: dict) -> list[dict]:
@@ -135,19 +123,7 @@ def _provider(monkeypatch, script: list[dict]) -> tuple[ClaudeCodeProvider, Fake
 
 def test_the_session_drives_the_tools_under_the_budget_and_the_record_is_complete(fixtures, tmp_path, monkeypatch):
     case, _ = fixtures["segmentation"]
-    world = case.grid.world_box()  # a small box at the centre, which the central slice shows
-    centre = {"center": ((world.low_xyz + world.high_xyz) / 2).tolist(), "size": 6.0}
-    script = [
-        {
-            "calls": [
-                ("view", VIEW),
-                ("view", {**VIEW, "mode": "both"}),
-                ("region_stats", {"box_mm": {"center": [0.0, 0.0, 0.0], "size": 10.0}}),  # refused: the budget is spent
-                ("note", lambda views: {**NOTE, "views": views[:1], "box_mm": centre}),
-                ("conclude", CONCLUDE),
-            ]
-        }
-    ]
+    script = [{"calls": scripted_calls(case)}]  # its region_stats is refused: the budget is spent
     provider, fake = _provider(monkeypatch, script)
     config = ScoutConfig(provider="claude-code", allow_cloud_images=True, budget=Budget(max_tool_calls=2), max_px=200)
     report = inspect(case, config, tmp_path, provider=provider)

@@ -16,10 +16,9 @@
 
 """Shared fixtures for the IMPACT-Reg app suite.
 
-``unit`` tests stub the KonfAI runtime (no GPU, no network): a stubbed ``_infer_preset`` writes a fake
-``Moved.mha`` / ``DVF.mha`` so the orchestration logic (single-preset reuse, ensemble averaging, mask
-sentinels) can be checked in isolation. ``integration`` tests run the real FireANTs presets on a GPU and
-are gated behind the ``KONFAI_IMPACTREG_REPO`` bundle + ``fireants`` + CUDA (see ``requires_fireants``)."""
+``unit`` tests stub the KonfAI runtime (no GPU, no network): the preset run is replaced by one that writes a fake
+``Moved.mha`` / ``DVF.mha``, so the orchestration (single-preset reuse, ensemble averaging) is checked in isolation.
+``integration`` tests run the real engines; each module names what it needs and skips without it."""
 
 import sys
 from collections.abc import Callable
@@ -103,22 +102,17 @@ def make_reg_pair(tmp_path: Path) -> Callable[..., tuple[Path, Path, float]]:
 
 
 @pytest.fixture
-def write_preset_output(tmp_path: Path) -> Callable[[Path, np.ndarray | None], tuple[Path, Path]]:
-    """Write a fake preset inference output (``Moved.mha`` + a 3-component ``DVF.mha``) under ``root``.
+def write_preset_output() -> Callable[[Path], Path]:
+    """Write a fake preset inference output, a null 3-component ``DVF.mha``, under ``root``, and return its path.
 
-    Used by unit tests to stand in for a real (GPU) preset run so ``_find_output`` + the ensemble logic
-    can be exercised without the KonfAI runtime.
+    Unit tests write it in place of a real preset run, so what reads a preset's output runs without the KonfAI
+    runtime.
     """
 
-    def make(root: Path, dvf_value: np.ndarray | None = None, shape: tuple[int, int, int] = (8, 8, 8)):
+    def make(root: Path) -> Path:
         root.mkdir(parents=True, exist_ok=True)
-        moved = sitk.GetImageFromArray(np.full(shape, 5.0, dtype=np.float32))
-        sitk.WriteImage(moved, str(root / "Moved.mha"))
-        field = np.zeros((*shape, 3), dtype=np.float32)
-        if dvf_value is not None:
-            field[...] = dvf_value
-        dvf = sitk.GetImageFromArray(field, isVector=True)
+        dvf = sitk.GetImageFromArray(np.zeros((8, 8, 8, 3), dtype=np.float32), isVector=True)
         sitk.WriteImage(dvf, str(root / "DVF.mha"))
-        return root / "Moved.mha", root / "DVF.mha"
+        return root / "DVF.mha"
 
     return make

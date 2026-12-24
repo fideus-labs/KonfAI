@@ -211,7 +211,7 @@ def _pull_block_spans(
     spatial: list[int], tile: Sequence[int], plans: Sequence["_ReadStagePlan"]
 ) -> Iterator[list[slice]]:
     """The source window each block of a decomposition into ``tile`` reads, from the plans' own pull
-    maps: closed form, no voxel read."""
+    maps: closed form, no pixel read."""
     for target in _sweep_targets(spatial, tile):
         span = list(target)
         for plan in reversed(plans):
@@ -224,7 +224,7 @@ def _span_voxels(span: Sequence[slice]) -> int:
 
 
 class BlockReads(NamedTuple):
-    """What one decomposition's blocks read: the widest window one block materialises, the widest
+    """What one decomposition's blocks read: the widest window one block materializes, the widest
     hull the store decodes to serve one, and what the whole decomposition reads."""
 
     widest_pull: int
@@ -233,15 +233,9 @@ class BlockReads(NamedTuple):
 
     @property
     def widest_excess(self) -> int:
-        """What the widest read materialises ABOVE the window it asked for: zero on a store that
+        """What the widest read materializes ABOVE the window it asked for: zero on a store that
         serves exactly what it is asked for."""
         return max(0, self.widest_hull - self.widest_pull)
-
-
-def _pull_block_voxels(spatial: list[int], tile: Sequence[int], plans: Sequence["_ReadStagePlan"]) -> Iterator[int]:
-    """The source voxels each block of a decomposition into ``tile`` materialises. Their sum is what
-    the decomposition reads, their largest what one block of it holds."""
-    return (_span_voxels(span) for span in _pull_block_spans(spatial, tile, plans))
 
 
 class _RegionPlan:

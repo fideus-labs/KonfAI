@@ -75,8 +75,9 @@ def test_job_payload_next_actions_are_registered_tools(
     tool_names, _ = _registered_names(mcp_server)
 
     from konfai_mcp.server_jobs import Job, JobRegistry
+    from konfai_mcp.workspace import WorkspaceLayout
 
-    registry = JobRegistry({"queued", "running"})
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     for kind in (
         "train",
         "prediction",
@@ -99,7 +100,7 @@ def test_job_payload_next_actions_are_registered_tools(
                 config_path=tmp_path / "Config.yml",
                 status=status,  # type: ignore[arg-type]
             )
-            payload = registry.payload(job, lambda value: None)
+            payload = registry.payload(job)
             unknown = [action for action in payload["next_actions"] if action not in tool_names]
             assert not unknown, f"{kind}/{status} suggests unregistered tools: {unknown}"
             assert all(str(uri).startswith("job://") for uri in payload["next_resources"])
@@ -116,7 +117,7 @@ def test_job_payload_next_actions_are_registered_tools(
         status="done",
         set_parameters=["iterations=300"],
     )
-    tuned_payload = registry.payload(tuned, lambda value: None)
+    tuned_payload = registry.payload(tuned)
     assert not [action for action in tuned_payload["next_actions"] if action not in tool_names]
 
 
@@ -292,24 +293,6 @@ def test_the_listed_schemas_are_lean(load_mcp_server: Callable[[], ModuleType]) 
             assert result.structured_content is not None
 
     asyncio.run(scenario())
-
-
-def test_every_tool_call_leaves_a_line_in_the_usage_log(
-    workspace_root: Path, load_mcp_server: Callable[[], ModuleType]
-) -> None:
-    mcp_server = load_mcp_server()
-
-    async def scenario() -> bool:
-        async with fastmcp.Client(mcp_server.mcp) as client:
-            await client.call_tool("describe_konfai_capabilities", {})
-            failed = await client.call_tool("get_job_status", {"job_id": "no-such-job"}, raise_on_error=False)
-            return bool(failed.is_error)
-
-    failed = asyncio.run(scenario())
-    lines = [json.loads(line) for line in (workspace_root / "tool_calls.jsonl").read_text().splitlines()]
-    assert [line["tool"] for line in lines[-2:]] == ["describe_konfai_capabilities", "get_job_status"]
-    assert lines[-2]["ok"] is True and lines[-1]["ok"] is (not failed)
-    assert "arguments" not in lines[-1] and set(lines[-1]) == {"ts", "tool", "session", "ok", "ms"}
 
 
 _RETIRED_TOOLS = (

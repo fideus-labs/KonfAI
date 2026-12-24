@@ -28,7 +28,7 @@ def test_generate_folds_and_run_batch(
 
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.05")
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
 
     async def scenario() -> None:
         async with fastmcp.Client(mcp_server.mcp) as client:

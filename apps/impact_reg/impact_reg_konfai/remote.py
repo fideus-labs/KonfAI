@@ -27,9 +27,10 @@ _GROUPS = ("Fixed", "Moving", "FixedMask", "MovingMask")
 
 
 def main(argv: list[str]) -> None:
+    from konfai_apps.app_repository import check_client_overrides
     from konfai_apps.cli import app_id
 
-    from .impact_reg import IMPACT_REG_KONFAI_REPO, ImpactRegKonfAIApp
+    from .impact_reg import IMPACT_REG_KONFAI_REPO, ImpactRegKonfAIApp, _manifest, _preset_config, _scope
 
     parser = argparse.ArgumentParser(prog="impact_reg_sampled")
     parser.add_argument("app")
@@ -46,10 +47,16 @@ def main(argv: list[str]) -> None:
         if name not in _ARGS:
             raise SystemExit(f"impact_reg_sampled: no argument '{name}'.")
         named.setdefault(name, []).append(_ARGS[name](value))
-    # The app the server checked against its list, registered as it names it: a preset of this server's repository.
+    # The app the server checked against its list, registered as the client names it: a preset of this server's
+    # repository by its name, another repository's app by its id.
     preset = Path(args.app).name if Path(args.app).exists() else args.app.rpartition(":")[2]
     if app_id(IMPACT_REG_KONFAI_REPO, preset) != args.app:
-        raise SystemExit(f"impact_reg_sampled: {args.app} is no preset of {IMPACT_REG_KONFAI_REPO}, this server's.")
+        if Path(args.app).exists():
+            raise SystemExit(f"impact_reg_sampled: {args.app} is no preset of {IMPACT_REG_KONFAI_REPO}, this server's.")
+        preset = args.app
+    if sets := named.get("set"):  # a client's, on a server: the preset's parameters and nothing else of its config
+        shares = [_scope(entry, [preset])[1] for entry in sets]
+        check_client_overrides(_preset_config(preset), shares, _manifest(preset))
     names = named.get("groups", ["Fixed,Moving"])[-1].split(",")
     if not set(names) <= set(_GROUPS) or len(names) != len(args.inputs):
         raise SystemExit(f"impact_reg_sampled: groups {names} for {len(args.inputs)} input groups.")

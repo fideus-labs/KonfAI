@@ -109,7 +109,7 @@ class SweepClock:
 
 
 def _runs(values: list[int]) -> list[tuple[int, int]]:
-    """``values`` as (value, count) runs of equal neighbours: 64, 64, 128, 128, 128 -> (64, 2), (128, 3)."""
+    """``values`` as (value, count) runs of equal neighbors: 64, 64, 128, 128, 128 -> (64, 2), (128, 3)."""
     runs: list[tuple[int, int]] = []
     for value in values:
         if runs and runs[-1][0] == value:

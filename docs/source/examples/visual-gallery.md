@@ -187,8 +187,7 @@ describe the committed 1ABB124 slice. The provenance manifest records the slice,
 the KonfAI version and the SHA-256 that reproduce the committed panels.
 
 The generator imports every transform and augmentation shown directly from
-KonfAI. Without `--input`, the script falls back to a procedural phantom. The
-registration board is built separately by
+KonfAI. The registration panels are written separately by
 `generate_registration_proof_gallery.py` from completed App outputs.
 
 ## Next steps

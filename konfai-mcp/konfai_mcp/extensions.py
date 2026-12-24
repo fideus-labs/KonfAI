@@ -44,7 +44,7 @@ YAML_REFERENCE_SYNTAX = {
 }
 
 # Curated, code-grounded extension contract per kind (see konfai/metric/measure/, konfai/network/network/,
-# konfai/data/transform/, konfai/data/augmentation/, konfai/metric/schedulers.py, AGENTS.md section 7c).
+# konfai/data/transform/, konfai/data/augmentation/, konfai/metric/schedulers.py).
 EXTENSION_POINTS: dict[str, dict[str, Any]] = {
     "loss": {
         "base_class": "konfai.metric.measure:Criterion",
@@ -116,30 +116,15 @@ EXTENSION_POINTS: dict[str, dict[str, Any]] = {
         "list_tool": "list_components('scheduler')",
     },
     "pretrained": {
-        "base_class": "(none: ad hoc, inside a Network subclass)",
-        "required_methods": [
-            "Load weights in the model __init__ (torch.load / torch.hub) and apply via load_state_dict"
-        ],
-        "return_contract": "A Network whose submodules are initialised from external weights.",
-        "config_location": "No first-class config hook; the loading lives in the model's Python code.",
-        "direct_external": "No fetch/cache/verify path; HF/timm/torchvision weights are downloaded out of band or pre-saved as a .pt in the workspace.",
-        "local_wrapper": "Subclass Network, build the graph with add_module, then load_state_dict with positional alias remapping (Network.load_state_dict does not recurse into nested Networks).",
-        "gotcha": "No provenance/version capture for fetched weights: record the source/version yourself for reproducibility.",
+        "base_class": "(none: the Model.pretrained_from config block)",
+        "required_methods": [],
+        "return_contract": "A new TRAIN starts from the reference's weights: every tensor of the model is filled and the model reproduces the reference's outputs, or the run raises.",
+        "config_location": "Trainer.Model.pretrained_from: checkpoint (a state_dict file or https:// URL, or a checkpoint dict holding one under 'state_dict'), builder (the reference class, e.g. monai.networks.nets:SegResNet), args (its constructor arguments), input_shape (optional).",
+        "direct_external": "builder names the installed reference class by classpath; nothing is copied into the workspace.",
+        "local_wrapper": "None needed. From Python, konfai.utils.pretrained.transfer_weights_by_execution_order does the same copy.",
+        "gotcha": "Weights are copied layer by layer in execution order, so the KonfAI graph must run its layers in the reference's order (a catalog model such as default|SegResNet.yml does). RESUME and PREDICTION load their own checkpoint and ignore the block.",
         "list_tool": "list_components('model')",
     },
-}
-
-_KIND_ALIASES = {
-    "losses": "loss",
-    "criterion": "loss",
-    "metrics": "metric",
-    "models": "model",
-    "network": "model",
-    "networks": "model",
-    "augmentations": "augmentation",
-    "transforms": "transform",
-    "schedulers": "scheduler",
-    "pretrained_model": "pretrained",
 }
 
 
@@ -163,7 +148,7 @@ def describe_extension_points(kind: str | None = None) -> dict[str, Any]:
         payload["extension_points"] = EXTENSION_POINTS
         payload["kinds"] = list(EXTENSION_POINTS)
         return payload
-    canonical = _KIND_ALIASES.get(kind.strip().lower(), kind.strip().lower())
+    canonical = kind.strip().lower()
     if canonical not in EXTENSION_POINTS:
         raise ValueError(f"Unknown extension kind '{kind}'. Expected one of: {', '.join(EXTENSION_POINTS)}.")
     payload["kind"] = canonical

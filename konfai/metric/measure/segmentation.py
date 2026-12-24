@@ -53,7 +53,7 @@ class Dice(Criterion):
 
         Nearest picks values rather than blending them, so every label comes back exactly; on the
         output's own grid it is the identity, and skipping it keeps the map's integer dtype (the
-        resample runs in float: nearest-neighbour interpolation has no integer kernel).
+        resample runs in float: nearest-neighbor interpolation has no integer kernel).
         """
         if tuple(target.shape[2:]) == tuple(output.shape[2:]):
             return target
@@ -67,7 +67,7 @@ class Dice(Criterion):
     @staticmethod
     def _typed(tensor: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
         """A bool, uint16, uint32 or uint64 map in the type that holds its labels (``_COMPARED_AS``: uint8, int32,
-        int64, int64), any other as it is, with every voxel outside ``mask`` sent to the background when one is given.
+        int64, int64), any other as it is, with every pixel outside ``mask`` sent to the background when one is given.
         torch has few kernels for those (no product on CUDA, no maximum, no index on the CPU in 2.5, no difference of
         two bool maps), and uint16 is what a label map is often stored as. A uint64 label past the int64 range where
         the mask keeps it is refused, not wrapped."""
@@ -89,13 +89,13 @@ class Dice(Criterion):
 
         ``bincount`` takes no negative index and sizes its result by the largest one, so a signed
         map is shifted by its smallest label when that is below zero (one sync for the lot), and
-        a float map's NaN voxels, no label at all, take bin 0 with every label moved up one. An
+        a float map's NaN pixels, no label at all, take bin 0 with every label moved up one. An
         unsigned integer map is read as it is.
         """
         nan_masks = [torch.isnan(tensor).flatten() if tensor.is_floating_point() else None for tensor in maps]
         indices = []
         for tensor, nan_mask in zip(maps, nan_masks, strict=True):
-            # A dtype bincount takes: a float map (its NaN voxels masked below) as int64, another as _typed left it.
+            # A dtype bincount takes: a float map (its NaN pixels masked below) as int64, another as _typed left it.
             index = (tensor.to(torch.int64) if tensor.is_floating_point() else tensor).flatten()
             if nan_mask is not None:
                 index = index.masked_fill_(nan_mask, 0)  # a whole number, so the minimum below is a label's
@@ -125,7 +125,7 @@ class Dice(Criterion):
 
     @staticmethod
     def _reference_counts(target: torch.Tensor, labels: list[int] | None) -> tuple[list[int], list[int]]:
-        """The labels to score and each one's voxel count in the reference: one ``bincount``, one sync.
+        """The labels to score and each one's pixel count in the reference: one ``bincount``, one sync.
 
         ``labels=None`` scores every label the reference holds except the background, ascending as
         ``torch.unique`` listed them.
@@ -180,6 +180,15 @@ class Dice(Criterion):
         }
 
     @staticmethod
+    def _refuse_a_label_without_channel(held: list[int], channels: int) -> None:
+        if held and (min(held) < -channels or max(held) >= channels):
+            raise MeasureError(
+                f"Dice was asked to score labels {held} of a probability map of {channels} channels",
+                "the reference holds a label the prediction has no channel for",
+                "Give the criterion the `labels:` it should score, or predict one channel per label.",
+            )
+
+    @staticmethod
     def _soft_sums(output: torch.Tensor, target: torch.Tensor, labels: list[int] | None) -> LabelSums:
         """The sums of a probability map against a label map, per channel: the intersection is taken
         only where the reference holds the label (it is zero elsewhere), and one ``.tolist()`` brings
@@ -192,8 +201,10 @@ class Dice(Criterion):
         With ``labels=None`` every label either map holds gets its sums, so a patch's predicted mass
         for a label its reference lacks still reaches the whole-case ratio in ``combine_metric``.
         """
+        counts = dict(zip(*Dice._reference_counts(target, labels), strict=True))
+        Dice._refuse_a_label_without_channel([label for label, count in counts.items() if count], output.shape[1])
         scored = labels if labels is not None else list(range(1, output.shape[1]))
-        _, reference = Dice._reference_counts(target, scored)
+        reference = [counts.get(label, 0) for label in scored]
         sums: list[torch.Tensor] = []
         for label, count in zip(scored, reference, strict=True):
             if label >= output.shape[1]:  # no channel: nothing predicted
@@ -240,7 +251,7 @@ class Dice(Criterion):
         per slice. Its peak grows with the label count, so without a gradient to build ``_soft_sums``
         is the route.
 
-        The reference's own mass is the voxel count ``_reference_counts`` already holds. The per-label
+        The reference's own mass is the pixel count ``_reference_counts`` already holds. The per-label
         dices leave as a ``LabelledValues`` read off the device lazily (``Measure._materialize``),
         never a ``.tolist()`` in the forward.
         """
@@ -249,13 +260,7 @@ class Dice(Criterion):
         held_counts = [count for count in reference if count]
         if not held:
             return torch.tensor(0, dtype=torch.float32).to(output.device), dict.fromkeys(labels, np.nan)
-        channels = output.shape[1]
-        if min(held) < -channels or max(held) >= channels:
-            raise MeasureError(
-                f"Dice was asked to score labels {held} of a probability map of {channels} channels",
-                "the reference holds a label the prediction has no channel for",
-                "Give the criterion the `labels:` it should score, or predict one channel per label.",
-            )
+        Dice._refuse_a_label_without_channel(held, output.shape[1])
         label_vector = torch.tensor(held, device=output.device)
         probabilities = output[:, label_vector].float().unsqueeze(2)
         on_reference = target.unsqueeze(1) == label_vector.view(1, -1, *(1,) * (target.dim() - 1))
@@ -289,7 +294,7 @@ class Dice(Criterion):
     def _check_probabilities(self, output: torch.Tensor) -> None:
         """Refuse, on the first call, a multi-channel output outside [0, 1]: Dice reads it as
         probabilities, and logits (a Conv head with no Softmax) would score outside [0, 1] without a
-        word. One synchronisation, then none."""
+        word. One synchronization, then none."""
         if self._probabilities_checked or output.shape[1] < 2 or not output.is_floating_point():
             return
         low, high = torch.stack(torch.aminmax(output.detach())).tolist()
@@ -305,7 +310,7 @@ class Dice(Criterion):
     def _masked(output: torch.Tensor, targets: tuple[torch.Tensor, ...]) -> tuple[torch.Tensor, torch.Tensor]:
         """The pair, typed and masked (:meth:`_typed`): what every criterion of the pair reads. The reference and the
         masks are put on the output's grid first (``on_grid``), or a mask on either grid of a pair on two could not
-        multiply both. The bool mask multiplies in each tensor's own dtype: an int64 ``torch.where`` was 8 B/voxel for
+        multiply both. The bool mask multiplies in each tensor's own dtype: an int64 ``torch.where`` was 8 B/pixel for
         the same product."""
         targets = tuple(Dice.on_grid(output, target) for target in targets)
         mask = MaskedLoss.get_mask(list(targets[1:]))
@@ -385,12 +390,12 @@ class DiceSaveMap(Dice):
 
     @staticmethod
     def _map(output: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """Per-voxel label disagreement ``|output - target|`` as uint8, from ``max - min``: it needs
+        """Per-pixel label disagreement ``|output - target|`` as uint8, from ``max - min``: it needs
         no signed intermediate, where a uint8 ``output - target`` wraps (|0 - 3| came out 253)."""
         return (torch.maximum(output, target) - torch.minimum(output, target)).to(torch.uint8).cpu()
 
     def partial_map(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
-        """Per-voxel label disagreement (masked where a mask is given). VOXEL-LOCAL by construction:
+        """Per-pixel label disagreement (masked where a mask is given). VOXEL-LOCAL by construction:
         a patch's map equals the same region of the whole-case map, which is what lets the streamed
         evaluation write it region by region instead of needing the whole case."""
         return self._map(*self._masked(output, targets))
@@ -407,7 +412,7 @@ class DiceSaveMap(Dice):
 
 class _LabelRatio(Dice):
     """A per-label score of a label map against the reference's from the sums Dice counts (intersection, predicted
-    and reference voxels), every label the reference holds but the background, NaN for one it lacks; the reported
+    and reference pixels), every label the reference holds but the background, NaN for one it lacks; the reported
     value is their mean. The sums of disjoint patches add up, so it streams as Dice does."""
 
     loss_capable = False  # a ratio of counts, no gradient
@@ -440,7 +445,7 @@ class Jaccard(_LabelRatio):
 
 class VolumeDifference(_LabelRatio):
     """The relative volume difference of each label, ``|V_output - V_reference| / V_reference``: 0 when the two hold
-    as many voxels, whatever their place."""
+    as many pixels, whatever their place."""
 
     maximize = False
 
@@ -457,13 +462,13 @@ _LAST_SURFACES: tuple[Any, Any, tuple, Any] | None = None
 def _surface_distances(
     output: torch.Tensor, target: torch.Tensor, spacing: list[float], labels: list[int] | None
 ) -> tuple[dict[int, tuple[np.ndarray, np.ndarray] | None], float]:
-    """Per label the reference holds: the distances (in the spacing's unit) from each surface voxel of the output's
+    """Per label the reference holds: the distances (in the spacing's unit) from each surface pixel of the output's
     label to the reference's surface, and back; ``None`` for a label the output lacks. And the diagonal of the
     grid, the distance a lacking label is scored at.
 
-    A surface is the label's contour voxels (face-connected), and a distance the one from a voxel centre to the
-    nearest contour voxel's (SimpleITK's Maurer map, in physical spacing). Each label is cropped to the bounding
-    box of the two maps' label and padded with one voxel of background: the grid's border is a surface too (as
+    A surface is the label's contour pixels (face-connected), and a distance the one from a pixel center to the
+    nearest contour pixel's (SimpleITK's Maurer map, in physical spacing). Each label is cropped to the bounding
+    box of the two maps' label and padded with one pixel of background: the grid's border is a surface too (as
     MedPy and DeepMind's surface-distance count it), and every contour lies inside the crop, so the distances are
     exact. The boxes of a map's labels are found in one pass over it: a label is never looked for in the whole map.
     """
@@ -555,8 +560,9 @@ class _SurfaceDistance(CriterionWithAttribute):
             )
         spacing = attributes[0][0].get_np_array("Spacing").tolist()
         per_label, diagonal = _surface_distances(output, Dice.on_grid(output, targets[0]), spacing, self.labels)
-        result = {label: self._of(distances, diagonal) for label, distances in per_label.items()}
-        scored = list(result.values())
+        labels = list(per_label) if self.labels is None else self.labels
+        result = {label: self._of(per_label[label], diagonal) if label in per_label else np.nan for label in labels}
+        scored = [value for value in result.values() if not np.isnan(value)]
         mean = float(np.mean(scored)) if scored else 0.0
         return torch.tensor((1 - mean) if self.maximize else mean), result
 
@@ -582,7 +588,7 @@ class ASSD(_SurfaceDistance):
 
 
 class SurfaceDice(_SurfaceDistance):
-    """The surface Dice (normalised surface distance) of each label at ``tolerance`` mm: the share of both surfaces
+    """The surface Dice (normalized surface distance) of each label at ``tolerance`` mm: the share of both surfaces
     within ``tolerance`` of the other, which leaves an annotation's own uncertainty unscored. A label the output
     lacks scores 0."""
 

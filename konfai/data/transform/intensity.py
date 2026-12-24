@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from konfai.data.sampling import _masked_fill, _picked, _saturate_overshoot
 from konfai.data.transform.antialias import checked_border, gaussian_filter, gaussian_kernel
 from konfai.data.transform.base import (
     MEASURING_STATISTICS,
@@ -35,6 +36,7 @@ from konfai.data.transform.base import (
     TransformInverse,
     sitk,
 )
+from konfai.data.transform.labels import _COMPARED_AS
 from konfai.utils.config import apply_config
 from konfai.utils.dataset import Attribute, Dataset, data_to_image, image_to_data
 from konfai.utils.dataset.statistics import (
@@ -77,6 +79,12 @@ def _shifted(tensor: torch.Tensor, by: float | torch.Tensor) -> torch.Tensor:
         return tensor - by
     cast = tensor.to(dtype)
     return cast.sub_(by) if not isinstance(by, torch.Tensor) or _writes_into(cast, by) else cast - by
+
+
+def _extremum(statistic: str, values: torch.Tensor) -> torch.Tensor:
+    """``torch.min`` or ``torch.max`` of ``values``, in a type that holds them where torch has none for their own
+    (uint16 and uint32, which an MR is often stored as)."""
+    return getattr(torch, statistic)(values.to(_COMPARED_AS.get(values.dtype, values.dtype)))
 
 
 def _clamps_as_integers(dtype: torch.dtype, low: float, high: float) -> bool:
@@ -126,8 +134,8 @@ class _MaskedStatisticsSeed:
     """The masked whole-volume statistics of a stage's own group, per case, from the stores.
 
     A masked ``Clip``/``Standardize`` needs the case's statistic under the mask before its first
-    region: the two volumes are scanned once per case, streamed, and memoised here. With no mask
-    (``Standardize(nonzero=True)``) the selection is the volume's own non-zero voxels, per channel.
+    region: the two volumes are scanned once per case, streamed, and memoized here. With no mask
+    (``Standardize(nonzero=True)``) the selection is the volume's own non-zero pixels, per channel.
     ``transform_shape`` records the group the chain reads, which ``__call__`` is never told.
     """
 
@@ -180,7 +188,7 @@ def _mask_of(stage: "Clip | Standardize", name: str, tensor: torch.Tensor) -> np
 
 def _masked_values(stage: "Clip | Standardize", name: str, tensor: torch.Tensor) -> torch.Tensor:
     """The tensor's values under ``stage``'s mask, on the whole-volume path."""
-    return tensor[_mask_of(stage, name, tensor) != 0]
+    return _picked(tensor, (torch.as_tensor(_mask_of(stage, name, tensor) != 0, device=tensor.device),))
 
 
 def _host_pieces(tensor: torch.Tensor | np.ndarray) -> Iterator[np.ndarray]:
@@ -272,8 +280,31 @@ class Clip(Transform):
             cache_attribute[key] = value
         return value
 
+    def _bound(
+        self,
+        bound: float | str,
+        statistic: str,
+        name: str,
+        values: Callable[[], torch.Tensor],
+        cache_attribute: Attribute,
+        save: bool,
+    ) -> float:
+        """One bound: its number, or the ``statistic`` (``min`` or ``max``) or percentile it asks of the volume."""
+        if not isinstance(bound, str):
+            return float(bound)
+        percentile = _percentile_of(bound, statistic, f"{statistic}_value")
+        if percentile is not None:
+            return self._percentile(values, percentile, cache_attribute, save)
+        # Seeded first: on a streamed path a bound computed here would be one region's. A masked bound seeds from
+        # the masked disk scan, a bare seed being an unmasked stage's.
+        if "StatisticsSeeded" in cache_attribute:
+            if self._masked_seed is not None:
+                return float(self._masked_seed.statistics(self.datasets, name)[statistic])
+            if statistic.capitalize() in cache_attribute:
+                return _seeded_scalar(cache_attribute, statistic.capitalize())
+        return float(_extremum(statistic, values()))
+
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        seeded_masked = self.mask is not None and "StatisticsSeeded" in cache_attribute
         selected: torch.Tensor | None = None
 
         def values() -> torch.Tensor:
@@ -282,40 +313,8 @@ class Clip(Transform):
                 selected = tensor if self.mask is None else _masked_values(self, name, tensor)
             return selected
 
-        if isinstance(self.min_value, str):
-            percentile = _percentile_of(self.min_value, "min", "min_value")
-            if percentile is None:
-                # Seeded first: on a streamed path a bound computed here would be one region's. A
-                # masked bound seeds from the masked disk scan, a bare seed being an unmasked stage's.
-                if seeded_masked:
-                    min_value = self._masked_seed.statistics(self.datasets, name)["min"]  # type: ignore[union-attr]
-                elif self.mask is None and "StatisticsSeeded" in cache_attribute and "Min" in cache_attribute:
-                    min_value = _seeded_scalar(cache_attribute, "Min")
-                else:
-                    min_value = torch.min(values())
-            else:
-                min_value = self._percentile(values, percentile, cache_attribute, self.save_clip_min)
-        else:
-            min_value = self.min_value
-
-        if isinstance(self.max_value, str):
-            percentile = _percentile_of(self.max_value, "max", "max_value")
-            if percentile is None:
-                if seeded_masked:
-                    max_value = self._masked_seed.statistics(self.datasets, name)["max"]  # type: ignore[union-attr]
-                elif self.mask is None and "StatisticsSeeded" in cache_attribute and "Max" in cache_attribute:
-                    max_value = _seeded_scalar(cache_attribute, "Max")
-                else:
-                    max_value = torch.max(values())
-            else:
-                max_value = self._percentile(values, percentile, cache_attribute, self.save_clip_max)
-        else:
-            max_value = self.max_value
-
-        # A resolved bound may be a torch 0-d tensor or a numpy scalar; the assignments below want a
-        # Python float.
-        min_value = float(min_value)
-        max_value = float(max_value)
+        min_value = self._bound(self.min_value, "min", name, values, cache_attribute, self.save_clip_min)
+        max_value = self._bound(self.max_value, "max", name, values, cache_attribute, self.save_clip_max)
 
         # Fast paths: one fused in-place clamp, for float32 with non-NaN bounds and for a stored integer
         # with whole bounds. float16/float64 compare at another precision than the fallback, and
@@ -325,8 +324,10 @@ class Clip(Transform):
         elif _clamps_as_integers(tensor.dtype, min_value, max_value):
             tensor.clamp_(min=int(min_value), max=int(max_value))
         else:
-            tensor.masked_fill_(tensor.float() < min_value, min_value)
-            tensor.masked_fill_(tensor.float() > max_value, max_value)
+            # A bound the volume's type does not hold (-1024 over a uint16) is that type's nearest value.
+            for bound, beyond in ((min_value, torch.lt), (max_value, torch.gt)):
+                held = _saturate_overshoot(torch.tensor(bound, dtype=torch.float64), tensor.dtype)
+                tensor = _masked_fill(tensor, beyond(tensor.float(), bound), float(held))
         if self.save_clip_min:
             cache_attribute["Min"] = min_value
         if self.save_clip_max:
@@ -396,12 +397,12 @@ class Normalize(TransformInverse):
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         low, high = self._keys
-        values = tensor[self.channels] if self.channels else tensor
+        values = _picked(tensor, (torch.tensor(self.channels),)) if self.channels else tensor
         if self.percentiles is None:
             if low not in cache_attribute:
-                cache_attribute[low] = torch.min(values)
+                cache_attribute[low] = _extremum("min", values)
             if high not in cache_attribute:
-                cache_attribute[high] = torch.max(values)
+                cache_attribute[high] = _extremum("max", values)
         elif not ("StatisticsSeeded" in cache_attribute and low in cache_attribute and high in cache_attribute):
             # ``np.percentile`` cannot coerce a CUDA tensor; ``.cpu()`` is a no-op on a host one. One percentile a
             # call: numpy interpolates a scalar's in the volume's dtype, as the store's seed is, a list's in float64.
@@ -442,7 +443,7 @@ class Normalize(TransformInverse):
         return tensor
 
     def inverse_patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
-        # The inverse only pops what the forward stacked: a per-voxel affine map.
+        # The inverse only pops what the forward stacked: a per-pixel affine map.
         return PatchLocality(LocalityKind.POINTWISE)
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
@@ -474,8 +475,7 @@ class UnNormalize(Transform):
         self.max_value = max_value
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        # The division is floating whatever the tensor, so the rest writes into it.
-        return ((tensor + 1) / 2).mul_(self.max_value - self.min_value).add_(self.min_value)
+        return _shifted(tensor, -1.0).div_(2).mul_(self.max_value - self.min_value).add_(self.min_value)
 
 
 class Standardize(TransformInverse):
@@ -485,9 +485,9 @@ class Standardize(TransformInverse):
     by piece, as a scan of the store folds them (``konfai.utils.dataset.statistics``), over the tensor in hand
     on the whole-volume route, so the two routes standardize to the same bits. Held in float32, as applied.
 
-    ``nonzero`` standardizes each channel over its voxels that are not exactly 0: its mean and population
-    standard deviation (N, not N - 1; 0 taken as 1) over those voxels, applied to them alone, the zeros kept,
-    in float32. Per channel always: KonfAI states a ``Standardize``'s numbers per channel. Not invertible (a voxel at 0 and one at the mean both land on 0), so it takes ``inverse: false``.
+    ``nonzero`` standardizes each channel over its pixels that are not exactly 0: its mean and population
+    standard deviation (N, not N - 1; 0 taken as 1) over those pixels, applied to them alone, the zeros kept,
+    in float32. Per channel always: KonfAI states a ``Standardize``'s numbers per channel. Not invertible (a pixel at 0 and one at the mean both land on 0), so it takes ``inverse: false``.
     """
 
     working_multiple = 1.0  # at most the mask a masked statistic reads; the fold's pieces, per case
@@ -522,9 +522,9 @@ class Standardize(TransformInverse):
         self._cases: dict[str, tuple[str, list[int]]] = {}
 
     def case_working_multiple(self, name: str) -> float:
-        """Applying: under a mask, the mask; over the non-zero voxels, per channel, the mask, the gathered values and
-        their centred copy. Measuring: float64 copies of a piece of the case (the piece and its centred values; under
-        a mask, the mask's piece and the selection too; over the non-zero voxels, the selection). A piece within the
+        """Applying: under a mask, the mask; over the non-zero pixels, per channel, the mask, the gathered values and
+        their centered copy. Measuring: float64 copies of a piece of the case (the piece and its centered values; under
+        a mask, the mask's piece and the selection too; over the non-zero pixels, the selection). A piece within the
         fold's grain is a few MiB whatever the case; one row of every channel over it is a piece of its own, the whole
         of a shallow case. Answered from headers: the shape :meth:`transform_shape` met for this case and the channels
         its group holds."""
@@ -556,7 +556,7 @@ class Standardize(TransformInverse):
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         # Any of mean/std left unset is a global statistic: a seeded disk one, or under a mask (or over
-        # the non-zero voxels) a disk scan the stage seeds itself once per case. With both given, POINTWISE.
+        # the non-zero pixels) a disk scan the stage seeds itself once per case. With both given, POINTWISE.
         stat_keys: set[str] = set()
         if self.mean is None:
             stat_keys.add("Mean")
@@ -622,7 +622,7 @@ class Standardize(TransformInverse):
         return stat
 
     def _nonzero(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        """Each channel over its non-zero voxels, the statistics folded as a scan of the store folds them
+        """Each channel over its non-zero pixels, the statistics folded as a scan of the store folds them
         (:func:`nonzero_statistics`): over the tensor in hand, or on a streamed region from the disk scan of
         the stored volume; what was applied is recorded per channel."""
         measured: dict[str, list[float]] | None = None
@@ -638,7 +638,7 @@ class Standardize(TransformInverse):
         for index, channel in enumerate(out):
             selected = channel != 0
             values = channel[selected]
-            # A channel of no non-zero voxel reads 0 and 1: applied to no voxel, it is left as it is.
+            # A channel of no non-zero pixel reads 0 and 1: applied to no pixel, it is left as it is.
             mean = float(measured["mean_per_channel"][index]) if measured is not None else 0.0
             std = float(measured["std_per_channel"][index]) if measured is not None else 1.0
             mean, std = _stated(self.mean, index, mean), _stated(self.std, index, std)
@@ -651,7 +651,7 @@ class Standardize(TransformInverse):
         return tensor if self.lazy else out
 
     def inverse_patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
-        # Mask or not, the inverse only pops the Mean/Std the forward stacked: a per-voxel affine map.
+        # Mask or not, the inverse only pops the Mean/Std the forward stacked: a per-pixel affine map.
         return PatchLocality(LocalityKind.POINTWISE)
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
@@ -667,7 +667,7 @@ class Standardize(TransformInverse):
 
 
 class Fill(Transform):
-    """Set every voxel to ``value``, the case's grid and geometry kept, in float32: an image of ones (or zeros) of
+    """Set every pixel to ``value``, the case's grid and geometry kept, in float32: an image of ones (or zeros) of
     the case, for instance to resample into the share of another grid it covers (``Resample``'s ``fill`` marks the
     rest)."""
 
@@ -685,7 +685,7 @@ class Fill(Transform):
 
 class Gaussian(Transform):
     """A Gaussian blur of the spatial axes, ``scipy.ndimage.gaussian_filter(x, sigma, mode=border,
-    truncate=truncate)``, in the input's float dtype (float32 for an integer input). ``sigma`` counts voxels, or with
+    truncate=truncate)``, in the input's float dtype (float32 for an integer input). ``sigma`` counts pixels, or with
     ``mm`` the unit of the case's ``Spacing``, each axis then blurred by its own count. ``border`` is what is read
     past the volume: ``mirror``, ``reflect``, ``nearest`` or ``constant`` (zeros). ``recursive`` blurs with the
     response of ITK's ``RecursiveGaussianImageFilter``, which ``truncate`` does not cut: with ``mm`` and ``border:
@@ -712,7 +712,7 @@ class Gaussian(Transform):
         self.recursive = recursive
 
     def _sigmas(self, cache_attribute: Attribute) -> list[float] | None:
-        """The sigma in voxels, per axis in array order under ``mm`` (None for a case with no spacing)."""
+        """The sigma in pixels, per axis in array order under ``mm`` (None for a case with no spacing)."""
         if not self.mm:
             return [self.sigma]
         if "Spacing" not in cache_attribute:
@@ -821,9 +821,6 @@ class Statistics(Transform):
 
     _KEYS = (("Min", "ImageMin"), ("Max", "ImageMax"), ("Mean", "ImageMean"), ("Std", "ImageStd"))
 
-    def __init__(self) -> None:
-        super().__init__()
-
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         return PatchLocality(
             LocalityKind.GLOBAL_STAT, stat_keys=frozenset({"Min", "Max", "Mean", "Std"}), records=frozenset()
@@ -843,9 +840,9 @@ class Statistics(Transform):
 
 
 class CaseStatistic(Transform):
-    """One float32 channel on the input's grid, every voxel the case's statistic the class ``statistic`` names (a
-    classpath, ``model:NoiseSigma``). That class reads ``halo`` voxels past a region, edge-replicated past the volume's
-    border, maps the float64 block to a 1-D ``partial`` of the region's own voxels, and turns the float64 sum of the
+    """One float32 channel on the input's grid, every pixel the case's statistic the class ``statistic`` names (a
+    classpath, ``model:NoiseSigma``). That class reads ``halo`` pixels past a region, edge-replicated past the volume's
+    border, maps the float64 block to a 1-D ``partial`` of the region's own pixels, and turns the float64 sum of the
     partials into the 0-d statistic with ``finish``. Streamed, the stored volume is folded by bounded slabs first.
     Every other key of the stage's mapping is an argument of the class (``statistic: model:NoiseSigma, coils: 0``)."""
 

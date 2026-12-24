@@ -20,8 +20,8 @@ async def render() -> str:
 
     tools = sorted(await mcp.list_tools(), key=lambda tool: tool.name)
     prompts = sorted(await mcp.list_prompts(), key=lambda prompt: prompt.name)
-    resources = list(await mcp.list_resources()) if hasattr(mcp, "list_resources") else []
-    templates = list(await mcp.list_resource_templates()) if hasattr(mcp, "list_resource_templates") else []
+    resources = list(await mcp.list_resources())
+    templates = list(await mcp.list_resource_templates())
 
     lines = [
         "# KonfAI MCP. Tool Reference",

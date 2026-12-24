@@ -75,23 +75,20 @@ class Patch(ABC):
             )
         self.patch_size = patch_size
         self.overlap = overlap
-        if isinstance(self.overlap, int):
-            if self.overlap < 0:
-                self.overlap = None
         #: The spatial shape each copy's grid is cut on, recorded by ``load``.
         self._shapes: dict[int, list[int]] = {}
         #: The cut itself, made on first use and left out of the pickle (``__getstate__``).
         self._grids: dict[int, _PatchGrid] = {}
         #: What pads a patch past the volume (on both sides of it unless ``placement`` is ``pad``): a value, ``edge``
-        #: (the edge voxel), or None (the data's minimum).
+        #: (the edge pixel), or None (the data's minimum).
         self.pad_value = pad_value
         self.extend_slice = extend_slice
         #: Where the windows of an axis sit (``get_patch_slices_from_shape``): ``pad``, ``end`` or ``spread``.
         self.placement = placement
         # The last patch of an axis is padded up to the patch size for a model. A consumer that REDUCES
-        # patches (streamed evaluation) must see only in-volume voxels and turns this off.
+        # patches (streamed evaluation) must see only in-volume pixels and turns this off.
         self.pad_to_patch = True
-        #: Voxels of context read past each face of a grid patch, clamped to the volume, for a consumer
+        #: Pixels of context read past each face of a grid patch, clamped to the volume, for a consumer
         #: that reduces patches through a window (a metric's halo). The grid keeps its disjoint slots
         #: (``get_patch_slices``); ``core_in_read`` says where a slot sits in its read.
         #: Unpadded only (``pad_to_patch`` False).
@@ -220,10 +217,7 @@ class Patch(ABC):
         if any(plan.reflect_padding):
             data_sliced = F.pad(data_sliced, plan.reflect_padding, "reflect")
         if any(plan.constant_padding):
-            if self.pad_value == "edge":
-                data_sliced = _pad_edge(data_sliced, plan.constant_padding)
-            else:
-                data_sliced = self._pad_constant(data_sliced, plan.constant_padding)
+            data_sliced = self._pad_constant(data_sliced, plan.constant_padding)
         if self.patch_size is not None and not all(p == 0 for p in self.patch_size):
             # Indexed on the shape as read: squeezing one by one would shift the next index onto another axis.
             singletons = [data_sliced.dim() - d - 1 for d, v in enumerate(reversed(self.patch_size)) if v == 1]
@@ -235,7 +229,7 @@ class Patch(ABC):
         )
 
     def _pad_constant(self, data: torch.Tensor, padding: tuple[int, ...]) -> torch.Tensor:
-        """``data`` padded (``F.pad`` pair order) with the configured value, its edge voxel under ``edge``, a uint8
+        """``data`` padded (``F.pad`` pair order) with the configured value, its edge pixel under ``edge``, a uint8
         map with zero, and anything else with its own minimum when no value is configured. The minimum never leaves
         the device."""
         if self.pad_value == "edge":
@@ -265,7 +259,7 @@ class Patch(ABC):
 
 
 def _pad_edge(data: torch.Tensor, padding: tuple[int, ...]) -> torch.Tensor:
-    """``data`` padded (``F.pad`` pair order) with its edge voxels, whatever its dtype: ``F.pad``'s ``replicate``
+    """``data`` padded (``F.pad`` pair order) with its edge pixels, whatever its dtype: ``F.pad``'s ``replicate``
     takes floating point only, an index clamped to the axis takes anything."""
     for pair, (before, after) in enumerate(zip(padding[::2], padding[1::2], strict=True)):
         dim = data.dim() - 1 - pair
@@ -282,17 +276,17 @@ class DatasetPatch(Patch):
     ``mode`` says what a prediction does with a case too large for memory along its free (``0``) axes: ``tile``
     cuts them into patches; ``resample`` never cuts, and runs the case whole on a grid coarsened just enough, its
     outputs resampled back onto the case's grid (linear, nearest for a label dtype; a displacement field keeps its
-    values). ``max_voxels`` is the most voxels a patch (``tile``) or a case's coarse grid (``resample``) holds,
+    values). ``max_voxels`` is the most pixels a patch (``tile``) or a case's coarse grid (``resample``) holds,
     sized before the run. Left unset, it is the tighter of what the GPU holds at ``vram_bytes_per_voxel`` and what the
-    rank's host budget holds at ``ram_bytes_per_voxel``, the peak costs per voxel the prediction declares
+    rank's host budget holds at ``ram_bytes_per_voxel``, the peak costs per pixel the prediction declares
     (``konfai.utils.vram.max_voxels``); with neither, only an out-of-memory makes either happen.
 
     ``placement`` says where the patches of an axis sit, so a port reads the windows its source model was run on:
-    ``pad`` (the default) every ``patch - overlap`` voxels, the last one cut at the volume's end and padded after it;
-    ``end`` every ``patch - overlap`` voxels, a fraction's ``patch * (1 - overlap)`` truncated to a whole voxel (at
-    least one), the last one moved back to end on the volume's last voxel (a ``Gaussian`` blend's weight then floored
+    ``pad`` (the default) every ``patch - overlap`` pixels, the last one cut at the volume's end and padded after it;
+    ``end`` every ``patch - overlap`` pixels, a fraction's ``patch * (1 - overlap)`` truncated to a whole pixel (at
+    least one), the last one moved back to end on the volume's last pixel (a ``Gaussian`` blend's weight then floored
     at ``1e-3``); ``spread`` the fewest patches that step, unrounded, covers the axis with, spread evenly from its first
-    voxel to its last, each start rounded to a voxel and one that rounds onto the previous start placed once. Under
+    pixel to its last, each start rounded to a pixel and one that rounds onto the previous start placed once. Under
     ``end`` and ``spread`` only an axis shorter than the patch is padded, the floor of half the padding before the
     volume and the rest after.
     """
@@ -324,7 +318,7 @@ class DatasetPatch(Patch):
         self.ram_bytes_per_voxel = ram_bytes_per_voxel
 
     def voxel_budget(self, gpu: int | None) -> int | None:
-        """``max_voxels``, or what the declared costs per voxel let GPU ``gpu`` (None: the CPU) and this rank's host
+        """``max_voxels``, or what the declared costs per pixel let GPU ``gpu`` (None: the CPU) and this rank's host
         budget hold (``konfai.utils.vram.max_voxels``); None when neither is known."""
         if self.max_voxels:
             return self.max_voxels

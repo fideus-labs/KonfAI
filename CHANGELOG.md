@@ -3,7 +3,7 @@
 Each version's section is the body of its GitHub Release. How a section is written:
 [Cutting a release](docs/source/development.md#cutting-a-release).
 
-## v1.9.2 (2026-12-21)
+## v1.9.2 (2026-12-27)
 
 ### 💥 Breaking changes
 
@@ -11,8 +11,8 @@ Each version's section is the body of its GitHub Release. How a section is writt
 
 `konfai.portable`, `konfai.portable_schema` and `konfai.portable_evaluation` no longer exist: KonfAI Edge reads the
 workflow YAML and the app's files itself, so the compiled program has no reader left. `konfai-apps bundle --onnx` writes
-`model.onnx` and `manifest.json` only, never `program.json`, and `export_portable_into_bundle` no longer takes
-`extension`.
+`model.onnx` and `manifest.json` only, never `program.json`. konfai-apps' `export_portable_into_bundle` is now
+`export_graph_into_bundle`, and no longer takes `extension`: write the new name, the old one is gone.
 
 What stays is the graph export of `konfai.export`: `export_prediction()` exports the model of a `Prediction.yml` with the
 window, overlap, placement and input groups the config states. The arguments that carried program steps go with the
@@ -25,10 +25,147 @@ your own that declared `alters_values` can drop it: only the compiler read it.
 Studio no longer serves `/api/apps/web` nor `/api/apps/web/file`, and its apps window has no Deploy button: the pane ran
 the programs `konfai.portable` compiled.
 
+#### Export the ONNX bundles again
+
+`konfai-apps bundle --onnx` writes a `manifest.json` of version 8, the one KonfAI Edge reads. A bundle exported by an
+earlier version is refused there: export it again with this one.
+
 #### impact-reg: the ConvexAdam presets need torch 2.14
 
 They run on itk-impact 0.2.3, whose wheels are built against torch 2.14 (0.2.2: 2.12). Install that torch alongside:
 `pip install -U impact-reg-konfai "torch==2.14.*"`. The elastix and FireANTs presets take any torch, as before.
+
+#### `LocalAppRepository.download_evaluation` and `download_uncertainty` are gone
+
+`install_evaluation` and `install_uncertainty` put the same files in the workspace.
+
+#### IMPACT's models are read at a fixed revision
+
+The losses (`IMPACTReg`, `IMPACTSynth`, `SAM_Perceptual`) read their models at the revision KonfAI pins, as registration
+already did, no longer at the latest of `VBoussot/impact-torchscript-models`. Of its 35 models, 32 are the same file, and
+three differ:
+
+- `Dino/DinoV2_Small.pt` gives four layers of patch tokens, where the latest gives one class-token layer: a loss on it
+changes value.
+- `Anatomix/Anatomix.pt` gives the same values but takes only sides that are multiples of 16.
+- `Dino/DinoV2_Small_PatchTokens.pt` is absent: write `Dino/DinoV2_Small.pt`, which gives the same layers bit for bit.
+
+To read the latest file instead, give `model_name` the whole reference:
+`VBoussot/impact-torchscript-models@main:Dino/DinoV2_Small_PatchTokens.pt`.
+
+#### A `konfai-apps-server` before 1.9.2 is refused
+
+The client no longer guesses what an earlier server does not send of an app (its `task`, `finetunable`,
+`inputs_uncertainties`): the server is refused by a message that names them. Upgrade konfai-apps on the server with the
+client.
+
+#### A job of `konfai-apps-server` sets its app's parameters only
+
+On a server, a `--set` names a parameter of the model or a name the app declares in `parameters`. A path from the config
+root is refused (422), but for the seed, the patch mode and the format of an output. Its value names nothing the app
+does not ship: a classpath passes only when the app's config writes it as it is, a model file (`<repository>:<file>`)
+comes from a repository the config names or from a `repo_id` of the `model_files` of `app.json`, and no other value
+holds a `/` or a `\`. A fine-tune refuses a value that holds a mapping, and a prediction refuses `outputs_criterions`.
+Declare the setting in the app's `parameters`, or run on your own machine, where `--set` takes what it took.
+
+#### A `KonfAIInference` stage names the app it runs
+
+`repo_id`, `model_name` and `checkpoints_name` are required, and a stage that leaves one out is refused by name: it ran
+MRSegmentator's `fold_0`. To keep that model, write `repo_id: VBoussot/MRSegmentator-KonfAI`,
+`model_name: MRSegmentator` and `checkpoints_name: [fold_0]`. `DEFAULT_INFERENCE_REPO_ID` and
+`DEFAULT_INFERENCE_MODEL_NAME` are gone from konfai-apps.
+
+#### An app's patch size is read from its `Prediction.yml`
+
+The `patch_size` of `app.json` is no longer read: write it under `Predictor.Dataset.Patch.patch_size`. No published app
+held the key.
+
+#### A prediction of an earlier version does not resume
+
+A prediction resumes only when its folder recorded every key this version writes of its recipe. One that 1.9.1 left
+unfinished is refused by a message that names the key: run it again with `--overwrite`.
+
+#### A command-line option is written with dashes
+
+`konfai`, `konfai-cluster`, `konfai-apps` and `impact-reg-konfai` took some of their options with underscores as well
+(`--checkpoints_dir`, `--patch_size`, `--out_of_core`). An option written with an underscore is refused by a message
+that names its spelling: write `--checkpoints-dir`, `--patch-size`, `--out-of-core`.
+
+#### `konfai list` names a kind in the singular
+
+`konfai list` took the kinds in the plural, and `konfai.api.list_components` took the plurals, `loss`, `losses`,
+`metric` and `metrics` as well. A kind has one spelling everywhere: `transform`, `augmentation`, `criterion`,
+`reduction`, `scheduler`, `model` or `block`. Write `konfai list criterion` for `konfai list criteria`; another name is
+refused by a message that lists the kinds.
+
+#### An app that asks for another KonfAI is refused
+
+A line of an app's `requirements.txt` that names `konfai` or `konfai-apps` is compared with the installed version, and
+an app whose line is not met is refused by a message that names the line and that version: the line was skipped, and the
+app failed further on. Upgrade KonfAI, or correct the line. An installation of 1.9.1 still skips it.
+
+#### An OME-Zarr store that holds several time points is refused
+
+A store whose `t` axis is longer than 1 was read at its first time point without a word. A dataset now refuses it: write
+each time point as a store of its own. `read_ome_zarr_data_slice` and `plan_ome_zarr_reads` no longer read the first one
+by default: pass `timepoint`.
+
+#### impact-reg: `Elastix#impact_jacobian` is no longer a preset
+
+IMPACT-Reg publishes eleven presets. For a CT/CBCT pair, run `FireANTs#syn`, `FireANTs#impact` or
+`ConvexAdam#impact_cbct`. The Jacobian mode of the three engines stays.
+
+#### konfai-mcp: `describe_config_schema` answers with KonfAI's schema
+
+It returns one block of the JSON Schema `check_config` validates against, under `schema`: the keys to write in
+`properties`, each with its type and default, and those a config cannot leave out in `required`. `fields`, `root_key`
+and `classpath` are gone from its response: read `schema`. `path` follows the YAML keys, a name the config chooses (a
+group, a network) included.
+
+#### konfai-mcp: a workflow and a kind have one spelling
+
+`describe_config_schema` takes `train`, `prediction`, `evaluation` or `transform`; `list_components` takes `transform`,
+`augmentation`, `criterion` (a loss or a metric), `reduction`, `scheduler`, `model` or `block`;
+`describe_extension_points` takes `loss`, `metric`, `model`, `augmentation`, `transform`, `scheduler` or `pretrained`.
+Another spelling (`trainer`, `eval`, `losses`, `metrics`) is refused by a message that lists them.
+
+#### konfai-mcp: no `docs://` resources
+
+The eight `docs://` guides are gone, with the entries that named them in `guidance_resources`, `next_resources`,
+`suggested_next_checks`, `related_docs` and `server://info`. Read the skills the server serves (`skill://...`) or Read
+the Docs; `guide://tool-index` stays.
+
+#### konfai-mcp: `control_training` has no `kind`
+
+Without `job_id`, a request goes to the latest training job: drop `kind` from the call.
+
+#### konfai-mcp: the FidOpt tools follow FidOpt's commands
+
+`fidopt_catalog` relays `fidopt catalog` and needs FidOpt 0.1.1 or later: an earlier one is refused by a message that
+says so. A method is a KonfAI app, `<repository>:<App>[#<preset>]`: its line no longer holds `app` nor `variants`, and
+`KONFAI_MCP_FIDOPT_PYTHON` is no longer read. `fidopt_run` has no `tune` operation (give a `run` the flags
+`--dev --set NAME=VALUE` in `extra`), and a `check` on a dataset takes exactly one case.
+
+#### konfai-mcp: `KONFAI_MCP_VALIDATE_ROOT` is gone
+
+Only `validate_workflow_api` called from Python read it: pass the scratch folder as `validate_root`.
+
+#### Studio: the `sessions.json` of an earlier version is refused
+
+Studio keeps one object per experiment in `sessions.json`. A file in another form is refused at start by a message that
+names it: delete it or move it away. Studio then lists the experiments it finds on disk under their ids. Their titles,
+dataset paths, devices, chosen backend and model, and the conversation Claude Code resumes are not read back; the chat
+shown in the window is kept.
+
+#### Studio: `KONFAI_STUDIO_LLM` takes three names
+
+`claude-code`, `anthropic` or `openai`. Write `claude-code` for `claude`, `subscription` or `agent-sdk`, and `openai`
+for `local`, `vllm` or `ollama`: another name is refused by a message that lists the three.
+
+#### Scout: a setting it does not know is refused
+
+A `--config` JSON that holds a setting Scout does not know is refused by name, with the settings a config holds: it was
+ignored, and the inspection ran on the default. Correct the name or remove the setting.
 
 ### 🔀 Behavior changes
 
@@ -38,6 +175,29 @@ rounding, a nearest pick exactly half-way between two pixels can take the other 
 infinity where ITK writes the largest float32. A resample onto a grid of another direction keeps ITK's values.
 - a linear or cubic `Resample` whose target pixel lies exactly on a source pixel takes that pixel: a NaN or an infinity
 beside it no longer enters the value.
+- **impact-reg**: `--out-of-core sampled` turns a pair along LPS only where a run on the whole pair does: always for
+ConvexAdam, and with IMPACT's models for elastix and FireANTs. On grey values, those two now take a pair with a flipped
+or permuted header as it came, so their sampled result on such a pair changes and follows the run on the whole pair.
+- `Flatten` keeps the channel axis, as its plan says: `[1, 4, 5, 6]` gives `[1, 120]`, where it gave `[120]`.
+- `InferenceStack` writes its stack under the group its `name` gives: it wrote `InferenceStack` whatever the name. A
+config that gives no `name`, or that one, keeps its outputs.
+- `InferenceStack(mode='median')` on an even number of members averages the two middle ones, as the `Median` reduction
+does: it took the lower.
+- `HD95`, `ASSD` and `SurfaceDice` report NaN for an asked label the reference lacks and leave it out of the mean, as
+`Dice` does: the label's key was missing from the result.
+- a model of several networks (a GAN) stops once every learning rate has decayed to zero, where it ran to its last
+epoch; a model whose root is at zero while a nested network keeps a rate of its own trains on, where it stopped.
+- a negative integer `overlap` of a `Patch` is refused: it was replaced by the default fraction without a word.
+- `KONFAI_DEBUG` no longer records the last layer reached in `KONFAI_DEBUG_LAST_LAYER`.
+- `PlacedMask` without SimpleITK raises `TransformError`, as the transforms do, where it raised `AugmentationError`: the
+message names the same extra to install.
+- **apps**: a job sent to `konfai-apps-server` without `gpu` waits for any one free GPU, as the API reference says: it
+waited for every GPU of the server and kept them all. Name the ids in `gpu` to run on several.
+- **impact-reg**: with `--out-of-core auto`, a pair KonfAI resampled to fit the device gives a warning on stderr that
+says to how many pixels, with `--quiet` too. The result does not change.
+- **mcp**: the config review no longer warns (`specialized_components_require_review`) about a loss or a metric outside
+a list of eleven names.
+- **mcp**: the server no longer appends every tool call to `tool_calls.jsonl` in the workspaces root.
 
 ### ✨ Features
 
@@ -58,16 +218,55 @@ already that close to the spacing asked for keeps its grid), `antialias_sigma` a
 ensemble (`combine: Concat`) fold side by side when they have as many classes each, and are refused otherwise.
 - `InferenceStack(mode: Labels)`: one label map per checkpoint, voted.
 
+Models: `PlainConvUNet(deep_supervision: false)` builds the finest head alone, which is what a published inference
+checkpoint holds, and `ResidualEncoderUNet(norm_mode=...)` takes weights trained with batch normalization. The defaults do
+not change.
+
 konfai-apps exports `case_volumes`, `entry_of` and `is_stack`: the volumes each case of a run wrote, in whatever format,
 so an app that writes OME-Zarr works inside a chain (`KonfAIInference`). konfai-apps now installs konfai's OME-Zarr
 extra.
 
-- **export**: export Model.graphs sub-networks, keep weights named
+- **export**: a model naming sub-networks under `Model.graphs` exports each as a graph of its own. The graph takes any
+batch and any image size where it gives what torch gives on other sizes, and keeps the size of the case it was exported
+on otherwise, with a warning when the model reads each image whole. Each graph is run again on the calls the model's
+forward made, and refused when it differs from torch, as is a sub-network the forward leaves something on between two
+calls. An app of several checkpoints is refused when a sub-network reads
+a weight of another part of the model: its graph would keep the first checkpoint's
+- **export**: a sub-network that reads the size of its image as a tensor (`torch.tensor([width - 1])`) keeps that size
+free
+- **export**: a sub-network that returns points, as many as it finds, may order equal scores otherwise than torch does,
+and find one point in a thousand more or fewer
+- **export**: a model with a deformable convolution exports a graph ONNX Runtime loads: it states opset 19, the first that
+holds the operator
+- **export**: the graph of a `Prediction.yml` takes any number of patches at once. A model whose answer for a patch
+depends on the others of its batch is refused, with the first layer that mixes them; under `batch_size: 1`, or where its
+answers hide whether it does (a mask that is empty on every window of the check), its graph takes one patch at a time
+- **export**: a `Prediction.yml` with `Patch: None` exports a graph that takes each image whole, at the sizes its
+network takes
+- **export**: `manifest.json` says when the model keeps its outputs in float32 (`full_precision_outputs`), as a run does
+- **export**: `manifest.json` says whether the model holds weights (`parameters`), so KonfAI Edge runs a model without
+any (a threshold, a filter) with no checkpoint
+- **export**: `manifest.json` keeps the arguments the model was exported with (`arguments`), which its graph holds: KonfAI
+Edge refuses a run that changes one, where it answered with the exported one without a word
+- **apps**: checkpoints of other shapes than the first (TotalSegmentator's parts, which differ in classes) each get their
+graph, `model_<n>.onnx`, one per shape
+- **export**: `manifest.json` states what a run pads an image read whole to (`forward.multiples`) for a model naming its
+sub-networks (`Model.graphs`): KonfAI Edge ran the forward on the image as it came
 - **export**: declare the config's classes in the prediction manifest
 - **export**: export an app Fold's enter as a graph the manifest names
-- **apps**: `check_extension` refuses a bundle whose extension states of a class another way of reading (the whole
-volume or a neighbourhood around each pixel), other groups read beside the volume or another dtype written than the
-Python class has, and names the class
+- **apps**: `check_extension` refuses a bundle whose extension states of a class that it reads otherwise around
+the pixel (the pixel alone, a halo or the whole volume), other groups read beside the volume or another dtype written
+than the Python class has, and names the class
+- **impact-reg**: `register`, `show` and `--set` take an app of any repository by the name konfai-apps gives it,
+`<repository>[@<revision>]:<App>[#<preset>]`, on a server (`--host`) too; a bare name stays a preset of IMPACT-Reg's own
+- **impact-reg**: the FireANTs presets take `deformable_method=bspline`, elastix's cubic B-spline deformation in place of
+the dense warp, its control points every `bspline_spacing` pixels, with `bspline_bending`, elastix's bending energy
+penalty. A volume registered whole gets an ITK `BSplineTransform` with its affine; `--out-of-core tiled` and `sampled`
+take it too, and write a field
+- **mcp**: `diff_run_configs` names a side by a run (`run_a`, `run_b`) as well as by a job: a run no job of the server
+launched is compared too
+- **mcp**: `read_scout_report` also returns `created_at`, `duration_s`, `second_reading` and, for each view, `sent` and
+`size_px`
 
 ### 🐛 Bug Fixes
 
@@ -79,6 +278,34 @@ axis alone
 - **schema**: resolve default markers in declared_defaults
 - **export**: end the graph on the outputs the config writes
 - **export**: check the patch size the override leaves
+- **export**: a graph takes every checkpoint of the app: a bias of zeros, or two equal weights, were dropped from it, and
+KonfAI Edge then refused the checkpoint that holds them. A buffer no checkpoint holds (`persistent=False`) is a constant
+of the graph, no longer a weight the checkpoint misses
+- **export**: an export sends nothing to Microsoft: ONNX Runtime 1.32 sends usage data (the processor, the program's
+path, a hash of the graph) unless `ORT_DISABLE_TELEMETRY` is set, and KonfAI now sets it. Your own value stays
+- **export**: a model whose forward leaves torch (NumPy, SciPy) is refused with the line of the model that does
+- **export**: a graph holds one branch of the forward, so no size a branch of the forward hangs on is left free: the graph
+keeps the size it was exported at, with a warning that says where it holds. An export that reads each image whole is
+refused there, with the setting that lets it pass (the multiples `downsampling_factor()` returns, or a fixed
+`patch_size`). The export prints the other conditions the graph takes of the sizes left free, but for those it answers as
+torch without, and `manifest.json` lists them: under `conditions`, by sub-network under `forward.conditions` for a model
+naming them (`Model.graphs`), and under `patch_combine` for the graph an app's own `Fold` enters a patch by
+- **export**: a graph is compared with torch before it is written, at a fixed patch size too, on other batches and sizes,
+and refused where it answers otherwise. A label map is compared by the share of pixels that differ, so a near tie between
+two classes no longer refuses an export
+- **export**: a size divided by `//` is rounded down in the graph as in Python: the crop of an odd size, or of an image
+larger than the canvas it is centered on, was one pixel off
+- **export**: an output of the image's size takes the names the graph gives the image's axes, where torch gave it others
+(a volume padded, then cropped back): KonfAI Edge copied the whole output, 4.5 GB for SynthSeg's 102 channels
+- **export**: a sub-network that writes over its input is exported as it was called, and one that draws at random is
+refused by name
+- **apps**: `bundle --onnx` removes the graphs an earlier export wrote and this one does not. It removes no file that
+its manifest does not name: export a bundle of 1.9.1 into an empty folder, or delete its `program.json` and the graphs
+that file names
+- **mcp**: `package_app_from_session(onnx=True)` exports a model naming sub-networks (`Model.graphs`) on the session's
+cases
+- **apps**: `bundle` takes a checkpoint from the Hugging Face cache, where its name links to a file without a suffix: it
+was refused as unreadable weights
 - **predictor**: a prediction whose chain was reordered between two runs no longer resumes: it kept the cases written and
 predicted the others with the new order, without a word. The order of the stages, of the augmentations and of the input
 groups counts, a stage's parameters have none, and the refusal says what differs
@@ -89,6 +316,8 @@ exited 0 and wrote no volume. An ensemble whose runs wrote nothing it can read i
 DICOM input by an app whose output folder is named `Dataset`, as the inputs' is: the output took the input's form.
 Without a format asked for, it still does. In a `Prediction.yml`, `exact_format: true` beside `dataset_filename` keeps
 the format
+- **impact-reg**: a preset whose `Prediction.yml` holds an `!include` registers with `--out-of-core sampled` or in tiles; it
+stopped before the registration.
 - **impact-reg**: `Elastix#impact_static` runs to its end; it stopped at the third level of its B-spline
 - **impact-reg**: `register --output-format h5`, or a `--set` of `dataset_filename` that names it, is refused before it
 runs; it registered, then failed, or with `--fields-only` wrote the field outside its case's folder
@@ -99,18 +328,184 @@ another format, and a session writes each output in its own format beside an OME
 - **apps**: `check_extension` no longer counts among the groups a class reads those of a volume the class refused
 - **apps**: `bundle --extension` checks the extension against a config that holds an `!include`; it left that config out of
 the check without a word
-- **apps**: a remote app reports its task (`get_task()`) and its patch size (`get_patch_size()`), as a local one does. A
-server before 1.9.2 sends no task, which still reads as none
+- **apps**: `check_extension` calls the interface KonfAI Edge's extensions have today, where it refused those holding a
+transform or a forward; a class that computes with what KonfAI Edge alone lends it is opened, not compared
+- **apps**: a remote app reports its task (`get_task()`) and its patch size (`get_patch_size()`), as a local one does
+- **apps**: an app of the Hub is read at one commit for a whole run, a pipeline or a session: when its repository moved
+meanwhile, the config of one commit could run with the files of another. A program that keeps an app open sees an
+update another run downloaded at its next run, a minute later at most; `--force-update` alone downloads one, as before
+- **apps**: a run lists the Hub once instead of once a file, and never with `HF_HUB_OFFLINE` set
+- **apps**: a download or a listing cut short no longer leaves the cache on a commit it holds in part, which an offline
+run then took for the whole app
+- **apps**: an app in a subfolder of its repository (`a/b`) downloads its own files, not those of its siblings; a
+repository's listing fetches `README.md` alone, not every file whose name starts with it
+- **apps**: `list` reads each app's description at the commit it listed, and links again a checkpoint the cache holds
+- **apps**: a run of fewer checkpoints than the app declares no longer asks the Hub for the others, which failed offline
+- **apps**: an app whose config holds an `!include` takes `--batch-size`, `--tta`, `--uncertainty`, `--set`, its
+presets, `--output-format`, `--seed` and a fine-tune's epochs inside the included block, also from a config in a
+subfolder: the edit crashed or was lost. `show`, its parameters and its patch size read the block too
+- **apps**: saving `--set` values as the defaults of an app whose config includes a block is refused by name; exporting
+the tuned app writes the block in place
+- **apps**: a prediction, evaluation, uncertainty or training config named by an absolute path or through `..` is
+refused: the run wrote outside its workspace
+- **apps**: an app whose files are read-only (a shared cache) runs, and runs again in the same folder: its copied files
+were read-only as well
+- **apps**: `--prediction-file configs/Other.yml` takes `--output-format` and `--seed`, and with `--force-update` both
+are read off the refreshed app
+- **apps**: `--tta` sets the number of copies of a config that lists its augmentation groups
+- **apps**: a config without `outputs_dataset` installs without uncertainty
+- **apps**: `--set` of a whole `Patch`, or a `null` cost in `tiling`, keeps the memory cost `app.json` declares
+- **apps**: a `--set` value is checked against its declared choices and range in a model whose module postpones its
+annotations (PEP 563)
+- **apps**: an ensemble folds with the operator a named parameter of `app.json` sets, and a saved preset replays a
+repeated `--set` in its last position
+- **apps**: `.ome-zarr`, `.ome_zarr`, `.omezarr` and any case of them are staged as the OME-Zarr stores they are
+- **apps**: a staging folder konfai-apps did not write is refused before any other is cleared
+- **apps**: two app runs, or a run and a session, on two threads of one process no longer change the working directory
+under each other: the second is refused
+- **apps**: two clients of a server's app no longer mix the configs they download
+- **apps**: a session whose seed is unset is declared unseeded
+- **apps**: `show` reads the app's root files beside nested ones of the same name, the model a preset runs, a local
+folder whose name holds a `#` and an empty model file; a wrong preset of an unlisted app is named as such
+- **apps**: `list` and `show` print the control characters of an `app.json` escaped
+- **config**: what a config read through a link names, an `!include` or a model's YAML, is looked for beside the link,
+then beside its target: in the Hugging Face cache it named no file
+- **config**: loading a config no longer makes every other round-trip `ruamel.yaml` of the process read `!include`
+- **dataset**: writing a DICOM series over one with other file names, or in subfolders, replaces it: both stayed, and
+the next read refused the folder. A folder that holds several series is refused and keeps them
+- **dataset**: a DICOM input without `pydicom` stops on the package to install; its group was said not to exist
+- **dataset**: an app that installs `h5py` writes its `h5` or ITK transform output on that first run: h5py was looked for
+only when KonfAI was imported, before the app's requirements were installed
+- **dataset**: a DICOM case whose pixels cannot be decoded is set aside by PREDICTION and EVALUATION, as any unreadable
+case; a slice wider than 65535 pixels is refused before anything is written
+- **dataset**: an ITK transform written over the file its header names is no longer deleted, and a displacement field in
+a text file (`.tfm`) is read whole, as ITK decodes it
+- **omezarr**: a read after a write through the same dataset returns the store just written; a local path that holds a
+`#` or a `?` opens, and an affine written there no longer replaces the folder named before the `#`; a pyramid scale factor below 1 is refused by name
+- **dataset**: `C:\out:omezarr@2` keeps its drive, and `./x:y:omezarr@2` its path `./x:y`
+- **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own
+stages add
+- **transform**: a copy resumes past the `Save` it already wrote, and a `Save` after an existing one is planned at that
+one's grid
+- **transform**: a chain no region of which fits the memory budget takes the whole-volume route or is refused as the
+plan says, and a case whose write failed is no longer held in memory while the next one runs
+- **transform**: the plan warns that small regions change the values only for a chain whose stages they change
+- **predictor**: `Concat` with no `after_reduction_transforms` is refused before the run: no image holds the stack it
+leaves
+- **evaluator**: a run resumed after a stop in the middle of a case's row keeps the next case's score
+- **impact**: a model is probed at the smallest input its registry gives: `Anatomix/AnatomixDevViT`, which takes 128
+pixels, was refused
+- **impact-reg**: an elastix preset registered on a server with `--out-of-core sampled` keeps its field: its compact
+transform replaced it
+- **dataset**: a file's geometry reads the same from its header as from its pixels: once another tool had changed the
+header of a file KonfAI wrote, the header read returned the earlier geometry
+- **config**: each `default|` key of a dictionary default takes its own value: a second one took the first's
+- **config**: a RESUME, a PREDICTION or an EVALUATION started with `-c` on the config its own run folder recorded no
+longer stops on `SameFileError`
+- **h5**: a write to an HDF5 file that is not open is refused, where it returned without writing
+- **cluster**: a submission without `submitit` is refused before the dataset is built, and names `konfai[cluster]`
+- **dataset**: `Dataset.read_image`, `Dataset.read_transform` and `read_ome_zarr_affine` without SimpleITK name the
+extra to install
+- **tensorboard**: a TensorBoard that cannot start is refused by a config error that names the variable
+- **reduction**: a `Reduce` after a stage that changes the number of channels (`OneHot`, `Argmax`) is planned at the
+width its members land on: the slabs and the write probe took the stored width. The values written were right
+- **transform**: `Canonical` passes a 2-D case through, as its plan says: it stopped on a torch error
+- **transform**: `Clip` takes a `uint16` or a `uint32` volume, and a bound its type cannot hold becomes the nearest
+value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. The volume keeps its type
+- **data**: when a `Save` sweep fails, the whole case is loaded in its place only within the memory budget, as TRANSFORM
+does
+- **impact**: the LNCC distance is bounded at 1, as the `LNCC` criterion is: on maps far from 0, a map compared with
+itself scored -39062504. `IMPACTReg(distance="LNCC")` and the FireANTs engine of impact-reg read it
+- **vram**: when a card runs out of memory and the groups of a case cannot be cut into smaller patches together (an
+image and a prompt of shape `[3]`), a prediction or a training ends on the memory error, after a line that says the
+patch axes cannot be planned again: it ended on a refusal about the patch grid
+- **network**: on a RESUME of a model split over two GPUs (`gpu_checkpoints`), the optimizer state of a parameter goes
+to that parameter's device: the first step raised
+- **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's
+predictions, or an app that writes two groups a case, was refused on a count of volumes
+- **apps**: `pipeline` refuses two inference stacks of one case: the stack an earlier run left was measured as a second
+case
+- **apps**: an ensemble member whose case folder holds two outputs and one stack is refused, and the message says to
+give each output a folder of its own: the second output was reduced from the members of the first
+- **apps**: an app that declares a required input after an optional one is refused when the inputs given stop before it:
+only the number of required inputs was compared with the number given
+- **apps**: an ensemble reads a quoted `--set "Predictor.combine='Median'"` as its members' runs read it: the operator
+was refused with its quotes
+- **apps**: `konfai-apps list --task` lists an app whose `app.json` writes `"task": null`, as one that declares no task:
+it was left out
+- **apps**: the app server answers 429 to a second log stream of a job (`GET /jobs/{job_id}/logs`) and to a stream past
+the 200 it allows, as its reference says: the client received a 200 and a stream that broke off
+- **impact-reg**: `apply` refuses an output that would replace the folder holding the transform, the fixed image or an
+image to move (a DICOM series named like a case folder of `-o`)
+- **impact-reg**: FireANTs no longer prints that the feature extraction does not fit whole when the preset gave a
+`feature_patch`, and both ConvexAdam refusals name the preset's `requirements.txt` for the itk-impact to install
+- **impact-reg**: two presets that one work folder would hold (`A#b` and an app `A_b`) are refused before anything runs:
+the second run wrote over the first
+- **impact-reg**: an output an engine wrote as a header and its pixel file (`Transform.mhd` and `Transform.raw`) is
+found by its header: the pixel file was taken, which nothing reads alone
+- **mcp**: `session(action='import')` keeps a job's writes inside the session: `include_artifacts='link'` links the
+dataset alone and copies the checkpoints, predictions, evaluations and statistics. A job of the session wrote into the
+source experiment, and `run_train(overwrite=True)` removed its checkpoints
+- **mcp**: a job's end is read from its log after a server restart: a job that ended cleanly while the server was down
+became an error, and one killed without a trace became done. A job an earlier server launched and that still runs across
+the upgrade ends as an error
+- **mcp**: `run_transform(dry_run=True)` answers with the plan the launch enforces: several GPUs on one single-file
+destination passed the dry run and were refused at launch
+- **mcp**: `check_config` on a transform opens no destination at `setup`: the plan, which probes each one, is
+`run_transform(dry_run=True)`
+- **mcp**: a job keeps the config it was launched with, under its name, and `diff_run_configs` compares those by
+default: a training launched from another file was compared with an unrelated `Config.yml`
+- **mcp**: `inspect_dataset` reads `P001/CT.v2.mha` as the group `CT.v2`, as KonfAI does: the file was listed as ignored
+- **mcp**: `inspect_dataset` counts 0 for a statistic that is NaN in every sampled case, as an evaluation does: the
+count was NaN
+- **mcp**: `check_config` no longer blocks a prediction that has no checkpoint, which `run_prediction` launches, and
+`run_prediction` refuses a missing dataset before the launch
+- **mcp**: `inspect_object_signature` returns the keyword-only and positional-only parameters, `*args` and `**kwargs` of
+a class of the session
+- **mcp**: `control_training(validate_now=True)` refuses a job that is not a training: the signal ended a prediction or
+an evaluation
+- **mcp**: `describe_extension_points('pretrained')` describes `Model.pretrained_from`, the config block that loads
+external weights: it said KonfAI had none
+- **mcp**: the tail of a job's log comes in whole lines and whole characters: a progress bar came out as replacement
+characters
+- **mcp**: the command a workflow job shows names the entry point it runs
+- **mcp**: `run_app` runs a registration app of 2-D images only (`"dimensions": [2]` in its `app.json`) as any app, its
+evaluation too: it was sent to impact-reg-konfai, which registers volumes of one channel
+- **mcp**: `inspect_dataset` reads the statistics of a case by blocks: a case larger than the memory left took the
+server down. A case's standard deviation is now the sample one, as KonfAI computes it
+- **studio**: `/files/volume` and `/api/slicer/open` serve a file whose name ends with a volume extension: any readable
+`.gz` file was served
+- **studio**: the preview panel keeps a run's TensorBoard reader between calls and reads only what was written since:
+each call read every event file of the run again
+- **dataset**: replacing a MetaImage keeps a pixel file another header still reads, and a cleanup keeps the backup of
+another entry and one a live writer still holds. A region of a point set keeps the labels of its own points
+- **metrics**: `Dice` refuses a label the probability map has no channel for on every route, a masked loss no longer lets
+a NaN or an infinity outside its mask into its value or its gradient, and the perceptual loss refuses a missing target
+by name
+- **transform**: a stack of segmentations over 256 classes is written in `int16`: `uint8` wrapped the classes past 255
+- **transform**: `CoarseLabelDilate` dilates nothing on a case that fits its cap: it took the widest radius of the other
+cases
+- **reduction**: a reduction over cases that land on different numbers of channels is refused: one channel was repeated
+over the others'
+- **augmentation**: `GaussianBlur(in_plane: true)` blurs both axes of a 2D image: the first one stayed sharp
+- **memory**: the budget reads a cgroup's use on Linux before 5.18, whose `memory.stat` has no `kernel` line
+- **studio**: the scores table lists the metric files the leaderboard ranks: a region Scout measured was shown as a run
 
 ### ⚡ Performance
 
 - **resample**: a change of spacing or size is read one axis at a time on every volume, sagittal, coronal and oblique
-included, forward and inverse; off the axes it was walked pixel by pixel. On SynthSeg's 320 × 320 × 208 oblique MR at
-0.8 mm, 12 threads, the resample to 1 mm takes 0.43 s instead of 0.72 s and its inverse 0.02 s instead of 0.41 s
-(nearest) or 0.08 s instead of 0.73 s (linear); with torch's 24 threads the inverse nearest took 22 s. End to end on the
-GPU, SynthSeg runs in 11.2 s instead of 12.8 s, SynthSeg_v1 in 8.0 s instead of 9.3 s and SynthSR in 4.3 s instead of
-5.1 s. On such a volume the stage now holds about 2.3 volumes in memory beside its input instead of 1, as it does on an
-axial one: less than the plan counts for it.
+included, forward and inverse, and on the CPU a block at a time, which stays in cache. From 1 to 1.5 mm, 4 threads, a
+linear resample of 128 × 512 × 512 pixels takes 0.04 s instead of 0.15 s on an oblique volume and 0.04 s instead of
+0.26 s on a straight one. It holds 34 MiB beside its input instead of 125 MiB and 297 MiB. On SynthSeg's
+320 × 320 × 208 oblique MR at 0.8 mm, 12 threads, the inverse takes 0.02 s instead of 0.41 s (nearest) or 0.08 s
+instead of 0.73 s (linear); with torch's 24 threads the inverse nearest took 22 s. End to end on the GPU, SynthSeg runs
+in 11.2 s instead of 12.8 s, SynthSeg_v1 in 8.0 s instead of 9.3 s and SynthSR in 4.3 s instead of 5.1 s.
+- **resample**: `grid: zoom` and `grid: faces` share the products of their taps and give the same values bit for bit. A
+slab of 112 × 1094 × 1094 pixels at order 1, 8 threads, takes 2.5 s instead of 5.6 s, a cubic of 240 × 240 × 240
+pixels 1.3 s instead of 2.3 s.
+- **network**: a branch of the graph is freed once no later module reads it. A 96 × 96 × 96 window on the CPU peaks at
+540 MiB instead of 875 MiB for a `PlainConvUNet` of 6 stages, and at 911 MiB instead of 1381 MiB with a final softmax
+over 118 classes.
 
 ## v1.9.1 (2026-12-17)
 

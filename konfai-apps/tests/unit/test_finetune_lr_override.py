@@ -18,6 +18,7 @@
 
 import asyncio
 import types
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ from ruamel.yaml import YAML
 
 # The fine-tune loss guard refuses a config with no training loss, so the stub must carry one.
 _MIN_CONFIG = (
+    "# modèle\n"
     "Trainer:\n"
     "  train_name: PLACEHOLDER\n"
     "  Model:\n"
@@ -76,7 +78,7 @@ def _run_local_fine_tune(
     def fake_train(*args, **kwargs):  # type: ignore[no-untyped-def]
         captured.append(kwargs.get("lr", "MISSING"))  # type: ignore[arg-type]
         model_config = Path(args[7])
-        with open(model_config) as file:
+        with open(model_config, encoding="utf-8") as file:
             data = YAML().load(file)
         produced_dir = Path(args[8]) / data["Trainer"]["train_name"]
         produced_dir.mkdir(parents=True, exist_ok=True)
@@ -87,7 +89,7 @@ def _run_local_fine_tune(
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
-        install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
+        held=nullcontext, install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
     )
 
     call_kwargs: dict = {
@@ -108,6 +110,12 @@ def _run_local_fine_tune(
 
     app.fine_tune(**call_kwargs)
     return captured
+
+
+def test_local_fine_tune_reads_and_writes_its_config_in_utf_8_whatever_the_locale(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ascii_locale
+) -> None:
+    assert _run_local_fine_tune(monkeypatch, tmp_path, lr=None, pass_lr=True) == [None]
 
 
 def test_local_fine_tune_forwards_lr_to_train(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -134,7 +142,7 @@ def test_local_fine_tune_forwards_config_overrides_to_install(monkeypatch: pytes
 
     def fake_train(*args, **kwargs):  # type: ignore[no-untyped-def]
         model_config = Path(args[7])
-        with open(model_config) as file:
+        with open(model_config, encoding="utf-8") as file:
             data = YAML().load(file)
         produced_dir = Path(args[8]) / data["Trainer"]["train_name"]
         produced_dir.mkdir(parents=True, exist_ok=True)
@@ -144,7 +152,9 @@ def test_local_fine_tune_forwards_config_overrides_to_install(monkeypatch: pytes
     monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
-    app.app_repository = types.SimpleNamespace(install_fine_tune=fake_install_fine_tune)  # type: ignore[attr-defined]
+    app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
+        held=nullcontext, install_fine_tune=fake_install_fine_tune
+    )
 
     app.fine_tune(
         dataset=dataset_dir,
@@ -195,7 +205,7 @@ def test_fine_tune_writes_the_run_to_artifacts_root(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
-        install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
+        held=nullcontext, install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
     )
     app.fine_tune(
         dataset=tmp_path / "Dataset",
@@ -245,7 +255,7 @@ def test_local_fine_tune_copies_subpackage_support_files(monkeypatch: pytest.Mon
         work_dir = model_config.parent
         seen["nested_yml"] = (work_dir / "models" / "UNet.yml").is_file()
         seen["nested_py"] = (work_dir / "custom" / "loss.py").is_file()
-        with open(model_config) as file:
+        with open(model_config, encoding="utf-8") as file:
             data = YAML().load(file)
         produced_dir = Path(args[8]) / data["Trainer"]["train_name"]
         produced_dir.mkdir(parents=True, exist_ok=True)
@@ -256,7 +266,7 @@ def test_local_fine_tune_copies_subpackage_support_files(monkeypatch: pytest.Mon
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
-        install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
+        held=nullcontext, install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
     )
     app.fine_tune(
         dataset=dataset_dir,

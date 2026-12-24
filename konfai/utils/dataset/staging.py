@@ -69,17 +69,10 @@ def staged_entry(final: Path) -> Iterator[Path]:
     (MetaImage's ``.raw``, Analyze's ``.img``). On a clean exit each file it made is published beside ``final``
     under its own name, the companions first and ``final`` last, so a reader meets the entry complete; the pixel files
     the replaced entry read go once it is replaced, when named after it. A MetaImage written under a pixel name of its
-    own (``transfer_entry``) is thus replaced whole or not at all. Analyze pairs its files by name, so two renames
-    could leave the old header over the new pixels: an existing pair is refused, before any work."""
+    own (``transfer_entry``) is thus replaced whole or not at all. Analyze pairs its files by name: the old header goes
+    first, so a reader never meets it over the new pixels."""
     from konfai.utils.dataset.stream import DataStream  # stream builds on this module
 
-    if final.name.lower().endswith(".hdr") and final.exists():
-        raise DatasetManagerError(
-            f"'{final}' already exists as an Analyze pair (.hdr/.img), which cannot be replaced whole: "
-            "its two files pair by name.",
-            "Write to a new destination, remove the existing pair first, or use .nii.gz, "
-            "which holds its pixels in the same file.",
-        )
     directory = final.with_name(f".{final.name}.{DataStream.temporary_suffix()}")
     directory.mkdir(parents=True)
     try:
@@ -89,14 +82,37 @@ def staged_entry(final: Path) -> Iterator[Path]:
         except DatasetManagerError:  # an old header naming its pixels past the probe: they are left where they are
             replaced = []
         made = sorted(directory.iterdir(), key=lambda path: path.name == final.name)
+        if final.name.lower().endswith(".hdr"):
+            final.unlink(missing_ok=True)
         for part in made:
             publish(part, final.with_name(part.name))
         kept = {part.name for part in made}
         for old in replaced:
-            if old.parent == final.parent and old.name not in kept and old.name.startswith(f"{final.stem}."):
+            if (
+                old.parent == final.parent
+                and old.name not in kept
+                and old.name.startswith(f"{final.stem}.")
+                and not read_by_another_header(final, old.name)
+            ):
                 old.unlink(missing_ok=True)
     finally:
         shutil.rmtree(directory, ignore_errors=True)
+
+
+def read_by_another_header(header: Path, pixels: str) -> bool:
+    """Whether a MetaImage header beside ``header`` reads the pixel file ``pixels`` too, or cannot be read to tell."""
+    from konfai.utils.dataset.raw_block import _mha_header  # raw_block builds on this module
+
+    def reads(other: Path) -> bool:
+        try:
+            held = _mha_header(str(other))
+        except OSError:
+            return True
+        # As a path: './CT.raw' and an absolute one name the file too.
+        return held is not None and (other.parent / held[0]["ElementDataFile"]).resolve() == wanted
+
+    wanted = (header.parent / pixels).resolve()
+    return any(reads(path) for path in header.parent.glob("*.mhd") if path.name != header.name and path.is_file())
 
 
 def _pixel_reference(path: Path) -> Path | None:
@@ -127,14 +143,14 @@ def entry_backend(source: Path, suffix: str | None = None) -> str:
     image file (``mha``, the SimpleITK backend, whatever the file's own format). ``suffix`` is the entry's storage
     form (:func:`~konfai.utils.utils.storage_form`), derived from ``source`` when left out."""
     from konfai.utils.dataset.attribute import sitk
-    from konfai.utils.utils import directory_volume_form, storage_form
+    from konfai.utils.utils import directory_volume_form, is_store_name, storage_form
 
     source = Path(source)
     if suffix is None:
         suffix = directory_volume_form(source) if source.is_dir() else None
         if suffix is None:
             suffix = storage_form(source)
-    if suffix in (".ome.zarr", ".zarr"):
+    if is_store_name(suffix):  # every spelling of a store, in any case
         return "omezarr"
     if suffix == "":
         return "dicom"
@@ -263,14 +279,17 @@ def _writer_is_dead(pid: int) -> bool:
 
 
 def _orphaned_backup_names(names: Iterable[str], entry: str) -> list[str]:
-    """Among ``names``, the backups a DEAD writer left of ``entry``: ``<entry>.replaced-<pid>``."""
+    """Among ``names``, the backups dead writers left of ``entry`` (``<entry>.replaced-<pid>``); none while a writer
+    that still runs holds one."""
     marker = f"{entry}{_REPLACED_MARKER}"
     kept = []
     for candidate in names:
         if not candidate.startswith(marker):
             continue
         pid = candidate[len(marker) :]
-        if pid.isdigit() and _writer_is_dead(int(pid)):
+        if pid.isdigit():
+            if not _writer_is_dead(int(pid)):
+                return []  # its writer is about to publish the entry
             kept.append(candidate)
     return kept
 
@@ -327,6 +346,8 @@ def _retire_dead_debris(final: Path) -> None:
     for sibling in siblings:
         if sibling == final or not sibling.name.lstrip(".").startswith(f"{entry}."):
             continue
+        if _REPLACED_MARKER in sibling.name and not sibling.name.startswith(f"{final.name}{_REPLACED_MARKER}"):
+            continue  # the only version left of another entry (``scan.right`` beside ``scan.left``)
         marker = _STAGING_PID.search(sibling.name)
         if marker is None or not _writer_is_dead(int(marker.group("pid") or marker.group("hop"))):
             continue

@@ -62,13 +62,8 @@ class LayerNorm(torch.nn.Module):
             u = x.mean(1, keepdim=True)
             s = (x - u).pow(2).mean(1, keepdim=True)
             x = (x - u) / torch.sqrt(s + self.eps)
-            if len(x.shape) == 3:
-                x = self.weight[:, None] * x + self.bias[:, None]
-            elif len(x.shape) == 4:
-                x = self.weight[:, None, None] * x + self.bias[:, None, None]
-            else:
-                x = self.weight[:, None, None, None] * x + self.bias[:, None, None, None]
-            return x
+            per_channel = (-1, *[1] * (x.ndim - 2))
+            return self.weight.view(per_channel) * x + self.bias.view(per_channel)
 
     def extra_repr(self):
         return f"normalized_shape={self.normalized_shape}, eps={self.eps}, data_format={self.data_format})"
@@ -99,7 +94,7 @@ class LayerScaler(torch.nn.Module):
         super().__init__()
         self.init_value = init_value
         # Per-channel scale broadcast over `dim` spatial axes: (C, 1, ..., 1). Sizing it for `dim`
-        # keeps 2-D behaviour (C, 1, 1) identical while making 3-D (C, 1, 1, 1) broadcast against
+        # keeps 2-D behavior (C, 1, 1) identical while making 3-D (C, 1, 1, 1) broadcast against
         # [B, C, D, H, W] instead of pairing C against the depth axis and crashing when D != C.
         self.gamma = torch.nn.Parameter(torch.ones((dimensions,) + (1,) * dim) * init_value)
 

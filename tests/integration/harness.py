@@ -136,8 +136,9 @@ def prepare_experiment_dir(experiment_dir: Path, train_name: str) -> dict[str, P
 
 def subprocess_env() -> dict[str, str]:
     env = os.environ.copy()
-    pythonpath = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = str(REPO_ROOT) if not pythonpath else f"{REPO_ROOT}{os.pathsep}{pythonpath}"
+    # The checkout under test, then this folder: a runner script imports ``train_once`` from here.
+    path = [str(REPO_ROOT), str(Path(__file__).parent), env.get("PYTHONPATH", "")]
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, path))
     return env
 
 
@@ -162,3 +163,35 @@ def konfai_cli_command() -> list[str]:
 def replace_once(content: str, old: str, new: str) -> str:
     assert content.count(old) == 1, f"expected exactly one occurrence of {old!r}"
     return content.replace(old, new)
+
+
+def train_once(root: Path, train_name: str) -> Path:
+    """Train the experiment of ``root`` and return its last checkpoint: how a runner script starts."""
+    from konfai.trainer import train
+
+    train(
+        overwrite=True,
+        gpu=[],
+        cpu=1,
+        quiet=True,
+        tensorboard=False,
+        config=root / "Config.yml",
+        checkpoints_dir=root / "Checkpoints",
+        statistics_dir=root / "Statistics",
+    )
+    checkpoints = sorted((root / "Checkpoints" / train_name).glob("*.pt"))
+    if not checkpoints:
+        raise RuntimeError("no checkpoints produced")
+    return checkpoints[-1]
+
+
+def case_names(dataset_dir: Path) -> list[str]:
+    names = sorted(path.name for path in dataset_dir.iterdir() if path.is_dir())
+    assert names, "synthetic dataset is empty"
+    return names
+
+
+def prediction_path(predictions_dir: Path, train_name: str, case: str) -> Path:
+    path = predictions_dir / train_name / "Dataset" / case / "sCT.mha"
+    assert path.exists(), f"missing prediction output: {path}"
+    return path

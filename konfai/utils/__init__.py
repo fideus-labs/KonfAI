@@ -17,7 +17,9 @@
 
 """Utility modules supporting configuration, datasets, ITK, DICOM, OME-Zarr, and runtime helpers."""
 
+import argparse
 import importlib
+import sys
 from enum import Enum
 
 
@@ -32,6 +34,17 @@ class State(Enum):
 
     def __str__(self) -> str:
         return self.value
+
+
+def _refuse_underscored_options(parser: argparse.ArgumentParser) -> None:
+    """Refuse an option of the command line written with ``_`` by naming its one spelling, with ``-``. Called
+    before ``parse_args``, which would report it with the values after it as unrecognized arguments."""
+    for argument in sys.argv[1:]:
+        option = argument.partition("=")[0]
+        if argument == "--":
+            return
+        if option.startswith("--") and "_" in option:
+            parser.error(f"unrecognized option '{option}': it is written '{option.replace('_', '-')}'")
 
 
 # ``dicom`` and ``ome_zarr`` import pydicom and zarr at module level; resolved on first attribute

@@ -92,6 +92,16 @@ def test_find_outputs_locates_either_form(tmp_path: Path, suffix: str) -> None:
     assert _find_outputs(tmp_path, "DVF")["P000"].name == f"DVF{suffix}"
 
 
+def test_find_outputs_keeps_the_header_of_a_two_file_output(tmp_path: Path) -> None:
+    """A MetaImage written as a header and its pixel file is one output: the header, which names the other."""
+    produced = tmp_path / "P000"
+    produced.mkdir()
+    for name in ("DVF.mhd", "DVF.raw"):
+        (produced / name).write_bytes(b"")
+
+    assert _find_outputs(tmp_path, "DVF")["P000"].name == "DVF.mhd"
+
+
 def test_find_outputs_keys_every_case_the_run_produced(tmp_path: Path) -> None:
     """One run yields one entry per case, so none is silently dropped."""
     for case in ("P000", "P001", "P002"):

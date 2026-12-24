@@ -117,8 +117,11 @@ def test_drawn_samples_refuse_an_lncc_only_on_the_levels_they_draw(tmp_path) -> 
     engine.check_sampled((32, 64, 64), (32, 64, 64), coarse)  # the coarse level whole, the fine one drawing
     with pytest.raises(ValueError, match="LNCC"):
         engine.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1)
-    # Greedy draws in the fixed mask, which may hold fewer voxels than the count: its levels are checked as they start.
+    # Greedy and the B-spline draw in the fixed mask, which may hold fewer pixels than the count: their levels are
+    # checked as they start.
     engine.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1, masked=True)
+    bspline = _engine(deformable_method="bspline", deformable_metric="impact", **levels)
+    bspline.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1, masked=True)
     syn = _engine(deformable_method="syn", deformable_metric="impact", **levels)
     with pytest.raises(ValueError, match="LNCC"):  # SyN draws over the grid, its mask warped with it
         syn.check_sampled((32, 64, 64), (32, 64, 64), coarse - 1, masked=True)

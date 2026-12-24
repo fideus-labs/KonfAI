@@ -17,6 +17,7 @@
 
 """Tests for ``konfai_apps.transforms``: the KonfAIInference chain stage."""
 
+import json
 import sys
 import types
 from pathlib import Path
@@ -26,11 +27,9 @@ import numpy as np
 import pytest
 import torch
 from konfai.utils.dataset import Attribute
-from konfai_apps.transforms import (
-    DEFAULT_INFERENCE_MODEL_NAME,
-    DEFAULT_INFERENCE_REPO_ID,
-    KonfAIInference,
-)
+from konfai_apps.transforms import KonfAIInference
+
+_APP = {"repo_id": "Org/Repo", "model_name": "tiny", "checkpoints_name": ["fold_0"]}
 
 
 @pytest.fixture(autouse=True)
@@ -58,16 +57,6 @@ def test_konfai_inference_reassembles_channels_in_case_order_whatever_the_output
     assert [float(result[i].mean()) for i in range(3)] == [0.0, 10.0, 20.0]
 
 
-def test_konfai_inference_default_repo_and_model_preserved():
-    """Constructing without arguments keeps the current published repo/model default."""
-    transform = KonfAIInference()
-
-    assert transform.repo_id == DEFAULT_INFERENCE_REPO_ID
-    assert transform.model_name == DEFAULT_INFERENCE_MODEL_NAME
-    assert transform.repo_id == "VBoussot/MRSegmentator-KonfAI"
-    assert transform.model_name == "MRSegmentator"
-
-
 def test_konfai_inference_forwards_configured_repo_and_model(monkeypatch):
     """A custom repo/model is forwarded verbatim to the KonfAIApp spec, not the default."""
     captured = {}
@@ -87,14 +76,16 @@ def test_konfai_inference_forwards_configured_repo_and_model(monkeypatch):
         repo_id="acme/Custom-KonfAI",
         model_name="CustomModel",
         checkpoints_name=["fold_1"],
+        number_of_mc=3,
     )
     transform.infer_entry(Path("dataset"), Path("output"), [])
 
     assert captured["spec"] == "acme/Custom-KonfAI:CustomModel"
+    assert captured["infer"][1]["mc"] == 3  # refused there, as any run's
 
 
 def test_konfai_inference_raises_clear_error_inside_daemon_workers(monkeypatch: pytest.MonkeyPatch) -> None:
-    transform = KonfAIInference()
+    transform = KonfAIInference(**_APP)
 
     class DaemonProcess:
         daemon = True
@@ -119,7 +110,7 @@ def test_konfai_inference_forwards_config_overrides_to_the_nested_run(monkeypatc
 
     monkeypatch.setattr(konfai_apps, "KonfAIApp", FakeKonfAIApp)
     overrides = ["iterations=300"]
-    transform = KonfAIInference(repo_id="Org/Repo", model_name="tiny", config_overrides=overrides)
+    transform = KonfAIInference(**_APP, config_overrides=overrides)
     transform.infer_entry(Path("/tmp/in"), Path("/tmp/out"), [0])
 
     assert recorded["ref"] == "Org/Repo:tiny"
@@ -154,32 +145,48 @@ def test_konfai_inference_targets_the_ranks_own_device(monkeypatch: pytest.Monke
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)  # local rank 1
-    monkeypatch.setattr(KonfAIInference, "_reassemble_output", staticmethod(lambda _dir, _cases: torch.zeros(1, 2, 2, 2)))
+    monkeypatch.setattr(
+        KonfAIInference, "_reassemble_output", staticmethod(lambda _dir, _cases: torch.zeros(1, 2, 2, 2))
+    )
     attributes = Attribute()
     attributes["Origin"] = np.zeros(3)
     attributes["Spacing"] = np.ones(3)
     attributes["Direction"] = np.eye(3).reshape(-1)
-    KonfAIInference()("case", torch.zeros(1, 2, 2, 2), attributes)
+    KonfAIInference(**_APP)("case", torch.zeros(1, 2, 2, 2), attributes)
     assert launched["gpu"] == [7], "the rank's own device, in the launch's numbering"
 
 
-def test_a_bound_konfai_inference_turns_the_loader_workers_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stage spawns the nested run itself, which a daemonic DataLoader worker cannot: bound from
-    the bare name a published config spells, it keeps the loader in the main process."""
-    from konfai.data.data_manager import DataPrediction, Group, GroupTransform
+def _chain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: dict):
+    """The chain of one ``KonfAIInference`` stage a Prediction.yml gives ``arguments``, not bound yet."""
+    from konfai.data.data_manager import GroupTransform
     from konfai.data.transform import TransformLoader
 
     config = tmp_path / "Prediction.yml"
     config.write_text(
         "Predictor:\n  Dataset:\n    groups_src:\n      Volume_0:\n        groups_dest:\n          MASK:\n"
-        "            transforms:\n              konfai_apps.transforms:KonfAIInference: {}\n"
+        f"            transforms:\n              konfai_apps.transforms:KonfAIInference: {json.dumps(arguments)}\n"
     )
     monkeypatch.setenv("KONFAI_config_file", str(config))
     monkeypatch.setenv("KONFAI_CONFIG_MODE", "Done")
     monkeypatch.setenv("KONFAI_ROOT", "Predictor")
-    chain = GroupTransform(
+    return GroupTransform(
         transforms={"konfai_apps.transforms:KonfAIInference": TransformLoader()}, patch_transforms=None
     )
+
+
+def test_a_konfai_inference_stage_that_names_no_app_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai.utils.errors import ConfigError
+
+    with pytest.raises(ConfigError, match=r"missing required key .*repo_id"):
+        _chain(tmp_path, monkeypatch, {}).prepare("Volume_0", "MASK")
+
+
+def test_a_bound_konfai_inference_turns_the_loader_workers_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stage spawns the nested run itself, which a daemonic DataLoader worker cannot: bound from
+    the bare name a published config spells, it keeps the loader in the main process."""
+    from konfai.data.data_manager import DataPrediction, Group
+
+    chain = _chain(tmp_path, monkeypatch, _APP)
     dataset = DataPrediction(
         augmentations=None, num_workers=2, groups_src={"Volume_0": Group(groups_dest={"MASK": chain})}
     )

@@ -29,6 +29,8 @@ from konfai.metric.measure import (
     CriterionResult,
     Dice,
     FocalLoss,
+    GradientImages,
+    Gram,
     KLDivergence,
     LabelledValues,
     PerceptualLoss,
@@ -353,6 +355,9 @@ class TestDiceConfusionMatrix:
 
         with pytest.raises(MeasureError, match="no channel for"):
             Dice()(output, target)
+        for metric in (Dice(), Dice(labels=[1, 7])):  # patch by patch too, where it was left out of the mean
+            with pytest.raises(MeasureError, match="no channel for"):
+                metric.partial_metric(output, target)
 
     def test_soft_loss_of_a_reference_holding_no_label_scores_nothing(self):
         output = torch.softmax(torch.randn(1, 3, 4, 4), dim=1)
@@ -454,6 +459,38 @@ class TestSaveMaps:
         assert loss.item() == expected_loss.item()
         assert torch.equal(map_, expected_map)
         assert torch.equal(MAESaveMap(reduction).partial_map(*args), expected_map)
+
+    @pytest.mark.parametrize("metric", [MAE("mean"), MSE("mean")])
+    def test_a_nan_outside_the_mask_counts_for_nothing_whole_or_by_patches(self, metric):
+        output, target = torch.rand(1, 1, 4, 4), torch.rand(1, 1, 4, 4)
+        mask = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
+        output[..., 0, :], mask[..., 0, :] = float("nan"), 0
+
+        _, value = metric(output, target, mask)
+        _, streamed = metric.combine_metric([metric.partial_metric(output, target, mask)])
+
+        assert float(value) == pytest.approx(streamed) and np.isfinite(streamed)
+
+    @pytest.mark.parametrize("image_masked", [False, True])
+    def test_a_nan_outside_the_mask_reaches_neither_the_loss_nor_its_gradient(self, image_masked):
+        from konfai.metric.measure.base import MaskedLoss
+
+        metric = MaskedLoss(torch.nn.functional.mse_loss, True) if image_masked else MSE()
+        output, target = torch.rand(1, 1, 4, 4, requires_grad=True), torch.rand(1, 1, 4, 4)
+        mask = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
+        target[..., 0, :], mask[..., 0, :] = float("nan"), 0
+
+        loss, _ = metric(output, target, mask)
+        loss.backward()
+
+        assert torch.isfinite(loss) and torch.isfinite(output.grad).all()
+
+    def test_the_mae_map_is_zero_outside_the_mask_whatever_lies_there(self):
+        from konfai.metric.measure import MAESaveMap
+
+        target, mask = torch.rand(1, 1, 4, 4), torch.ones(1, 1, 4, 4, dtype=torch.uint8)
+        target[..., 0, :], mask[..., 0, :] = float("nan"), 0
+        assert (MAESaveMap().partial_map(torch.rand(1, 1, 4, 4), target, mask)[..., 0, :] == 0).all()
 
     def test_mae_with_an_empty_mask_is_nan_and_its_map_zero(self):
         from konfai.metric.measure import MAESaveMap
@@ -748,6 +785,8 @@ def test_perceptual_loss_forward_unpacks_targets() -> None:
 
     assert len(recorded["targets"]) == 1
     assert torch.is_tensor(recorded["targets"][0])
+    with pytest.raises(MeasureError, match="was handed none"):
+        PerceptualLoss.forward(loss, torch.randn(1, 1, 8, 8))
 
 
 class _PerceptualFeatures(torch.nn.Module):
@@ -922,6 +961,54 @@ def test_perceptual_loss_applies_every_loss_to_the_target() -> None:
     loss._compute(torch.zeros(1, 1, 2, 2), torch.zeros(1, 1, 2, 2))
 
     assert set(applied) == {"gram", "l1"}  # both, not just the first
+
+
+def test_perceptual_loss_sums_the_weighted_losses_of_the_flattened_layers() -> None:
+    from unittest.mock import MagicMock
+
+    torch.manual_seed(0)
+    layers = {"L": torch.randn(2, 3, 4, 4), "M": torch.randn(2, 5, 2, 2)}
+    references = {name: torch.randn_like(layer) for name, layer in layers.items()}
+    model = MagicMock()
+    model.get_layers.side_effect = [
+        iter([(name, layer, None) for name, layer in kind.items()]) for kind in (layers, references)
+    ]
+    loss = object.__new__(PerceptualLoss)
+    loss.preprocessing = lambda tensor: tensor  # type: ignore[method-assign]
+    loss.models = {None: model}
+    loss.modules_loss = {"L": {Gram(): 2.0, torch.nn.L1Loss(): 1.0}, "M": {torch.nn.L1Loss(): 0.5}}
+
+    value = loss._compute(torch.zeros(2, 1, 4, 4), torch.zeros(2, 1, 4, 4))
+
+    expected = (
+        2.0 * Gram()(layers["L"], references["L"])
+        + (layers["L"] - references["L"]).abs().mean()
+        + 0.5 * (layers["M"] - references["M"]).abs().mean()
+    ) / 2
+    torch.testing.assert_close(value, expected.reshape(1))
+
+
+def test_gram_compares_the_channel_products_of_any_spatial_rank() -> None:
+    torch.manual_seed(0)
+    output, target = torch.randn(2, 3, 4, 5, 6), torch.randn(2, 3, 4, 4)
+
+    def products(tensor: torch.Tensor) -> torch.Tensor:
+        return torch.einsum("bcn,bdn->bcd", tensor.reshape(2, 3, -1), tensor.reshape(2, 3, -1)) / tensor[0].numel()
+
+    torch.testing.assert_close(Gram()(output, target), (products(output) - products(target)).abs().sum())
+
+
+@pytest.mark.parametrize("spatial", [(4, 5), (4, 5, 6)])
+def test_gradient_images_sums_the_norm_of_each_axis_difference(spatial: tuple[int, ...]) -> None:
+    rng = np.random.default_rng(0)
+    output, target = rng.random((2, 1, *spatial), np.float32), rng.random((2, 1, *spatial), np.float32)
+
+    def norms(image: np.ndarray) -> float:
+        return sum(float(np.linalg.norm(np.diff(image, axis=axis))) for axis in range(2, image.ndim))
+
+    loss = GradientImages()
+    assert float(loss(torch.tensor(output), torch.tensor(target))) == pytest.approx(norms(output - target), rel=1e-5)
+    assert float(loss(torch.tensor(output), None)) == pytest.approx(norms(output), rel=1e-5)
 
 
 class _FakeFeatureModel(torch.nn.Module):
@@ -1762,50 +1849,3 @@ def test_dice_refuses_logits_on_its_first_call_and_scores_probabilities() -> Non
         Dice()(logits, target)
     loss, _ = Dice()(torch.softmax(logits, dim=1), target)
     assert 0.0 <= float(loss) <= 1.0
-
-
-@pytest.mark.parametrize(
-    ("version", "tagged", "revisions", "said"),
-    [
-        ("1.9.0", True, ["v1.9.0"], "at v1.9.0, commit abc123"),
-        ("1.9.0", False, ["v1.9.0", None], "at main, commit abc123"),
-        ("1.9.1.dev3", True, [None], "at main, commit abc123"),
-    ],
-    ids=["tagged-release", "untagged-release", "development"],
-)
-def test_an_impact_model_is_downloaded_at_the_release_tag(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    version: str,
-    tagged: bool,
-    revisions: list[object],
-    said: str,
-) -> None:
-    """A released konfai scores with the weights published under its own tag when the repository
-    carries it, else with main, and says which commit it took; no network, no Hugging Face cache."""
-    import importlib.metadata
-
-    errors = pytest.importorskip("huggingface_hub.errors")
-    from konfai.metric.measure import impact
-
-    asked: list[object] = []
-
-    class NoSuchRevision(errors.RevisionNotFoundError):
-        def __init__(self) -> None:  # the Hub's error wants a response; the class is what is caught
-            Exception.__init__(self, "no such revision")
-
-    def download(repo_id: str, filename: str, repo_type: str, revision: object) -> str:
-        asked.append(revision)
-        if revision is not None and not tagged:
-            raise NoSuchRevision()
-        return f"/cache/models--x/snapshots/abc123/{filename}"
-
-    monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: download)
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: version)
-
-    assert impact._download_model("IMPACT", "VBoussot/x", "M.pt") == (
-        "/cache/models--x/snapshots/abc123/M.pt",
-        "VBoussot/x@abc123:M.pt",
-    )
-    assert asked == revisions
-    assert said in capsys.readouterr().out

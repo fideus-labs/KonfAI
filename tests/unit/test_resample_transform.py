@@ -36,6 +36,7 @@ from konfai.data.transform import LocalityKind, RegionContext, Resample
 from konfai.data.transform.resample import _optional_image_filler, _SitkInput
 from konfai.utils.dataset import DISPLACEMENT_FIELD_ATTRIBUTE, Attribute
 from konfai.utils.errors import TransformError
+from oracle_support import affine_map, euler_map
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -85,22 +86,6 @@ class _StoredTransform:
         return self.transform
 
 
-def _euler(image):
-    transform = sitk.Euler3DTransform()
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetRotation(0.11, -0.2, 0.31)
-    transform.SetTranslation((3.0, -2.0, 1.0))
-    return transform
-
-
-def _affine(image):
-    transform = sitk.AffineTransform(3)
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetMatrix(np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.07], [0.02, 0.0, 1.2]]).ravel())
-    transform.SetTranslation((4.0, -3.0, 2.0))
-    return transform
-
-
 def _bspline(image, amplitude: float = 7.0):
     transform = sitk.BSplineTransformInitializer(image, [5] * image.GetDimension(), 3)
     size = np.asarray(transform.GetParameters()).size
@@ -116,8 +101,8 @@ def _field(image, amplitude: float = 7.0):
 
 def _families(image) -> list[tuple[str, "sitk.Transform"]]:
     return [
-        ("euler", _euler(image)),
-        ("affine", _affine(image)),
+        ("euler", euler_map(image)),
+        ("affine", affine_map(image)),
         ("bspline", _bspline(image)),
         ("field", _field(image)),
     ]
@@ -145,7 +130,7 @@ def _golden_resamples() -> dict[str, np.ndarray]:
     image = _image(oblique=True)
     attribute = _attribute(image)
     resampled = {}
-    for map_name, transform in (("euler", _euler(image)), ("affine", _affine(image))):
+    for map_name, transform in (("euler", euler_map(image)), ("affine", affine_map(image))):
         for dtype_name, volume, interpolation in (
             ("float32", _phantom(), "linear"),
             ("uint16", _label_map(), "nearest"),
@@ -416,7 +401,7 @@ def test_an_oblique_map_does_not_bound_and_the_numbers_say_so():
     # the finer the decomposition. This is the measurement a cost model exists to report, and the
     # reason streaming this map is not automatically worth it.
     image = _image(oblique=True)
-    stage = _stage(image, _euler(image))
+    stage = _stage(image, euler_map(image))
     attribute = _attribute(image)
     coarse = sum(_slab_reads(stage, attribute, SIZE[0])) / np.prod(SIZE)
     fine = sum(_slab_reads(stage, attribute, 4)) / np.prod(SIZE)
@@ -434,7 +419,7 @@ class TestLocality:
     def test_a_case_without_geometry_falls_back_and_says_why(self):
         image = _image()
         stage = Resample(transforms={"reg": False})
-        stage.set_datasets([_StoredTransform("reg", _euler(image))])
+        stage.set_datasets([_StoredTransform("reg", euler_map(image))])
         stage.transform_shape("", CASE, list(SIZE), Attribute())  # no Origin/Spacing/Direction
         locality = stage.patch_locality(Attribute())  # judged on the header handed over
         assert locality.kind is LocalityKind.WHOLE_VOLUME
@@ -448,7 +433,7 @@ class TestLocality:
         """
         image = _image()
         stage = Resample(transforms={"absent": False})
-        stage.set_datasets([_StoredTransform("reg", _euler(image))])
+        stage.set_datasets([_StoredTransform("reg", euler_map(image))])
         with pytest.raises(TransformError, match="absent"):
             stage.transform_shape("", CASE, list(SIZE), _attribute(image))
 
@@ -479,7 +464,7 @@ class TestLocality:
 
     def test_inverting_a_rigid_map_is_exact_and_still_streams(self):
         image = _image()
-        transform = _euler(image)
+        transform = euler_map(image)
         stage = Resample(transforms={"reg": True})
         stage.set_datasets([_StoredTransform("reg", transform)])
         stage.transform_shape("", CASE, list(SIZE), _attribute(image))
@@ -496,9 +481,9 @@ class TestSampling:
         image = sitk.GetImageFromArray(labels)
         image.SetSpacing((0.8, 1.2, 1.5))
         image.SetOrigin((10.0, -5.0, 2.0))
-        stage = _stage(image, _euler(image))
+        stage = _stage(image, euler_map(image))
         got = stage(CASE, torch.from_numpy(labels).unsqueeze(0), _attribute(image)).squeeze(0).numpy()
-        want = sitk.GetArrayFromImage(sitk.Resample(image, image, _euler(image), sitk.sitkNearestNeighbor, 0.0))
+        want = sitk.GetArrayFromImage(sitk.Resample(image, image, euler_map(image), sitk.sitkNearestNeighbor, 0.0))
         np.testing.assert_array_equal(got, want)
         assert set(np.unique(got)) <= set(np.unique(labels))
 
@@ -839,7 +824,7 @@ def test_the_slabbed_walk_lands_each_slab_in_the_one_output(monkeypatch: pytest.
     attribute = _attribute(image)
     volume = torch.from_numpy(sitk.GetArrayFromImage(image)).unsqueeze(0)
     # Cubic: the host resampler declines it, so the walk serves the region on the CPU too.
-    stage = _stage(image, _euler(image), interpolation="cubic")
+    stage = _stage(image, euler_map(image), interpolation="cubic")
     whole = stage(CASE, volume, Attribute(attribute))
     monkeypatch.setattr(transform_module, "walk_rows", lambda *args, **kwargs: 5)
     joins: list[int] = []
@@ -904,7 +889,7 @@ def test_a_diagonal_stored_map_resamples_separably_within_the_routes_it_replaces
                         assert int((apart > 0).sum()) <= apart.numel() // 200, f"{label}/{name}: the seam is not a seam"
                     else:
                         assert float(apart.max()) <= band * span, f"{label}/{name}: {float(apart.max()):.3g}"
-    rotated = _stage(image, _euler(image))
+    rotated = _stage(image, euler_map(image))
     assert rotated.slab_height_sensitive(CASE) is True
 
 
@@ -965,7 +950,7 @@ class TestTheHostRouteReusesItsInputImage:
         image = _image()
         attribute = _attribute(image)
         volume = torch.from_numpy(sitk.GetArrayFromImage(image)).unsqueeze(0)
-        stage = _stage(image, _euler(image))  # never separable: the host route runs ITK
+        stage = _stage(image, euler_map(image))  # never separable: the host route runs ITK
         target = (slice(0, 4), slice(0, SIZE[1]), slice(0, SIZE[2]))
         source = tuple(stage.stream_region_source(CASE, target, list(SIZE), Attribute(attribute)))
         context = RegionContext(source, target, tuple(SIZE))

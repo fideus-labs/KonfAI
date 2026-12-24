@@ -31,7 +31,7 @@ from konfai.data.patching import ModelPatch
 from konfai.network.network.loaders import LRSchedulersLoader, OptimizerLoader, TargetCriterionsLoader
 from konfai.network.network.network import MinimalModel, Network
 from konfai.utils.clock import SweepClock
-from konfai.utils.config import apply_config, config
+from konfai.utils.config import apply_config, beside, config
 from konfai.utils.errors import ConfigError
 from konfai.utils.pretrained import PretrainedFrom
 from konfai.utils.utils import closest, get_module, module_attribute
@@ -65,7 +65,7 @@ class ModelLoader:
             for module in model.modules():
                 if isinstance(module, Network):
                     module.allow_head_resize = True
-        # Consumed by Network.load: a fresh (checkpoint-less) TRAIN load seeds the initialised graph
+        # Consumed by Network.load: a fresh (checkpoint-less) TRAIN load seeds the initialized graph
         # from the reference; a checkpoint's own weights always win over it.
         model.pretrained_source = self.pretrained_from
         for path in self.graphs:  # a path that names no module is refused before anything runs
@@ -101,7 +101,7 @@ class ModelLoader:
             path = Path(raw_path)
             config_file = os.environ.get("KONFAI_config_file")
             if not path.is_absolute() and config_file:
-                path = Path(config_file).resolve().parent / path
+                path = beside(config_file, raw_path) / path
         return path.resolve()
 
     def block_name(self) -> str:

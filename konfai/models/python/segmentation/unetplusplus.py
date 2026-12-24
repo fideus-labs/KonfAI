@@ -39,7 +39,7 @@ residual stages of ``torchvision`` ``BasicBlock``\\ s (``ResNetBasicBlock``) wit
 (64ch, 1/2) and the four stage outputs (64/128/256/512ch at 1/4..1/32).
 
 **Decoder** (``smp``'s ``UnetPlusPlusDecoder``): the UNet++ dense grid. Decoder node ``x_{d}_{l}`` fuses
-the nearest-neighbour upsample of its shallower-column predecessor with every same-resolution dense node
+the nearest-neighbor upsample of its shallower-column predecessor with every same-resolution dense node
 already built and the matching encoder skip, then runs a ``DecoderBlock`` =
 ``Conv(3x3) -> BatchNorm -> ReLU`` twice. The channel arithmetic replicates smp exactly
 (``in_channels``/``skip_channels``/``out_channels`` from ``decoder_channels`` and the reversed encoder
@@ -69,10 +69,12 @@ _STEM_CHANNELS = 64
 class UNetPlusPlus(network.Network):
     """``smp.UnetPlusPlus`` (ResNet-18/34 encoder + UNet++ decoder) as a pure KonfAI model.
 
-    ``load`` never re-initialises: an smp checkpoint is transferred in through the execution-order
+    ``load`` never re-initializes: an smp checkpoint is transferred in through the execution-order
     bridge, and the trainer's ``load(init=True)`` would silently destroy those weights with
     ``init_type`` noise. Checkpoint loading is unaffected.
     """
+
+    owns_initialisation = True  # an smp checkpoint is transferred in
 
     def __init__(
         self,
@@ -264,21 +266,11 @@ class UNetPlusPlus(network.Network):
                 out_branch=[-1],
             )
 
-    def load(
-        self,
-        state_dict: dict,
-        init: bool = True,
-        ema: bool = False,
-        override_lr: float | None = None,
-    ) -> None:
-        del init  # an smp checkpoint is transferred in; never re-initialise loaded weights
-        super().load(state_dict, init=False, ema=ema, override_lr=override_lr)
-
 
 def _decoder_block_config() -> blocks.BlockConfig:
     """One smp ``Conv2dReLU``: Conv(3x3, bias=False) -> BatchNorm -> ReLU.
 
-    The kernel/stride/padding are dimension-agnostic; ``ConvBlock`` materialises this config into
+    The kernel/stride/padding are dimension-agnostic; ``ConvBlock`` materializes this config into
     ``dim``-d layers.
     """
     return blocks.BlockConfig(

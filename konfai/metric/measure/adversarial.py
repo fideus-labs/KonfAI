@@ -21,7 +21,6 @@
 import copy
 import os
 
-import numpy as np
 import torch
 
 from konfai.metric.measure.base import Criterion
@@ -59,12 +58,7 @@ class Gram(Criterion):
         self.loss = torch.nn.L1Loss(reduction="sum")
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
-        target = targets[0]
-        if len(output.shape) > 3:
-            output = output.view(output.shape[0], output.shape[1], int(np.prod(output.shape[2:])))
-        if len(target.shape) > 3:
-            target = target.view(target.shape[0], target.shape[1], int(np.prod(target.shape[2:])))
-        return self.loss(Gram.compute_gram(output), Gram.compute_gram(target))
+        return self.loss(Gram.compute_gram(output.flatten(2)), Gram.compute_gram(targets[0].flatten(2)))
 
 
 class PerceptualLoss(Criterion):
@@ -126,46 +120,26 @@ class PerceptualLoss(Criterion):
 
     def _compute(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
         loss = torch.zeros((1), requires_grad=True).to(output.device, non_blocking=False).type(torch.float32)
-        output_preprocessing = self.preprocessing(output)
-        targets_preprocessing = [self.preprocessing(target) for target in targets]
-        for zipped_output in zip([output_preprocessing], *[[target] for target in targets_preprocessing], strict=False):
-            output = zipped_output[0]
-            targets = zipped_output[1:]
-
-            for zipped_layers in list(
-                zip(
-                    self.models[output.device.index].get_layers([output], list(self.modules_loss)),
-                    *[
-                        self.models[output.device.index].get_layers([target], list(self.modules_loss))
-                        for target in targets
-                    ],
-                    strict=False,
-                )
-            ):
-                output_layer = zipped_layers[0][1].view(
-                    zipped_layers[0][1].shape[0],
-                    zipped_layers[0][1].shape[1],
-                    int(np.prod(zipped_layers[0][1].shape[2:])),
-                )
-                # Apply every configured loss to every target layer. Zipping the losses against the
-                # targets instead drops losses whenever there are fewer targets than losses: the
-                # default {Gram, L1Loss} on a single reference would silently use only Gram.
-                for target_entry in zipped_layers[1:]:
-                    target_layer = target_entry[1].view(
-                        target_entry[1].shape[0],
-                        target_entry[1].shape[1],
-                        int(np.prod(target_entry[1].shape[2:])),
+        images = [self.preprocessing(image) for image in (output, *targets)]
+        model = self.models[images[0].device.index]
+        walks = [model.get_layers([image], list(self.modules_loss)) for image in images]
+        # Every layer is read before the first loss: an in-place activation after a layer changes its output.
+        for (name, output_layer, *_), *target_entries in list(zip(*walks, strict=False)):
+            output_layer = output_layer.view(*output_layer.shape[:2], -1)
+            # Apply every configured loss to every target layer. Zipping the losses against the
+            # targets instead drops losses whenever there are fewer targets than losses: the
+            # default {Gram, L1Loss} on a single reference would silently use only Gram.
+            for _, target_layer, *_ in target_entries:
+                target_layer = target_layer.view(*target_layer.shape[:2], -1)
+                for loss_function, loss_value in self.modules_loss[name].items():
+                    loss = (
+                        loss
+                        + loss_value * loss_function(output_layer.float(), target_layer.float()) / output_layer.shape[0]
                     )
-                    for loss_function, loss_value in self.modules_loss[zipped_layers[0][0]].items():
-                        loss = (
-                            loss
-                            + loss_value
-                            * loss_function(output_layer.float(), target_layer.float())
-                            / output_layer.shape[0]
-                        )
         return loss
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
+        self._require_target(targets)
         index = output.device.index
         if index not in self.models:
             # `place_graph` resets its GPU-index counter per call, so the perceptual model is

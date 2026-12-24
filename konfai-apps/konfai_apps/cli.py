@@ -21,10 +21,10 @@ from __future__ import annotations
 
 import argparse
 import functools
-import importlib.metadata
 import inspect
 import json
 import os
+import re
 import shutil
 import sys
 import textwrap
@@ -34,22 +34,29 @@ from pathlib import Path
 from typing import Any
 
 from konfai import RemoteServer
-from konfai.utils import uri
+from konfai.utils import _refuse_underscored_options, uri
+from konfai.utils.config import _load_tree
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV
 from konfai.utils.errors import EXIT_OUT_OF_MEMORY, KonfAIError
 from konfai.utils.utils import env_flag
 
 from .app_repository import (
+    AppRepositoryInfo,
     AppRepositoryInfoFromRemoteServer,
     LocalAppRepository,
     LocalAppRepositoryFromHF,
+    _as_written,
+    _cached_apps,
+    _override_keys,
+    _override_value,
     did_you_mean,
     get_app_repository_info,
-    get_available_apps_on_hf_repo,
+    hf_listing,
+    inputs_taken,
     run_overrides,
 )
 from .errors import AppRepositoryError
-from .options import add_device, add_run_options, add_tmp_dir, local_path
+from .options import add_device, add_remote_arguments, add_run_options, add_tmp_dir, installed_version, local_path
 from .presets import split_preset
 
 #: Where a designed refusal also writes its message, and the cases it set aside among the ``total`` given (a
@@ -85,11 +92,39 @@ def _exit_on_refusal() -> Iterator[None]:
         sys.exit(EXIT_OUT_OF_MEMORY)
 
 
-def _package_version() -> str:
-    try:
-        return importlib.metadata.version("konfai-apps")
-    except importlib.metadata.PackageNotFoundError:
-        return "0+local"
+def _add_config_file(parser: argparse.ArgumentParser, workflow: str, help: str) -> None:
+    """Add ``--prediction-file``, ``--evaluation-file`` or ``--uncertainty-file``."""
+    parser.add_argument(f"--{workflow}-file", default=f"{workflow.capitalize()}.yml", help=help)
+
+
+def _add_members(parser: argparse.ArgumentParser) -> None:
+    """Add what makes a run an ensemble: the checkpoints and the test-time augmentations."""
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--ensemble", type=int, default=0, help="Number of models in the ensemble (auto-select).")
+    group.add_argument(
+        "--ensemble-models",
+        nargs="+",
+        default=[],
+        help="Explicit list of model identifiers/paths to use.",
+    )
+    _add_copies(parser)
+
+
+def _add_copies(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--tta", type=int, default=0, help="Number of Test-Time Augmentations.")
+    parser.add_argument(
+        "--mc", type=int, default=0, help="Monte Carlo dropout: not implemented, any value but 0 is refused."
+    )
+
+
+def add_member_counts(parser: argparse.ArgumentParser) -> None:
+    """The inference knobs of an app that counts its members (``build_app_cli``); ``member_counts`` reads them back."""
+    parser.add_argument("--ensemble", type=int, default=0, help="Size of model ensemble.")
+    _add_copies(parser)
+
+
+def member_counts(args: argparse.Namespace) -> dict[str, Any]:
+    return {"ensemble": args.ensemble, "ensemble_models": [], "tta": args.tta, "mc": args.mc}
 
 
 def add_common_konfai_apps(parser: argparse.ArgumentParser, with_uncertainty: bool = True) -> dict[str, Any]:
@@ -214,7 +249,6 @@ def _add_patch_overrides(parser: argparse.ArgumentParser) -> None:
     """
     parser.add_argument(
         "--patch-size",
-        "--patch_size",
         dest="patch_size",
         type=int,
         nargs="+",
@@ -223,7 +257,6 @@ def _add_patch_overrides(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--max-voxels",
-        "--max_voxels",
         dest="max_voxels",
         type=int,
         default=None,
@@ -232,7 +265,6 @@ def _add_patch_overrides(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--batch-size",
-        "--batch_size",
         dest="batch_size",
         type=int,
         default=None,
@@ -273,21 +305,25 @@ def app_file(repo: str, name: str, filename: str) -> Path:
     return LocalAppRepositoryFromHF.download(repo, f"{name}/{filename}", False)
 
 
-def app_names(repo: str, force_update: bool = False) -> list[str]:
-    """The apps of ``repo``, sorted: its folders holding an ``app.json``."""
+def _listing(repo: str, force_update: bool = False) -> tuple[list[str], Path]:
+    """The apps of ``repo``, sorted (its folders holding an ``app.json``), and the folder they are listed from."""
     root = Path(repo).expanduser()
     if root.is_dir():
-        return sorted(folder.name for folder in root.iterdir() if (folder / "app.json").is_file())
-    return get_available_apps_on_hf_repo(repo, force_update)
+        return _cached_apps(root), root
+    return hf_listing(repo, force_update)
+
+
+def app_names(repo: str, force_update: bool = False) -> list[str]:
+    """The apps of ``repo``, sorted: its folders holding an ``app.json``."""
+    return _listing(repo, force_update)[0]
 
 
 def list_apps(repo: str, task: str | None = None) -> list[tuple[str, dict]]:
     """Each app of ``repo`` with its ``app.json``, by name; with ``task``, those declaring another task left out (one
     declaring none is kept)."""
-    apps = [
-        (name, json.loads(app_file(repo, name, "app.json").read_text(encoding="utf-8"))) for name in app_names(repo)
-    ]
-    return [(name, manifest) for name, manifest in apps if task is None or manifest.get("task", task) == task]
+    names, folder = _listing(repo)
+    apps = [(name, json.loads((folder / name / "app.json").read_text(encoding="utf-8"))) for name in names]
+    return [(name, manifest) for name, manifest in apps if task is None or (manifest.get("task") or task) == task]
 
 
 #: infer's options of a run, as its parsers name them
@@ -334,7 +370,7 @@ def _serve_session(app: str, gpu: list[int], remote: RemoteServer | None, run: M
     config = options.get("prediction_file") or "Prediction.yml"
     overrides = options.get("config_overrides")
     options["config_overrides"] = _with_run_options(
-        app, None, config, overrides, run.get("output_format"), run.get("seed")
+        app, None, config, overrides, run.get("output_format"), run.get("seed"), bool(run.get("force_update"))
     )
     serve(app, gpu, remote, output=run["output"], **options)
 
@@ -346,12 +382,14 @@ def _with_run_options(
     overrides: list[str] | None,
     output_format: list[str] | None,
     seed: int | None,
+    force_update: bool = False,
 ) -> list[str] | None:
     """The run's ``--set``, then those its ``--output-format`` and ``--seed`` stand for: last, so they win. They are
-    read off the app's config ``config_name`` as it ships (a server's app, from the server)."""
+    read off the app's config ``config_name`` as it ships (a server's app, from the server; refreshed first with
+    ``force_update``, as the run will be)."""
     if not output_format and seed is None:
         return overrides
-    _, config = _shipped_config(app, remote, config_name)
+    _, config = _shipped_config(app, remote, config_name, force_update)
     if config is None:
         raise AppRepositoryError(
             f"App '{split_preset(app)[0]}' has no {config_name}: --output-format and --seed have nothing to set."
@@ -359,20 +397,31 @@ def _with_run_options(
     return [*(overrides or []), *run_overrides(config, output_format, seed)]
 
 
-def _shipped_config(app: str, remote: RemoteServer | None, config_name: str) -> tuple[Any, Any]:
-    """The app's repository (a server's app, from the server) and its config ``config_name`` as it ships, parsed; None
-    without one."""
-    from ruamel.yaml import YAML
-
+def _app_info(app: str, remote: RemoteServer | None, force_update: bool) -> AppRepositoryInfo:
+    """The app's repository, without its preset (a server's app, from the server)."""
     base = split_preset(app)[0]
-    info = AppRepositoryInfoFromRemoteServer(remote, base) if remote else get_app_repository_info(base, False)
-    files = {path.name: path for path in info.download_config_file()}
-    config = YAML(typ="safe").load(files[config_name].read_text(encoding="utf-8")) if config_name in files else None
-    return info, config
+    return AppRepositoryInfoFromRemoteServer(remote, base) if remote else get_app_repository_info(base, force_update)
+
+
+def _shipped_config(
+    app: str, remote: RemoteServer | None, config_name: str, force_update: bool = False
+) -> tuple[Any, Any]:
+    """The app's repository (:func:`_app_info`) and its config ``config_name`` as it ships, parsed; None without one."""
+    info = _app_info(app, remote, force_update)
+    if isinstance(info, LocalAppRepository):
+        path = info.app_file(config_name)
+    else:  # the file of that path, else of that name, as a local app resolves it
+        named = [path for path in info.download_config_file() if path.name == Path(config_name).name]
+        path = max(named, key=lambda path: path.as_posix().endswith(f"/{config_name}"), default=None)
+    return info, _load_tree(path) if path is not None else None  # as the run reads it, its includes in place
 
 
 def _combine_of(
-    references: list[str], remote: RemoteServer | None, config_name: str, overrides: list[str] | None
+    references: list[str],
+    remote: RemoteServer | None,
+    config_name: str,
+    overrides: list[str] | None,
+    force_update: bool = False,
 ) -> str:
     """The operator an ensemble of ``references`` reduces its members with: the one their runs combine their
     checkpoints with, ``Predictor.combine`` as the config ships, then as the reference's preset and the run's ``--set``
@@ -381,13 +430,16 @@ def _combine_of(
 
     operators = {}
     for reference in references:
-        info, config = _shipped_config(reference, remote, config_name)
+        info, config = _shipped_config(reference, remote, config_name, force_update)
         declared = ((config or {}).get("Predictor") or {}).get("combine")
         preset = info.get_presets().get(split_preset(reference)[1])
         for override in [*(preset.overrides if preset else ()), *(overrides or [])]:
-            key, sep, value = override.partition("=")
-            if sep and [part for part in key.strip().split(".") if part] == ["Predictor", "combine"]:
-                declared = value.strip()
+            try:  # resolved as the run resolves it: a name app.json's parameters give the path, too
+                _, value, keys = _override_keys(override, config, getattr(info, "_parameters", {}))
+            except AppRepositoryError:
+                continue  # not one this config can bind: the run itself refuses it
+            if keys == ["Predictor", "combine"]:
+                declared = _override_value(override, value)  # read as the run reads it: 'Median' is Median
         declared = str(declared or "Mean")
         operators[reference] = "Mean" if declared == "Concat" else declared
     if len(set(operators.values())) > 1:
@@ -436,6 +488,14 @@ def _split_app(app: str) -> tuple[str, str]:
     return repo, name if preset is None else f"{name}#{preset}"
 
 
+def _resolves(reference: str) -> bool:
+    try:
+        get_app_repository_info(reference, False)
+    except AppRepositoryError:
+        return False
+    return True
+
+
 def describe_app(repo: str, name: str) -> dict[str, Any]:
     """What app ``name`` of ``repo`` runs, read from its own files before it runs (a warm cache answers offline): its
     ``app.json`` (``manifest``), the model ``classpath``, the ``--set`` ``parameters`` (``get_parameters``), the
@@ -443,37 +503,48 @@ def describe_app(repo: str, name: str) -> dict[str, Any]:
     ``filename``) with their size in bytes once cached, else None (``models``), and the ``requirements`` installed on
     first use."""
     from huggingface_hub import try_to_load_from_cache
-    from ruamel.yaml import YAML
 
-    base = split_preset(name)[0]
+    # The reference decides: a local app folder whose own name holds '#' (Demo#v1.2) names no preset.
+    base = name if split_preset(app_id(repo, name))[1] is None else name.rpartition("#")[0]
     try:
         info = get_app_repository_info(app_id(repo, name), False)
     except AppRepositoryError:
         names = app_names(repo)  # only now: a warm cache resolves one app offline, not the listing
-        if base in names:
-            raise
+        if base in names or (base != name and _resolves(app_id(repo, base))):
+            raise  # the app is there (a legacy one the listing leaves out): the refusal is its preset's
         raise AppRepositoryError(
             f"No app '{base}' in {repo}.{did_you_mean(base, names, 3)}", f"Its apps: {', '.join(names)}."
         ) from None
     if not isinstance(info, LocalAppRepository):
         raise AppRepositoryError(f"'{name}' is not a local or Hugging Face app.")
-    files = {path.name: path for path in info.download_config_file()}
-    config = YAML(typ="safe").load(files["Prediction.yml"].read_text(encoding="utf-8"))
+    # The app's own files, resolved as its run resolves them.
+    files = {name: info.app_file(name) for name in ("Prediction.yml", "requirements.txt")}
+
+    def file(name: str) -> Path:
+        path = files[name]
+        if path is None:
+            raise AppRepositoryError(f"App '{base}' has no {name}.")
+        return path
+
+    config = _load_tree(file("Prediction.yml"))  # as the run reads it, its included blocks in place
     parameters = info.get_parameters()
-    manifest = json.loads(files["app.json"].read_text(encoding="utf-8"))
+    manifest = info._manifest
     models: dict[str, int | None] = {}
     for model in manifest.get("model_files", []):
         cached = try_to_load_from_cache(model["repo_id"], model["filename"], revision=model.get("revision"))
         models[f"{model['repo_id']}:{model['filename']}"] = (
             Path(cached).stat().st_size if isinstance(cached, str) else None
         )
-    lines = files["requirements.txt"].read_text(encoding="utf-8").splitlines() if "requirements.txt" in files else []
+    requirements = files["requirements.txt"]
+    lines = requirements.read_text(encoding="utf-8").splitlines() if requirements is not None else []
     chosen = info.get_preset()
     return {
         "manifest": manifest,
         "preset": chosen.name if chosen else None,
         "presets": {preset.name: preset.to_json() for preset in info.get_presets().values()},
-        "classpath": config["Predictor"]["Model"]["classpath"],
+        "classpath": _as_written(  # the model the preset leaves, beside the parameters it leaves
+            config, list(chosen.overrides) if chosen else [], ["Predictor", "Model", "classpath"], info._parameters
+        )["Predictor"]["Model"]["classpath"],
         "parameters": parameters,
         "models": models,
         "requirements": [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")],
@@ -485,18 +556,27 @@ def _megabytes(size: int) -> str:
     return f"{size / 1e6:.2g} MB" if size < 1e7 else f"{size / 1e6:.0f} MB"
 
 
+#: A C0 or C1 control character but the tab and the newline: in a terminal, ESC starts an escape sequence.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _say(text: str = "", end: str = "\n") -> None:
+    """Print ``text`` an app's files wrote: a control character in it is printed escaped, not sent to the terminal."""
+    print(_CONTROL.sub(lambda control: repr(control.group())[1:-1], text), end=end)
+
+
 def print_apps(prog: str, apps: list[tuple[str, dict]]) -> None:
     """``list``: each app's name and display name, its short description wrapped under them."""
     width = max((len(name) for name, _ in apps), default=0)
     columns = max(shutil.get_terminal_size().columns - width - 2, 40)
     for name, manifest in apps:
-        print(f"{name:<{width}}  {manifest.get('display_name', '')}".rstrip())
+        _say(f"{name:<{width}}  {manifest.get('display_name', '')}".rstrip())
         for line in textwrap.wrap(manifest.get("short_description", ""), columns):
-            print(f"{'':<{width}}  {line}")
+            _say(f"{'':<{width}}  {line}")
         if manifest.get("presets"):
             for line in textwrap.wrap(f"#{', #'.join(manifest['presets'])}", columns):
-                print(f"{'':<{width}}  {line}")
-    print(f"\n'{prog} show NAME' says what an app runs, what it needs and what --set tunes; NAME#PRESET runs a preset.")
+                _say(f"{'':<{width}}  {line}")
+    _say(f"\n'{prog} show NAME' says what an app runs, what it needs and what --set tunes; NAME#PRESET runs a preset.")
 
 
 #: The ``app.json`` keys ``show`` prints in its header or leaves to a UI; the others are printed as they are.
@@ -516,10 +596,10 @@ def print_app(name: str, described: dict[str, Any]) -> None:
     """``show NAME``: what the app does, runs and needs, its other ``app.json`` fields, and its --set parameters."""
     manifest = described["manifest"]
     fill = functools.partial(textwrap.fill, width=shutil.get_terminal_size().columns, break_on_hyphens=False)
-    print(f"{name}: {manifest.get('display_name', '')}\n")
-    print(fill(manifest.get("description") or manifest.get("short_description", "")), end="\n\n")
+    _say(f"{name}: {manifest.get('display_name', '')}\n")
+    _say(fill(manifest.get("description") or manifest.get("short_description", "")), end="\n\n")
     models = [
-        f"{ref} ({_megabytes(size)})" if size else f"{ref} (not cached yet: downloaded on the first run)"
+        f"{ref} ({_megabytes(size)})" if size is not None else f"{ref} (not cached yet: downloaded on the first run)"
         for ref, size in described["models"].items()
     ]
     rows = [
@@ -531,21 +611,21 @@ def print_app(name: str, described: dict[str, Any]) -> None:
     width = max(len(label) for label, _ in rows) + 1
     for label, value in rows:
         if value:
-            print(fill(value, initial_indent=f"  {label:<{width}}", subsequent_indent=" " * (width + 2)))
+            _say(fill(value, initial_indent=f"  {label:<{width}}", subsequent_indent=" " * (width + 2)))
 
     presets = described.get("presets") or {}
     if presets:
         base = name.partition("#")[0]
-        print(f"\nPresets: {base}#NAME, each a list of --set applied before the run's own.")
+        _say(f"\nPresets: {base}#NAME, each a list of --set applied before the run's own.")
         row = functools.partial(fill, subsequent_indent="      ")
         for preset_name, preset in presets.items():
             mark = "*" if preset_name == described.get("preset") else " "
-            print(row(f"{preset_name}  {preset['description']}".rstrip(), initial_indent=f" {mark}"))
+            _say(row(f"{preset_name}  {preset['description']}".rstrip(), initial_indent=f" {mark}"))
             if preset["set"]:
-                print(row(" ".join(f"--set {override}" for override in preset["set"]), initial_indent="      "))
+                _say(row(" ".join(f"--set {override}" for override in preset["set"]), initial_indent="      "))
 
     after = f", after preset '{described['preset']}'" if described.get("preset") else ""
-    print(f"\nParameters{after}: --set NAME=VALUE (repeatable), a nested one dotted (models.0.ref=...).")
+    _say(f"\nParameters{after}: --set NAME=VALUE (repeatable), a nested one dotted (models.0.ref=...).")
     parameters, described_already = described["parameters"], set()
 
     def rows_of(values: dict, constraints: dict, prefix: str) -> list[tuple[str, object, dict]]:
@@ -567,11 +647,11 @@ def print_app(name: str, described: dict[str, Any]) -> None:
             shown += f"  (one of {len(choices)})"
         elif "min" in constraint:
             shown += f"  ({constraint['min']} to {constraint['max']})"
-        print(fill(f"{path} = {shown}", initial_indent="  ", subsequent_indent="      "))
+        _say(fill(f"{path} = {shown}", initial_indent="  ", subsequent_indent="      "))
         description = constraint.get("description")
         if description and description not in described_already:
             described_already.add(description)
-            print(fill(description, initial_indent="      ", subsequent_indent="      "))
+            _say(fill(description, initial_indent="      ", subsequent_indent="      "))
 
 
 def build_app_cli(
@@ -626,39 +706,21 @@ def build_app_cli(
         add_run_options(run_p)
         if with_uncertainty:
             run_p.add_argument("-uncertainty", action="store_true", help="Also write the inference stack.")
-        run_p.add_argument(
-            "--prediction-file",
-            "--prediction_file",
-            dest="prediction_file",
-            default="Prediction.yml",
-            help="Prediction config filename inside the app.",
-        )
+        _add_config_file(run_p, "prediction", "Prediction config filename inside the app.")
 
         eval_p = subparsers.add_parser("eval", help="Evaluate the model against ground-truth labels.")
         select(eval_p)
         _add_app_io(eval_p)
         _add_gt(eval_p, required=False)
         _add_mask(eval_p)
-        eval_p.add_argument(
-            "--evaluation-file",
-            "--evaluation_file",
-            dest="evaluation_file",
-            default="Evaluation.yml",
-            help="Evaluation config filename inside the app.",
-        )
+        _add_config_file(eval_p, "evaluation", "Evaluation config filename inside the app.")
 
         if with_uncertainty:
             unc_p = subparsers.add_parser("uncertainty", help="Compute model uncertainty.")
             select(unc_p)
             _add_app_io(unc_p)
             _add_gt(unc_p, required=False)
-            unc_p.add_argument(
-                "--uncertainty-file",
-                "--uncertainty_file",
-                dest="uncertainty_file",
-                default="Uncertainty.yml",
-                help="Uncertainty config filename inside the app.",
-            )
+            _add_config_file(unc_p, "uncertainty", "Uncertainty config filename inside the app.")
 
         pipe_p = subparsers.add_parser(
             "pipeline", help=f"Run {infer_command}, then evaluation and uncertainty in a single command."
@@ -671,30 +733,13 @@ def build_app_cli(
         add_run_options(pipe_p)
         _add_gt(pipe_p, required=False)
         _add_mask(pipe_p)
-        pipe_p.add_argument(
-            "--prediction-file",
-            "--prediction_file",
-            dest="prediction_file",
-            default="Prediction.yml",
-            help="Prediction config filename inside the app.",
-        )
-        pipe_p.add_argument(
-            "--evaluation-file",
-            "--evaluation_file",
-            dest="evaluation_file",
-            default="Evaluation.yml",
-            help="Evaluation config filename inside the app.",
-        )
+        _add_config_file(pipe_p, "prediction", "Prediction config filename inside the app.")
+        _add_config_file(pipe_p, "evaluation", "Evaluation config filename inside the app.")
         if with_uncertainty:
-            pipe_p.add_argument(
-                "--uncertainty-file",
-                "--uncertainty_file",
-                dest="uncertainty_file",
-                default="Uncertainty.yml",
-                help="Uncertainty config filename inside the app.",
-            )
+            _add_config_file(pipe_p, "uncertainty", "Uncertainty config filename inside the app.")
             pipe_p.add_argument("-uncertainty", action="store_true", help="Also run the uncertainty workflow.")
 
+        _refuse_underscored_options(parser)
         args = parser.parse_args()
         if args.command == "list":
             print_apps(prog, list_apps(str(repo)))
@@ -712,7 +757,13 @@ def build_app_cli(
             return
         if args.command in (infer_command, "pipeline"):  # the commands that run the model
             config_overrides = _with_run_options(
-                resolve_app(args), None, args.prediction_file, args.config_overrides, args.output_format, args.seed
+                resolve_app(args),
+                None,
+                args.prediction_file,
+                args.config_overrides,
+                args.output_format,
+                args.seed,
+                args.force_update,
             )
         konfai_app = app_module.KonfAIApp(resolve_app(args), args.download, args.force_update)
 
@@ -843,28 +894,6 @@ def run_publish_cli(kwargs: dict[str, Any]) -> None:
         )
 
 
-def add_remote_arguments(parser: argparse.ArgumentParser) -> None:
-    """The options that send a command to a konfai-apps server (``remote_server`` reads them back)."""
-    parser.add_argument("--host", type=str, default=None, help="Server host")
-    parser.add_argument("--port", type=int, default=8000, help="Server port")
-    parser.add_argument(
-        "--token",
-        type=str,
-        default=os.environ.get("KONFAI_API_TOKEN"),
-        help="Bearer token (or use KONFAI_API_TOKEN env var)",
-    )
-    parser.add_argument("--https", action="store_true", help="Reach the server over HTTPS.")
-    parser.add_argument(
-        "--ca-cert",
-        "--ca_cert",
-        dest="ca_cert",
-        type=str,
-        default=None,
-        help="The certificate (PEM) the server's is checked against, for a server whose certificate no system "
-        "authority signed; implies --https. With --https alone, KONFAI_API_CA_CERT is that certificate.",
-    )
-
-
 def remote_server(arguments: dict[str, Any]) -> RemoteServer | None:
     """The server ``add_remote_arguments``'s options name, popped from ``arguments``; None without ``--host``."""
     host, port, token, https = (arguments.pop(key) for key in ("host", "port", "token", "https"))
@@ -896,60 +925,29 @@ def main_apps() -> None:
 
     infer_p = subparsers.add_parser("infer", help="Run inference using a KonfAI App.")
     add_common_args(infer_p, several=True, session=True)
-    group = infer_p.add_mutually_exclusive_group()
-    group.add_argument("--ensemble", type=int, default=0, help="Number of models in the ensemble (auto-select).")
-    group.add_argument(
-        "--ensemble-models",
-        "--ensemble_models",
-        nargs="+",
-        default=[],
-        help="Explicit list of model identifiers/paths to use.",
-    )
-    infer_p.add_argument("--tta", type=int, default=0, help="Number of Test-Time Augmentations")
-    infer_p.add_argument(
-        "--mc", type=int, default=0, help="Monte Carlo dropout: not implemented, any value but 0 is refused."
-    )
+    _add_members(infer_p)
     _add_patch_overrides(infer_p)
     _add_config_overrides(infer_p)
     add_run_options(infer_p)
     infer_p.add_argument("-uncertainty", action="store_true", help="If enabled, inference write the inference stack")
     infer_p.add_argument(
         "--dense-transforms",
-        "--dense_transforms",
         action="store_true",
         help="Write a registration's transform as its field, never a native form (an affine, a B-spline): the "
         "caller averages or composes it. A remote server is asked so through the request.",
     )
-    infer_p.add_argument(
-        "--prediction-file",
-        "--prediction_file",
-        type=str,
-        default="Prediction.yml",
-        help="Optional prediction config filename",
-    )
+    _add_config_file(infer_p, "prediction", "Optional prediction config filename")
 
     eval_p = subparsers.add_parser("eval", help="Evaluate a KonfAI App using ground-truth labels.")
     add_common_args(eval_p)
     _add_gt(eval_p, required=False)
     _add_mask(eval_p)
-    eval_p.add_argument(
-        "--evaluation-file",
-        "--evaluation_file",
-        type=str,
-        default="Evaluation.yml",
-        help="Optional evaluation config filename",
-    )
+    _add_config_file(eval_p, "evaluation", "Optional evaluation config filename")
 
     unc_p = subparsers.add_parser("uncertainty", help="Compute model uncertainty for a KonfAI App.")
     add_common_args(unc_p)
     _add_gt(unc_p, required=False)
-    unc_p.add_argument(
-        "--uncertainty-file",
-        "--uncertainty_file",
-        type=str,
-        default="Uncertainty.yml",
-        help="Optional uncertainty config filename",
-    )
+    _add_config_file(unc_p, "uncertainty", "Optional uncertainty config filename")
 
     inspect_p = subparsers.add_parser(
         "inspect",
@@ -970,9 +968,7 @@ def main_apps() -> None:
         "with --base-url), mock (a heuristic, no model). Default: scout.",
     )
     inspect_p.add_argument("--model", default=None, help="The provider's model, when not its default.")
-    inspect_p.add_argument(
-        "--base-url", "--base_url", default=None, help="An OpenAI-compatible server (provider openai)."
-    )
+    inspect_p.add_argument("--base-url", default=None, help="An OpenAI-compatible server (provider openai).")
     inspect_p.add_argument(
         "--depth",
         choices=["quick", "standard", "deep"],
@@ -987,7 +983,6 @@ def main_apps() -> None:
     )
     inspect_p.add_argument(
         "--allow-cloud-images",
-        "--allow_cloud_images",
         action="store_true",
         help="Authorise sending views of the case to a cloud model.",
     )
@@ -996,45 +991,15 @@ def main_apps() -> None:
         "pipeline", help="Run inference and optionally evaluation and uncertainty in a single command."
     )
     add_common_args(pipe_p)
-    group = pipe_p.add_mutually_exclusive_group()
-    group.add_argument("--ensemble", type=int, default=0, help="Number of models in the ensemble (auto-select).")
-    group.add_argument(
-        "--ensemble-models",
-        "--ensemble_models",
-        nargs="+",
-        default=[],
-        help="Explicit list of model identifiers/paths to use.",
-    )
-    pipe_p.add_argument("--tta", type=int, default=0, help="Number of Test-Time Augmentations.")
-    pipe_p.add_argument(
-        "--mc", type=int, default=0, help="Monte Carlo dropout: not implemented, any value but 0 is refused."
-    )
+    _add_members(pipe_p)
     _add_patch_overrides(pipe_p)
     _add_config_overrides(pipe_p)
     add_run_options(pipe_p)
-    pipe_p.add_argument(
-        "--prediction-file",
-        "--prediction_file",
-        type=str,
-        default="Prediction.yml",
-        help="Optional prediction config filename",
-    )
+    _add_config_file(pipe_p, "prediction", "Optional prediction config filename")
     _add_gt(pipe_p, required=False)
     _add_mask(pipe_p)
-    pipe_p.add_argument(
-        "--evaluation-file",
-        "--evaluation_file",
-        type=str,
-        default="Evaluation.yml",
-        help="Optional evaluation config filename",
-    )
-    pipe_p.add_argument(
-        "--uncertainty-file",
-        "--uncertainty_file",
-        type=str,
-        default="Uncertainty.yml",
-        help="Optional uncertainty config filename",
-    )
+    _add_config_file(pipe_p, "evaluation", "Optional evaluation config filename")
+    _add_config_file(pipe_p, "uncertainty", "Optional uncertainty config filename")
     pipe_p.add_argument("-uncertainty", action="store_true", help="Run uncertainty workflow.")
     pipe_p.add_argument(
         "--inspect",
@@ -1045,7 +1010,6 @@ def main_apps() -> None:
     )
     pipe_p.add_argument(
         "--allow-cloud-images",
-        "--allow_cloud_images",
         action="store_true",
         help="Authorise sending views of the cases to the cloud model --inspect names.",
     )
@@ -1063,7 +1027,6 @@ def main_apps() -> None:
     ft_p.add_argument("--epochs", type=int, default=10, help="Number of fine-tuning epochs")
     ft_p.add_argument(
         "--it-validation",
-        "--it_validation",
         type=int,
         default=1000,
         help="Number of training iterations between validation runs.",
@@ -1071,7 +1034,6 @@ def main_apps() -> None:
     ft_p.add_argument(
         "--config",
         "--config-file",
-        "--config_file",
         dest="config_file",
         type=str,
         default="Config.yml",
@@ -1086,7 +1048,6 @@ def main_apps() -> None:
     )
     ft_p.add_argument(
         "--batch-size",
-        "--batch_size",
         dest="batch_size",
         type=int,
         default=None,
@@ -1138,13 +1099,13 @@ def main_apps() -> None:
         "--onnx",
         action="store_true",
         help="Also export the model's graph for KonfAI Edge: model.onnx + manifest.json, holding the first"
-        " checkpoint's weights (every checkpoint shares the graph).",
+        " checkpoint's weights (every checkpoint of the same shapes shares the graph).",
     )
     bundle_p.add_argument(
         "--patch-size", type=int, nargs="+", help="Override --onnx patch size (else read from config)."
     )
     bundle_p.add_argument("--in-channels", type=int, help="Override --onnx input channels (else read from config).")
-    bundle_p.add_argument("--output-module", help="Named head to export for --onnx (default: last graph output).")
+    bundle_p.add_argument("--output-module", help="Named head to export for --onnx (default: those the config writes).")
 
     publish_p = subparsers.add_parser(
         "publish", help="Upload a local app folder to a Hugging Face repository whose card declares KonfAI."
@@ -1204,7 +1165,6 @@ def main_apps() -> None:
     add_device(check_p, download=False, quiet=False)
     check_p.add_argument(
         "--no-fine-tune",
-        "--no_fine_tune",
         dest="fine_tune",
         action="store_false",
         help="Do not fine-tune the app for one epoch on the case.",
@@ -1258,13 +1218,13 @@ def main_apps() -> None:
     )
     download_p.add_argument(
         "--no-force-update",
-        "--no_force_update",
         action="store_true",
         help="Reuse cached files when present instead of refreshing them from the Hub.",
     )
 
-    parser.add_argument("--version", action="version", version=_package_version())
+    parser.add_argument("--version", action="version", version=installed_version("konfai-apps", "0+local"))
 
+    _refuse_underscored_options(parser)
     kwargs = vars(parser.parse_args())
 
     if kwargs.get("command") == "bundle":
@@ -1349,13 +1309,22 @@ def main_apps() -> None:
         config_name, overrides = kwargs.get("prediction_file") or "Prediction.yml", kwargs.pop("config_overrides")
         for key in ("app", "command"):
             kwargs.pop(key)
+        declared = {
+            reference: {
+                name: entry.required for name, entry in _app_info(reference, remote, force_update).get_inputs().items()
+            }
+            for reference in references
+        }
         infer_references(
             references,
             make_app,
             Path(kwargs.pop("output")),
-            _combine_of(references, remote, config_name, overrides),
+            _combine_of(references, remote, config_name, overrides, force_update),
             kwargs.pop("uncertainty"),
-            lambda reference: _with_run_options(reference, remote, config_name, overrides, output_format, seed),
+            lambda reference: _with_run_options(
+                reference, remote, config_name, overrides, output_format, seed, force_update
+            ),
+            inputs_taken(declared, len(kwargs["inputs"])),
             **kwargs,
         )
         return
@@ -1368,7 +1337,7 @@ def main_apps() -> None:
     if "config_overrides" in kwargs:  # the commands that run the model: infer, pipeline, fine-tune
         config_name = kwargs.get("prediction_file") or kwargs.get("config_file") or "Prediction.yml"
         kwargs["config_overrides"] = _with_run_options(
-            kwargs["app"], remote, config_name, kwargs["config_overrides"], output_format, seed
+            kwargs["app"], remote, config_name, kwargs["config_overrides"], output_format, seed, force_update
         )
     konfai_app = make_app(kwargs.pop("app"))
 
@@ -1428,7 +1397,7 @@ def main_apps_server() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--auth", choices=["off", "bearer"], default="bearer", help="Auth mode (default: bearer)")
     parser.add_argument(
-        "--token-env", "--token_env", type=str, default="KONFAI_API_TOKEN", help="Env var name holding the bearer token"
+        "--token-env", type=str, default="KONFAI_API_TOKEN", help="Env var name holding the bearer token"
     )
     parser.add_argument("--token", type=str, default=None, help="(dev) Bearer token override (NOT recommended in prod)")
     parser.add_argument("--apps", type=Path, required=True, help="Config file listing available apps (json).")
@@ -1444,7 +1413,6 @@ def main_apps_server() -> None:
     )
     parser.add_argument(
         "--ssl-certfile",
-        "--ssl_certfile",
         dest="ssl_certfile",
         type=Path,
         default=None,
@@ -1452,13 +1420,13 @@ def main_apps_server() -> None:
     )
     parser.add_argument(
         "--ssl-keyfile",
-        "--ssl_keyfile",
         dest="ssl_keyfile",
         type=Path,
         default=None,
         help="The certificate's private key (PEM).",
     )
 
+    _refuse_underscored_options(parser)
     args = parser.parse_args()
     if (args.ssl_certfile is None) != (args.ssl_keyfile is None):
         raise SystemExit("--ssl-certfile and --ssl-keyfile go together: HTTPS needs the certificate and its key.")

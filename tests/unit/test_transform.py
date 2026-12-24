@@ -30,7 +30,9 @@ from konfai.data.transform import (
     Clip,
     Crop,
     Dilate,
+    Flatten,
     Flip,
+    Gaussian,
     InferenceStack,
     LocalityKind,
     Mask,
@@ -53,6 +55,7 @@ from konfai.data.transform import (
     TensorCast,
     ThresholdLabels,
     Transform,
+    UnNormalize,
     Variance,
     WorldCoordinates,
 )
@@ -146,6 +149,48 @@ def test_clip_fixed_numeric_bounds() -> None:
     assert out.max().item() == pytest.approx(10.0)
 
 
+@pytest.mark.parametrize("dtype", [torch.uint16, torch.uint32])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        Clip(),
+        Clip(100.5, 500),
+        Clip("min", "max", save_clip_min=True, save_clip_max=True),
+        Clip("percentile:5", "percentile:95"),
+        Normalize(),
+        Normalize(channels=[1]),
+        Normalize(percentiles=[5, 95]),
+        Standardize(),
+        Standardize(nonzero=True, inverse=False),
+        UnNormalize(),
+        Gaussian(),
+        Statistics(),
+    ],
+    ids=lambda stage: type(stage).__name__,
+)
+def test_an_intensity_stage_takes_an_unsigned_volume(stage: Transform, dtype: torch.dtype) -> None:
+    """torch has no extremum, addition or fill for uint16 and uint32, which an MR is often stored as: the result is
+    the int32 volume's, in the type of the volume where the stage keeps it."""
+    volume = torch.arange(2 * 4 * 8 * 8, dtype=torch.int32).reshape(2, 4, 8, 8) * 5
+    expected = stage("case", volume.clone(), Attribute())
+    out = stage("case", volume.to(dtype), Attribute())
+    assert out.dtype == (dtype if expected.dtype == torch.int32 else expected.dtype)
+    assert torch.equal(out.double(), expected.double())
+
+
+def test_clip_reads_an_unsigned_volume_under_its_mask(monkeypatch: pytest.MonkeyPatch) -> None:
+    volume = torch.arange(64).reshape(1, 4, 4, 4)
+    clip = Clip("min", "max", mask="Body")
+    monkeypatch.setattr(clip, "read_companion", lambda group, name: ((volume > 9) & (volume < 31)).numpy())
+    assert torch.equal(clip("case", volume.to(torch.uint16), Attribute()), volume.clamp(10, 30).to(torch.uint16))
+
+
+@pytest.mark.parametrize(("bounds", "expected"), [((-1024, 1024), [0, 7, 255]), ((5, 1e6), [5, 7, 255])])
+def test_clip_takes_a_bound_the_type_of_the_volume_does_not_hold(bounds: tuple, expected: list[int]) -> None:
+    out = Clip(*bounds)("case", torch.tensor([[0, 7, 255]], dtype=torch.uint8), Attribute())
+    assert out.dtype == torch.uint8 and out.tolist() == [expected]
+
+
 # --------------------------------------------------------------------------------------
 # Dilate
 # --------------------------------------------------------------------------------------
@@ -237,6 +282,11 @@ def test_norm_transform_shape_drops_trailing_axis() -> None:
 # --------------------------------------------------------------------------------------
 
 
+def test_flatten_keeps_the_channel_axis_its_planned_shape_counts_on() -> None:
+    assert Flatten().transform_shape("group", "case", [4, 5, 6], Attribute()) == [120]
+    assert list(Flatten()("case", torch.zeros(2, 4, 5, 6), Attribute()).shape) == [2, 120]
+
+
 def test_squeeze_channel_axis_leaves_spatial_shape_untouched() -> None:
     # ``shape`` is the channel-stripped spatial shape, so the runtime tensor is [C, 4, 5, 6] and
     # dim 0 squeezes the channel: the spatial grid the patches tile is unchanged.
@@ -311,6 +361,17 @@ def test_canonical_refuses_a_header_of_another_rank_as_the_case_is_planned() -> 
     # The plan reads the shape first, and the remap stopped on an IndexError before the stage was called.
     with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
         Canonical().transform_shape("group", "case", [5, 6], _geometry())
+
+
+def test_canonical_leaves_a_2d_case_as_its_plan_says() -> None:
+    attribute = Attribute()
+    attribute["Origin"] = np.zeros(2)
+    attribute["Spacing"] = np.ones(2)
+    attribute["Direction"] = np.eye(2).reshape(-1)
+    image, stage = torch.arange(30.0).reshape(1, 5, 6), Canonical()
+    assert stage.transform_shape("group", "case", [5, 6], attribute) == [5, 6]
+    assert torch.equal(stage("case", image, attribute), image)
+    assert torch.equal(stage.inverse("case", image, attribute), image)
 
 
 @pytest.mark.parametrize("file_format", ["mha", "h5"])
@@ -918,8 +979,9 @@ def test_resample_to_shape_inverse_pops_pushed_spacing():
 
 
 def test_inference_stack_super_init_enables_dataset_fallback():
-    """InferenceStack must inherit Transform's 'datasets' list for the fallback write path."""
-    stack = InferenceStack(dataset="", name="pred", mode="mean")
+    """InferenceStack must inherit Transform's 'datasets' list for the fallback write path, and writes its stack under
+    the group its `name` gives."""
+    stack = InferenceStack(dataset="", name="Members", mode="mean")
     assert stack.datasets == []
 
     written: dict[str, object] = {}
@@ -940,7 +1002,7 @@ def test_inference_stack_super_init_enables_dataset_fallback():
     )  # shape [2, 1, 2, 2]: two stacked predictions
     out = stack("pred", tensors, Attribute())
 
-    assert written["group"] == "InferenceStack"
+    assert written["group"] == "Members"
     assert written["name"] == "pred"
     assert written["shape"] == (2, 2, 2)
     # 'mean' mode averages the two predictions element-wise.
@@ -1615,8 +1677,7 @@ def test_a_streamed_mha_mask_is_read_by_region_and_never_held_whole(tmp_path: Pa
 
 @pytest.mark.parametrize("dtype", [torch.uint16, torch.bool, torch.uint8, torch.int16, torch.float16])
 def test_inference_stack_median_picks_the_same_element_whatever_the_dtype(dtype: torch.dtype) -> None:
-    """torch has no median kernel for uint16, uint32, uint64 or bool: the stack is widened for those
-    alone, and the element picked is the one the widened median picks."""
+    """The median of an odd count is one of its members, in the members' dtype, whatever that dtype."""
     stack = torch.tensor([[7, 1], [3, 5], [9, 0]]).to(dtype)
     expected = torch.median(stack.float(), dim=0).values.to(dtype)
     reduced = InferenceStack(dataset="", name="pred", mode="median")._reduce(stack)

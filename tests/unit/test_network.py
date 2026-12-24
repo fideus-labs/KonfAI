@@ -19,7 +19,7 @@
 Network.load_state_dict, Measure (loss records, backward, scheduler selection),
 and CriterionsLoader."""
 
-import math
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -32,7 +32,7 @@ import torch
 from konfai.metric.measure import Dice
 from konfai.metric.schedulers import Constant, CosineAnnealing, PolyLRScheduler
 from konfai.network.blocks import Add
-from konfai.network.network import CriterionsAttr, Measure, ModuleArgsDict, Network
+from konfai.network.network import CriterionsAttr, Measure, MinimalModel, ModuleArgsDict, Network
 from konfai.network.network.network import _channels_last
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError, MeasureError
@@ -368,6 +368,27 @@ def test_a_network_a_plain_module_holds_loads_with_its_parent() -> None:
     assert torch.equal(loaded["Session"]["sub"]["Conv"].weight, saved["Session.sub.Conv.weight"])
 
 
+def test_a_nested_model_that_owns_its_weights_keeps_them_at_a_fresh_training() -> None:
+    """TRAIN's ``load({}, init=True)`` draws a composite's own weights, not those a wrapped model arrived with."""
+
+    class Root(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Body", MinimalModel(cast(Any, torch.nn.Sequential(torch.nn.Conv2d(1, 1, 1)))))
+            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
+
+    net = Root()
+    body, head = (next(net[name].parameters()) for name in ("Body", "Head"))
+    with torch.no_grad():
+        body.fill_(7.0)
+        head.fill_(7.0)
+
+    net.load({}, init=True)
+
+    assert body.item() == 7.0
+    assert head.item() != 7.0
+
+
 # --------------------------------------------------------------------------------------
 # Alias remapping (Network.load) and positional alias pairing (get_mapping)
 # --------------------------------------------------------------------------------------
@@ -538,25 +559,6 @@ def test_the_minimized_value_of_a_loss_is_what_selects_a_checkpoint() -> None:
         "CE": (1.0, pytest.approx(0.2), pytest.approx(0.2)),
     }
     assert sum(measure.get_last_losses(0).values()) == pytest.approx(0.3)
-
-
-def test_a_history_without_minimized_losses_restores_none() -> None:
-    # A checkpoint written before the minimized losses were kept has only the reported values, which
-    # are not what a Dice minimizes: the selection starts from the epochs after the resume.
-    dice = Measure.Loss("Dice", "out", "tgt", 0, is_loss=True, accumulation=False)
-    dice.add(1.0, (torch.tensor(0.1), 0.9))
-    measure = _measure_of(dice)
-    assert measure.get_last_losses() == {"Dice": pytest.approx(0.1)}
-    state = measure.checkpoint_state()
-    for entry in state["records"][0].values():
-        del entry["losses"], entry["mean_loss"]
-
-    resumed = _measure_of(Measure.Loss("Dice", "out", "tgt", 0, is_loss=True, accumulation=False))
-    resumed.load_checkpoint_state(state)
-
-    assert resumed.get_last_values() == {"Dice": pytest.approx(0.9)}
-    assert all(math.isnan(loss) for loss in resumed.get_last_losses().values())
-    assert math.isnan(sum(resumed.get_last_losses(0).values()))
 
 
 def _measure_of(*records: Measure.Loss) -> Measure:
@@ -955,6 +957,7 @@ def test_checkpoint_save_round_trip_restores_nested_network_state(tmp_path: Path
     key-convention drift on either side (save or ``Network.load``) breaks the pairing, not just the mirror."""
     import konfai.trainer as trainer_module
     from konfai.network.network import OptimizerLoader
+    from konfai.utils.runtime import NullSummaryWriter
 
     class Sub(Network):
         def __init__(self) -> None:
@@ -979,16 +982,9 @@ def test_checkpoint_save_round_trip_restores_nested_network_state(tmp_path: Path
     saved_sub._it = 123
     saved_sub._nb_lr_update = 7
 
-    class _NullSummaryWriter:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: tmp_path / "Statistics")
-    monkeypatch.setattr(trainer_module, "SummaryWriter", _NullSummaryWriter)
+    monkeypatch.setattr(trainer_module, "summary_writer", lambda *_: NullSummaryWriter())
     monkeypatch.setattr(trainer_module, "current_date", lambda: "ckpt")
     trainer = trainer_module._Trainer(
         world_size=1,
@@ -1120,6 +1116,15 @@ class TestUnknownStringBranch:
 
         graph = self._graph(["faet"])  # typo of "feat"
         with pytest.raises(ConfigError, match="no earlier module has produced"):
+            list(graph.named_forward(torch.zeros(1, 1, 4)))
+
+    def test_the_refusal_names_the_branch_the_typo_missed(self) -> None:
+        """Though the walk let go of it, no later module reading it."""
+        from konfai.utils.errors import ConfigError
+
+        graph = self._graph([0])
+        graph.add_module("Last", torch.nn.Identity(), in_branch=["faet"])
+        with pytest.raises(ConfigError, match="'feat'"):
             list(graph.named_forward(torch.zeros(1, 1, 4)))
 
     def test_declared_string_label_still_routes(self) -> None:
@@ -1658,3 +1663,26 @@ def test_a_shipped_gan_predicts_from_one_input(factory: str, monkeypatch: pytest
     with torch.no_grad():
         outputs = dict(net.named_forward(torch.randn(1, 1, 16, 16, 16)))
     assert outputs and not any("Discriminator" in key for key in outputs)
+
+
+def test_a_branch_is_let_go_once_no_module_reads_it() -> None:
+    """A skip lives until the module that reads it, an intermediate output only until the next module."""
+    alive: list[list[bool]] = []
+    made: list[weakref.ref[torch.Tensor]] = []
+
+    class Step(torch.nn.Module):
+        def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+            alive.append([ref() is not None for ref in made])
+            out = sum(tensors) + 1
+            made.append(weakref.ref(out))
+            return out
+
+    graph = ModuleArgsDict()
+    graph.add_module("skip", Step(), out_branch=["skip"])
+    graph.add_module("a", Step(), in_branch=["skip"], out_branch=["a"])
+    graph.add_module("b", Step(), in_branch=["a"], out_branch=["b"])
+    graph.add_module("c", Step(), in_branch=["b"], out_branch=["c"])
+    graph.add_module("join", Step(), in_branch=["c", "skip"])
+
+    assert float(graph(torch.zeros(1))) == 6.0
+    assert alive == [[], [True], [True, True], [True, False, True], [True, False, False, True]]

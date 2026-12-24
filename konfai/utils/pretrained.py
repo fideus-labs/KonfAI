@@ -255,12 +255,9 @@ class PretrainedFrom:
                 "builder names the reference class ('monai.networks.nets:UNet'), checkpoint its weights"
                 " (a state_dict .pt, or a checkpoint dict with a 'state_dict' entry).",
             )
-        from konfai.utils.utils import get_module
+        from konfai.utils.utils import get_module, module_attribute
 
-        module, name = get_module(self.builder, "torch.nn")
-        reference_class = getattr(module, name, None)
-        if reference_class is None:
-            raise ConfigError(f"Model.pretrained_from.builder: '{name}' does not exist in '{module.__name__}'.")
+        reference_class = module_attribute(*get_module(self.builder, "torch.nn"))
         try:
             reference = reference_class(**(self.args or {}))
         except TypeError as error:

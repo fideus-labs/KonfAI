@@ -47,20 +47,6 @@ SUBCLASS_KINDS: dict[str, tuple[str, str]] = {
 
 COMPONENT_KINDS: tuple[str, ...] = (*SUBCLASS_KINDS, "model", "block")
 
-_KIND_ALIASES: dict[str, str] = {
-    "transforms": "transform",
-    "augmentations": "augmentation",
-    "criteria": "criterion",
-    "loss": "criterion",
-    "losses": "criterion",
-    "metric": "criterion",
-    "metrics": "criterion",
-    "reductions": "reduction",
-    "schedulers": "scheduler",
-    "models": "model",
-    "blocks": "block",
-}
-
 
 @dataclass(frozen=True)
 class Component:
@@ -79,13 +65,10 @@ class Component:
 
 
 def normalize_kind(kind: str) -> str:
-    """The canonical kind for ``kind``, accepting the plural/synonym spellings."""
-    canonical = _KIND_ALIASES.get(kind.strip().lower(), kind.strip().lower())
+    """``kind`` as :data:`COMPONENT_KINDS` spells it, whatever its case; any other name is refused."""
+    canonical = kind.strip().lower()
     if canonical not in COMPONENT_KINDS:
-        raise ConfigError(
-            f"Unknown component kind '{kind}'.",
-            f"Expected one of: {', '.join(COMPONENT_KINDS)} (plural spellings are accepted).",
-        )
+        raise ConfigError(f"Unknown component kind '{kind}'.", f"Expected one of: {', '.join(COMPONENT_KINDS)}.")
     return canonical
 
 
@@ -216,7 +199,7 @@ def list_models() -> tuple[list[Component], dict[str, str]]:
 def list_components(kind: str) -> list[Component]:
     """Every shipped component of one ``kind``, with the spelling a YAML config references it by.
 
-    ``kind`` is one of :data:`COMPONENT_KINDS` (plural spellings accepted): ``transform``,
+    ``kind`` is one of :data:`COMPONENT_KINDS`: ``transform``,
     ``augmentation``, ``criterion`` (losses and metrics), ``reduction``, ``scheduler``, ``model`` (the Python
     catalog classpaths and the ``default|<Name>.yml`` declarative catalog), or ``block`` (the YAML
     model builder's registered types).

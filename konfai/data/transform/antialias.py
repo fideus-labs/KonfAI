@@ -41,7 +41,7 @@ from konfai.utils.ITK import _require_simpleitk
 
 ANTIALIAS_MODES = ("triangle", "gaussian")
 #: scipy's boundaries a Gaussian reads past the volume: ``mirror`` (d c b | a b c d | c b a), ``reflect``
-#: (d c b a | a b c d | d c b a), ``nearest`` (the edge voxel) and ``constant`` (zeros).
+#: (d c b a | a b c d | d c b a), ``nearest`` (the edge pixel) and ``constant`` (zeros).
 BORDERS = ("mirror", "reflect", "nearest", "constant")
 
 
@@ -134,16 +134,16 @@ def checked_border(stage: str, border: str) -> str:
 
 
 def gaussian_radius(sigma: float, truncate: float = 4.0) -> int:
-    """How far scipy's Gaussian of ``sigma`` reads on each side of a voxel."""
+    """How far scipy's Gaussian of ``sigma`` reads on each side of a pixel."""
     return int(truncate * float(sigma) + 0.5)
 
 
 @lru_cache(maxsize=64)
 def gaussian_kernel(sigma: float, truncate: float = 4.0, recursive: bool = False) -> torch.Tensor:
-    """The half of a Gaussian's kernel from the centre outwards, in float64: scipy's ``_gaussian_kernel1d`` (order 0)
+    """The half of a Gaussian's kernel from the center outwards, in float64: scipy's ``_gaussian_kernel1d`` (order 0)
     cut at ``truncate`` sigmas, in NumPy as scipy evaluates it (its polynomial by Horner, NumPy's exp and pairwise
     sum); ``recursive``, ITK's ``RecursiveGaussianImageFilter`` (order 0) as the filter it is, its response to one
-    voxel down to 1e-10 of its peak."""
+    pixel down to 1e-10 of its peak."""
     if not recursive:
         radius = gaussian_radius(sigma, truncate)
         x = np.arange(-radius, radius + 1)
@@ -152,7 +152,7 @@ def gaussian_kernel(sigma: float, truncate: float = 4.0, recursive: bool = False
         return torch.from_numpy(phi[radius:].copy())
     _require_simpleitk()
     half = int(np.ceil(12 * sigma)) + 10
-    line = np.zeros((4, 4, 2 * half + 1))  # ITK filters four voxels an axis at least
+    line = np.zeros((4, 4, 2 * half + 1))  # ITK filters four pixels an axis at least
     line[..., half] = 1.0
     smoother = sitk.RecursiveGaussianImageFilter()
     smoother.SetSigma(sigma)
@@ -162,7 +162,7 @@ def gaussian_kernel(sigma: float, truncate: float = 4.0, recursive: bool = False
 
 
 def _border_index(index: torch.Tensor, n: int, border: str) -> torch.Tensor:
-    """The voxel scipy's ``border`` reads at ``index``, however far past ``[0, n)``; the edge voxel under
+    """The pixel scipy's ``border`` reads at ``index``, however far past ``[0, n)``; the edge pixel under
     ``constant``, whose zeros are written over it."""
     if n == 1 or border in ("nearest", "constant"):
         return index.clamp(0, n - 1)
@@ -171,7 +171,7 @@ def _border_index(index: torch.Tensor, n: int, border: str) -> torch.Tensor:
     return torch.where(index >= n, period - int(border == "reflect") - index, index)
 
 
-#: The voxels ``gaussian_filter`` sums at once.
+#: The pixels ``gaussian_filter`` sums at once.
 _PIECE = 1 << 22
 
 
@@ -180,9 +180,9 @@ def gaussian_filter(
 ) -> torch.Tensor:
     """``scipy.ndimage.gaussian_filter(x, sigmas, mode=border, truncate=truncate)`` over the spatial axes of
     ``[C, ...]``, channel by channel, by :func:`gaussian_kernel`: an axis of sigma 0 is skipped, as scipy skips it.
-    Each axis sums in float64 in scipy's order (the centre, then the symmetric pairs from the farthest in) and is
+    Each axis sums in float64 in scipy's order (the center, then the symmetric pairs from the farthest in) and is
     stored in the working dtype, the input's float dtype (float32 for an integer input), as scipy stores each axis's
-    output in the output array. Beside that array, the float64 sums of ``_PIECE`` voxels are held, margins included:
+    output in the output array. Beside that array, the float64 sums of ``_PIECE`` pixels are held, margins included:
     an axis is filtered by pieces, each written in place."""
     dtype = tensor.dtype if tensor.is_floating_point() else torch.float32
     result = tensor.to(dtype, copy=True)

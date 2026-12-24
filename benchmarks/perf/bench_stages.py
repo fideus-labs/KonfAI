@@ -38,7 +38,6 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
-import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -51,7 +50,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from facts import fact
-from harness import fingerprint, hold_performance_cores, machine_gate, write_result
+from harness import fingerprint, hold_performance_cores, in_fresh_process, machine_gate, write_result
 from konfai.data.geometry import Grid
 from konfai.data.sampling import source_index_rows
 from konfai.data.transform import Clip, Normalize, Resample, Standardize, Transform, UnNormalize
@@ -209,22 +208,6 @@ def _worker(name: str, rows: int, repeats: int) -> None:
     print(json.dumps(measured))
 
 
-def in_fresh_process(name: str, rows: int, repeats: int) -> dict[str, Any]:
-    completed = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--worker", name, str(rows), str(repeats)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    lines = [line for line in completed.stdout.splitlines() if line.startswith("{")]
-    if completed.returncode != 0 or not lines:
-        raise SystemExit(
-            f"[perf] stage '{name}' failed (rc {completed.returncode}):\n{completed.stdout[-1500:]}\n"
-            f"{completed.stderr[-3000:]}"
-        )
-    return json.loads(lines[-1])
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repeats", type=int, default=5)
@@ -250,7 +233,7 @@ def main() -> None:
     metrics: dict[str, float] = {}
     facts = []
     for name in names:
-        run = in_fresh_process(name, rows, repeats)
+        run = in_fresh_process(__file__, ["--worker", name, str(rows), str(repeats)])
         runs[name] = run
         metrics[f"{name}_ms"] = round(statistics.median(run["walls_ms"]), 2)
         held = "not measured"

@@ -122,6 +122,28 @@ def test_job_result_endpoint_reports_pending_and_done_jobs(
     assert done.headers["content-type"] == "application/zip"
 
 
+def test_a_second_log_stream_of_a_job_is_refused_with_its_own_status(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One log stream a job: the refusal is a 429, so it leaves before the 200 a stream starts with."""
+    monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
+    job = _make_job("streamed", "running")
+    job.log_q.put_nowait("__DONE__")
+    monkeypatch.setitem(app_server.JOBS, job.job_id, job)
+    monkeypatch.setattr(app_server.SERVER_STATE, "active_sse_jobs", {job.job_id})  # a stream of the job is open
+
+    refused = client.get(f"/jobs/{job.job_id}/logs")
+    app_server.SERVER_STATE.active_sse_jobs.clear()
+    stream = client.get(f"/jobs/{job.job_id}/logs")
+
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == "Log stream already open for this job"
+    assert stream.status_code == 200
+    assert "data: __DONE__" in stream.text
+    assert not app_server.SERVER_STATE.active_sse_jobs  # the stream gave its place back
+    assert app_server.SERVER_STATE.active_sse_global == 0
+
+
 @pytest.fixture
 def submit(monkeypatch: pytest.MonkeyPatch):
     """POST a job with its execution stubbed; yields the client and the ``(job, cmd)`` pairs it scheduled."""
@@ -249,8 +271,8 @@ def test_a_config_file_named_inside_the_app_still_reaches_the_job(submit, value:
 
     assert response.status_code == 200
     cmd = scheduled[0][1]
-    assert cmd[cmd.index("--prediction_file") + 1] == value
-    assert cmd[cmd.index("--ensemble_models") + 1 : cmd.index("--ensemble_models") + 3] == ["fold_0", "CV_1.pt"]
+    assert cmd[cmd.index("--prediction-file") + 1] == value
+    assert cmd[cmd.index("--ensemble-models") + 1 : cmd.index("--ensemble-models") + 3] == ["fold_0", "CV_1.pt"]
 
 
 @pytest.mark.parametrize("groups", [None, "", "one", "1", "3", "0,2", "-1,3"])

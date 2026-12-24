@@ -34,6 +34,7 @@ import platform
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -45,6 +46,7 @@ from konfai.data.augmentation import DataAugmentation
 from konfai.data.augmentation import Flip as FlipAugmentation
 from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager, DatasetPatch, SweepSegment
+from konfai.data.patching.sizer import SegmentSizer
 from konfai.data.transform import (
     Argmax,
     Canonical,
@@ -438,6 +440,13 @@ def manager(
         transforms=transforms,
         data_augmentations_list=[],
     )
+
+
+def chain_sizer(
+    manager: DatasetManager, spatial: Sequence[int], channels: int = 1, plans: Sequence[Any] = ()
+) -> SegmentSizer:
+    """What prices a whole declared chain against the raw source, for a chain without a ``Save`` boundary."""
+    return manager._sizer(spatial, channels, plans, tuple(manager.transforms), manager.read_granularity())
 
 
 def geometry(
@@ -905,7 +914,7 @@ def budget_for(manager: DatasetManager, route: Route) -> float | None:
     """The smallest per-rank budget under which the sweep cuts regions of ``route``'s height.
 
     Found by bisecting the production sizing rule rather than by restating it: the test says how
-    tall a region should be, and ``_sweep_tile`` says what budget buys it. Asked with the landing
+    tall a region should be, and ``SegmentSizer.sweep_tile`` says what budget buys it. Asked with the landing
     and the pull maps the sweep itself will use, because that is what the budget is spent on.
     """
     if route.height is None:
@@ -1012,3 +1021,68 @@ def oracle_matrix(geometries: Sequence[str]) -> list[tuple[str, StageCase, Route
 def identify(entry: tuple[str, StageCase, Route]) -> str:
     geometry, case, route = entry
     return f"{type(case.transform).__name__}-{case.group}-{geometry}-{route.name}"
+
+
+def euler_map(image):
+    """A rigid map about the image's centre: rotations on the three axes, a translation in mm."""
+    import SimpleITK as sitk
+
+    transform = sitk.Euler3DTransform()
+    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
+    transform.SetRotation(0.11, -0.2, 0.31)
+    transform.SetTranslation((3.0, -2.0, 1.0))
+    return transform
+
+
+def affine_map(image):
+    """An affine map about the image's centre: scales, shears and a translation in mm."""
+    import SimpleITK as sitk
+
+    transform = sitk.AffineTransform(3)
+    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
+    transform.SetMatrix(np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.07], [0.02, 0.0, 1.2]]).ravel())
+    transform.SetTranslation((4.0, -3.0, 2.0))
+    return transform
+
+
+def ct_source(tmp_path: Path) -> Dataset:
+    """A MetaImage dataset holding one seeded ``CT`` of 12 x 10 x 8 on an anisotropic grid."""
+    rng = np.random.default_rng(0)
+    volume = (rng.random((1, 12, 10, 8)) * 100).astype(np.float32)
+    dataset = Dataset(tmp_path / "source", "mha")
+    dataset.write("CT", "CASE_000", volume, geometry((10.0, 20.0, 30.0), (0.5, 1.5, 2.0)))
+    return dataset
+
+
+def ct_store(tmp_path: Path) -> np.ndarray:
+    """Write one 8 x 8 x 8 ``CT.ome.zarr`` ramp under ``src/CASE_000`` and return its values."""
+    from konfai.utils.ome_zarr import write_ome_zarr
+
+    volume = np.arange(1 * 8 * 8 * 8, dtype=np.float32).reshape(1, 8, 8, 8) - 200.0
+    store = tmp_path / "src" / "CASE_000" / "CT.ome.zarr"
+    store.parent.mkdir(parents=True)
+    write_ome_zarr(store, volume, spacing=(1.0, 1.0, 1.0), origin=(0.0, 0.0, 0.0))
+    return volume
+
+
+def assert_swept_equals_whole(
+    entry: tuple[str, StageCase, Route],
+    oracle_cases: dict[str, Dataset],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One row of the matrix: one built-in, one geometry, one decomposition, both routes, the same bytes.
+
+    The route is asserted before the values, so a stage that quietly stopped streaming fails here
+    rather than passing on a whole-volume comparison with itself.
+    """
+    name, case, route = entry
+    dataset = oracle_cases[name]
+    streamed = sweep(dataset, case.group, case.transform, tmp_path / "streamed", route, monkeypatch)
+    whole = whole_volume(dataset, case.group, case.transform, tmp_path / "whole")
+
+    assert streamed.verdict is Verdict.STREAM
+    # One row per region on a case of 16 rows or more is at least two regions: without this the row
+    # would pass on a sweep that never decomposed anything.
+    assert streamed.regions >= (2 if route.height == 0.0 else 1)
+    assert_same(streamed, whole, case.atol, case.rtol)

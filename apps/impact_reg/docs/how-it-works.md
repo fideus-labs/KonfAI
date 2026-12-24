@@ -46,11 +46,11 @@ twelve numbers where the same registration as a field weighs megabytes. Both for
 |---|---|
 | Grid | the fixed image's: same size, origin, spacing and direction |
 | Direction | maps a point of the **fixed** image to the matching point of the **moving** image (ITK's pull-back convention) |
-| Moved image | `moved(x) = moving(x + D(x))` for every fixed voxel `x`: resampling the moving image through the transform |
-| Vector components | physical x, y, z (LPS, as ITK), not voxel axes; the direction matrix is already applied |
-| Units | millimetres: NIfTI, MHA, NRRD and DICOM are read as such, and an OME-Zarr store in another unit (micrometres) is converted on read |
+| Moved image | `moved(x) = moving(x + D(x))` for every fixed pixel `x`: resampling the moving image through the transform |
+| Vector components | physical x, y, z (LPS, as ITK), not pixel axes; the direction matrix is already applied |
+| Units | millimeters: NIfTI, MHA, NRRD and DICOM are read as such, and an OME-Zarr store in another unit (micrometers) is converted on read |
 | Outside the grid | zero displacement |
-| Size on disk | 24 bytes per fixed voxel (float64), whatever the preset: 175 MB for 240 × 180 × 176 |
+| Size on disk | 24 bytes per fixed pixel (float64), whatever the preset: 175 MB for 240 × 180 × 176 |
 
 `Transform:omezarr` in the preset's output dataset writes the same field as `Output/<case>/Transform.ome.zarr`, an NGFF
 RFC-5 displacement field: float32, its components in the axes' order (dz, dy, dx) and in the images' unit. A reader
@@ -63,28 +63,28 @@ Consequences worth knowing:
 - **Landmarks** go the same way as the transform: a fixed landmark `p` lands on `p + D(p)`, which should be its moving
   partner. `eval` measures TRE exactly like that.
 - **Segmentations of the moving image** follow the moved image: `impact-reg-konfai apply --labels` warps them with
-  nearest-neighbour interpolation. There is no inverse transform: to bring fixed-side data onto the moving image,
+  nearest-neighbor interpolation. There is no inverse transform: to bring fixed-side data onto the moving image,
   register the other way round.
-- **Ensembles** average the members' fields voxel by voxel on the common fixed grid (not a diffeomorphic mean).
+- **Ensembles** average the members' fields pixel by pixel on the common fixed grid (not a diffeomorphic mean).
 
-### Lengths are in voxels
+### Lengths are in pixels
 
-A preset's lengths (a step, a B-spline grid, a smoothing, a feature model's `voxel_size`) are numbers of voxels of the
-fixed image, its finest axis: a step of 1.2 is 1.2 mm on 1 mm voxels and 1.2 µm on 1 µm voxels. The engine measures the
-pair in that voxel and brings the field back to millimetres, so one preset registers a CT and a micrometre organoid
-alike. The unit conversion (an OME-Zarr in micrometres read as millimetres) is exact and separate. A `--set` of a length
-is in voxels too: `--set final_grid_spacing=8` is a grid of 8 voxels.
+A preset's lengths (a step, a B-spline grid, a smoothing, a feature model's `voxel_size`) are numbers of pixels of the
+fixed image, its finest axis: a step of 1.2 is 1.2 mm on 1 mm pixels and 1.2 µm on 1 µm pixels. The engine measures the
+pair in that pixel and brings the field back to millimeters, so one preset registers a CT and a micrometer organoid
+alike. The unit conversion (an OME-Zarr in micrometers read as millimeters) is exact and separate. A `--set` of a length
+is in pixels too: `--set final_grid_spacing=8` is a grid of 8 pixels.
 
-The presets were tuned in millimetres on ~2 mm anatomy, so their lengths are half the millimetres they were tuned in:
-the B-spline grid of `Elastix#rigid_bspline` is 8 voxels, 16 mm on that anatomy. On the tutorial MR/CT pair (2 mm) the
-presets give what they gave in millimetres. FireANTs moves its translation with its own step, `translation_lr`
-(voxels), apart from `affine_lr`, the step of the rotation and the matrix, which have no unit.
+The presets were tuned in millimeters on ~2 mm anatomy, so their lengths are half the millimeters they were tuned in:
+the B-spline grid of `Elastix#rigid_bspline` is 8 pixels, 16 mm on that anatomy. On the tutorial MR/CT pair (2 mm) the
+presets give what they gave in millimeters. FireANTs moves its translation with its own step, `translation_lr`
+(pixels), apart from `affine_lr`, the step of the rotation and the matrix, which have no unit.
 
 ## IMPACT: registering on what a network sees
 
-Intensity metrics compare grey values, which works when both images show anatomy with the same contrast (CT/CT, MR/MR
+Intensity metrics compare gray values, which works when both images show anatomy with the same contrast (CT/CT, MR/MR
 of one sequence). Across modalities, the same organ is bright in one image and dark in the other. IMPACT compares
-instead the **features** a pretrained network computes from each image, which describe anatomy rather than grey
+instead the **features** a pretrained network computes from each image, which describe anatomy rather than gray
 values.
 
 ```text
@@ -96,20 +96,20 @@ moving image ─► network ──► feature maps M(x) ─┘                  
 ```
 
 1. **Image.** Each image keeps its own geometry. Before the features are computed, both images are handed over with
-   their voxel axes in the same (LPS) order: a network computes its channels along the axes it is given, so a
+   their pixel axes in the same (LPS) order: a network computes its channels along the axes it is given, so a
    flipped or permuted copy of the same anatomy would otherwise give different channels.
 2. **Network.** A TorchScript file from [`VBoussot/impact-torchscript-models`](https://huggingface.co/VBoussot/impact-torchscript-models)
-   turns an image into a list of feature maps, one per layer, shallow to deep. It normalises its own input.
+   turns an image into a list of feature maps, one per layer, shallow to deep. It normalizes its own input.
 3. **Feature maps.** `layers_mask` picks layers by position: `'01'` asks for the first two layers and keeps the
    second, `'1'` keeps the only one. Shallow layers keep texture and edges (half resolution, a receptive field of a
-   few voxels); deep layers carry organ-level meaning.
-4. **Similarity.** The fixed and moving features are compared voxel by voxel over the channels, optionally after PCA,
+   few pixels); deep layers carry organ-level meaning.
+4. **Similarity.** The fixed and moving features are compared pixel by pixel over the channels, optionally after PCA,
    several models or layers summed with their weights.
-5. **Optimisation.** The engine moves the transform to lower that distance, often together with an intensity term
-   (mutual information) and a regulariser.
+5. **Optimization.** The engine moves the transform to lower that distance, often together with an intensity term
+   (mutual information) and a regularizer.
 
 **Static** extracts each image's features once and registers the feature volumes: fast, and the features never see
-the moving image deformed. **Jacobian** recomputes the moving features while optimising and differentiates the loss
+the moving image deformed. **Jacobian** recomputes the moving features while optimizing and differentiates the loss
 through the network: slower, and the features of the warped image stay consistent with its appearance.
 
 ### The feature models the presets use
@@ -136,18 +136,18 @@ They are downloaded once to the Hugging Face cache (`~/.cache/huggingface`) when
 | | elastix-IMPACT | FireANTs | ConvexAdam (itk-impact) |
 |---|---|---|---|
 | Transform | rigid, then B-spline | rigid, affine, then SyN (diffeomorphic) | affine, then a dense field |
-| Optimiser | adaptive stochastic gradient descent on random points | Adam, multi-resolution | coarse discrete search, then Adam |
+| Optimizer | adaptive stochastic gradient descent on random points | Adam, multi-resolution | coarse discrete search, then Adam |
 | Similarity | mutual information or IMPACT | local correlation, mutual information or IMPACT | IMPACT |
 | IMPACT modes | Static or Jacobian | Static or Jacobian | Static or Jacobian (fine stage) |
 | Runs on | CPU, IMPACT metric on a CUDA GPU | GPU (CPU works, slowly) | GPU or CPU |
-| Presets | `Elastix#rigid`, `Elastix#rigid_bspline`, `Elastix#impact_static`, `Elastix#impact_jacobian` | `FireANTs#syn`, `FireANTs#impact`, `FireANTs#anatomix`, `FireANTs#impact_mrct` | `ConvexAdam#coarse`, `ConvexAdam#composite`, `ConvexAdam#impact_cbct`, `ConvexAdam#impact_mrct` |
+| Presets | `Elastix#rigid`, `Elastix#rigid_bspline`, `Elastix#impact_static` | `FireANTs#syn`, `FireANTs#impact`, `FireANTs#anatomix`, `FireANTs#impact_mrct` | `ConvexAdam#coarse`, `ConvexAdam#composite`, `ConvexAdam#impact_cbct`, `ConvexAdam#impact_mrct` |
 
-The three engines compute one IMPACT loss: the same models, layers, PCA, feature normalisation and distances, each
+The three engines compute one IMPACT loss: the same models, layers, PCA, feature normalization and distances, each
 layer divided by its value when a level starts (`normalize`). elastix and itk-impact share itk-impact's C++
 implementation, and FireANTs uses KonfAI's IMPACT measure (`konfai.metric.measure.impact`), tested against it. What
 still differs is how each engine samples the image: elastix draws random points, ConvexAdam and FireANTs score the whole grid unless
 `voxel_sampling` asks them for random points too.
 
 One unit differs. In ConvexAdam's fine stage, itk-impact sums `L1` and `L2` over the feature channels, to balance its
-diffusion regulariser, where elastix and FireANTs average them. `normalize` divides the factor out; with
+diffusion regularizer, where elastix and FireANTs average them. `normalize` divides the factor out; with
 `normalize: false`, a layer of C channels weighs C times more in that stage.

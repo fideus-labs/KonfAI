@@ -33,21 +33,24 @@ import types
 import typing
 import uuid
 import warnings
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Union, get_args, get_origin
 
 import ruamel.yaml
+import ruamel.yaml.constructor
 from ruamel.yaml.comments import CommentedMap as _CommentedMap
 from ruamel.yaml.error import CommentMark
 from ruamel.yaml.tokens import CommentToken
 
 from konfai.utils.errors import ConfigError, KonfAIWarning
+from konfai.utils.utils import environment_variable
 
 _log = logging.getLogger(__name__)
 
@@ -59,6 +62,14 @@ _HubOrigin = tuple[str, str | None, str]
 #: of them is a cycle, and a relative include of a Hub file is read from the same repository. One per load, so two
 #: threads reading the same file do not see each other's.
 _including: ContextVar[tuple[tuple[Path, _HubOrigin | None], ...]] = ContextVar("_including", default=())
+
+
+def beside(file: Path | str, reference: str) -> Path:
+    """The folder a relative path that ``file`` names is read from: beside a link first (a Hugging Face snapshot links
+    each file to a blob named by its hash), then beside its target."""
+    file = Path(file).absolute()
+    folders = (file.parent, file.resolve().parent)
+    return next((folder for folder in folders if (folder / reference).exists()), file.parent)
 
 
 class Included(_CommentedMap):
@@ -81,7 +92,14 @@ class Included(_CommentedMap):
     @classmethod
     def from_yaml(cls, constructor: Any, node: Any) -> "Included":
         # ruamel names a file stream by its path and a string "<unicode string>", whose parent is the working directory
-        return _included(str(constructor.construct_scalar(node)), Path(node.start_mark.name).resolve().parent)
+        spec = str(constructor.construct_scalar(node))
+        return _included(spec, beside(node.start_mark.name, spec.partition("#")[0]))
+
+
+class _IncludingConstructor(ruamel.yaml.constructor.RoundTripConstructor):
+    """The round-trip constructor that reads ``!include``. ruamel registers a tag on the constructor's class: on
+    ``RoundTripConstructor`` itself, every other round-trip YAML of the process would read the tag too, once
+    KonfAI's had been made."""
 
 
 def _yaml() -> ruamel.yaml.YAML:
@@ -89,6 +107,7 @@ def _yaml() -> ruamel.yaml.YAML:
     is not reentrant, and an include is read while the file naming it is."""
     instance = ruamel.yaml.YAML()
     instance.width = 4096  # the write-back keeps a long line (a label list, a path) on its line
+    instance.Constructor = _IncludingConstructor
     instance.register_class(Included)
     return instance
 
@@ -127,7 +146,7 @@ def _resolve(spec: str, base: Path, includer: _HubOrigin | None) -> tuple[Path, 
             raise ConfigError(f"'!include {spec}' leaves the repository '{includer[0]}' it is read from.")
         origin = (includer[0], includer[1], inside)
     else:
-        return (base / reference).resolve(), None
+        return (base / reference).absolute(), None  # a link as itself: its own includes are read beside it
     return _hub_download(spec, origin), origin
 
 
@@ -140,7 +159,7 @@ def _included(spec: str, base: Path) -> Included:
             "An include is a path relative to the file that names it, an absolute path, or"
             " 'owner/name[@revision]:path' on the Hugging Face Hub, then '#KEY.KEY' for a block inside it.",
         )
-    if path in (read for read, _ in chain):
+    if path.resolve() in (read.resolve() for read, _ in chain):
         names = " -> ".join(str(read) for read in [*(read for read, _ in chain), path])
         raise ConfigError(
             f"'!include {spec}' closes a cycle: {names}.", "An included file cannot include its includer."
@@ -304,8 +323,8 @@ def _inline(tree: object) -> bool:
     return changed
 
 
-def _anchor_model_paths(tree: object, base: Path) -> bool:
-    """Make every relative model-YAML ``classpath`` under ``tree`` absolute against ``base``;
+def _anchor_model_paths(tree: object, base: Callable[[str], Path]) -> bool:
+    """Make every relative model-YAML ``classpath`` under ``tree`` absolute, in the folder ``base`` gives for it;
     whether any changed. The catalog spelling (``default|Name.yml``) is not a path."""
     changed = False
     if isinstance(tree, dict):
@@ -316,7 +335,7 @@ def _anchor_model_paths(tree: object, base: Path) -> bool:
             and Path(classpath).suffix.lower() in {".yaml", ".yml"}
             and not Path(classpath).is_absolute()
         ):
-            tree["classpath"] = str((base / classpath).resolve())
+            tree["classpath"] = str((base(classpath) / classpath).resolve())
             changed = True
         for value in tree.values():
             changed = _anchor_model_paths(value, base) or changed
@@ -326,19 +345,21 @@ def _anchor_model_paths(tree: object, base: Path) -> bool:
     return changed
 
 
-def _record_tree(path: Path, base: Path) -> tuple[dict, bool]:
+def _record_tree(path: Path, source: Path) -> tuple[dict, bool]:
     """``path``'s tree as a run's record holds it, and whether that differs from the file: every included block in
-    place, every relative model YAML anchored to ``base``, the folder it resolved from (the record lies elsewhere)."""
+    place, every relative model YAML anchored where ``source``, the run's config, names it (the record lies elsewhere)."""
     tree = _load_tree(path)
     inlined = _inline(tree)
-    return tree, _anchor_model_paths(tree, base) or inlined
+    return tree, _anchor_model_paths(tree, partial(beside, source)) or inlined
 
 
 def snapshot(source: Path, target: Path) -> None:
     """Copy the config ``source`` to ``target`` as the record of a run: an included block is written in place and a
     relative model YAML anchored, so the record stands alone where it lies and a later change of the included file
-    does not change it."""
-    tree, rewritten = _record_tree(source, source.resolve().parent)
+    does not change it. A record ``-c`` names is the run's config already: nothing is copied."""
+    if target.exists() and target.samefile(source):
+        return
+    tree, rewritten = _record_tree(source, source)
     if rewritten:
         _write_tree(target, tree)
     else:
@@ -613,15 +634,11 @@ class Config:
 
     def __enter__(self):
         if not self.filename.exists():
-            if os.environ.get("KONFAI_CONFIG_MODE") == "Import":
-                self.filename.parent.mkdir(parents=True, exist_ok=True)
-                self.filename.touch()
-            else:
-                raise ConfigError(
-                    f"Config file '{self.filename.resolve()}' does not exist.",
-                    "Generate a resolved default with `konfai <COMMAND> --init` "
-                    "(e.g. `konfai TRAIN --init -c Config.yml`), or point -c at an existing file.",
-                )
+            raise ConfigError(
+                f"Config file '{self.filename.resolve()}' does not exist.",
+                "Generate a resolved default with `konfai <COMMAND> --init` "
+                "(e.g. `konfai TRAIN --init -c Config.yml`), or point -c at an existing file.",
+            )
 
         self._shared = _shared_tree(self.filename)
         self.data = self._shared.tree if self._shared is not None else _load_tree(self.filename)
@@ -691,13 +708,8 @@ class Config:
             if isinstance(value, dict):
                 value_config = {}
                 dict_value = {}
-                for key in value:
+                for key, value_tmp in value.items():
                     resolved = str(Config._default_value(key))
-                    if resolved in value:
-                        value_tmp = value[resolved]
-                    else:
-                        value_tmp = next(v for k, v in value.items() if "default" in k)
-
                     # dict[str, Object] entries are materialized by a later nested Config context (None
                     # placeholder); primitive entries must be persisted here or the write-back drops them.
                     value_config[resolved] = value_tmp if isinstance(value_tmp, int | float | str | bool) else None
@@ -1198,10 +1210,8 @@ def apply_config(konfai_args: str | None = None):
             key = getattr(function, "_key", None)
             key_tmp = konfai_args + ("." + key if key is not None else "") if konfai_args is not None else key
             if _binds_from_file() and key_tmp is not None:
-                previous_path = os.environ.get("KONFAI_CONFIG_PATH")
-                os.environ["KONFAI_CONFIG_PATH"] = key_tmp
                 without = kwargs["konfai_without"] if "konfai_without" in kwargs else []
-                try:
+                with environment_variable("KONFAI_CONFIG_PATH", key_tmp):
                     with Config(key_tmp) as config:
                         if not isinstance(config.config, collections.abc.Mapping):
                             if config.config in (None, "None"):
@@ -1237,11 +1247,6 @@ def apply_config(konfai_args: str | None = None):
                             if value is not _SKIP:
                                 kwargs[param.name] = value
                         return function(*args, **kwargs)
-                finally:
-                    if previous_path is None:
-                        os.environ.pop("KONFAI_CONFIG_PATH", None)
-                    else:
-                        os.environ["KONFAI_CONFIG_PATH"] = previous_path
             return function(*args, **kwargs)
 
         return new_function

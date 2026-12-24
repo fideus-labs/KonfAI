@@ -27,7 +27,6 @@ real shell, which is not something a test suite should leave behind.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -39,12 +38,6 @@ from starlette.websockets import WebSocketDisconnect
 
 TOKEN = "a-strong-shared-secret"
 GUARDED = "/api/sessions"  # a plain data endpoint: no token, no answer
-
-
-@pytest.fixture(autouse=True)
-def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never let an auth test read or write the operator's real workspaces."""
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
 
 
 def test_without_a_token_the_deployment_is_open(monkeypatch: pytest.MonkeyPatch) -> None:

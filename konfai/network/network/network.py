@@ -19,6 +19,7 @@
 """The routed module graph and the Network built on it."""
 
 import inspect
+import itertools
 import logging
 import os
 import warnings
@@ -27,7 +28,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from functools import cache, partial
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import torch
 from torch.utils.checkpoint import checkpoint
@@ -49,7 +50,7 @@ from konfai.utils.clock import SweepClock
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError, KonfAIWarning
 from konfai.utils.on_demand import held
-from konfai.utils.runtime import State, get_device, get_gpu_memory
+from konfai.utils.runtime import State, get_device
 from konfai.utils.utils import env_flag
 
 if TYPE_CHECKING:
@@ -145,14 +146,6 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         self._modulesArgs: dict[str, ModuleArgsDict.ModuleArgs] = {}
         self._training = NetState.TRAIN
 
-    def _addindent(self, s_: str, num_spaces: int):
-        s = s_.split("\n")
-        if len(s) == 1:
-            return s_
-        first = s.pop(0)
-        s = [(num_spaces * " ") + line for line in s]
-        return first + "\n" + "\n".join(s)
-
     def __repr__(self):
         extra_lines = []
 
@@ -163,9 +156,7 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         child_lines = []
 
         for key, module in self._modules.items():
-            mod_str = repr(module)
-
-            mod_str = self._addindent(mod_str, 2)
+            mod_str = repr(module).replace("\n", "\n  ")
             desc = ""
             if self._modulesArgs[key].in_branch != ["0"] or self._modulesArgs[key].out_branch != ["0"]:
                 desc += f", {self._modulesArgs[key].in_branch}->{self._modulesArgs[key].out_branch}"
@@ -287,7 +278,7 @@ class ModuleArgsDict(torch.nn.Module, ABC):
 
             elif isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
                 if module.weight is not None:
-                    # Normalisation gamma must centre on 1, not 0 (the pix2pix convention).
+                    # Normalization gamma must center on 1, not 0 (the pix2pix convention).
                     torch.nn.init.normal_(module.weight, 1.0, std=init_gain)
                 if module.bias is not None:
                     torch.nn.init.constant_(module.bias, 0.0)
@@ -323,9 +314,13 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         missing = [ib for ib in reads if ib not in branchs]
         for ib in missing:
             if not ib.lstrip("-").isdigit():
+                # Named from the graph: the walk has let go of the branches no later module reads.
+                known = {str(index) for index in range(len(inputs))}
+                for earlier in itertools.takewhile(lambda other: other != name, self.keys()):
+                    known.update(self._modulesArgs[earlier].out_branch if self._runs(earlier) else ())
                 raise ConfigError(
                     f"Module '{name}' reads branch '{ib}', which no earlier module has produced.",
-                    f"Known branches here: {sorted(branchs)}. A named branch must be written "
+                    f"Known branches here: {sorted(known)}. A named branch must be written "
                     "(out_branch) by a module that runs earlier; check the label for a typo "
                     "and the producer's training gate.",
                 )
@@ -361,7 +356,15 @@ class ModuleArgsDict(torch.nn.Module, ABC):
 
             out = inputs[0]
             tmp: list[int | str] = []
-            for name, module in self.items():
+            last_read = {
+                ib: at
+                for at, name in enumerate(self.keys())
+                if self._runs(name)
+                for ib in self._modulesArgs[name].in_branch
+            }
+            for at, (name, module) in enumerate(self.items()):
+                # A branch that no module from here on reads is let go, so its memory is free for the next ones.
+                branchs = {ib: value for ib, value in branchs.items() if last_read.get(ib, -1) >= at}
                 # Reset per module: ``tmp`` tracks out_branches a nested sibling already filled via
                 # inner-match. Kept across siblings, a later sibling's output would be silently dropped.
                 tmp = []
@@ -433,7 +436,7 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         return cast(torch.Tensor, _v)
 
     def graph_parameters(self, pretrained: bool = False) -> Iterator[tuple[str, torch.nn.parameter.Parameter]]:
-        """The routed graph's trainable parameters, named by dotted module path, honouring the graph
+        """The routed graph's trainable parameters, named by dotted module path, honoring the graph
         metadata where ``named_parameters`` does not: a module gated off by ``training=False`` is
         skipped, and ``pretrained=True`` keeps only the modules declared ``pretrained=False``."""
         for name, module_args in self._modulesArgs.items():
@@ -523,9 +526,12 @@ def _takes_key_and_root(function: Callable) -> tuple[bool, bool]:
 class Network(ModuleArgsDict, ABC):
     """Base class for KonfAI networks participating in a routed model graph."""
 
+    #: Whether the constructor sets the weights for good (pretrained, or fixed): ``load`` then never draws them again,
+    #: at the root of the graph or nested in it.
+    owns_initialisation: ClassVar[bool] = False
+
     def _apply_network(
         self,
-        name_function: Callable[["Network"], str],
         networks: dict[str, "Network"],
         key: str,
         function: Callable,
@@ -539,20 +545,19 @@ class Network(ModuleArgsDict, ABC):
         results: dict[str, object] = {}
         for module in self.values():
             if isinstance(module, Network):
-                name = name_function(module)
+                name = module.get_name()
                 known = networks.get(name)
                 if known is module:
                     # The same object under several module names (a GAN's shared discriminator) runs once.
                     continue
                 if known is not None:
                     raise ConfigError(
-                        f"Two distinct networks share the name '{name}' in the graph of '{name_function(root)}'.",
+                        f"Two distinct networks share the name '{name}' in the graph of '{root.get_name()}'.",
                         "The name is the checkpoint key: a collision cannot be saved or resumed "
                         "correctly. Give one of them its own name with set_name().",
                     )
                 networks[name] = module
                 for k, v in module._apply_network(
-                    name_function,
                     networks,
                     key + "." + name,
                     function,
@@ -560,31 +565,21 @@ class Network(ModuleArgsDict, ABC):
                     root=root,
                     **kwargs,
                 ).items():
-                    results.update({name_function(self) + "." + k: v})
+                    results.update({self.get_name() + "." + k: v})
         takes_key, takes_root = _takes_key_and_root(function)
         if takes_key:
             function = partial(function, key=key)
         if takes_root:
             function = partial(function, root=root)
 
-        results[name_function(self)] = function(self, *args, **kwargs)
+        results[self.get_name()] = function(self, *args, **kwargs)
         return results
 
-    def _function_network():  # type: ignore[misc]
-        def _function_network_d(function: Callable):
-            def new_function(self: Self, *args, **kwargs) -> dict[str, object]:
-                return self._apply_network(
-                    lambda network: network.get_name(),
-                    {},
-                    self.get_name(),
-                    function,
-                    *args,
-                    **kwargs,
-                )
+    def _function_network(function: Callable):  # type: ignore[misc]
+        def new_function(self: Self, *args, **kwargs) -> dict[str, object]:
+            return self._apply_network({}, self.get_name(), function, *args, **kwargs)
 
-            return new_function
-
-        return _function_network_d
+        return new_function
 
     def __init__(
         self,
@@ -617,10 +612,10 @@ class Network(ModuleArgsDict, ABC):
         self.init_type = init_type
         self.init_gain = init_gain
         self.dim = dim
-        #: Opt-in: a checkpoint head whose out-channels mismatch may be re-initialised and overlap-copied.
+        #: Opt-in: a checkpoint head whose out-channels mismatch may be re-initialized and overlap-copied.
         self.allow_head_resize = allow_head_resize
         #: Set on the root by ModelLoader when ``Model.pretrained_from`` is declared: a checkpoint-less
-        #: load seeds the initialised graph from the external reference.
+        #: load seeds the initialized graph from the external reference.
         self.pretrained_source: PretrainedFrom | None = None
         self._it = 0
         self._nb_lr_update = 0
@@ -628,7 +623,7 @@ class Network(ModuleArgsDict, ABC):
         self._walk: Callable[[list[torch.Tensor], tuple[str, ...]], list[tuple[str, torch.Tensor]]] | None = None
         self.outputsGroup: list[OutputsGroup] = []
 
-    @_function_network()
+    @_function_network
     def network_states(self) -> OrderedDict:
         """Per-network flat state, keyed by ``get_name()`` (dotted for nested networks): the
         checkpoint's ``Model`` entry. The decorated call returns ``dict[str, OrderedDict]``."""
@@ -745,7 +740,7 @@ class Network(ModuleArgsDict, ABC):
                 module.apply(fn)
         fn(self)
 
-    @_function_network()
+    @_function_network
     def load(
         self,
         state_dict: dict[str, Any],
@@ -757,7 +752,7 @@ class Network(ModuleArgsDict, ABC):
         # `checkpoint_save` writes the optimizer/iteration/LR-schedule state under the network's DOTTED path
         # (its get_networks() key, e.g. "Gan.Generator"), which `_apply_network` injects as `key` here.
         state_key = key if key is not None else self.get_name()
-        if init:
+        if init and not self.owns_initialisation:
             self.graph_apply(
                 partial(
                     ModuleArgsDict.init_func,
@@ -806,7 +801,7 @@ class Network(ModuleArgsDict, ABC):
             self.load_state_dict(model_state_dict)
         elif self.pretrained_source is not None and not ema:
             # A fresh TRAIN carries no checkpoint entry: the declared reference seeds the graph the init
-            # above randomised.
+            # above randomized.
             self.pretrained_source.seed(self)
         if f"{state_key}_optimizer_state_dict" in state_dict and self.optimizer:
             self.optimizer.load_state_dict(state_dict[f"{state_key}_optimizer_state_dict"])
@@ -948,7 +943,7 @@ class Network(ModuleArgsDict, ABC):
         factor = [max((f[axis] for f in seen), default=1) for axis in range(ndim)]
         return factor if any(f > 1 for f in factor) else None
 
-    @_function_network()
+    @_function_network
     def init(self, autocast: bool, state: State, group_dest: list[str], key: str, root: "Network") -> None:
         if self.outputs_criterions_loader:
             self.measure = Measure(key, self.outputs_criterions_loader)
@@ -976,6 +971,19 @@ class Network(ModuleArgsDict, ABC):
     def initialized(self):
         pass
 
+    def _accumulate(self, accumulators: dict[str, Accumulator], i: int, name: str, output_layer: torch.Tensor) -> None:
+        """Hand patch ``i`` of an end module's output to that module's accumulator."""
+        if self.patch and self._modulesArgs[name]._isEnd:
+            if name not in accumulators:
+                accumulators[name] = Accumulator(
+                    self.patch.get_patch_slices(),
+                    self.patch.patch_size,
+                    self.patch.patch_combine,
+                    sweep_axis=self.patch.get_sweep_axis(),
+                    placement=self.patch.placement,
+                )
+            accumulators[name].add_layer(i, output_layer)
+
     def named_forward(
         self, *inputs: torch.Tensor, attributes: list[list[Attribute]] | None = None
     ) -> Iterator[tuple[str, torch.Tensor]]:
@@ -983,33 +991,16 @@ class Network(ModuleArgsDict, ABC):
             self.patch.load(list(inputs[0].shape[2:]))
             accumulators: dict[str, Accumulator] = {}
 
-            patch_iterator = self.patch.disassemble(*inputs)
-            buffer = []
-            for i, patch_input in enumerate(patch_iterator):
+            buffer: list[tuple[str, torch.Tensor]] = []
+            for i, patch_input in enumerate(self.patch.disassemble(*inputs)):
                 for name, output_layer in super().named_forward(*patch_input, attributes=attributes):
                     yield mark_accumulated(name), output_layer
                     buffer.append((name.split(".")[0], output_layer))
                     if len(buffer) == 2:
                         if buffer[0][0] != buffer[1][0]:
-                            if self._modulesArgs[buffer[0][0]]._isEnd:
-                                if buffer[0][0] not in accumulators:
-                                    accumulators[buffer[0][0]] = Accumulator(
-                                        self.patch.get_patch_slices(),
-                                        self.patch.patch_size,
-                                        self.patch.patch_combine,
-                                        placement=self.patch.placement,
-                                    )
-                                accumulators[buffer[0][0]].add_layer(i, buffer[0][1])
+                            self._accumulate(accumulators, i, *buffer[0])
                         buffer.pop(0)
-                if self._modulesArgs[buffer[0][0]]._isEnd:
-                    if buffer[0][0] not in accumulators:
-                        accumulators[buffer[0][0]] = Accumulator(
-                            self.patch.get_patch_slices(),
-                            self.patch.patch_size,
-                            self.patch.patch_combine,
-                            placement=self.patch.placement,
-                        )
-                    accumulators[buffer[0][0]].add_layer(i, buffer[0][1])
+                self._accumulate(accumulators, i, *buffer[0])
                 # The leftover entry must not leak into the next patch iteration: the name-transition
                 # branch above would re-add patch i's end-module output at index i+1.
                 buffer.clear()
@@ -1078,10 +1069,6 @@ class Network(ModuleArgsDict, ABC):
         )
         for name_tmp, output_layer in walk:
             name = strip_accumulated(name_tmp)
-            if debug:
-                os.environ["KONFAI_DEBUG_LAST_LAYER"] = (
-                    f"{name}:{get_gpu_memory(output_layer.device)}:{str(output_layer.device).replace('cuda:', '')}"
-                )
             it += 1
             if name in layers_name or name_tmp in layers_name:
                 if is_accumulated(name_tmp):
@@ -1106,6 +1093,7 @@ class Network(ModuleArgsDict, ABC):
                             output_layer_patch_indexed[name].patch.get_patch_slices(0),
                             output_layer_patch_indexed[name].patch.patch_size,
                             output_layer_patch_indexed[name].patch.patch_combine,
+                            sweep_axis=output_layer_patch_indexed[name].patch.get_sweep_axis(),
                             placement=output_layer_patch_indexed[name].patch.placement,
                         )
 
@@ -1276,19 +1264,19 @@ class Network(ModuleArgsDict, ABC):
                 results.append((name, layer))
         return results
 
-    @_function_network()
+    @_function_network
     def reset_loss(self):
         if self.measure:
             self.measure.reset_loss()
 
-    @_function_network()
+    @_function_network
     def release_targets(self):
         if self.measure:
             self.measure.release_targets()
 
     def steps_this_batch(self) -> bool:
         """Whether this network's optimizer steps on the batch about to be run, read before ``forward``
-        so the DDP synchronisation can be decided for the whole step."""
+        so the DDP synchronization can be decided for the whole step."""
         return (self._it + 1) % self.nb_batch_per_step == 0
 
     def accumulation_sync(self, model: Any) -> AbstractContextManager[Any]:
@@ -1319,7 +1307,7 @@ class Network(ModuleArgsDict, ABC):
         self.scaler.update()
         self.optimizer.zero_grad(set_to_none=True)
 
-    @_function_network()
+    @_function_network
     def _backward(self, pending: list["Network"] | None):
         if self.measure:
             if self.scaler and self.optimizer:
@@ -1335,7 +1323,7 @@ class Network(ModuleArgsDict, ABC):
                         pending.append(self)
                 self._it += 1
 
-    @_function_network()
+    @_function_network
     def update_lr(self):
         self._nb_lr_update += 1
         step = 0
@@ -1370,13 +1358,13 @@ class Network(ModuleArgsDict, ABC):
             if hasattr(sched, "_last_lr"):
                 sched._last_lr = [new_lr for _ in sched._last_lr]
 
-    @_function_network()
+    @_function_network
     def rebase_lr(self, new_lr: float) -> None:
         """Rebase the learning rate of this network and every nested one onto ``new_lr``, the same restart
         a RESUME with ``--lr`` applies."""
         self._rebase_lr_local(new_lr)
 
-    @_function_network()
+    @_function_network
     def get_networks(self) -> Self:
         return self
 
@@ -1421,12 +1409,12 @@ def place_graph(module: ModuleArgsDict, device: int, _counter: list[int] | None 
                 place_graph(v, _counter[0], _counter)
             elif v is not None:
                 v.to(get_device(_counter[0]))
-    if isinstance(module, Network):
-        if module.optimizer is not None:
-            for state in module.optimizer.state.values():
-                for k, v in state.items():
-                    if isinstance(v, torch.Tensor):
-                        state[k] = v.to(get_device(_counter[0]))
+    if isinstance(module, Network) and module.optimizer is not None:
+        # A parameter's optimizer state goes where the parameter went: a gpu_checkpoints split spreads them.
+        for parameter, state in module.optimizer.state.items():
+            for k, v in state.items():
+                if isinstance(v, torch.Tensor):
+                    state[k] = v.to(parameter.device)
     return module
 
 
@@ -1434,19 +1422,11 @@ class MinimalModel(Network):
     """Small wrapper exposing a single network as a full KonfAI model graph.
 
     The wrapped model arrives fully constructed, possibly carrying pretrained weights, so ``load`` never
-    re-initialises: ``init_func`` over every descendant would destroy them. Checkpoint loading is
+    re-initializes: ``init_func`` over every descendant would destroy them. Checkpoint loading is
     unaffected.
     """
 
-    def load(
-        self,
-        state_dict: dict[str, Any],
-        init: bool = True,
-        ema: bool = False,
-        override_lr: float | None = None,
-    ):
-        del init  # the wrapped model owns its initialisation (possibly pretrained)
-        super().load(state_dict, init=False, ema=ema, override_lr=override_lr)
+    owns_initialisation = True  # the wrapped model arrives constructed, possibly pretrained
 
     def __init__(
         self,

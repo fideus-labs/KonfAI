@@ -21,7 +21,7 @@ One line a capability: ``ok``, ``FAILED``, or ``n/a`` with why the app has none 
 - **app.json**, each config (``konfai <WORKFLOW> --check``), **weights** (safetensors) and **settings**
   (``konfai-apps show``) are read from the app alone;
 - **infer**, **streaming**, **ensemble** and **test-time copies** run the app on a case: the one ``-i`` gives, or a
-  small grey volume made here from the inputs app.json declares;
+  small gray volume made here from the inputs app.json declares;
 - **eval** and **fine-tune** also take a reference: ``--gt``, or the app's own output, which says that they run, not
   how good the app is.
 
@@ -52,7 +52,6 @@ from ruamel.yaml.error import YAMLError
 from .app_repository import (
     WEIGHTS,
     LocalAppRepository,
-    _fetched_with_the_app,
     _resolve_local_app_path,
     get_app_repository_info,
 )
@@ -181,7 +180,7 @@ def unsound(path: Path, terminology: set[int], grid: tuple[tuple[int, ...], np.n
 
 
 def apart(ours: Path, theirs: Path) -> tuple[float, str]:
-    """How far two outputs lie from each other, and in words: the share of voxels apart for a label map, the L2
+    """How far two outputs lie from each other, and in words: the share of pixels apart for a label map, the L2
     distance relative to ``theirs`` otherwise."""
     a, b = _read(ours)[0], _read(theirs)[0]
     if a.shape != b.shape:
@@ -213,7 +212,7 @@ def scores(evaluation: Path) -> dict[str, float | None]:
 
 
 def make_case(inputs: dict[str, dict[str, Any]], folder: Path) -> list[list[Path | str]] | None:
-    """A case for the ``inputs`` app.json declares, up to the last it requires: a ball of grey blocks in air, 64 voxels
+    """A case for the ``inputs`` app.json declares, up to the last it requires: a ball of gray blocks in air, 64 pixels
     a side, moved a little from one volume to the next, and the ball as a mask. None when a required input is neither."""
     from konfai.utils.dataset import Attribute, Dataset
 
@@ -246,7 +245,7 @@ def stage_training(config: Path, image: Path, reference: Path, folder: Path) -> 
     case_image, case_reference = _read(image), _read(reference)
     for case in ("CASE_000", "CASE_001"):
         for group, source in dataset["groups_src"].items():
-            is_input = any((dest or {}).get("is_input") for dest in (source.get("groups_dest") or {}).values())
+            is_input = any((dest or {}).get("is_input", True) for dest in (source.get("groups_dest") or {}).values())
             staged.write(group, case, *(case_image if is_input else case_reference))
 
 
@@ -286,7 +285,7 @@ def check(
             if not isinstance(info, LocalAppRepository):
                 raise AppRepositoryError(f"'{reference}' is not a local or Hugging Face app.")
             # every file but the weights, those a cache filled by an earlier command lacks included
-            names = [name for name in info._all_repo_filenames() if _fetched_with_the_app(name)]
+            names = info._fetched(info._all_repo_filenames())
             files = {name: info._download(name) for name in names}
             tabs = (*info.get_evaluations_inputs(), *info.get_uncertainties_inputs())
             declared = ["Prediction.yml", *dict.fromkeys(tab.evaluation_file for tab in tabs)]
@@ -299,7 +298,7 @@ def check(
         bare, preset = split_preset(reference)
         if (folder := _resolve_local_app_path(bare)) is not None:
             reference = f"{folder}#{preset}" if preset else str(folder)
-        manifest = json.loads(files["app.json"].read_text(encoding="utf-8"))
+        manifest = info._manifest
         models = info.get_checkpoints_name()
         problems = [f"no {key}" for key in ("inputs", "outputs") if not manifest.get(key)]
         if manifest.get("task") == "segmentation" and not info.get_terminology():

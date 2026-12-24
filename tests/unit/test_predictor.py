@@ -375,9 +375,9 @@ def _as_list(chain: dict) -> list:
 
 @pytest.mark.parametrize("spelled", [dict, _as_list], ids=["mapping", "list"])
 def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, spelled) -> None:
-    """A cohort begun by 1.9.1, which archived no ``exact_format``, resumes on its unchanged recipe, a stage's
-    parameters in another order included. The same stages in another order are another recipe, and the refusal says
-    what differs."""
+    """A cohort resumes on its unchanged recipe, a stage's parameters in another order included. The same stages in
+    another order are another recipe, and so is a record without a key this run writes: the refusal says what
+    differs."""
     from konfai import api
 
     config, model = _tiny_synthesis(tmp_path, monkeypatch), _tiny_checkpoint(tmp_path / "a.pt", 1.0)
@@ -390,9 +390,6 @@ def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, s
         api.predict(model, config, cpu=1, quiet=True, predictions_dir=tmp_path / "Predictions")
 
     predict({"Clip": clip, "Percentage": percentage})
-    archived = (run / "Prediction.yml").read_text(encoding="utf-8").splitlines(keepends=True)
-    assert sum("exact_format" in line for line in archived) == 1
-    (run / "Prediction.yml").write_text("".join(line for line in archived if "exact_format" not in line))
     (run / "Dataset" / _CASES[1] / "sCT.mha").unlink()
     predict({"Clip": dict(reversed(clip.items())), "Percentage": percentage})
     assert (run / "Dataset" / _CASES[1] / "sCT.mha").is_file()
@@ -403,6 +400,10 @@ def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, s
         predict({"Clip": {**clip, "max_value": 0.2}, "Percentage": percentage})
     with pytest.raises(PredictorError, match=r"another(?s:.*)exact_format' is True, was False"):
         predict({"Clip": clip, "Percentage": percentage}, exact_format=True)
+    archived = (run / "Prediction.yml").read_text(encoding="utf-8").splitlines(keepends=True)
+    (run / "Prediction.yml").write_text("".join(line for line in archived if "exact_format" not in line))
+    with pytest.raises(PredictorError, match=r"another(?s:.*)exact_format' is new"):
+        predict({"Clip": clip, "Percentage": percentage}, exact_format=False)
 
 
 @pytest.mark.parametrize(
@@ -420,25 +421,8 @@ def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, s
             ["'Model.Net.steps' is in the"],
         ),
         ("Model: {Net: {dim: 3, nb: 1}, classpath: N}", "Model: {classpath: N, Net: {nb: 1, dim: 3}}", []),
-        # What 1.9.2 writes beside a stage 1.9.1 archived, then what only a user writes.
-        ("Resample: {shape: None}", "Resample: {shape: None, scale: None, tolerance: 0.0, antialias_sigma: 0.0}", []),
-        ("Normalize: {}", "Normalize: {percentiles: None}", []),
-        ("Otsu: {}", "Otsu: {bins: 128, midpoint: false}", []),
-        ("Otsu#2: {}", "Otsu#2: {bins: 128}", []),
-        ("konfai.data.transform:Otsu: {}", "konfai.data.transform:Otsu: {bins: 128}", []),
-        ("konfai:data:transform:labels:Otsu: {}", "konfai:data:transform:labels:Otsu: {bins: 128}", []),
-        # The user's own class of that name has its own defaults.
-        ("konfai_own:Otsu: {}", "konfai_own:Otsu: {bins: 128}", ["'konfai_own:Otsu.bins' is new"]),
-        ("konfai: {t: {Own:Otsu: {}}}", "konfai: {t: {Own:Otsu: {bins: 128}}}", ["'konfai.t.Own:Otsu.bins' is new"]),
-        ("Own:Otsu: {}", "Own:Otsu: {bins: 128}", ["'Own:Otsu.bins' is new"]),
-        ("own.stages:Otsu: {}", "own.stages:Otsu: {bins: 128}", ["'own.stages:Otsu.bins' is new"]),
-        # A group named as one of them is the user's own.
-        (
-            "TransformPoints: {transforms: {A: false}}",
-            "TransformPoints: {transforms: {A: false, midpoint: false}}",
-            ["'TransformPoints.transforms.midpoint' is new"],
-        ),
-        ("Normalize: {}", "Normalize: {percentiles: [1, 99]}", ["'Normalize.percentiles' is new"]),
+        ("Normalize: {}", "Normalize: {percentiles: None}", ["'Normalize.percentiles' is new"]),
+        ("Otsu: {bins: 128}", "Otsu: {}", ["'Otsu.bins' is gone"]),
         ("exact_format: false", "exact_format: true", ["'exact_format' is True, was False"]),
         ("Fill: {value: .nan}", "Fill: {value: .nan}", []),
         ("batch_size: '4'", "batch_size: 4", ["'batch_size' is 4, was '4'"]),

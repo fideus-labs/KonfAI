@@ -34,7 +34,7 @@ def read_landmarks(filename: Path) -> tuple[np.ndarray, list[str]]:
     """Read Slicer-style fiducial landmarks from disk, in LPS, with the label of each in the file's order ('' for a
     row that has none). A file without a ``# CoordinateSystem`` line is LPS, as 3D Slicer reads it."""
     coordinate_system = "LPS"
-    with open(filename, newline="") as csvfile:
+    with open(filename, newline="", encoding="utf-8") as csvfile:
         lines = csvfile.readlines()
     for line in (line for line in lines if line.startswith("#")):
         key, _, value = line[1:].partition("=")
@@ -68,7 +68,7 @@ def write_landmarks(data: np.ndarray, filename: Path, labels: list[str] | None =
         raise ValueError(f"{len(labels)} labels for {len(data)} landmarks: one label per landmark.")
     if labels is not None and any("\n" in label or "\r" in label for label in labels):
         raise ValueError("A landmark's label is one line: a line of its own would be read as a row or a comment.")
-    with open(filename, "w") as f:
+    with open(filename, "w", encoding="utf-8") as f:
         f.write(
             "# Markups fiducial file version = 4.6\n# CoordinateSystem = LPS\n#"
             " columns = id,x,y,z,ow,ox,oy,oz,vis,sel,lock,label,desc,associatedNodeID\n",

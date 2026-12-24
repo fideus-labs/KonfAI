@@ -80,8 +80,8 @@ reduction, a criterion from another library) are averaged per batch instead.
 | `Accuracy` | Classification accuracy. | |
 | `DiceSaveMap` | Dice that also writes the error map. | `labels=None, dataset=None, group=None` |
 | `Jaccard`, `VolumeDifference` | Per label, as Dice: intersection over union; relative volume difference `abs(V_out - V_ref) / V_ref`. Both stream. | `labels=None` |
-| `HD95`, `ASSD` | Per label, in the reference's spacing (mm): the 95th percentile Hausdorff distance; the average symmetric surface distance. A label the output lacks scores the grid's diagonal. | `labels=None` |
-| `SurfaceDice` | Per label, the share of both surfaces within `tolerance` mm of the other (normalised surface distance). | `tolerance=1.0, labels=None` |
+| `HD95`, `ASSD` | Per label, in the reference's spacing (mm): the 95th percentile Hausdorff distance; the average symmetric surface distance. A label the output lacks scores the grid's diagonal; one the reference lacks is NaN and left out of the mean. | `labels=None` |
+| `SurfaceDice` | Per label, the share of both surfaces within `tolerance` mm of the other (normalised surface distance). A label the reference lacks is NaN and left out of the mean. | `tolerance=1.0, labels=None` |
 | `MissingLabels` | How many labels of the reference the output lacks: the structures a segmentation did not find, or those a registration's warp lost. Metric only. | `labels=None` |
 
 ## Adversarial and perceptual
@@ -119,6 +119,10 @@ These compare images in the feature space of a pretrained network. They download
 first use, so they need network access once. They read the image statistics that the `Statistics` transform
 records, so add `Statistics` to the chains of the groups they compare. A mask goes after the images
 (`Reference;Mask`).
+
+The models are read at a fixed revision of `VBoussot/impact-torchscript-models`: an update of that repository changes no
+result. To read another revision, give `IMPACTReg` or `IMPACTSynth` a whole reference as the model name:
+`VBoussot/impact-torchscript-models@main:TS/M291.pt`.
 
 | Name | Purpose | Key arguments (defaults) |
 | --- | --- | --- |

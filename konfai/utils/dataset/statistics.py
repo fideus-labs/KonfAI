@@ -27,9 +27,11 @@ from typing import Any
 
 import numpy as np
 
-from konfai.utils.budget import format_bytes, per_rank_budget_bytes
+from konfai.utils.budget import MINIMUM_DECLARED_BUDGET_BYTES, budget_share, format_bytes, per_rank_budget_bytes
 from konfai.utils.errors import DatasetManagerError
 
+#: What an OME-Zarr reader holds beside the blocks it decodes.
+_STORE_READER_BYTES = 48 << 20
 #: Elements a block of ``Dataset.iter_data_blocks`` holds when no budget was declared: the read grain
 #: of a scan (the statistics fold, the quantile scan), whatever the backend.
 _STATISTICS_CHUNK_ELEMENTS = 8_000_000
@@ -47,7 +49,7 @@ _STATISTICS_UPDATE_ELEMENTS = 1 << 18
 
 
 def chunk_hull_voxels(span: Sequence[slice], granularity: Sequence[int], shape: Sequence[int]) -> int:
-    """The voxels a store of ``granularity`` materialises to serve ``span``.
+    """The pixels a store of ``granularity`` materializes to serve ``span``.
 
     A chunked read decodes whole blocks and assembles the window out of them, so what it holds is
     the block-aligned hull of the window, never the window: a span that straddles two planes of the
@@ -80,7 +82,8 @@ def _scan_block_on_the_store_grid(
 
     A chunked store decodes whole blocks, so a scan stepping finer than the store's grain decodes
     the same block again at every step it takes inside it. Where the budget can hold a whole stored
-    block the grain is RAISED to it, which reads each block once; where it cannot, the grain stays
+    block the grain is RAISED to it, which reads each block once; where it cannot, to the largest
+    fraction of it that fits, which decodes it the fewest times. Where none does, the grain stays
     and what the store decodes is CHARGED, so an impossible scan is refused by the plan instead of
     by the kernel. ``companions`` are the entries read at the same steps (a mask), each as its grain
     and its element size: each holds its own blocks and decodes on its own grain, so each is charged.
@@ -97,7 +100,7 @@ def _scan_block_on_the_store_grid(
     sources = [(granularity, element_bytes), *companions]
 
     def decoded(step: int, grain: Sequence[int] | None) -> int:
-        """Rows a store of ``grain`` materialises to serve one step, at the worst place the walk puts it."""
+        """Rows a store of ``grain`` materializes to serve one step, at the worst place the walk puts it."""
         if not grain:
             return step + 2 * halo
         return max(
@@ -116,10 +119,11 @@ def _scan_block_on_the_store_grid(
         )
 
     if block:
-        aligned = max(block, rows // block * block)
-        held = held_for(aligned)
-        if budget is None or held <= budget:
-            return aligned, held
+        whole = range(max(block, rows // block * block), 0, -block)
+        parts = (part for part in range(block // 2, rows, -1) if block % part == 0 and part % piece == 0)
+        for step in (*whole, *parts):
+            if budget is None or held_for(step) <= budget:
+                return step, held_for(step)
     held = held_for(rows)
     if budget is not None and held > budget:
         # Over the budget, a lower whole number of pieces may still fit: what it decodes past it shrinks with it.
@@ -169,7 +173,7 @@ def _block_rows(
 
 
 def _padded(shape: list[int], halo: int) -> list[int]:
-    """``shape`` with ``halo`` voxels more on both sides of every spatial axis but the first, which a block cuts."""
+    """``shape`` with ``halo`` pixels more on both sides of every spatial axis but the first, which a block cuts."""
     return [*shape[:2], *(int(extent) + 2 * halo for extent in shape[2:])]
 
 
@@ -198,22 +202,26 @@ def _scan_rows(
     for dataset, group in entries:
         granularity = dataset.read_granularity(group, name)
         grains.append(granularity[1:2] if granularity else None)
+    kept = 0
+    if budget is not None and any(grain and grain[0] > 1 for grain in grains):
+        # Beside the scan's own, a store of blocks keeps those it decoded, in the budget's share for them.
+        kept = int(budget_share("cache") or 0) + (_STORE_READER_BYTES if budget >= MINIMUM_DECLARED_BUDGET_BYTES else 0)
     rows, held = _scan_block_on_the_store_grid(
         max(piece, rows // piece * piece),
         int(shape[1]),
         _statistics_plane_elements(padded, 1),
         grains[0],
-        budget,
+        None if budget is None else budget - kept,
         element_bytes[0],
         list(zip(grains[1:], element_bytes[1:], strict=True)),
         piece,
         halo,
         fold_bytes,
     )
-    if budget is not None and held > budget:
+    if budget is not None and held + kept > budget:
         raise DatasetManagerError(
             f"'{name}': the shortest block a whole-volume scan of '{entries[0][1]}' can read holds"
-            f" {format_bytes(held)}, over the per-rank memory budget ({format_bytes(budget)}).",
+            f" {format_bytes(held + kept)}, over the per-rank memory budget ({format_bytes(budget)}).",
             "Raise 'memory_budget'.",
         )
     return rows
@@ -417,8 +425,6 @@ def _update_running_statistics(
     # numpy's pairwise sum, as the mean takes it: a port can repeat it to the bit, where einsum's
     # accumulation follows the vector width of the build that runs it.
     channel_m2 = np.square(centred, out=centred).sum(axis=1)
-    channel_min = per_channel.min(axis=1)
-    channel_max = per_channel.max(axis=1)
 
     chunk_count = float(per_channel.size)
     chunk_mean = float(channel_mean.mean())
@@ -434,9 +440,6 @@ def _update_running_statistics(
             + channel_delta * channel_delta * state["channel_count"] * channel_count / channel_total
         )
         state["channel_count"] = channel_total
-        state["channel_min"] = np.minimum(state["channel_min"], channel_min)
-        state["channel_max"] = np.maximum(state["channel_max"], channel_max)
-        _fold_nan_extrema(state, per_channel, channel_min, channel_max)
 
     total_count = state["count"] + chunk_count
     delta = chunk_mean - state["mean"]
@@ -444,8 +447,7 @@ def _update_running_statistics(
         state["mean"] += delta * chunk_count / total_count
         state["m2"] += chunk_m2 + delta * delta * state["count"] * chunk_count / total_count
         state["count"] = total_count
-        state["min"] = _fold_extremum(min, state["min"], float(channel_min.min()))
-        state["max"] = _fold_extremum(max, state["max"], float(channel_max.max()))
+    _fold_extrema(state, per_channel)
     return state
 
 
@@ -460,23 +462,21 @@ def _update_running_extrema(state: dict[str, Any] | None, array: np.ndarray) -> 
         return state or _empty_statistics_state(channels)
     if state is None:
         state = _empty_statistics_state(channels)
-    channel_min = per_channel.min(axis=1)
-    channel_max = per_channel.max(axis=1)
-    state["channel_min"] = np.minimum(state["channel_min"], channel_min)
-    state["channel_max"] = np.maximum(state["channel_max"], channel_max)
-    _fold_nan_extrema(state, per_channel, channel_min, channel_max)
-    state["min"] = _fold_extremum(min, state["min"], float(channel_min.min()))
-    state["max"] = _fold_extremum(max, state["max"], float(channel_max.max()))
+    _fold_extrema(state, per_channel)
     state["count"] += float(per_channel.size)
     state["channel_count"] += float(per_channel.shape[1])
     return state
 
 
-def _fold_nan_extrema(
-    state: dict[str, Any], per_channel: np.ndarray, channel_min: np.ndarray, channel_max: np.ndarray
-) -> None:
-    """Fold a piece's per-channel extrema with NaN left out, as ``numpy.nanmin`` takes them (scikit-image's resize clips
-    to these): the extrema themselves where no NaN came."""
+def _fold_extrema(state: dict[str, Any], per_channel: np.ndarray) -> None:
+    """Fold a piece's extrema, over the volume and per channel, then per channel with NaN left out, as ``numpy.nanmin``
+    takes them (scikit-image's resize clips to these): the extrema themselves where no NaN came."""
+    channel_min = per_channel.min(axis=1)
+    channel_max = per_channel.max(axis=1)
+    state["channel_min"] = np.minimum(state["channel_min"], channel_min)
+    state["channel_max"] = np.maximum(state["channel_max"], channel_max)
+    state["min"] = _fold_extremum(min, state["min"], float(channel_min.min()))
+    state["max"] = _fold_extremum(max, state["max"], float(channel_max.max()))
     holed = np.isnan(channel_min) | np.isnan(channel_max)
     if holed.any():
         with warnings.catch_warnings():
@@ -517,7 +517,7 @@ def read_masked_data_statistics(
     mask_group: str,
     name: str,
 ) -> dict[str, Any]:
-    """Min/max/mean/std of one entry over the voxels where the mask entry is not 0, streamed.
+    """Min/max/mean/std of one entry over the pixels where the mask entry is not 0, streamed.
 
     The masked twin of ``Dataset.read_data_statistics``: both volumes are walked slab by slab along
     the first spatial axis, the slab sized and refused as ``Dataset.iter_data_blocks`` sizes and
@@ -542,7 +542,7 @@ def read_masked_data_statistics(
 
 
 def read_nonzero_data_statistics(source: Any, group: str, name: str) -> dict[str, list[float]]:
-    """Each channel's mean and population standard deviation over its voxels that are not 0, streamed:
+    """Each channel's mean and population standard deviation over its pixels that are not 0, streamed:
     what ``Standardize(nonzero=True)`` seeds a streamed case with (:func:`nonzero_statistics`)."""
     return nonzero_statistics(source.iter_data_blocks(group, name)())
 
@@ -565,8 +565,8 @@ def data_statistics(
 
 
 def nonzero_statistics(blocks: Iterable[np.ndarray]) -> dict[str, list[float]]:
-    """Each channel's mean and population standard deviation over its voxels that are not 0, of a volume
-    handed as :func:`data_statistics` takes it, folded piece by piece. A channel with no such voxel reads
+    """Each channel's mean and population standard deviation over its pixels that are not 0, of a volume
+    handed as :func:`data_statistics` takes it, folded piece by piece. A channel with no such pixel reads
     0 and 1, and a deviation of 0 reads 1, as ``Standardize(nonzero=True)`` applies them."""
     states: list[dict[str, Any] | None] = []
     for block in blocks:
@@ -582,7 +582,7 @@ def nonzero_statistics(blocks: Iterable[np.ndarray]) -> dict[str, list[float]]:
 
 
 def masked_statistics(blocks: Iterable[Sequence[np.ndarray]]) -> dict[str, Any]:
-    """Min/max/mean/std over the voxels whose mask is not 0, of a volume and its mask handed as
+    """Min/max/mean/std over the pixels whose mask is not 0, of a volume and its mask handed as
     :func:`data_statistics` takes a volume, each step a ``(volume, mask)`` pair of blocks on one grid."""
     state: dict[str, Any] | None = None
     for volume, mask in blocks:

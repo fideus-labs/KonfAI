@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 import torch
 
 from konfai.utils.budget import host_limited, host_out_of_memory
-from konfai.utils.errors import ConfigError
+from konfai.utils.errors import ConfigError, DatasetManagerError
 from konfai.utils.utils import (
     OverlapSpec,
     concretize_patch_size,
@@ -127,7 +127,7 @@ def max_voxels(
     gpu: int | None,
     remote_server: "RemoteServer | None" = None,
 ) -> int | None:
-    """The voxels a pass may hold where it runs, at the peak costs per voxel it declares: the tighter of what the
+    """The pixels a pass may hold where it runs, at the peak costs per pixel it declares: the tighter of what the
     free VRAM of GPU ``gpu`` holds (the id ``--gpu`` names, read through NVML so no CUDA context is opened) under
     :func:`usable_vram`'s margin, and what this rank's host budget holds. None when no declared cost bounds it: a
     device whose cost is not declared promises nothing.
@@ -217,9 +217,19 @@ def usable_after_oom(device: int | None) -> float:
     return usable_vram(free)
 
 
+def replan_after_oom(replan: Callable[[], None], out_of_memory: BaseException, rank: int) -> None:
+    """Run ``replan``, the re-cut an out-of-memory restart asks of the dataset. A dataset that refuses it (groups
+    that do not cut together) ends the run on the memory error, the refusal its cause: no restart follows."""
+    try:
+        replan()
+    except DatasetManagerError as refused:
+        print(f"[KonfAI] VRAM: rank {rank} cannot re-plan the free patch axes: {refused}")
+        raise out_of_memory from refused
+
+
 def balanced_patch(extent: int, count: int, overlap: OverlapSpec) -> int:
     """The shortest patch that covers ``extent`` in ``count`` patches overlapping as ``overlap`` says (20 % when
-    ``None``): the axis cut into equal parts, the fewest voxels that count computes."""
+    ``None``): the axis cut into equal parts, the fewest pixels that count computes."""
 
     def covers(size: int) -> bool:
         try:
@@ -258,9 +268,9 @@ def next_patch_candidate(
     (``0`` = free, ``N`` = pinned, ``None`` = all free): only free axes move, and they move by patch
     COUNT. The free axis whose patch is the longest takes one more patch, and each patch of an axis is the
     shortest that covers it in that count with its ``overlap``: the fewest patches, the axis cut into
-    equal parts (two patches of 295 voxels cover 531 overlapping by 59, where two of 392 overlap by 253).
-    With a measured transient the axes split until the patch's voxels fit ``usable / measured`` of the
-    failed one (activations are ~linear in voxels: one restart); without one, or when the measurement
+    equal parts (two patches of 295 pixels cover 531 overlapping by 59, where two of 392 overlap by 253).
+    With a measured transient the axes split until the patch's pixels fit ``usable / measured`` of the
+    failed one (activations are ~linear in pixels: one restart); without one, or when the measurement
     claims the candidate already fits, one split per restart. Sizes round up to the model's valid
     multiples (``snap``). ``None`` means no smaller candidate exists (every free axis at its floor, or
     ``usable_bytes`` leaves the step no memory at all): the caller owns the error message.
@@ -303,7 +313,7 @@ class VramAutoPatchMixin:
     dataset: Any
 
     def _capture_vram_patch_template(self, patch: Any) -> None:
-        """Capture the user's free-axis convention before any re-plan materialises sizes over it."""
+        """Capture the user's free-axis convention before any re-plan materializes sizes over it."""
         self._vram_patch_template: list[int] | None = (
             [int(size) for size in patch.patch_size]
             if patch is not None and patch.patch_size is not None and any(size == 0 for size in patch.patch_size)

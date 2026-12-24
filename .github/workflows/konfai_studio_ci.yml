@@ -5,7 +5,7 @@ name: konfai_studio_ci
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - ".github/workflows/konfai_studio_ci.yml"
       - ".github/ci-constraints.txt"
       - "konfai-studio/**"
@@ -15,15 +15,7 @@ on:
       - "konfai/**"
       - "pyproject.toml"
   pull_request:
-    paths:
-      - ".github/workflows/konfai_studio_ci.yml"
-      - ".github/ci-constraints.txt"
-      - "konfai-studio/**"
-      - "site/design/**"
-      - "konfai-mcp/**"
-      - "konfai-apps/**"
-      - "konfai/**"
-      - "pyproject.toml"
+    paths: *paths
   schedule:
     - cron: "17 3 * * 1" # Windows and macOS lanes, weekly
   workflow_dispatch:

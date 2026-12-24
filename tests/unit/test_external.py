@@ -16,7 +16,6 @@
 
 """An app that runs an external tool: what reaches the tool's engine, and what comes back."""
 
-import numpy as np
 import pytest
 import torch
 
@@ -26,14 +25,11 @@ from konfai.network import external  # noqa: E402
 from konfai.network.external import ExternalNet, ExternalTool  # noqa: E402
 from konfai.utils.dataset import Attribute  # noqa: E402
 from konfai.utils.errors import KonfAIError  # noqa: E402
+from oracle_support import geometry  # noqa: E402
 
 
 def _geometry() -> Attribute:
-    attribute = Attribute()
-    attribute["Origin"] = np.array([3.0, -1.0, 7.0])
-    attribute["Spacing"] = np.array([0.5, 0.5, 2.0])
-    attribute["Direction"] = np.eye(3).flatten()
-    return attribute
+    return geometry((3.0, -1.0, 7.0), (0.5, 0.5, 2.0))
 
 
 def test_the_engine_gets_each_branch_as_an_image_with_its_geometry_and_a_mask_of_ones_as_none() -> None:

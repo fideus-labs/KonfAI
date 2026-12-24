@@ -35,7 +35,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 from konfai_studio import server as bff
-from konfai_studio.agent import with_volume_events
+from konfai_studio.agent import make_agent, with_volume_events
 from konfai_studio.registry import _Registry
 from konfai_studio.workflow import state_line
 from starlette.testclient import TestClient
@@ -89,7 +89,6 @@ class _ScriptedAgent:
 @pytest.fixture
 def studio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, _ScriptedAgent, Path]]:
     """A Studio BFF on a throwaway workspace, driven by the scripted agent."""
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
     monkeypatch.setenv("KONFAI_STUDIO_LLM", "openai")  # no LLM call for titles or extra suggestions
     session = tmp_path / "sessions" / "exp"
     session.mkdir(parents=True)
@@ -128,10 +127,7 @@ def record_job(session: Path, **fields: Any) -> None:
 TEXT_ONLY = [{"type": "text", "text": "ok"}, {"type": "done"}]
 
 
-def test_the_chosen_effort_reaches_the_agent_and_never_outlives_its_backend(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
+def test_the_chosen_effort_reaches_the_agent_and_never_outlives_its_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KONFAI_STUDIO_LLM", "claude-code")
     registry = _Registry()
     monkeypatch.setattr(bff, "_reg", registry)
@@ -304,21 +300,6 @@ def test_the_assistant_writes_its_own_buttons_at_the_end_of_its_reply(
     assert len(rounds) == 1, "the buttons must not be shown twice and change under the user"
     assert [move["label"] for move in rounds[0]] == ["Predict The 40 CT Cases", "Compare With The App"]
     assert rounds[0][0]["prompt"] == "Run run_01's best checkpoint on /data/pelvis."
-
-
-def test_a_reply_with_no_block_still_gets_buttons(studio: tuple[TestClient, _ScriptedAgent, Path]) -> None:
-    """The assistant can forget the block; the derived moves stand in rather than an empty bar."""
-    client, agent, session = studio
-    agent.script = TEXT_ONLY
-    agent.effect = lambda: (session / "Checkpoints" / "run_01").mkdir(parents=True)
-
-    prompts = of_type(turn(client, "train it"), "next_prompts")["prompts"]
-
-    assert [move["label"] for move in prompts][:3] == [
-        "Run prediction",
-        "Read training curves",
-        "Package app from session",
-    ]
 
 
 def test_a_silent_llm_still_leaves_a_usable_bar(studio: tuple[TestClient, _ScriptedAgent, Path]) -> None:
@@ -612,6 +593,11 @@ def test_the_newest_message_carries_the_cache_breakpoint_and_the_stored_history_
 
     opening = _with_cache_breakpoint(history[:1])
     assert opening[0]["content"] == [{"type": "text", "text": "segment these CT volumes", "cache_control": marker}]
+
+
+def test_a_brain_that_is_not_one_of_the_three_is_refused_with_their_names() -> None:
+    with pytest.raises(RuntimeError, match="'claude-code', 'anthropic', or 'openai'"):
+        make_agent("default", brain="ollama")
 
 
 def test_the_claude_code_brain_names_the_built_in_tools_it_keeps() -> None:

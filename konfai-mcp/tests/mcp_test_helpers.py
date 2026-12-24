@@ -45,6 +45,19 @@ def yaml_dump(data: dict[str, Any]) -> str:
     return stream.getvalue()
 
 
+def metric_json(metric_name: str, values: dict[str, float]) -> str:
+    """The ``Metric_<SPLIT>.json`` an evaluation writes for one metric, from its value per case."""
+    scores = list(values.values())
+    aggregates = {
+        "mean": sum(scores) / len(scores),
+        "min": min(scores),
+        "max": max(scores),
+        "std": 0.0,
+        "count": float(len(scores)),
+    }
+    return json.dumps({"case": {metric_name: values}, "aggregates": {metric_name: aggregates}})
+
+
 def write_image(path: Path, array: np.ndarray, pixel_id: int) -> None:
     import SimpleITK as sitk
 
@@ -98,17 +111,6 @@ def create_synthesis_dataset(dataset_dir: Path) -> None:
         write_image(case_dir / "MR.mha", mr, sitk.sitkFloat32)
         write_image(case_dir / "CT.mha", ct, sitk.sitkFloat32)
         write_image(case_dir / "MASK.mha", mask, sitk.sitkUInt8)
-
-
-def read_metric_mean(metrics_path: Path, suffix: str) -> float:
-    data = json.loads(metrics_path.read_text(encoding="utf-8"))
-    case_metrics = data.get("case", {})
-    for key, values in case_metrics.items():
-        if key.endswith(suffix):
-            metric_values = list(values.values())
-            if metric_values:
-                return float(sum(metric_values) / len(metric_values))
-    raise AssertionError(f"No metric ending with '{suffix}' found in {metrics_path}")
 
 
 async def run_job(
@@ -180,10 +182,10 @@ def _fake_job_runtime(
     quiet: bool = False,
     tensorboard: bool = False,
     single_process: bool = False,
+    cluster_kwargs: dict[str, Any] | None = None,
     cwd: str | None = None,
     sleep_s: float = 0.3,
     steps: int = 3,
-    emit_metrics: bool = True,
     exit_code: int = 0,
     metric_name: str = "MAE",
 ) -> None:
@@ -203,17 +205,16 @@ def _fake_job_runtime(
     steps = max(steps, 1)
 
     for step in range(steps):
-        if emit_metrics:
-            stage = "Training"
-            if command == "PREDICTION":
-                stage = "Prediction"
-            elif step == steps - 1:
-                stage = "Validation"
-            value = 1.0 / (step + 1)
-            line = f"{stage}: Loss (Model(0.001000) : {metric_name}(1.00) : {value:.6f}) CPU (10.0 %)\n"
-            with runtime_log.open("a", encoding="utf-8") as handle:
-                handle.write(line)
-            print(line, end="", flush=True)
+        stage = "Training"
+        if command == "PREDICTION":
+            stage = "Prediction"
+        elif step == steps - 1:
+            stage = "Validation"
+        value = 1.0 / (step + 1)
+        line = f"{stage}: Loss (Model(0.001000) : {metric_name}(1.00) : {value:.6f}) CPU (10.0 %)\n"
+        with runtime_log.open("a", encoding="utf-8") as handle:
+            handle.write(line)
+        print(line, end="", flush=True)
         time.sleep(sleep_s / steps)
 
     if command in ("TRAIN", "RESUME"):
@@ -227,91 +228,27 @@ def _fake_job_runtime(
     else:
         metrics = workspace_dir / "Evaluations" / run_name / "Metric_TRAIN.json"
         metrics.parent.mkdir(parents=True, exist_ok=True)
-        metric_key = f"PRED:SEG:{metric_name}"
-        payload = {
-            "case": {metric_key: {"CASE_000": 0.5}},
-            "aggregates": {
-                metric_key: {
-                    "mean": 0.5,
-                    "min": 0.5,
-                    "max": 0.5,
-                    "std": 0.0,
-                    "25pc": 0.5,
-                    "50pc": 0.5,
-                    "75pc": 0.5,
-                    "count": 1.0,
-                }
-            },
-        }
-        metrics.write_text(json.dumps(payload), encoding="utf-8")
+        metrics.write_text(metric_json(f"PRED:SEG:{metric_name}", {"CASE_000": 0.5}), encoding="utf-8")
 
     if exit_code:
         print(f"simulated failure exit_code={exit_code}", flush=True)
         raise SystemExit(exit_code)
 
 
-def install_fake_konfai_runtime(
-    tmp_path: Path,
-    monkeypatch: Any,
-    mcp_server: ModuleType,
-) -> None:
-    def fake_runtime_job_spec(
-        *,
-        kind: str,
-        config_path: Path,
-        gpu=None,
-        cpu=None,
-        overwrite: bool = False,
-        quiet: bool = False,
-        single_process: bool = False,
-        tensorboard: bool = False,
-        models=None,
-        resume_model=None,
-        lr=None,
-        cluster=None,
-    ) -> dict[str, object]:
-        runner_command = "RESUME" if resume_model is not None else kind.upper()
-        command = ["konfai_mcp.fake", runner_command, "-c", str(config_path)]
-        if resume_model is not None:
-            command.extend(["--model", str(resume_model)])
-        if lr is not None:
-            command.extend(["--lr", str(lr)])
-        if models:
-            command.extend(["--models", *[str(path) for path in models]])
-        if overwrite:
-            command.append("--overwrite")
-        if quiet:
-            command.append("--quiet")
-        if tensorboard:
-            command.append("--tensorboard")
-        if single_process:
-            command.append("--single-process")
-        if gpu:
-            command.extend(["--gpu", *[str(device) for device in gpu]])
-        if cpu is not None:
-            command.extend(["--cpu", str(cpu)])
-        return {
-            "command": command,
-            "target": "mcp_test_helpers:_fake_job_runtime",
-            "kwargs": {
-                "command": runner_command,
-                "config": str(config_path),
-                "models": [str(path) for path in models] if models else None,
-                "model": str(resume_model) if resume_model is not None else None,
-                "lr": lr,
-                "gpu": gpu,
-                "cpu": cpu,
-                "overwrite": overwrite,
-                "quiet": quiet,
-                "tensorboard": tensorboard,
-                "single_process": single_process,
-                "sleep_s": float(os.environ.get("KONFAI_MCP_FAKE_SLEEP_S", "0.3")),
-                "steps": int(os.environ.get("KONFAI_MCP_FAKE_STEPS", "3")),
-                "emit_metrics": os.environ.get("KONFAI_MCP_FAKE_WRITE_METRICS", "1") != "0",
-                "exit_code": int(os.environ.get("KONFAI_MCP_FAKE_EXIT_CODE", "0")),
-                "metric_name": os.environ.get("KONFAI_MCP_FAKE_METRIC_NAME", "MAE"),
-            },
+def install_fake_konfai_runtime(monkeypatch: Any, mcp_server: ModuleType) -> None:
+    """Make a workflow job run ``_fake_job_runtime``; the server still builds its command and arguments."""
+    job_spec = mcp_server._runtime_job_spec
+
+    def fake_runtime_job_spec(**arguments: Any) -> dict[str, Any]:
+        spec = job_spec(**arguments)
+        spec["target"] = "mcp_test_helpers:_fake_job_runtime"
+        spec["kwargs"] |= {
+            "sleep_s": float(os.environ.get("KONFAI_MCP_FAKE_SLEEP_S", "0.3")),
+            "steps": int(os.environ.get("KONFAI_MCP_FAKE_STEPS", "3")),
+            "exit_code": int(os.environ.get("KONFAI_MCP_FAKE_EXIT_CODE", "0")),
+            "metric_name": os.environ.get("KONFAI_MCP_FAKE_METRIC_NAME", "MAE"),
         }
+        return spec
 
     monkeypatch.setattr(mcp_server, "_runtime_job_spec", fake_runtime_job_spec)
 

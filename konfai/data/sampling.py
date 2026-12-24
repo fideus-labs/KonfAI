@@ -14,10 +14,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Where each target voxel reads from, and the gather that reads it, in torch, on the volume's device.
+"""Where each target pixel reads from, and the gather that reads it, in torch, on the volume's device.
 
 Two halves. The COORDINATE PRODUCER turns a decoded transform into one source index per target
-voxel; the GATHER is ITK's sampler and is written once.
+pixel; the GATHER is ITK's sampler and is written once.
 
 Nothing here resamples through SimpleITK. A BSpline is evaluated from its coefficient grid and a
 dense field from its samples, with the same tensor-product kernel arithmetic ITK uses. The one thing
@@ -48,8 +48,8 @@ from konfai.data.geometry import (
 )
 
 #: Coordinates are accumulated in float64 and only the gather runs in the payload's dtype. In
-#: float32 a world coordinate keeps about four digits past the voxel, enough to move a sample across
-#: a voxel boundary on a large grid.
+#: float32 a world coordinate keeps about four digits past the pixel, enough to move a sample across
+#: a pixel boundary on a large grid.
 _COORDINATE_DTYPE = torch.float64
 
 #: The walk's dtype for the CURRENT context, entered by :func:`coordinate_precision`. The choice
@@ -71,7 +71,7 @@ def coordinate_precision(dtype: torch.dtype) -> Iterator[None]:
     The default (float64) is ITK's own, and the BIT-EXACT contract with SimpleITK of a map walked as
     ITK walks it (:func:`scanline_map`). float32 halves the walk's bytes at a coordinate error of
     about |world| / 2^24, and a NEAREST pick within that band of a .5 boundary lands on the other
-    voxel. Intensity chains may take the trade; label chains must not.
+    pixel. Intensity chains may take the trade; label chains must not.
     """
     token = _COORDINATE_DTYPE_VAR.set(dtype)
     try:
@@ -86,7 +86,7 @@ def coordinate_precision(dtype: torch.dtype) -> Iterator[None]:
 
 
 def sampling_dtype(tensor: torch.Tensor) -> torch.dtype:
-    """The dtype to accumulate a weighted sum of ``tensor``'s voxels in.
+    """The dtype to accumulate a weighted sum of ``tensor``'s pixels in.
 
     An integer input has no arithmetic of its own to interpolate with. A CPU half is lossy over a sum
     of eight terms and is upcast; a CUDA half keeps its own.
@@ -122,7 +122,7 @@ def nearest_index(coordinate: torch.Tensor, mode: str = "nearest") -> torch.Tens
     return torch.floor(coordinate + 0.5).to(torch.long)
 
 
-#: The interpolations that pick a voxel rather than blend: no working dtype, no float trip.
+#: The interpolations that pick a pixel rather than blend: no working dtype, no float trip.
 PICKS = ("nearest", "nearest_even")
 
 
@@ -136,7 +136,7 @@ def window_index(index: torch.Tensor, n_in: int, region_start: int, window: int)
 
 
 def lerp(low: torch.Tensor, high: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """``low + weight * (high - low)`` into ``high``; not torch.lerp, which rounds by a voxel's place in its loop."""
+    """``low + weight * (high - low)`` into ``high``; not torch.lerp, which rounds by a pixel's place in its loop."""
     return high.sub_(low).mul_(weight).add_(low)
 
 
@@ -230,7 +230,7 @@ def _picked(values: torch.Tensor, index: tuple[slice | torch.Tensor, ...]) -> to
 def _apply(points_xyz: torch.Tensor, affine: AffineMap, device: torch.device) -> torch.Tensor:
     """``translation + Σ_j column_j · p_j``, accumulated in ``j`` order: ITK's own association. Not
     ``points @ matrix.T + offset``, which BLAS is free to reassociate; the two answers differ in the
-    last bit and a continuous index landing on an exact half rounds to the other voxel."""
+    last bit and a continuous index landing on an exact half rounds to the other pixel."""
     matrix = torch.tensor(affine.matrix, dtype=_walk_dtype(), device=device)
     out = torch.tensor(affine.translation, dtype=_walk_dtype(), device=device)
     for j in range(affine.rank):
@@ -285,7 +285,7 @@ def _displacement_at(stage: DisplacementStage, world_xyz: torch.Tensor, device: 
     #
     # The two domains ITK implements differ. A BSpline is the identity unless its whole support lies
     # in the coefficient grid (``InsideValidRegion``). A dense field interpolates anywhere in
-    # ``[-0.5, n - 0.5)`` with the taps clamped, which reaches half a voxel past the outermost
+    # ``[-0.5, n - 0.5)`` with the taps clamped, which reaches half a pixel past the outermost
     # samples. Using the spline's rule for a field blanks that rim.
     inside = torch.ones(index.shape[:-1], dtype=torch.bool, device=device)
     weight_at: list[list[torch.Tensor]] = []
@@ -302,14 +302,14 @@ def _displacement_at(stage: DisplacementStage, world_xyz: torch.Tensor, device: 
             position = base + tap
             weights.append(_kernel_weights(coordinate - position, stage.order))
             # int32: every clamped position is below the axis extent, and the flat index it feeds
-            # stays below the window's voxel count, which no field window approaches 2**31 of.
+            # stays below the window's pixel count, which no field window approaches 2**31 of.
             positions.append(position.to(torch.int32).clamp(0, extent_xyz[axis] - 1))
         weight_at.append(weights)
         position_at.append(positions)
         del coordinate, base
     del index
 
-    # (voxel, component), contiguous: a gather then lands each voxel's components side by side,
+    # (pixel, component), contiguous: a gather then lands each pixel's components side by side,
     # which is the layout the accumulator wants.
     flat_values = stage.tensor_by_voxel(device, _walk_dtype())
     out = torch.zeros((*inside.shape, rank), dtype=_walk_dtype(), device=device)
@@ -320,7 +320,7 @@ def _displacement_at(stage: DisplacementStage, world_xyz: torch.Tensor, device: 
         # ``values`` is (component, Z, Y, X) and row-major over the spatial axes, so the flat index
         # runs the ARRAY axes outermost-first with x fastest, the mirror of the physical order the
         # coordinates arrive in. Running it the other way samples the field transposed. int64 for the
-        # flat index: a full-resolution field window exceeds 2**31 voxels.
+        # flat index: a full-resolution field window exceeds 2**31 pixels.
         flat_index = position_at[rank - 1][corner[rank - 1]].to(torch.long)
         for array_axis in range(1, rank):
             axis = rank - 1 - array_axis
@@ -342,22 +342,22 @@ def source_index(
     device: torch.device,
     budget_bytes: float | None = None,
 ) -> torch.Tensor:
-    """One source continuous index per voxel of ``target_grid``, shaped ``(*size_zyx, rank)`` in ``(x, y, z)``.
+    """One source continuous index per pixel of ``target_grid``, shaped ``(*size_zyx, rank)`` in ``(x, y, z)``.
 
     ``target_grid`` is the REGION's grid: its own origin, not the volume's.
 
-    THE WORLD POINT IS MATERIALISED, never folded away. Target index to world and world to source
+    THE WORLD POINT IS MATERIALIZED, never folded away. Target index to world and world to source
     index compose into one affine that is algebraically identical and one matmul cheaper, and it is
     the wrong arithmetic: ITK takes the two steps separately, so the two associations disagree in the
-    last bit, and a continuous index landing EXACTLY on ``k + 0.5`` then rounds to a different voxel.
+    last bit, and a continuous index landing EXACTLY on ``k + 0.5`` then rounds to a different pixel.
     Consecutive affine STAGES are still folded, which is between two world points, where nothing
     rounds to an index.
     """
     rank = target_grid.rank
     rows_total = int(target_grid.size_zyx[0])
-    # The walk holds several float64 tensors per voxel at once (world, index, per-tap weights and
+    # The walk holds several float64 tensors per pixel at once (world, index, per-tap weights and
     # positions, the corner gather), so a large region's TRANSIENTS dwarf its result. Slabbing the
-    # leading array axis bounds them without touching a value: every op here is per-voxel, and a
+    # leading array axis bounds them without touching a value: every op here is per-pixel, and a
     # sub-range arange holds the very integers the full one holds.
     rows = walk_rows(target_grid, stages, device, budget_bytes)
     if rows >= rows_total:
@@ -400,7 +400,7 @@ def _default_walk_budget(device: torch.device) -> float:
 def walk_rows(target_grid: Grid, stages: SpatialStages, device: torch.device, budget_bytes: float | None = None) -> int:
     """How many leading-axis rows of ``target_grid`` one walk slab may cover under ``budget_bytes``.
 
-    Priced from the walk itself: per voxel the world point, the continuous index and the output
+    Priced from the walk itself: per pixel the world point, the continuous index and the output
     (rank each), a weight and a position per axis per tap, and the gather's flat index and result,
     doubled for the temporaries torch materializes. The default is :func:`_default_walk_budget`.
     """
@@ -458,8 +458,8 @@ def source_index_rows(
 def scanline_map(target_grid: Grid, source_grid: Grid, stages: SpatialStages) -> bool:
     """Whether a resample reads this map as ``sitk.Resample`` does (:func:`scanline_index`): a change
     of grid and nothing else, up to three axes, where ITK's linear blend is the one :func:`_itk_linear`
-    reproduces. Two grids a signed permutation apart put target voxels EXACTLY half-way between two
-    source voxels, where the last bit of the index decides the pick. Two grids of one direction are
+    reproduces. Two grids a signed permutation apart put target pixels EXACTLY half-way between two
+    source pixels, where the last bit of the index decides the pick. Two grids of one direction are
     read by the separable path before this is asked."""
     return not stages and target_grid.rank <= 3
 
@@ -467,10 +467,10 @@ def scanline_map(target_grid: Grid, source_grid: Grid, stages: SpatialStages) ->
 def scanline_index(
     target_grid: Grid, source_grid: Grid, region_zyx: tuple[slice, ...], device: torch.device
 ) -> torch.Tensor:
-    """The source continuous index ``sitk.Resample`` reads each voxel of ``region_zyx`` at, through no map.
+    """The source continuous index ``sitk.Resample`` reads each pixel of ``region_zyx`` at, through no map.
 
     ITK resamples through a linear map scanline by scanline (``ResampleImageFilter::
-    LinearThreadedGenerateData``): the index at x = 0 and at x = N of the WHOLE output grid, the voxel
+    LinearThreadedGenerateData``): the index at x = 0 and at x = N of the WHOLE output grid, the pixel
     at x taking ``start + (x / N) * (end - start)``, each end through the world-to-index matrix ITK
     holds (:func:`~konfai.utils.ITK.physical_point_to_index`). Every term is global to
     ``target_grid``, so a region reads exactly what the whole grid reads.
@@ -492,7 +492,7 @@ def scanline_index(
     along = at(float(extent)) - start
     columns = region_zyx[-1]
     # Divided by a tensor: CUDA divides by a Python scalar through its reciprocal, one bit away from the quotient
-    # ITK computes, which moves an exact half-voxel tie to the other voxel.
+    # ITK computes, which moves an exact half-pixel tie to the other pixel.
     alpha = torch.arange(int(columns.start), int(columns.stop), dtype=dtype, device=device) / torch.tensor(
         float(extent), dtype=dtype, device=device
     )
@@ -513,21 +513,21 @@ def separable_source_index(
     device: torch.device,
     region_zyx: tuple[slice, ...] | None = None,
 ) -> list[torch.Tensor] | None:
-    """One source index per target ROW of each array axis, or ``None`` when the map does not factorise.
+    """One source index per target ROW of each array axis, or ``None`` when the map does not factorize.
 
     ``region_zyx`` takes the rows of one region, still indexed on ``target_grid``: a region's own
-    grid starts from an origin rounded once more, which moves an exact half-voxel tie.
+    grid starts from an origin rounded once more, which moves an exact half-pixel tie.
 
     THE SAME ARITHMETIC, with the terms that are exactly zero left out: each component of
     :func:`source_index` is ``translation_k + Σ_j p_j · M[k, j]``, and with ``M`` diagonal every
     ``j ≠ k`` adds an exact zero. Bit-identical where it applies, not merely close.
 
-    A stored map factorises on the same terms. Affine stages fold into the one map the general walk
+    A stored map factorizes on the same terms. Affine stages fold into the one map the general walk
     applies between its two world points (:func:`source_index_rows`'s ``pending``), and a fold that
     is exactly diagonal is applied per component as the walk applies it. A displacement stage never
-    factorises. What it saves is not arithmetic but MEMORY TRAFFIC.
+    factorizes. What it saves is not arithmetic but MEMORY TRAFFIC.
 
-    Two grids of ONE direction with no map between them factorise whatever that direction, which
+    Two grids of ONE direction with no map between them factorize whatever that direction, which
     cancels out of the map between their indices. They are read in the direction's own frame, as the
     axis-aligned grids they are there: the values are those grids', and the general walk's to float
     rounding, a tie taken on the last bit excepted. One direction to the bit, as a target that keeps
@@ -563,7 +563,7 @@ def separable_source_index(
 
 
 def blend_order(target_grid: Grid, source_grid: Grid) -> list[int]:
-    """The array axes in the order to blend them: most source voxels per target voxel first.
+    """The array axes in the order to blend them: most source pixels per target pixel first.
 
     Each axis is reduced to its output extent before the next one reads it, so blending the axis
     that shrinks most FIRST makes every later pass smaller.
@@ -580,6 +580,10 @@ def blend_order(target_grid: Grid, source_grid: Grid) -> list[int]:
     return sorted(range(rank), key=lambda array_axis: -scale[array_axis])
 
 
+#: Pixels the host blends at a time in :func:`gather_separable`: what one axis leaves for the next stays in cache.
+_HOST_BLOCK = 1 << 20
+
+
 def gather_separable(
     source: torch.Tensor,
     axes: list[torch.Tensor],
@@ -589,7 +593,7 @@ def gather_separable(
     fill: float | str,
     blend: list[int] | None = None,
 ) -> torch.Tensor:
-    """:func:`gather`'s rules over a map that factorises, one index per axis, no volume.
+    """:func:`gather`'s rules over a map that factorizes, one index per axis, no volume.
 
     Same interval, same tap clamp, same round-half-up, same fill. It sums the tensor product axis by
     axis rather than corner by corner, so the two agree to float rounding rather than bit for bit,
@@ -600,6 +604,29 @@ def gather_separable(
     window_zyx = [int(extent) for extent in source.shape[1:]]
     extent_zyx = [int(axis.numel()) for axis in axes]
     device = source.device
+
+    def is_identity(array_axis: int) -> bool:
+        """Whether this axis reads itself: the same pixels, in order, unblended."""
+        axis = axes[array_axis]
+        if int(axis.numel()) != window_zyx[array_axis] or source_starts_zyx[array_axis] != 0:
+            return False
+        return bool(torch.equal(axis, torch.arange(int(axis.numel()), dtype=axis.dtype, device=device)))
+
+    # Along the axis blended first: its taps pick what each block reads, and no pixel is blended for two of them.
+    cut = 0 if blend is None else blend[0]
+    row = math.prod(max(window_zyx[axis], extent_zyx[axis]) for axis in range(rank) if axis != cut)
+    block = max(1, _HOST_BLOCK // max(1, int(source.shape[0]) * row))
+    if device.type == "cpu" and block < extent_zyx[cut] and not all(map(is_identity, range(rank))):
+        gathered = torch.empty((int(source.shape[0]), *extent_zyx), dtype=source.dtype)
+        for out, axis in zip(gathered.split(block, cut + 1), axes[cut].split(block), strict=True):
+            # From the first tap to the last of the widest mode, the cubic: one pixel before, two after.
+            ends = torch.stack((axis.min().floor() - 1, axis.max().floor() + 2)).to(torch.long)
+            low, high = window_index(ends, source_shape_zyx[cut], source_starts_zyx[cut], window_zyx[cut]).tolist()
+            inner, starts = [*axes], [*source_starts_zyx]
+            inner[cut], starts[cut] = axis, starts[cut] + low
+            part = source.narrow(cut + 1, low, high - low + 1)
+            out.copy_(gather_separable(part, inner, starts, source_shape_zyx, mode, fill, blend))
+        return gathered
 
     edge = fill == "edge"
     fill = 0.0 if isinstance(fill, str) else fill  # past the volume an edge sample is inside: no fill lands
@@ -619,16 +646,9 @@ def gather_separable(
         shape[array_axis + 1] = -1
         return values.reshape(shape)
 
-    def is_identity(array_axis: int) -> bool:
-        """Whether this axis reads itself: the same voxels, in order, unblended."""
-        axis = axes[array_axis]
-        if int(axis.numel()) != window_zyx[array_axis] or source_starts_zyx[array_axis] != 0:
-            return False
-        return bool(torch.equal(axis, torch.arange(int(axis.numel()), dtype=axis.dtype, device=device)))
-
     def taps(tensor: torch.Tensor, array_axis: int, index: torch.Tensor) -> torch.Tensor:
         """``tensor.index_select(array_axis + 1, index)``, spelled as an index: the same copy of the
-        same voxels. index_select on an inner axis walks a scalar loop on the host."""
+        same pixels. index_select on an inner axis walks a scalar loop on the host."""
         taps_index: tuple[slice | torch.Tensor, ...] = (*[slice(None)] * (array_axis + 1), index)
         return _picked(tensor, taps_index)
 
@@ -638,8 +658,8 @@ def gather_separable(
         if is_identity(array_axis):
             continue
         axis = axes[array_axis]
-        # A whole coordinate picks its voxel whatever the mode, as the axis left alone above is read: blended at
-        # weight zero it takes in a neighbour's NaN, and a region is not told which axes the whole volume skips.
+        # A whole coordinate picks its pixel whatever the mode, as the axis left alone above is read: blended at
+        # weight zero it takes in a neighbor's NaN, and a region is not told which axes the whole volume skips.
         whole, picked, read = axis == torch.floor(axis), local(nearest_index(axis, mode), array_axis), out
         if mode in PICKS or bool(whole.all()):
             out = taps(out, array_axis, picked)
@@ -684,8 +704,8 @@ def gather_separable(
     return _masked_fill(out.type(source.dtype), ~mask.unsqueeze(0), fill)
 
 
-#: Voxels the host takes ITK's route for at a time (:func:`gather`): a chunk's corners and values stay
-#: in cache, up to four times faster per voxel than a slab-sized pass, and a few MiB are held beside
+#: Pixels the host takes ITK's route for at a time (:func:`gather`): a chunk's corners and values stay
+#: in cache, up to four times faster per pixel than a slab-sized pass, and a few MiB are held beside
 #: the output whatever the slab.
 _HOST_ITK_VOXELS = 1 << 16
 
@@ -699,19 +719,19 @@ def gather(
     fill: float | str,
     itk_blend: bool = False,
 ) -> torch.Tensor:
-    """ITK's sampler at an arbitrary coordinate per voxel, over the region actually read.
+    """ITK's sampler at an arbitrary coordinate per pixel, over the region actually read.
 
     The rule is ``sitk.Resample``'s, and it is the same one the separable samplers in
     ``konfai.data.transform`` obey: a sample is inside while its continuous source index lies in
-    ``[-0.5, n - 0.5)``; inside, the interpolation taps clamp to the buffer, so the half-voxel rim
-    past the outermost voxel centres reproduces the border value; outside, the sample is ``fill``, or with
+    ``[-0.5, n - 0.5)``; inside, the interpolation taps clamp to the buffer, so the half-pixel rim
+    past the outermost pixel centers reproduces the border value; outside, the sample is ``fill``, or with
     ``fill: "edge"`` the border value too: no sample is outside.
 
     ``source`` covers ``source_starts_zyx`` onward of a volume of ``source_shape_zyx``; the
     coordinates are GLOBAL indices of that volume.
 
     Nearest is one gather on the exact index, the pick being discontinuous. Linear goes through
-    ``grid_sample``, which normalises by the extent it is handed, so a streamed region and the whole
+    ``grid_sample``, which normalizes by the extent it is handed, so a streamed region and the whole
     volume agree to ~1e-5 rather than exactly; ``itk_blend`` blends as ITK does instead
     (:func:`_itk_linear`), exactly, for a map whose index is ITK's (:func:`scanline_map`).
     """
@@ -722,7 +742,7 @@ def gather(
 
     voxels = math.prod(extent_zyx)
     if itk_blend and device.type == "cpu" and voxels > _HOST_ITK_VOXELS:
-        # Each voxel's value is its own, so the host takes ITK's route a cache-sized chunk at a time.
+        # Each pixel's value is its own, so the host takes ITK's route a cache-sized chunk at a time.
         points, source = coordinates_xyz.reshape(-1, rank), source.contiguous()
         out = torch.empty((int(source.shape[0]), voxels), dtype=source.dtype)
         for first in range(0, voxels, _HOST_ITK_VOXELS):
@@ -754,12 +774,12 @@ def gather(
         # The fill in the payload's own dtype, as ITK casts it: a float32 trip would round a large one.
         return _masked_fill(blended.type(source.dtype), ~inside.unsqueeze(0), fill)
 
-    # A nearest pick copies voxels: no blend, no working dtype, and no float trip for a label, whose
+    # A nearest pick copies pixels: no blend, no working dtype, and no float trip for a label, whose
     # values above 2**24 a float32 cannot carry back.
     work = source if mode in PICKS else source.type(sampling_dtype(source))
     if mode in PICKS:
         # One gather, on exact index arithmetic: a nearest pick is discontinuous, so the last bit of
-        # a coordinate decides which voxel it lands on. There are no eight corners to fuse here.
+        # a coordinate decides which pixel it lands on. There are no eight corners to fuse here.
         flat = torch.zeros(extent_zyx, dtype=torch.long, device=device)
         for array_axis in range(rank):
             index = nearest_index(coordinates_xyz[..., rank - 1 - array_axis], mode)
@@ -801,13 +821,13 @@ def gather(
     # over a flat index. `align_corners=False` IS ITK's domain and `padding_mode="border"` IS ITK's
     # tap clamp; grid_sample has no notion of the FILL, so the mask computed above still applies it.
     # It costs the bit-identity between a streamed region and the whole volume: grid_sample takes
-    # NORMALISED coordinates, so it divides by the extent of the tensor handed to it, and a region is
+    # NORMALIZED coordinates, so it divides by the extent of the tensor handed to it, and a region is
     # handed a window. The two agree to ~1e-5 instead of exactly.
     #
     # grid_sample orders the last dimension (x, y, z), the order the coordinates already arrive in.
-    # The grid counts voxels in float32 WHATEVER the payload: a half grid quantizes a coordinate at
+    # The grid counts pixels in float32 WHATEVER the payload: a half grid quantizes a coordinate at
     # ~2^-11 of the window extent, and the window is upcast with it because grid_sample takes one
-    # dtype. Each axis is normalised straight into the grid it belongs in: keeping them and stacking
+    # dtype. Each axis is normalized straight into the grid it belongs in: keeping them and stacking
     # them first would hold the whole grid twice.
     blend_dtype = torch.float32 if work.dtype in (torch.float16, torch.bfloat16) else work.dtype
     sampling = torch.empty((*coordinates_xyz.shape[:-1], rank), dtype=blend_dtype, device=coordinates_xyz.device)
@@ -839,7 +859,7 @@ def _itk_linear(
     source: torch.Tensor, coordinates_xyz: torch.Tensor, source_starts_zyx: list[int], source_shape_zyx: list[int]
 ) -> torch.Tensor:
     """``LinearInterpolateImageFunction``'s value at each coordinate, blended in the walk's dtype and
-    returned in the sampling dtype: the base tap ``floor(c)`` held at the first voxel, then
+    returned in the sampling dtype: the base tap ``floor(c)`` held at the first pixel, then
     ``v0 + (v1 - v0) * d`` folded along x, then y, then z. An axis whose distance is not positive, or
     whose upper tap lies past the source, is not blended, as ITK's branches skip it: a NaN or an inf
     on a tap the blend gives no weight stays out of the value.
@@ -884,7 +904,7 @@ def source_window(
     bound: TransformBound,
     margin: int = 1,
 ) -> tuple[slice, ...]:
-    """The source window a target region pulls, from the bound alone: no voxel sampled.
+    """The source window a target region pulls, from the bound alone: no pixel sampled.
 
     Closed form, so a cost model can price a decomposition without doing the bounding work for it:
     the target region's world box, mapped through the bound (an exact affine hull grown by the
@@ -894,7 +914,7 @@ def source_window(
 
 
 def _face_points(target_grid: Grid, onto: Grid, stages: SpatialStages) -> np.ndarray:
-    """The region's face voxels sent through the map, as continuous indices on ``onto``, ``(N, rank)``."""
+    """The region's face pixels sent through the map, as continuous indices on ``onto``, ``(N, rank)``."""
     rank = target_grid.rank
     faces = []
     for axis, extent in enumerate(target_grid.size_zyx):
@@ -927,14 +947,14 @@ def walked_window(target_grid: Grid, source_grid: Grid, stages: SpatialStages, m
     """
     points = _face_points(target_grid, source_grid, stages)
     # A sample at continuous index c reads floor(c) - (margin - 1) to floor(c) + margin: two taps
-    # linear or nearest, four cubic. A millionth of a voxel covers the sampler's own rounding of c.
+    # linear or nearest, four cubic. A millionth of a pixel covers the sampler's own rounding of c.
     low = np.floor(points.min(axis=0) - 1e-6) - (margin - 1)
     high = np.floor(points.max(axis=0) + 1e-6) + margin
     return source_grid.continuous_window(low, high, 0)
 
 
 def walked_box(target_grid: Grid, stages: SpatialStages) -> WorldBox:
-    """Where the map sends the region's voxels, as a world box: :func:`walked_window`'s walk."""
+    """Where the map sends the region's pixels, as a world box: :func:`walked_window`'s walk."""
     rank = target_grid.rank
     world = Grid((1,) * rank, np.zeros(rank), np.ones(rank), np.eye(rank))
     points = _face_points(target_grid, world, stages)

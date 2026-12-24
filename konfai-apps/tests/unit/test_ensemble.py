@@ -18,6 +18,7 @@
 stack under -uncertainty."""
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -44,6 +45,33 @@ def _image(array: np.ndarray, path: Path, vector: bool = False) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     sitk.WriteImage(image, str(path))
     return path
+
+
+def test_a_combination_stopped_as_it_is_published_leaves_the_earlier_one(tmp_path: Path, monkeypatch) -> None:
+    member = _image(np.zeros((4, 3, 3), np.float32), tmp_path / "run" / "P000" / "Output.mha")
+    output = _image(np.ones((4, 3, 3), np.float32), tmp_path / "out" / "P000" / "Output.mha")
+    before = output.read_bytes()
+    for name in ("rename", "replace"):
+
+        def stopped(source, target, move=getattr(os, name)) -> None:
+            if Path(target) == output:
+                raise KeyboardInterrupt
+            move(source, target)
+
+        monkeypatch.setattr(os, name, stopped)
+    with pytest.raises(KeyboardInterrupt):
+        ensemble.combine([member], "Mean", output, "mha")
+    assert output.read_bytes() == before
+
+
+@pytest.mark.parametrize("header, pixels", [("mhd", ".raw"), ("hdr", ".img")])
+def test_a_combination_run_again_replaces_the_header_and_the_pixels(tmp_path: Path, header: str, pixels: str) -> None:
+    output = tmp_path / "out" / "P000" / f"Output.{header}"
+    for value in (1.0, 2.0):
+        member = _image(np.full((4, 3, 3), value, np.float32), tmp_path / "run" / "P000" / "Output.mha")
+        ensemble.combine([member], "Mean", output, header, output.with_name(f"InferenceStack.{header}"))
+        assert sorted(path.suffix for path in output.parent.iterdir()) == sorted([f".{header}", pixels] * 2)
+        assert (sitk.GetArrayFromImage(sitk.ReadImage(str(output))) == value).all()
 
 
 def test_outputs_and_a_stack_average_their_members(tmp_path: Path) -> None:
@@ -217,16 +245,22 @@ def test_an_hdf5_output_is_combined_into_one_store(tmp_path: Path, stack_token: 
 
 
 def test_an_ensemble_whose_runs_wrote_nothing_it_reads_is_refused(tmp_path: Path) -> None:
+    given: dict[str, list] = {}
+
     class App:
         def __init__(self, name: str) -> None:
-            pass
+            self.name = name
 
-        def infer(self, output: Path, **_: object) -> None:
+        def infer(self, inputs: list, output: Path, **_: object) -> None:
+            given[self.name] = inputs
             _image(np.zeros((4, 3, 3), np.float32), output / "App" / "Nested" / "Output" / "P000" / "sCT.mha")
 
     ct = _image(np.zeros((4, 3, 3), np.float32), tmp_path / "ct.mha")
     with pytest.raises(AppRepositoryError, match="wrote no output to combine"):
-        ensemble.infer_references(["A", "B"], App, tmp_path / "out", "Mean", False, lambda _: None, inputs=[[ct]])
+        ensemble.infer_references(
+            ["A", "B"], App, tmp_path / "out", "Mean", False, lambda _: None, {"A": 2, "B": 1}, inputs=[[ct], [ct]]
+        )
+    assert given == {"A": [[ct], [ct]], "B": [[ct]]}
 
 
 def test_a_run_hands_over_its_stack_where_it_wrote_one(tmp_path: Path) -> None:
@@ -241,6 +275,10 @@ def test_a_run_hands_over_its_stack_where_it_wrote_one(tmp_path: Path) -> None:
 
     assert found[("Output", "P000", "Output")] == (case / "Output.mha", case / "InferenceStack.mha")
     assert found[("Output", "P001", "Output")] == (alone / "Output.mha", alone / "Output.mha")
+    # a second output beside the stack: nothing says which of the two the stack's members are
+    _image(np.zeros((4, 3, 3), np.float32), case / "Other.mha")
+    with pytest.raises(AppRepositoryError, match="2 outputs and one stack"):
+        ensemble.members_of(tmp_path / "run")
 
 
 def test_the_checkpoints_an_app_runs_by_default_are_members(tmp_path: Path) -> None:

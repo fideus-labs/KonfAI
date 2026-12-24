@@ -48,7 +48,8 @@ Per command:
 | `EVALUATION` | `--evaluations-dir` (`./Evaluations/`) |
 | `TRANSFORM` | `--plan` prints the plan and stops; `--transforms-dir` (`./Transforms/`) holds the run logs |
 
-The underscore spellings (`--checkpoints_dir`) also work. `konfai --version` prints the version.
+An option has one spelling, with dashes: `--checkpoints_dir` is refused with a message that names
+`--checkpoints-dir`. `konfai --version` prints the version.
 
 Each run prints the devices it uses (`[KonfAI] Running on cuda:0`) and, when it ends, where it wrote its
 outputs. An unknown GPU id is a usage error.
@@ -87,11 +88,11 @@ and a model's own arguments are checked when the workflow runs.
 ### Listing components
 
 ```bash
-konfai list transforms
+konfai list transform
 ```
 
-`konfai list {transforms,augmentations,criteria,reductions,schedulers,models,blocks}` prints the exact names
-a config can use, with one line of description each. `konfai list models` covers the Python models
+`konfai list {transform,augmentation,criterion,reduction,scheduler,model,block}` prints the exact names
+a config can use, with one line of description each. `konfai list model` covers the Python models
 (`segmentation.UNet.UNet`) and the YAML catalog (`default|UNet.yml`).
 
 ### How a run is launched
@@ -137,7 +138,7 @@ Options shared by `infer`, `eval`, `uncertainty`, `inspect`, `pipeline` and `fin
 | `--tmp-dir` | Where intermediate files go. |
 | `-q`, `--quiet` | Less output. |
 | `--download` | Download the whole app first. |
-| `--force_update` | Download the app again. |
+| `--force-update` | Download the app again. |
 
 Per command:
 
@@ -370,7 +371,7 @@ ONNX export has no subcommand: it is a Python function ({doc}`../usage/python-ap
 | `KONFAI_APPS_SESSION_IDLE_SECONDS` | Seconds without a request after which `konfai-apps-server` closes an interactive session (default 900). |
 | `KONFAI_DECOMPRESSED_DIRECTORY` | Where compressed images are decompressed for region reads (default `~/.cache/konfai/decompressed`). |
 | `KONFAI_TENSORBOARD_HOST` | The address TensorBoard binds (default `127.0.0.1`). TensorBoard has no authentication: from another machine, forward the port with `ssh -N -L <port>:127.0.0.1:<port> user@server`. |
-| `KONFAI_DEBUG` | `1` shows the full traceback of a KonfAI refusal, and records the last layer reached in `KONFAI_DEBUG_LAST_LAYER`. |
+| `KONFAI_DEBUG` | `1` shows the full traceback of a KonfAI refusal. |
 | `KONFAI_STREAMED_WRITES` | `0` turns off streamed prediction writes, to compare against. |
 | `KONFAI_STREAM_WORTH_THRESHOLD` | The output size above which prediction streams, as a share of the budget (`0` always streams). |
 | `KONFAI_ASYNC_WRITES` | Turns the background writer on or off. |
@@ -394,6 +395,8 @@ The CLI sets these for the run; you do not set them yourself.
 | `KONFAI_MASTER_PORT` | The port processes meet on. |
 | `KONFAI_LOCAL_RANKS` | How many processes share the machine's memory budget. |
 | `KONFAI_DECOMPRESSED_RUN` | This run's folder of decompressed images, removed at the end. |
+| `KONFAI_DENSE_TRANSFORMS` | Set by a run that averages or composes the predictions it starts (an ensemble of apps, a tiled registration): each writes its displacement field, never an affine or a transform file. |
+| `KONFAI_HOST_REPLACED_DATA_LIMIT` | The memory limit a run replaced with its own, for the processes it starts under it. |
 
 ### konfai-mcp variables
 
@@ -410,7 +413,6 @@ The CLI sets these for the run; you do not set them yourself.
 | `KONFAI_MCP_STATELESS_HTTP`, `KONFAI_MCP_JSON_RESPONSE` | `--stateless-http`, `--json-response` | `1` turns them on. |
 | `KONFAI_MCP_APP_CATALOG` | | A JSON file of app sources added to the catalogue ({doc}`../usage/mcp`). |
 | `KONFAI_MCP_SUBPROCESS_TIMEOUT` | | Seconds a validation or plan may take (default `1800`, `0` for no limit). |
-| `KONFAI_MCP_VALIDATE_ROOT` | | Scratch folder of `validate_workflow_api` when called directly. |
 
 The option wins over the variable.
 

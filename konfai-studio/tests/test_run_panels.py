@@ -33,12 +33,13 @@ from typing import Any
 import pytest
 
 pytest.importorskip("fastapi")
-from konfai_studio.server import _read_eval_metrics, _run_config_snapshot
+from konfai_studio import server
+from konfai_studio.server import _read_eval_metrics
+from starlette.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)
-def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
+def workspace(tmp_path: Path) -> Path:
     session = tmp_path / "sessions" / "exp"
     session.mkdir(parents=True)
     return session
@@ -62,31 +63,20 @@ def directions_of(runs: list[dict[str, Any]], metric: str) -> set[str]:
     return {row["direction"] for run in runs for row in run["metrics"] if row["name"] == metric}
 
 
-# --- which runs the config diff can find -------------------------------------------------------------
+def test_two_runs_the_leaderboard_ranks_are_diffed_by_their_configs(workspace: Path) -> None:
+    """The panel offers to diff the configs of any two runs it ranks, a job record or not."""
+    for run, epochs in (("RUN_A", 1), ("RUN_B", 2)):
+        config = workspace / "Statistics" / run / "Config_0.yml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"Trainer:\n  epochs: {epochs}\n", encoding="utf-8")
 
+    with TestClient(server.app) as client:
+        runs = {"session": "exp", "run_a": "RUN_A"}
+        diff = client.get("/api/run/config_diff", params={**runs, "run_b": "RUN_B"}).json()
+        refused = client.get("/api/run/config_diff", params={**runs, "run_b": "Statistics/RUN_B"}).json()
 
-def test_an_app_evaluation_has_a_config_the_diff_can_find(workspace: Path) -> None:
-    """The leaderboard ranks evaluation runs and offers to diff their configs. An evaluation writes its
-    config beside its outputs, not under Statistics/, so looking there alone answered 'no config
-    snapshot found' for every run the panel itself proposed."""
-    run = workspace / "AppEvaluations" / "eval_MR-9afa86c0" / "ImpactSynth"
-    run.mkdir(parents=True)
-    (run / "Evaluation.yml").write_text("Evaluator: {}\n", encoding="utf-8")
-
-    assert _run_config_snapshot("exp", "eval_MR-9afa86c0") == run / "Evaluation.yml"
-
-
-def test_a_training_still_resolves_to_its_statistics_snapshot(workspace: Path) -> None:
-    run = workspace / "Statistics" / "FT_smoke"
-    run.mkdir(parents=True)
-    (run / "Config_0.yml").write_text("Trainer: {}\n", encoding="utf-8")
-
-    assert _run_config_snapshot("exp", "FT_smoke") == run / "Config_0.yml"
-
-
-def test_a_run_name_that_escapes_the_workspace_is_refused(workspace: Path) -> None:
-    assert _run_config_snapshot("exp", "../secrets") is None
-    assert _run_config_snapshot("exp", "a/b") is None
+    assert diff["ok"] is True and diff["identical"] is False and "+  epochs: 2" in diff["diff"]
+    assert refused == {"ok": False, "detail": "no config snapshot found for 'Statistics/RUN_B'"}
 
 
 def test_a_metric_whose_name_carries_no_component_is_kept(workspace: Path) -> None:
@@ -127,6 +117,15 @@ def test_a_session_root_evaluation_keeps_its_plain_name(workspace: Path) -> None
     assert [run["run"] for run in _read_eval_metrics("exp")] == ["ImpactSynth"]
 
 
+def test_a_region_scout_measured_is_no_run(workspace: Path) -> None:
+    """Scout keeps the evaluation of each region it measures under the session: the leaderboard ranks none."""
+    region = workspace / "Scout" / "demo" / "work" / "konfai" / "m001" / "Evaluations" / "region"
+    metric_file(region, directions={"Dice": "max"}, means={"Dice": 0.1})
+    metric_file(workspace / "Evaluations" / "run", directions={"Dice": "max"}, means={"Dice": 0.9})
+
+    assert [run["run"] for run in _read_eval_metrics("exp")] == ["run"]
+
+
 def test_one_metric_has_one_direction_across_the_whole_session(workspace: Path) -> None:
     """A direction is a property of the criterion, not of the run. Runs predating a criterion's
     `maximize` flag declared the opposite, so the same PSNR read '↓' on one card and '↑' on the next,
@@ -141,6 +140,18 @@ def test_one_metric_has_one_direction_across_the_whole_session(workspace: Path) 
     os.utime(new / "Metric_TRAIN.json", (1_000_000_100, 1_000_000_100))
 
     assert directions_of(_read_eval_metrics("exp"), "PSNR") == {"max"}
+
+
+def test_a_metric_carries_the_median_konfai_writes(workspace: Path) -> None:
+    from konfai.evaluator import Statistics
+
+    metric_file(workspace / "Evaluations" / "run", directions={"Dice": "max"}, means={"Dice": 0.9})
+    path = workspace / "Evaluations" / "run" / "Metric_TRAIN.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["aggregates"]["Dice"] = Statistics.get_statistic([0.5, 0.8, 0.9])
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert _read_eval_metrics("exp")[0]["metrics"][0]["50pc"] == 0.8
 
 
 # --- what a deleted session, and a started TensorBoard, owe the caller ---------------------------------
@@ -193,9 +204,6 @@ def test_tensorboard_gives_up_when_the_process_dies(monkeypatch: pytest.MonkeyPa
 def test_health_survives_a_tool_registry_that_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """The front paints the whole status bar 'offline' when /api/health fails, and the tool count is a
     caption on it: counting must never be able to take the bar down."""
-    import konfai_studio.server as server
-    from starlette.testclient import TestClient
-
     server._tool_count.cache_clear()
     monkeypatch.setattr(server.asyncio, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no registry")))
     with TestClient(server.app) as client:
@@ -205,20 +213,9 @@ def test_health_survives_a_tool_registry_that_cannot_be_read(monkeypatch: pytest
     server._tool_count.cache_clear()
 
 
-def test_a_run_name_with_a_wildcard_cannot_reach_the_glob(workspace: Path) -> None:
-    """The name is interpolated into a glob pattern: '*' would match every run in the session and diff
-    whichever happened to be newest."""
-    assert _run_config_snapshot("exp", "*") is None
-    assert _run_config_snapshot("exp", "eval_?") is None
-    assert _run_config_snapshot("exp", "[abc]") is None
-
-
 def test_saving_a_config_that_changed_underneath_is_refused(workspace: Path) -> None:
     """The agent and every workflow write configs too (KonfAI resolves defaults back into the file).
     An editor opened before that write holds a stale text, and Save would put it back."""
-    import konfai_studio.server as server
-    from starlette.testclient import TestClient
-
     config = workspace / "Config.yml"
     config.write_text("Trainer:\n  epochs: 10\n", encoding="utf-8")
     opened = config.read_text(encoding="utf-8")
@@ -240,9 +237,6 @@ def test_saving_a_config_that_changed_underneath_is_refused(workspace: Path) -> 
 def test_the_rail_reads_a_run_the_way_its_panel_does(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A relaunch appends to the log the finished record owns. The panel calls that running; a rail dot
     saying 'done' next to it is the interface contradicting itself."""
-    import konfai_studio.server as server
-    from starlette.testclient import TestClient
-
     log = workspace / "Statistics" / "MR2CT" / "log_0.txt"
     log.parent.mkdir(parents=True)
     log.write_text("Training : 12% 6/50\n", encoding="utf-8")
@@ -271,9 +265,6 @@ def test_the_rail_reads_a_run_the_way_its_panel_does(workspace: Path, monkeypatc
 def test_an_export_refuses_to_merge_into_an_app_bundle(workspace: Path, tmp_path: Path) -> None:
     """Bundle and export both write <chosen folder>/<experiment>, so aiming them at one place merged an
     export into the bundle: the result stopped being a usable bundle and nothing said so."""
-    import konfai_studio.server as server
-    from starlette.testclient import TestClient
-
     (workspace / "Config.yml").write_text("Trainer: {}\n", encoding="utf-8")
     out = tmp_path / "shared"
     (out / "exp").mkdir(parents=True)
@@ -290,20 +281,3 @@ def test_an_export_refuses_to_merge_into_an_app_bundle(workspace: Path, tmp_path
         ok = client.post("/api/sessions/export", json={"session": "exp", "output": str(fresh)}).json()
 
     assert ok["ok"] is True and (fresh / "exp" / "Config.yml").is_file()
-
-
-def test_a_config_diff_compares_the_training_configs(workspace: Path) -> None:
-    """Every finished run leaves one config per kind, and the evaluation's is always the newest. Picked
-    on mtime alone, two runs were compared on their Evaluation.yml: no model, no losses, no optimizer,
-    so the panel showed everything except what the researcher changed."""
-    train = workspace / "Statistics" / "RUN_A"
-    evaluation = workspace / "Evaluations" / "RUN_A"
-    train.mkdir(parents=True)
-    evaluation.mkdir(parents=True)
-    (train / "Config_0.yml").write_text("Trainer:\n  Model: UNet\n", encoding="utf-8")
-    (evaluation / "Evaluation.yml").write_text("Evaluator: {}\n", encoding="utf-8")
-    os.utime(evaluation / "Evaluation.yml", (2_000_000_000, 2_000_000_000))  # the evaluation ran last
-
-    picked = _run_config_snapshot("exp", "RUN_A")
-
-    assert picked is not None and picked.name == "Config_0.yml"

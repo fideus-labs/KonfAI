@@ -141,7 +141,7 @@ def rigid_affine(parameters: torch.Tensor, dim: int) -> torch.Tensor:
     The leading ``dim * (dim - 1) / 2`` parameters are rotation generators, the rest the translation.
     The rotation is the matrix exponential of the skew-symmetric matrix they fill: ``exp`` maps
     ``so(n)`` onto ``SO(n)``, so every parameter value is a proper rotation whatever the optimizer
-    does to it (no re-orthogonalisation, no gimbal lock), and zero is the identity, which is what
+    does to it (no re-orthogonalization, no gimbal lock), and zero is the identity, which is what
     ``Rigid.init`` starts from.
     """
     n_angles = dim * (dim - 1) // 2

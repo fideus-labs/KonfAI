@@ -16,9 +16,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """MIND-SSC. The self-similarity context form (Heinrich et al., MICCAI 2013) of the
-Modality-Independent Neighbourhood Descriptor (Heinrich et al. 2012).
+Modality-Independent Neighborhood Descriptor (Heinrich et al. 2012).
 
-A hand-crafted, parameter-free feature extractor: fixed neighbourhood-shift convolution
+A hand-crafted, parameter-free feature extractor: fixed neighborhood-shift convolution
 kernels turn an image into a self-similarity descriptor that is robust across modalities.
 It carries no learnable weights, so it is used frozen as a feature backbone for
 feature/perceptual/registration losses (the descriptor the IMPACT loss consumes). Reference
@@ -116,9 +116,11 @@ class _MindDescriptor(torch.nn.Module):
 class MIND(network.Network):
     """MIND descriptor as a frozen KonfAI feature model (2D or 3D).
 
-    ``load`` never re-initialises: the shift kernels are fixed by construction, and the
+    ``load`` never re-initializes: the shift kernels are fixed by construction, and the
     trainer's ``load(init=True)`` would overwrite them with ``init_type`` noise.
     """
+
+    owns_initialisation = True  # the descriptor's shift kernels are fixed by construction
 
     def __init__(
         self,
@@ -143,13 +145,3 @@ class MIND(network.Network):
             dim=dim,
         )
         self.add_module("Descriptor", _MindDescriptor(dim, radius, dilation))
-
-    def load(
-        self,
-        state_dict: dict,
-        init: bool = True,
-        ema: bool = False,
-        override_lr: float | None = None,
-    ):
-        del init  # the descriptor's shift kernels are fixed by construction
-        super().load(state_dict, init=False, ema=ema, override_lr=override_lr)

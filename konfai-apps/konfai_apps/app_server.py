@@ -38,7 +38,7 @@ from dataclasses import asdict, dataclass, field
 from functools import wraps
 from pathlib import Path
 from threading import RLock
-from typing import Annotated, Any, TextIO, TypeVar, cast
+from typing import IO, Annotated, Any, TextIO, TypeVar, cast
 
 import konfai
 import psutil
@@ -48,8 +48,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.background import BackgroundTask
 from starlette.types import Receive, Scope, Send
 
-from .app_repository import get_app_repository_info
-from .cli import REFUSAL_FILE_ENV
+from .app_repository import check_client_overrides, get_app_repository_info
+from .cli import REFUSAL_FILE_ENV, _shipped_config
 from .errors import AppMetadataError, AppRepositoryError
 from .interactive import OUTPUT_EVENTS, SESSION_PREDICT_SECONDS, _compressed, ask, session_process, started
 from .presets import split_preset
@@ -71,19 +71,7 @@ security = HTTPBearer(auto_error=False)
 
 
 def require_token(credentials: HTTPAuthorizationCredentials | None = Depends(security)):
-    """
-    Enforce bearer-token authentication when server auth is enabled.
-
-    Parameters
-    ----------
-    credentials : HTTPAuthorizationCredentials | None, optional
-        Parsed authorization header provided by FastAPI.
-
-    Raises
-    ------
-    HTTPException
-        If authentication is required but the request is missing a valid token.
-    """
+    """Refuse (401) a request that lacks the bearer token ``KONFAI_API_TOKEN`` holds; unset, every request passes."""
     expected = os.environ.get("KONFAI_API_TOKEN")
     if not expected:
         return
@@ -162,6 +150,19 @@ def _check_job_fields(fields: dict) -> None:
             raise HTTPException(422, f"'{name}' entries must not start with '-', got '{value}'")
 
 
+def _check_client_overrides(app_id: str, fields: dict, overrides: list[str], training: bool) -> None:
+    """Refuse (422) the ``config_overrides`` a client may not send (:func:`check_client_overrides`), read against
+    the config of the app the job would set them in."""
+    config_name = fields.get("prediction_file") or fields.get("config_file") or "Prediction.yml"
+    try:
+        info, config = _shipped_config(app_id, None, config_name)
+        if config is None:
+            raise AppRepositoryError(f"App '{app_id}' has no {config_name} for 'config_overrides' to set.")
+        check_client_overrides(config, overrides, info._manifest, training)
+    except (AppRepositoryError, AppMetadataError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 def split_into_groups(items: list[_T], groups: str | None) -> list[list[_T]]:
     """Re-split a flat, ordered list into consecutive groups from a size CSV.
 
@@ -205,33 +206,24 @@ def save_upload_groups(
     return saved
 
 
+def _copy_bounded(src: IO[bytes], dst: IO[bytes], *limits: tuple[int, str]) -> int:
+    """Copy ``src`` to ``dst`` and return the bytes copied. Past one of ``limits`` (bytes, then the 413's detail) the
+    copy is refused, before the block that crosses it is written."""
+    copied = 0
+    while chunk := src.read(1024 * 1024):
+        copied += len(chunk)
+        for limit, detail in limits:
+            if copied > limit:
+                raise HTTPException(413, detail)
+        dst.write(chunk)
+    return copied
+
+
 def save_uploads(
     files: list[UploadFile], dst: Path, max_file_bytes: int = MAX_FILE_BYTES, max_total_bytes: int = MAX_TOTAL_BYTES
 ) -> list[Path]:
-    """
-    Persist uploaded files into a job workspace while enforcing size limits.
-
-    Parameters
-    ----------
-    files : list[UploadFile]
-        Uploaded files received by FastAPI.
-    dst : Path
-        Destination directory.
-    max_file_bytes : int, optional
-        Maximum allowed size per file in bytes.
-    max_total_bytes : int, optional
-        Maximum allowed aggregate upload size in bytes.
-
-    Returns
-    -------
-    list[Path]
-        Absolute paths of the saved files.
-
-    Raises
-    ------
-    HTTPException
-        If a file or the full upload exceeds the configured limits.
-    """
+    """Save the uploads under ``dst``, a ``.konfaidir.zip`` as the directory it holds, and return their paths in upload
+    order. Past the per-file or the total limit: 413, and nothing saved stays."""
     dst.mkdir(parents=True, exist_ok=True)
     out: list[Path] = []
     total = 0
@@ -258,23 +250,14 @@ def save_uploads(
                 while p.exists():
                     p = dst / f"{base}_{counter}{dot}{ext}"
                     counter += 1
-            written = 0
 
+            limits = (
+                (max_file_bytes, f"File too large: {f.filename}"),
+                (max_total_bytes - total, "Total upload too large"),
+            )
             try:
                 with p.open("wb") as w:
-                    while True:
-                        chunk = f.file.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        total += len(chunk)
-
-                        if written > max_file_bytes:
-                            raise HTTPException(413, f"File too large: {f.filename}")
-                        if total > max_total_bytes:
-                            raise HTTPException(413, "Total upload too large")
-
-                        w.write(chunk)
+                    total += _copy_bounded(f.file, w, *limits)
             except Exception:
                 p.unlink(missing_ok=True)
                 raise
@@ -292,33 +275,9 @@ def save_uploads(
 
 
 def extract_zip_safely(upload: UploadFile, dest: Path) -> Path:
-    """
-    Persist an uploaded zip archive and extract its contents under ``dest``.
-
-    Every archive member is validated so its resolved destination stays inside
-    ``dest``; absolute paths or ``..`` traversal entries are rejected before any
-    extraction happens (zip-slip protection). The archive, each member and the
-    total extracted bytes are bounded by ``KONFAI_APPS_MAX_DATASET_BYTES``
-    (``MAX_DATASET_BYTES`` when unset), counted while writing.
-
-    Parameters
-    ----------
-    upload : UploadFile
-        Uploaded zip archive.
-    dest : Path
-        Directory into which the archive is extracted (created if missing).
-
-    Returns
-    -------
-    Path
-        Resolved ``dest`` directory containing the extracted tree.
-
-    Raises
-    ------
-    HTTPException
-        400 if the payload is not a valid zip or contains an unsafe member path,
-        413 if it exceeds the dataset bound.
-    """
+    """Save the uploaded zip and extract it under ``dest``, which it returns. A member that would land outside ``dest``
+    is refused (400) before anything is extracted; the archive, each member and the extracted total are bounded by
+    ``KONFAI_APPS_MAX_DATASET_BYTES`` (413), counted while written."""
     max_bytes = int(os.environ.get("KONFAI_APPS_MAX_DATASET_BYTES", MAX_DATASET_BYTES))
     hint = f" (limit {max_bytes} bytes, set KONFAI_APPS_MAX_DATASET_BYTES on the server to raise it)"
     dest.mkdir(parents=True, exist_ok=True)
@@ -327,16 +286,8 @@ def extract_zip_safely(upload: UploadFile, dest: Path) -> Path:
     fd, tmp_name = tempfile.mkstemp(suffix=".zip", dir=dest.parent)
     archive_path = Path(tmp_name)
     try:
-        received = 0
         with os.fdopen(fd, "wb") as w:
-            while True:
-                chunk = upload.file.read(1024 * 1024)
-                if not chunk:
-                    break
-                received += len(chunk)
-                if received > max_bytes:
-                    raise HTTPException(413, f"Dataset archive too large{hint}")
-                w.write(chunk)
+            _copy_bounded(upload.file, w, (max_bytes, f"Dataset archive too large{hint}"))
 
         try:
             _extract_zip_bounded(archive_path, dest, max_bytes, max_bytes, hint)
@@ -373,19 +324,12 @@ def _extract_zip_bounded(
                 target.mkdir(parents=True, exist_ok=True)
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            member_written = 0
+            limits = (
+                (max_file_bytes, f"File too large in archive: {info.filename}{hint}"),
+                (max_total_bytes - extracted, f"Total upload too large{hint}"),
+            )
             with zf.open(info) as src, target.open("wb") as out:
-                while True:
-                    chunk = src.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    member_written += len(chunk)
-                    extracted += len(chunk)
-                    if member_written > max_file_bytes:
-                        raise HTTPException(413, f"File too large in archive: {info.filename}{hint}")
-                    if extracted > max_total_bytes:
-                        raise HTTPException(413, f"Total upload too large{hint}")
-                    out.write(chunk)
+                extracted += _copy_bounded(src, out, *limits)
     return extracted
 
 
@@ -395,7 +339,7 @@ def _save_directory_volume(
     """Extract a ``<name>.konfaidir.zip`` upload into a single directory volume.
 
     The client zips a DICOM series / OME-Zarr store whole and marks the filename; here it is
-    re-materialised as one directory (``dst/<name>``) so the KonfAI dataset backend reads it as a
+    re-materialized as one directory (``dst/<name>``) so the KonfAI dataset backend reads it as a
     single volume rather than a bag of slices/chunks. Returns the directory and the extracted bytes.
     """
     dir_name = Path(upload.filename).name[: -len(".konfaidir.zip")] if upload.filename else ""
@@ -417,18 +361,10 @@ def _save_directory_volume(
     archive_path = Path(tmp_name)
     written = 0
     try:
-        compressed = 0
         with os.fdopen(fd, "wb") as w:
-            while True:
-                chunk = upload.file.read(1024 * 1024)
-                if not chunk:
-                    break
-                compressed += len(chunk)
-                # Bound the transient temp archive too: a legit store's compressed size never exceeds its
-                # extracted size, so capping the download at the extracted budget rejects nothing valid.
-                if compressed > max_total_bytes:
-                    raise HTTPException(413, "Total upload too large")
-                w.write(chunk)
+            # Bound the transient temp archive too: a legit store's compressed size never exceeds its
+            # extracted size, so capping the download at the extracted budget rejects nothing valid.
+            _copy_bounded(upload.file, w, (max_total_bytes, "Total upload too large"))
         try:
             written = _extract_zip_bounded(archive_path, target_dir, max_file_bytes, max_total_bytes)
         except zipfile.BadZipFile as exc:
@@ -533,38 +469,9 @@ def cleanup_pending_job(job: Job) -> None:
 
 
 async def acquire_gpus(job: Job, requested: list[int]) -> list[int]:
-    """
-    Acquire GPU resources for a job.
-
-    Two modes are supported:
-
-    - Auto mode (requested == []):
-        The job waits until *any* GPU becomes available.
-        The first free GPU semaphore is acquired.
-
-    - Explicit mode (requested = [0, 2, ...]):
-        The job waits until *all* specified GPUs are free.
-        Semaphores are acquired in sorted order to avoid deadlocks.
-
-    While waiting, the job status is set to "waiting".
-
-    Parameters
-    ----------
-    job : Job
-        The job requesting GPU resources.
-    requested : list[int]
-        List of requested GPU indices. An empty list means "auto".
-
-    Returns
-    -------
-    list[int]
-        The list of GPU indices that were successfully acquired.
-
-    Raises
-    ------
-    HTTPException
-        If a requested GPU id does not exist.
-    """
+    """Wait for the job's GPUs and return them: any free one when ``requested`` is empty, else all the requested ones,
+    taken in sorted order so that two jobs never wait on each other's. The job reads ``waiting`` meanwhile; an unknown
+    id is refused (400), and a job killed while it waits raises ``JobCancelled``."""
     if len(requested) == 0:
         job.status = "waiting"
         while True:
@@ -621,45 +528,9 @@ SSE_HEARTBEAT_S = 15
 
 
 async def sse_log_stream(job: Job):
-    """
-    Server-Sent Events (SSE) generator for streaming job logs.
-
-    This stream is protected by:
-    - a global limit on the number of concurrent streams
-    - a per-job limit (only one active stream per job_id)
-    - a heartbeat (SSE_HEARTBEAT_S) that keeps idle connections alive
-
-    The stream yields:
-        data: <log line>\n\n
-
-    During quiet periods a ``: keepalive`` comment is emitted instead of a
-    completion marker, so a long-running but silent job is never mistaken for
-    a finished one.
-
-    Termination conditions:
-    - "__DONE__" log marker
-    - "__ERROR__" marker
-    - job reaching a terminal status (done/error/killed)
-    - client disconnect
-
-    Admission control and cleanup are guaranteed via a lock and a
-    try/finally block, ensuring counters remain consistent even on
-    client abort.
-
-    Parameters
-    ----------
-    job : Job
-        The job whose logs are streamed.
-    """
-    # ---- admission control ----
-    async with SERVER_STATE.active_sse_lock:
-        if SERVER_STATE.active_sse_global >= MAX_SSE_GLOBAL:
-            raise HTTPException(429, "Too many log streams")
-        if job.job_id in SERVER_STATE.active_sse_jobs:
-            raise HTTPException(429, "Log stream already open for this job")
-        SERVER_STATE.active_sse_global += 1
-        SERVER_STATE.active_sse_jobs.add(job.job_id)
-
+    """The job's log lines as Server-Sent Events (``data: <line>``), until ``__DONE__``, ``__ERROR__`` or the client
+    leaves. A silent job sends ``: keepalive`` every ``SSE_HEARTBEAT_S`` seconds, never a completion marker, and the
+    stream ends once the job has."""
     try:
         yield f"data: [KonfAI-Apps] Remote job {job.job_id} log stream connected\n\n"
 
@@ -684,11 +555,29 @@ async def sse_log_stream(job: Job):
         # client disconnected
         pass
 
-    finally:
-        # ---- release admission ----
+
+class _JobLogsResponse(StreamingResponse):
+    """Hold one of the log streams throughout the transfer: one a job and ``MAX_SSE_GLOBAL`` in all. A stream too many
+    is refused here, before the status line leaves; the stream itself starts after it and could no longer refuse."""
+
+    def __init__(self, job: Job):
+        super().__init__(sse_log_stream(job), media_type="text/event-stream")
+        self.job = job
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         async with SERVER_STATE.active_sse_lock:
-            SERVER_STATE.active_sse_jobs.discard(job.job_id)
-            SERVER_STATE.active_sse_global -= 1
+            if SERVER_STATE.active_sse_global >= MAX_SSE_GLOBAL:
+                raise HTTPException(429, "Too many log streams")
+            if self.job.job_id in SERVER_STATE.active_sse_jobs:
+                raise HTTPException(429, "Log stream already open for this job")
+            SERVER_STATE.active_sse_global += 1
+            SERVER_STATE.active_sse_jobs.add(self.job.job_id)
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            async with SERVER_STATE.active_sse_lock:
+                SERVER_STATE.active_sse_jobs.discard(self.job.job_id)
+                SERVER_STATE.active_sse_global -= 1
 
 
 @protected.get("/health")
@@ -713,24 +602,17 @@ def get_ram():
 
 @protected.get("/vram")
 def get_vram(devices: list[int] = Query(...)):
-    """
-    Return current VRAM usage for the requested GPU ids.
-
-    Parameters
-    ----------
-    devices : list[int]
-        GPU ids to inspect.
-    """
+    """Return current VRAM usage in gigabytes for the GPU ids ``devices``."""
     used_gb, total_gb = konfai.get_vram(devices)
     return {"used_gb": used_gb, "total_gb": total_gb}
 
 
 def _require_configured_app(app_id: str) -> None:
-    """Reject app ids outside this server's configured allowlist.
+    """Reject an app id this server's ``--apps`` list does not name.
 
     Without this guard the repository resolver would fetch arbitrary HuggingFace repos, read arbitrary
-    local directories, or reach out to arbitrary remote servers (SSRF / exfiltration) for any token
-    holder. The job endpoints already enforce the same allowlist (see the job wrapper).
+    local directories, or reach out to arbitrary remote servers for any token holder. A job's
+    ``config_overrides`` stay inside its app (``_check_client_overrides``).
     """
     try:
         base = split_preset(app_id)[0]  # an allowed app, with any of its presets
@@ -748,14 +630,8 @@ def get_apps():
 
 @protected.get("/repo_apps/{app_id:path}")
 def get_app_info(app_id: str):
-    """
-    Return metadata and declared capabilities for a configured app.
-
-    Parameters
-    ----------
-    app_id : str
-        App identifier as exposed by the repository configuration.
-    """
+    """Return the metadata and the capabilities a configured app declares, or ``available: false`` when it cannot be
+    resolved; 404 for an app this server does not name."""
     _require_configured_app(app_id)
 
     try:
@@ -819,8 +695,11 @@ def download_app_repository_configs(app_id: str, background_tasks: BackgroundTas
     zip_root = tmp_dir / f"{app_id}_configs"
     zip_root.mkdir(parents=True, exist_ok=True)
 
+    root = os.path.commonpath([path.parent for path in files])  # the app's folder: its app.json is one of them
     for path in files:
-        shutil.copy2(path, zip_root / path.name)
+        target = zip_root / path.relative_to(root)  # where the app holds it: a config includes a file by its path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
 
     zip_path = tmp_dir / f"{app_id}_configs.zip"
     shutil.make_archive(str(zip_path.with_suffix("")), "zip", zip_root)
@@ -873,26 +752,9 @@ def _run_job_sync(
     job: Job,
     cmd: list[str],
 ):
-    """
-    Execute a job synchronously in a background thread.
-
-    This function:
-    - spawns the subprocess in its own process group
-    - captures stdout/stderr line-by-line
-    - pushes log lines into the job log queue
-    - updates job status and error fields
-    - packages the output directory into a zip file on success, or on a refusal once it holds a result
-
-    It is always executed inside `asyncio.to_thread(...)` to avoid
-    blocking the event loop.
-
-    Parameters
-    ----------
-    job : Job
-        The job being executed.
-    cmd : list[str]
-        Fully resolved command line to execute.
-    """
+    """Run the job's command in its own process group, from a worker thread (``asyncio.to_thread``): its output goes
+    line by line to the job's log, its exit sets the status and the error, and the output folder is zipped on success,
+    or on a refusal once it holds a result."""
     try:
         with job.lifecycle_lock:
             if job.cancelled:
@@ -960,32 +822,9 @@ def _run_job_sync(
 
 
 async def start_job(job: Job, cmd: list[str], requested_gpus: list[int] | None):
-    """
-    Orchestrate the full lifecycle of a job:
-
-    1. Acquire GPU resources (auto or explicit mode)
-    2. Inject the assigned GPUs into the command line
-    3. Run the job in a worker thread
-    4. Release GPU resources (always, even on failure)
-    5. Mark completion time
-    6. Wait for a grace period
-    7. Delete the temporary workspace
-    8. Remove the job from the registry
-
-    This function guarantees that:
-    - GPUs are never leaked
-    - temporary directories are cleaned
-    - the job registry remains consistent
-
-    Parameters
-    ----------
-    job : Job
-        The job instance.
-    cmd : list[str]
-        Base command line (without GPU arguments).
-    requested_gpus : list[int] | None
-        Requested GPU ids, or None for CPU execution.
-    """
+    """The life of a job: wait for its GPUs and add them to the command (``requested_gpus`` None: no GPU), run it in a
+    worker thread, give the GPUs back whatever happened, then keep the result for ``RESULT_RETENTION_S``, a lease every
+    download renews, before the workspace and the registry entry are removed."""
     gpus = []
     try:
         cmd2 = list(cmd)
@@ -1036,6 +875,7 @@ def submit_job():
     - Saves uploaded files with size quotas
     - Validates the ``options`` tunables against ``REMOTE_OPTION_FIELDS`` (422 on
       an unknown key) and appends them to the command line
+    - Refuses (422) a ``config_overrides`` entry that reaches outside the app's parameters
     - Refuses (422) a config-file field that leaves the job workspace and a model
       entry starting with ``-``
     - Builds the final command line
@@ -1062,6 +902,9 @@ def submit_job():
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             _check_job_fields(kwargs)
+            if overrides := options.get("config_overrides"):
+                training = fn.__name__ == "fine_tune"
+                await asyncio.to_thread(_check_client_overrides, str(app_name), kwargs, overrides, training)
 
             job_id = uuid.uuid4().hex[:12]
             run_dir = Path(tempfile.mkdtemp(prefix=f"konfai_job_{job_id}_")).resolve()
@@ -1081,22 +924,11 @@ def submit_job():
             SERVER_STATE.jobs[job_id] = job
 
             try:
-                inputs_upload_files = kwargs.get("inputs")
-                inputs = None
-                if inputs_upload_files:
-                    inputs = save_upload_groups(
-                        inputs_upload_files, kwargs.get("inputs_groups"), job.input_dir / "inputs"
-                    )
-
-                gt_upload_files = kwargs.get("gt")
-                gt = None
-                if gt_upload_files:
-                    gt = save_upload_groups(gt_upload_files, kwargs.get("gt_groups"), job.input_dir / "gt")
-
-                mask_upload_files = kwargs.get("mask")
-                mask = None
-                if mask_upload_files:
-                    mask = save_upload_groups(mask_upload_files, kwargs.get("mask_groups"), job.input_dir / "mask")
+                uploads = {
+                    name: save_upload_groups(kwargs[name], kwargs.get(f"{name}_groups"), job.input_dir / name)
+                    for name in ("inputs", "gt", "mask")
+                    if kwargs.get(name)
+                }
 
                 dataset_upload = kwargs.get("dataset")
                 dataset_dir = None
@@ -1120,22 +952,14 @@ def submit_job():
                         raise HTTPException(400, f"Unknown GPU id(s): {unknown}")
                     gpu_list: list[int] | None = requested
                 else:
-                    gpu_list = sorted(SERVER_STATE.gpu_semaphores) or None
+                    gpu_list = [] if SERVER_STATE.gpu_semaphores else None  # none named: the first free one
 
                 if gpu_list is None:
                     cmd += ["--cpu", str(cpu)]
 
-                if inputs:
-                    for group in inputs:
-                        cmd += ["--inputs"] + [str(p) for p in group]
-
-                if gt:
-                    for group in gt:
-                        cmd += ["--gt"] + [str(p) for p in group]
-
-                if mask:
-                    for group in mask:
-                        cmd += ["--mask"] + [str(p) for p in group]
+                for name, groups in uploads.items():
+                    for group in groups:
+                        cmd += [f"--{name}"] + [str(p) for p in group]
 
                 if dataset_dir is not None:
                     cmd += ["--dataset", str(dataset_dir)]
@@ -1181,47 +1005,7 @@ async def infer(
     cpu: Annotated[int, Form()] = 1,
     quiet: Annotated[bool, Form()] = False,
 ):
-    """
-    Submit an inference job.
-
-    This endpoint runs `konfai-apps infer` on the server. The job is executed
-    asynchronously and managed by the scheduler.
-
-    Features:
-    - Supports ensembling (by count or by explicit model list)
-    - Test-time augmentation (TTA)
-    - Monte-Carlo sampling (MC dropout)
-    - GPU auto-allocation or explicit GPU selection
-    - Isolated workspace and result packaging
-
-    Parameters
-    ----------
-    app_name : str
-        Name/path of the KonfAI application.
-    inputs : list[UploadFile]
-        Input images or volumes.
-    ensemble : int
-        Number of models to sample when no explicit list is provided.
-    ensemble_models : str
-        Comma-separated list of model identifiers.
-    tta : int
-        Number of test-time augmentations.
-    mc : int
-        Number of Monte-Carlo samples.
-    prediction_file : str
-        Prediction configuration file.
-    gpu : str | None
-        Comma-separated GPU ids, or None for auto mode.
-    cpu : int
-        CPU workers if GPU is not used.
-    quiet : bool
-        Reduce verbosity.
-
-    Returns
-    -------
-    dict
-        Job metadata (job_id and URLs).
-    """
+    """Submit an inference job: ``konfai-apps infer`` on the uploaded ``inputs``."""
     ensemble_models_list = [x.strip() for x in ensemble_models.split(",") if x.strip()]
     cmd = [
         "konfai-apps",
@@ -1231,7 +1015,7 @@ async def infer(
         str(tta),
         "--mc",
         str(mc),
-        "--prediction_file",
+        "--prediction-file",
         prediction_file,
     ]
     if uncertainty:
@@ -1239,7 +1023,7 @@ async def infer(
     if dense_transforms:  # the client's caller averages or composes it (DENSE_TRANSFORMS_ENV)
         cmd += ["--dense-transforms"]
     if len(ensemble_models_list) > 0:
-        cmd += ["--ensemble_models", *ensemble_models_list]
+        cmd += ["--ensemble-models", *ensemble_models_list]
     else:
         cmd += ["--ensemble", str(ensemble)]
     return cmd
@@ -1261,41 +1045,12 @@ async def evaluate(
     cpu: Annotated[int, Form()] = 1,
     quiet: Annotated[bool, Form()] = False,
 ):
-    """
-    Submit an evaluation job.
-
-    Runs `konfai-apps eval` to compute metrics between predictions and
-    ground-truth data.
-
-    Parameters
-    ----------
-    app_name : str
-        Application name.
-    inputs : list[UploadFile]
-        Predicted outputs or inputs to evaluate.
-    gt : list[UploadFile]
-        Ground-truth data.
-    mask : list[UploadFile]
-        Optional masks.
-    evaluation_file : str
-        Evaluation configuration file.
-    gpu : str | None
-        GPU selection or auto mode.
-    cpu : int
-        CPU workers.
-    quiet : bool
-        Reduce verbosity.
-
-    Returns
-    -------
-    dict
-        Job metadata.
-    """
+    """Submit an evaluation job: ``konfai-apps eval`` of the uploaded ``inputs`` against ``gt``, within ``mask``."""
     cmd = [
         "konfai-apps",
         "eval",
         app_name,
-        "--evaluation_file",
+        "--evaluation-file",
         evaluation_file,
     ]
     return cmd
@@ -1315,37 +1070,12 @@ async def uncertainty(
     cpu: Annotated[int, Form()] = 1,
     quiet: Annotated[bool, Form()] = False,
 ):
-    """
-    Submit an uncertainty estimation job.
-
-    Executes `konfai-apps uncertainty` to compute uncertainty maps or
-    statistics from model outputs.
-
-    Parameters
-    ----------
-    app_name : str
-        Application name.
-    inputs : list[UploadFile]
-        Input data.
-    uncertainty_file : str
-        Uncertainty configuration file.
-    gpu : str | None
-        GPU selection or auto mode.
-    cpu : int
-        CPU workers.
-    quiet : bool
-        Reduce verbosity.
-
-    Returns
-    -------
-    dict
-        Job metadata.
-    """
+    """Submit an uncertainty job: ``konfai-apps uncertainty`` on the uploaded inference stacks (``inputs``)."""
     cmd = [
         "konfai-apps",
         "uncertainty",
         app_name,
-        "--uncertainty_file",
+        "--uncertainty-file",
         uncertainty_file,
     ]
     return cmd
@@ -1395,53 +1125,8 @@ async def pipeline(
     cpu: Annotated[int, Form()] = 1,
     quiet: Annotated[bool, Form()] = False,
 ):
-    """
-    Submit a full end-to-end pipeline job.
-
-    This endpoint chains:
-        inference → evaluation → (optional) uncertainty estimation
-
-    It provides a single entry point for complete experiments with
-    ensembling, TTA, MC sampling, and metric computation.
-
-    Parameters
-    ----------
-    app_name : str
-        Application name.
-    inputs : list[UploadFile]
-        Input data.
-    gt : list[UploadFile]
-        Ground-truth data.
-    ensemble : int
-        Ensemble size.
-    ensemble_models : str
-        Explicit ensemble model list.
-    tta : int
-        Test-time augmentation count.
-    mc : int
-        Monte-Carlo samples.
-    prediction_file : str
-        Prediction configuration.
-    mask : list[UploadFile] | None
-        Optional masks.
-    evaluation_file : str
-        Evaluation configuration.
-    uncertainty : bool
-        Enable uncertainty stage.
-    uncertainty_file : str
-        Uncertainty configuration.
-    gpu : str | None
-        GPU selection or auto mode.
-    cpu : int
-        CPU workers.
-    quiet : bool
-        Reduce verbosity.
-
-    Returns
-    -------
-    dict
-        Job metadata.
-    """
+    """Submit a pipeline job: ``konfai-apps pipeline``, the inference of ``inputs``, its evaluation against ``gt``
+    within ``mask``, then its uncertainty unless ``uncertainty`` is false."""
     ensemble_models_list = [x.strip() for x in ensemble_models.split(",") if x.strip()]
     cmd = [
         "konfai-apps",
@@ -1453,17 +1138,17 @@ async def pipeline(
         str(tta),
         "--mc",
         str(mc),
-        "--prediction_file",
+        "--prediction-file",
         prediction_file,
-        "--evaluation_file",
+        "--evaluation-file",
         evaluation_file,
-        "--uncertainty_file",
+        "--uncertainty-file",
         uncertainty_file,
     ]
     if uncertainty:
         cmd += ["-uncertainty"]
     if ensemble_models_list:
-        cmd += ["--ensemble_models", *ensemble_models_list]
+        cmd += ["--ensemble-models", *ensemble_models_list]
     return cmd
 
 
@@ -1522,44 +1207,8 @@ async def fine_tune(
     cpu: Annotated[int, Form()] = 1,
     quiet: Annotated[bool, Form()] = False,
 ):
-    """
-    Submit a fine-tuning (training) job.
-
-    Executes `konfai-apps fine-tune` to adapt a model on the provided dataset.
-    The job is fully managed by the server (workspace, GPUs, logs, cleanup).
-
-    Parameters
-    ----------
-    app_name : str
-        Application name.
-    dataset : UploadFile
-        Training dataset directory packaged as a single zip archive; the server
-        extracts it and passes the resulting directory to ``--dataset``.
-    name : str
-        Run name.
-    epochs : int
-        Number of training epochs.
-    it_validation : int
-        Validation interval.
-    models : str
-        Comma-separated checkpoint name(s) to fine-tune (empty = first available).
-    config_file : str
-        Training configuration file.
-    lr : float | None
-        Learning-rate override forwarded to fine-tuning (``None`` resumes the
-        checkpoint learning rate).
-    gpu : str | None
-        GPU selection or auto mode.
-    cpu : int
-        CPU workers.
-    quiet : bool
-        Reduce verbosity.
-
-    Returns
-    -------
-    dict
-        Job metadata.
-    """
+    """Submit a fine-tuning job: ``konfai-apps fine-tune`` on ``dataset``, a dataset folder uploaded as one zip that the
+    server extracts."""
     cmd = [
         "konfai-apps",
         "fine-tune",
@@ -1569,7 +1218,7 @@ async def fine_tune(
         config_file,
         "--epochs",
         str(epochs),
-        "--it_validation",
+        "--it-validation",
         str(it_validation),
     ]
     models_list = [x.strip() for x in models.split(",") if x.strip()]
@@ -1660,7 +1309,7 @@ def _checked(upload: Path) -> None:
 
 def _self_contained(upload: Path) -> bool:
     """Whether a MetaImage's header is plain ``Key = value`` lines of printable ASCII, none naming a data file, up to
-    the ``ElementDataFile = LOCAL`` that ends it: its voxels are in it, whatever reader reads the header."""
+    the ``ElementDataFile = LOCAL`` that ends it: its pixels are in it, whatever reader reads the header."""
     with open(upload, "rb") as file:
         header = file.read(1 << 16).split(b"\n")
     for line in header:
@@ -1892,101 +1541,24 @@ async def close_session(session_id: str):
 
 @protected.get("/jobs/{job_id}")
 def job_status(job_id: str):
-    """
-    Query the current status of a job.
-
-    This endpoint provides lightweight polling access to the job state
-    without streaming logs.
-
-    Parameters
-    ----------
-    job_id : str
-        Identifier of the job.
-
-    Returns
-    -------
-    dict
-        Dictionary containing the job identifier, status, and optional error
-        message.
-
-    Raises
-    ------
-    HTTPException
-        If the job_id is unknown.
-    """
+    """Return the job's status and its error, if any; 404 for an unknown job."""
     job = get_job_or_404(job_id)
     return {"job_id": job.job_id, "status": job.status, "error": job.error}
 
 
 @protected.get("/jobs/{job_id}/logs")
 async def job_logs(job_id: str):
-    """
-    Stream the logs of a job using Server-Sent Events (SSE).
-
-    The stream is protected by:
-    - a global limit on concurrent streams
-    - a per-job limit (only one active stream per job)
-    - a hard time-to-live (TTL)
-
-    Log lines are emitted as SSE events of the form:
-
-        data: <log line>
-
-    The stream terminates when:
-    - the job finishes (`__DONE__`)
-    - an error is reported (`__ERROR__`)
-    - the TTL expires
-    - the client disconnects
-
-    Parameters
-    ----------
-    job_id : str
-        Identifier of the job.
-
-    Returns
-    -------
-    StreamingResponse
-        SSE stream of log lines.
-
-    Raises
-    ------
-    HTTPException
-        If the job does not exist or stream limits are exceeded.
-    """
-    job = get_job_or_404(job_id)
-    return StreamingResponse(sse_log_stream(job), media_type="text/event-stream")
+    """Stream the job's log as Server-Sent Events (``sse_log_stream``); 404 for an unknown job, 429 for a second
+    stream of the job or for one stream too many."""
+    return _JobLogsResponse(get_job_or_404(job_id))
 
 
 @protected.get("/jobs/{job_id}/result")
 def job_result(job_id: str, written: bool = False):
-    """
-    Retrieve the result archive of a completed job.
-
-    Behavior:
-
-    - If the job is still running or waiting, returns HTTP 202.
-    - If the job failed, returns HTTP 500 with error information; a refused one, 422 with its refusal: the ``cases``
-      it set aside among the ``total`` it was given and, as ``written``, whether it wrote a result before it (its
-      other cases), the ZIP that ``written=true`` returns.
-    - If the job succeeded, returns the result ZIP archive.
-
-    Parameters
-    ----------
-    job_id : str
-        Identifier of the job.
-    written : bool
-        The result a refused job wrote before its refusal, instead of the refusal.
-
-    Returns
-    -------
-    FileResponse | JSONResponse
-        ZIP archive when the job is done, or a JSON status response otherwise.
-
-    Raises
-    ------
-    HTTPException
-        If the job_id is unknown.
-    """
+    """Return the job's result zip. 202 while it waits or runs; 500 with its error when it failed; 422 when it refused
+    its inputs or its config, with the ``cases`` it set aside among the ``total`` it was given and, as ``written``,
+    whether it wrote a result before (its other cases), the zip that ``written=true`` returns; 410 once the retention
+    has expired."""
     job = get_job_or_404(job_id)
     with job.lifecycle_lock:  # one state of the job: its worker publishes its status, refusal and archive under it
         status, refused, zipped = job.status, job.refused, job.zip_path.exists()
@@ -2061,30 +1633,9 @@ def _kill_process_tree(proc: subprocess.Popen) -> None:
 
 @protected.post("/jobs/{job_id}/kill")
 def kill_job(job_id: str):
-    """
-    Terminate a running job.
-
-    The job subprocess is started in its own process group.
-    This endpoint:
-
-    1. Sends SIGTERM to the entire process group
-    2. Waits briefly for graceful shutdown
-    3. Sends SIGKILL if any process-group member remains
-    4. Marks the job as killed
-    5. Emits termination markers in the log stream
-
-    Without process groups (Windows), steps 1 to 3 become killing the job and its descendants.
-
-    This guarantees that:
-    - All child processes are terminated
-    - GPU resources are eventually released
-    - Clients observing logs are notified
-
-    Parameters
-    ----------
-    job_id : str
-        Identifier of the job to terminate.
-    """
+    """Kill a job: SIGTERM to its process group, then SIGKILL to whatever remains after three seconds (without process
+    groups, on Windows, the job and its descendants are killed at once). The job reads ``killed`` and its log stream is
+    told before the processes are waited for; a job already over is left as it is."""
     job = get_job_or_404(job_id)
 
     with job.lifecycle_lock:

@@ -92,8 +92,8 @@ YAML catalog.
 | `UNet` | `segmentation.UNet.UNet` | U-Net, with optional attention and deep supervision. | `channels=[1,64,128,256,512,1024]`, `nb_class=2`, `dim=3`, `attention=False` | 2D/3D | yes |
 | `NestedUNet` | `segmentation.NestedUNet.NestedUNet` | UNet++ with a head per level. | as `UNet` | 2D/3D | yes |
 | `UNetPlusPlus` | `segmentation.unetplusplus.UNetPlusPlus` | UNet++ on a pretrained ResNet, weight-exact to `smp.UnetPlusPlus` (loads ImpactSynth checkpoints). | `dim=2`, `in_channels=3`, `classes=1`, `encoder_name="resnet34"`, `activation=None` | 2D/3D | yes |
-| `ResidualEncoderUNet` | `segmentation.residualencoderunet.ResidualEncoderUNet` | nnU-Net residual-encoder U-Net, weight-exact (loads ImpactSeg checkpoints). | `dim=3`, `n_stages=6`, `features_per_stage`, `strides`, `n_blocks_per_stage`, `num_classes=2`, `deep_supervision=True` | 2D/3D | yes |
-| `PlainConvUNet` | `segmentation.plainconvunet.PlainConvUNet` | nnU-Net plain U-Net, weight-exact (loads TotalSegmentator and MRSegmentator checkpoints). | `n_stages`, `features_per_stage`, `strides`, `n_conv_per_stage` | 2D/3D | yes |
+| `ResidualEncoderUNet` | `segmentation.residualencoderunet.ResidualEncoderUNet` | nnU-Net residual-encoder U-Net, weight-exact (loads ImpactSeg checkpoints). | `dim=3`, `n_stages=6`, `features_per_stage`, `strides`, `n_blocks_per_stage`, `num_classes=2`, `deep_supervision=True`, `norm_mode='INSTANCE_AFFINE'` | 2D/3D | yes |
+| `PlainConvUNet` | `segmentation.plainconvunet.PlainConvUNet` | nnU-Net plain U-Net, weight-exact (loads TotalSegmentator and MRSegmentator checkpoints). | `n_stages`, `features_per_stage`, `strides`, `n_conv_per_stage`, `deep_supervision=True` | 2D/3D | yes |
 | `SMP` | `segmentation.smp.SMP` | Any `segmentation_models_pytorch` architecture and encoder, with optional ImageNet weights (`konfai[smp]`). | `arch`, `encoder_name`, `encoder_weights` | 2D | no |
 
 ### Other families
@@ -258,14 +258,40 @@ Predictor:
     graphs: [Segmentation:image_encoder, Segmentation:mask_decoder]
 ```
 
-KonfAI runs the forward as it is. `konfai-apps bundle --onnx` (`konfai.export.export_prediction`) predicts
-the first case of the prediction's dataset and writes each sub-network as the forward called it, as a graph of
-its own, `model.<path>.onnx` with the `:` of the path written `.`, named in `manifest.json` under
-`forward.graphs`. Each tensor the call hands it is an input named
-by its place in the call (`0`, `image_embeddings`, `points.0`). An axis the calls handed different sizes
-(the number of clicks so far) is left free; the others keep the size they had. Under KonfAI Edge, the
-forward that calls the graphs is the app's extension's, named by the model's classpath. A path that names no
-module of the model is refused with the closest ones, and so is a sub-network the forward never calls.
+KonfAI runs the forward as it is. `konfai-apps bundle --onnx` (`konfai.export.export_prediction`) predicts the
+cases of the prediction's dataset (`dataset_filenames`, read from the folder you run the command in), one after
+the other until the forward has called each sub-network, and writes each as it was called, as a graph of its
+own, `model.<path>.onnx` with the `:` of the path written `.`, named in `manifest.json` under `forward.graphs`.
+Each tensor the call hands it is an input named by its place in the call (`0`, `image_embeddings`, `points.0`).
+A model that reads each image whole through a `Patch` of zeros, and whose `downsampling_factor()` is not `None`, gets
+each image padded to its multiples, which `forward.multiples` states.
+
+An axis the calls handed different sizes (the number of clicks so far) is left free. So are the batch and the
+height, width and depth of an image, unless a branch of the forward hangs on them: a graph holds one branch, so
+they then keep the size they had, and the export says so. A batch keeps its size too where a sub-network's answers
+hide whether it mixes the images of one. The export prints the other conditions a graph takes of the sizes left
+free, and `forward.conditions` in `manifest.json` lists them, by sub-network. Write each sub-network with no branch
+on a size, and read no size as text or by its type (`str(height)`, `isinstance(height, int)`): the export does not
+see those branches. It does not see either that a size computed in floating point (`math.floor(height * 0.7)`) can
+come out one pixel off in the graph, nor that `torch.roll` by more than a size answers otherwise there: use
+integers, and a shift smaller than the image. A sub-network handed a number or a flag beside its tensors keeps the
+size of the case it was exported on, since that value may depend on the size. The export warns of a size kept when
+the model reads each image whole (`patch_size` of zeros).
+
+Every graph is run again on the calls the forward made, and one that does not give what the sub-network gave there is
+refused: a value the forward sets on a sub-network between two calls must be an input of it. Values are compared by
+their root mean square, and label maps by the share of pixels that differ, up to 1 in 1000 (1 in 100 for rounded
+intensities off by one).
+The points a detector keeps, as many as the values decide, are compared row by row, the outputs one selection makes
+joined, in any order where a score ranks them and in torch's otherwise: one row in a thousand may differ, and the export
+says how many do.
+
+Each graph holds the weights of its own sub-network under their names, which every checkpoint of the app sets. A
+sub-network that reads a weight of another part of the model holds it as a constant, the first checkpoint's: an app of
+several checkpoints is then refused.
+
+Under KonfAI Edge, the forward that calls the graphs is the app's extension's, named by the model's classpath. A path
+that names no module of the model is refused with the closest ones, and so is a sub-network no case calls.
 
 ## Building blocks
 

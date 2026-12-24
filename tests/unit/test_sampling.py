@@ -27,6 +27,7 @@ import pytest
 import torch
 from konfai.data.geometry import Grid, bound_of
 from konfai.data.sampling import gather, source_index, source_window
+from oracle_support import affine_map, euler_map
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -62,22 +63,6 @@ def _grid(image: "sitk.Image") -> Grid:
     )
 
 
-def _euler(image):
-    transform = sitk.Euler3DTransform()
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetRotation(0.11, -0.2, 0.31)
-    transform.SetTranslation((3.0, -2.0, 1.0))
-    return transform
-
-
-def _affine(image):
-    transform = sitk.AffineTransform(3)
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetMatrix(np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.07], [0.02, 0.0, 1.2]]).ravel())
-    transform.SetTranslation((4.0, -3.0, 2.0))
-    return transform
-
-
 def _bspline(image, mesh: int = 5, amplitude: float = 7.0):
     transform = sitk.BSplineTransformInitializer(image, [mesh] * 3, 3)
     size = np.asarray(transform.GetParameters()).size
@@ -93,11 +78,11 @@ def _field(image):
 
 def _transforms(image) -> list[tuple[str, "sitk.Transform"]]:
     return [
-        ("euler", _euler(image)),
-        ("affine", _affine(image)),
+        ("euler", euler_map(image)),
+        ("affine", affine_map(image)),
         ("bspline", _bspline(image)),
         ("field", _field(image)),
-        ("composite", sitk.CompositeTransform([_affine(image), _bspline(image)])),
+        ("composite", sitk.CompositeTransform([affine_map(image), _bspline(image)])),
     ]
 
 
@@ -150,7 +135,7 @@ def test_the_host_resampler_and_the_walk_agree_on_an_integer_payload():
     integer.CopyInformation(image)
     grid = _grid(integer)
     payload = torch.from_numpy(counts).unsqueeze(0)
-    for label, transform in (("euler", _euler(integer)), ("affine", _affine(integer))):
+    for label, transform in (("euler", euler_map(integer)), ("affine", affine_map(integer))):
         stages = decode_transform_stages(transform)  # a rotation: no separable form, so the host path serves it
         target = grid.sub_grid((slice(4, 11), slice(0, SIZE[1]), slice(0, SIZE[2])))
         window = source_window(target, grid, bound_of(stages, 3))
@@ -217,7 +202,7 @@ def test_a_slab_left_at_the_volume_origin_is_loudly_wrong():
     # the same part of the source for every slab, and the output still looks like an image. If this
     # test ever passes quietly, sub_grid stopped placing regions.
     image = _image()
-    transform = _euler(image)
+    transform = euler_map(image)
     grid = _grid(image)
     stages = decode_transform_stages(transform)
     reference = _konfai_region(image, transform, (slice(0, SIZE[0]), slice(0, SIZE[1]), slice(0, SIZE[2])), device)
@@ -255,7 +240,7 @@ def test_nearest_is_byte_identical_on_a_label_map():
     image = sitk.GetImageFromArray(labels)
     image.SetSpacing((0.8, 1.2, 1.5))
     image.SetOrigin((10.0, -5.0, 2.0))
-    transform = _euler(image)
+    transform = euler_map(image)
     want = _resample_whole(image, transform, interpolator=sitk.sitkNearestNeighbor)
     got = _konfai_region(
         image, transform, (slice(0, SIZE[0]), slice(0, SIZE[1]), slice(0, SIZE[2])), device, mode="nearest"

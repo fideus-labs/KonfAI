@@ -24,35 +24,46 @@ external weight data so the ``.onnx`` is a single self-contained file.
 
 from __future__ import annotations
 
+import copy
+import functools
 import inspect
+import itertools
 import json
 import logging
 import math
+import operator
+import os
+import re
 import shutil
 import tempfile
+import traceback
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, cast, get_args
+from typing import TYPE_CHECKING, Any, NamedTuple, cast, get_args
 
 import numpy as np
 import torch
 
-from konfai.utils.errors import ConfigError, PredictorError
+from konfai.utils.errors import ConfigError, KonfAIError, PredictorError
 from konfai.utils.utils import Placement, owned_destination
+
+#: ONNX Runtime 1.32 sends usage data to Microsoft unless this is set before its first import, which this module, torch's
+#: exporter or onnxscript makes. A value the user set stays.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 _log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from konfai.network.network.network import ModuleArgsDict, Network
 
-MANIFEST_VERSION = 5  # 5: patch.stride under the end and spread placements
-#: A manifest blending by GaussianFloat16 or by a patch combine of the app's extension: a runtime reading version 5
-#: alone refuses it rather than blend it as Cosinus.
-FLOAT16_BLEND_VERSION = 6
+#: 8: whether the model holds parameters (``parameters``, ``forward.parameters``), a graph per architecture of the
+#: checkpoints (``members``), the arguments the model was exported with (``arguments``), the GaussianFloat16 blend and
+#: an extension's patch combine.
+MANIFEST_VERSION = 8
 #: The bytes one ONNX file holds: protobuf's limit for a message, its weights inline.
 ONE_FILE = 2**31 - 1
 
@@ -180,6 +191,19 @@ def _refuse_one_patch_of_several(model: torch.nn.Module, outputs: list[tuple[str
         )
 
 
+def _told(error: Exception) -> str:
+    """What ``error`` says, without the advice a KonfAI one closes on; of the exporter's, what stopped it."""
+    cause = error.__cause__ if isinstance(error, torch.onnx.OnnxExporterError) else None
+    return str(cause or error).split("\n→")[0].strip()
+
+
+def _multiples(model: torch.nn.Module | None, dim: int) -> list[int]:
+    """What each of the ``dim`` spatial axes of ``model`` is handed a multiple of: its :meth:`downsampling_factor`, 1
+    for a module that states none, and for no model."""
+    factor = getattr(model, "downsampling_factor", lambda: None)() or []
+    return [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
+
+
 def _head_shapes(model: torch.nn.Module, examples: tuple[torch.Tensor, ...], heads: list[str]) -> list[tuple[int, ...]]:
     """Each of ``heads``' shape on ``examples``, refused when the routed graph yields no output of that name or it
     would see one patch of several."""
@@ -215,16 +239,83 @@ def select_inference_head(model: torch.nn.Module, *example_input: torch.Tensor) 
     return head
 
 
-def _scalar_tensor(s: float, dtype: int = 1, layout: str = "", device: str = "", pin_memory: bool = False) -> Any:
+def _scalar_tensor(s: Any, dtype: int = 1, layout: str = "", device: str = "", pin_memory: bool = False) -> Any:
     """``aten.scalar_tensor``, the Python scalar of an op, as a constant of its own dtype. The exporter's own makes a
     float a float32 constant cast to that dtype: a float64 graph would hold ``x * 0.95`` as 0.949999988. A float32
-    graph comes out the same either way."""
+    graph comes out the same either way. A free axis's extent, no constant, is cast to that dtype."""
     # ponytail: torch.full's fill value takes the same float32 path; translate aten.full too once a graph needs it.
     import onnx_ir as ir
     from onnxscript import opset18 as op
 
+    if isinstance(s, ir.Value):
+        return op.Cast(cast(Any, s), to=dtype)
     # The stub names a TensorProto; the exporter's tracer takes an ir tensor.
     return op.Constant(value=ir.tensor(s, dtype=ir.DataType(dtype)))  # type: ignore[arg-type]
+
+
+def _floordiv(a: Any, b: Any) -> Any:
+    """``a // b`` of two sizes, which Python rounds down and ONNX's ``Div`` towards zero: ``-1 // 2`` is -1."""
+    from onnxscript import opset18 as op
+
+    return op.Div(op.Sub(a, op.Mod(a, b)), b)
+
+
+def _pad(x: Any, pad: Sequence[Any], mode: str = "constant", value: float | None = None) -> Any:
+    """``aten.pad``, its reflection as torch decomposes it (``reflection_pad3d``): along each axis, an index computed
+    from its extent and a ``Gather`` by it. onnxruntime runs a ``Pad`` that reflects a volume on the CPU alone."""
+    from onnxscript import opset18 as op
+    from onnxscript.function_libs.torch_lib.ops.nn import aten_pad
+
+    if mode != "reflect":
+        return aten_pad(x, pad, mode, value)
+    rank, extents = len(x.shape), op.Shape(x)
+    one: Any = op.Constant(value_int=1)  # the stubs give a Constant every type at once
+    for at, (left, right) in enumerate(zip(pad[::2], pad[1::2], strict=True)):
+        if left == right == 0:
+            continue
+        axis = rank - 1 - at
+        extent = op.Gather(extents, cast(Any, op.Constant(value_int=axis)))
+        last, places = op.Sub(extent, one), op.Range(op.Neg(left), op.Add(extent, right), one)
+        x = op.Gather(x, op.Sub(last, op.Abs(op.Sub(last, op.Abs(places)))), axis=axis)
+    return x
+
+
+@contextmanager
+def _left_torch() -> Iterator[None]:
+    """The trace's failure in the model's own code (a step in NumPy, ``.item()``, a branch on a value) refused naming
+    that line: the graph KonfAI Edge runs holds torch operations alone. A KonfAI error, or a failure with no frame of
+    the model's, rises as it is."""
+    try:
+        yield
+    except torch.onnx.OnnxExporterError as error:
+        cause = error.__cause__ or error
+        outside = (str(Path(torch.__file__).parent), str(Path(__file__).parent), "<")
+        frames = [
+            frame
+            for frame in traceback.extract_tb(cause.__traceback__)
+            if not frame.filename.startswith(outside) and "site-packages" not in frame.filename
+        ]
+        if isinstance(cause, KonfAIError) or not frames:
+            raise
+        where = frames[-1]
+        raise PredictorError(
+            f"The trace of the model fails at {where.filename}:{where.lineno} ({(where.line or '').strip()}): {cause}",
+            "KonfAI Edge runs the graph torch traces: write this step in torch, or as a stage of the app's"
+            " configuration (its extension in KonfAI Edge).",
+        ) from error
+
+
+@contextmanager
+def staged_files(out_dir: Path) -> Iterator[Path]:
+    """A folder of its own in ``out_dir`` (another export there stages beside it), whose files take their place in
+    ``out_dir`` once the block is done, every destination checked before the first is replaced: a failure leaves
+    ``out_dir`` as it was."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".export.", suffix=".partial", dir=out_dir) as folder:
+        yield Path(folder)
+        written = {path: owned_destination(out_dir / path.name) for path in Path(folder).iterdir() if path.is_file()}
+        for path, target in written.items():
+            path.replace(target)
 
 
 def _write_onnx(
@@ -235,35 +326,65 @@ def _write_onnx(
     output_names: list[str],
     opset: int = 18,
     dynamic: bool = False,
-    free_from: int = 2,
-    multiples: Sequence[int] | None = None,
+    multiples: Sequence[int] = (),
+    named: bool = False,
+    bounded: bool = False,
     axes: list[dict[int, Any]] | None = None,
-    relative: bool = False,
-) -> None:
-    """Write ``module``, traced on ``examples``, as one self-contained ONNX file at ``onnx_path``: the weights go
-    inline, also past the 1.5 GiB torch moves to a file beside the graph, up to :data:`ONE_FILE`, past which the
-    export is refused. The exporter records every node's Python stack, and with it the paths of the machine that
-    exported, which a model handed to others does not carry. ``dynamic``: every axis of every input from
-    ``free_from`` on (the spatial axes of ``[N, C, ...]``) is left free, and the graph is checked on other sizes of
-    those axes (:func:`_check_free_axes`) before it replaces what ``onnx_path`` held: a graph refused leaves it as it
-    was. ``multiples``: each of those axes, in order, takes the sizes its multiple of them alone (a network's
-    :meth:`downsampling_factor`), one size per axis for every input.
-    ``axes``: for each input, the axes left free beside the others, which the trace must keep free
-    (``Dim.DYNAMIC``): a graph that fixes one is refused before it is written. ``relative``: the check holds each
-    output to torch by its relative distance (:func:`_check_free_axes`)."""
+    batch: bool = False,
+    called: bool = False,
+) -> tuple[list[torch.Tensor], list[str]]:
+    """Write ``module``, traced on ``examples``, as one self-contained ONNX file at ``onnx_path``: its weights inline, up
+    to :data:`ONE_FILE`, and none of the stacks the exporter records, which hold the paths of the machine that exported.
+    The graph is held to torch on the sizes it leaves free (:func:`_check_free_sizes`) before it replaces what
+    ``onnx_path`` held. ``dynamic``: the spatial axes of every input (``[N, C, ...]``) are left free; otherwise those of
+    ``axes``, by input. ``multiples``: what a run hands each of them a multiple of, as KonfAI pads a case to its
+    network's (:func:`_multiples`). ``named``: one size per axis of each input, which the graph names by its multiple, and
+    alike where the trace ties two. ``bounded``: a window, one size per axis for every input, which the graph takes no
+    larger size of. ``batch``: the first axis of every input is left free too, traced on two copies of the examples
+    (torch fixes an axis its example holds at 1); :func:`_check_batch` holds each window to itself. ``called``: the
+    caller holds the graph to torch on calls that move every axis of ``axes`` (:func:`_check_calls`). Returns the
+    tensors the graph holds as constants, none of ``module``'s own, and the conditions it takes for granted of its free
+    sizes."""
     onnx = _require("onnx")
     _require("onnxscript")  # required by the torch dynamo ONNX exporter
     from onnx_ir import serde  # shipped with the dynamo exporter
     from onnx_ir.passes.common import ClearMetadataAndDocStringPass
 
     # ``module`` takes its inputs as ``*inputs``: one free shape per example, under that one argument.
-    window = {axis: torch.export.Dim(f"window{axis}", min=1) for axis in range(free_from, examples[0].dim())}
+    size = functools.cache(functools.partial(torch.export.Dim, min=1))
+    spatial = [
+        {
+            axis: int(multiples[axis - 2]) * size(f"window{axis}_{at}" if at and not bounded else f"window{axis}")
+            if named
+            else torch.export.Dim.AUTO
+            for axis in range(2, x.dim())
+        }
+        for at, x in enumerate(examples)
+    ]
+    # torch narrows a named size its trace bounds (a batch under 16) where all are named.
+    batched = {0: torch.export.Dim("batch", min=1) if named else torch.export.Dim.AUTO} if batch else {}
+    asked = [batched | kept for kept in (spatial if dynamic else axes or [{} for _ in examples])]
+    # torch marks an axis left free on the tensor it is handed, and leaves the mark when the trace fails: a second
+    # attempt on the same tensors would find free the axes it fixes.
+    windows = examples = tuple(x.detach() for x in examples)
+    if batch:
+        examples = tuple(torch.cat([x, x]) for x in examples)
+        try:
+            with torch.no_grad():
+                module(*examples)
+        except Exception as error:
+            raise PredictorError(
+                f"The forward fixes the batch it takes: {error}",
+                "Size the forward by x.shape[0], not by a constant, or set Dataset.batch_size to 1.",
+            ) from error
+    asking: list[list[tuple[Any, bool]]] = []
 
-    def free_axis(axis: int) -> Any:
-        return torch.export.Dim.AUTO if multiples is None else int(multiples[axis - free_from]) * window[axis]
+    def ask(_module: torch.nn.Module, inputs: tuple[torch.Tensor, ...], _output: Any) -> None:
+        if not torch.compiler.is_dynamo_compiling():
+            sizes: list[Any] = [size for x in inputs for size in x.shape if isinstance(size, torch.SymInt)]
+            asking.extend([*_conditions(size.node.shape_env)] for size in sizes[:1])
 
-    free = (tuple({axis: free_axis(axis) for axis in range(free_from, x.dim())} for x in examples),)
-    with torch.no_grad():
+    with torch.no_grad(), _left_torch(), module.register_forward_hook(ask):
         program = cast(
             "torch.onnx.ONNXProgram",
             torch.onnx.export(
@@ -274,18 +395,49 @@ def _write_onnx(
                 output_names=output_names,
                 dynamo=True,
                 optimize=False,
-                dynamic_shapes=free if dynamic else (tuple(axes),) if axes and any(axes) else None,
+                dynamic_shapes=(tuple(asked),) if any(asked) else None,
                 verbose=False,  # its progress, ✅ and ❌ that no code page holds, not one of konfai's lines
-                custom_translation_table={torch.ops.aten.scalar_tensor.default: _scalar_tensor},
+                custom_translation_table={
+                    torch.ops.aten.scalar_tensor.default: _scalar_tensor,
+                    operator.floordiv: _floordiv,
+                    torch.ops.aten.pad.default: _pad,
+                },
             ),
         )
-    # The optimizer folds no node reading a graph input: the weights, inputs while it runs, stay initializers named
-    # after their parameter, which a runtime hands another checkpoint's values (KonfAI Edge's ``net.<parameter>``).
-    graph = program.model.graph
-    weights = list(graph.initializers.values())
-    graph.inputs.extend(weights)
-    program.optimize()
-    del graph.inputs[len(graph.inputs) - len(weights) :]
+    # A dynamo export always carries the program it traced, conditions and all.
+    traced = cast("torch.export.ExportedProgram", program.exported_program)
+    free = _traced_sizes(traced, input_names, asked, asking, multiples, batch)
+    # an operator the opset lacks (DeformConv, of 19) comes as the first opset that holds it has it
+    program.model.opset_imports[""] = max([opset, *(node.version or 0 for node in program.model.graph.all_nodes())])
+    # The optimizer folds no node on a value it cannot read (a zero bias it would drop, a batch norm it would fold into
+    # a convolution, two equal weights it would merge): the weights, without their values while it runs, stay
+    # initializers named after their parameter, which a runtime hands another checkpoint's values (KonfAI Edge's
+    # ``net.<parameter>``).
+    weights = list(program.model.graph.initializers.values())
+    values = [weight.const_value for weight in weights]
+    for weight in weights:
+        weight.const_value = None
+    # It warns of each weight it finds without a value.
+    duplicates = logging.getLogger("onnx_ir.passes.common.initializer_deduplication")
+    level = duplicates.level
+    duplicates.setLevel(logging.ERROR)
+    try:
+        program.optimize()
+    finally:
+        duplicates.setLevel(level)
+    for weight, value in zip(weights, values, strict=True):
+        weight.const_value = value
+    # Two heads of one tensor come out named after the second (output_1, output_1_alias_1), and an input the model hands
+    # back untouched after its head (output_orig).
+    ends = [*program.model.graph.inputs, *program.model.graph.outputs]
+    for end, name in zip(ends, [*input_names, *output_names], strict=True):
+        end.name = name
+    # A tensor no checkpoint holds (a buffer registered ``persistent=False``, computed by its ``__init__``): a constant
+    # of the graph, named apart from the weights a runtime hands a checkpoint.
+    saved = _saved(module)
+    for initializer in list(program.model.graph.initializers.values()):
+        if initializer.name not in saved:
+            initializer.name = f"const.{initializer.name}"
     ClearMetadataAndDocStringPass()(program.model)
     proto = serde.serialize_model(program.model)  # inline: ``program.save`` moves weights past 1.5 GiB beside it
     if proto.ByteSize() > ONE_FILE:
@@ -293,359 +445,681 @@ def _write_onnx(
             f"The exported graph holds {proto.ByteSize() / 2**30:.2f} GiB, past the 2 GiB one ONNX file holds.",
             "Export a smaller network, or one part of it per head.",
         )
-    if axes and not dynamic:
-        # torch before 2.8 fixes an axis its example holds at 1, ``Dim.DYNAMIC`` or not
-        dims = {value.name: value.type.tensor_type.shape.dim for value in proto.graph.input}
-        if fixed := [
-            f"'{name}' axis {axis}"
-            for name, free in zip(input_names, axes, strict=True)
-            for axis in free
-            if dims[name][axis].HasField("dim_value")
-        ]:
-            raise ConfigError(
-                f"The graph traced for {onnx_path.name} fixes {', '.join(fixed)}, which its calls handed sizes apart.",
-                "Export with torch 2.8 or later, or hand that axis a size other than 1 in one of the calls.",
-            )
-    # A folder of its own (another export to the destination stages beside it), the file made as any the user makes.
-    staging = Path(tempfile.mkdtemp(prefix=f".{onnx_path.name}.", suffix=".partial", dir=onnx_path.parent))
-    staged = staging / onnx_path.name
-    try:
+    with staged_files(onnx_path.parent) as staging:
+        staged = staging / onnx_path.name
         onnx.save(proto, staged)
-        if dynamic:
-            # A dynamo export always carries the program it traced, guards and all.
-            traced = cast("torch.export.ExportedProgram", program.exported_program)
-            _check_free_axes(module, examples, staged, input_names, free_from, traced, multiples is not None, relative)
-        staged.replace(owned_destination(onnx_path))
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        needed, alike = _check_free_sizes(module, examples, staged, input_names, free, bounded, called, bool(multiples))
+        # torch names anew (u0) a size it cannot reduce, a padded volume cropped back; what it reads of the input's stays
+        for at, axis in alike:
+            extent = proto.graph.output[at].type.tensor_type.shape.dim[axis]
+            if re.fullmatch(r"u\d+", extent.dim_param):
+                extent.CopyFrom(proto.graph.input[0].type.tensor_type.shape.dim[axis])
+        if alike:
+            onnx.save(proto, staged)
+        if batch:
+            _check_batch(module, windows, staged, input_names)
+    constants = [constant for constant in traced.constants.values() if isinstance(constant, torch.Tensor)]
+    return constants, needed
 
 
-def _smooth(shape: list[int], dtype: torch.dtype, free_from: int) -> torch.Tensor:
-    """An input of ``shape`` that varies slowly: a product of cosines along the axes from ``free_from`` on, the same
-    on the axes before. A model with hard decisions (an argmax between networks) gives ONNX and torch the same answer
-    on it, as on an image."""
+def _smooth(shape: Sequence[int], dtype: torch.dtype, at: int = 0) -> torch.Tensor:
+    """The input every check of a graph runs on, the ``at``-th of its model: ``shape`` filled with a product of cosines
+    along each axis past the batch, whose periods are the axis's and the input's own. No draw decides an export, and a
+    model with hard decisions (an argmax between networks) gives ONNX and torch the same answer on it, as on an image."""
     value = torch.ones(())
-    for axis, extent in enumerate(shape[free_from:]):
-        line = torch.cos(torch.arange(extent, dtype=torch.float64) / (7.0 + 3.0 * axis))
+    for axis, extent in enumerate(shape[1:]):
+        line = torch.cos(torch.arange(extent, dtype=torch.float64) / (7.0 + 3.0 * axis + 2.0 * at))
         value = value.unsqueeze(-1) * line
-    return value.expand(shape).to(dtype).contiguous()
+    return value.expand(list(shape)).to(dtype).contiguous()
+
+
+def _resized_inputs(examples: Sequence[torch.Tensor], shapes: Sequence[Sequence[int]]) -> list[torch.Tensor]:
+    """Inputs of ``shapes``: the examples' own values repeated or cut along each axis (zeros for an empty one), a tenth
+    of the smooth ones (:func:`_smooth`) added, so that no axis repeats itself."""
+    inputs = []
+    for index, (x, shape) in enumerate(zip(examples, shapes, strict=True)):
+        x = x if x.numel() else x.new_zeros([max(1, size) for size in x.shape])
+        for axis, size in enumerate(shape):
+            x = x.index_select(axis, torch.arange(size, device=x.device) % x.shape[axis])
+        if x.is_floating_point() and x.numel():
+            x = x + 0.1 * max(float(x.abs().max()), 1.0) * _smooth(shape, x.dtype, index).to(x.device)
+        inputs.append(x)
+    return inputs
+
+
+class _Free(NamedTuple):
+    """The sizes a trace holds its inputs at. ``sizes``: each axis of each, its size where it is fixed, or a sympy
+    expression of the free ones, each named as the axis that is it; ``values``: theirs at the example; ``step``: what a
+    run hands each a multiple of, and ``unit`` what the graph takes; ``batch``: the batch's; ``conditions``: all the trace
+    took for granted of them, and whether a line of the forward's own code did (a branch, an assertion), or torch's (a
+    fast path, what an operation needs); ``fixed``: each ``(input, axis)`` it was asked to leave free and did not."""
+
+    sizes: list[list[Any]]
+    values: dict[Any, int]
+    step: dict[Any, int]
+    unit: dict[Any, int]
+    batch: set[Any]
+    conditions: dict[Any, bool]
+    fixed: set[tuple[int, int]]
+
+    def shapes(self, moved: dict[Any, int] | None = None) -> tuple[tuple[int, ...], ...]:
+        """The inputs' shapes with the symbols of ``moved`` at those values, the others at the example's."""
+        return tuple(tuple(int(size.subs(self.values | (moved or {}))) for size in row) for row in self.sizes)
+
+
+def _conditions(env: Any) -> Iterator[tuple[Any, bool]]:
+    """What ``env``, a trace's, took for granted of its sizes, and whether the line that asked for it, the last of its
+    stack past torch's own machinery of sizes, is the forward's code (no copy of ``env`` keeps the stacks)."""
+    import sympy  # torch's own dependency, which it writes sizes in
+    from torch.fx.experimental.symbolic_shapes import uninteresting_files
+
+    def own(*lines: Any) -> bool:
+        files = [line.filename for line in lines if isinstance(line, traceback.FrameSummary)]
+        asked = next((file for file in reversed(files) if file not in uninteresting_files()), torch.__file__)
+        return not Path(asked).is_relative_to(Path(torch.__file__).parent)
+
+    yield from ((guard.expr, own(guard.sloc.framework_loc)) for guard in env.guards)
+    for check in itertools.chain(*env.deferred_runtime_asserts.values()):
+        yield check.expr, own(*check.stack.summary())
+    for symbol, bounds in env.var_to_range.items():
+        if bounds.lower > 2:  # the exporter's own floor
+            yield symbol >= bounds.lower, own(env.var_to_range_sloc[symbol].lower.framework_loc)
+        if isinstance(bounds.upper, sympy.Integer):
+            yield symbol <= bounds.upper, own(env.var_to_range_sloc[symbol].upper.framework_loc)
 
 
 def _traced_sizes(
-    traced: torch.export.ExportedProgram, shapes: list[list[int]], free_from: int
-) -> tuple[list[list[Any]], dict[Any, int]]:
-    """Each axis of the inputs of ``shapes`` as the trace holds it, an expression of its own size symbols (a size of one
-    input tied to another's is one symbol in both, ``2*s`` and ``s``), a free axis it fixed as a symbol of its own;
-    and the value of each symbol at the example, as the trace holds it."""
-    import sympy  # torch's own dependency, which it writes sizes in
+    traced: torch.export.ExportedProgram,
+    names: list[str],
+    asked: list[dict[int, Any]],
+    asking: Collection[Collection[tuple[Any, bool]]],
+    multiples: Sequence[int] = (),
+    batch: bool = False,
+) -> _Free:
+    """The sizes ``traced`` holds its inputs, ``names``, at, the axes of ``asked`` to be free. ``asking``: the conditions
+    of its trace while it ran, and whose they are (:func:`_conditions`). ``multiples``: what each axis past the first two
+    is handed a multiple of. ``batch``: the first axis is the batch."""
+    import sympy
+    from torch.utils._sympy.functions import Mod
+    from torch.utils._sympy.solve import try_solve
 
     users = set(traced.graph_signature.user_inputs)
     held = [node.meta["val"].shape for node in traced.graph.nodes if node.op == "placeholder" and node.name in users]
-    sizes: list[list[Any]] = []
-    values: dict[Any, int] = {}
-    for index, (shape, symbolic) in enumerate(zip(shapes, held, strict=True)):
-        sizes.append([])
-        for axis, (extent, size) in enumerate(zip(shape, symbolic, strict=True)):
-            if axis < free_from:
-                expr = sympy.Integer(extent)
-            elif isinstance(size, torch.SymInt) and size.node.expr.free_symbols:
-                expr = size.node.expr
-                env: Any = size.node.shape_env  # torch 2.5 calls backed_var_to_val var_to_val, later ones deprecate it
-                traced_values = env.backed_var_to_val if hasattr(env, "backed_var_to_val") else env.var_to_val
-                values.update({symbol: int(traced_values[symbol]) for symbol in sorted(expr.free_symbols, key=str)})
-            else:  # an int or a symbol of one value (torch 2.5): an axis the trace fixed
-                expr = sympy.Symbol(f"fixed_{index}_{axis}")
-                values[expr] = extent
-            sizes[-1].append(expr)
-    return sizes, values
+    env: Any = next((size.node.shape_env for shape in held for size in shape if isinstance(size, torch.SymInt)), None)
+    # torch 2.5 calls backed_var_to_val var_to_val, later ones deprecate it
+    values = getattr(env, "backed_var_to_val", None) or getattr(env, "var_to_val", {})
+    sizes = [[n.node.expr if isinstance(n, torch.SymInt) else sympy.Integer(n) for n in row] for row in held]
+    # Each size torch follows by the axis that is it, "'input'[2]"; the one its guards hold at a value (torch 2.12), by it.
+    given: dict[Any, Any] = {}
+    times: dict[Any, int] = {}  # each counts, as torch's, in units of this until the end
+    for size, index, axis in ((size, i, axis) for i, row in enumerate(sizes) for axis, size in enumerate(row)):
+        for symbol in size.free_symbols:
+            if env.var_to_range[symbol].lower == env.var_to_range[symbol].upper:
+                given[symbol] = sympy.Integer(int(values[symbol]))
+            elif symbol not in given and size.as_coeff_Mul()[1] is symbol:  # one batch for all
+                name = names[index if axis or not batch else 0]
+                given[symbol] = sympy.Symbol(f"'{name}'[{axis}]", integer=True, positive=True)
+                times[given[symbol]] = int(size.as_coeff_Mul()[0])
+    values = {given.get(symbol, symbol): int(value) for symbol, value in values.items()}
+    # the forward's, where its call was not followed
+    asked_of = itertools.chain(*asking, _conditions(env)) if env else ()  # none: every axis is fixed
+    taken = [(env.replace(condition).xreplace(given), its or not asking) for condition, its in asked_of]
+    # A size the forward holds to others (as many tokens as an image has patches) moves with them.
+    tied: dict[Any, Any] = {}
+    for condition in [condition for condition, _ in taken if isinstance(condition, sympy.Eq)]:
+        for size in sorted(condition.free_symbols & values.keys() - tied.keys(), key=str, reverse=True):
+            solved = try_solve(condition.xreplace(tied), size)
+            if solved and solved[1].free_symbols and solved[1].is_integer and not solved[1].has(size):
+                tied = {held: by.xreplace({size: solved[1]}) for held, by in tied.items()} | {size: solved[1]}
+                break
+    whole = {size: size / unit for size, unit in times.items() if unit > 1}
+    free = _Free([], {}, {}, {}, set(), {}, set())
+    for condition, its in taken:
+        condition = condition.xreplace(tied).xreplace(whole)
+        free.conditions[condition] = free.conditions.get(condition, False) or its
+    for index, row in enumerate(sizes):
+        free.sizes.append([size.xreplace(given).xreplace(tied).xreplace(whole) for size in row])
+        for axis, size in enumerate(free.sizes[-1]):
+            free.fixed.update({(index, axis)} if axis in asked[index] and not size.free_symbols else ())
+            for symbol in sorted(size.free_symbols, key=str):
+                free.values[symbol] = values[symbol] * times.get(symbol, 1)
+                step = int(multiples[axis - 2]) if multiples and axis >= 2 else 1
+                free.step[symbol] = math.lcm(free.step.get(symbol, 1), step)
+                free.unit[symbol] = math.lcm(free.step[symbol], times.get(symbol, 1))
+                free.batch.update({symbol} if batch and axis == 0 else ())
+    # torch wrote a multiple as such, and what asked for it (a branch of the forward?) went with it
+    free.conditions.update({sympy.Eq(Mod(size, times[size]), 0): True for size in free.values if size in whole})
+    met = {condition: its for condition, its in free.conditions.items() if condition.free_symbols & free.values.keys()}
+    return free._replace(conditions=met)
+
+
+def _turned(free: _Free) -> dict[Any, list[tuple[int, dict[Any, int]]]]:
+    """For each condition of ``free``, true at the example, sizes at which it is false: for each power of two an
+    encoder's blocks may ask, 32 to 1, of those it divides the ones that turn the fewest other conditions, the nearest
+    to the example's. Looked for on every size of one axis up to 2**20, and on the pairs, the triples or more of those of
+    few significant bits; no entry for a condition that cannot be computed."""
+    from torch.utils._sympy.interp import sympy_interp
+    from torch.utils._sympy.reference import PythonReferenceAnalysis
+
+    def number(c: Any, dtype: Any = None) -> torch.Tensor:
+        return torch.tensor(float(c), dtype=torch.float64)  # which overflows nowhere
+
+    # torch's analysis, each size a tensor of all it is tried at
+    same = {name: getattr(torch, name) for name in ("minimum", "maximum", "floor", "ceil")}
+    logic = {f"{name}_": getattr(torch, f"logical_{name}") for name in ("not", "and", "or")}
+    whole = {f"{name}_to_int": lambda x, _, of=getattr(torch, name): of(x) for name in ("floor", "ceil", "trunc")}
+    others = {"constant": number, "int_truediv": operator.truediv, "to_dtype": lambda x, _: x}
+    analysis = type("OfTensors", (PythonReferenceAnalysis,), same | logic | whole | others)
+
+    found: dict[Any, list[tuple[int, dict[Any, int]]]] = {}
+    axes = {condition: tuple(s for s in free.values if s in condition.free_symbols) for condition in free.conditions}
+    example = {s: number(value) for s, value in free.values.items()}
+    every = torch.arange(1.0, 2.0**20 + 1, dtype=torch.float64)
+    for own in set(axes.values()):
+        few = every[every % torch.exp2(every.log2().floor() + 1 - {1: 20, 2: 7, 3: 3, 4: 2}.get(len(own), 1)) == 0]
+        lines = [few[(few > 1 / free.step[s]) & (few <= 2**20 / free.step[s])] * free.step[s] for s in own]
+        # the nearest to the example's, 2**20 in all
+        near = [(line / free.values[s]).log2().abs().argsort() for s, line in zip(own, lines, strict=True)]
+        lines = [line[order[: int(2 ** (20 / len(own)))]] for line, order in zip(lines, near, strict=True)]
+        at = dict(zip(own, torch.meshgrid(*lines, indexing="ij"), strict=True))
+        away = torch.stack([(size / free.values[s]).log2().abs() for s, size in at.items()]).amax(0)
+        false: dict[Any, torch.Tensor] = {}
+        for condition in free.conditions:
+            with suppress(Exception):
+                if condition.free_symbols.intersection(own):
+                    false[condition] = ~sympy_interp(analysis, example | at, condition).bool().expand(away.shape)
+        # one condition written twice (under 16, 15 at most) counts once
+        cost = away + 64 * sum({hash(turned.numpy().tobytes()): turned.double() for turned in false.values()}.values())
+        for condition in (condition for condition in false if axes[condition] == own):
+            found[condition] = []
+            for power in (32, 16, 8, 4, 2, 1):
+                turned = false[condition] & torch.stack([size % power == 0 for size in at.values()]).all(0)
+                if turned.any():
+                    best = int(torch.where(turned, cost, math.inf).argmin())
+                    found[condition].append((power, {s: int(size.flatten()[best]) for s, size in at.items()}))
+    return found
+
+
+class _Alike(PredictorError):
+    """A forward's answers show nothing of what it does with a batch."""
+
+
+class _Branched(PredictorError):
+    """A graph would follow one branch of the forward at every size of an axis left free. ``axes``: each ``(input,
+    axis)`` that decides it; ``conditions``: where the graph holds; ``multiple``: what the sizes are to be multiples of
+    for it to hold at all of them, none past 32."""
+
+    def __init__(self, stem: str, axes: set[tuple[int, int]], conditions: list[str], multiple: int) -> None:
+        self.axes, self.conditions = axes, conditions
+        remedies = ["Give the model a fixed Dataset.Patch.patch_size, "] * any(axis for _, axis in axes)
+        if (0, 0) in axes:
+            remedies.append("set Dataset.batch_size to 1, which keeps the batch at 1, ")
+        elif multiple < 64:
+            remedies.append(f"have downsampling_factor() return {multiple} on each axis, which a case is padded to, ")
+        super().__init__(
+            f"The graph '{stem}' answers for the sizes where {' and '.join(conditions)} alone: the forward needs them,"
+            " or takes another branch at others.",
+            "".join(remedies)
+            + "or compute what depends on the input's shape with symbolic sizes (torch.sym_max, no int()), and no branch.",
+        )
+
+
+def _holds_weights(module: torch.nn.Module, loaded: bool = False) -> bool:
+    """Whether a checkpoint sets tensors of ``module``: its parameters, or a persistent buffer (a codebook, a running
+    mean) where one is ``loaded``. A model without parameters needs none: its buffers (a kernel) are its code's."""
+    return any(held.numel() for held in (_saved(module).values() if loaded else module.parameters()))
+
+
+def _saved(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+    """What a checkpoint sets in ``module``, by name: its parameters and its persistent buffers. Read off every module:
+    a KonfAI network's state_dict leaves out the networks nested in it, which a checkpoint holds beside it."""
+    saved: dict[str, torch.Tensor] = dict(module.named_parameters(remove_duplicate=False))
+    for prefix, part in module.named_modules(remove_duplicate=False):
+        for name in part._buffers.keys() - part._non_persistent_buffers_set:
+            if (buffer := part._buffers[name]) is not None:
+                saved[f"{prefix}.{name}"] = buffer
+    return saved
 
 
 def _heads(outputs: Any) -> list[np.ndarray]:
     """A graph's outputs as arrays: the one it gives, or one per head of several."""
     several = outputs if isinstance(outputs, (tuple, list)) else [outputs]
-    return [o.cpu().numpy() if isinstance(o, torch.Tensor) else np.asarray(o) for o in several]
+    return [o.detach().cpu().numpy() if isinstance(o, torch.Tensor) else np.asarray(o) for o in several]
 
 
-def _stable_instance_norms(model: Any) -> Any:
-    """``model``, an ONNX ``ModelProto``, rewritten in place: each ``InstanceNormalization`` as the same normalization
-    whose mean and variance are summed in float64, the rest in float32, as KonfAI Edge loads a graph into ONNX Runtime. ONNX
-    Runtime's CPU kernel sums a channel in float32: on a smooth input of the example's shape it lands a 3-D nnU-Net 0.57
-    off torch, where the float64 sums land it 0.01 off, so the free graph would be refused for the kernel, not for the
-    graph. A graph holding float16 values, which the float32 statistics would mix types with, is left as it is."""
-    from onnx import TensorProto, helper, numpy_helper
+@contextmanager
+def _in_float32() -> Iterator[None]:
+    """No gradient, and on a CUDA device convolutions in float32: they round to TF32 by default, past what
+    :func:`_gap` allows."""
+    rounds = torch.backends.cudnn.allow_tf32
+    torch.backends.cudnn.allow_tf32 = False
+    try:
+        with torch.no_grad():
+            yield
+    finally:
+        torch.backends.cudnn.allow_tf32 = rounds
 
-    graph = model.graph
-    values = [*graph.input, *graph.output, *graph.value_info]
-    half = any(t.data_type == TensorProto.FLOAT16 for t in graph.initializer) or any(
-        v.type.tensor_type.elem_type == TensorProto.FLOAT16 for v in values
-    )
-    if half or not any(node.op_type == "InstanceNormalization" for node in graph.node):
-        return model
-    # A prefix no value of the graph starts with.
-    names = {v.name for v in values} | {t.name for t in graph.initializer}
-    names |= {name for node in graph.node for name in [*node.input, *node.output]}
-    prefix = "stable"
-    while any(name.startswith(prefix) for name in names):
-        prefix += "_"
-    graph.initializer.extend(
-        [
-            numpy_helper.from_array(np.array([0, 0, -1], dtype=np.int64), f"{prefix}flat"),
-            numpy_helper.from_array(np.array([2], dtype=np.int64), f"{prefix}lane"),
-            numpy_helper.from_array(np.array([1], dtype=np.int64), f"{prefix}channel"),
-        ]
-    )
 
-    nodes = []
-    for at, node in enumerate(graph.node):
-        if node.op_type != "InstanceNormalization" or node.domain not in ("", "ai.onnx") or len(node.input) != 3:
-            nodes.append(node)
+def _run(module: torch.nn.Module, inputs: Sequence[torch.Tensor]) -> list[np.ndarray]:
+    """What ``module`` answers for ``inputs``, which it may write over, as arrays (:func:`_heads`)."""
+    with _in_float32():
+        return _heads(module(*(x.clone() for x in inputs)))
+
+
+def _check_batch(module: torch.nn.Module, window: tuple[torch.Tensor, ...], onnx_path: Path, names: list[str]) -> None:
+    """Refuse a forward, or its graph, traced on a batch of two, that answers a window of a batch otherwise than torch
+    answers it alone (a reduction across it, a batch of one apart): on two windows of other statistics and scales, alone
+    and together. :class:`_Alike` where an answer the two share may hide that they mix and the layers do not rule it out
+    (:func:`_mixing_layer`), or, of a model without any, where every answer is such. A mix the one last layer both makes
+    and hides, or a model without layers hides behind one of its answers, goes unseen."""
+    session = _session(onnx_path)
+    windows = (window, tuple(_stretched(x) for x in window))
+    alone = [_run(module, each) for each in windows]
+    model = getattr(module, "net", getattr(module, "module", module))
+    for count in (1, 2):
+        handed = [torch.cat([windows[k % 2][at] for k in range(count)]) for at in range(len(window))]
+        wanted = [np.concatenate([heads[k % 2] for k in range(count)]) for heads in zip(*alone, strict=True)]
+        told = _differ(wanted, _run(module, handed)) or _apart(session, names, handed, wanted)
+        if told is None:
             continue
-        epsilon = next((a.f for a in node.attribute if a.name == "epsilon"), 1e-5)
-        x, scale, bias = node.input
+        layer, _ = _mixing_layer(model, windows)
+        raise PredictorError(
+            f"The forward of {type(model).__name__} answers a window otherwise alone than in a batch ({told} in a batch"
+            f" of {count}{f', from its layer {layer!r} on' if layer else ''}): the graph, traced on a batch of two,"
+            " would answer any other batch as that one.",
+            "A run batches any number of windows: make the forward answer each window apart (no branch on"
+            " x.shape[0], no reduction across it).",
+        )
+    alike = [_gap(*heads)[0] <= 1 for heads in zip(*alone, strict=True)]
+    if all(alike) or (any(alike) and hasattr(model, "named_forward")):
+        layer, apart = _mixing_layer(model, windows)
+        if layer or not apart:
+            raise _Alike(
+                f"The forward of {type(model).__name__} answers two windows of other values alike, which does not show"
+                " whether it answers each window of a batch apart."
+            )
 
-        def v(what: str, at: int = at) -> str:
-            return f"{prefix}{at}_{what}"
 
-        graph.initializer.append(numpy_helper.from_array(np.array(epsilon, dtype=np.float64), v("epsilon")))
-        nodes += [
-            helper.make_node("Shape", [x], [v("shape")]),
-            helper.make_node("Reshape", [x, f"{prefix}flat"], [v("flat")]),
-            helper.make_node("Cast", [v("flat")], [v("flat64")], to=TensorProto.DOUBLE),
-            helper.make_node("ReduceMean", [v("flat64"), f"{prefix}lane"], [v("mean64")], keepdims=1),
-            helper.make_node("Cast", [v("mean64")], [v("mean")], to=TensorProto.FLOAT),
-            helper.make_node("Sub", [v("flat"), v("mean")], [v("centred")]),
-            helper.make_node("Mul", [v("centred"), v("centred")], [v("squared")]),
-            helper.make_node("Cast", [v("squared")], [v("squared64")], to=TensorProto.DOUBLE),
-            helper.make_node("ReduceMean", [v("squared64"), f"{prefix}lane"], [v("variance64")], keepdims=1),
-            helper.make_node("Add", [v("variance64"), v("epsilon")], [v("held64")]),
-            helper.make_node("Sqrt", [v("held64")], [v("deviation64")]),
-            helper.make_node("Cast", [v("deviation64")], [v("deviation")], to=TensorProto.FLOAT),
-            helper.make_node("Div", [v("centred"), v("deviation")], [v("normal")]),
-            helper.make_node("Unsqueeze", [scale, f"{prefix}channel"], [v("scale")]),
-            helper.make_node("Unsqueeze", [bias, f"{prefix}channel"], [v("bias")]),
-            helper.make_node("Mul", [v("normal"), v("scale")], [v("scaled")]),
-            helper.make_node("Add", [v("scaled"), v("bias")], [v("shifted")]),
-            helper.make_node("Reshape", [v("shifted"), v("shape")], list(node.output), name=node.name),
+def _stretched(x: torch.Tensor) -> torch.Tensor:
+    """Another input of the values of ``x``, its start stretched along each axis past the batch, for other statistics.
+    Integers stay values the model was handed; the others grow to twice theirs and more, more along each axis than along
+    the one before: hardly any two alike, which a ``topk`` orders as it likes."""
+    for axis, extent in enumerate(x.shape[1:], 1):
+        x = x.index_select(axis, torch.arange(extent, device=x.device) ** 2 // extent)
+        if x.is_floating_point():
+            grown = torch.linspace(1, 1 + 0.1 * axis, extent, dtype=x.dtype, device=x.device)
+            x = x * grown.view(-1, *[1] * (x.dim() - axis - 1))
+    return 2 * x if x.is_floating_point() else x
+
+
+def _gap(want: np.ndarray, got: np.ndarray) -> tuple[float, str]:
+    """How far ``got`` lands from ``want``, torch's answer, in units of what rounding explains (past 1, another answer),
+    and how a refusal tells it: the one rule every comparison of an export goes by. Values by their root mean square
+    distance, 1e-5 and a ten-thousandth of the values' own, as the worst pixel of a deep network lands far past the
+    others (SAM2's encoder: 1e-4 of its largest value, 5e-6 of its root mean square). Integers everywhere (labels, a
+    mask, intensities rounded) by the share of the pixels they differ at, a thousandth, as a near tie flips one whole; a
+    hundredth where their mean distance, which rounding a value keeps, is as small. Another shape, or a NaN or an
+    infinity elsewhere, no rounding explains."""
+    if got.shape != want.shape:
+        return math.inf, f"{list(got.shape)} for {list(want.shape)}"
+    want, got = want.astype(np.float32), got.astype(np.float32)
+    finite = np.isfinite(want)
+    if not np.array_equal(got[~finite], want[~finite], equal_nan=True) or not np.isfinite(got[finite]).all():
+        return math.inf, "other nonfinite values"
+    if not finite.any():
+        return 0.0, ""
+    want, got = want[finite], got[finite]
+    off, own = (float(np.sqrt(np.mean(np.square(values), dtype=np.float64))) for values in (got - want, want))
+    # float32 holds integers alone from 2**23 on
+    if np.abs(want).max() < 2**23 and all(np.array_equal(values, np.rint(values)) for values in (want, got)):
+        share, off = float(np.mean(want != got)), float(np.mean(np.abs(got - want), dtype=np.float64))
+        near = max(off / (1e-4 * own + 1e-5), share / 1e-2)
+        return min(share / 1e-3, near), f"other labels at {share:.3g} of the pixels"
+    return off / (1e-4 * own + 1e-5), f"{off:.3g} apart where its values reach {own:.3g}, root mean squares"
+
+
+def _mixing_layer(model: torch.nn.Module, windows: Sequence[tuple[torch.Tensor, ...]]) -> tuple[str | None, bool]:
+    """The first layer of a KonfAI network (``named_forward``) whose output for two ``windows`` in one batch is not each's
+    alone, and whether, with none, the layers show that no other does: every one before the last answers the two
+    otherwise, or is of a kind that mixes none. The three passes are walked side by side, no layer's output kept past
+    its own."""
+    from konfai.network.blocks import ArgMax
+
+    if not hasattr(model, "named_forward"):
+        return None, False
+    net, layers = _routed(model), []
+    apart = {
+        name for name, part in model.named_modules() if isinstance(part, (torch.nn.Softmax, torch.nn.Sigmoid, ArgMax))
+    }
+    together = tuple(torch.cat(pair) for pair in zip(*windows, strict=True))
+    with _in_float32():
+        for (name, one), (_, other), (named, both) in zip(
+            *(net.named_forward(*each) for each in (*windows, together)),
+            strict=False,  # a batch taking another branch yields other layers
+        ):
+            if named != name:  # the batch took another branch
+                return name, False
+            tells = name in apart  # a layer that keeps no axis for the batch tells nothing
+            tensors = all(isinstance(t, torch.Tensor) and t.dim() for t in (one, other, both))
+            if tensors and len(both) == len(one) + len(other):
+                alone = [t.float().cpu().numpy() for t in (one, other)]
+                if _gap(np.concatenate(alone), both.float().cpu().numpy())[0] > 1:
+                    return name, False
+                tells = tells or _gap(*alone)[0] > 1
+            layers.append(tells)
+    return None, any(layers) and all(layers[:-1])
+
+
+def _check_calls(calls: list[dict[str, Any]], onnx_path: Path, names: list[str]) -> list[list[Any]]:
+    """Refuse a graph that answers a call the forward made (one of each form, :func:`captured_calls`) otherwise than the
+    sub-network did there: the sizes its calls differ in are the ones it was exported to take, and what the forward set
+    on it before the call is in that answer. Returns the shape the graph states for each input, a free axis by its
+    name."""
+    session = _session(onnx_path)
+    for call in calls:
+        if "tensors" in call and (told := _apart(session, names, call["tensors"], _heads(call["gave"]))):
+            raise PredictorError(
+                f"The graph '{onnx_path.stem}' answers a call the model's forward made, on inputs of"
+                f" {[list(x.shape) for x in call['tensors']]}, otherwise than torch ({told}).",
+                "Compute what depends on the inputs' sizes with symbolic sizes, with no branch on them, and hand the"
+                " sub-network as an input what the forward sets on it.",
+            )
+    return [list(given.shape) for given in session[0].get_inputs()]
+
+
+def _apart(
+    session: tuple[Any, list[tuple[list[int], bool]]],
+    names: list[str],
+    inputs: Sequence[torch.Tensor],
+    wanted: list[np.ndarray],
+) -> str | None:
+    """How the graph of ``session`` (:func:`_session`) lands from torch's ``wanted`` on ``inputs`` past what rounding
+    explains, on the first such head (:func:`_differ`)."""
+    graph, lists = session
+    try:
+        heads = _heads(graph.run(None, {name: x.cpu().numpy() for name, x in zip(names, inputs, strict=True)}))
+    except Exception as error:  # a graph that fixed an axis refuses the other shape outright
+        return f"it fails, {type(error).__name__}"
+    return _differ(wanted, heads, lists)
+
+
+def _differ(
+    wanted: list[np.ndarray], got: list[np.ndarray], lists: Sequence[tuple[list[int], bool]] = ()
+) -> str | None:
+    """The first of ``got``, one array per head, that rounding does not explain from ``wanted``, told (:func:`_gap`).
+    The heads of each of ``lists`` (:func:`_lists`) are taken together where they differ in place: rounding has a row at
+    a threshold in or out, and swaps two of a ranking at a near tie. By the rows one side alone holds, in any order for
+    a ranking: past a thousandth, or one of a hundred, another answer, as is a list whose scores come in another
+    order."""
+    if len(got) != len(wanted):
+        return f"{len(got)} tensors for {len(wanted)}"
+    gaps = [_gap(want, have) for want, have in zip(wanted, got, strict=True)]
+    for indices, ranked in lists:
+        if all(gaps[index][0] <= 1 for index in indices):
+            continue
+        scores = [index for index in indices if wanted[index].ndim == 1 and wanted[index].dtype.kind == "f"]
+        if ranked and scores and all(gaps[index][0] > 1 and len(wanted[index]) == len(got[index]) for index in scores):
+            continue
+        rows = max(len(side) for index in indices for side in (wanted[index], got[index]))
+        apart = _rows_apart([(wanted[index], got[index]) for index in indices], ranked)
+        told = f"{apart} of the {rows} rows of a list differ from torch's"
+        near = apart <= max(rows // 1000, rows >= 100)
+        if near:
+            _log.warning(f"The graph rounds a near tie otherwise than torch: {told}.")
+        for index in indices:
+            gaps[index] = 0.0 if near else math.inf, told
+    return next((told for gap, told in gaps if gap > 1), None)
+
+
+def _lists(model: Any) -> list[tuple[list[int], bool]]:
+    """The outputs of ``model`` that make each list a detector keeps: their first axis as long as the values of the
+    inputs decide, those of one length one list. Each with whether a score ranks it: one of them at least is read at the
+    places a ``TopK`` gives."""
+    ranked: set[str] = set()
+    for node in model.graph.node:
+        if node.op_type == "TopK":  # the places alone: a threshold its values or a comparison give orders nothing
+            ranked.update(node.output[1:])
+        elif node.op_type == "NonMaxSuppression" or (
+            node.op_type not in ("Greater", "GreaterOrEqual", "Less", "LessOrEqual")
+            and ranked.intersection(_read(node))
+        ):
+            ranked.update(node.output)
+    lists: dict[str, list[int]] = {}
+    for index, output in enumerate(model.graph.output):
+        dims = output.type.tensor_type.shape.dim
+        # torch names a size the values decide u0, u1, ..., one of the inputs s0, s1, ...
+        if dims and re.search(r"\bu\d+\b", dims[0].dim_param):
+            lists.setdefault(dims[0].dim_param, []).append(index)
+    return [(heads, any(model.graph.output[index].name in ranked for index in heads)) for heads in lists.values()]
+
+
+def _rows_apart(pairs: list[tuple[np.ndarray, np.ndarray]], ranked: bool = True) -> int:
+    """The rows one side of ``pairs``, the outputs of one length as torch and as the graph give them, holds and the
+    other does not, each row its values in every output and matched once, in any order where they are ``ranked`` and in
+    torch's otherwise. A value is held by one within 1e-5 and a ten-thousandth of its output's root mean square, an
+    integer by itself alone."""
+    sides = [side for pair in pairs for side in pair]
+    rows = max(len(side) for side in sides)
+    lengths = [len(side) for side in pairs[0]]
+    if any(want.shape[1:] != got.shape[1:] or [len(want), len(got)] != lengths for want, got in pairs) or not all(
+        np.isfinite(side).all() for side in sides
+    ):
+        return max(rows, 1)
+    if 0 in lengths:
+        return rows
+    units = [
+        0.5
+        if all(np.array_equal(side, np.rint(side)) for side in pair)
+        else 1e-5 + 1e-4 * float(np.sqrt(np.mean(np.square(pair[0], dtype=np.float64))))
+        for pair in pairs
+    ]
+    want, got = (
+        torch.cat(
+            [
+                torch.from_numpy((pair[side] / unit).astype(np.float32)).reshape(lengths[side], -1)
+                for pair, unit in zip(pairs, units, strict=True)
+            ],
+            dim=1,
+        )
+        for side in (0, 1)
+    )
+    if len(want) == len(got):
+        moved = (want - got).abs().amax(1) > 1
+        want, got = want[moved], got[moved]
+    if not len(want):
+        return 0
+
+    def near(side: torch.Tensor) -> Iterator[torch.Tensor]:
+        """Which of torch's rows hold each of ``side``."""
+        return (torch.cdist(part, want, p=math.inf) <= 1 for part in side.split(1024))
+
+    if ranked:  # a row goes to the first that holds it
+        first = [
+            [torch.where(held.any(1), held.int().argmax(1), len(want)) for held in near(side)] for side in (want, got)
         ]
-    del graph.node[:]
-    graph.node.extend(nodes)
+        counts = [torch.cat(at).bincount(minlength=len(want) + 1)[:-1] for at in first]
+        matched = int(torch.minimum(*counts).sum())
+    else:  # to the first past the last one's
+        matched = past = 0
+        for held in (row[past:] for part in near(got) for row in part.numpy()):
+            if held.any():
+                past += int(held.argmax()) + 1
+                matched += 1
+    return max(len(want), len(got)) - matched
+
+
+def _session(onnx_path: Path) -> tuple[Any, list[tuple[list[int], bool]]]:
+    """The graph at ``onnx_path`` on the host, its normalizations computed in float64 (:func:`_float64_norms`), and its
+    :func:`_lists`."""
+    model = _require("onnx").load(str(onnx_path))
+    lists = _lists(model)
+    model = _float64_norms(model)
+    session = _require("onnxruntime").InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
+    return session, lists
+
+
+def _float64_norms(model: Any) -> Any:
+    """``model``, an ONNX ``ModelProto``, rewritten in place: each ``InstanceNormalization`` and ``LayerNormalization``
+    computed in float64. ONNX Runtime's CPU kernels sum what one normalizes in float32: over a smooth channel, or a whole
+    feature map, a 3-D nnU-Net lands 0.57 off torch and a mask decoder 0.05, where in float64 they land 0.01 and 3e-5
+    off, so the graph would be refused for the kernel, not for itself."""
+    from onnx import helper, parser
+
+    # A function per form: its values are named apart from the graph's own.
+    opset = next(held.version for held in model.opset_import if not held.domain)
+    header = f'<domain: "float64", opset_import: ["": {opset}]>'
+    functions = [
+        header
+        + """ InstanceNormalization3 <epsilon: float = 1e-5> (x, scale, bias) => (y) {
+            lane = Constant <value = int64[3] {0, 0, -1}> ()
+            flat = Reshape (x, lane)
+            wide = Cast <to = 11> (flat)
+            pixels = Shape <start = 2> (wide)
+            unit = ConstantOfShape <value = double[1] {1.0}> (pixels)
+            normal = LayerNormalization <axis = 2, epsilon: float = @epsilon> (wide, unit)
+            narrow = CastLike (normal, x)
+            channel = Constant <value = int64[1] {1}> ()
+            scales = Unsqueeze (scale, channel)
+            shifts = Unsqueeze (bias, channel)
+            scaled = Mul (narrow, scales)
+            shifted = Add (scaled, shifts)
+            shape = Shape (x)
+            y = Reshape (shifted, shape)
+        }"""
+    ]
+    for given in (["x", "scale"], ["x", "scale", "bias"]):
+        functions.append(
+            f"{header} LayerNormalization{len(given)} <axis: int = -1, epsilon: float = 1e-5, stash_type: int = 1>"
+            f" ({', '.join(given)}) => (y) {{ {' '.join(f'{name}64 = Cast <to = 11> ({name})' for name in given)}"
+            " normal = LayerNormalization <axis: int = @axis, epsilon: float = @epsilon>"
+            f" ({', '.join(f'{name}64' for name in given)}) y = CastLike (normal, x) }}"
+        )
+    model.functions.extend(map(parser.parse_function, functions))
+    model.opset_import.append(helper.make_opsetid("float64", 1))
+    for node in model.graph.node:
+        if node.op_type in ("InstanceNormalization", "LayerNormalization"):
+            node.domain, node.op_type = "float64", f"{node.op_type}{len(node.input)}"
     return model
 
 
-def _check_free_axes(
+def _check_free_sizes(
     module: torch.nn.Module,
     examples: tuple[torch.Tensor, ...],
     onnx_path: Path,
     names: list[str],
-    free_from: int,
-    traced: torch.export.ExportedProgram,
-    bounded: bool = False,
-    relative: bool = False,
-) -> None:
-    """Refuse a graph exported with the axes from ``free_from`` on free that answers for the example's shape alone.
+    free: _Free,
+    bounded: bool,
+    called: bool,
+    padded: bool,
+) -> tuple[list[str], set[tuple[int, int]]]:
+    """Refuse a graph that answers otherwise than torch (:func:`_gap`) at a size it leaves free: it follows the
+    example's branch at every size. A condition of the forward's own code is a branch (:class:`_Branched`) where torch
+    takes a size that turns it (:func:`_turned`), or where none can be tried; one of torch's, where the graph answers
+    otherwise there; sizes the trace ties, where torch takes one moved alone. The graph is then held to torch where no
+    condition tells: each size at its smallest, all of them longer by multiples of 32 and by one step (odd), or shorter
+    for a window (``bounded``). torch must take one, but for a graph held to its forward's calls too (``called``).
+    ``padded``: a run pads a case to the multiples the network states, which a refusal then names. Returns the other
+    conditions, but one the graph answers as torch without, and the spatial axes of the outputs (output, axis) that
+    keep the first input's extent at every size tried."""
+    session = functools.cache(functools.partial(_session, onnx_path))
+    most = max(2**20, sum(x.numel() for x in examples))  # as much memory as the examples
+    taken: set[tuple[tuple[int, ...], ...]] = set()  # the windows torch took
+    alike: list[set[tuple[int, int]]] = []  # at each, the output axes of the first input's extent
 
-    The shapes it is checked on set the sizes ``traced`` holds (:func:`_traced_sizes`), so a size tied to another
-    stays tied. A size its guards keep out (a branch on the size, which the example took one way), or sizes it ties
-    moved apart (a branch on two sizes equal), are refused where torch takes them: the graph would answer there with
-    the branch it traced. Then, on a smooth input whose sizes are
-    each shorter by the largest power of two up to 32 they hold, on one whose sizes are each longer by another
-    multiple of it (a model of 32-voxel blocks takes both), and on two that reverse the order of every two sizes (a
-    branch on which is the taller), the graph must give torch's shape, and torch's values as closely as on a smooth
-    input of the example's own shape. An input torch refuses checks nothing, and torch must take one of them. The inputs are on the examples' device, the graph's on the host.
-    ``bounded``: each size is a multiple of a free window's (:func:`_write_onnx`'s ``multiples``), each symbol one
-    multiple, and the graph is checked on windows no larger than the example's along any axis (one multiple shorter,
-    then shorter by each axis's place, then mirrored where that fits), which a window as large as the network's
-    holds. ``relative``: an output's distance to torch is relative, its L2 over torch's, as a loss reads a layer as a
-    whole: a softmax moves its largest voxel at a near tie; an ArgMax's labels, moved or cast, by the share of voxels
-    they differ at, a tie flipping one label."""
-    import sympy
-
-    ort = _require("onnxruntime")
-    onnx = _require("onnx")
-    # Run as KonfAI Edge runs it, its normalizations summed in float64 (:func:`_stable_instance_norms`).
-    model = _stable_instance_norms(onnx.load(str(onnx_path)))
-    session = ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
-    # The labels an ArgMax computes, and the same values moved or cast (a float computed from them is no label).
-    moves = {"Cast", "Identity", "Reshape", "Squeeze", "Unsqueeze", "Transpose", "Slice", "Gather", "Flatten", "Expand"}
-    labels: set[str] = set()
-    for node in model.graph.node:
-        if node.op_type == "ArgMax" or (node.op_type in moves and labels.intersection(node.input[:1])):
-            labels.update(node.output)
-    counted = [relative and output.name in labels for output in model.graph.output]
-    hint = (
-        "Compute what depends on the input's shape with symbolic sizes (torch.sym_max, no int()), or give the model a"
-        " fixed patch_size."
-    )
-
-    def smooth(shapes: list[list[int]]) -> list[torch.Tensor]:
-        return [_smooth(shape, x.dtype, free_from).to(x.device) for shape, x in zip(shapes, examples, strict=True)]
-
-    def reference(inputs: list[torch.Tensor]) -> list[np.ndarray] | None:
-        """torch's answer on ``inputs``, one array per head, ``None`` where it refuses them (a size its blocks or its
-        poolings do not take), which says nothing of the graph."""
+    @functools.cache
+    def answers(shapes: tuple[tuple[int, ...], ...]) -> str | None:
+        """How the graph lands from torch on inputs of ``shapes``, "" where as it does; None where torch refuses them."""
+        inputs = _resized_inputs(examples, shapes)
         try:
-            with torch.no_grad():
-                return _heads(module(*inputs))
+            want = _run(module, inputs)
         except Exception:
             return None
-
-    def gap(inputs: list[torch.Tensor], wanted: list[np.ndarray]) -> tuple[list[float] | None, str]:
-        """How far the graph lands from torch's ``wanted`` on ``inputs``, head by head, over their finite values
-        once both hold the same nonfinite values at the same voxels (a maximum over a NaN is NaN, which no bound
-        refuses); ``None`` and what differs otherwise: another count of heads or another shape of one."""
-        try:
-            heads = _heads(session.run(None, {name: x.cpu().numpy() for name, x in zip(names, inputs, strict=True)}))
-        except Exception as error:  # a graph that fixed an axis refuses the other shape outright
-            return None, f"fails ({type(error).__name__})"
-        if [head.shape for head in heads] != [head.shape for head in wanted]:
-            return None, f"gives {[list(h.shape) for h in heads]}"
-        gaps = []
-        for got, want, count in zip(heads, wanted, counted, strict=True):
-            finite = np.isfinite(want)
-            if not np.array_equal(np.isfinite(got), finite) or not np.array_equal(
-                got[~finite], want[~finite], equal_nan=True
-            ):
-                return None, "gives other nonfinite values"
-            held = want[finite].astype(np.float64)
-            off = got[finite].astype(np.float64) - held
-            if count:
-                gaps.append(float(np.count_nonzero(off) / max(off.size, 1)))
-            elif relative:
-                gaps.append(float(np.linalg.norm(off) / max(float(np.linalg.norm(held)), 1e-30)))
-            else:
-                gaps.append(float(np.abs(off).max(initial=0.0)))
-        return gaps, ""
-
-    shapes = [list(example.shape) for example in examples]
-    sizes, values = _traced_sizes(traced, shapes, free_from)
-
-    def at(moved: dict[Any, int]) -> list[list[int]]:
-        """The input shapes with the symbols of ``moved`` at those values, the others at the example's."""
-        assigned = values | moved
-        return [
-            [
-                int(size) if (size := expr.subs(assigned)).is_Integer else extent
-                for expr, extent in zip(row, shape, strict=True)
-            ]
-            for row, shape in zip(sizes, shapes, strict=True)
-        ]
-
-    for symbol, bounds in traced.range_constraints.items():
-        if symbol not in values:  # an expression of the symbols (2*s), which moves with them
-            continue
-        low = int(bounds.lower) if isinstance(bounds.lower, sympy.Integer) and bounds.lower > 2 else None
-        high = int(bounds.upper) if isinstance(bounds.upper, sympy.Integer) else None
-        if high is None:
-            span = f"{low} voxels or more"
-        else:
-            span = f"at most {high} voxels" if low is None else f"{low} to {high} voxels"
-        # A least size of 2 or less is the exporter's own floor, no branch.
-        for size in ([low - 1] if low is not None else []) + ([high + 1] if high is not None else []):
-            moved = at({symbol: size})
-            if moved != shapes and reference(smooth(moved)) is not None:
-                raise PredictorError(
-                    f"The model exported with free spatial axes was traced for an axis of {span} alone, and torch"
-                    f" takes inputs of {moved[0]} too: the forward answers for the example's shape alone.",
-                    hint,
-                )
-    for symbol in values:
-        # A size the trace holds on several axes (a branch on two sizes equal, or a tie torch needs itself): one of
-        # them alone moved, each in turn: where torch takes it the graph would answer with the branch the tie traced.
-        tied = [
-            (index, axis)
-            for index, row in enumerate(sizes)
-            for axis, expr in enumerate(row)
-            if symbol in expr.free_symbols
-        ]
-        if len(tied) < 2:
-            continue
-        for index, axis in tied:
-            untied = [list(shape) for shape in shapes]
-            untied[index][axis] += math.gcd(untied[index][axis], 32)
-            if reference(smooth(untied)) is not None:
-                raise PredictorError(
-                    f"The model exported with free spatial axes was traced with sizes tied to one another, and torch"
-                    f" takes inputs of {untied[index]} too, where they are not: the forward answers for the example's"
-                    " shape alone.",
-                    hint,
-                )
-    inputs = smooth(shapes)
-    want = reference(inputs)
-    own, answer = gap(inputs, want) if want is not None else ([], "")
-    # Off torch at the example's own shape by more than its rounding is no tolerance for the others, each head held
-    # to its own values.
-    if want is not None and (
-        own is None
-        or any(
-            off > 1e-4 * (1.0 if relative else max(1.0, float(np.abs(head[np.isfinite(head)]).max(initial=0.0))))
-            for off, head in zip(own, want, strict=True)
+        taken.add(tuple(shape[1:] for shape in shapes))
+        alike.append(
+            {
+                (at, axis)
+                for at, answer in enumerate(want)
+                for axis in range(2, len(shapes[0]))
+                if answer.ndim == len(shapes[0]) and answer.shape[axis] == shapes[0][axis]
+            }
         )
-    ):
-        answer = answer or f"lands {max(own or [0.0]):.3g} from torch"
-        raise PredictorError(
-            f"The model exported with free spatial axes {answer} at the example's own shape {shapes[0]}: the graph is"
-            " not the forward.",
-            "Make the forward the exporter traces the one torch runs (a branch on torch.compiler.is_compiling, an op"
-            " the exporter translates otherwise).",
-        )
-    own = own or []
-    checked = False
-    # Each size moved by a multiple its first axis's place in its input sets, so that no input grows with the others.
-    spread = len(shapes[0]) - free_from
-    place = {}
-    for row in sizes:
-        for axis, expr in enumerate(row[free_from:]):
-            place.update({symbol: axis for symbol in sorted(expr.free_symbols, key=str) if symbol not in place})
-    least, greatest = min(values.values(), default=0), max(values.values(), default=0)
-    mirrored = {symbol: least + greatest - value for symbol, value in values.items()}
-    if bounded:
-        # A window free in its network's multiples, each symbol one multiple: checked on windows no larger than the
-        # example's, one multiple shorter, then shorter by each axis's place, so no probe holds more than the window.
-        # ponytail: a branch on a size past the window is caught by torch's guards alone (the bounds above).
-        shorter = {symbol: max(1, value - 1) for symbol, value in values.items()}
-        descending = {symbol: max(1, value - place[symbol] - 1) for symbol, value in values.items()}
-        probes = tuple(
-            probe
-            for probe in (at(shorter), at(descending), at(mirrored))
-            if all(
-                size <= bound
-                for shape, held in zip(probe, shapes, strict=True)
-                for size, bound in zip(shape, held, strict=True)
-            )
-        )
-    else:
-        shorter = {symbol: max(1, value - math.gcd(value, 32)) for symbol, value in values.items()}
-        longer = {symbol: value + math.gcd(value, 32) * (spread - place[symbol]) for symbol, value in values.items()}
-        # The order of every two sizes reversed: those of one size at the example lengthened the other way round,
-        # the others mirrored between the example's least and greatest.
-        ascending = {symbol: value + math.gcd(value, 32) * (place[symbol] + 1) for symbol, value in values.items()}
-        probes = (at(shorter), at(longer), at(ascending), at(mirrored))
-    # An axis of one voxel is no shorter: the example's own shape checks nothing of another.
-    for other in (shape for shape in probes if shape != shapes):
-        inputs = smooth(other)
-        want = reference(inputs)
-        if want is None:
-            continue
-        checked = True
-        there, answer = gap(inputs, want)
-        # each head against the gap it lands at the example's shape
-        if there is None or any(
-            off > max(1e-4, 10.0 * (own[at] if at < len(own) else 0.0)) for at, off in enumerate(there)
-        ):
-            answer = answer or (
-                f"lands {max(there or [0.0]):.3g} from torch where it lands {max(own or [0.0]):.3g} at the example's shape"
-            )
+        return _apart(session(), names, inputs, want) or ""
+
+    def holds(shapes: tuple[tuple[int, ...], ...]) -> None:
+        """Refuse a graph that answers otherwise than torch on inputs of ``shapes``."""
+        if told := answers(shapes):
             raise PredictorError(
-                f"The model exported with free spatial axes {answer} on inputs of {other[0]}, where torch gives"
-                f" {[list(h.shape) for h in want]}: the forward answers for the example's shape alone.",
-                hint,
+                f"The graph '{onnx_path.stem}' answers otherwise than torch ({told}) on inputs of"
+                f" {' and '.join(str(list(shape)) for shape in shapes)}: it is not the forward there.",
+                "Make the forward the exporter traces the one torch runs (no branch on torch.compiler.is_compiling, nor"
+                " on a size of 1), or give the model a fixed patch_size.",
             )
-    if not checked:
+
+    def turns(moved: dict[Any, int], together: bool, own: bool) -> str | None:
+        """:func:`answers` at the sizes ``moved``, the others as at the example or moved ``together`` with them, less
+        where too large, cut to a power of two or halved (96 to 64 is still a multiple of 32, 112 to 56 one of 14). A
+        doubt where none is small enough: "" of the forward's ``own`` condition, None of torch's."""
+        by = next(size - free.values[symbol] for symbol, size in moved.items()) if together else 0
+        wanted = {symbol: value + (by if symbol not in free.batch else 0) for symbol, value in free.values.items()}
+        tried = []
+        for less in (lambda size, k: min(size, 2**20 >> k), operator.rshift):
+            for k in range(20):
+                others = {s: max(1, less(size, k) // free.unit[s]) * free.unit[s] for s, size in wanted.items()}
+                if sum(map(math.prod, shapes := free.shapes(others | moved))) <= most:
+                    tried.append(answers(shapes))
+                    break
+        return next((told for told in tried if told is not None), None if tried or not own else "")
+
+    values = {symbol: value for symbol, value in free.values.items() if symbol not in free.batch}
+    at, axes = free.shapes(), set(free.fixed)
+    if values or not called:
+        holds(at)
+    sizes = {(index, axis): size for index, row in enumerate(free.sizes) for axis, size in enumerate(row)}
+    named = {(index, axis): f"'{names[index]}'[{axis}]" for index, axis in sizes}
+    kept = [f"{named[index, axis]} == {at[index][axis]}" for index, axis in sorted(axes)]
+    needed = [f"{named[at]} == {size}" for at, size in sizes.items() if size.free_symbols and str(size) != named[at]]
+    for symbol in values:
+        tied = {place for place, size in sizes.items() if symbol in size.free_symbols}
+        # doubled or halved, a size is still a multiple of what the forward needs
+        for (index, axis), by in itertools.product(sorted(tied), (2, 0.5)) if len(tied) > 1 else ():
+            untied = [list(shape) for shape in at]
+            untied[index][axis] = int(by * at[index][axis])
+            if not tied <= axes and untied[index][axis] > 1 and answers(tuple(map(tuple, untied))) is not None:
+                axes |= tied
+                kept.append(" == ".join(named[place] for place in sorted(tied)))
+    multiple, turned = 64 if axes else 1, _turned(free)
+    for condition, own in free.conditions.items():
+        tries = ((power, turns(moved, by, own)) for power, moved in turned.get(condition, ()) for by in (False, True))
+        power, told = next(((power, told) for power, told in tries if told is not None), (0, None))
+        doubt = condition not in turned  # one that cannot be computed
+        if told or (own and (doubt or told is not None)):
+            axes |= {place for place, size in sizes.items() if condition.free_symbols & size.free_symbols}
+            multiple = max(multiple, 64 if doubt else 2 * power)
+            kept.append(str(condition))
+        elif told is None:  # else the graph answers as torch where the condition does not hold
+            needed.append(str(condition))
+    if axes:
+        # the multiples a refusal names are ones torch takes: not 32 for a network of patches of 14
+        past = free.shapes({symbol: (value // multiple + 1) * multiple for symbol, value in values.items()})
+        advised = padded and multiple < 64 and answers(past) == ""
+        raise _Branched(onnx_path.stem, axes, kept, multiple if advised else 64)
+    least = {symbol: free.unit[symbol] for symbol in values}
+    moved, next_to = {}, {}
+    for nth, (symbol, value) in enumerate(values.items()):
+        by, unit = 1 + nth % 3, free.unit[symbol]
+        moved[symbol] = max(unit, value - by * unit) if bounded else value + by * math.lcm(math.gcd(value, 32), unit)
+        next_to[symbol] = moved[symbol] if bounded else value + free.step[symbol]
+    for other in (*({symbol: size} for symbol, size in least.items()), least, moved, next_to) if values else ():
+        holds(free.shapes(other))
+    if values and not called and len(taken) < 2:
         raise PredictorError(
-            "Of the inputs the model exported with free spatial axes is checked on, torch takes none but the"
-            f" example's {shapes[0]}: nothing says the graph holds at another shape.",
+            f"Of the inputs the graph '{onnx_path.stem}' is checked on, torch takes none but the example's"
+            f" {list(at[0])}: nothing says the graph holds at another shape.",
             "Give the model a fixed patch_size.",
         )
+    if needed:
+        print(f"[KonfAI] {onnx_path.name} takes for granted {' and '.join(needed)}")
+    return needed, set.intersection(*alike) if len(taken) > 1 else set()
 
 
 def model_manifest(
@@ -655,6 +1129,7 @@ def model_manifest(
     output_channels: int,
     output_module: str | list[str],
     *,
+    parameters: bool,
     opset: int = 18,
     input_name: str = "input",
     output_name: str = "output",
@@ -670,13 +1145,15 @@ def model_manifest(
 ) -> dict[str, Any]:
     """The manifest of the graph file ``model`` (``None``: a forward of the app's extension, which the caller names),
     which reads one input of ``shapes`` per group of ``groups`` and ends on ``output_module``'s ``output_channels``
-    (each head's, ``outputs``, for a graph giving several); the other keys as :func:`export_to_onnx` takes them."""
+    (each head's, ``outputs``, for a graph giving several), and whose model holds ``parameters`` a checkpoint sets;
+    the other keys as :func:`export_to_onnx` takes them."""
     input_shape = shapes[0]
     spatial = list(input_shape[2:])
     dim = len(spatial)
     manifest: dict[str, Any] = {
         "konfai_edge_manifest": MANIFEST_VERSION,
         **({} if model is None else {"model": model}),
+        "parameters": parameters,
         "opset": opset,
         "output_module": output_module,
         "input": {"name": input_name, "group": groups[0], "channels": input_shape[1], "dtype": "f32"},
@@ -709,9 +1186,6 @@ def model_manifest(
         manifest.update(extra_manifest)
     if patch_overlap is None:
         manifest.setdefault("blend", "Overwrite")
-    # A patch combine of the app's extension is named by its classpath.
-    if manifest.get("blend") == "GaussianFloat16" or ":" in manifest.get("blend", ""):
-        manifest["konfai_edge_manifest"] = FLOAT16_BLEND_VERSION
     return manifest
 
 
@@ -733,6 +1207,8 @@ def export_to_onnx(
     patch_stride: list[float] | None = None,
     extra_manifest: dict[str, Any] | None = None,
     dynamic: bool = False,
+    padded: bool = True,
+    batch: bool = True,
 ) -> tuple[Path, dict[str, Any]]:
     """Export ``model`` to ``output_dir/model.onnx`` (+ ``manifest.json``).
 
@@ -746,7 +1222,7 @@ def export_to_onnx(
         A fixed-shape example patch ``[N, C, (Z), Y, X]``, or one per group the model reads, in the
         order its graph takes them; the ONNX is exported at these exact shapes (no dynamic axes). When a
         ModelPatch of the graph cuts it into several patches, an export whose head would see only the last
-        one is refused.
+        one is refused. Its values are not read: every check runs on smooth ones of its own.
     input_group:
         The group the first example holds, or one group per example. The manifest's ``input`` names the first;
         each later one is a ``reads`` entry, in graph order, unless ``extra_manifest`` states its own ``reads``.
@@ -766,17 +1242,22 @@ def export_to_onnx(
         ONNX opset, 18 or later (the dynamo exporter implements 18).
     dynamic:
         Leave every spatial axis free: the graph takes the whole case as one window, which the manifest's
-        ``patch.size`` of zeros says, or a smaller one of the network's :meth:`downsampling_factor` multiples, which
-        the returned manifest's ``free`` states. The graph is checked on inputs of another shape before it is kept.
-        Otherwise each spatial axis of the window is left free, each a multiple of the network's
-        :meth:`downsampling_factor`, where the graph takes them (checked on inputs of another shape): the
-        returned manifest's ``free`` states those multiples, absent where the graph keeps the window's size,
-        exported as it is otherwise. ``manifest.json`` does not hold it.
+        ``patch.size`` of zeros says, and is refused where it cannot. Otherwise the window's are left free where the
+        graph takes them. The returned manifest's ``free``, which ``manifest.json`` does not hold, states what they
+        are multiples of (the network's :meth:`downsampling_factor`), absent where the graph keeps the window's size.
+    padded:
+        Under ``dynamic``, a run pads the whole case to those multiples. False for one that reads it with no ``Patch``,
+        at the size it is of: the graph is then held to torch at every size.
+    batch:
+        A run batches windows, and hands the graph any number of them: a forward whose answer for a window hangs on
+        its batch is refused. A run of one window at a time (``batch_size: 1``) takes that forward too: its graph keeps
+        the batch at 1, as does, with a warning, that of a forward whose answers do not show it.
 
     Returns
     -------
     ``(onnx_path, manifest)``: the written ONNX path and the manifest dict (also written
-    to ``manifest.json``).
+    to ``manifest.json``), whose ``conditions`` say what the graph's sizes hang on: ``kept``, where the
+    window it keeps holds, and ``needed``, what it takes for granted of the sizes left free.
     """
     if placement not in get_args(Placement):
         raise PredictorError(f"placement '{placement}' is none of {', '.join(get_args(Placement))}.")
@@ -786,16 +1267,27 @@ def export_to_onnx(
     onnx_path = out_dir / "model.onnx"
 
     model.eval()
-    examples = example_input if isinstance(example_input, tuple) else (example_input,)
+    given = example_input if isinstance(example_input, tuple) else (example_input,)
+    # one window: a graph that fixes its batch takes a single one, and a free batch is traced on two copies
+    examples = tuple(_smooth((1, *x.shape[1:]), x.dtype, at).to(x.device) for at, x in enumerate(given))
     groups = [input_group] if isinstance(input_group, str) else list(input_group)
     if len(groups) != len(examples):
         raise PredictorError(
             f"{len(examples)} example inputs, {len(groups)} input group(s): give one group per example."
         )
-    heads = output_module or [select_inference_head(model, *examples)]
+    try:
+        heads = output_module or [select_inference_head(model, *examples)]
+        shapes = _head_shapes(model, examples, heads)
+    except KonfAIError:
+        raise
+    except Exception as error:
+        raise PredictorError(
+            f"The model fails on a window of {list(examples[0].shape[2:])} pixels, {examples[0].shape[1]} channel(s):"
+            f" {type(error).__name__}: {error}",
+            "Pass patch_size, the window the model reads.",
+        ) from error
     several = len(heads) > 1
-    output_shapes = []
-    for head, shape in zip(heads, _head_shapes(model, examples, heads), strict=True):
+    for head, shape in zip(heads, shapes, strict=True):
         # Each head is assembled on the input's windows, as konfai's OutputDataset assembles each output.
         if several and tuple(shape[2:]) != tuple(examples[0].shape[2:]):
             raise PredictorError(
@@ -803,41 +1295,67 @@ def export_to_onnx(
                 " one pass of the network assembles heads of the window's extent alone.",
                 "Export it apart, as its own output.",
             )
-        output_shapes.append(shape)
-    output_shape = output_shapes[0]
     out_dir.mkdir(parents=True, exist_ok=True)
     owned_destination(out_dir / "manifest.json")  # refused before the graph is written over the one beside it
 
     wrapper = _NamedHead(model, heads).eval()
     names = [input_name] + [f"{input_name}_{at}" for at in range(1, len(examples))]
     outputs = [f"{output_name}_{at}" for at in range(len(heads))] if several else [output_name]
-    dim = examples[0].dim() - 2
-    factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim  # a plain module never downsamples
-    multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
-    free: list[int] | None = None
-    if not dynamic:
+    padded = padded or not dynamic
+    multiples = _multiples(model if padded else None, examples[0].dim() - 2)
+    free: list[int] | None = multiples  # a graph of the whole case takes a smaller window too
+    kept: list[str] = []
+    write = functools.partial(
+        _write_onnx,
+        wrapper,
+        examples,
+        input_names=names,
+        output_names=outputs,
+        opset=opset,
+        multiples=multiples if padded else (),
+    )
+    sizes: list[dict[str, Any]] = [{"dynamic": dynamic}]
+    # a run pads a free axis to the multiple the graph names it by (``4*window2``): torch's own names state none
+    if not dynamic or any(multiple > 1 for multiple in multiples):
+        sizes.insert(0, {"dynamic": True, "named": True, "bounded": not dynamic})
+    attempts = [(axes, windows) for axes in sizes for windows in ([True] if batch else [True, False])]
+    while True:
+        axes, windows = attempts.pop(0)
         try:
-            _write_onnx(wrapper, examples, onnx_path, names, outputs, opset, True, multiples=multiples)
-            free = multiples
-        except Exception as error:  # a graph that fixes its window is exported at its size
-            _log.info(f"{onnx_path.name} keeps the window's size: {type(error).__name__}: {error}")
-    if free is None:
-        _write_onnx(wrapper, examples, onnx_path, names, outputs, opset, dynamic)
-        # a graph of the whole case takes a smaller window too, of the network's multiples
-        free = multiples if dynamic else None
+            _, needed = write(onnx_path, **axes, batch=windows)
+            break
+        except Exception as error:
+            told = _told(error)
+            if isinstance(error, _Alike):
+                _log.warning(f"{onnx_path.name} takes one window at a time: {told}")
+                if (axes, False) not in attempts:
+                    attempts.insert(0, (axes, False))
+            elif not attempts:
+                raise
+            elif axes is attempts[0][0]:
+                _log.info(f"{onnx_path.name} is tried otherwise: {told}")
+            elif dynamic:
+                _log.warning(f"{onnx_path.name} does not name the multiples {multiples} a run pads to: {told}")
+            else:  # a graph that fixes its window is exported at its size
+                free = None
+                kept = getattr(error, "conditions", [f"'{names[0]}' is of {list(examples[0].shape[2:])} pixels"])
+                level = logging.WARNING if isinstance(error, _Branched) else logging.INFO
+                _log.log(level, f"{onnx_path.name} keeps the window's size: {told}")
+    written = _require("onnx").load(str(onnx_path), load_external_data=False)
     manifest = model_manifest(
         onnx_path.name,
         [tuple(int(size) for size in example.shape) for example in examples],
         groups,
-        int(output_shape[1]),
+        int(shapes[0][1]),
         heads if several else heads[0],
-        opset=opset,
+        parameters=_holds_weights(model),
+        opset=next(held.version for held in written.opset_import if not held.domain),
         input_name=input_name,
         output_name=outputs[0],
         output_group=output_group,
         outputs=[
             {"name": name, "module": head, "group": output_group, "channels": int(shape[1]), "dtype": "f32"}
-            for name, head, shape in zip(outputs, heads, output_shapes, strict=True)
+            for name, head, shape in zip(outputs, heads, shapes, strict=True)
         ]
         if several
         else None,
@@ -846,7 +1364,7 @@ def export_to_onnx(
         pad_value=pad_value,
         placement=placement,
         patch_stride=patch_stride,
-        extra_manifest=extra_manifest,
+        extra_manifest=(extra_manifest or {}) | {"conditions": {"kept": kept, "needed": needed}},
         dynamic=dynamic,
     )
     owned_destination(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -917,6 +1435,7 @@ def export_prediction(
     in_channels: int | None = None,
     output_module: str | None = None,
     root: str = "Predictor",
+    data: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """The model ``prediction_file`` builds, holding ``checkpoint``'s weights (the ones it builds with for ``None``),
     as ``model.onnx`` + ``manifest.json`` in ``output_dir`` (:func:`export_to_onnx`). The window, its overlap,
@@ -925,13 +1444,22 @@ def export_prediction(
     ends on from ``outputs_dataset`` (the last floating-point output for none). ``patch_size``, ``in_channels`` and
     ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice; a patch
     of zeros, the whole case. A model naming sub-networks (``Model.graphs``) exports each as a graph of its own
-    instead, as its forward calls them on the dataset's first case, which KonfAI predicts here
+    instead, as its forward calls them on the dataset's cases, which KonfAI predicts here until each was called
     (:func:`export_graphs`), and the manifest's ``forward.graphs`` names them; the path returned is then the
-    manifest's. The caller's file is never written."""
+    manifest's, and the manifest returned lists under ``unnamed``, which ``manifest.json`` does not, the sub-networks
+    whose graph holds another part's weight, the checkpoint's own. ``data`` is the folder the relative
+    ``dataset_filenames`` are read from, KonfAI's own where the config leaves them out, the working one for ``None``.
+    The caller's file is never written."""
+    import os
+
+    from konfai.data.data_manager import DataPrediction
+    from konfai.data.patching import DatasetPatch
     from konfai.data.patching.blend import blend_overlap
     from konfai.network.network import ModelLoader
+    from konfai.network.network.model import graph_module
     from konfai.utils.config import _inline, _load_tree
     from konfai.utils.runtime import safe_torch_load
+    from konfai.utils.uri import is_uri
     from konfai.utils.utils import resolve_overlap
 
     config_path = Path(prediction_file).resolve()
@@ -943,8 +1471,9 @@ def export_prediction(
     model_section: dict[str, Any] = section["Model"] if isinstance(section.get("Model"), dict) else {}
     if not model_section.get("classpath"):
         raise ConfigError(f"'{config_path}' names no {root}.Model.classpath.")
-    dataset = section.get("Dataset") or {}
-    patch: dict[str, Any] = dataset["Patch"] if isinstance(dataset.get("Patch"), dict) else {}
+    dataset = section["Dataset"] = section.get("Dataset") or {}
+    given = _clean(dataset.get("Patch", {}))  # left out, it is KonfAI's own; None, the whole case
+    patch: dict[str, Any] = given if isinstance(given, dict) else {}
     groups = [
         group_src
         for group_src, src in (dataset.get("groups_src") or {}).items()
@@ -953,10 +1482,10 @@ def export_prediction(
         if isinstance(group, dict) and group.get("is_input", True)
     ] or ["Volume_0"]
 
-    declared = [int(side) for side in patch["patch_size"]] if isinstance(patch.get("patch_size"), list) else []
-    asked = list(patch_size or declared)
-    if not asked:
-        raise ConfigError(f"'{config_path}' states no Dataset.Patch.patch_size.", "Pass patch_size.")
+    default = inspect.signature(DatasetPatch).parameters["patch_size"].default
+    window = None if given is None else _clean(patch.get("patch_size", default))
+    declared = [int(side) for side in window or []]
+    asked = list(patch_size or declared)  # none: the model reads the case whole, sized below by its dimension
     whole = all(side <= 0 for side in asked)
     if not whole and any(side <= 0 for side in asked):
         raise ConfigError(
@@ -998,12 +1527,21 @@ def export_prediction(
         model.eval()
         if checkpoint is not None:
             model.load(safe_torch_load(checkpoint, "cpu"), init=False)
+        if not size:  # a patch_size of 0 on every axis of the model's
+            if not getattr(model, "dim", None):
+                raise ConfigError(
+                    f"'{config_path}' has its model read each case whole, and the model states no dimension.",
+                    "Pass patch_size.",
+                )
+            size, overlap = [0] * model.dim, [0] * model.dim
         channels = in_channels or _in_channels(model_section) or getattr(model, "in_channels", None)
         if not channels:
             raise ConfigError("The config and the model state no input channel count.", "Pass in_channels.")
-        traced = [64] * len(size) if whole else size
-        examples = tuple(torch.randn(1, count, *traced) for count in [channels] + [1] * (len(groups) - 1))
-        window: dict[str, Any] = {
+        # the whole case, padded to its network's multiples, two of them at least: a normalization takes no single pixel
+        multiples = _multiples(model, len(size))
+        traced = [max(2, math.ceil(64 / k)) * k for k in multiples] if whole else size
+        examples = tuple(torch.empty(1, count, *traced) for count in [channels] + [1] * (len(groups) - 1))
+        windows: dict[str, Any] = {
             "patch_overlap": overlap,
             "extend_slice": int(extend) if extend.lstrip("-").isdigit() else 0,
             "pad_value": pad_value,
@@ -1011,41 +1549,73 @@ def export_prediction(
             "patch_stride": stride,
             "dynamic": whole,
         }
+        padded = window is not None  # KonfAI pads a case where a Patch gives a size, of 0 or not
         graphs = list(_clean(model_section.get("graphs")) or [])
-        classes = _declared_classes(model_section["classpath"], section)
-        rank = len(declared) or len(asked)
-        if not graphs:
-            path, manifest = export_to_onnx(
-                model,
-                output_dir,
-                examples,
-                [output_module]
-                if output_module
-                else [_module_path(key) for key in section.get("outputs_dataset") or {}],
-                input_group=groups,
-                extra_manifest=classes,
-                **window,
-            )
-            if entered := _export_enters(section, manifest, Path(output_dir), rank):
-                manifest |= entered
-                written = {key: value for key, value in manifest.items() if key != "free"}  # free is the caller's
-                owned_destination(Path(output_dir) / "manifest.json").write_text(json.dumps(written, indent=2))
-            return path, manifest
-        head = output_module or next(iter(section.get("outputs_dataset") or {}), None)
-        if head is None:
-            raise ConfigError(f"'{config_path}' names no outputs_dataset.", "Pass output_module.")
-        case, calls = _graph_calls(tree, root, [checkpoint] if checkpoint else [], list(dict.fromkeys([*graphs, head])))
+        # the model's section as it was bound: read from the private copy, its defaults written in
+        bound = _load_tree(os.environ["KONFAI_config_file"])[root]["Model"]
+        classes: dict[str, Any] = _declared_classes(model_section["classpath"], section | {"Model": bound})
+        if getattr(model, "full_precision_outputs", False):  # else a run keeps its outputs in float16
+            classes["full_precision_outputs"] = True
+        rank = len(size)
         out_dir = Path(output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        path = owned_destination(out_dir / "manifest.json")  # refused before a graph is written beside it
-        files = export_graphs(model, {path: calls[path] for path in graphs}, out_dir, "model", case)
-        shapes = [tuple(example.shape) for example in examples]
-        channels_out = int(calls[head][0]["answered"][0][1])
-        manifest = model_manifest(None, shapes, groups, channels_out, head, extra_manifest=classes, **window)
-        manifest["forward"] = {"class": model_section["classpath"], "graphs": files}
-        manifest |= _export_enters(section, manifest, out_dir, rank)
-        path.write_text(json.dumps(manifest, indent=2))
-        return path, manifest
+        head = output_module or next(iter(section.get("outputs_dataset") or {}), None)
+        with staged_files(out_dir) as staging:
+            if not graphs:
+                path, manifest = export_to_onnx(
+                    model,
+                    staging,
+                    examples,
+                    [output_module]
+                    if output_module
+                    else [_module_path(key) for key in section.get("outputs_dataset") or {}],
+                    input_group=groups,
+                    extra_manifest=classes | {"parameters": _holds_weights(model, checkpoint is not None)},
+                    # a run of one window at a time needs no other batch (DataPrediction's 0: as many as fit)
+                    batch=dataset.get("batch_size", 0) != 1,
+                    padded=padded,
+                    **windows,
+                )
+                told = {"free": manifest.pop("free")} if "free" in manifest else {}
+            else:
+                if head is None:
+                    raise ConfigError(f"'{config_path}' names no outputs_dataset.", "Pass output_module.")
+                if data is not None:  # what KonfAI reads for a dataset left out is relative too
+                    named = (
+                        dataset.get("dataset_filenames")
+                        or inspect.signature(DataPrediction).parameters["dataset_filenames"].default
+                    )
+                    dataset["dataset_filenames"] = [
+                        name if is_uri(name) else str(Path(data) / name.removeprefix("default|")) for name in named
+                    ]
+                loaded, wanted = checkpoint is not None, list(dict.fromkeys([*graphs, head]))
+                alone = {path: graph_module(model, path) for path in graphs}
+                cases, calls = _graph_calls(tree, root, [checkpoint] if checkpoint else [], wanted, alone)
+                path = staging / "manifest.json"
+                files, unnamed, conditions = export_graphs(
+                    model, {path: calls[path] for path in graphs}, staging, "model", cases, whole=whole
+                )
+                shapes = [tuple(example.shape) for example in examples]
+                channels_out = int(calls[head][0]["answered"][0][1])
+                held = _holds_weights(model, loaded)
+                manifest = model_manifest(
+                    None, shapes, groups, channels_out, head, parameters=held, extra_manifest=classes, **windows
+                )
+                manifest["forward"] = {
+                    "class": model_section["classpath"],
+                    "graphs": files,
+                    "parameters": {path: _holds_weights(module, loaded) for path, module in alone.items()},
+                    "conditions": conditions,
+                }
+                if (
+                    whole and padded and max(multiples) > 1
+                ):  # what a run pads a case to, which no sub-network's graph names
+                    manifest["forward"]["multiples"] = multiples
+                if any(getattr(module, "reads_on_host", False) for module in model.modules()):
+                    manifest["forward"]["reads_on_host"] = True
+                told = {"unnamed": unnamed} if unnamed else {}
+            manifest |= _export_enters(section, manifest, staging, rank)
+            (staging / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        return out_dir / path.name, manifest | told
 
 
 #: The dtypes a patch an app's ``Fold`` enters may hold: KonfAI Edge holds a patch in float32, which keeps their values.
@@ -1100,7 +1670,7 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
                 continue
             fold = cls(**params)
             name = f"model.{classpath.replace(':', '.')}.enter"
-            example = torch.rand(1, bound[1], *[8] * rank)
+            example = _smooth([1, bound[1], *[8] * rank], torch.float32)
             with torch.no_grad():
                 out = fold.enter(example[0].clone())
             if out.dtype not in _EXACT_IN_FLOAT32:
@@ -1109,7 +1679,7 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
                     " KonfAI Edge holds a patch in float32, which would round it.",
                     "Enter the patches as float32, or as integers of 16 bits or less.",
                 )
-            _write_onnx(
+            _, needed = _write_onnx(
                 _Entered(fold).eval(), (example,), out_dir / f"{name}.onnx", ["input"], ["output"], dynamic=True
             )
             entered[classpath] = {
@@ -1117,6 +1687,7 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
                 "channels": int(out.shape[0]),
                 "dtype": str(out.dtype).removeprefix("torch."),
                 "per_model": bool(cls.per_model),
+                "conditions": {"kept": [], "needed": needed},
             }
     return {"patch_combine": entered} if entered else {}
 
@@ -1126,13 +1697,21 @@ def _declared_classes(classpath: str, section: dict[str, Any]) -> dict[str, dict
     ``defaults`` the arguments it declares a default for, under ``schemas`` the schema of the block it binds (types,
     defaults, hints), both keyed by classpath. The model's class (a YAML model, built by no class of its own, has
     none) and each stage of a transform chain named by a classpath (``model:Crop``): KonfAI's own stages are typed by
-    the schema of the config itself."""
+    the schema of the config itself. Under ``arguments``, what ``section`` hands the model, its training parameters and
+    criteria aside: the exported graph holds them, whatever a later run asks."""
     from konfai.config_schema import class_schema, declared_defaults
     from konfai.network.network import ModelLoader
     from konfai.utils.utils import get_module, module_attribute
 
+    loader = ModelLoader(classpath)
+    training = inspect.signature(loader.get_model).parameters["konfai_without"].default
+    arguments = {
+        name: _clean(value)
+        for name, value in (section["Model"].get(loader.block_name()) or {}).items()
+        if name not in {*training, "outputs_criterions"}
+    }
     classes: dict[str, type] = {}
-    if not ModelLoader(classpath)._yaml_path():
+    if not loader._yaml_path():
         # the class the classpath names, not the wrapper a module that is no Network gets
         classes[classpath] = module_attribute(*get_module(classpath, "konfai.models.python"))
     for name in _chain_classpaths(section):
@@ -1140,6 +1719,8 @@ def _declared_classes(classpath: str, section: dict[str, Any]) -> dict[str, dict
     return {
         "defaults": {name: declared_defaults(cls) for name, cls in classes.items()},
         "schemas": {name: class_schema(cls) for name, cls in classes.items()},
+        # JSON holds no infinity and no NaN: spelled, as Edge spells them
+        "arguments": json.loads(json.dumps(arguments), parse_constant=lambda name: repr(float(name))),
     }
 
 
@@ -1166,12 +1747,12 @@ def _chain_classpaths(node: Any) -> list[str]:
 
 
 def _graph_calls(
-    tree: dict[str, Any], root: str, checkpoints: list[str | Path], paths: list[str]
+    tree: dict[str, Any], root: str, checkpoints: list[str | Path], paths: list[str], alone: dict[str, torch.nn.Module]
 ) -> tuple[str, dict[str, list[dict[str, Any]]]]:
-    """The first case of ``tree``'s dataset and what the model's forward calls each module of ``paths`` with on it
-    (:func:`captured_calls`): KonfAI predicts the case once, in this process, on the CPU, its outputs held in memory,
-    so the run leaves no file."""
-    import copy
+    """The cases of ``tree``'s dataset KonfAI predicts, named for a refusal, and what the model's forward calls each
+    module of ``paths`` with on them (:func:`captured_calls`, which holds each to ``alone``): one case after the other,
+    until each module was called (a branch of the forward a case takes alone), each once, in this process, on the CPU,
+    its outputs held in memory, so the run leaves no file."""
     import uuid
 
     from konfai.api import _workflow_scope
@@ -1193,22 +1774,33 @@ def _graph_calls(
                     f" fewer than 2 prompts in '{group}': the axis of the prompts would be fixed in their graphs.",
                     "Export on a dataset whose first case holds at least 2 prompts.",
                 )
-        tree = copy.deepcopy(tree)
-        predictor = tree[root]
-        predictor["Dataset"] |= {"subset": [case], "num_workers": 0}
-        predictor["torch_compile"] = False  # the hooks run eagerly
-        for index, loaders in enumerate((predictor.get("outputs_dataset") or {}).values()):
-            for kind in list(loaders or {}):
-                store = f"konfai-export-{uuid.uuid4().hex}/output_{index}"
-                loaders[kind] = {**(loaders[kind] or {}), "dataset_filename": f"{store}:memory"}
-        workflow = build_predict(models=checkpoints, prediction_file=tree, predictions_dir=scratch)
-        try:
-            with captured_calls(workflow.model, paths) as calls:
-                execute_distributed_object(workflow, gpu=[], cpu=1, overwrite=True, quiet=True)
-        finally:
-            for output in workflow.outputs_dataset.values():
-                drop(output.filename)
-    return case, calls
+        calls: dict[str, list[dict[str, Any]]] = {path: [] for path in paths}
+        walked: list[str] = []
+        for case in listed.dataset.case_names:
+            if walked and all(calls.values()):
+                break
+            walked.append(case)
+            run = copy.deepcopy(tree)
+            predictor = run[root]
+            predictor["Dataset"] |= {"subset": [case], "num_workers": 0}
+            predictor["torch_compile"] = False  # the hooks run eagerly
+            for index, loaders in enumerate((predictor.get("outputs_dataset") or {}).values()):
+                for kind in list(loaders or {}):
+                    store = f"konfai-export-{uuid.uuid4().hex}/output_{index}"
+                    loaders[kind] = {**(loaders[kind] or {}), "dataset_filename": f"{store}:memory"}
+            workflow = build_predict(models=checkpoints, prediction_file=run, predictions_dir=scratch)
+            try:
+                with captured_calls(workflow.model, paths, alone) as seen:
+                    execute_distributed_object(workflow, gpu=[], cpu=1, overwrite=True, quiet=True)
+            finally:
+                for output in workflow.outputs_dataset.values():
+                    drop(output.filename)
+            for path, made in seen.items():
+                for call in made:  # one example of each form over the cases, as over one case's calls
+                    if any(kept["form"] == call["form"] for kept in calls[path] if "tensors" in kept):
+                        call.pop("tensors", None)
+                calls[path] += made
+    return ", ".join(walked), calls
 
 
 def _neighbours(x: torch.Tensor, extend: int) -> torch.Tensor:
@@ -1249,10 +1841,10 @@ def export_layers(
     ones it reads alone. :func:`export_to_onnx` gives KonfAI Edge heads of the window's extent.
 
     The graph takes ``x`` ``[1, C, *spatial]``, its spatial axes free in the network's :meth:`downsampling_factor`
-    multiples; it is checked on other sizes as :func:`export_to_onnx` checks a graph, each output held to torch by its
-    relative distance. With ``extend_slice`` (``0`` included), ``model`` is a 2-D network reading a slice and that many
-    neighbouring slices as more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every
-    slice (:class:`_Slices`). Returns the multiple each spatial axis of ``x`` takes."""
+    multiples, larger than the example's too: a network whose forward branches on them is refused. With
+    ``extend_slice`` (``0`` included), ``model`` is a 2-D network reading a slice and that many neighbouring slices as
+    more channels: the graph takes ``x`` ``[1, C, D, H, W]``, the case, and runs it on every slice (:class:`_Slices`).
+    Returns the multiple each spatial axis of ``x`` takes."""
     if example.dtype != torch.float32:
         raise PredictorError(
             f"export_layers takes a float32 example, not {example.dtype}: the graph holds x in float32.",
@@ -1265,12 +1857,10 @@ def export_layers(
         _refuse_one_patch_of_several(model, outputs, layer)
     head: torch.nn.Module = _NamedHead(model, layers)
     graph = (head if extend_slice is None else _Slices(head, extend_slice)).eval()
-    dim = example.dim() - 2
-    factor = getattr(model, "downsampling_factor", lambda: None)() or [1] * dim
-    multiples = [1] * (dim - len(factor)) + [int(k) for k in factor][-dim:]
+    multiples = _multiples(model, example.dim() - 2)
     path = Path(onnx_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _write_onnx(graph, (example,), path, ["x"], layers, opset, True, multiples=multiples, relative=True)
+    _write_onnx(graph, (example,), path, ["x"], layers, opset, True, multiples=multiples)
     return multiples
 
 
@@ -1367,10 +1957,15 @@ def receptive_fields(
         for dim, extent in zip(source.type.tensor_type.shape.dim, shape, strict=True):
             dim.dim_value = extent
     inferred = onnx.shape_inference.infer_shapes(sized, data_prop=True)
-    named = {d.dim_param for d in source.type.tensor_type.shape.dim} - {""}
+    entry = next(v for v in graph.input if v.name == x)
 
-    def known(d: Any) -> int | str | None:  # a number, or a name of x's: not one inference makes up (unk__0)
-        return d.dim_value if d.HasField("dim_value") else d.dim_param if d.dim_param in named else None
+    def names(d: Any) -> set[str]:  # window2, of 4*window2 + 2
+        return set(re.findall(r"[^\W\d]\w*", d.dim_param))
+
+    named = set().union(*map(names, entry.type.tensor_type.shape.dim))
+
+    def known(d: Any) -> int | str | None:  # a number, or what x's names make: not a name inference makes up (unk__0)
+        return d.dim_value if d.HasField("dim_value") else d.dim_param if names(d) and names(d) <= named else None
 
     shapes = {
         v.name: [known(d) for d in v.type.tensor_type.shape.dim]
@@ -1415,7 +2010,10 @@ def receptive_fields(
             for node in graph.node
             if node.op_type in _BROADCASTING
             for name in node.input
-            if name and name not in dims and name not in read_as_shape and None in shapes.get(name, [None])
+            if name
+            and name not in dims
+            and name not in read_as_shape
+            and not all(isinstance(extent, int) for extent in shapes.get(name, [None]))
         }
         if computed or doubtful:
             full = model if isinstance(model, onnx.ModelProto) else onnx.load(str(model))
@@ -1618,11 +2216,15 @@ def _reached(
     if op == "Gather":
         axis = attrs.get("axis", 0) % len(x)
         indices = value(node.input[1])
-        return (
-            _WHOLE
-            if indices is None or x[axis] is not None
-            else [*x[:axis], *[None] * np.ndim(indices), *x[axis + 1 :]]
-        )
+        if indices is None or not np.size(indices):
+            return _WHOLE
+        if (reach := x[axis]) is None:
+            return [*x[:axis], *[None] * np.ndim(indices), *x[axis + 1 :]]
+        last, left = np.max(indices), int(np.argmin(indices))  # a reflecting pad's (_pad), the axis whole past its left
+        reflected = last - np.abs(last - np.abs(np.arange(np.size(indices)) - left))
+        if np.size(indices) <= left + last or not np.array_equal(indices, reflected):
+            return _WHOLE
+        return [*x[:axis], reach.window(1, 1, left, 1), *x[axis + 1 :]]
     if op == "OneHot":
         axis = attrs.get("axis", -1) % (len(x) + 1)
         return [*x[:axis], None, *x[axis:]]
@@ -1696,24 +2298,36 @@ def _resized(x: list[Any], attrs: dict[str, Any], scales: list[float] | None) ->
 
 
 @contextmanager
-def captured_calls(model: torch.nn.Module, paths: list[str]) -> Iterator[dict[str, list[dict[str, Any]]]]:
+def captured_calls(
+    model: torch.nn.Module, paths: list[str], alone: dict[str, torch.nn.Module] | None = None
+) -> Iterator[dict[str, list[dict[str, Any]]]]:
     """The calls of each sub-network ``paths`` names (``Model.graphs``) while the block runs, in order. Each is its
     arguments ``(args, kwargs)`` flattened: ``names``, each leaf by its place (``0``, ``image_embeddings``,
     ``points.0``), ``form``, a tensor's shape or the value of any other leaf, its tensors' ``dtypes`` and the
     ``spec`` that rebuilds its containers; a call of a form no call before had keeps its ``tensors`` on the host, the
     first the names of the tensors it answered (``outputs``: ``output``, ``output.0``), whose shapes each call keeps
-    (``answered``). The hooks sit on ``model``'s modules, and on a copy of it made in the block."""
-    from torch.utils._pytree import tree_flatten_with_path, tree_leaves
+    (``answered``). ``alone``: sub-networks as they are exported, of another copy of the model, a fresh copy of which
+    must answer every call as the one called does: what the forward, or a call before, left on it no graph holds. The
+    hooks sit on ``model``'s modules, and on a copy of it made in the block."""
+    from torch.utils._pytree import tree_flatten_with_path, tree_leaves, tree_map_only
 
     from konfai.network.network.model import graph_module
+
+    copied = functools.partial(tree_map_only, torch.Tensor, lambda x: x.detach().clone())
 
     def named(keys: tuple[Any, ...]) -> str:
         return ".".join(str(getattr(key, "key", getattr(key, "idx", key))) for key in keys)
 
+    def tensors_of(answer: Any) -> list[torch.Tensor]:
+        return [leaf for leaf in tree_leaves(answer) if isinstance(leaf, torch.Tensor)]
+
     calls: dict[str, list[dict[str, Any]]] = {path: [] for path in paths}
+    handed: list[Any] = []  # what each call under way was, which a sub-network may write over
+    alone = copy.deepcopy(alone or {})  # before the hooks, which a copy would carry
 
     def hook(path: str) -> Callable[..., None]:
-        def record(_module: torch.nn.Module, args: tuple, kwargs: dict, output: Any) -> None:
+        def record(_module: torch.nn.Module, _args: tuple, _kwargs: dict, output: Any) -> None:
+            args, kwargs = handed.pop()
             flat, spec = tree_flatten_with_path((args, kwargs))
             tensors = [leaf for _, leaf in flat if isinstance(leaf, torch.Tensor)]
             call = {
@@ -1721,12 +2335,25 @@ def captured_calls(model: torch.nn.Module, paths: list[str]) -> Iterator[dict[st
                 "form": [tuple(leaf.shape) if isinstance(leaf, torch.Tensor) else leaf for _, leaf in flat],
                 "dtypes": [leaf.dtype for leaf in tensors],
                 "spec": spec,
-                "answered": [tuple(leaf.shape) for leaf in tree_leaves(output) if isinstance(leaf, torch.Tensor)],
+                "answered": [tuple(leaf.shape) for leaf in tensors_of(output)],
             }
+            try:
+                again, options = copied((args, kwargs))
+                own = copy.deepcopy(alone[path])(*again, **options) if path in alone else output
+                told = _differ(_heads(tensors_of(output)), _heads(tensors_of(own)))
+            except Exception as error:
+                told = f"it fails, {type(error).__name__}: {error}"
+            if told:
+                raise PredictorError(
+                    f"The model's forward sets something on '{path}' before it calls it, or '{path}' draws at random:"
+                    f" alone, as its graph holds it, it answers a call otherwise ({told}).",
+                    "Hand the sub-network as an input what the forward sets on it, or draws.",
+                )
             # one example of each form: the graph is traced on one whose free axes are not of size 1
             # ponytail: one copy per form, as many as the case's prompts; keep the forms' sizes alone if that weighs
             if all(kept["form"] != call["form"] for kept in calls[path] if "tensors" in kept):
-                call["tensors"] = [leaf.detach().cpu() for leaf in tensors]
+                call["tensors"] = [leaf.cpu() for leaf in tensors]
+                call["gave"] = [leaf.detach().cpu().clone() for leaf in tensors_of(output)]
             if not calls[path]:
                 call["outputs"] = [
                     f"output.{named(keys)}" if keys else "output"
@@ -1737,7 +2364,10 @@ def captured_calls(model: torch.nn.Module, paths: list[str]) -> Iterator[dict[st
 
         return record
 
-    handles = [graph_module(model, path).register_forward_hook(hook(path), with_kwargs=True) for path in paths]
+    handles = []
+    for path, module in ((path, graph_module(model, path)) for path in paths):
+        handles.append(module.register_forward_pre_hook(lambda _, *call: handed.append(copied(call)), with_kwargs=True))
+        handles.append(module.register_forward_hook(hook(path), with_kwargs=True))
     try:
         yield calls
     finally:
@@ -1767,49 +2397,47 @@ def export_graphs(
     calls: dict[str, list[dict[str, Any]]],
     out_dir: Path,
     stem: str,
-    case: str,
+    cases: str,
     opset: int = 18,
-) -> dict[str, str]:
-    """Each sub-network of ``model`` the forward called on ``case`` (``calls``, :func:`captured_calls`) as a graph of
-    its own, ``<stem>.<path>.onnx`` in ``out_dir`` with the ``:`` of the path written ``.``, which no module's name
+    whole: bool = False,
+) -> tuple[dict[str, str], list[str], dict[str, dict[str, list[str]]]]:
+    """Each sub-network of ``model`` the forward called on ``cases`` (``calls``, :func:`captured_calls`) as a graph
+    of its own, ``<stem>.<path>.onnx`` in ``out_dir`` with the ``:`` of the path written ``.``, which no module's name
     holds. The calls must agree on all but their tensors' sizes (names, containers, dtypes, other values). An axis
-    the calls handed sizes apart is left free, which the trace must keep: it is traced on the first call of size
-    other than 1 on each such axis (torch before 2.8 fixes an axis its example holds at 1), and a graph that fixes
-    one anyway is refused. The others are as traced. Returns each path's graph by its file's stem, the manifest's
-    name for it (``forward.graphs``)."""
+    the calls handed sizes apart is left free, and a graph that fixes one is refused: it is traced on the first call of
+    size other than 1 on each such axis (torch before 2.8 fixes an axis its example holds at 1). The batch and the
+    spatial axes of an image's tensor (``[N, C, ...]``) are left free where the graph holds on them
+    (:func:`_check_free_sizes`), and as traced otherwise, the sizes the graph's inputs state. A graph that answers
+    otherwise than torch with those axes kept too is refused. ``whole``: the forward reads each case whole, so an image
+    whose graph takes one size alone is a warning. Returns each path's graph by its file's stem, the manifest's name for
+    it (``forward.graphs``), the paths whose graph holds a weight or a buffer of ``model`` that is none of the
+    sub-network's own (a constant, which no other checkpoint sets), and the ``conditions`` of each, by path, as
+    :func:`export_to_onnx` tells them."""
     from konfai.network.network.model import graph_module
 
-    def same_form(first: list[Any], other: list[Any]) -> bool:
-        """A tensor of the same rank where ``first`` has one, the same value anywhere else."""
-        return all(
-            len(a) == len(b) if isinstance(a, tuple) and isinstance(b, tuple) else a == b
-            for a, b in zip(first, other, strict=True)
-        )
+    def but_sizes(call: dict[str, Any]) -> list[Any]:
+        """All of ``call`` but its tensors' sizes, each by its rank."""
+        ranks = [(len(value),) if isinstance(value, tuple) else value for value in call["form"]]
+        return [call["names"], call["spec"], call["dtypes"], ranks]
 
     graphs: dict[str, str] = {}
-    # Every graph exported and checked before one replaces what out_dir held: a refused one leaves the bundle whole
-    staging = Path(tempfile.mkdtemp(prefix=f".{stem}.", suffix=".partial", dir=out_dir))
-    try:
+    unnamed: list[str] = []
+    conditions: dict[str, dict[str, list[str]]] = {}
+    weights = {held.data_ptr() for held in _saved(model).values() if held.numel()}
+    with staged_files(out_dir) as staging:
         for path, seen in calls.items():
             if not seen:
                 raise ConfigError(
-                    f"Model.graphs names '{path}', which the model's forward never calls on case '{case}'.",
+                    f"Model.graphs names '{path}', which the model's forward calls on none of the cases KonfAI predicted"
+                    f" ({cases}).",
                     "Name in Model.graphs the sub-networks the forward calls.",
                 )
             first = seen[0]
-            if odd := next(
-                (
-                    call
-                    for call in seen
-                    if any(call[key] != first[key] for key in ("names", "spec", "dtypes"))
-                    or not same_form(first["form"], call["form"])
-                ),
-                None,
-            ):
+            if odd := next((call for call in seen if but_sizes(call) != but_sizes(first)), None):
                 raise ConfigError(
-                    f"The model's forward calls '{path}' on case '{case}' with arguments of two forms ({', '.join(first['names'])}"
-                    f" then {', '.join(odd['names'])}, or other containers, dtypes or values than tensors), and one graph"
-                    " takes one form.",
+                    f"The model's forward calls '{path}' on the cases KonfAI predicted ({cases}) with arguments of two"
+                    f" forms ({', '.join(first['names'])} then {', '.join(odd['names'])}, or other containers, dtypes or"
+                    " values than tensors), and one graph takes one form.",
                     "Call each sub-network Model.graphs names with the same arguments, tensors whose sizes alone change.",
                 )
             at = [index for index, value in enumerate(first["form"]) if isinstance(value, tuple)]
@@ -1833,26 +2461,68 @@ def export_graphs(
                 first,
             )
             name = f"{stem}.{path.replace(':', '.')}"
-            _write_onnx(
+            args = (
                 _Called(graph_module(model, path), example).eval(),
                 tuple(example["tensors"]),
                 staging / f"{name}.onnx",
                 [first["names"][index] for index in at],
                 first["outputs"],
                 opset,
-                axes=free,
             )
+            # The spatial axes of an image's tensor ([N, C, ...]) left free too, and its batch, where the trace takes
+            # them and they hold on other sizes; an axis it fixes stays as traced, its size the graph's input states.
+            # Any other value the call hands beside its tensors (the size to resample to, a branch on it) is a
+            # constant of the graph, which may hang on the image's size: they stay as called.
+            counted = any(
+                value is not None and not isinstance(value, (tuple, str, torch.dtype, torch.device))
+                for value in first["form"]
+            )
+            loose = [
+                dict.fromkeys(() if counted else range(2, len(first["form"][index])), torch.export.Dim.AUTO) | axes
+                for index, axes in zip(at, free, strict=True)
+            ]
+            attempts = [(axes, batch) for axes in [loose, free][loose == free :] for batch in (True, False)]
+            kept: list[str] = []
+            error: Exception | None = None
+            while True:
+                axes, batch = attempts.pop(0)
+                try:
+                    constants, needed = _write_onnx(*args, axes=axes, batch=batch, called=axes == free)
+                    stated = _check_calls(seen, args[2], args[3])
+                    break
+                except Exception as failed:
+                    # What keeps an image's size, and not the batch.
+                    if not batch or (isinstance(failed, _Branched) and any(axis for _, axis in failed.axes)):
+                        error = error or failed
+                    level = logging.WARNING if isinstance(failed, _Alike) else logging.INFO
+                    if isinstance(failed, _Branched):
+                        # What a branch hangs on keeps the call's size, but for an axis its calls handed sizes apart.
+                        hung = failed.axes - {(i, axis) for i, by in enumerate(free) for axis in by}
+                        fixed = [{a: kind for a, kind in by.items() if (i, a) not in hung} for i, by in enumerate(axes)]
+                        fewer = (fixed, batch and all(axis for _, axis in failed.axes))
+                        attempts = [fewer, *attempts] if fewer != (axes, batch) else []
+                        kept += failed.conditions
+                        level = logging.WARNING if any(len(first["form"][at[i]]) > 3 for i, _ in hung) else logging.INFO
+                    if not attempts:
+                        raise
+                    _log.log(level, f"{name} keeps axes as called: {_told(failed)}")
+            conditions[path] = {"kept": list(dict.fromkeys(kept)), "needed": needed}
+            # an image, [N, C, H, W] or more: the last axis of a list of points is no size of the case's
+            if whole and (
+                images := [shape for shape in stated if len(shape) > 3 and any(isinstance(n, int) for n in shape[2:])]
+            ):
+                reason = _told(error) if error else "It is handed a number or a flag, which may hang on that size."
+                _log.warning(
+                    f"{name}.onnx takes an image of {' and '.join(' x '.join(str(n) if isinstance(n, int) else 'any' for n in shape[2:]) for shape in images)}"
+                    f" alone: a case the forward hands it at another size will be refused. {reason}"
+                )
             graphs[path] = name
+            if weights.intersection(constant.data_ptr() for constant in constants):
+                unnamed.append(path)
         names = list(graphs.values())
         if len({name.lower() for name in names}) < len(names):  # one file where a file system tells no case apart
             raise ConfigError(
                 f"Two of the graphs Model.graphs names differ only in case: {', '.join(names)}.",
                 "Name each sub-network so that its path differs from the others' in more than case.",
             )
-        # every destination checked before the first is replaced: a refusal leaves the bundle as it was
-        targets = [owned_destination(out_dir / f"{name}.onnx") for name in names]
-        for name, target in zip(names, targets, strict=True):
-            (staging / f"{name}.onnx").replace(target)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
-    return graphs
+    return graphs, unnamed, conditions

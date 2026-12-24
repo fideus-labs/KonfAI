@@ -141,7 +141,7 @@ test("a live change reads as sent until the trainer answers it, then as what it 
 test("the cases lead with the worst, and a menu on a case, a run or a file acts on it", async ({ page }) => {
   await studioRoutes(page);
   await page.route("**/api/evaluations?**", (route) => route.fulfill({ json: { runs: [{ run: "trial-a", split: "TRAIN",
-    metrics: [{ name: "Dice", direction: "max", mean: 0.6 }], cases: 2, case_metrics: ["Dice"],
+    metrics: [{ name: "Dice", direction: "max", mean: 0.6, "50pc": 0.7 }], cases: 2, case_metrics: ["Dice"],
     case_rows: [{ case: "good", values: { Dice: 0.9 } }, { case: "bad", values: { Dice: 0.3 } }] }] } }));
   const runs = [finishedRun("trial-a", "evaluation"), finishedRun("trial-a", "train")];
   await mount(page, "PanelProbe", { stream: idleStream(runs) });
@@ -157,6 +157,8 @@ test("the cases lead with the worst, and a menu on a case, a run or a file acts 
 
   await tab.click();
   await page.locator(".run-tab", { hasText: "evaluation" }).click();
+  await expect(page.getByRole("columnheader", { name: "median" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "0.7000" })).toBeVisible();
   await page.getByText(/Per case/).click();
   await expect(page.locator(".evcase-wrap summary")).toContainText("worst first");
   await expect(page.locator(".evcase")).toHaveText(["bad", "good"]);

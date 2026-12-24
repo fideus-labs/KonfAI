@@ -29,7 +29,6 @@ from konfai.utils.dataset import Attribute
 pytest.importorskip("itk")
 
 from impact_reg_konfai.models import convexadam
-from impact_reg_konfai.models.intensity import EngineRegistration
 
 
 def _net(tmp_path: Path, models: dict | None = None, **kwargs) -> convexadam.RegistrationNet:
@@ -98,14 +97,13 @@ def test_each_model_configuration_carries_its_voxel_size_and_feature_normalizati
 def test_a_configuration_loads_with_or_without_the_setting_that_does_nothing(
     tmp_path: Path, monkeypatch, settings: str
 ) -> None:
-    # overlap never had an effect (the model runs on the whole fixed image), so the presets may drop it; a preset
-    # that still sets it must keep loading.
+    # overlap never had an effect (the model runs on the whole fixed image), so the presets may drop it; a config
+    # that still sets it (fidopt-registration's ConvexAdam_MIND) must keep loading.
     model = tmp_path / "model.pt"
     model.write_bytes(b"jit")
     config = tmp_path / "Prediction.yml"
     config.write_text(
-        "Predictor:\n  Model:\n    RegistrationNet:\n      models:\n        '0':\n"
-        f"          ref: {model}\n" + settings.replace("        voxel", "          voxel"),
+        f"Predictor:\n  Model:\n    RegistrationNet:\n      models:\n        '0':\n          ref: {model}\n{settings}",
         encoding="utf-8",
     )
     monkeypatch.setenv("KONFAI_config_file", str(config))
@@ -138,28 +136,33 @@ def test_a_configuration_of_the_former_affine_pre_alignment_is_refused_by_name(t
     assert config.read_bytes() == before
 
 
-def test_a_tile_the_fixed_mask_does_not_reach_gets_a_zero_field_through_the_graph() -> None:
+def test_a_tile_the_fixed_mask_does_not_reach_gets_a_zero_field_through_the_graph(tmp_path: Path, monkeypatch) -> None:
     # The graph module dropped the masks, so the engine's empty-mask shortcut never ran from a prediction and a
-    # tiled run fitted every tile of background. The engine is unconfigured: any step past the shortcut raises.
-    engine = convexadam.ConvexAdamEngine.__new__(convexadam.ConvexAdamEngine)
-    engine._linear, engine._deformable_masked = False, True
+    # tiled run fitted every tile of background.
+    class Registered(Exception):
+        """The engine went past its masks, to its first step on the pair."""
+
+    def registered() -> None:
+        raise Registered
+
     geometry = Attribute()
     geometry["Origin"] = np.array([3.0, -1.0, 7.0])
     geometry["Spacing"] = np.array([0.5, 0.5, 2.0])
     geometry["Direction"] = np.eye(3).flatten()
     image = torch.rand(1, 1, 4, 5, 6)
 
-    field = EngineRegistration(engine, fuse_texpr=False)(
-        image, image, torch.zeros_like(image), torch.ones_like(image), attributes=[[geometry] for _ in range(4)]
-    )
-
-    assert field.shape == (1, 3, 4, 5, 6) and not field.any()
-    # deformable_masked off with no affine stage: nothing reads the mask, so the whole image registers.
-    engine._deformable_masked = False
-    with pytest.raises(AttributeError):
-        EngineRegistration(engine, fuse_texpr=False)(
+    def field(**net) -> torch.Tensor:
+        registration = _net(tmp_path, **net)["Registration"]
+        monkeypatch.setattr(registration._engine, "check_gradients", registered)
+        return registration(
             image, image, torch.zeros_like(image), torch.ones_like(image), attributes=[[geometry] for _ in range(4)]
         )
+
+    empty = field()
+    assert empty.shape == (1, 3, 4, 5, 6) and not empty.any()
+    # deformable_masked off: nothing reads the mask, so the whole image registers.
+    with pytest.raises(Registered):
+        field(deformable_masked=False)
 
 
 def _stages(tmp_path: Path, monkeypatch, masks: tuple = (None, None), **net) -> tuple["_Filter", "_Filter"]:

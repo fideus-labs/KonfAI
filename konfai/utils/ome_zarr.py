@@ -16,12 +16,12 @@
 
 """OME-Zarr (OME-NGFF) read/write backend for KonfAI, built on ``ngff-zarr``.
 
-``ngff-zarr`` owns all OME-NGFF metadata parsing, multiscale handling and (de)serialisation. This
+``ngff-zarr`` owns all OME-NGFF metadata parsing, multiscale handling and (de)serialization. This
 module maps between KonfAI's channel-first ``C[Z]YX`` arrays / ``(x, y, z)`` geometry and
 ngff-zarr's RFC-5 coordinate transformations. Geometry is stored in the standard metadata;
 non-geometric ``Attribute`` records round-trip through a ``konfai`` root attribute.
 
-Reads are lazy: the array is a chunked store, so slicing only materialises the requested patch.
+Reads are lazy: the array is a chunked store, so slicing only materializes the requested patch.
 
 Optional dependencies: ``zarr`` + ``ngff-zarr`` (``pip install konfai[omezarr]``).
 """
@@ -56,9 +56,9 @@ if TYPE_CHECKING:
 _KONFAI_ATTR_KEY = "konfai"
 _SPATIAL = ("z", "y", "x")
 
-#: Millimetres in one of each NGFF length unit. KonfAI's geometry is ITK's -- a Spacing and an Origin
+#: Millimeters in one of each NGFF length unit. KonfAI's geometry is ITK's -- a Spacing and an Origin
 #: are plain numbers, and every consumer down the line (SimpleITK, the NIfTI writer, a registration's
-#: world frame) reads them as MILLIMETRES. A store states its unit instead, so the two only agree if
+#: world frame) reads them as MILLIMETERS. A store states its unit instead, so the two only agree if
 #: the numbers are converted on the way in and back on the way out.
 MILLIMETRES_PER_UNIT: dict[str, float] = {
     "angstrom": 1e-7,
@@ -82,7 +82,7 @@ NO_UNIT = "-"
 
 
 def millimetres_per_unit(unit: str | None) -> float | None:
-    """Millimetres in one ``unit``; ``None`` for no unit, or one that is not a length.
+    """Millimeters in one ``unit``; ``None`` for no unit, or one that is not a length.
 
     ``None`` means "do not convert": a store that declares nothing (NGFF makes the unit optional) or
     declares something outside the table is taken at its numbers, which is what KonfAI did before
@@ -96,7 +96,7 @@ def millimetres_per_unit(unit: str | None) -> float | None:
 def _axis_units(image: Any) -> dict[str, str]:
     """The store's declared unit per axis, spelled as the store spells it; axes without one are out.
 
-    Only the axis name is normalised. The unit is carried through untouched so that a store read and
+    Only the axis name is normalized. The unit is carried through untouched so that a store read and
     written again declares what it declared: the conversion lookup folds case on its own.
     """
     declared = getattr(image, "axes_units", None) or {}
@@ -112,7 +112,7 @@ def _native_byteorder(array: np.ndarray) -> np.ndarray:
     """The same samples in the machine's own byte order.
 
     ``torch.from_numpy`` refuses a non-native array, and a consumer that reinterprets the buffer of
-    one numpy still accepts sees the bytes swapped. Normalised once at the read boundary.
+    one numpy still accepts sees the bytes swapped. Normalized once at the read boundary.
     """
     return array.astype(_native_dtype(array.dtype), copy=False)
 
@@ -120,7 +120,7 @@ def _native_byteorder(array: np.ndarray) -> np.ndarray:
 # A field store is the RFC-5 field image a ``displacements`` transformation names, and declares none itself: a
 # multiscales transformation has one end at the intrinsic system, which holds the component axis. That axis, typed
 # ``displacement``, makes the store a field whose components follow the spatial axes (dz, dy, dx) in their units;
-# KonfAI holds ITK's (dx, dy, dz) in millimetres, converted at this backend's read/write boundary.
+# KonfAI holds ITK's (dx, dy, dz) in millimeters, converted at this backend's read/write boundary.
 _DISPLACEMENT_AXIS_TYPE = "displacement"
 
 #: The spatial coordinate system an affine store maps onto itself.
@@ -132,7 +132,7 @@ _V2_VERSION = "0.4"
 
 #: How a chunk is sized, whether the store is created from a shape alone or from the region shape a
 #: streamed writer declares (:func:`konfai.utils.dataset._store_chunks`). A chunk is the unit a
-#: reader decompresses to reach one voxel, so an oversized one is paid by every partial read.
+#: reader decompresses to reach one pixel, so an oversized one is paid by every partial read.
 CHUNK_SPATIAL_TILE = 128
 CHUNK_TARGET_BYTES = 32 << 20
 
@@ -154,6 +154,17 @@ def _require_zarr() -> None:
             "zarr is required for OME-Zarr support.",
             "Install it with: pip install konfai[omezarr]",
         )
+
+
+def _zarr_store(store_path: str | Path, mode: str) -> Any:
+    """What zarr opens for ``store_path``: a remote root as its URL, a local one as its ``LocalStore``, since zarr
+    parses a string as a URL and so cuts a local path at a ``#`` or a ``?`` in a folder's name."""
+    if uri.is_uri(store_path):
+        return str(store_path)
+    _require_zarr()
+    from zarr.storage import LocalStore
+
+    return LocalStore(Path(store_path), read_only=mode == "r")
 
 
 @cache
@@ -184,7 +195,7 @@ def _require_ngff_zarr() -> Any:
 
 def _read_konfai_attributes(store_path: str | Path) -> dict[str, Any]:
     """KonfAI's ``Attribute`` sidecar: the ``konfai`` key ngff-zarr carries beside the OME metadata.
-    A copy of a memoised parse."""
+    A copy of a memoized parse."""
     root = _multiscales(str(store_path)).root_attributes or {}
     return dict(root.get(_KONFAI_ATTR_KEY, {}).get("attributes", {}))
 
@@ -207,7 +218,7 @@ def _from_ngff_zarr(store_path: str | Path) -> Any:
 #: What zarr and ngff-zarr raise on a store or a level they cannot open.
 _STORE_ERRORS = (KeyError, IndexError, OSError, TypeError, ValueError)
 
-#: Stores whose parse and level arrays stay memoised: one per case and group a run reads, 20 to 35 KiB
+#: Stores whose parse and level arrays stay memoized: one per case and group a run reads, 20 to 35 KiB
 #: each. An epoch shuffles its patches across cases, and a case reduction reads every member at every
 #: region: a memo smaller than that reparses a store at nearly every read.
 _MEMOISED_STORES = 1024
@@ -215,17 +226,18 @@ _MEMOISED_STORES = 1024
 
 @lru_cache(maxsize=_MEMOISED_STORES)
 def _multiscales(store_path: str) -> Any:
-    """ngff-zarr's multiscales for a store, memoised per path: the images, their metadata and the
+    """ngff-zarr's multiscales for a store, memoized per path: the images, their metadata and the
     root attributes, all from one parse. The key is the path alone, so anything that puts a
     different store at a path already read must call ``clear_ome_zarr_cache()``."""
     return _from_ngff_zarr(store_path)
 
 
-def _load_image(store_path: str, level: int) -> Any:
-    """Return the ``NgffImage`` for ``level`` of an OME-Zarr store, off the memoised parse.
+def _load_image(store_path: str, level: int, timepoint: int | None = None) -> Any:
+    """Return the ``NgffImage`` for ``level`` of an OME-Zarr store, off the memoized parse.
 
     A single-level store has nothing to select: its one level is read whatever ``N`` says. Out of
-    range on a store that IS a pyramid is an error.
+    range on a store that IS a pyramid is an error. So is a ``t`` axis longer than 1 when no
+    ``timepoint`` says which one to read.
     """
     try:
         multiscales = _multiscales(store_path)
@@ -235,14 +247,21 @@ def _load_image(store_path: str, level: int) -> Any:
             "Ensure the directory is a valid OME-NGFF store.",
         ) from exc
     if len(multiscales.images) == 1:
-        return multiscales.images[0]
-    if not 0 <= level < len(multiscales.images):
+        level = 0
+    elif not 0 <= level < len(multiscales.images):
         # Its own message: the store is fine, the LEVEL is not.
         raise DatasetManagerError(
             f"OME-Zarr store '{store_path}' has {len(multiscales.images)} level(s); level {level} is out of range.",
             f"Ask for a level in 0..{len(multiscales.images) - 1} (0 is the finest).",
         )
-    return multiscales.images[level]
+    image = multiscales.images[level]
+    time_points = dict(zip([str(axis).lower() for axis in image.dims], image.data.shape, strict=True)).get("t", 1)
+    if time_points > 1 and timepoint is None:
+        raise DatasetManagerError(
+            f"OME-Zarr store '{store_path}' holds {time_points} time points along its 't' axis: a case is one volume.",
+            "Write each time point as a store of its own.",
+        )
+    return image
 
 
 def store_identity(store_path: str | Path) -> str:
@@ -256,10 +275,10 @@ def store_identity(store_path: str | Path) -> str:
 
 
 def clear_ome_zarr_cache(store_path: str | Path | None = None) -> None:
-    """Forget the memoised NGFF images, so a store replaced on disk is parsed afresh.
+    """Forget the memoized NGFF images, so a store replaced on disk is parsed afresh.
 
     A named store forgets its own decoded chunks and read schedule and no one else's; the metadata
-    memos are cleared whatever the caller names. Anything that materialises a store by other means
+    memos are cleared whatever the caller names. Anything that materializes a store by other means
     (copying one over another) has to call it too: a hit serves the previous store's geometry.
     """
     _multiscales.cache_clear()
@@ -291,7 +310,7 @@ def _has_displacement_axis(image: Any) -> bool:
 
 
 def _field_value_factors(image: Any) -> np.ndarray | None:
-    """Millimetres per stored unit of each ITK-ordered component (dx, dy[, dz]) of a field, ``None``
+    """Millimeters per stored unit of each ITK-ordered component (dx, dy[, dz]) of a field, ``None``
     when nothing is to be converted."""
     units = _axis_units(image)
     dims = [str(axis).lower() for axis in image.dims]
@@ -318,7 +337,7 @@ class _ReadSchedule:
 
     Evicting the chunk whose next use is furthest away is the fewest decodes any policy can reach.
     Followed only while the reads match what was declared, and abandoned at the first that does
-    not: a caller that deviates loses the optimisation, never the answer.
+    not: a caller that deviates loses the optimization, never the answer.
     """
 
     def __init__(self, steps: list[frozenset[tuple]]) -> None:
@@ -533,13 +552,13 @@ def _level_array(store_path: str, level_path: str) -> Any:
     _require_zarr()
     import zarr
 
-    return zarr.open_group(store_path, mode="r")[level_path]
+    return zarr.open_group(_zarr_store(store_path, "r"), mode="r")[level_path]
 
 
 def _normalized_selection(index: tuple, shape: Sequence[int]) -> tuple[list[slice], list[int]]:
     """``index`` as one unit-step slice per axis, and the axes an integer selection squeezes out.
 
-    A stepped selection is refused: everything downstream counts the voxels between ``start`` and
+    A stepped selection is refused: everything downstream counts the pixels between ``start`` and
     ``stop``. Both callers suppress this and fall back to the lazy array, which takes any step.
     """
     selections: list[slice] = []
@@ -560,7 +579,7 @@ def _normalized_selection(index: tuple, shape: Sequence[int]) -> tuple[list[slic
 
 
 def _touched_chunks(selections: Sequence[slice], chunks: Sequence[int]) -> list[tuple]:
-    """The chunk coordinates a normalised selection covers."""
+    """The chunk coordinates a normalized selection covers."""
     ranges = [
         range(sel.start // ch, max(sel.start, sel.stop - 1) // ch + 1) if sel.stop > sel.start else range(0)
         for sel, ch in zip(selections, chunks, strict=True)
@@ -666,7 +685,7 @@ def _assemble_window(
 
 
 def _level_path(store_path: str, level: int) -> str | None:
-    """The zarr path of one level, from the store's memoised multiscales metadata."""
+    """The zarr path of one level, from the store's memoized multiscales metadata."""
     try:
         datasets = _multiscales(store_path).metadata.datasets
         return str(datasets[level if len(datasets) > 1 else 0].path)
@@ -712,15 +731,17 @@ def _lazy_window(data: Any, index: tuple) -> np.ndarray:
 
 
 def _store_index(
-    dims: Sequence[str], canonical_shape: Sequence[int], slices: tuple[slice, ...], timepoint: int
+    dims: Sequence[str], canonical_shape: Sequence[int], slices: tuple[slice, ...], timepoint: int | None
 ) -> tuple[int | slice, ...]:
-    """A KonfAI channel-first ``C[Z]YX`` selection as one per axis of the store, in its own order."""
+    """A KonfAI channel-first ``C[Z]YX`` selection as one per axis of the store, in its own order.
+    With no ``timepoint``, a ``t`` axis holds one time point (``_load_image`` refuses more)."""
     if len(slices) != len(canonical_shape):
         raise DatasetManagerError(f"Expected {len(canonical_shape)} slices, got {len(slices)}.")
     normalized = [slice(*item.indices(size)) for item, size in zip(slices, canonical_shape, strict=True)]
     spatial = dict(zip([axis for axis in _SPATIAL if axis in dims], normalized[1:], strict=True))
     return tuple(
-        timepoint if axis == "t" else normalized[0] if axis == "c" else spatial.get(axis, slice(None)) for axis in dims
+        (timepoint or 0) if axis == "t" else normalized[0] if axis == "c" else spatial.get(axis, slice(None))
+        for axis in dims
     )
 
 
@@ -745,7 +766,7 @@ def ome_zarr_read_granularity(store_path: str | Path, *, level: int = 0) -> tupl
 
 
 def plan_ome_zarr_reads(
-    store_path: str | Path, windows: Sequence[tuple[slice, ...]], *, level: int = 0, timepoint: int = 0
+    store_path: str | Path, windows: Sequence[tuple[slice, ...]], *, level: int = 0, timepoint: int | None = None
 ) -> None:
     """Declare the ``C[Z]YX`` windows about to be read from a store, in the order they will be read.
 
@@ -755,7 +776,7 @@ def plan_ome_zarr_reads(
     if not windows or not _ngff_zarr_available():
         return
     with contextlib.suppress(Exception):  # a store this cannot read is simply not scheduled
-        image = _load_image(str(store_path), level)
+        image = _load_image(str(store_path), level, timepoint)
         level_path = _level_path(str(store_path), level)
         if level_path is None:
             return
@@ -779,14 +800,14 @@ def read_ome_zarr_data_slice(
     slices: tuple[slice, ...],
     *,
     level: int = 0,
-    timepoint: int = 0,
+    timepoint: int | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Read a KonfAI channel-first ``C[Z]YX`` patch from an OME-Zarr store (lazy).
 
     A displacement store holds its components in the order of its spatial axes (RFC-5); the channel
     selection is mapped onto them and the patch put back in ITK's (dx, dy, dz) for every caller.
     """
-    image = _load_image(str(store_path), level)
+    image = _load_image(str(store_path), level, timepoint)
     dims = [str(axis).lower() for axis in image.dims]
     canonical_shape = _canonical_shape(dims, image.data.shape)
     stored = None
@@ -809,30 +830,19 @@ def read_ome_zarr_data_slice(
         patch = patch[[index - min(stored, default=0) for index in stored]]  # a copy, contiguous
         factors = _field_value_factors(image)
         if factors is not None:
-            # Into KonfAI's millimetres, as ome_zarr_attributes does for the grid.
+            # Into KonfAI's millimeters, as ome_zarr_attributes does for the grid.
             start, stop = components
             patch = (patch * factors[start:stop].reshape(-1, *[1] * (patch.ndim - 1))).astype(patch.dtype, copy=False)
 
-    metadata = {
-        "axes": dims,
-        "shape": canonical_shape,
-        "chunks": list(getattr(image.data, "chunks", []) or []),
-        "dtype": str(image.data.dtype),
-        "scale": _ordered(dict(image.scale), dims),
-        "translation": _ordered(dict(image.translation), dims),
-        "units": _axis_units(image),
-        "attributes": _read_konfai_attributes(store_path),
-        "standard_geometry": read_geometry(_multiscales(str(store_path)), image),
-    }
-    return _native_byteorder(np.asarray(patch)), metadata
+    return _native_byteorder(np.asarray(patch)), {**_level_metadata(store_path, image), "shape": canonical_shape}
 
 
 def _declared_units(attributes: dict[str, Any] | None, spatial_axes: Sequence[str]) -> dict[str, str]:
     """The unit to write per spatial axis, absent from the mapping where none is to be written.
 
-    With nothing recorded from a source, KonfAI holds millimetres and the store says so rather than
+    With nothing recorded from a source, KonfAI holds millimeters and the store says so rather than
     staying silent -- a store without a unit is read by everyone under their own convention, which is
-    how a volume in micrometres ends up a thousand times too large in a viewer. With a source unit
+    how a volume in micrometers ends up a thousand times too large in a viewer. With a source unit
     recorded, that one is restored verbatim, axis by axis: an axis the source left silent stays
     silent, and one that declared a unit this cannot convert ("pixel", say) is written back as it
     was, since its numbers were not converted either. NGFF states the unit per axis, and a round trip
@@ -860,7 +870,7 @@ def _spatial_geometry(
     origin: Sequence[float] | np.ndarray | None,
 ) -> tuple[list[SupportedDims], list[float], list[float]]:
     """The NGFF spatial axes of a channel-first array with ``ndim`` dims, and its per-axis
-    scale/translation in axis order: geometry arrives ``(x, y, z)`` (SimpleITK order), in millimetres."""
+    scale/translation in axis order: geometry arrives ``(x, y, z)`` (SimpleITK order), in millimeters."""
     if ndim not in {3, 4}:
         raise DatasetManagerError(f"OME-Zarr writing expects a C-Y-X or C-Z-Y-X array, got {shape_label}.")
     spatial_axes: list[SupportedDims] = ["y", "x"] if ndim == 3 else ["z", "y", "x"]
@@ -873,12 +883,8 @@ def _spatial_geometry(
         )
     if not np.isfinite(spacing_xyz).all() or not np.isfinite(origin_xyz).all() or np.any(np.asarray(spacing_xyz) <= 0):
         raise DatasetManagerError("OME-Zarr spacing must be positive and finite, and origin finite.")
-    coordinate = {"x": (spacing_xyz[0], origin_xyz[0]), "y": (spacing_xyz[1], origin_xyz[1])}
-    if dimension == 3:
-        coordinate["z"] = (spacing_xyz[2], origin_xyz[2])
-    scale_values = [float(coordinate[axis][0]) for axis in spatial_axes]
-    translation_values = [float(coordinate[axis][1]) for axis in spatial_axes]
-    return spatial_axes, scale_values, translation_values
+    # The store lists its axes z, y, x.
+    return spatial_axes, [float(value) for value in spacing_xyz[::-1]], [float(value) for value in origin_xyz[::-1]]
 
 
 def _downsample_method(downsample_method: str | None) -> Any:
@@ -945,6 +951,12 @@ def _vote_levels(multiscales: Any, scale_factors: Sequence[int]) -> None:
 def _level_zero_scale_factors(scale_factors: Sequence[int]) -> list[int]:
     """KonfAI's factors are per level (``[4, 4]``: each level a quarter of the one above);
     ngff-zarr's are each relative to level 0, so ``[4, 4]`` there writes two identical levels."""
+    for factor in scale_factors:
+        if int(factor) < 1:
+            raise DatasetManagerError(
+                f"scale factor {int(factor)} does not shrink a level: each factor must be at least 1.",
+                "Give each level's factor relative to the level above, e.g. [2, 2].",
+            )
     return list(itertools.accumulate((int(factor) for factor in scale_factors), operator.mul))
 
 
@@ -966,7 +978,7 @@ def write_ome_zarr(
     level 0 plus level 0 shrunk 4x per spatial axis, ``[4, 4]`` adds a third at 16x; ``"auto"`` halves it down
     to about :data:`PYRAMID_TOP_EXTENT`. Consumers index
     a pyramid BY POSITION, so the order is the contract: 0 finest. Each level carries its OWN scale
-    and translation, with the coarse origin shifted by half the spacing delta, the centre-of-voxel
+    and translation, with the coarse origin shifted by half the spacing delta, the center-of-pixel
     convention these stores use. ``downsample_method`` selects how (see :func:`_downsample_method`).
 
     ``displacement_field`` writes it as a vector FIELD rather than an image: the component axis is
@@ -974,14 +986,14 @@ def write_ome_zarr(
     anonymous 3-channel image. The NGFF version follows from that flag and is NOT a parameter:
     RFC-5 axis types exist only from 0.6.
 
-    ``spacing``, ``origin`` and ``attributes`` are keyword-only. The first two are the voxel size and
-    the world position of the first voxel, in ``(x, y, z)``; ``attributes`` supplies Direction,
+    ``spacing``, ``origin`` and ``attributes`` are keyword-only. The first two are the pixel size and
+    the world position of the first pixel, in ``(x, y, z)``; ``attributes`` supplies Direction,
     written as an RFC-5 transformation, and any non-geometric attributes. No ``Direction`` key
     reads back as the identity, axis-aligned whatever grid its array came from, and a registration
     run on such a pair returns its field in that axis-aligned frame.
 
     Units and order, which a direct zarr reader sees differently: ``spacing``, ``origin`` and a field's values are
-    in millimetres, KonfAI's unit, converted to the unit the store declares. A displacement field is handed in ITK's
+    in millimeters, KonfAI's unit, converted to the unit the store declares. A displacement field is handed in ITK's
     component order (dx, dy, dz) and stored in RFC-5's, the axes' (dz, dy, dx); KonfAI reads it back in ITK's order.
     """
     if scale_factors and uri.is_uri(store_path):
@@ -1009,7 +1021,7 @@ def write_ome_zarr(
 
 def _write_skeleton(store_path: str | Path, multiscales: Any, version: str, **kwargs: Any) -> None:
     """The store's metadata and empty arrays, written in place (``to_ngff_zarr(metadata_only=True)``
-    describes every level and creates its array without computing a voxel). ngff-zarr writes local
+    describes every level and creates its array without computing a pixel). ngff-zarr writes local
     directories only, so a remote root gets the skeleton written locally and uploaded."""
     ngff_zarr = _require_ngff_zarr()
     if not uri.is_uri(store_path):
@@ -1045,7 +1057,7 @@ class _ComponentFlippedWriter:
     def __init__(self, array: Any, factors: Sequence[float]) -> None:
         self._array = array
         self._channels = int(array.shape[0])
-        # Millimetres per stored unit of each stored component, (dz, dy, dx): KonfAI hands millimetres.
+        # Millimeters per stored unit of each stored component, (dz, dy, dx): KonfAI hands millimeters.
         self._factors = np.asarray(factors, dtype=np.float64)
 
     @property
@@ -1105,7 +1117,7 @@ def create_ome_zarr_store(
 ) -> Any:
     """Create an empty single-level OME-NGFF store for region-by-region writes.
 
-    Returns the level-0 zarr array: chunks materialise as regions are assigned, and unwritten regions
+    Returns the level-0 zarr array: chunks materialize as regions are assigned, and unwritten regions
     read back as zeros. Metadata is complete from the start, so the store is readable at any point
     during the write, ``displacement_field`` included. The KonfAI sidecar rides along as a root
     attribute beside the OME keys, and the array is described from a LAZY zeros of the real shape,
@@ -1119,7 +1131,7 @@ def create_ome_zarr_store(
     if displacement_field and shape[0] != len(shape) - 1:
         # A field holds one component per spatial axis. A scalar computed from one (its magnitude) inherits its header
         # and is an image; a stack of fields (InferenceStack's, member-major) keeps the mark for the members its header
-        # counts, as plain channels in ITK's order and millimetres: no RFC-5 axis types several fields as one.
+        # counts, as plain channels in ITK's order and millimeters: no RFC-5 axis types several fields as one.
         displacement_field = False
         if shape[0] == 1:
             from konfai.utils.dataset.attribute import DISPLACEMENT_FIELD_ATTRIBUTE
@@ -1131,7 +1143,7 @@ def create_ome_zarr_store(
         len(shape), f"shape {list(shape)}", spacing, origin
     )
     dims: list[SupportedDims] = ["c", *spatial_axes]
-    # Out of KonfAI's millimetres and into the unit the store will declare, so the numbers and the
+    # Out of KonfAI's millimeters and into the unit the store will declare, so the numbers and the
     # unit beside them describe the same grid.
     units = _declared_units(attributes, spatial_axes)
     per_axis = [millimetres_per_unit(units.get(axis)) or 1.0 for axis in spatial_axes]
@@ -1168,7 +1180,7 @@ def create_ome_zarr_store(
     # The level-0 key comes from the metadata: ngff-zarr builds it from the image name.
     import zarr
 
-    array = zarr.open_group(str(store_path), mode="r+")[multiscales.metadata.datasets[0].path]
+    array = zarr.open_group(_zarr_store(store_path, "r+"), mode="r+")[multiscales.metadata.datasets[0].path]
     return _ComponentFlippedWriter(array, per_axis) if displacement_field else array
 
 
@@ -1203,7 +1215,7 @@ def append_ome_zarr_levels(
 
     Without a named ``downsample_method``, a label dtype (uint8, int64, bool) takes the majority of
     each window, the smallest value on a tie, where every other dtype takes the block mean: a mean of
-    labels 1 and 3 is a 2 no voxel holds.
+    labels 1 and 3 is a 2 no pixel holds.
     """
     if uri.is_uri(store_path):
         raise DatasetManagerError(
@@ -1255,7 +1267,9 @@ def append_ome_zarr_levels(
     # instead, so the fallback is what the create path writes).
     import zarr
 
-    layout = zarr.open_group(str(store), mode="r")[multiscales.metadata.datasets[0].path].metadata.to_dict()
+    layout = zarr.open_group(_zarr_store(store, "r"), mode="r")[
+        multiscales.metadata.datasets[0].path
+    ].metadata.to_dict()
     compressor = layout.get("compressor")
     compression: dict[str, Any] = {} if field else {"compressor": _COMPRESSOR}
     ngff_zarr.to_ngff_zarr(
@@ -1282,6 +1296,23 @@ def _refuse_factors_outgrowing_an_axis(base: Any, factors: Sequence[int]) -> Non
                 )
 
 
+def _level_metadata(store_path: str | Path, image: Any) -> dict[str, Any]:
+    """What a level says of itself, along the store's own axes."""
+    dims = [str(axis).lower() for axis in image.dims]
+    return {
+        "axes": dims,
+        "chunks": list(getattr(image.data, "chunks", []) or []),
+        "dtype": str(image.data.dtype),
+        "scale": _ordered(dict(image.scale), dims),
+        "translation": _ordered(dict(image.translation), dims),
+        # Per axis, as the store declares it; absent where it declares none. The geometry above is
+        # in the STORE's unit, not in millimeters: `ome_zarr_attributes` is what converts.
+        "units": _axis_units(image),
+        "attributes": _read_konfai_attributes(store_path),
+        "standard_geometry": read_geometry(_multiscales(str(store_path)), image),
+    }
+
+
 def get_ome_zarr_info(store_path: str | Path, level: int = 0) -> dict[str, Any]:
     """OME-Zarr metadata, without reading pixel data.
 
@@ -1289,37 +1320,23 @@ def get_ome_zarr_info(store_path: str | Path, level: int = 0) -> dict[str, Any]:
     scalar volume written without a channel axis has three of each. ``canonical_shape`` is the
     C[Z]YX form the reader indexes, so ``scale[1:]`` is not the spacing of its spatial axes.
     ``geometry`` maps each intrinsic axis NAME to its ``(scale, translation)``.
-    ``standard_geometry`` is the complete physical geometry, in millimetres and xyz order.
+    ``standard_geometry`` is the complete physical geometry, in millimeters and xyz order.
     """
     image = _load_image(str(store_path), level)
-    dims = [str(axis).lower() for axis in image.dims]
-    try:
-        n_levels = len(_multiscales(str(store_path)).images)
-    except (OSError, TypeError, ValueError):
-        n_levels = 1
-    scale = _ordered(dict(image.scale), dims)
-    translation = _ordered(dict(image.translation), dims)
+    metadata = _level_metadata(store_path, image)
+    dims = metadata["axes"]
     return {
-        "axes": dims,
+        **metadata,
         "shape": list(image.data.shape),
         # The shape the slices of `read_ome_zarr_data_slice` are indexed against; "shape" is the
         # store's own order.
         "canonical_shape": _canonical_shape(dims, image.data.shape),
-        "chunks": list(getattr(image.data, "chunks", []) or []),
-        "dtype": str(image.data.dtype),
-        "scale": scale,
-        "translation": translation,
-        # Per axis, as the store declares it; absent where it declares none. The geometry above is
-        # in the STORE's unit, not in millimetres: `ome_zarr_attributes` is what converts.
-        "units": _axis_units(image),
         # Keyed by axis name, so no caller has to know which of the two orders it is holding.
         "geometry": {
             axis: {"scale": float(value), "translation": float(offset)}
-            for axis, value, offset in zip(dims, scale, translation, strict=True)
+            for axis, value, offset in zip(dims, metadata["scale"], metadata["translation"], strict=True)
         },
-        "n_levels": n_levels,
-        "attributes": _read_konfai_attributes(store_path),
-        "standard_geometry": read_geometry(_multiscales(str(store_path)), image),
+        "n_levels": len(_multiscales(str(store_path)).images),
     }
 
 
@@ -1333,7 +1350,7 @@ def get_ome_zarr_info(store_path: str | Path, level: int = 0) -> dict[str, Any]:
 
 @lru_cache(maxsize=_MEMOISED_STORES)
 def _affine_document(store_path: str) -> dict[str, Any] | None:
-    """The ``ome`` metadata of ``store_path`` when it holds one ``affine`` transformation and no image. Memoised per
+    """The ``ome`` metadata of ``store_path`` when it holds one ``affine`` transformation and no image. Memoized per
     path, as the store parses are: the backend asks before every region it reads, and ``clear_ome_zarr_cache`` forgets
     a store replaced at its path."""
     # ponytail: a local store alone; the transforms this reads are the ones register wrote beside its outputs
@@ -1362,14 +1379,14 @@ def _axis_permutation(axes: Sequence[str]) -> np.ndarray:
 
 
 def _unit_factors(units: dict[str, str], axes: Sequence[str]) -> np.ndarray:
-    """Millimetres per unit of each axis, 1 where the axis declares none or one that is no length."""
+    """Millimeters per unit of each axis, 1 where the axis declares none or one that is no length."""
     return np.array([millimetres_per_unit(units.get(axis)) or 1.0 for axis in axes])
 
 
 def write_ome_zarr_affine(store_path: str | Path, transform: Any, attributes: dict[str, Any] | None = None) -> None:
-    """Write the linear ``transform`` (fixed -> moving points, millimetres, ``(x, y, z)``) as an OME-Zarr 0.6
+    """Write the linear ``transform`` (fixed -> moving points, millimeters, ``(x, y, z)``) as an OME-Zarr 0.6
     transformation store: an RFC-5 ``affine`` from a spatial ``physical`` coordinate system onto itself, over the
-    axes in Zarr order and in the units ``attributes`` declare (``OMEUnits``, millimetres without)."""
+    axes in Zarr order and in the units ``attributes`` declare (``OMEUnits``, millimeters without)."""
     from konfai.utils.dataset.attribute import as_affine  # imported here: attribute imports this module
 
     _require_zarr()
@@ -1380,7 +1397,7 @@ def write_ome_zarr_affine(store_path: str | Path, transform: Any, attributes: di
     axes = list(_SPATIAL[-rank:])
     units = _declared_units(attributes, axes)
     to_itk = _axis_permutation(axes)
-    # In each axis's unit: y_i = sum_j (A_ij u_j / u_i) x_j + t_i / u_i, with u the millimetres per unit.
+    # In each axis's unit: y_i = sum_j (A_ij u_j / u_i) x_j + t_i / u_i, with u the millimeters per unit.
     per_unit = 1.0 / _unit_factors(units, axes)
     matrix = np.asarray(affine.GetMatrix(), dtype=np.float64).reshape(rank, rank)
     matrix = np.diag(per_unit) @ to_itk.T @ matrix @ to_itk @ np.diag(1.0 / per_unit)
@@ -1404,7 +1421,7 @@ def write_ome_zarr_affine(store_path: str | Path, transform: Any, attributes: di
             }
         ],
     }
-    zarr.create_group(str(store_path), overwrite=True).attrs["ome"] = document
+    zarr.create_group(_zarr_store(store_path, "w"), overwrite=True).attrs["ome"] = document
     clear_ome_zarr_cache(store_path)  # the path may have been probed, or held another store
 
 
@@ -1446,7 +1463,7 @@ def _affine_matrix(store_path: str | Path) -> tuple[np.ndarray, list[dict[str, A
             import zarr
 
             with contextlib.suppress(OSError, ValueError):  # zarr's not-found errors are both
-                array = zarr.open_array(str(path), mode="r")
+                array = zarr.open_array(_zarr_store(path, "r"), mode="r")
                 rank = declared if declared is not None else (array.shape[0] if array.ndim == 2 else 0)
                 if 0 < rank <= len(_SPATIAL) and array.shape == (rank, rank + 1):  # its shape, before reading it
                     values = np.asarray(array[:], dtype=np.float64)
@@ -1468,7 +1485,10 @@ def ome_zarr_affine_units(store_path: str | Path) -> dict[str, str]:
 
 def read_ome_zarr_affine(store_path: str | Path) -> Any:
     """The transform an affine store holds, as a SimpleITK ``AffineTransform`` taking fixed points to moving
-    points in millimetres and ``(x, y, z)``: ``write_ome_zarr_affine``'s inverse."""
+    points in millimeters and ``(x, y, z)``: ``write_ome_zarr_affine``'s inverse."""
+    from konfai.utils.dataset.sitk_file import _require_sitk  # imported here: the dataset package imports this module
+
+    _require_sitk(str(store_path))
     import SimpleITK as sitk
 
     values, axes = _affine_matrix(store_path)

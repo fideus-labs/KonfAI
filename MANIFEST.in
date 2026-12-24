@@ -12,6 +12,7 @@ prune tests
 prune benchmarks
 prune docker
 prune site
+prune .agents
 prune .claude
 prune .github
 exclude pixi.lock AGENTS.md CLAUDE.md CONTRIBUTING.md logo.png .pre-commit-config.yaml .readthedocs.yaml

@@ -32,10 +32,6 @@ from konfai.utils.dataset import Attribute, data_to_image
 
 from .cli import _exit_on_refusal
 
-# Published app used by KonfAIInference when the configuration leaves repo/model unset.
-DEFAULT_INFERENCE_REPO_ID = "VBoussot/MRSegmentator-KonfAI"
-DEFAULT_INFERENCE_MODEL_NAME = "MRSegmentator"
-
 
 class KonfAIInference(Transform):
     """Run a nested KonfAI app inference on the case, as one stage of a chain.
@@ -51,9 +47,9 @@ class KonfAIInference(Transform):
 
     def __init__(
         self,
-        repo_id: str = DEFAULT_INFERENCE_REPO_ID,
-        model_name: str = DEFAULT_INFERENCE_MODEL_NAME,
-        checkpoints_name: list[str] = ["fold_0"],
+        repo_id: str,
+        model_name: str,
+        checkpoints_name: list[str],
         number_of_tta: int = 0,
         number_of_mc: int = 0,
         per_channel: bool = False,
@@ -102,7 +98,7 @@ class KonfAIInference(Transform):
                 0,
                 self.checkpoints_name,
                 self.number_of_tta,
-                mc=0,
+                mc=self.number_of_mc,
                 config_overrides=self.config_overrides,
                 uncertainty=False,
                 gpu=gpu,

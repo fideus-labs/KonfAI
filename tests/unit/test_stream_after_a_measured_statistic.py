@@ -48,20 +48,11 @@ from konfai.data.transform import (
 )
 from konfai.data.transform.base import LocalityKind, PatchLocality
 from konfai.utils.dataset import Attribute, Dataset
-from konfai.utils.ome_zarr import write_ome_zarr
-from oracle_support import CASE_NAME, geometry, manager
-
-
-def _source(tmp_path):
-    volume = np.arange(1 * 8 * 8 * 8, dtype=np.float32).reshape(1, 8, 8, 8) - 200.0
-    store = tmp_path / "src" / "CASE_000" / "CT.ome.zarr"
-    store.parent.mkdir(parents=True)
-    write_ome_zarr(store, volume, spacing=(1.0, 1.0, 1.0), origin=(0.0, 0.0, 0.0))
-    return volume
+from oracle_support import CASE_NAME, ct_store, geometry, manager
 
 
 def test_a_measured_statistic_lets_the_chain_stream_and_lands_on_the_same_values(tmp_path):
-    _source(tmp_path)
+    ct_store(tmp_path)
     chain = [Clip(min_value=-50.0, max_value=50.0), Standardize()]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)
 
@@ -90,7 +81,7 @@ def test_the_statistic_kept_is_the_stage_s_own_input_not_the_stored_volume(tmp_p
     ``Clip`` moves the mean of this volume, so a region seeded with the STORED statistic lands
     somewhere else entirely. Pinning the gap keeps the seed honest if the source of it ever moves.
     """
-    volume = _source(tmp_path)
+    volume = ct_store(tmp_path)
     chain = [Clip(min_value=-50.0, max_value=50.0), Standardize()]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)
     # A pass keeps the measurement a plan waits for.
@@ -111,7 +102,7 @@ def test_the_cache_is_sized_on_what_the_chain_lands_on(tmp_path):
     Sized on the stored shape, a dataset that fits is refused the cache and pays the streamed route
     instead.
     """
-    _source(tmp_path)
+    ct_store(tmp_path)
     case = manager(Dataset(tmp_path / "src", "omezarr"), [Resample(spacing=[2.0, 2.0, 2.0])])
     assert case.base_shape == [1, 8, 8, 8]
     assert case.spatial_shape == [4, 4, 4]
@@ -122,7 +113,7 @@ def test_the_cache_counts_the_channels_the_chain_lands_on(tmp_path):
     """A one-hot lands three channels where one was stored: the cache holds three."""
     from konfai.data.transform import OneHot, TensorCast
 
-    _source(tmp_path)
+    ct_store(tmp_path)
     case = manager(Dataset(tmp_path / "src", "omezarr"), [TensorCast(dtype="int64"), OneHot(num_classes=3)])
     assert case.landed_channels == 3
 
@@ -437,7 +428,7 @@ def test_a_save_header_carries_what_the_stage_records_and_not_the_stores_seed(tm
     there, and the ``Standardize`` behind the boundary took it over its own input."""
     from konfai.data.transform import Save
 
-    volume = _source(tmp_path)
+    volume = ct_store(tmp_path)
     chain = [Statistics(), Clip(min_value=-50.0, max_value=50.0), Save(str(tmp_path / "cache")), Standardize()]
     reference = torch.from_numpy(volume.copy())
     for stage in chain:
@@ -503,7 +494,7 @@ def test_a_stage_measuring_its_own_statistic_is_seeded_over_a_headers(tmp_path):
     header's, it records that on the streamed route as on the whole one."""
     from konfai.data.transform import Save
 
-    _source(tmp_path)
+    ct_store(tmp_path)
     chain = [Standardize(), Save(str(tmp_path / "cache")), Statistics()]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)
     assert case.can_stream_patch(0, apply_augmentations=False), case.stream_refusal(0, False)
@@ -549,7 +540,7 @@ def test_a_percentile_bound_streams_on_the_number_the_whole_volume_gives(tmp_pat
     # On the stored volume, numpy's percentile read by bounded passes seeds the Clip; after a resample, a pass over
     # the whole volume measures it. Either way the regions land where the whole volume does, and a bound reaches the
     # header only when it is saved.
-    _source(tmp_path)
+    ct_store(tmp_path)
     clip = Clip(min_value="percentile:0.5", max_value="percentile:99.5", save_clip_min=save, save_clip_max=save)
     chain = [*before, clip, Normalize(min_value=0, max_value=1)]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)

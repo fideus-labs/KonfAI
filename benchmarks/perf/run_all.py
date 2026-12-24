@@ -97,13 +97,7 @@ def main() -> None:
     rows = ["| bench | headline | file |", "|---|---|---|"]
     failed = False
     for bench in selected:
-        script = PERF_DIR / f"bench_{bench}.py"
-        if not script.exists():
-            failed = True
-            combined["benches"][bench] = {"status": "failed", "error": "missing script"}  # type: ignore[index]
-            rows.append(f"| {bench} | (no script) | |")
-            continue
-        argv = [sys.executable, str(script)]
+        argv = [sys.executable, str(PERF_DIR / f"bench_{bench}.py")]
         if args.quick:
             argv.append("--quick")
         if args.force:

@@ -88,6 +88,10 @@ def test_only_volume_files_are_handed_over(tmp_path: Path) -> None:
     config = tmp_path / "Config.yml"
     config.write_text("Trainer: {}\n")
 
+    archive = tmp_path / "backup.sql.gz"
+    archive.write_bytes(b"")
+
     assert post([str(config)]).status_code == 415
+    assert post([str(archive)]).status_code == 415
     assert post([str(tmp_path / "missing.nii.gz")]).status_code == 404
     assert post([]).status_code == 400

@@ -55,6 +55,7 @@ from impact_reg_konfai.ooc import (  # noqa: E402
 SIZE = (34, 40, 44)  # z, y, x
 PLANE = SIZE[1:]  # y, x: the sampled stages take a plane as they take a volume
 SHAPES = pytest.mark.parametrize("size", [SIZE, PLANE], ids=["volume", "plane"])
+THIN = (20, 40, 44)  # z under FireANTs' MIN_IMG_SIZE: its grid has 32 nodes along it
 
 
 def texture(shift=(0.0, 0.0, 0.0), size=SIZE) -> np.ndarray:
@@ -1036,6 +1037,68 @@ def test_every_box_reproduces_the_whole_image_deformable(tmp_path, symmetric, lo
     assert not list(tmp_path.glob("*.npy"))
 
 
+@pytest.mark.parametrize("loss, bending", [("mse", 0.0), ("cc", 0.0), ("mi", 0.0), ("cc", 50.0)])
+@pytest.mark.parametrize("size", [SIZE, PLANE, THIN], ids=["volume", "plane", "thin"])
+def test_every_box_reproduces_the_whole_image_bspline(tmp_path, loss, bending, size):
+    """The B-spline stage over boxes of 16 pixels reaches the whole pair's coefficients, and writes its field; its
+    bending energy penalty is the level's. An axis under MIN_IMG_SIZE has both routes' finest grid finer than the
+    image."""
+    from fireants.io import BatchedImages, Image
+    from impact_reg_konfai.models.fireants_bspline import (
+        bspline_registration_class,
+        sampled_bspline_registration_class,
+    )
+    from impact_reg_konfai.models.intensity import displacement_on
+
+    fixed, moving = texture(size=size), texture((1.3, -0.8, 0.6), size)
+    settings = {**DEFORMABLE, "loss_type": loss, "init_affine": start_affine(size), "spacing": 8.0, "bending": bending}
+    images = [BatchedImages([Image(image_of(array), device="cpu")]) for array in (fixed, moving)]
+    whole = bspline_registration_class()(
+        fixed_images=images[0], moving_images=images[1], reference=image_of(fixed), **settings
+    )
+    whole.optimize()
+    sampled = sampled_bspline_registration_class()(
+        fixed_images=HeaderImages(image_of(fixed), 1, "cpu"),
+        moving_images=HeaderImages(image_of(moving), 1, "cpu"),
+        fixed=ArraySource(fixed[None], "cpu"),
+        moving=ArraySource(moving[None], "cpu"),
+        scratch=tmp_path,
+        reference=image_of(fixed),
+        box=16,
+        **settings,
+    )
+    sampled.optimize()
+    assert sampled.boxes_per_scale[-1] > 1
+    # Adam's normalized steps carry float32's rounding of the gradients (1e-6 of them) to a thousandth of a pixel.
+    torch.testing.assert_close(sampled.coefficients, whole.coefficients, atol=1e-3, rtol=1e-3)
+    field = np.zeros((*size, len(size)), dtype=np.float32)
+    sampled.write_field(field, block=20)
+    assert np.abs(np.moveaxis(field, -1, 0) - displacement_on(image_of(fixed), whole.transform())).max() < 1e-3
+    sampled.close()
+
+
+def test_a_bspline_stage_reserves_its_coefficients_not_a_dense_warp(tmp_path, monkeypatch):
+    """On a device a dense warp would fill, the B-spline stage keeps its coefficients and both images there."""
+    from impact_reg_konfai.models import fireants_sampled
+    from impact_reg_konfai.models.fireants_bspline import sampled_bspline_registration_class
+    from impact_reg_konfai.ooc import TensorSource
+
+    fixed, moving = texture(), texture((1.3, -0.8, 0.6))
+    monkeypatch.setattr(fireants_sampled, "free_bytes", lambda device: 24 * fixed.size)  # a dense warp takes 48 a pixel
+    stage = sampled_bspline_registration_class()(
+        fixed_images=HeaderImages(image_of(fixed), 1, "cpu"),
+        moving_images=HeaderImages(image_of(moving), 1, "cpu"),
+        fixed=ArraySource(fixed[None], "cpu"),
+        moving=ArraySource(moving[None], "cpu"),
+        scratch=tmp_path,
+        reference=image_of(fixed),
+        spacing=8.0,
+        **DEFORMABLE,
+    )
+    assert stage.resident and all(isinstance(source, TensorSource) for source in stage._sources)
+    stage.close()
+
+
 def written_field(tmp_path, whole, name: str) -> np.ndarray:
     """The field FireANTs writes for ``whole``, as the whole route has it written: SyN's inverse brought onto the
     fixed grid (``_inverse_on``)."""
@@ -1067,9 +1130,6 @@ def syn_field_gap(tmp_path, whole, sampled, size) -> tuple[float, float]:
     field = np.zeros((*size, len(size)), dtype=np.float32)
     sampled.write_field(field, block=20)
     return float(np.abs(field - expected).max()), max(1e-3, 2 * float(np.abs(moved - expected).max()))
-
-
-THIN = (20, 40, 44)  # z under FireANTs' MIN_IMG_SIZE: its grid has 32 nodes along it
 
 
 @pytest.mark.parametrize("size, scales", [(THIN, [2, 1]), (SIZE, [4, 2])], ids=["thin", "last-scale-coarse"])

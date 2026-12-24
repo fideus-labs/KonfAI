@@ -116,6 +116,10 @@ class PatchReadOrder:
         self._order.copy_(order)
         self._epoch += 1
 
+    def first_epoch(self) -> bool:
+        """Whether the walk is still in its first epoch, as a worker forked again for a later one knows too."""
+        return int(self._epoch[0]) <= 1
+
     def entering(self, index: int) -> list[tuple[int, int]] | None:
         """The ``(copy, patch)`` entries of ``index``'s case this process still has to read, in the
         order it will read them; ``None`` once the case has been entered this epoch, and while no

@@ -61,19 +61,18 @@ impact-reg-konfai list
 | `Elastix#rigid` | any | elastix | Rigid alignment, mutual information, multi-resolution |
 | `Elastix#rigid_bspline` | any | elastix | Rigid, then B-spline deformable refinement |
 | `Elastix#impact_static` | MRI / CT | elastix + IMPACT | Rigid, then a B-spline driven by TotalSegmentator (decoder, then segmentation head) and MIND, features extracted once |
-| `Elastix#impact_jacobian` | CT / CBCT | elastix + IMPACT | Rigid, then a B-spline driven by early TotalSegmentator layers, differentiated through the network |
-| `ConvexAdam#coarse` | any | itk-impact | The global coarse coupled-convex initialisation on MIND features |
-| `ConvexAdam#composite` | any | itk-impact | The same coarse pass followed by the Adam instance-optimisation refinement |
+| `ConvexAdam#coarse` | any | itk-impact | The global coarse coupled-convex initialization on MIND features |
+| `ConvexAdam#composite` | any | itk-impact | The same coarse pass followed by the Adam instance-optimization refinement |
 | `ConvexAdam#impact_cbct` | CT / CBCT | itk-impact | The same pipeline on the second layer of TotalSegmentator MR |
-| `ConvexAdam#impact_mrct` | MRI / CT | itk-impact | The coarse initialisation alone, on the segmentation head of TotalSegmentator MR and MIND |
+| `ConvexAdam#impact_mrct` | MRI / CT | itk-impact | The coarse initialization alone, on the segmentation head of TotalSegmentator MR and MIND |
 | `FireANTs#syn` | any | FireANTs | Rigid, affine, then SyN diffeomorphic registration on the GPU |
 | `FireANTs#impact` | CT / CBCT | FireANTs + IMPACT | Rigid, affine, then SyN driven by IMPACT on early TotalSegmentator layers |
 | `FireANTs#anatomix` | any | FireANTs + IMPACT | anatomix and MIND features extracted once and registered as feature volumes |
 | `FireANTs#impact_mrct` | MRI / CT | FireANTs + IMPACT | Rigid, affine, then SyN on the last decoder layer of TotalSegmentator MR and MIND, extracted once |
 
 Every elastix and FireANTs deformable preset aligns the pair rigidly or affinely first, so a pair that starts
-centimetres apart needs no separate rigid run; the ConvexAdam presets have no such stage, their coarse search covering
-a few centimetres, and `moments_init` starts them from the translation between the centres. `impact-reg-konfai show NAME` says what a preset runs, needs and tunes, and
+centimeters apart needs no separate rigid run; the ConvexAdam presets have no such stage, their coarse search covering
+a few centimeters, and `moments_init` starts them from the translation between the centers. `impact-reg-konfai show NAME` says what a preset runs, needs and tunes, and
 [the presets page](docs/presets.md) which one suits which pair, with the benchmark behind that advice.
 
 > **Give the CT a body mask** (`--fixed-mask`) whenever it shows what the other image does not: a table, a head rest,
@@ -109,14 +108,14 @@ python -m pip install -e . -e konfai-apps -e apps/impact_reg
 
 ## ⚙️ Usage
 
-The CLI is organised into sub-commands, matching the registration workflow:
+The CLI is organized into sub-commands, matching the registration workflow:
 
 | Sub-command | Purpose |
 |---|---|
 | `list`, `show` | List the presets; say what one runs, needs, costs and tunes (`show NAME`). |
 | `register` | Register a moving image onto a fixed image with one or more presets. Several presets are ensembled (their displacement fields are averaged). Writes the transform, the moved image derived from it, a record of the run (`register.json`) and, with `--uncertainty`, the ensemble's stack (every preset's field, `InferenceStack.mha`). |
-| `eval` | Evaluate a registration on any subset of modalities: image (MAE), segmentation (Dice), landmarks (TRE), and for a displacement field its Jacobian (the fraction of folded voxels). |
-| `apply` | Warp more moving-side images through a transform: another sequence, or a label map (`--labels`, nearest neighbour). |
+| `eval` | Evaluate a registration on any subset of modalities: image (MAE), segmentation (Dice), landmarks (TRE), and for a displacement field its Jacobian (the fraction of folded pixels). |
+| `apply` | Warp more moving-side images through a transform: another sequence, or a label map (`--labels`, nearest neighbor). |
 | `uncertainty` | How an ensemble's registrations disagree, from its stack: the spread of the displacement vectors (a map, its mean and 95th percentile); with landmarks, their spread through every member and its calibration against the TRE; with a moving segmentation, how its propagations disagree. |
 
 Register a moving image onto a fixed image (ensemble several presets by listing them):
@@ -125,11 +124,13 @@ Register a moving image onto a fixed image (ensemble several presets by listing 
 impact-reg-konfai register <PRESET> [<PRESET_2> ...] -f fixed.nii.gz -m moving.nii.gz -o ./Output --gpu 0
 # an MRI onto a CT, with the CT's body mask:
 impact-reg-konfai register Elastix#impact_static -f ct.nii.gz -m mr.nii.gz --fixed-mask ct_body.nii.gz -o ./Output --gpu 0
+# an app of another repository, named as konfai-apps names it:
+impact-reg-konfai register fideus-labs/fidopt-registration:ConvexAdam_MIND -f fixed.nii.gz -m moving.nii.gz -o ./Output --gpu 0
 ```
 
 Each case gets its transform, `Output/P000/Transform.h5` (an ITK transform mapping a fixed point to its moving partner,
-in mm) in the form the preset found: an affine for linear maps (`Elastix#rigid`), elastix's rigid then B-spline as
-such (kilobytes), a displacement field on the fixed grid for what is dense (ConvexAdam, FireANTs SyN). An ensemble, a
+in mm) in the form the preset found: an affine for linear maps (`Elastix#rigid`), a rigid then a B-spline as
+such (elastix, FireANTs' B-spline: kilobytes), a displacement field on the fixed grid for what is dense (ConvexAdam, FireANTs SyN). An ensemble, a
 TTA or a tiled run writes the field whatever the form, and `--set transform_type=field` forces it. The moving image
 resampled through it is `Output/P000/Moved.<ext>`. OME-Zarr stores go in
 and come out the same way:
@@ -209,7 +210,7 @@ impact-reg-konfai uncertainty -i ./Output/P000/InferenceStack.mha --gt-fixed-fid
 | `-i`, `--stack` | The ensemble's stack of each case, from `register --uncertainty` | *required* |
 | `--gt-fixed-fid` | Fixed landmarks: their spread through every member (mm per landmark) | *unset* |
 | `--gt-moving-fid` | Moving landmarks, with `--gt-fixed-fid`: whether the spread predicts the TRE (Spearman) | *unset* |
-| `--gt-moving-seg` | Moving segmentation: how its propagations disagree, voxel by voxel | *unset* |
+| `--gt-moving-seg` | Moving segmentation: how its propagations disagree, pixel by pixel | *unset* |
 | `-o`, `--output` | Output directory: `Uncertainty_summary.json` holds every measure, per case and over the cohort | `./Output/` |
 
 See the full help of any sub-command with:
@@ -236,15 +237,15 @@ impact-reg-konfai register --help
 
 ## 📏 Large images
 
-A pair of any size is registered with no option to set. Each preset declares what a voxel costs it on the GPU and in
+A pair of any size is registered with no option to set. Each preset declares what a pixel costs it on the GPU and in
 RAM, and KonfAI sizes the run from the GPU memory free when it starts and from the RAM budget, whichever holds fewer
-voxels. A pair that fits is registered in one piece, at native resolution. A larger one registers sampled: the preset
+pixels. A pair that fits is registered in one piece, at native resolution. A larger one registers sampled: the preset
 in one pass on the native pair, never resampled and never held whole, an iteration stepping every box of the pair, its
-metric reading every voxel or, with `--samples`, a random draw. ConvexAdam: the coarse stage's cost built by boxes of its grid, the fine stage on the
+metric reading every pixel or, with `--samples`, a random draw. ConvexAdam: the coarse stage's cost built by boxes of its grid, the fine stage on the
 pooled feature maps of its control grid, on the GPU where they fit and in files otherwise; with `--samples N` its
 similarity reads N points of that grid at every iteration, drawn anew, as elastix does. FireANTs: its
 rigid, affine and deformable stages on boxes, the warps on the GPU when they fit, else in host memory while the memory
-budget holds them, in files beyond; with `--samples N` each metric reads N voxels at every iteration, drawn anew. elastix: its own samples, with its images mapped from files and paged by the
+budget holds them, in files beyond; with `--samples N` each metric reads N pixels at every iteration, drawn anew. elastix: its own samples, with its images mapped from files and paged by the
 kernel. A preset of another engine registers whole on a pair KonfAI resamples to fit.
 
 `--out-of-core` chooses the route for every pair instead: `whole`, `sampled`, or `tiled`, two passes:
@@ -292,8 +293,8 @@ takes them at 80 µm, some four and two hours, not run here. The process tree pe
 between 25 and 39 GB at 40 µm, where KonfAI streams what it resamples and composes within the memory it finds;
 the intermediates of a tiled run at 40 µm take up to 78 GB of disk, which `register` checks before it starts.
 
-The elastix IMPACT presets compare TotalSegmentator features at 2 to 6 mm voxels, a scale made for human MRI/CT and
-CT/CBCT pairs, where a mouse brain is a few voxels across: they are not run here. How accurate each preset is on
+`Elastix#impact_static` compares TotalSegmentator features at 2 to 6 mm pixels, a scale made for human MRI/CT and
+CT/CBCT pairs, where a mouse brain is a few pixels across: it is not run here. How accurate each preset is on
 human MRI/CT, CBCT/CT, CT/CT and MRI/MRI pairs, on nine public datasets: [the presets page](docs/presets.md).
 
 ---

@@ -30,7 +30,6 @@ import importlib
 from typing import Any
 
 from konfai.utils import catalog
-from konfai.utils.errors import ConfigError
 
 from konfai_mcp.classpaths import public_module
 
@@ -61,16 +60,6 @@ _REFERENCE_HINTS = {
     ),
     "block": "Use the name as a module 'type' inside a .yml model definition's 'modules' list.",
 }
-
-
-def normalize_kind(kind: str) -> str:
-    try:
-        return catalog.normalize_kind(kind)
-    except ConfigError:
-        raise ValueError(
-            f"Unknown component kind '{kind}'. Expected one of: {', '.join(COMPONENT_KINDS)} "
-            "(aliases: loss/metric -> criterion, transforms -> transform, etc.)."
-        ) from None
 
 
 def builtin_inspect_classpath(name: str) -> str | None:
@@ -122,23 +111,24 @@ def _entry(kind: str, component: catalog.Component, module_types: set[str]) -> d
 
 def list_components(kind: str) -> dict[str, Any]:
     """Enumerate KonfAI components of one kind that can be referenced in a YAML config."""
-    canonical = normalize_kind(kind)
+    if kind not in COMPONENT_KINDS:
+        raise ValueError(f"Unknown component kind '{kind}'. Expected one of: {', '.join(COMPONENT_KINDS)}.")
     unavailable: dict[str, str] = {}
     module_types: set[str] = set()
-    if canonical == "model":
+    if kind == "model":
         components, unavailable = catalog.list_models()
     else:
-        components = catalog.list_components(canonical)
-    if canonical == "block":
+        components = catalog.list_components(kind)
+    if kind == "block":
         from konfai.utils.model_builder import registered_module_types
 
         module_types = set(registered_module_types())
 
     payload: dict[str, Any] = {
-        "kind": canonical,
+        "kind": kind,
         "count": len(components),
-        "components": [_entry(canonical, component, module_types) for component in components],
-        "reference_hint": _REFERENCE_HINTS[canonical],
+        "components": [_entry(kind, component, module_types) for component in components],
+        "reference_hint": _REFERENCE_HINTS[kind],
         "next_actions": ["inspect_object_signature", "design_config_strategy", "write_workflow_config"],
     }
     if unavailable:

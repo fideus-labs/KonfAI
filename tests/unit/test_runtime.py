@@ -41,6 +41,7 @@ from konfai.utils.runtime import (
     confirm_overwrite_or_raise,
     execute_distributed_object,
     expandable_cuda_segments,
+    get_device,
     is_interactive_session,
 )
 
@@ -180,6 +181,10 @@ def test_execute_distributed_object_sets_shared_master_port_without_forcing_laun
     monkeypatch.setattr("konfai.utils.runtime.distributed.mp.spawn", fake_spawn)
     # A GPU run needs a CUDA build of torch, which the CI's CPU wheel is not.
     monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
+    monkeypatch.setattr(rt_dist.torch.cuda, "device_count", lambda: 1)
+    with pytest.raises(ConfigError, match="CUDA finds 1 of them"):
+        execute_distributed_object(DummyDistributed(), gpu=[0, 7], cpu=1, quiet=True)
+    monkeypatch.setattr(rt_dist.torch.cuda, "device_count", lambda: 2)
 
     execute_distributed_object(DummyDistributed(), gpu=[0, 1], cpu=1, quiet=True)
 
@@ -272,6 +277,22 @@ def test_a_cluster_submission_without_gpus_is_refused_before_setup(monkeypatch: 
     assert setups == [] and parameters == {}
 
 
+def test_a_cluster_submission_without_submitit_names_the_extra_before_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Workflow(DistributedObject):
+        def setup(self, world_size: int):
+            raise AssertionError("setup ran before the check")
+
+        def run_process(self, world_size, global_rank, local_rank, dataloaders):
+            raise AssertionError("run_process should not be called on the submitting side")
+
+    monkeypatch.setitem(sys.modules, "submitit", None)  # as an installation without the extra
+    monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
+
+    cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 1, "time_limit": 60}
+    with pytest.raises(ConfigError, match=r"konfai\[cluster\]"):
+        execute_distributed_object(Workflow("job"), gpu=[0], cpu=1, quiet=True, cluster_kwargs=cluster_kwargs)
+
+
 def test_get_available_devices_maps_visible_env_ids_to_local_torch_indices(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -285,12 +306,36 @@ def test_get_available_devices_maps_visible_env_ids_to_local_torch_indices(
 
     # get_available_devices imports get_device_name lazily from torch.cuda, so patch it at the source.
     monkeypatch.setattr("torch.cuda.get_device_name", fake_get_device_name)
+    monkeypatch.setattr("torch.cuda.is_available", lambda: True)
 
     devices_index, devices_name = konfai_module.get_available_devices()
 
     assert devices_index == [3, 5]
     assert devices_name == ["GPU0", "GPU1"]
     assert queried_indices == [0, 1]
+
+
+def test_a_card_cuda_cannot_use_is_no_device_to_offer_nor_to_default_to(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A driver too old for this torch: NVML counts the card, and CUDA has none."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(rt_dist, "_inline_gpus", None)
+    monkeypatch.setattr("torch.cuda.device_count", lambda: 1)
+    monkeypatch.setattr("torch.cuda.is_available", lambda: False)
+    assert konfai_module.get_available_devices() == ([], []) and rt_dist.default_gpus() == []
+    monkeypatch.setattr("torch.cuda.is_available", lambda: True)
+    assert rt_dist.default_gpus() == [0]
+
+
+def test_the_gpus_are_counted_without_making_this_process_keep_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``torch.cuda.is_available`` asks the CUDA driver, which then ignores the GPU a run is given."""
+    monkeypatch.setattr(rt_dist.torch.cuda, "is_available", lambda: pytest.fail("the CUDA driver was asked"))
+    monkeypatch.setattr(rt_dist.torch.cuda, "device_count", lambda: 2)
+    for visible, expected in ((None, [0, 1]), ("3,1", [3, 1]), ("-1", []), ("1,-1,0", [1])):
+        if visible is None:
+            monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+        else:
+            monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        assert konfai_module.cuda_visible_devices() == expected
 
 
 def test_cuda_visible_devices_refuses_a_device_named_by_uuid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -925,10 +970,13 @@ def _execute_counting(
     gpu: list[int] | None = None,
     size: int = 1,
     setups: list[int] | None = None,
+    counted: int = 4,
+    nvml: int | None = None,
 ):
     """Run execute_distributed_object and report who executed: the rank ran here, or spawn was called.
 
-    ``inline`` is the KONFAI_INLINE_SINGLE_RANK value, or None to leave it unset and exercise the default."""
+    ``inline`` is the KONFAI_INLINE_SINGLE_RANK value, or None to leave it unset and exercise the default.
+    ``nvml`` is the count of a process that has started CUDA, or None for one that has not, whatever ran before."""
     ran_here: list[int | None] = []
     spawned: list[int] = []
 
@@ -953,6 +1001,9 @@ def _execute_counting(
     monkeypatch.setattr(rt_dist, "TensorBoard", lambda *a, **k: contextlib.nullcontext())
     monkeypatch.setattr(rt_dist.mp, "spawn", lambda obj, nprocs=1, **k: spawned.append(nprocs))
     monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
+    monkeypatch.setattr(rt_dist.torch.cuda, "device_count", lambda: counted)
+    monkeypatch.setattr(rt_dist.torch.cuda, "is_initialized", lambda: nvml is not None)
+    monkeypatch.setattr(rt_dist.torch.cuda, "_device_count_nvml", lambda: nvml)
     if inline is None:
         monkeypatch.delenv("KONFAI_INLINE_SINGLE_RANK", raising=False)
     else:
@@ -994,6 +1045,46 @@ def test_the_inline_path_can_be_turned_off(monkeypatch) -> None:
 
     assert spawned == [1]
     assert ran_here == []
+
+
+def test_spawned_ranks_have_the_gpus_of_the_machine_whatever_this_process_counts(monkeypatch) -> None:
+    """After a run on GPU 0, torch counts one GPU for the rest of the process."""
+    monkeypatch.setattr(rt_dist, "preserved_rng", contextlib.nullcontext)  # it reads each GPU's generator
+    assert _execute_counting(monkeypatch, cpu=1, inline="1", gpu=[0, 1], counted=1, nvml=2) == ([], [2])
+    with pytest.raises(ConfigError, match="CUDA finds 2 of them"):
+        _execute_counting(monkeypatch, cpu=1, inline="1", gpu=[0, 1, 7], counted=1, nvml=2)
+
+
+def test_a_gpu_run_after_a_cpu_run_does_not_fall_back_on_the_cpu(monkeypatch) -> None:
+    """The CUDA driver of a process that ran on CPU has no device, whatever NVML counts: a rank of its own has them."""
+    monkeypatch.setattr(rt_dist.torch.cuda, "is_available", lambda: False)
+    with pytest.raises(ConfigError, match="KONFAI_INLINE_SINGLE_RANK=0"):
+        _execute_counting(monkeypatch, cpu=1, inline=None, gpu=[0], counted=1)
+    assert _execute_counting(monkeypatch, cpu=1, inline="0", gpu=[0], counted=1) == ([], [1])
+
+
+def test_a_run_on_another_gpu_than_the_first_is_refused_where_it_would_run_on_the_first(monkeypatch) -> None:
+    monkeypatch.setattr(rt_dist, "preserved_rng", contextlib.nullcontext)  # it reads each GPU's generator
+    monkeypatch.setattr(rt_dist, "_inline_gpus", None, raising=False)
+    monkeypatch.setattr(rt_dist.torch.cuda, "is_available", lambda: True)
+    with pytest.raises(ConfigError, match="CUDA finds 0 of them"):  # one this machine has not: it leaves no trace
+        _execute_counting(monkeypatch, cpu=1, inline=None, gpu=[1], counted=0)
+    for _ in range(2):
+        assert _execute_counting(monkeypatch, cpu=1, inline=None, gpu=[0], counted=1) == ([0], [])
+    with pytest.raises(ConfigError, match="another GPU first keeps to it: start another, or set KONFAI_INLINE"):
+        _execute_counting(monkeypatch, cpu=1, inline=None, gpu=[1], counted=1)
+    with pytest.raises(ConfigError, match=r"start another\.$"):  # a session, which sets it, cannot spawn its rank
+        _execute_counting(monkeypatch, cpu=1, inline="1", gpu=[1], counted=1)
+    assert _execute_counting(monkeypatch, cpu=1, inline="0", gpu=[1], counted=1) == ([], [1])
+
+
+def test_a_cpu_run_after_a_gpu_run_stays_on_the_cpu(monkeypatch) -> None:
+    monkeypatch.setattr(rt_dist.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(rt_dist.torch.cuda, "device_count", lambda: 1)  # as counted by the run on GPU 0
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    assert get_device(0) == 0
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    assert get_device(0) == rt_dist.torch.device("cpu")
 
 
 def test_the_inline_path_is_the_default(monkeypatch) -> None:
@@ -1717,3 +1808,42 @@ def test_minimal_log_answers_a_library_that_asks_whether_it_is_a_terminal() -> N
     # formatter from sys.stdout.isatty(): the capture answers, where the missing method stopped the server.
     with rt_logg.MinimalLog(rank=0):
         assert sys.stdout.isatty() is False
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links need a privilege on Windows")
+def test_a_run_reads_what_its_linked_config_names_beside_the_link_then_beside_its_target(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Hugging Face snapshot links each file to a blob: the run is set up on the link, whose includes and model
+    YAML sit beside it. A link into another folder finds what only its target's folder holds."""
+    from konfai.network.network import ModelLoader
+    from konfai.utils.config import _load_tree
+
+    for name in ("KONFAI_config_file", "KONFAI_ROOT", "KONFAI_STATE"):
+        monkeypatch.setenv(name, "")
+    for folder, value in (("target", 1), ("link", 2)):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "block.yml").write_text(f"value: {value}\n", encoding="utf-8")
+    (tmp_path / "link" / "Net.yml").touch()
+    (tmp_path / "target" / "Other.yml").touch()
+    (tmp_path / "target" / "0a1b").write_text("Predictor: !include block.yml\n", encoding="utf-8")
+    link = tmp_path / "link" / "Prediction.yml"
+    link.symlink_to(tmp_path / "target" / "0a1b")
+
+    configure_workflow_environment(config_path=link, root="Predictor", state=State.PREDICTION)
+
+    assert _load_tree(os.environ["KONFAI_config_file"])["Predictor"]["value"] == 2
+    assert ModelLoader(classpath="Net.yml")._yaml_path() == (tmp_path / "link" / "Net.yml").resolve()
+    assert ModelLoader(classpath="Other.yml")._yaml_path() == (tmp_path / "target" / "Other.yml").resolve()
+
+
+def test_a_missing_tensorboard_costs_the_curves_and_never_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(sys.modules, "torch.utils.tensorboard.writer", None)
+
+    for rank in (0, 1):
+        rt_logg.summary_writer(tmp_path / "tb", rank).add_scalar("loss", 1.0, 0)
+
+    assert capsys.readouterr().out.count("TensorBoard is not installed") == 1
+    assert not (tmp_path / "tb").exists()

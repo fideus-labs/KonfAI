@@ -35,8 +35,7 @@ PNG = base64.b64decode(
 
 
 @pytest.fixture
-def report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
+def report(tmp_path: Path) -> Path:
     folder = tmp_path / "sessions" / "exp" / "Scout" / "demo"
     (folder / "evidence").mkdir(parents=True)
     (folder / "evidence" / "v001.png").write_bytes(PNG)
@@ -123,9 +122,11 @@ def test_reports_report_and_evidence(report: Path) -> None:
                 "plane": "axial",
                 "index": None,
                 "position_mm": [5, 5, 5],
+                "box_mm": None,
                 "mode": "both",
                 "sent": True,
                 "size_px": None,
+                "path": "evidence/v001.png",
             }
         ]
         assert data["created_at"] == "2026-11-07T10:00:00+00:00" and data["second_reading"] is None

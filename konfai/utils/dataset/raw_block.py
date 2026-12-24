@@ -33,7 +33,7 @@ try:
     import SimpleITK as sitk
 except ImportError:
     sitk = None  # type: ignore[assignment]
-from konfai.utils.dataset.attribute import Attribute, _attribute_text, push_geometry, region_geometry
+from konfai.utils.dataset.attribute import Attribute, _attribute_text, header_metadata, push_geometry, region_geometry
 from konfai.utils.dataset.stream import _MHA_ELEMENT_TYPES, _NIFTI_DATATYPES
 
 #: NumPy dtype of each element type the raw-block route reads (the inverses of the writers' tables).
@@ -56,7 +56,7 @@ _NRRD_DTYPES = {
     }.items()
     for token in tokens
 }
-#: The kinds of a NRRD axis that runs through space or time; any other holds a voxel's components.
+#: The kinds of a NRRD axis that runs through space or time; any other holds a pixel's components.
 _NRRD_DOMAIN_KINDS = ("domain", "space", "time")
 #: How much of a file a MetaImage or a NRRD header is looked for in: MetaIO writes a few hundred
 #: bytes, user fields a few more; a header that runs past this is read by ITK.
@@ -66,19 +66,8 @@ _HEADER_PROBE_BYTES = 1 << 16
 @functools.cache
 def _sitk_component_dtypes() -> dict[int, np.dtype]:
     """The NumPy dtype ITK stores each of its scalar and vector pixel types in."""
-    kinds = (
-        ("UInt8", np.uint8),
-        ("Int8", np.int8),
-        ("UInt16", np.uint16),
-        ("Int16", np.int16),
-        ("UInt32", np.uint32),
-        ("Int32", np.int32),
-        ("UInt64", np.uint64),
-        ("Int64", np.int64),
-        ("Float32", np.float32),
-        ("Float64", np.float64),
-    )
-    return {getattr(sitk, f"sitk{prefix}{name}"): np.dtype(kind) for prefix in ("", "Vector") for name, kind in kinds}
+    names = ("UInt8", "Int8", "UInt16", "Int16", "UInt32", "Int32", "UInt64", "Int64", "Float32", "Float64")
+    return {getattr(sitk, f"sitk{prefix}{name}"): np.dtype(name.lower()) for prefix in ("", "Vector") for name in names}
 
 
 class _PixelBlock(NamedTuple):
@@ -90,7 +79,7 @@ class _PixelBlock(NamedTuple):
     interleaved: bool  # MetaIO and NRRD keep a pixel's components together; NIfTI each component's volume whole
     shape: tuple[int, ...]  # channel-first
     metadata: Attribute  # the header's own keys, as image_to_data imports them
-    probe: Any  # a one-voxel sitk.Image carrying the header's geometry: ITK's own index-to-world arithmetic
+    probe: Any  # a one-pixel sitk.Image carrying the header's geometry: ITK's own index-to-world arithmetic
     # Origin / Spacing / Direction as an attribute holds them, printed once for the file: every region
     # of a volume records the same spacing and direction, and numpy's printer costs far more than
     # handing the printed text over.
@@ -205,7 +194,7 @@ def _nrrd_header(path: str) -> _NrrdHeader | None:
         return None
     orders: dict[str, Literal["<", ">"]] = {"little": "<", "big": ">"}
     order = orders.get(fields.get("endian", "little" if dtype.itemsize == 1 else ""))
-    # The axis holding a voxel's components, if there is one, has to be the fastest: the block is
+    # The axis holding a pixel's components, if there is one, has to be the fastest: the block is
     # then a pixel's components together, as MetaIO stores them.
     components = [
         axis for axis in range(len(sizes)) if kinds[axis] not in _NRRD_DOMAIN_KINDS or directions[axis] == "none"
@@ -239,7 +228,7 @@ def _nifti_raw_block(path: str) -> tuple[int, np.dtype] | None:
     return int(vox_offset), dtype.newbyteorder(order)
 
 
-#: ITK's header read and its one-voxel extract are not safe from several threads asking their
+#: ITK's header read and its one-pixel extract are not safe from several threads asking their
 #: first at once, as a cache fill reading its cases on a thread pool does: one thread at a time
 #: qualifies a file. Each file is asked once, so the reads themselves stay concurrent.
 _QUALIFYING = threading.Lock()
@@ -260,11 +249,11 @@ def _qualified_block(path: str) -> _PixelBlock | None:
     stored, and the file must hold every element the shape announces. A file that fails either is
     read by ITK, which then answers for it, so a mismatch costs speed and never a wrong value.
 
-    The geometry and the metadata are taken off a one-voxel region ITK extracts, not off its header
+    The geometry and the metadata are taken off a one-pixel region ITK extracts, not off its header
     read alone: ITK's NIfTI IO reads the header again before it reads pixels, and the direction it
     then carries differs from the first read's in the sign of its zeros, which the record keeps as
     text. Two files take their record from the header read: a vector NIfTI, which ITK cannot extract
-    a region of, and a NRRD, which ITK reads whole for one voxel of it.
+    a region of, and a NRRD, which ITK reads whole for one pixel of it.
     """
     image_io = sitk.ImageFileReader.GetImageIOFromFileName(path)
     announced = None  # the shape a NRRD header orders its axes into, which ITK has to read the same
@@ -305,16 +294,12 @@ def _qualified_block(path: str) -> _PixelBlock | None:
         reader.SetExtractIndex([0] * rank)
         reader.SetExtractSize([1] * rank)
         probe = reader.Execute()
-    metadata = Attribute()
-    for key in probe.GetMetaDataKeys():
-        if not key.startswith("ITK_"):  # the reader's own bookkeeping, as image_to_data drops it
-            metadata[key] = probe.GetMetaData(key)
     geometry_text = {
         "Origin": _attribute_text(np.asarray(probe.GetOrigin())),
         "Spacing": _attribute_text(np.asarray(probe.GetSpacing())),
         "Direction": _attribute_text(np.asarray(probe.GetDirection())),
     }
-    return _PixelBlock(offset, dtype, interleaved, shape, metadata, probe, geometry_text)
+    return _PixelBlock(offset, dtype, interleaved, shape, header_metadata(probe), probe, geometry_text)
 
 
 def _pixel_block(path: str) -> _PixelBlock | None:

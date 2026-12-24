@@ -75,7 +75,7 @@ class DataStream(ABC):
         return os.path.join(directory, f".{stem}.{DataStream.temporary_suffix()}.{extension}")
 
     _file: File | None = None
-    #: Called once the stream is closed or aborted: the dataset that opened it drops its memoised paths.
+    #: Called once the stream is closed or aborted: the dataset that opened it drops its memoized paths.
     _on_finish: Callable[[], None] | None = None
     #: Called before a closed stream publishes its entry: a refusal raised here removes the partial entry.
     _before_publish: Callable[[], None] | None = None
@@ -235,7 +235,7 @@ def _nifti_header(shape: list[int], dtype: np.dtype, attributes: Attribute) -> t
     struct.pack_into("<8f", header, 76, 1.0, *(float(part) for part in spacing), 1.0, 1.0, 1.0, 1.0)
     struct.pack_into("<f", header, 108, 352.0)  # vox_offset: the header plus the empty-extension flag
     struct.pack_into("<2f", header, 112, 1.0, 0.0)  # scl_slope / scl_inter: identity
-    header[123] = 2  # xyzt_units: millimetres
+    header[123] = 2  # xyzt_units: millimeters
     struct.pack_into("<2h", header, 252, 0, 1)  # qform unused; the sform carries the geometry
     struct.pack_into("<4f", header, 280, *(float(part) for part in affine[0]))
     struct.pack_into("<4f", header, 296, *(float(part) for part in affine[1]))
@@ -275,7 +275,7 @@ class _NiftiGzipStream(DataStream):
         self._members[0].write(header)
         self._next = 0  # the first plane not written yet
         self._pending = np.zeros([self._shape[0], 0, *self._shape[2:]], self._dtype)
-        self._filled = np.zeros(0, np.int64)  # voxels landed in each pending plane
+        self._filled = np.zeros(0, np.int64)  # pixels landed in each pending plane
 
     def write_slice(self, slices: tuple[slice, ...], data: np.ndarray) -> None:
         planes = slices[1]
@@ -375,18 +375,7 @@ class _MhaDataStream(_RawBlockStream):
 
 
 # NRRD type for each NumPy dtype a streamed .nrrd can hold.
-_NRRD_TYPES = {
-    "int8": "int8",
-    "uint8": "uint8",
-    "int16": "int16",
-    "uint16": "uint16",
-    "int32": "int32",
-    "uint32": "uint32",
-    "int64": "int64",
-    "uint64": "uint64",
-    "float32": "float",
-    "float64": "double",
-}
+_NRRD_TYPES = {name: name for name in _MHA_ELEMENT_TYPES} | {"float32": "float", "float64": "double"}
 
 
 class _NrrdDataStream(_MhaDataStream):

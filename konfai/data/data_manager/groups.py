@@ -196,15 +196,11 @@ class GroupTransform:
                 self.patch_transforms.append(transform)
 
     def set_datasets(self, datasets: list[Dataset]) -> None:
-        for transform in self.transforms:
-            transform.set_datasets(datasets)
-        for transform in self.patch_transforms:
+        for transform in (*self.transforms, *self.patch_transforms):
             transform.set_datasets(datasets)
 
     def to(self, device: int):
-        for transform in self.transforms:
-            transform.to(device)
-        for transform in self.patch_transforms:
+        for transform in (*self.transforms, *self.patch_transforms):
             transform.to(device)
 
     def __str__(self) -> str:

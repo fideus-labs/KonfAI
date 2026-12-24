@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import tempfile
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from functools import partialmethod
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -32,10 +32,10 @@ from .metrics_service import MetricsServiceMixin
 from .server_jobs import Job, JobRegistry
 from .server_support import (
     WORKFLOW_CONFIG_FILES,
-    WorkspaceLayout,
     available_templates,
     classpath_requires_import,
     default_group_map,
+    input_source_groups,
     load_template_configs,
     summarize_classpath_signature,
     template_dir,
@@ -43,6 +43,7 @@ from .server_support import (
     workflow_root_name,
 )
 from .workflows import WORKFLOW_SPECS, WorkflowKind
+from .workspace import WorkspaceLayout
 
 
 @dataclass
@@ -53,14 +54,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
     workspace_layout: WorkspaceLayout
     job_registry: JobRegistry
     max_log_tail_lines: int
-    active_job_states: set[str]
-    validation_levels: set[str]
-    workflows: set[str]
-
-    def _isoformat(self, timestamp: float | None) -> str | None:
-        if timestamp is None:
-            return None
-        return datetime.fromtimestamp(timestamp, tz=UTC).isoformat()
 
     def session_name(self) -> str:
         return self.workspace_layout.current_session or "default"
@@ -72,7 +65,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         return self.workspace_layout.config_path(self._normalize_workflow(workflow))
 
     def ordered_workflows(self) -> list[str]:
-        return [workflow for workflow in WORKFLOW_CONFIG_FILES if workflow in self.workflows]
+        return list(WORKFLOW_CONFIG_FILES)
 
     def config_paths(self) -> dict[str, Path]:
         return {workflow: self.workspace_layout.config_path(workflow) for workflow in self.ordered_workflows()}
@@ -93,15 +86,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         return self.discover_model_paths(limit=limit, run_name=run_name)
 
     def _workflow_runtime_root(self, workflow: str) -> Path:
-        normalized_workflow = self._normalize_workflow(workflow)
-        if normalized_workflow == "train":
-            return self.workspace_dir() / "Statistics"
-        if normalized_workflow == "transform":
-            return self.workspace_dir() / "Transforms"
-        return {
-            "prediction": self.workspace_layout.predictions_dir(),
-            "evaluation": self.workspace_layout.evaluations_dir(),
-        }[normalized_workflow]
+        return self.workspace_dir() / WORKFLOW_SPECS[self._normalize_workflow(workflow)].log_dir
 
     def _workflow_statuses(self) -> dict[str, dict[str, Any]]:
         return {workflow: self._workflow_status(workflow) for workflow in self.ordered_workflows()}
@@ -373,16 +358,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 ],
             },
             "unresolved_questions": unresolved_questions,
-            "guidance_resources": {
-                "overview": "guide://config-design",
-                "docs": [
-                    "docs://dataset-mapping",
-                    "docs://configuration",
-                    "docs://patching",
-                    "docs://modeling",
-                    "docs://examples",
-                ],
-            },
+            "guidance_resources": {"overview": "guide://config-design"},
             "how_to_resolve_questions": (
                 "Ask the user the unresolved_questions, then call design_config_strategy again with "
                 "group_roles/workflows filled in. Only re-inspect the dataset when a question concerns "
@@ -397,13 +373,13 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                     ["inspect_dataset", "design_config_strategy"] if dataset_ambiguity else ["design_config_strategy"]
                 )
             ),
-            "next_resources": ["guide://config-design", "docs://dataset-mapping"] if unresolved_questions else [],
+            "next_resources": ["guide://config-design"] if unresolved_questions else [],
         }
 
     def _normalize_workflow(self, value: str) -> str:
         normalized = value.strip().lower()
-        if normalized not in self.workflows:
-            raise ValueError(f"Invalid workflow '{value}'. Expected one of {sorted(self.workflows)}")
+        if normalized not in WORKFLOW_SPECS:
+            raise ValueError(f"Invalid workflow '{value}'. Expected one of {sorted(WORKFLOW_SPECS)}")
         return normalized
 
     def normalize_requested_workflows(
@@ -422,11 +398,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             requested = [self._normalize_workflow(value) for value in values]
         if not requested:
             raise ValueError("At least one workflow must be requested.")
-        unique: list[str] = []
-        for workflow in requested:
-            if workflow not in unique:
-                unique.append(workflow)
-        return unique
+        return list(dict.fromkeys(requested))
 
     def seeded_workflows(self, template: Path, values: list[str] | str | None) -> list[str]:
         """The workflows to seed from ``template``: the requested ones, each of which it must provide, or
@@ -511,10 +483,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 "A 3D setup usually carries depth in patch_size [z, x, y].",
                 "A 3D setup usually keeps extend_slice at 0 because depth is part of the patch itself.",
             ]
-        return [
-            "Choose 2D for slice-wise baselines, 2.5D for slice-wise context, or 3D for volumetric modeling.",
-            "Use docs://patching and docs://modeling to reason about patch_size, extend_slice, and channels.",
-        ]
+        return ["Choose 2D for slice-wise baselines, 2.5D for slice-wise context, or 3D for volumetric modeling."]
 
     def _load_workflow_root(self, config_path: Path, workflow: str) -> dict[str, Any]:
         data = load_yaml(config_path.read_text(encoding="utf-8")) or {}
@@ -539,8 +508,9 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         except Exception:  # the signature only enriches the review, which goes without it
             return None
 
-    def _build_warning(
+    def _finding(
         self,
+        severity: str,
         *,
         code: str,
         message: str,
@@ -550,70 +520,15 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
     ) -> dict[str, Any]:
         return {
             "code": code,
-            "severity": "warning",
+            "severity": severity,
             "message": message,
             "rationale": rationale,
             "observed": observed,
-            "suggested_next_checks": suggested_next_checks or ["guide://config-design", "docs://index"],
+            "suggested_next_checks": suggested_next_checks or ["guide://config-design"],
         }
 
-    def _build_blocking_issue(
-        self,
-        *,
-        code: str,
-        message: str,
-        rationale: str,
-        observed: dict[str, Any],
-        suggested_next_checks: list[str] | None = None,
-    ) -> dict[str, Any]:
-        return {
-            "code": code,
-            "severity": "error",
-            "message": message,
-            "rationale": rationale,
-            "observed": observed,
-            "suggested_next_checks": suggested_next_checks or ["guide://config-design", "docs://index"],
-        }
-
-    def _collect_specialized_components(self, model: dict[str, Any]) -> list[str]:
-        if not isinstance(model, dict):
-            return []
-        generic_names = {
-            "MAE",
-            "MSE",
-            "RMSE",
-            "Dice",
-            "DiceCE",
-            "CrossEntropy",
-            "BCE",
-            "PSNR",
-            "SSIM",
-            "L1",
-            "SmoothL1",
-        }
-        specialized: set[str] = set()
-        for model_name, model_payload in model.items():
-            if model_name == "classpath" or not isinstance(model_payload, dict):
-                continue
-            outputs = model_payload.get("outputs_criterions")
-            if not isinstance(outputs, dict):
-                continue
-            for output_payload in outputs.values():
-                if not isinstance(output_payload, dict):
-                    continue
-                targets = output_payload.get("targets_criterions")
-                if not isinstance(targets, dict):
-                    continue
-                for target_payload in targets.values():
-                    if not isinstance(target_payload, dict):
-                        continue
-                    loaders = target_payload.get("criterions_loader")
-                    if not isinstance(loaders, dict):
-                        continue
-                    for criterion_name in loaders:
-                        if criterion_name.removesuffix("Loss").removesuffix("Metric") not in generic_names:
-                            specialized.add(criterion_name)
-        return sorted(specialized)
+    _build_warning = partialmethod(_finding, "warning")
+    _build_blocking_issue = partialmethod(_finding, "error")
 
     def _semantic_strategy_hint(self, model_dim: int | None, patch_depth: int | None, extend_slice: int | None) -> str:
         if model_dim == 3:
@@ -683,23 +598,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             patch_depth = int(patch_size[0])
 
         groups_src = dataset.get("groups_src", {}) if isinstance(dataset, dict) else {}
-        input_groups: list[str] = []
-        non_input_groups: list[str] = []
-        if isinstance(groups_src, dict):
-            for group_name, group_payload in groups_src.items():
-                if not isinstance(group_payload, dict):
-                    continue
-                groups_dest = group_payload.get("groups_dest", {})
-                if not isinstance(groups_dest, dict):
-                    continue
-                is_input = any(
-                    isinstance(dest_payload, dict) and dest_payload.get("is_input") is True
-                    for dest_payload in groups_dest.values()
-                )
-                if is_input:
-                    input_groups.append(group_name)
-                else:
-                    non_input_groups.append(group_name)
+        input_groups, non_input_groups = input_source_groups(groups_src)
 
         model_dim = model_payload.get("dim") if isinstance(model_payload, dict) else None
         if not isinstance(model_dim, int):
@@ -790,11 +689,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                         "expected_input_channels": expected_input_channels,
                         "extend_slice": extend_slice,
                     },
-                    suggested_next_checks=[
-                        "guide://config-design",
-                        "docs://patching",
-                        "template://Synthesis/summary",
-                    ],
+                    suggested_next_checks=["guide://config-design", "template://Synthesis/summary"],
                 )
             )
         if isinstance(local_model, dict) and local_model.get("source") == "local" and not local_model.get("ok", False):
@@ -811,21 +706,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                         "source_path": local_model.get("source_path"),
                         "warning": (local_model.get("summary") or {}).get("warning"),
                     },
-                    suggested_next_checks=["inspect_object_signature", "write_session_file", "docs://modeling"],
-                )
-            )
-        specialized_components = self._collect_specialized_components(model)
-        if specialized_components:
-            warnings.append(
-                self._build_warning(
-                    code="specialized_components_require_review",
-                    message="The config references specialized components that should be reviewed before a first run.",
-                    rationale=(
-                        "Specialized losses, metrics, or transforms copied from an example can depend on "
-                        "extra support files or assumptions that are not obvious from the YAML alone."
-                    ),
-                    observed={"components": specialized_components},
-                    suggested_next_checks=["docs://examples", "guide://config-design"],
+                    suggested_next_checks=["inspect_object_signature", "write_session_file"],
                 )
             )
         if normalized_workflow == "train" and not non_input_groups:
@@ -854,7 +735,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 local_metadata["warning"] = summary_warning
 
         strategy_hint = self._semantic_strategy_hint(model_dim, patch_depth, extend_slice)
-        next_checks = ["guide://config-design", "docs://index"]
+        next_checks = ["guide://config-design"]
         if isinstance(classpath, str) and classpath.startswith("Model:"):
             next_checks.append("inspect_object_signature")
 
@@ -907,9 +788,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         collect_model_outputs: bool = False,
     ) -> dict[str, Any]:
         normalized_workflow = self._normalize_workflow(workflow)
-        if level not in self.validation_levels:
-            raise ValueError(f"Invalid validation level '{level}'. Expected one of {sorted(self.validation_levels)}")
-
         workspace = self.workspace_layout.ensure_session_workspace_exists()
         config_path = config_path or self.config_path(normalized_workflow)
         if not config_path.exists():
@@ -973,14 +851,15 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         payload["semantic_review"] = semantic_review
         return payload
 
+    @staticmethod
+    def _workflow_root(config_path: Path, workflow: str) -> dict[str, Any]:
+        """What a config sets under its workflow's root key; empty when it is not that workflow's config."""
+        data = load_yaml(config_path.read_text(encoding="utf-8"))
+        root = data.get(workflow_root_name(workflow)) if isinstance(data, dict) else None
+        return root if isinstance(root, dict) else {}
+
     def _configured_dataset_entries(self, workflow: str, config_path: Path) -> list[str]:
-        data = load_yaml(config_path.read_text(encoding="utf-8")) or {}
-        if not isinstance(data, dict):
-            return []
-        root = data.get(workflow_root_name(workflow))
-        if not isinstance(root, dict):
-            return []
-        dataset = root.get("Dataset")
+        dataset = self._workflow_root(config_path, workflow).get("Dataset")
         if not isinstance(dataset, dict):
             return []
         entries = dataset.get("dataset_filenames")
@@ -998,12 +877,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
     def configured_run_name(self, kind: WorkflowKind, config_path: Path) -> str | None:
         if not config_path.exists():
             return None
-        data = load_yaml(config_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return None
-        root = data.get(WORKFLOW_SPECS[kind].root_key)
-        if not isinstance(root, dict):
-            return None
+        root = self._workflow_root(config_path, kind)
         # A dataset-preparation run is named by 'name': there is no training to name it after.
         value = root.get("train_name", root.get("name"))
         return value if isinstance(value, str) and value not in {"", "None"} else None
@@ -1070,28 +944,26 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         config_path: Path | None = None,
     ) -> dict[str, Any] | None:
         status = self._workflow_status(workflow, models, config_path=config_path)
-        if not status["config_present"] or status["ready"]:
+        # No checkpoint at all blocks nothing: KonfAI runs a model without parameters as built (a registration
+        # engine has no weights to load) and refuses one that has parameters. The status keeps it, as advice.
+        missing_models = [model for model in status["missing_models"] if model != "<checkpoint>"]
+        if not status["config_present"] or not (status["missing_paths"] or missing_models):
             return None
         if status["missing_paths"]:
-            return {
-                "ok": False,
-                "blocked": True,
-                "workflow": status["workflow"],
-                "config_path": status["config_path"],
-                "error_type": "MissingArtifact",
-                "error": "Required dataset artifact(s) are missing for this workflow.",
-                "missing_paths": status["missing_paths"],
-                "next_actions": ["inspect_dataset", "prepare_dataset_aliases", "summarize_session"],
-            }
+            error = "Required dataset artifact(s) are missing for this workflow."
+            next_actions = ["inspect_dataset", "prepare_dataset_aliases", "summarize_session"]
+        else:
+            error = "The checkpoint(s) named for this prediction are missing."
+            next_actions = ["run_train", "summarize_session"]
         return {
             "ok": False,
             "blocked": True,
             "workflow": status["workflow"],
             "config_path": status["config_path"],
             "error_type": "MissingArtifact",
-            "error": "Prediction requires at least one checkpoint artifact.",
-            "missing_paths": status["missing_models"],
-            "next_actions": ["run_train", "summarize_session"],
+            "error": error,
+            "missing_paths": status["missing_paths"] or missing_models,
+            "next_actions": next_actions,
         }
 
     def job_runtime_log_path(self, job: Job) -> Path | None:
@@ -1100,10 +972,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         kind = job.kind
         if kind not in WORKFLOW_SPECS:
             return None  # an app job has no session YAML, so there is no configured run to locate
-        run_name = self.configured_run_name(cast("WorkflowKind", kind), job.config_path)
-        if run_name is None:
-            return None
-        return self._workflow_runtime_root(kind) / run_name / "log_0.txt"
+        return self.runtime_log_path_for(cast("WorkflowKind", kind), job.config_path)
 
     def discover_latest_job(self, kind: str | None = None) -> Job | None:
         return self.job_registry.latest(kind=kind)
@@ -1116,9 +985,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 return runtime_log
             if latest_job.log_path.exists():
                 return latest_job.log_path
-        log_path = self.workspace_layout.statistics_log_path()
-        if log_path.exists():
-            return log_path
         return None
 
     @staticmethod
@@ -1157,7 +1023,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         self.job_registry.ensure_no_active_job()
 
     def job_payload(self, job: Job) -> dict[str, Any]:
-        return self.job_registry.payload(job, self._isoformat)
+        return self.job_registry.payload(job)
 
     def _session_readiness(self) -> dict[str, Any]:
         return self._readiness_from_statuses(self._workflow_statuses())
@@ -1189,11 +1055,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 "checkpoints_dir": str(self.workspace_layout.checkpoints_dir()),
                 "predictions_dir": str(self.workspace_layout.predictions_dir()),
                 "evaluations_dir": str(self.workspace_layout.evaluations_dir()),
-                "statistics_log": (
-                    str(self.workspace_layout.statistics_log_path())
-                    if self.workspace_layout.statistics_log_path().exists()
-                    else None
-                ),
                 "metrics": str(metrics_path) if metrics_path is not None else None,
             },
             "latest_job": self.job_payload(latest_job) if latest_job is not None else None,

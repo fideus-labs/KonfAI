@@ -30,12 +30,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty
-from typing import Any, cast
+from typing import Any
 from uuid import uuid4
 
 from konfai.utils.errors import KonfAIError
 from konfai.utils.utils import env_flag
 
+from .workflows import WORKFLOW_SPECS
 from .workspace import WORKFLOW_CONFIG_FILES
 
 
@@ -230,26 +231,6 @@ def _ensure_local_imports() -> None:
         sys.path.insert(0, cwd)
 
 
-def _purge_workspace_modules(workspace: Path) -> None:
-    """Drop cached imports of workspace-local modules so edited files are re-imported.
-
-    KonfAI resolves local ``File:Class`` classpaths with a bare ``importlib.import_module``, which
-    caches the module. In-process validation would otherwise keep validating the FIRST import of
-    ``Model.py``/``Loss.py`` after the agent edits the file, silently returning stale results.
-    """
-    root = str(workspace.resolve())
-    for name, module in list(sys.modules.items()):
-        module_file = getattr(module, "__file__", None)
-        if module_file is None:
-            continue
-        try:
-            resolved = str(Path(module_file).resolve())
-        except OSError:
-            continue
-        if resolved.startswith(root + os.sep):
-            del sys.modules[name]
-
-
 def _apply_single_process_patches() -> None:
     """Force the KonfAI workflow to run inline in this process, without DDP or CUDA init.
 
@@ -275,7 +256,9 @@ def _build_workflow(
     models: list[str] | None = None,
     model: str | None = None,
     lr: float | None = None,
+    root: Path = Path("."),
 ):
+    """The workflow ``command`` runs, writing its run folders under ``root``."""
     # The builders import torch: the server process imports this module and never builds.
     from konfai.evaluator import build_evaluate
     from konfai.predictor import build_predict
@@ -284,6 +267,10 @@ def _build_workflow(
     from konfai.utils.runtime import State
 
     resolved_config = Path(config).resolve()
+
+    def folder(name: str) -> Path:
+        return (root / name).resolve()
+
     if command in ("TRAIN", "RESUME"):
         resume_model: Path | str | None = None
         if model is not None:
@@ -293,26 +280,20 @@ def _build_workflow(
             command=State.RESUME if command == "RESUME" else State.TRAIN,
             model=resume_model,
             config=resolved_config,
-            checkpoints_dir=Path("./Checkpoints").resolve(),
-            statistics_dir=Path("./Statistics").resolve(),
+            checkpoints_dir=folder("Checkpoints"),
+            statistics_dir=folder("Statistics"),
             lr=lr,
         )
     if command == "PREDICTION":
         return build_predict(
             models=[Path(model).resolve() for model in models or []],
             prediction_file=resolved_config,
-            predictions_dir=Path("./Predictions").resolve(),
+            predictions_dir=folder("Predictions"),
         )
     if command == "EVALUATION":
-        return build_evaluate(
-            evaluations_file=resolved_config,
-            evaluations_dir=Path("./Evaluations").resolve(),
-        )
+        return build_evaluate(evaluations_file=resolved_config, evaluations_dir=folder("Evaluations"))
     if command == "TRANSFORM":
-        return build_transform(
-            transform_file=resolved_config,
-            transforms_dir=Path("./Transforms").resolve(),
-        )
+        return build_transform(transform_file=resolved_config, transforms_dir=folder("Transforms"))
     raise ValueError(f"Unsupported command: {command}")
 
 
@@ -346,12 +327,11 @@ def run_workflow_api(
     tensorboard: bool = False,
     single_process: bool = False,
     cluster_kwargs: dict[str, Any] | None = None,
-    cwd: str | None = None,
 ) -> None:
     """Child entrypoint that runs one KonfAI workflow (TRAIN/RESUME/PREDICTION/EVALUATION/TRANSFORM)."""
     from konfai.utils.runtime import execute_distributed_object
 
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
+    with _runtime_context():
         _ensure_local_imports()
         if single_process:
             _apply_single_process_patches()
@@ -376,48 +356,15 @@ def run_app_api(
     ref: str,
     inputs: list[list[str]],
     output: str,
-    gpu: list[int] | None = None,
-    cpu: int | None = None,
-    tta: int = 0,
-    ensemble: int = 0,
-    ensemble_models: list[str] | None = None,
-    patch_size: list[int] | None = None,
-    max_voxels: int | None = None,
-    batch_size: int | None = None,
-    config_overrides: list[str] | None = None,
-    uncertainty: bool = False,
     force_update: bool = False,
-    quiet: bool = False,
-    cwd: str | None = None,
+    **options: Any,
 ) -> None:
-    """Child entrypoint that runs a KonfAI app's inference.
+    """Child entrypoint that runs a KonfAI app's inference with the ``options`` the parent set.
 
-    Resolving the app imports its Python code and pip-installs its requirements (the trust boundary,
-    gated in the parent tool), so it runs here in the spawn subprocess. Local and HuggingFace apps
-    only: a remote app server is not driven from the MCP.
+    Local and HuggingFace apps only: a remote app server is not driven from the MCP.
     """
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
-        _ensure_local_imports()
-        from konfai_apps.app import KonfAIApp
-
-        app = KonfAIApp(ref, download=True, force_update=force_update)
-        common: dict[str, Any] = {
-            "inputs": [[Path(path) for path in group] for group in inputs],
-            "output": Path(output).resolve(),
-            "ensemble": ensemble,
-            "ensemble_models": ensemble_models or [],
-            "tta": tta,
-            "patch_size": patch_size,
-            "max_voxels": max_voxels,
-            "batch_size": batch_size,
-            "uncertainty": uncertainty,
-            "quiet": quiet,
-        }
-        if gpu is not None:
-            common["gpu"] = gpu
-        if cpu is not None:
-            common["cpu"] = cpu
-        app.infer(config_overrides=config_overrides, **common)
+    given = {name: value for name, value in options.items() if value is not None}
+    run_app_action_api(ref=ref, action="infer", output=output, inputs=inputs, extra=given, force_update=force_update)
 
 
 def run_app_action_api(
@@ -430,11 +377,10 @@ def run_app_action_api(
     mask: list[list[str]] | None = None,
     extra: dict[str, Any] | None = None,
     force_update: bool = False,
-    cwd: str | None = None,
 ) -> None:
-    """Child entrypoint for an app action beyond plain infer: evaluate / uncertainty / pipeline.
+    """Child entrypoint for an app action: infer / evaluate / uncertainty / pipeline.
 
-    The parent (``AppService._prepare_action``) supplies the exact scalar kwargs for ``action`` in
+    The parent (``AppService.prepare_action``) supplies the exact scalar kwargs for ``action`` in
     ``extra``; this converts the path groups and dispatches to the matching ``KonfAIApp`` method.
     Resolving the app imports its code and pip-installs (gated in the parent).
     """
@@ -442,7 +388,7 @@ def run_app_action_api(
     def _groups(value: list[list[str]]) -> list[list[Path]]:
         return [[Path(path) for path in group] for group in value]
 
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
+    with _runtime_context():
         _ensure_local_imports()
         from konfai_apps.app import KonfAIApp
 
@@ -483,7 +429,6 @@ def run_registration_api(
     max_voxels: int | None = None,
     config_overrides: list[str] | None = None,
     force_update: bool = False,
-    cwd: str | None = None,
 ) -> None:
     """Child entrypoint that registers with a registration app, through impact-reg-konfai.
 
@@ -491,9 +436,9 @@ def run_registration_api(
     where it must, registers a pair too large for the device in native tiles and records the run: the same
     output as its CLI and SlicerImpactReg (``P000/Transform.h5``, ``P000/Moved``, ``register.json``).
     """
-    from konfai import cuda_visible_devices
+    from konfai.utils.runtime import default_gpus
 
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
+    with _runtime_context():
         _ensure_local_imports()
         app = _impact_reg_app(repo)(download=True, force_update=force_update)
         app.register(
@@ -504,7 +449,7 @@ def run_registration_api(
             moving_masks=[Path(path) for path in moving_masks],
             output=Path(output).resolve(),
             # an app job holds every visible GPU when none is named (see _app_job_devices)
-            gpu=cuda_visible_devices() if gpu is None else gpu,
+            gpu=default_gpus() if gpu is None else gpu,
             cpu=cpu,
             tta=tta,
             config_overrides=config_overrides,
@@ -525,13 +470,12 @@ def run_registration_evaluate_api(
     output: str,
     gpu: list[int] | None = None,
     cpu: int | None = None,
-    cwd: str | None = None,
 ) -> None:
     """Child entrypoint that scores a registration through ``impact-reg-konfai eval``: MAE, Dice, TRE and the
     field's Jacobian, the moving side warped through the transform (none: the pair as it is)."""
-    from konfai import cuda_visible_devices
+    from konfai.utils.runtime import default_gpus
 
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
+    with _runtime_context():
         _ensure_local_imports()
         _impact_reg_app()().evaluate(
             fixed_images=[Path(path) for path in fixed_images],
@@ -543,23 +487,18 @@ def run_registration_evaluate_api(
             gt_moving_fid=[Path(path) for path in moving_landmarks],
             mask=[Path(path) for path in mask] or None,
             output=Path(output).resolve(),
-            gpu=cuda_visible_devices() if gpu is None else gpu,
+            gpu=default_gpus() if gpu is None else gpu,
             cpu=cpu,
         )
 
 
-def run_scout_inspection_api(
-    *, case: str, config: str, output: str, gpu: list[int] | None = None, cwd: str | None = None
-) -> None:
+def run_scout_inspection_api(*, case: str, config: str, output: str, gpu: list[int] | None = None) -> None:
     """Child entrypoint that runs a KonfAI Scout inspection: the case JSON and the ScoutConfig JSON the tool wrote,
     the report under ``output``. Images reach a cloud model only when the config says so (checked by Scout itself).
     ``gpu`` is the one Scout's own model is served on: its server reads ``CUDA_VISIBLE_DEVICES``."""
     import json
 
-    with _runtime_context(
-        cwd=Path(cwd).resolve() if cwd is not None else None,
-        env_updates={"CUDA_VISIBLE_DEVICES": str(gpu[0])} if gpu else None,
-    ):
+    with _runtime_context(env_updates={"CUDA_VISIBLE_DEVICES": str(gpu[0])} if gpu else None):
         try:
             from konfai_scout import InspectionCase, ScoutConfig, inspect
         except ImportError as exc:
@@ -570,15 +509,14 @@ def run_scout_inspection_api(
             raise RuntimeError(f"the inspection failed: {report.error}")
 
 
-def run_fidopt_api(*, executable: str, args: list[str], cwd: str | None = None) -> None:
+def run_fidopt_api(*, executable: str, args: list[str]) -> None:
     """Child entrypoint that runs one FidOpt command (``fidopt <operation> ...``) as the tool allowed it: FidOpt's own
     CLI does the work, its output is the job log; FidOpt writes its rows where its own configuration says."""
     import subprocess  # nosec B404 - FidOpt's executable with the arguments the tool checked, no shell
 
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
-        completed = subprocess.run([executable, *args], check=False)  # nosec B603
-        if completed.returncode != 0:
-            raise RuntimeError(f"fidopt exited with {completed.returncode}")
+    completed = subprocess.run([executable, *args], check=False)  # nosec B603
+    if completed.returncode != 0:
+        raise RuntimeError(f"fidopt exited with {completed.returncode}")
 
 
 def run_finetune_api(
@@ -598,7 +536,6 @@ def run_finetune_api(
     config_file: str = "Config.yml",
     force_update: bool = False,
     quiet: bool = False,
-    cwd: str | None = None,
     catalog: str | None = None,
 ) -> None:
     """Child entrypoint that fine-tunes a KonfAI app on the user's dataset, producing a bundle.
@@ -607,7 +544,7 @@ def run_finetune_api(
     tool). Local and HuggingFace apps only. The bundle joins the catalogue file ``catalog``: it is the
     accepted app trained further, so running it asks nothing more.
     """
-    with _runtime_context(cwd=Path(cwd).resolve() if cwd is not None else None):
+    with _runtime_context():
         _ensure_local_imports()
         from konfai_apps.app import KonfAIApp
 
@@ -734,7 +671,6 @@ def smoke_test_component(
     env_updates = {"KONFAI_CONFIG_MODE": "Import", "CUDA_VISIBLE_DEVICES": ""}
     with _runtime_context(cwd=Path(workspace_dir).resolve(), env_updates=env_updates):
         _ensure_local_imports()
-        _purge_workspace_modules(Path(workspace_dir))
         import torch
         from konfai.utils.utils import get_module
 
@@ -967,7 +903,7 @@ def plan_transform_api(
     a job that writes a dataset. Runs in a spawn child like every other workflow API: the config is
     rewritten in place by KonfAI's own binder, so it reads a scratch copy beside the original.
     """
-    from konfai.transformer import Transformer, build_transform
+    from konfai.transformer import plan_transform
 
     config_path = Path(config).resolve()
     workspace = Path(workspace_dir).resolve()
@@ -976,15 +912,13 @@ def plan_transform_api(
         scratch_config(config_path, scratch_path) as scratch,
     ):
         _ensure_local_imports()
-        _purge_workspace_modules(workspace)
-        workflow = cast(
-            Transformer,
-            build_transform(
-                transform_file=scratch,
-                transforms_dir=(workspace / "Transforms").resolve(),
-            ),
+        # KonfAI's own plan, which raises what the launch refuses (a single-file destination for several ranks).
+        plan = plan_transform(
+            overwrite=bool(overwrite),
+            cpu=max(1, int(ranks)),
+            transform_file=scratch.resolve(),
+            transforms_dir=workspace / "Transforms",
         )
-        plan = workflow.compute_plan(max(1, int(ranks)), bool(overwrite))
     counts: dict[str, int] = {}
     for entry in plan.entries:
         counts[entry.verdict] = counts.get(entry.verdict, 0) + 1
@@ -1021,46 +955,21 @@ def validate_workflow_api(
     config: str,
     models: list[str] | None = None,
     single_process: bool = False,
-    validate_root: str | None = None,
+    validate_root: str,
     collect_model_outputs: bool = False,
     scratch_path: str | None = None,
 ) -> dict[str, Any]:
     """Child entrypoint that builds (and optionally sets up / one-steps) a workflow, and puts back what it touched.
 
     Levels: 'instantiate' builds the workflow object, 'setup' also builds datasets/dataloaders,
-    'train_step' additionally runs one forward+backward on one batch. The authored config bytes are
-    snapshotted and restored, and all outputs go to a throwaway validate root, with one exception.
-    ``workflow='transform'`` at ``level='setup'`` runs ``Transformer.setup``, whose plan opens and
-    removes a real region-write probe on every destination the config's Write/Save stages name: those
-    are the author's own stores, not the validate root. A directory store gets a probe case created
-    then removed; a single-file store (h5) is created if it was not already there. ``run_transform(dry_run=True)``
-    is the tool for a plan.
+    'train_step' additionally runs one forward+backward on one batch. The child reads a scratch copy of
+    the authored config, and all outputs go to a throwaway validate root. A transform is built and no
+    more: its setup is its plan, which opens a region write on every destination its Write/Save stages
+    name, the author's own stores. ``run_transform(dry_run=True)`` is the tool for a plan.
     """
-    from konfai.evaluator import build_evaluate
-    from konfai.predictor import build_predict
-    from konfai.trainer import build_train
-    from konfai.transformer import build_transform
-    from konfai.utils.runtime import State
-
-    resolved_validate_root = (
-        Path(validate_root).resolve()
-        if validate_root is not None
-        else Path(os.environ["KONFAI_MCP_VALIDATE_ROOT"]).resolve()
-    )
-    resolved_validate_root.mkdir(parents=True, exist_ok=True)
-    validate_checkpoints = resolved_validate_root / "Checkpoints"
-    validate_statistics = resolved_validate_root / "Statistics"
-    validate_predictions = resolved_validate_root / "Predictions"
-    validate_evaluations = resolved_validate_root / "Evaluations"
-    validate_transforms = resolved_validate_root / "Transforms"
-    for path in (
-        validate_checkpoints,
-        validate_statistics,
-        validate_predictions,
-        validate_evaluations,
-        validate_transforms,
-    ):
-        path.mkdir(parents=True, exist_ok=True)
+    resolved_validate_root = Path(validate_root).resolve()
+    for name in ("Checkpoints", *(spec.log_dir for spec in WORKFLOW_SPECS.values())):
+        (resolved_validate_root / name).mkdir(parents=True, exist_ok=True)
     env_updates = {
         "KONFAI_VERBOSE": "False",
         "KONFAI_OVERWRITE": "True",
@@ -1077,9 +986,6 @@ def validate_workflow_api(
         scratch_config(config_path, scratch_path) as scratch,
     ):
         _ensure_local_imports()
-        # Runs in the spawn subprocess (never the server process): purge cached workspace imports so an
-        # edited Model.py/Loss.py is re-imported fresh instead of silently validating stale code.
-        _purge_workspace_modules(Path(workspace_dir))
         # This daemonic child cannot spawn loader workers: the scratch copy asks for none, whatever the
         # config says (the real run keeps its num_workers; worker_spawn_check pre-flights that path).
         requested_in_config = _force_single_process_in_config(scratch)
@@ -1087,34 +993,9 @@ def validate_workflow_api(
             if single_process:
                 _apply_single_process_patches()
 
-            if workflow == "train":
-                workflow_object = build_train(
-                    command=State.TRAIN,
-                    config=scratch,
-                    checkpoints_dir=validate_checkpoints,
-                    statistics_dir=validate_statistics,
-                )
-            elif workflow == "prediction":
-                dummy_model = resolved_validate_root / "dummy_prediction_model.pt"
-                if models is None:
-                    dummy_model.write_text("konfai-mcp validation placeholder\n", encoding="utf-8")
-                workflow_object = build_predict(
-                    models=[Path(model).resolve() for model in (models or [str(dummy_model)])],
-                    prediction_file=scratch,
-                    predictions_dir=validate_predictions,
-                )
-            elif workflow == "evaluation":
-                workflow_object = build_evaluate(
-                    evaluations_file=scratch,
-                    evaluations_dir=validate_evaluations,
-                )
-            elif workflow == "transform":
-                workflow_object = build_transform(
-                    transform_file=scratch,
-                    transforms_dir=validate_transforms,
-                )
-            else:
-                raise ValueError(f"Unsupported validation workflow: {workflow}")
+            workflow_object = _build_workflow(
+                WORKFLOW_SPECS[workflow].command, str(scratch), models, root=resolved_validate_root
+            )
 
             payload: dict[str, Any] = {
                 "ok": True,
@@ -1126,7 +1007,12 @@ def validate_workflow_api(
             }
             if collect_model_outputs:
                 payload["model_outputs"] = _collect_model_outputs(workflow_object, workflow)
-            if level in ("setup", "train_step"):
+            if workflow == "transform" and level != "instantiate":
+                payload["setup"] = {
+                    "skipped": "a transform's setup is its plan, which opens its Write destinations: "
+                    "run_transform(dry_run=True) plans it"
+                }
+            elif level in ("setup", "train_step"):
                 requested_num_workers = max(requested_in_config, _force_single_process_loading(workflow_object))
                 workflow_object.setup(1)
                 loaders = getattr(workflow_object, "dataloader", []) or []

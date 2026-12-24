@@ -63,5 +63,5 @@ has them. Until KonfAI Edge is released, it writes the command of that run. `EDG
 application: once set, the page loads `<konfai-app>` from it in place of the form. `?edge=http://127.0.0.1:<port>`
 previews a local one.
 
-The visual identity (fonts, tokens, components, the plane of light, the hero) is `design/` here; Studio keeps its own
-copy of the fonts, the tokens and `scan.css` in `konfai-studio/frontend/src/design/`.
+The visual identity (fonts, tokens, components, the plane of light, the hero) is `design/` here; Studio imports the
+fonts, the tokens and `scan.css` from it.

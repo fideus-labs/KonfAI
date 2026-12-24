@@ -149,3 +149,13 @@ def test_the_worst_30_percent_follow_the_metric_s_direction() -> None:
     assert Statistics.get_statistic(values, "min")["worst30"] == pytest.approx((1.0 + 0.9 + 0.8) / 3)
     assert Statistics.get_statistic([2.0], "min")["worst30"] == 2.0
     assert "worst30" not in Statistics.get_statistic(values)
+
+
+def test_a_row_after_a_cut_tail_starts_its_own_line(tmp_path) -> None:
+    """A run stopped mid-line leaves a row without its end; the next run's first row must not join it."""
+    path = tmp_path / "Metric.cases.rank0.jsonl"
+    path.write_text('{"name": "P001", "values": {"Dice": 0.9}}\n{"name": "P002", "val')
+    statistics = Statistics(tmp_path / "Metric.json")
+    statistics.open_incremental(path)
+    statistics.add({"Dice": 0.7}, "P003")
+    assert Statistics.load_incremental([path]) == {"P001": {"Dice": 0.9}, "P003": {"Dice": 0.7}}

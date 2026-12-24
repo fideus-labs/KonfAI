@@ -16,7 +16,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import json
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -28,9 +27,11 @@ import pytest
 fastmcp = pytest.importorskip("fastmcp")
 sitk = pytest.importorskip("SimpleITK")
 
+from konfai_mcp.metrics_service import metric_direction  # noqa: E402
 from konfai_mcp.server_experiments import SessionService  # noqa: E402
 from konfai_mcp.server_jobs import JobRegistry  # noqa: E402
-from konfai_mcp.server_support import WorkspaceLayout  # noqa: E402
+from konfai_mcp.workspace import WorkspaceLayout  # noqa: E402
+from mcp_test_helpers import metric_json, write_image  # noqa: E402
 
 
 def _session_service(tmp_path: Path) -> SessionService:
@@ -40,19 +41,9 @@ def _session_service(tmp_path: Path) -> SessionService:
     return SessionService(
         examples_root=repo_root / "examples",
         workspace_layout=layout,
-        job_registry=JobRegistry({"queued", "running"}, workspace_layout=layout),
+        job_registry=JobRegistry(workspace_layout=layout),
         max_log_tail_lines=20,
-        active_job_states={"queued", "running"},
-        validation_levels={"instantiate", "setup"},
-        workflows={"train", "prediction", "evaluation"},
     )
-
-
-def _write_image(path: Path, array: np.ndarray, pixel_id: int) -> None:
-    image = sitk.GetImageFromArray(array)
-    image.SetSpacing((1.0, 1.0, 1.0))
-    image = sitk.Cast(image, pixel_id)
-    sitk.WriteImage(image, str(path))
 
 
 def _create_alias_dataset(dataset_dir: Path) -> None:
@@ -63,35 +54,14 @@ def _create_alias_dataset(dataset_dir: Path) -> None:
         img = np.full((3, 8, 8), fill_value=idx + 1, dtype=np.float32)
         seg = np.zeros((3, 8, 8), dtype=np.uint8)
         seg[:, 2:6, 2:6] = idx + 1
-        _write_image(case_dir / "IMG.mha", img, sitk.sitkFloat32)
-        _write_image(case_dir / "SEG.mha", seg, sitk.sitkUInt8)
-
-
-def _metric_json(value: float, metric_name: str) -> str:
-    return json.dumps(
-        {
-            "case": {metric_name: {"CASE_000": value}},
-            "aggregates": {
-                metric_name: {
-                    "max": value,
-                    "min": value,
-                    "std": 0.0,
-                    "25pc": value,
-                    "50pc": value,
-                    "75pc": value,
-                    "mean": value,
-                    "count": 1.0,
-                }
-            },
-        },
-        indent=2,
-    )
+        write_image(case_dir / "IMG.mha", img, sitk.sitkFloat32)
+        write_image(case_dir / "SEG.mha", seg, sitk.sitkUInt8)
 
 
 def _write_run_metrics(workspace: Path, run_name: str, metric_name: str, value: float, split: str = "TRAIN") -> None:
     metrics = workspace / "Evaluations" / run_name / f"Metric_{split}.json"
     metrics.parent.mkdir(parents=True, exist_ok=True)
-    metrics.write_text(_metric_json(value, metric_name), encoding="utf-8")
+    metrics.write_text(metric_json(metric_name, {"CASE_000": value}), encoding="utf-8")
 
 
 @pytest.mark.usefixtures("workspace_root")
@@ -357,7 +327,6 @@ Trainer:
           MR:
             transforms: None
             patch_transforms: None
-            is_input: true
     Patch:
       patch_size:
       - 1
@@ -406,6 +375,7 @@ Trainer:
             assert review_data["strategy_hint"] == "2d"
             assert "input_channel_context_mismatch" in warning_codes
             assert "no_non_input_groups_declared" in warning_codes
+            assert review_data["summary"]["dataset"]["input_groups"] == ["MR"]  # is_input left out is true
             assert review_data["summary"]["model"]["local_metadata"]["detected_contract"]["in_channels"] == 5
             assert "check_config" in review_data["next_actions"]
 
@@ -549,9 +519,9 @@ def test_mcp_server_leaderboard_ranks_runs_by_metric(
         async with client_cls(mcp_server.mcp) as client:
             await client.call_tool("initialize_session", {"overwrite": True})
             metrics = {
-                "run_low": _metric_json(0.61, "PRED:SEG:Dice"),
-                "run_high": _metric_json(0.82, "PRED:SEG:Dice"),
-                "run_mid": _metric_json(0.73, "PRED:SEG:Dice"),
+                "run_low": metric_json("PRED:SEG:Dice", {"CASE_000": 0.61}),
+                "run_high": metric_json("PRED:SEG:Dice", {"CASE_000": 0.82}),
+                "run_mid": metric_json("PRED:SEG:Dice", {"CASE_000": 0.73}),
             }
             for run_name, content in metrics.items():
                 await client.call_tool(
@@ -584,10 +554,10 @@ def test_metric_direction_and_leaderboard_controls(
     mcp_server = load_mcp_server()
 
     # A criterion named DiceLoss must rank as minimize despite the 'dice' token.
-    direction, source = mcp_server.SESSION._metric_direction("PRED:SEG:DiceLoss")
+    direction, source = metric_direction("PRED:SEG:DiceLoss")
     assert direction == "min"
     assert source == "heuristic:min"
-    assert mcp_server.SESSION._metric_direction("PRED:SEG:Dice")[0] == "max"
+    assert metric_direction("PRED:SEG:Dice")[0] == "max"
 
     async def scenario() -> None:
         async with fastmcp.Client(mcp_server.mcp) as client:
@@ -666,9 +636,9 @@ def test_mcp_server_browse_dataset_surfaces_nested_candidate_root(
     for index in range(2):
         case_dir = nested_root / f"CASE_{index:03d}"
         case_dir.mkdir()
-        _write_image(case_dir / "MR.nii.gz", image, sitk.sitkFloat32)
-        _write_image(case_dir / "CT.nii.gz", image, sitk.sitkFloat32)
-        _write_image(case_dir / "MASK.nii.gz", mask, sitk.sitkUInt8)
+        write_image(case_dir / "MR.nii.gz", image, sitk.sitkFloat32)
+        write_image(case_dir / "CT.nii.gz", image, sitk.sitkFloat32)
+        write_image(case_dir / "MASK.nii.gz", mask, sitk.sitkUInt8)
 
     mcp_server = load_mcp_server()
     client_cls = fastmcp.Client

@@ -216,10 +216,12 @@ def test_a_malformed_event_is_refused_once_for_all_and_a_torn_journal_line_goes(
     assert journal[0] == {"id": "a"} and [entry["type"] for entry in journal[1:]] == ["Session", "Image"]
 
 
-@pytest.mark.parametrize(("seed", "seeded"), [("", False), (" 3", True)])
+@pytest.mark.parametrize(("seed", "seeded"), [("", False), (" None", False), (" 3", True)])
 def test_a_run_is_seeded_when_its_record_holds_a_seed(tmp_path: Path, seed: str, seeded: bool) -> None:
     (tmp_path / "records").mkdir()
-    (tmp_path / "records" / "d.yml").write_text(f"Predictor:\n  manual_seed:{seed}\n")  # KonfAI writes None bare
+    (tmp_path / "records" / "d.yml").write_text(
+        f"Predictor:\n  manual_seed:{seed}\n"
+    )  # KonfAI writes an unset one as None
     opened = event("Session", "add", "/session", {"app": {"app": "a"}})
     events = [opened, event("Prediction", "add", "/p", {"records": {"Prediction.yml": "d"}})]
     expected = {"runtime": True, "app": True, "versions": True, "device": True, "seeded": seeded}
@@ -857,10 +859,11 @@ def test_a_session_reads_an_input_from_the_output_it_holds_and_shares_one_defaul
     store = RevisedStore(f":memory:groups-{uuid7()}")
     session = app_module.AppSession.__new__(app_module.AppSession)
     session._core = types.SimpleNamespace(from_output={"Volume_1": "Mask"}, store=store)
-    session._declared = [
-        types.SimpleNamespace(required=True, default=None),
-        types.SimpleNamespace(required=False, default="zeros"),
-    ]
+    session._declared = {
+        "Image": types.SimpleNamespace(required=True, default=None),
+        "Previous": types.SimpleNamespace(required=False, default="zeros"),
+    }
+    session._name = "demo"
     session._needs, session._defaults, session._caller_dir = {}, {}, str(tmp_path)
     image = (np.ones((1, 3, 4, 5), np.float32), Attribute({"ImageToken": "t"}))
     session._held = lambda item: item  # type: ignore[method-assign]

@@ -45,6 +45,7 @@ GPU: the run's `CUDA_VISIBLE_DEVICES` becomes the ids given, replacing any mask 
 |---|---|
 | `KONFAI_IMPACTREG_REPO` | where the presets come from: a Hugging Face repository (`VBoussot/ImpactReg`), `repo@revision` to pin one, or a local directory of preset folders |
 | `KONFAI_ELASTIX_DIR` | an elastix-IMPACT install to use instead of downloading one |
+| `KONFAI_ELASTIX_EXTRA_LIB` | a folder added to the library path of the elastix process: the LibTorch an elastix-IMPACT build of your own was linked against |
 | `KONFAI_APPS_INSTALL_REQUIREMENTS=0` | never pip-install a preset's requirements |
 | `HF_HUB_OFFLINE=1` | work from the local caches only |
 | `IMPACT_REG_DEBUG=1` | print the full traceback of a failure |
@@ -63,7 +64,7 @@ repository, the versions, the overrides and the inputs of each case.
 | `elastix` fails to start with an undefined symbol | the binary does not match your `torch`: current versions download the LibTorch it was built against; an older install can be removed from `~/.cache/konfai/elastix-impact` to start over |
 | a ConvexAdam preset stops asking for `torch==2.14.*` | see *Platforms* |
 | a deformable MR/CT result pulls the MRI onto the CT's table or head rest, or bends it past its field of view | the metric is scored where only one image has content: give the CT a body mask, `--fixed-mask body.mha` |
-| a rigid or affine stage lands millimetres to centimetres off on an image with a few extreme voxels (light-sheet microscopy, a bright artefact) | mutual information bins each image between its minimum and maximum, so a handful of voxels far above the rest squeeze the tissue into one bin. Every intensity stage clamps each image to its 0.01 and 99.99 percentiles first (FireANTs to 0.5 and 99.5); the rigid stage of an elastix IMPACT preset reads the raw intensities its feature models need, so clamp such images yourself before an IMPACT preset |
+| a rigid or affine stage lands millimeters to centimeters off on an image with a few extreme pixels (light-sheet microscopy, a bright artifact) | mutual information bins each image between its minimum and maximum, so a handful of pixels far above the rest squeeze the tissue into one bin. Every intensity stage clamps each image to its 0.01 and 99.99 percentiles first (FireANTs to 0.5 and 99.5); the rigid stage of an elastix IMPACT preset reads the raw intensities its feature models need, so clamp such images yourself before an IMPACT preset |
 | `register` refuses an input "in a case directory this run writes" | the moving image is an output of an earlier run into the same `-o`: write the new run elsewhere |
 | a CPU run takes very long | FireANTs and the IMPACT metric are GPU methods; on the CPU prefer `Elastix#rigid`, `Elastix#rigid_bspline` and `ConvexAdam#*` |
 | out of GPU memory | runs are sized from the memory free at start and shrink once if a pass still runs out; a process that grabs the card mid-run can exhaust that. `--out-of-core sampled` holds what the device has room for |

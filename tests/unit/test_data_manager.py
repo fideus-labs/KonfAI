@@ -1586,6 +1586,29 @@ def test_a_one_pass_reader_loads_a_tta_case_that_fits_the_budget_whole(
     assert samples.data["CT"][0].loaded is loaded
 
 
+def test_a_case_that_cannot_stream_is_explained_after_one_loaded_for_fitting_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The reason a case is read whole is said once per run, by the first case that has one: a case loaded
+    because it fits the budget has none, and does not use up the message."""
+    pytest.importorskip("SimpleITK")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40)
+    monkeypatch.setattr(samples_module, "_said_why_a_case_is_materialized", False)
+    augmentations = {"DataAugmentation_0": DataAugmentationsList(nb=1, data_augmentations={})}
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "mha", "mha", augmentations=augmentations).get_data(1)
+    samples = loaders[0].dataset
+    refused = next(index for index, (case, _a, _p) in enumerate(samples.mapping) if case == 1)
+    monkeypatch.setattr(samples.data["CT"][1], "stream_refusal", lambda *_: "its smallest region is over the budget.")
+
+    samples[0]
+    assert "cannot be read as a region" not in capsys.readouterr().out
+
+    samples[refused]
+    samples[refused + 1]
+    assert capsys.readouterr().out.count("its smallest region is over the budget.") == 1
+
+
 def test_an_explicit_worker_count_wins_over_the_read_route(tmp_path: Path) -> None:
     pytest.importorskip("SimpleITK")
 
@@ -1846,6 +1869,63 @@ def test_dataset_iter_marks_items_from_its_single_pass_flag() -> None:
     assert dataset_iter(single_pass=False)[0]["dest"].aliases_cache is True
 
 
+@pytest.mark.parametrize("use_cache", [False, True], ids=["streamed", "cached"])
+def test_a_training_loader_says_what_streaming_reads_of_the_first_case_it_is_high_for(
+    streaming_dataset_stub, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], use_cache: bool
+) -> None:
+    """One patch covers the first case, overlapping ones read the second over twice: the message is the
+    second's, said once, and each case is priced once. Patches served from memory read nothing."""
+    monkeypatch.setattr(samples_module, "_said_what_streaming_reads", False)
+    priced: list[str] = []
+    price = DatasetManager.streamed_read_amplification
+    monkeypatch.setattr(
+        DatasetManager, "streamed_read_amplification", lambda self, *a: priced.append(self.name) or price(self, *a)
+    )
+    managers = [
+        DatasetManager(
+            index=index,
+            group_src="CT",
+            group_dest="CT",
+            name=f"CASE_{index:03d}",
+            dataset=cast(Dataset, streaming_dataset_stub(np.zeros((1, 1, size, size), np.float32))),
+            patch=DatasetPatch([1, 8, 8], overlap=4),
+            transforms=[TensorCast(dtype="float32")],
+            data_augmentations_list=[],
+        )
+        for index, size in enumerate((8, 32))
+    ]
+    mapping = [(case, 0, patch) for case, manager in enumerate(managers) for patch in range(manager.patch.get_size(0))]
+    dataset_iter = DatasetIter(
+        rank=0,
+        data={"CT": managers},
+        mapping=[mapping[0], *mapping],
+        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
+        inline_augmentations=False,
+        data_augmentations_list=[],
+        patch_size=[1, 8, 8],
+        overlap=4,
+        buffer_size=2,
+        use_cache=use_cache,
+    )
+    dataset_iter.load("Train")
+    capsys.readouterr()
+
+    for index in range(len(dataset_iter.mapping)):
+        dataset_iter[index]
+
+    assert capsys.readouterr().out.count("times over per pass") == (0 if use_cache else 1)
+    assert priced == ([] if use_cache else ["CASE_000", "CASE_001"])
+
+    # What a worker forked again for the second epoch holds: nothing said, nothing priced.
+    monkeypatch.setattr(samples_module, "_said_what_streaming_reads", False)
+    dataset_iter._priced_reads.clear()
+    priced.clear()
+    for _epoch in range(2):
+        dataset_iter.read_order.publish(torch.arange(len(dataset_iter.mapping)))
+    dataset_iter[0]
+    assert not priced
+
+
 class _RefusingTransform(_WholeVolumeTransform):
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         raise TransformError(f"no mask for case '{name}'.")
@@ -2084,6 +2164,8 @@ def test_split_path_spec_supports_windows_paths_without_breaking_drive_letters()
     assert split_path_spec(r"C:\Dataset") == (r"C:\Dataset", None, "mha")
     assert split_path_spec(r"C:\Dataset:mha") == (r"C:\Dataset", None, "mha")
     assert split_path_spec(r"C:\Dataset:a:mha", allowed_flags={"a", "i"}) == (r"C:\Dataset", "a", "mha")
+    assert split_path_spec(r"C:\out:omezarr@2") == (r"C:\out", None, "omezarr@2")
+    assert split_path_spec("C:/out:nii.gz") == ("C:/out", None, "nii.gz")
 
 
 def test_split_path_spec_keeps_a_uri_whole_including_its_level_suffix() -> None:
@@ -2093,6 +2175,9 @@ def test_split_path_spec_keeps_a_uri_whole_including_its_level_suffix() -> None:
     assert split_path_spec("s3://bucket") == ("s3://bucket", None, "mha")
     assert split_path_spec("s3://bucket:omezarr") == ("s3://bucket", None, "omezarr")
     assert split_path_spec("s3://bucket/cohort:omezarr@3") == ("s3://bucket/cohort", None, "omezarr@3")
+    # a level does not make a format unknown: the colon left of it stays the path's
+    assert split_path_spec("./x:y:omezarr@2") == ("./x:y", None, "omezarr@2")
+    assert split_path_spec("./x:a:omezarr@2", allowed_flags={"a", "i"}) == ("./x", "a", "omezarr@2")
     assert split_path_spec("memory://cohort:i:omezarr", allowed_flags={"a", "i"}) == (
         "memory://cohort",
         "i",

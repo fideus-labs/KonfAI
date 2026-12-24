@@ -13,7 +13,7 @@ measures the misalignment before registration).
 | landmarks | `--gt-fixed-fid` / `--gt-moving-fid` | TRE: each fixed landmark pushed through the transform, against its moving partner | mm |
 
 When the transform is a displacement field or a B-spline, `eval` also reports its **measures without reference**: from the
-determinant of its Jacobian, the fraction of folded voxels (determinant ≤ 0), the minimum and the standard deviation of
+determinant of its Jacobian, the fraction of folded pixels (determinant ≤ 0), the minimum and the standard deviation of
 its logarithm; its bending energy (the mean squared second derivative, 0 for an affine map); and the length of its
 displacements (mean, 95th percentile, maximum). A good deformable registration has no folding. `--transform` given
 alone measures these and nothing else. A field is measured on its own grid; a B-spline (elastix's native form) has
@@ -34,7 +34,7 @@ impact-reg-konfai eval --transform Output/P000/Transform.h5 \
 data (`--gt`, in that order), through the configs every engine app ships: `Evaluation_with_images.yml`,
 `Evaluation_with_seg.yml`, `Evaluation_with_fid.yml`, and `Evaluation_no_reference.yml`, which takes the field alone.
 `Evaluation_inverse_consistency.yml` takes a registration and the one registered back (`-i FORWARD --gt BACKWARD --gt
-FIXED`): the distance each fixed voxel ends from where it started, in mm. `konfai-apps pipeline` registers and scores
+FIXED`): the distance each fixed pixel ends from where it started, in mm. `konfai-apps pipeline` registers and scores
 in one call.
 
 ```bash
@@ -45,7 +45,7 @@ konfai-apps pipeline VBoussot/ImpactReg:ConvexAdam -i fixed.nii.gz -i moving.nii
 ```
 
 **Outputs.** One folder per case and modality, `Evaluation/<case>/Evaluation/{Image,Segmentation,Landmarks,NoReference}/`,
-each holding the metrics as `ImpactReg/Metric_TRAIN.json` (and the voxel-wise map, `ImpactReg/Output/<case>/MAE_map.mha`
+each holding the metrics as `ImpactReg/Metric_TRAIN.json` (and the pixel-wise map, `ImpactReg/Output/<case>/MAE_map.mha`
 or `Dice_map.mha`, where one applies), and
 `Evaluation/Evaluation_summary.json` gathering every case and the cohort's statistics (mean, median, min, max,
 quartiles, worst 30 %).
@@ -53,7 +53,7 @@ quartiles, worst 30 %).
 **Several cases.** Each option takes one entry per case (paired by position) or a single entry used for every case,
 such as one atlas or one transform. Other counts are refused.
 
-**Landmark files** are 3D Slicer markups `.fcsv`. The `# CoordinateSystem` header is honoured (LPS, or RAS, which is
+**Landmark files** are 3D Slicer markups `.fcsv`. The `# CoordinateSystem` header is honored (LPS, or RAS, which is
 converted); rows are paired by order, so both files must list the same points in the same order.
 
 **Transforms** accepted: the `Transform.h5` of `register`, a displacement-field image, an ITK linear transform
@@ -70,7 +70,7 @@ the configs shipped in `evaluation/`:
 
 | Given | Measured |
 |---|---|
-| the stack alone | the spread of the displacement vectors, voxel by voxel: the root mean square distance of the members' vectors to their mean (sample, N−1), in mm; its mean and 95th percentile |
+| the stack alone | the spread of the displacement vectors, pixel by pixel: the root mean square distance of the members' vectors to their mean (sample, N−1), in mm; its mean and 95th percentile |
 | `--gt-fixed-fid` | the spread of the fixed landmarks pushed through every member, mm per landmark |
 | `--gt-fixed-fid --gt-moving-fid` | whether that spread predicts the error: its Spearman correlation with the TRE |
 | `--gt-moving-seg` | how the moving segmentation, pulled through every member onto the fixed grid, disagrees |
@@ -89,7 +89,7 @@ deformable ones) make the spread mean little: ensemble presets of the same natur
 ## `apply`
 
 `register` writes the moved image of the moving image only. `apply` warps anything else from the moving side through
-the same transform: its segmentation (`--labels`, nearest neighbour, no invented label values), another sequence, a
+the same transform: its segmentation (`--labels`, nearest neighbor, no invented label values), another sequence, a
 mask.
 
 ```bash

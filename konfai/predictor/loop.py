@@ -24,15 +24,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
-import numpy as np
 import torch
 import tqdm
 from torch.utils.data import DataLoader
 
-try:
-    from torch.utils.tensorboard.writer import SummaryWriter
-except ImportError:
-    SummaryWriter = None  # type: ignore[assignment,misc]
 from konfai.data.data_manager import (
     BatchSample,
     DatasetIter,
@@ -50,11 +45,11 @@ from konfai.utils.errors import KonfAIWarning
 from konfai.utils.runtime import (
     DataLog,
     DistributedObject,
-    NullSummaryWriter,
     description,
     drawn_seed,
 )
 from konfai.utils.runtime.distributed import CASE_SEED
+from konfai.utils.runtime.logging import draw_data_log, summary_writer
 
 #: Batches between two refreshes of the progress bar's status, an NVML query plus two psutil calls.
 _DESCRIPTION_EVERY = 10
@@ -203,36 +198,17 @@ class _Predictor:
             output_dataset.set_patch_config(
                 patch_size,
                 overlap,
-                np.max(
-                    [
-                        int(
-                            np.sum([data_augmentation.nb for data_augmentation in self.dataset.data_augmentations_list])
-                            + 1
-                        ),
-                        1,
-                    ]
-                ),
+                1 + sum(data_augmentation.nb for data_augmentation in self.dataset.data_augmentations_list),
             )
         self.data_log = DataLog.parse(data_log)
         self._has_runtime_measures = any(
             network.measure is not None for network in self.model_composite.module.get_networks().values()
         )
-        self.tb: SummaryWriter | NullSummaryWriter | None
-        if self._has_runtime_measures or len(self.data_log):
-            if SummaryWriter is None:
-                # A missing logger never refuses the run: the predictions are written, the curves are lost.
-                if self.global_rank == 0:
-                    print(
-                        "[KonfAI] TensorBoard is not installed: no curves or images will be logged"
-                        " (pip install konfai[tensorboard] to keep them)."
-                    )
-                self.tb = NullSummaryWriter()
-            elif self.global_rank != 0:
-                self.tb = NullSummaryWriter()  # rank 0 alone writes the curves
-            else:
-                self.tb = SummaryWriter(log_dir=predict_path / "Metric")
-        else:
-            self.tb = None
+        self.tb = (
+            summary_writer(predict_path / "Metric", self.global_rank)
+            if self._has_runtime_measures or len(self.data_log)
+            else None
+        )
 
     def __enter__(self):
         """Enter the prediction context."""
@@ -370,17 +346,9 @@ class _Predictor:
             CASE_SEED.reset(seeded)
         for name, number_of_channels_per_model, output in outputs:
             output_dataset = self.outputs_dataset[name]
-            group = getattr(output_dataset, "group_dest", next(iter(batch_sample)))
+            sample = batch_sample[getattr(output_dataset, "group_dest", next(iter(batch_sample)))]
             for i, (index, patch_augmentation, patch_index) in enumerate(
-                [
-                    (int(index), int(patch_augmentation), int(patch_index))
-                    for index, patch_augmentation, patch_index in zip(
-                        batch_sample[group].x,
-                        batch_sample[group].a,
-                        batch_sample[group].p,
-                        strict=False,
-                    )
-                ]
+                zip(map(int, sample.x), map(int, sample.a), map(int, sample.p), strict=False)
             ):
                 if index in self.set_aside:
                     continue  # read before its case failed: the forward ran, nothing is kept
@@ -390,14 +358,14 @@ class _Predictor:
                     patch_index,
                     output[i],
                     self.dataset,
-                    batch_sample[group].attribute[i],
+                    sample.attribute[i],
                     number_of_channels_per_model,
                 )
                 if output_dataset.is_done(index):
                     with PREDICTION_CLOCK.phase("finalize(case)"):
                         output_dataset.write_prediction(
                             index,
-                            batch_sample[group].name[i],
+                            sample.name[i],
                             output_dataset.get_output(index, number_of_channels_per_model, self.dataset),
                         )
         self.it += 1
@@ -475,28 +443,6 @@ class _Predictor:
                 )
 
         # Images and a module-layer target (get_layers re-runs a forward) throttle to the status cadence.
-        if not len(self.data_log) or self.it % _DESCRIPTION_EVERY != 0:
-            return
-        images_log = []
-        for name, data_type in self.data_log.items():
-            if name in batch_sample:
-                data_type[0](
-                    self.tb,
-                    f"Prediction/{name}",
-                    batch_sample[name].tensor[: self.data_log[name][1]].detach().cpu().numpy(),
-                    self.it,
-                )
-            else:
-                images_log.append(name.replace(":", "."))
-        if len(images_log):
-            # get_layers is model-scoped: run it once per model, not once per network.
-            for layer_name, layer, _ in self.model_composite.module.get_layers(
-                [v.tensor for v in batch_sample.values() if v.is_input],
-                images_log,
-            ):
-                self.data_log[layer_name][0](
-                    self.tb,
-                    f"Prediction/{layer_name}",
-                    layer[: self.data_log[layer_name][1]].detach().cpu().numpy(),
-                    self.it,
-                )
+        if self.it % _DESCRIPTION_EVERY == 0:
+            models = {"": self.model_composite.module}
+            draw_data_log(self.data_log, self.tb, "Prediction", batch_sample, models, self.it)

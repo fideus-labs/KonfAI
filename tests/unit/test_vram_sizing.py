@@ -26,12 +26,14 @@ import numpy as np
 import pytest
 from konfai.data.reduction import Mean, Reduction
 from konfai.predictor import Predictor
+from konfai.utils.errors import DatasetManagerError
 from konfai.utils.utils import concretize_patch_size, get_patch_slices_from_shape
 from konfai.utils.vram import (
     VramAutoPatchMixin,
     balanced_patch,
     measured_batch,
     next_patch_candidate,
+    replan_after_oom,
     usable_vram,
 )
 
@@ -289,3 +291,23 @@ def test_resident_weights_take_what_a_measured_batch_leaves_of_the_usable_vram(m
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1000, 4000))
     assert resident_room(torch.device("cuda", 0)) == usable_vram(1000) * (1 - BATCH_SHARE)
     assert resident_room(torch.device("cpu")) == 0.0
+
+
+def test_a_re_plan_the_dataset_refuses_ends_the_run_on_the_memory_error(capsys):
+    """Groups that do not cut together refuse the smaller patch: the run ends on the memory error, the refusal
+    its cause, and no restart is announced."""
+    import torch
+
+    out_of_memory = torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    def refuse() -> None:
+        raise DatasetManagerError("Destination groups 'Input' and 'Prompt' disagree on the patch grid.")
+
+    with pytest.raises(torch.cuda.OutOfMemoryError) as raised:
+        replan_after_oom(refuse, out_of_memory, 1)
+    assert raised.value is out_of_memory
+    assert isinstance(raised.value.__cause__, DatasetManagerError)
+    assert "rank 1 cannot re-plan the free patch axes:" in capsys.readouterr().out
+
+    replan_after_oom(lambda: None, out_of_memory, 1)  # a cut the dataset takes raises nothing
+    assert capsys.readouterr().out == ""

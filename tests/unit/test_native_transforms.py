@@ -83,6 +83,19 @@ def test_a_transform_file_is_written_in_place_of_its_field(tmp_path: Path) -> No
         np.testing.assert_allclose(back.TransformPoint(point), transform.TransformPoint(point), atol=1e-9)
 
 
+def test_a_transform_file_naming_the_entry_itself_survives_its_write(tmp_path: Path) -> None:
+    """A header naming the entry's own file (spelled with a detour) rewrites it in place: the write keeps it."""
+    transform, data, attributes, native = _field_with_its_transform(tmp_path)
+    entry = tmp_path / "out" / "P000" / "Transform.h5"
+    entry.parent.mkdir(parents=True)
+    native.rename(entry)
+    attributes[TRANSFORM_FILE_ATTRIBUTE] = str(entry.parent / ".." / "P000" / "Transform.h5")
+    Dataset(str(tmp_path / "out"), "itktransform").write("Transform", "P000", data, attributes)
+
+    back = sitk.ReadTransform(str(entry))
+    np.testing.assert_allclose(back.TransformPoint([0.0, 10.0, 12.0]), transform.TransformPoint([0.0, 10.0, 12.0]))
+
+
 def test_another_format_writes_the_field(tmp_path: Path) -> None:
     """Only a transform file holds a B-spline: a MetaImage output takes the field, and the transform file goes."""
     _, data, attributes, native = _field_with_its_transform(tmp_path)

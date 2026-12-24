@@ -17,6 +17,7 @@
 import asyncio
 import json
 import os
+import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -34,8 +35,7 @@ if str(MODULE_ROOT) not in sys.path:
 from konfai_mcp import runner as mcp_runner  # noqa: E402
 from konfai_mcp.server_experiments import SessionService  # noqa: E402
 from konfai_mcp.server_jobs import JobRegistry  # noqa: E402
-from konfai_mcp.server_support import WorkspaceLayout  # noqa: E402
-from konfai_mcp.workflows import WORKFLOW_SPECS  # noqa: E402
+from konfai_mcp.workspace import WorkspaceLayout, run_config_path  # noqa: E402
 from mcp_test_helpers import yaml_dump  # noqa: E402
 
 
@@ -46,13 +46,8 @@ def _service(tmp_path: Path) -> SessionService:
     return SessionService(
         examples_root=repo_root / "examples",
         workspace_layout=layout,
-        job_registry=JobRegistry({"queued", "running"}, workspace_layout=layout),
+        job_registry=JobRegistry(workspace_layout=layout),
         max_log_tail_lines=20,
-        active_job_states={"queued", "running"},
-        validation_levels={"instantiate", "setup"},
-        # The set the server builds from the workflow table, not a copy of it: a fixture that knows
-        # three workflows cannot exercise the fourth, which is how transform stayed unreachable.
-        workflows=set(WORKFLOW_SPECS),
     )
 
 
@@ -128,6 +123,16 @@ def test_continuation_is_reserved_for_resume_within_its_run(tmp_path: Path) -> N
     assert service.discover_model_paths(limit=10) == [latest, best]
 
 
+def test_a_dot_in_an_entry_name_belongs_to_its_group(tmp_path: Path) -> None:
+    case_dir = tmp_path / "Dataset" / "P001"
+    case_dir.mkdir(parents=True)
+    (case_dir / "CT.v2.mha").touch()
+
+    payload = _service(tmp_path).infer_dataset_structure_payload(tmp_path / "Dataset")
+
+    assert list(payload["groups"]) == ["CT.v2"] and payload["detected_extensions"] == ["mha"]
+
+
 def test_extensionless_dicom_series_directory_is_detected(tmp_path: Path) -> None:
     # PACS exports store DICOM slices with no extension; a suffix-only scan misses them. The magic-byte
     # sniff must classify such a directory as a dicom group, without false-positiving on a plain folder.
@@ -166,6 +171,22 @@ def test_label_statistics_cover_many_class_segmentations_and_flag_intensity_grou
     hu_stats = service.compute_dataset_group_statistics(dataset_dir, "HU")
     assert "labels" not in hu_stats  # not treated as a label map
     assert "high_cardinality_integer_group" in hu_stats  # but not silently omitted either
+
+
+def test_dataset_statistics_read_a_case_by_regions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sitk = pytest.importorskip("SimpleITK")
+    from konfai.utils.dataset import Dataset
+
+    volume = (np.arange(4 * 6 * 8).reshape(4, 6, 8) % 5).astype(np.int16)
+    case_dir = tmp_path / "Dataset" / "CASE_000"
+    case_dir.mkdir(parents=True)
+    sitk.WriteImage(sitk.GetImageFromArray(volume), str(case_dir / "SEG.mha"))
+    monkeypatch.setattr(Dataset, "read_data", lambda *_: pytest.fail("the case was read whole"))
+
+    stats = _service(tmp_path).compute_dataset_group_statistics(tmp_path / "Dataset", "SEG")
+
+    assert stats["statistics"]["50pc"]["mean"] == float(np.median(volume))
+    assert stats["labels"]["mean_voxel_fraction"]["4"] == round(float((volume == 4).mean()), 6)
 
 
 def test_label_statistics_for_integer_groups(
@@ -341,7 +362,8 @@ def test_leaderboard_ranks_app_evaluation_trials(tmp_path: Path) -> None:
     paths = " ".join(row["metrics_path"] for row in payload["leaderboard"])
     assert "iterations_100" in paths
     assert "iterations_300" in paths
-    # Every trial repeats the inner 'SEG_EVAL' train_name, so the row identity must be the trial label: # three rows all named 'SEG_EVAL' cannot be told apart, let alone addressed by get_run_metrics.
+    # Every trial repeats the inner 'SEG_EVAL' train_name, so the row identity must be the trial label:
+    # three rows all named 'SEG_EVAL' cannot be told apart, let alone addressed by get_run_metrics.
     assert {row["run_name"] for row in payload["leaderboard"]} == {
         "eval_app__iterations_100-aaaa1111",
         "eval_app__iterations_300-bbbb2222",
@@ -352,7 +374,7 @@ def test_leaderboard_ranks_app_evaluation_trials(tmp_path: Path) -> None:
     trial = service.run_metrics_payload("eval_app__iterations_100-aaaa1111")
     assert trial["metrics"]["aggregates"]["Dice"]["mean"] == 0.70
     assert service.run_metrics_payload("pipe_app__spacing_2-cccc3333")["metrics"]["aggregates"]["Dice"]["mean"] == 0.75
-    # The inner train_name keeps working as a compatibility alias (newest on mtime wins).
+    # The name the app's config gives its run reads the newest trial that bears it.
     assert service.run_metrics_payload("SEG_EVAL")["run_name"] == "SEG_EVAL"
 
 
@@ -394,7 +416,6 @@ def test_validation_runner_creates_runtime_directories_for_setup(
     workspace_dir.mkdir(parents=True)
     config_path = workspace_dir / "Config.yml"
     config_path.write_text("Trainer:\n  train_name: DEMO\n", encoding="utf-8")
-    monkeypatch.setenv("KONFAI_MCP_VALIDATE_ROOT", str(validate_root))
 
     class DummyWorkflow:
         name = "DEMO"
@@ -413,6 +434,7 @@ def test_validation_runner_creates_runtime_directories_for_setup(
         level="setup",
         workspace_dir=str(workspace_dir),
         config=str(config_path),
+        validate_root=str(validate_root),
     )
 
     assert payload["ok"] is True
@@ -481,11 +503,14 @@ def _validate_setup(tmp_path: Path, monkeypatch, config: str, dataloader: list[l
     workspace_dir.mkdir()
     config_path = workspace_dir / "Config.yml"
     config_path.write_text(config, encoding="utf-8")
-    monkeypatch.setenv("KONFAI_MCP_VALIDATE_ROOT", str(tmp_path / "validate"))
     workflow = SimpleNamespace(name="DEMO", size=1, dataloader=dataloader, setup=lambda *_args: None)
     monkeypatch.setattr("konfai.trainer.build_train", lambda **_kwargs: workflow)
     return mcp_runner.validate_workflow_api(
-        workflow="train", level="setup", workspace_dir=str(workspace_dir), config=str(config_path)
+        workflow="train",
+        level="setup",
+        workspace_dir=str(workspace_dir),
+        config=str(config_path),
+        validate_root=str(tmp_path / "validate"),
     )
 
 
@@ -519,12 +544,13 @@ def test_worker_spawn_picklability_check_catches_unpicklable_datasets() -> None:
 
 
 @pytest.mark.usefixtures("workspace_root")
-def test_import_experiment_links_artifacts(
+def test_import_experiment_links_only_the_dataset(
     tmp_path: Path,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     fastmcp = pytest.importorskip("fastmcp")
     source = tmp_path / "old_experiment"
+    (source / "Dataset" / "P001").mkdir(parents=True)
     (source / "Checkpoints" / "OLD_RUN").mkdir(parents=True)
     (source / "Checkpoints" / "OLD_RUN" / "best.pt").write_text("ckpt", encoding="utf-8")
     (source / "Config.yml").write_text(yaml_dump({"Trainer": {"train_name": "OLD_RUN"}}), encoding="utf-8")
@@ -538,12 +564,14 @@ def test_import_experiment_links_artifacts(
             await client.call_tool("initialize_session", {"overwrite": True})
             imported = await client.call_tool("session", {"action": "import", "source_dir": str(source)})
             payload = imported.structured_content
-            assert sorted(payload["copied"]) == ["Config.yml", "Model.py"]
-            assert payload["linked"] == ["Checkpoints"]
+            assert sorted(payload["copied"]) == ["Checkpoints", "Config.yml", "Model.py"]
+            assert payload["linked"] == ["Dataset"]
 
+            # A training that overwrites OLD_RUN removes it from the session, never from the source.
             workspace = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir())
-            assert (workspace / "Checkpoints").is_symlink()
             assert (workspace / "Checkpoints" / "OLD_RUN" / "best.pt").read_text(encoding="utf-8") == "ckpt"
+            shutil.rmtree(workspace / "Checkpoints" / "OLD_RUN")
+            assert (source / "Checkpoints" / "OLD_RUN" / "best.pt").exists()
 
             read_back = await client.call_tool("read_file", {"path": "Config.yml"})
             assert "OLD_RUN" in read_back.structured_content["content"]
@@ -599,3 +627,42 @@ def test_an_example_seeds_the_workflows_it_has(tmp_path: Path) -> None:
     transform_options = service.example_options(["CT"], ["transform"])
     assert [(option["name"], option["workflows"]) for option in transform_options] == [("Transform", ["transform"])]
     assert "Transform" not in {option["name"] for option in service.example_options(["CT", "SEG"], ["train"])}
+
+
+# --- which config a run name leads to ----------------------------------------------------------------
+
+
+def _config(run_dir: Path, name: str) -> Path:
+    run_dir.mkdir(parents=True)
+    (run_dir / name).write_text("{}\n", encoding="utf-8")
+    return (run_dir / name).resolve()
+
+
+def test_a_run_name_leads_to_the_config_its_directory_holds(tmp_path: Path) -> None:
+    """An evaluation writes its config beside its outputs, not under Statistics/: every run the leaderboard ranks
+    has a config to diff."""
+    evaluation = _config(tmp_path / "AppEvaluations" / "eval_MR-9afa86c0" / "App", "Evaluation.yml")
+    training = _config(tmp_path / "Statistics" / "FT_smoke", "Config_0.yml")
+
+    assert run_config_path(tmp_path, "eval_MR-9afa86c0") == evaluation
+    assert run_config_path(tmp_path, "FT_smoke") == training
+
+
+def test_a_run_name_that_is_a_path_or_a_pattern_leads_nowhere(tmp_path: Path) -> None:
+    """The name goes into a glob pattern under the session directory: '*' would match every run of the session,
+    and a path would name a directory that is not a run's, in the session or out of it."""
+    _config(tmp_path / "session" / "Statistics" / "RUN", "Config_0.yml")
+    _config(tmp_path / "outside", "Config_0.yml")
+
+    for name in ("../outside", "Statistics/RUN", "*", "RU?", "[R]UN"):
+        assert run_config_path(tmp_path / "session", name) is None
+
+
+def test_a_training_config_is_preferred_to_a_newer_evaluation_config(tmp_path: Path) -> None:
+    """A finished run leaves one config per kind, and its evaluation's is the newest: it holds neither the model nor
+    the losses nor the optimizer, which are what two runs differ by."""
+    training = _config(tmp_path / "Statistics" / "RUN_A", "Config_0.yml")
+    evaluation = _config(tmp_path / "Evaluations" / "RUN_A", "Evaluation.yml")
+    os.utime(evaluation, (2_000_000_000, 2_000_000_000))  # the evaluation ran last
+
+    assert run_config_path(tmp_path, "RUN_A") == training

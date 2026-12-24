@@ -122,7 +122,7 @@ def detect_nvidia_driver() -> tuple[bool, tuple[int, int] | None]:
     except Exception:
         return (False, None)
 
-    # Exemple: "575.64"
+    # e.g. "575.64"
     m = re.match(r"([0-9]+)\.([0-9]+)", out)
     if not m:
         return (True, None)

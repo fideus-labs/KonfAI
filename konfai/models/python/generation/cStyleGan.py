@@ -15,11 +15,11 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib
 import itertools
 from typing import cast
 
 import torch
+import torch.nn.functional as F
 from konfai.data.patching import ModelPatch
 from konfai.network import blocks, network
 from konfai.utils.errors import ConfigError
@@ -100,30 +100,9 @@ class ModulatedConv(torch.nn.Module):
 
             tensor = tensor.reshape(1, -1, *tensor.shape[2:])
 
-            _, _, *ws = weights.shape
-            if not self.isConv:
-                out = getattr(
-                    importlib.import_module("torch.nn.functional"),
-                    f"conv_transpose{self.dim}d",
-                )(
-                    tensor,
-                    weights.reshape(b * self.in_channels, *ws),
-                    stride=self.stride,
-                    padding=self.padding,
-                    groups=b,
-                )
-            else:
-                out = getattr(
-                    importlib.import_module("torch.nn.functional"),
-                    f"conv{self.dim}d",
-                )(
-                    tensor,
-                    weights.reshape(b * self.out_channels, *ws),
-                    padding=self.padding,
-                    groups=b,
-                    stride=self.stride,
-                )
-
+            out = getattr(F, f"conv{'' if self.isConv else '_transpose'}{self.dim}d")(
+                tensor, weights.flatten(0, 1), stride=self.stride, padding=self.padding, groups=b
+            )
             out = out.reshape(-1, self.out_channels, *out.shape[2:])
             return out
 
@@ -144,13 +123,7 @@ class ModulatedConv(torch.nn.Module):
             del module.weight
             module.bias = None
 
-            str_dim = module.__class__.__name__[-2:]
-            dim = 1
-            if str_dim == "2d":
-                dim = 2
-            elif str_dim == "3d":
-                dim = 3
-            self.convs.append(ModulatedConv._ModulatedConv(self.w_dim, module, dim=dim))
+            self.convs.append(ModulatedConv._ModulatedConv(self.w_dim, module, dim=len(module.kernel_size)))
 
 
 class UNetBlock(network.ModuleArgsDict):

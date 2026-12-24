@@ -14,8 +14,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""What the engines share: the graph module that runs one on a batch in voxel units, the winsorised intensities they
-read, the translation between two subjects' centres of mass, and whether a mask restricts an image."""
+"""What the engines share: the graph module that runs one on a batch in pixel units, the winsorized intensities they
+read, the translation between two subjects' centers of mass, and whether a mask restricts an image."""
 
 import contextlib
 import inspect
@@ -27,6 +27,7 @@ import numpy as np
 import SimpleITK as sitk
 import torch
 from konfai.metric.measure.impact import no_texpr_fuser
+from konfai.network import network
 from konfai.network.external import ExternalTool
 from konfai.utils.dataset import (
     AFFINE_ATTRIBUTE,
@@ -63,7 +64,7 @@ def displacement_on(grid: sitk.Image, transform: sitk.Transform) -> np.ndarray:
 
 
 def world_transform(transform: sitk.Transform, voxel: float) -> sitk.Transform:
-    """``transform``, found in voxel units, in millimetres: ``voxel * T(p / voxel)``. A linear leaf keeps its matrix
+    """``transform``, found in pixel units, in millimeters: ``voxel * T(p / voxel)``. A linear leaf keeps its matrix
     and scales its translation; a B-spline scales its control grid and its coefficients. Any other leaf raises."""
     world: list[sitk.Transform] = []
     for leaf in _flatten_transforms(transform.Downcast()):
@@ -85,7 +86,7 @@ def world_transform(transform: sitk.Transform, voxel: float) -> sitk.Transform:
 
 
 def _native_file(transform: sitk.Transform, voxel: float) -> str | None:
-    """``transform`` in millimetres in a transform file the output writes in place of its field, or None when it has
+    """``transform`` in millimeters in a transform file the output writes in place of its field, or None when it has
     no native form (its field is written)."""
     try:
         world = world_transform(transform, voxel)
@@ -98,7 +99,7 @@ def _native_file(transform: sitk.Transform, voxel: float) -> str | None:
 
 
 def _world_affine(linear: sitk.Transform, voxel: float, plane: "tuple[PlaneFrame, float] | None") -> np.ndarray:
-    """``linear``, found in voxel units, as ``AFFINE_ATTRIBUTE`` records it, in millimetres. A plane's transform, found
+    """``linear``, found in pixel units, as ``AFFINE_ATTRIBUTE`` records it, in millimeters. A plane's transform, found
     in its ``PlaneFrame``, is lifted as its field is: the plane's map, the identity along its normal, and along it the
     gap from one plane to the other."""
     matrix = affine_to_attribute(linear).reshape(linear.GetDimension(), -1)
@@ -116,9 +117,9 @@ class EngineRegistration(ExternalTool):
     fixed grid, from ``engine.register``: KonfAI's ``ExternalTool`` with IMPACT-Reg's engines' call. A whole-image mask
     (the default) restricts nothing; each engine reads it as such.
 
-    The engine measures lengths in the fixed image's finest voxel, and its field is brought back to millimetres: every
-    length a preset sets (a step, a grid, a smoothing, a feature model's voxel) is a number of voxels, so a step of 1.2
-    is 1.2 mm on 1 mm voxels and 1.2 um on 1 um voxels.
+    The engine measures lengths in the fixed image's finest pixel, and its field is brought back to millimeters: every
+    length a preset sets (a step, a grid, a smoothing, a feature model's pixel) is a number of pixels, so a step of 1.2
+    is 1.2 mm on 1 mm pixels and 1.2 um on 1 um pixels.
 
     An engine that found a linear transform (``transform_type: native``) returns it itself. The field KonfAI
     carries is that transform sampled, and the output's header records the map (``AFFINE_ATTRIBUTE``), which the
@@ -148,7 +149,7 @@ class EngineRegistration(ExternalTool):
                 planes.append(plane)
             images = planes
         voxel = min(images[0].GetSpacing())
-        for image in images:  # the same voxels, measured in the fixed image's finest voxel
+        for image in images:  # the same pixels, measured in the fixed image's finest pixel
             image.SetSpacing([v / voxel for v in image.GetSpacing()])
             image.SetOrigin([v / voxel for v in image.GetOrigin()])
         fixed, moving, fixed_mask, moving_mask = images
@@ -169,9 +170,32 @@ class EngineRegistration(ExternalTool):
         return field
 
 
+class PairRegistration(network.Network):
+    """The graph every registration engine runs in: the pair and its masks (branches 0 to 3) through ``engine``, then
+    ``DisplacementField``, the output module the presets name."""
+
+    #: Its output is a displacement field in world units: KonfAI blends it in float32, not float16.
+    full_precision_outputs = True
+
+    def __init__(
+        self,
+        engine,
+        optimizer: network.OptimizerLoader,
+        schedulers: dict[str, network.LRSchedulersLoader],
+        outputs_criterions: dict[str, network.TargetCriterionsLoader],
+        fuse_texpr: bool = True,
+    ) -> None:
+        super().__init__(
+            in_channels=1, optimizer=optimizer, schedulers=schedulers, outputs_criterions=outputs_criterions, dim=3
+        )
+        registration = EngineRegistration(engine, fuse_texpr)
+        self.add_module("Registration", registration, in_branch=[0, 1, 2, 3], out_branch=["registration"])
+        self.add_module("DisplacementField", torch.nn.Identity(), in_branch=["registration"], out_branch=["dvf"])
+
+
 def winsorized(image: sitk.Image, low: float = 0.01, high: float = 99.99) -> sitk.Image:
     """``image`` clamped to its ``low`` and ``high`` percentiles: mutual information, an Otsu threshold and MIND all
-    read the image's range, which a few lone extreme voxels would otherwise set. The default is not ANTs' 0.5-99.5:
+    read the image's range, which a few lone extreme pixels would otherwise set. The default is not ANTs' 0.5-99.5:
     over the whole volume, air included, that clamps the tissues of a CBCT into one value."""
     bottom, top = np.percentile(sitk.GetArrayViewFromImage(image), (low, high))
     if top <= bottom:
@@ -186,13 +210,13 @@ def center_of_mass_translation(
     moving_mask: sitk.Image | None = None,
     kind: str = "com",
 ) -> list[float]:
-    """The translation from ``fixed``'s centre of mass to ``moving``'s: where a linear stage starts for a preset that
-    declares ``moments_init: com`` (with ``kind='cof'``, from the centre of one frame to the other's).
+    """The translation from ``fixed``'s center of mass to ``moving``'s: where a linear stage starts for a preset that
+    declares ``moments_init: com`` (with ``kind='cof'``, from the center of one frame to the other's).
 
-    Each centre is taken in its image's own physical space, inside its mask if it has one, on intensities winsorised
+    Each center is taken in its image's own physical space, inside its mask if it has one, on intensities winsorized
     to their 0.5-99.5 percentiles and counted from the lower one. Raw, a background outweighs a sparse subject (the
     36 um between an organoid's two rounds come out as 11), CT clipped at 0 weighs bone tens of times over soft tissue,
-    and a stray bright voxel weighs more than whole organs. Only the centroid is used: a near-symmetric subject has
+    and a stray bright pixel weighs more than whole organs. Only the centroid is used: a near-symmetric subject has
     ambiguous principal axes. It is ``native.mapped_centre``, the one the out-of-core route takes on the twins, so that
     both start from the same translation to the bit.
     """
@@ -212,7 +236,7 @@ def center_of_mass_translation(
 
 
 def is_partial_mask(mask: sitk.Image | None) -> bool:
-    """Whether ``mask`` restricts the region: some voxels in (not 0), some out. konfai-apps fills an absent mask with
+    """Whether ``mask`` restricts the region: some pixels in (not 0), some out. konfai-apps fills an absent mask with
     ones, which restricts nothing."""
     if mask is None:
         return False

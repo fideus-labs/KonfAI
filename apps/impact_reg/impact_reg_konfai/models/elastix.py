@@ -37,7 +37,6 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-import torch
 from konfai.metric.measure.impact import ImpactFeatureModel
 from konfai.network import network
 from konfai.utils.config import Range
@@ -54,6 +53,7 @@ from .impact_loss import (
     per_kept_layer,
     sorted_specs,
 )
+from .intensity import PairRegistration
 
 # IMPACT field docs: https://github.com/vboussot/ImpactLoss/tree/main/ParameterMaps
 # A model's FIXED props (dimension / channels / receptive field) come from KonfAI's feature model (the registry,
@@ -86,7 +86,7 @@ class ElastixLevelSpec:
 def _voxel_size(
     spec: ModelSpec, model: ImpactFeatureModel, mode: str, native: Sequence[float], where: str
 ) -> list[float]:
-    """The grid (in voxels of the fixed image) ``spec``'s model sees the image on: its voxel_size, or the fixed image's
+    """The grid (in pixels of the fixed image) ``spec``'s model sees the image on: its voxel_size, or the fixed image's
     own spacing without one. Static resamples the image on its own axes, Jacobian feeds the model patches of its own dimension."""
     axes = model.dim if mode.lower() == "jacobian" else 3
     size = [float(v) for v in spec.voxel_size] if spec.voxel_size is not None else list(native)[:axes]
@@ -106,10 +106,10 @@ def _entry(text: str, key: str) -> list[str] | None:
 
 
 def sampled_spatial_samples(text: str, fraction: float, voxels: int, dim: int = 3) -> str:
-    """The map's NumberOfSpatialSamples set to ``fraction`` of the fixed image's voxels at each level (``voxels`` at
+    """The map's NumberOfSpatialSamples set to ``fraction`` of the fixed image's pixels at each level (``voxels`` at
     full resolution, those of the mask when there is one): voxel_sampling, until elastix reads a proportion itself.
 
-    A level holds the voxels the map's pyramid leaves it: a recursive or shrinking pyramid divides them by its shrink
+    A level holds the pixels the map's pyramid leaves it: a recursive or shrinking pyramid divides them by its shrink
     factors, the generic one by its rescale schedule, a smoothing-only one keeps them all. The fraction replaces any
     count the map or an override wrote.
     """
@@ -270,7 +270,7 @@ def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
     return [f"parameter_maps={json.dumps(local)}", "moments_init=cof"] if local else None
 
 
-class RegistrationNet(network.Network):
+class RegistrationNet(PairRegistration):
     """Pairwise registration as an ``add_module`` graph (fixed = branch 0, moving = branch 1, fixed mask = 2,
     moving mask = 3; masks restrict the metric, whole-image = no restriction).
 
@@ -278,9 +278,6 @@ class RegistrationNet(network.Network):
     (the dim-component displacement field, mm). Output geometry is attached by the predictor via
     ``same_as_group: Volume_0:Fixed``.
     """
-
-    #: Its output is a displacement field in world units: KonfAI blends it in float32, not float16.
-    full_precision_outputs = True
 
     def __init__(
         self,
@@ -361,38 +358,22 @@ class RegistrationNet(network.Network):
         # 'Key=value'). No models = an intensity-only preset (fixed maps + overrides). The elastix runtime is
         # imported here (heavy: torch/sitk/subprocess).
         from .elastix_engine import ElastixEngine
-        from .intensity import EngineRegistration
 
-        super().__init__(
-            in_channels=1,
-            optimizer=optimizer,
-            schedulers=schedulers,
-            outputs_criterions=outputs_criterions,
-            dim=3,
+        engine = ElastixEngine(
+            parameter_maps,
+            max_iterations,
+            final_grid_spacing,
+            spatial_samples,
+            parameter_overrides,
+            models,
+            levels,
+            mode,
+            normalize,
+            feature_map_update_interval,
+            mixed_precision,
+            voxel_sampling,
+            seed,
+            moments_init,
+            transform_type,
         )
-        self.add_module(
-            "Registration",
-            EngineRegistration(
-                ElastixEngine(
-                    parameter_maps,
-                    max_iterations,
-                    final_grid_spacing,
-                    spatial_samples,
-                    parameter_overrides,
-                    models,
-                    levels,
-                    mode,
-                    normalize,
-                    feature_map_update_interval,
-                    mixed_precision,
-                    voxel_sampling,
-                    seed,
-                    moments_init,
-                    transform_type,
-                )
-            ),
-            in_branch=[0, 1, 2, 3],
-            out_branch=["registration"],
-        )
-        # The output module the presets name.
-        self.add_module("DisplacementField", torch.nn.Identity(), in_branch=["registration"], out_branch=["dvf"])
+        super().__init__(engine, optimizer, schedulers, outputs_criterions)

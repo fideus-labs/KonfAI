@@ -50,7 +50,7 @@ class ExternalTool(torch.nn.Module):
 
     Each branch reaches the engine as a SimpleITK image, in branch order, then the CUDA device index. A branch in
     ``masks`` that holds only ones (what konfai-apps writes for a mask not given) reaches it as None. The engine may
-    optimise with autograd, which the predictor's inference mode would forbid; a CUDA out of memory reported as a
+    optimize with autograd, which the predictor's inference mode would forbid; a CUDA out of memory reported as a
     plain error is raised as torch's, which KonfAI shrinks on."""
 
     accepts_attributes = True

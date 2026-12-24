@@ -440,14 +440,6 @@ def run_cli(
     )
 
 
-def median_of(fn: Callable[[], float], repeats: int = 3, warmup: int = 1) -> tuple[float, list[float]]:
-    """``fn`` returns one measurement; the median after ``warmup`` discarded calls, with every run kept."""
-    for _ in range(warmup):
-        fn()
-    runs = [fn() for _ in range(repeats)]
-    return statistics.median(runs), runs
-
-
 def steady_ms(call: Callable[[], object], seconds: float = 1.0, floor: int = 3) -> float:
     """The median wall of ``call`` in milliseconds, over as many calls as fit in ``seconds`` (``floor``
     at least) after a warm-up one: a call of a millisecond is sampled hundreds of times."""
@@ -553,6 +545,20 @@ def cprofile_summary(prof_path: Path, *, top: int = 15, families: dict[str, str]
     }
 
 
+def in_fresh_process(script: str, argv: list[str]) -> dict[str, Any]:
+    """Run ``script``'s worker mode in a new interpreter and parse the last JSON line it prints."""
+    completed = subprocess.run(
+        [sys.executable, str(Path(script).resolve()), *argv], capture_output=True, text=True, check=False
+    )
+    lines = [line for line in completed.stdout.splitlines() if line.startswith("{")]
+    if completed.returncode != 0 or not lines:
+        raise SystemExit(
+            f"[perf] worker {' '.join(argv[:2])} failed (rc {completed.returncode}):\n{completed.stdout[-1500:]}\n"
+            f"{completed.stderr[-3000:]}"
+        )
+    return json.loads(lines[-1])
+
+
 # --------------------------------------------------------------------------------------- results
 
 
@@ -570,10 +576,6 @@ def write_result(bench: str, payload: dict[str, Any], *, fp: dict[str, Any] | No
     path = results_dir() / name
     path.write_text(json.dumps({"bench": bench, "fingerprint": fp, "result": payload}, indent=2, default=str) + "\n")
     return path
-
-
-def markdown_row(cells: Iterable[Any]) -> str:
-    return "| " + " | ".join(str(cell) for cell in cells) + " |"
 
 
 def example_dir(name: str) -> Path:

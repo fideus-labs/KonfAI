@@ -144,6 +144,13 @@ def test_members_that_are_label_maps_vote(tmp_path: Path) -> None:
     assert data.flatten().tolist() == [1, 1]
 
 
+def test_a_label_past_255_keeps_its_value_in_a_seg_stack(tmp_path: Path) -> None:
+    scores = torch.zeros(2, 300, 1, 1, 1)
+    scores[:, 299] = 1
+    InferenceStack(dataset=f"{tmp_path}:mha", mode="Seg")("P000", scores, _attributes())
+    assert Dataset(str(tmp_path), "mha").read_data("InferenceStack", "P000")[0].flatten().tolist() == [299, 299]
+
+
 def test_labels_mode_votes_every_channel_of_every_member(tmp_path: Path) -> None:
     """In Labels mode each channel of a member is a label map of its own: the stack holds them member-major and they
     vote, whole, copy by copy or slab by slab."""
@@ -166,6 +173,12 @@ def test_labels_mode_votes_every_channel_of_every_member(tmp_path: Path) -> None
     stacked("copies", lambda stage: stage.fold_copies("P000", copies.split(1), 2, _attributes()))
     stacked("slabs", slabs)
     assert InferenceStack(mode="Labels").case_working_multiple("P000") == Vote.working_multiple
+
+
+def test_the_median_of_an_even_count_averages_its_middle_pair_as_the_median_reduction_does(tmp_path: Path) -> None:
+    members = torch.stack([torch.full((1, 2, 3, 4), 1.0), torch.full((1, 2, 3, 4), 3.0)])
+    median = InferenceStack(dataset=f"{tmp_path}:mha", mode="median")("P000", members, _attributes())
+    assert torch.equal(median, torch.full((1, 2, 3, 4), 2.0))
 
 
 def test_an_unknown_mode_is_refused() -> None:

@@ -59,7 +59,7 @@ CriterionOutput: TypeAlias = (
 
 class CriterionResult(NamedTuple):
     """A criterion's forward, normalized: the loss tensor, the reported value, the optional
-    per-voxel map. ``of`` is the one place the accepted shapes are checked."""
+    per-pixel map. ``of`` is the one place the accepted shapes are checked."""
 
     loss: torch.Tensor
     value: CriterionValue
@@ -557,14 +557,12 @@ class Measure:
                 window = max(record._values.maxlen or 0, entry["window"] or len(entry["values"]), 1)
                 record._values = deque(entry["values"], maxlen=window)
                 record._weight = deque(entry["weights"], maxlen=window)
-                # A history without minimized losses (written before they were kept) restores none:
-                # a reported value is not what the criterion minimizes.
-                record._losses = deque(entry.get("losses", ()), maxlen=window)
+                record._losses = deque(entry["losses"], maxlen=window)
                 # A history saved without patches weighed each value one.
                 record._patches = deque(entry.get("patches", [1] * len(entry["values"])), maxlen=window)
                 record._mean.total, record._mean.count = entry["mean"]
                 record._mean_weight.total, record._mean_weight.count = entry["mean_weight"]
-                record._mean_loss.total, record._mean_loss.count = entry.get("mean_loss", (0.0, 0))
+                record._mean_loss.total, record._mean_loss.count = entry["mean_loss"]
                 record._recorded = entry["recorded"]
                 record._unread.clear()
                 record.reset_loss()
@@ -619,13 +617,10 @@ class Measure:
         # Pick the window covering `it`; if `it` is past every window, the loop falls
         # through and clamps to the last scheduler, stepped from its window's start.
         step = start = 0
-        _scheduler: Scheduler | None = None
         for _scheduler, value in schedulers.items():
             start = step
             if value is None or (it >= step and it < step + value):
                 break
             step += value
-        if _scheduler is None:  # unreachable (schedulers is non-empty); kept for type-narrowing
-            raise ConfigError(f"No scheduler matched iteration {it}.")
         _scheduler.step(it - start)
         return _scheduler

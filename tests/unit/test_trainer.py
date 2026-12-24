@@ -33,19 +33,11 @@ from konfai.network.network import Network
 from konfai.trainer import EarlyStopping, EarlyStoppingBase, Trainer, _Trainer
 from konfai.utils.errors import ConfigError, TrainerError
 from konfai.utils.live_control import parse_answer
-from konfai.utils.runtime import State
+from konfai.utils.runtime import NullSummaryWriter, State
 from torch import nn
 from torch.optim.swa_utils import AveragedModel
 
 # ---- Checkpoints ----
-
-
-class _DummySummaryWriter:
-    def __init__(self, *args, **kwargs) -> None:
-        pass
-
-    def close(self) -> None:
-        pass
 
 
 class _DummyModelModule:
@@ -86,7 +78,7 @@ def _build_trainer(
 
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: checkpoints_dir)
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: statistics_dir)
-    monkeypatch.setattr(trainer_module, "SummaryWriter", _DummySummaryWriter)
+    monkeypatch.setattr(trainer_module, "summary_writer", lambda *_: NullSummaryWriter())
     monkeypatch.setattr(trainer_module, "current_date", lambda: next(date_iter))
 
     return _Trainer(
@@ -712,6 +704,25 @@ def test_trainer_bounds_each_criterions_history_to_the_widest_window_it_reads(tm
 
     trainer._apply_tunables({"it_validation": 12})
     assert record._values.maxlen == 12
+
+
+def test_the_zero_learning_rate_stop_waits_for_the_optimizer_of_every_network(tmp_path: Path, monkeypatch) -> None:
+    """A composite's root owns no optimizer, and a network may keep one of its own beside the root's: the stop fires
+    once every learning rate is at zero, never while one network still trains."""
+    networks: dict[str, SimpleNamespace] = {}
+    model = SimpleNamespace(module=SimpleNamespace(get_networks=lambda: networks))
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"], model=model)
+
+    def spent(**rates: float | None) -> bool:
+        networks.clear()
+        for name, lr in rates.items():
+            optimizer = None if lr is None else torch.optim.SGD([nn.Parameter(torch.zeros(1))], lr=lr)
+            networks[name] = SimpleNamespace(optimizer=optimizer, measure=None)
+        return trainer._learning_rates_spent()
+
+    assert spent(Gan=None, Generator=0.0, Discriminator=0.0)  # a composite: its root owns no optimizer
+    assert not spent(Gan=None, Generator=0.0, Discriminator=0.1)
+    assert not spent(Root=0.0, Nested=0.1)  # the root at zero, a nested network still training
 
 
 def test_apply_tunables_clamps_it_validation_to_at_least_one(tmp_path: Path, monkeypatch) -> None:
@@ -1510,6 +1521,38 @@ def test_default_selection_scores_what_the_losses_minimized(tmp_path: Path, monk
     assert reported == {"CE": 0.2, "Dice": 0.9, "MAE": 5.0}  # what the boards and the description show
     assert trainer._loss_score == {"CE": 0.2, "Dice": pytest.approx(0.1)}  # what selects the checkpoint
     assert trainer.early_stopping.get_score(trainer._loss_score) == pytest.approx(0.3)
+
+
+def test_the_data_log_draws_the_groups_once_and_the_layers_of_every_model(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from konfai.utils.runtime import DataLog, DistributedObject
+
+    asked = []
+
+    def model(value: float) -> SimpleNamespace:
+        def get_layers(inputs, names):
+            asked.append(([tuple(tensor.shape) for tensor in inputs], names))
+            yield names[0], torch.full((3, 1, 2, 2), value), None
+
+        return SimpleNamespace(get_networks=dict, get_layers=get_layers)
+
+    trainer = _build_trainer(tmp_path, monkeypatch, ["2026_01_01_00_00_00"])
+    trainer.model.module, trainer.model_ema, trainer.it = model(1.0), object(), 7
+    monkeypatch.setattr(trainer_module, "_ema_network", lambda ema: model(2.0))
+    monkeypatch.setattr(DistributedObject, "get_measure", staticmethod(lambda *args, **kwargs: {}))
+    trainer.data_log = DataLog.parse(["CT/IMAGES/2", "Head:Conv/IMAGES/1"])
+    drawn = []
+    trainer.tb = SimpleNamespace(add_images=lambda name, images, it: drawn.append((name, len(images), it)))
+    batch = {
+        "CT": SimpleNamespace(tensor=torch.rand(3, 1, 2, 2), is_input=True),
+        "SEG": SimpleNamespace(tensor=torch.rand(3, 1, 4, 4), is_input=False),
+    }
+
+    assert trainer._train_log(batch) == {}
+
+    assert drawn == [("Training/CT", 2, 7), ("Training/Head.Conv", 1, 7), ("Training/Head.Conv_EMA", 1, 7)]
+    assert asked == [([(3, 1, 2, 2)], ["Head.Conv"])] * 2
 
 
 def test_a_resume_model_that_is_no_checkpoint_is_refused_by_name(tmp_path: Path) -> None:

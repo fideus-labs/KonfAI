@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/fideus-labs/KonfAI/konfai-apps/konfai_apps/session.schema.json",
   "title": "A KonfAI session's event, schema 1",
-  "description": "One event a line, on the session's standard input (Session, Image, Object, Resync, Revert) or written by it on its standard output after 'konfai-session:' and in its journal (Session, Prediction; in an incremental session PredictionStarted, OutputDescription, OutputUpdate, OutputRemoved). Points are physical, in millimetres, in LPS, in ITK's (x, y, z) order, as a .fcsv is read; a box of points is two opposite corners. A hash is BLAKE2b-256 of the data (konfai_apps.interactive.content_hash), of an incremental session's output of its tiles (konfai_apps.interactive.tiled_hash). Voxel sizes and boxes are in ITK's (x, y, z) order, a box [start, stop) on each axis.",
+  "description": "One event a line, on the session's standard input (Session, Image, Object, Resync, Revert) or written by it on its standard output after 'konfai-session:' and in its journal (Session, Prediction; in an incremental session PredictionStarted, OutputDescription, OutputUpdate, OutputRemoved). Points are physical, in millimeters, in LPS, in ITK's (x, y, z) order, as a .fcsv is read; a box of points is two opposite corners. A hash is BLAKE2b-256 of the data (konfai_apps.interactive.content_hash), of an incremental session's output of its tiles (konfai_apps.interactive.tiled_hash). Pixel sizes and boxes are in ITK's (x, y, z) order, a box [start, stop) on each axis.",
   "type": "object",
   "required": ["id", "type", "kind", "path"],
   "properties": {

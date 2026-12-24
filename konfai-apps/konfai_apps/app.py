@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -40,8 +40,9 @@ from urllib.parse import quote
 import numpy as np
 import requests
 import SimpleITK as sitk
-from konfai import RemoteServer, check_server, cuda_visible_devices
+from konfai import RemoteServer, check_server
 from konfai.utils import uri
+from konfai.utils.config import _load_tree
 from konfai.utils.dataset import (
     DENSE_TRANSFORMS_ENV,
     Attribute,
@@ -52,15 +53,16 @@ from konfai.utils.dataset import (
     link_entry,
     symlink,
 )
+from konfai.utils.dataset.staging import entry_backend
 from konfai.utils.errors import CaseReadError, DatasetManagerError, KonfAIError
-from konfai.utils.runtime import MinimalLog, State, safe_torch_load, save_weights
+from konfai.utils.runtime import MinimalLog, State, default_gpus, safe_torch_load, save_weights
 from konfai.utils.utils import (
     SUPPORTED_EXTENSIONS,
     SUPPORTED_FORMATS,
     ZARR_METADATA,
     directory_volume_form,
+    environment_variable,
     get_module,
-    is_dicom_file,
     is_store_name,
     split_format_level,
     split_path_spec,
@@ -68,7 +70,14 @@ from konfai.utils.utils import (
 )
 from ruamel.yaml import YAML
 
-from .app_repository import LocalAppRepository, get_app_repository_info, written_outputs
+from .app_repository import (
+    LocalAppRepository,
+    _dump_yaml,
+    _load_yaml,
+    get_app_repository_info,
+    inputs_taken,
+    written_outputs,
+)
 from .errors import AppRepositoryError, KonfAIAppClientError
 from .remote_options import REMOTE_OPTION_FIELDS, collect_remote_options
 
@@ -77,53 +86,14 @@ _STAGED_MARKER = ".konfai-apps-staged"
 
 
 class CancelProcess(RuntimeError):
-    """
-    Exception used to convert SIGINT/SIGTERM signals into a regular Python error.
-
-    This is primarily used to ensure that `finally` blocks are executed even when
-    the process receives an interrupt/termination signal (Ctrl+C, system kill).
-
-    Notes
-    -----
-    - This exception is intentionally raised from a signal handler.
-    - It should typically be caught at a high level to perform cleanup.
-    """
-
-    pass
+    """A SIGINT or a SIGTERM as an error, raised by the handlers of ``ensure_finally_on_signals`` so that the
+    ``finally`` blocks run."""
 
 
 @contextmanager
 def ensure_finally_on_signals():
-    """
-    Context manager that guarantees `finally` blocks run on SIGINT/SIGTERM.
-
-    Inside this context:
-
-    - SIGINT and SIGTERM handlers are temporarily replaced.
-    - Receiving one of these signals raises `CancelProcess`, which unwinds the
-      stack normally and therefore triggers `finally` clauses.
-
-    On exit:
-
-    - original signal handlers are restored.
-
-    Typical usage
-    -------------
-
-    .. code-block:: python
-
-       with ensure_finally_on_signals():
-           try:
-               ...
-           finally:
-               cleanup()
-
-    Caveats
-    -------
-    - Signal handlers are process-global: using this concurrently in multiple
-      threads is not recommended.
-    - Only SIGINT/SIGTERM are handled here.
-    """
+    """Inside the context, SIGINT and SIGTERM raise ``CancelProcess``, so that the ``finally`` blocks run; the handlers
+    of before are back at the exit. Handlers are the process's: one use at a time."""
     old_int = signal.getsignal(signal.SIGINT)
     old_term = signal.getsignal(signal.SIGTERM)
 
@@ -195,32 +165,9 @@ def _workspace(workspace: Path) -> Iterator[None]:
 def run_distributed_app(
     func: Callable[..., None],
 ) -> Callable[..., None]:
-    """
-    Decorator that runs a KonfAI app entrypoint inside an isolated temporary workspace.
-
-    This wrapper:
-    - Creates (or reuses) a temporary working directory (`tmp_dir`)
-    - Changes the current working directory to that temporary directory
-    - Adds that directory to `sys.path` (so local imports work)
-    - Executes the wrapped function inside a minimal logging context (`MinimalLog`)
-    - Restores the user's original working directory
-    - Deletes the temporary directory if it was created automatically, also when a signal ends the process
-
-    The decorated function may declare a `tmp_dir` argument. If provided, that
-    directory is used and NOT automatically deleted (unless it lives under the
-    system temp directory and the code chooses to clean it).
-
-    Parameters
-    ----------
-    func : Callable[..., None]
-        Function implementing a local app action (infer/evaluate/etc.).
-
-    Returns
-    -------
-    Callable[..., None]
-        Wrapped function with identical signature and behavior, executed in
-        an isolated workspace.
-    """
+    """Run an app action in a workspace of its own: a temporary folder, removed at the end even when a signal ends the
+    process, or the ``tmp_dir`` the call names, which is kept. The caller's paths are resolved before the working
+    directory moves there, and it is given back at the end; refused while another thread runs an app."""
 
     sig = inspect.signature(func)
 
@@ -231,46 +178,84 @@ def run_distributed_app(
 
         from konfai.api import _ACTIVE, _busy
 
-        if _ACTIVE.locked():  # before the workspace: the working directory is the open session's
+        # Held for the whole run: the working directory is the process's. Reentrant for the thread holding it (an
+        # app's `needs` run inside it), refused to any other.
+        if not _APP_RUN.acquire(blocking=False):
             raise _busy(f"{func.__name__}()")
-        tmp_dir = bound.arguments.get("tmp_dir")
-        auto_created = tmp_dir is None
-        if auto_created:
-            workspace_dir = Path(tempfile.mkdtemp(prefix="konfai_app_"))
-        else:
-            workspace_dir = Path(cast(str | os.PathLike[str], tmp_dir))
-        workspace_dir = workspace_dir.resolve()
-        janitor = None
         try:
-            if auto_created:
-                janitor = _start_workspace_janitor(workspace_dir)
-            # Resolve every caller-supplied path against the caller's directory before chdir'ing
-            # into the workspace: a relative path would otherwise be interpreted inside the
-            # (possibly auto-created and then deleted) temporary workspace. A URI names a store read
-            # in place: as a path it would resolve to '<cwd>/s3:/bucket/...'.
-            if bound.arguments.get("output") is not None:
-                bound.arguments["output"] = Path(bound.arguments["output"]).resolve()
-            for key in ("inputs", "gt", "mask"):
-                value = bound.arguments.get(key)
-                if value is not None:
-                    bound.arguments[key] = [
-                        [str(p) if uri.is_uri(str(p)) else Path(p).resolve() for p in group] for group in value
-                    ]
-            if bound.arguments.get("dataset") is not None:
-                bound.arguments["dataset"] = Path(bound.arguments["dataset"]).resolve()
-            with _workspace(workspace_dir), MinimalLog():
-                func(*bound.args, **bound.kwargs)
-        except KeyboardInterrupt:
-            print("\n[KonfAI-Apps] Manual interruption (Ctrl+C)")
-            raise SystemExit(130) from None
+            if _ACTIVE.locked():  # before the workspace: the working directory is the open session's
+                raise _busy(f"{func.__name__}()")
+            _run_in_workspace(func, bound)
         finally:
-            if auto_created:
-                shutil.rmtree(str(workspace_dir), ignore_errors=True)
-            if janitor is not None:
-                janitor.kill()
-                janitor.communicate()  # reaps it and closes the pipe
+            _APP_RUN.release()
 
     return wrapper
+
+
+#: The app run this process is in: it owns the working directory until it returns.
+_APP_RUN = threading.RLock()
+
+
+@contextmanager
+def _outside_an_app_run(what: str) -> Iterator[None]:
+    """Refuse ``what`` while another thread runs an app. Entered under the workflow lock, which an app run looks at once
+    it holds its own: of a session and a run that start together, one sees the other."""
+    from konfai.api import _busy
+
+    if not _APP_RUN.acquire(blocking=False):
+        raise _busy(what)
+    _APP_RUN.release()
+    yield
+
+
+def checked_output(output: Path) -> Path:
+    """``output`` resolved, refused before anything is computed for it where nothing can be written there."""
+    output = Path(output).resolve()
+    held = next(path for path in (output, *output.parents) if os.path.exists(path))  # False where it cannot look
+    if not held.is_dir() or not os.access(held, os.W_OK | os.X_OK):
+        raise AppRepositoryError(f"'{held}' is not a folder, or cannot be written to.", "Choose another --output.")
+    return output
+
+
+def _run_in_workspace(func: Callable[..., None], bound: inspect.BoundArguments) -> None:
+    """``func`` run with its arguments resolved against the caller's directory, inside its workspace."""
+    tmp_dir = bound.arguments.get("tmp_dir")
+    auto_created = tmp_dir is None
+    if auto_created:
+        workspace_dir = Path(tempfile.mkdtemp(prefix="konfai_app_"))
+    else:
+        workspace_dir = Path(cast(str | os.PathLike[str], tmp_dir))
+    workspace_dir = workspace_dir.resolve()
+    janitor = None
+    try:
+        if auto_created:
+            janitor = _start_workspace_janitor(workspace_dir)
+        # Resolve every caller-supplied path against the caller's directory before chdir'ing
+        # into the workspace: a relative path would otherwise be interpreted inside the
+        # (possibly auto-created and then deleted) temporary workspace. A URI names a store read
+        # in place: as a path it would resolve to '<cwd>/s3:/bucket/...'.
+        if bound.arguments.get("output") is not None:
+            bound.arguments["output"] = checked_output(bound.arguments["output"])
+        for key in ("inputs", "gt", "mask"):
+            value = bound.arguments.get(key)
+            if value is not None:
+                bound.arguments[key] = [
+                    [str(p) if uri.is_uri(str(p)) else Path(p).resolve() for p in group] for group in value
+                ]
+        if bound.arguments.get("dataset") is not None:
+            bound.arguments["dataset"] = Path(bound.arguments["dataset"]).resolve()
+        repository = getattr(bound.arguments.get("self"), "app_repository", None)
+        with repository.held() if repository else nullcontext(), _workspace(workspace_dir), MinimalLog():
+            func(*bound.args, **bound.kwargs)
+    except KeyboardInterrupt:
+        print("\n[KonfAI-Apps] Manual interruption (Ctrl+C)")
+        raise SystemExit(130) from None
+    finally:
+        if auto_created:
+            shutil.rmtree(str(workspace_dir), ignore_errors=True)
+        if janitor is not None:
+            janitor.kill()
+            janitor.communicate()  # reaps it and closes the pipe
 
 
 def _finetune_target_has_loss(model_subtree: Any) -> bool:
@@ -374,57 +359,19 @@ class KonfAIAppClient(AbstractKonfAIApp):
     """
 
     def __init__(self, app: str, remote_server: RemoteServer) -> None:
-        """
-        Create a client bound to a given application and remote server.
-
-        Parameters
-        ----------
-        app : str
-            Application identifier/path on the server.
-        remote_server : RemoteServer
-            Server connection parameters (base URL, auth headers).
-
-        Raises
-        ------
-        KonfAIAppClientError
-            If the server cannot be reached or does not respond as expected.
-        """
+        """A client of ``app`` on ``remote_server``; ``KonfAIAppClientError`` when the server does not answer."""
         self.app = app
         self.remote_server = remote_server
         ok, msg = check_server(remote_server)
         if not ok:
             raise KonfAIAppClientError(
-                f"{msg}."
-                "Unable to connect to the KonfAI app server.\n\n"
+                f"{msg}. Unable to connect to the KonfAI app server.\n\n"
                 "Please verify the host and port, or select another remote server."
             )
 
     def stream_logs(self, job_id: str, connect_timeout: int = 60, read_timeout: int = 600):
-        """
-        Stream server-side job logs using Server-Sent Events (SSE).
-
-        This method connects to:
-            GET /jobs/{job_id}/logs
-
-        It prints each received SSE "data:" message to stdout. The stream ends when
-        one of the terminal markers is received:
-        - "__DONE__"
-        - "__ERROR__ ..."
-
-        Parameters
-        ----------
-        job_id : str
-            Remote job identifier returned by the server.
-        connect_timeout : int
-            Max seconds to wait for the initial connection.
-        read_timeout : int
-            Max seconds to wait for new bytes before considering the stream stalled.
-
-        Raises
-        ------
-        RuntimeError
-            For auth errors, forbidden access, stream stalls, or other request failures.
-        """
+        """Print the job's log lines as the server streams them (``GET /jobs/{job_id}/logs``), until its ``__DONE__`` or
+        ``__ERROR__`` marker; ``RuntimeError`` when the stream fails or stays silent for ``read_timeout`` seconds."""
         url = f"{self.remote_server.get_url()}/jobs/{job_id}/logs"
         try:
             with requests.get(
@@ -459,28 +406,8 @@ class KonfAIAppClient(AbstractKonfAIApp):
             raise RuntimeError(f"Failed to stream logs from {url}: {e}") from e
 
     def kill_job(self, job_id: str, timeout_s: float = 60) -> None:
-        """
-        Request termination of a remote job.
-
-        Sends:
-            POST /jobs/{job_id}/kill
-
-        If successful, prints a confirmation message.
-
-        Parameters
-        ----------
-        job_id : str
-            Remote job identifier.
-        timeout_s : float
-            Timeout (seconds) for the kill request.
-
-        Raises
-        ------
-        TimeoutError
-            If the request times out.
-        RuntimeError
-            For auth errors or other HTTP failures.
-        """
+        """Ask the server to kill the job (``POST /jobs/{job_id}/kill``); ``TimeoutError`` when it does not answer
+        within ``timeout_s`` seconds, ``RuntimeError`` on any other failure."""
         url = f"{self.remote_server.get_url()}/jobs/{job_id}/kill"
         try:
             r = requests.post(
@@ -507,49 +434,10 @@ class KonfAIAppClient(AbstractKonfAIApp):
     def download_result(
         self, job_id: str, out_dir: Path, connect_timeout: int = 60, read_timeout: int = 600, max_wait_s: int = 600
     ):
-        """
-        Download and unpack the result archive for a remote job.
-
-        Polls:
-            GET /jobs/{job_id}/result
-
-        Server behavior expected:
-        - HTTP 202: result not ready → keep polling
-        - HTTP 200: returns a zip archive → download then unpack
-        - HTTP 422: a refusal (JSON) → raised, or returned once the result it says was ``written`` is unpacked
-        - HTTP 500: a failure (JSON) → raised
-
-        The downloaded archive is saved as:
-            <out_dir>/result.zip
-
-        Then extracted into `out_dir`.
-
-        Parameters
-        ----------
-        job_id : str
-            Remote job identifier.
-        out_dir : Path
-            Destination directory where the result is extracted.
-        connect_timeout : int
-            Connection timeout for each poll attempt.
-        read_timeout : int
-            Read timeout for each download attempt.
-        max_wait_s : int
-            Maximum total time to wait for the result to become available.
-
-        Returns
-        -------
-        KonfAIError | None
-            The server's refusal of a job that wrote a result before it (a lot holding unreadable cases: the
-            CaseReadError naming them), that result extracted; None for a job that succeeded.
-
-        Raises
-        ------
-        TimeoutError
-            If the result does not become ready within `max_wait_s`.
-        RuntimeError
-            For request failures, auth issues, or download errors.
-        """
+        """Wait up to ``max_wait_s`` seconds for the job's result (``GET /jobs/{job_id}/result``, 202 while it runs) and
+        extract it into ``out_dir``. A failed job (500) raises; so does a refused one (422), unless it wrote a result
+        before its refusal (a lot holding unreadable cases): that result is extracted and the refusal returned. None for
+        a job that succeeded."""
         out_dir.mkdir(parents=True, exist_ok=True)
         zip_path = out_dir / "result.zip"
 
@@ -614,46 +502,11 @@ class KonfAIAppClient(AbstractKonfAIApp):
 
     @staticmethod
     def run_remote_job(func: Callable[..., None]) -> Callable[..., None]:
-        """
-        Decorator for KonfAIAppClient methods that submit work to the remote server.
-
-        The wrapped method is treated as an "action" endpoint. For example, wrapping
-        ``infer()`` will call ``POST /apps/{self.app}/infer``.
-
-        Behavior:
-
-        1. Introspects the wrapped function signature to filter kwargs.
-        2. Builds a multipart request containing file fields for inputs, ground
-           truth, and masks, plus scalar fields for other parameters. The
-           operation's tunables (``REMOTE_OPTION_FIELDS``) travel as one JSON
-           ``options`` field; if the server does not acknowledge them via
-           ``accepted_options``, the submission fails instead of silently
-           running without them.
-        3. Submits the job and retrieves a ``job_id``.
-        4. Streams logs until completion markers are received.
-        5. Downloads and extracts results into the requested output directory.
-        6. On SIGINT or SIGTERM, triggers cleanup and kills the remote job if it
-           is still running.
-        7. Always closes local file handles.
-
-        Signal handling
-        ---------------
-        Uses ``ensure_finally_on_signals()`` so that SIGINT or SIGTERM raises
-        ``CancelProcess``. This ensures the ``finally`` block runs and the remote
-        kill request is attempted when needed.
-
-        Notes
-        -----
-        - The decorated methods are "declarative": they do not implement logic
-          themselves and typically contain only ``pass``.
-        - Output directory is taken from the wrapped method's ``output``
-          argument.
-
-        Returns
-        -------
-        Callable[..., None]
-            Wrapped method that performs remote submission + monitoring + download.
-        """
+        """Make a method of the client, whose body is ``pass``, submit the action it names: ``POST /apps/{app}/{name}``
+        with the inputs, references and masks as files, the operation's tunables (``REMOTE_OPTION_FIELDS``) as one JSON
+        ``options`` field and its other arguments as form fields; then the log stream, and the result extracted into
+        ``output``. A server that does not acknowledge the tunables (``accepted_options``) fails the submission; a
+        SIGINT or a SIGTERM kills the remote job."""
         sig = inspect.signature(func)
         option_fields = REMOTE_OPTION_FIELDS.get(func.__name__, ())
 
@@ -670,7 +523,7 @@ class KonfAIAppClient(AbstractKonfAIApp):
             bound.apply_defaults()
             bound.arguments.pop("self", None)
 
-            output = bound.arguments.pop("output", None)
+            output = checked_output(bound.arguments.pop("output"))
             options = collect_remote_options(func.__name__, bound.arguments)
             files: list[tuple[str, Any]] = []
             data = {}
@@ -783,11 +636,11 @@ class KonfAIAppClient(AbstractKonfAIApp):
 
                     self.stream_logs(job_id)
                     refusal = self.download_result(job_id, output)
-                    if func.__name__ == "infer" and output is not None:  # its journal names the server's files
+                    if func.__name__ == "infer":  # its journal names the server's files
                         from .interactive import JOURNAL, localized
 
-                        if (Path(output) / JOURNAL).is_file():
-                            localized(Path(output) / JOURNAL, sent)
+                        if (output / JOURNAL).is_file():
+                            localized(output / JOURNAL, sent)
                     finished = True
                     if refusal is not None:
                         raise refusal
@@ -995,7 +848,6 @@ def read_volume(path: Path, level: int = 0) -> tuple[np.ndarray, Attribute]:
     ``.h5`` no image reader takes) through its own."""
     from konfai.utils.dataset import image_to_data
     from konfai.utils.dataset.backend import File
-    from konfai.utils.dataset.staging import entry_backend
     from konfai.utils.utils import storage_form
 
     backend = entry_backend(path)
@@ -1021,7 +873,7 @@ class AppSession:
     ) -> None:
         self._core, self._caller_dir, self.incremental = core, caller_dir, incremental
         self._level = level  # the pyramid level infer reads ./Dataset at: a folder volume's too
-        self._declared = list(app.app_repository.get_inputs().values())
+        self._name, self._declared = app.app_repository.get_name(), app.app_repository.get_inputs()
         self._written = dict(written)  # each output group: where infer writes it (<train_name>/<dataset>), its format
         self._needs = dict(needs or {})  # each needed group: its app's worker, its inputs' count, its output's name
         self._needed: dict[tuple, tuple[np.ndarray, Attribute]] = {}  # their outputs, by the inputs they were of
@@ -1170,13 +1022,18 @@ class AppSession:
         """One case's groups as KonfAI reads them: its inputs, the outputs of the apps it needs, and the declared
         defaults of the optional inputs it leaves out, but one the session reads from the case's output it holds
         (``from_output``). A default is made once for an image's shape, shared read-only by the cases."""
+        from_output = self._core.from_output
+        declared = {
+            name: entry.required and f"Volume_{i}" not in from_output
+            for i, (name, entry) in enumerate(self._declared.items())
+        }
+        inputs_taken({self._name: declared}, len(inputs))
         groups = {f"Volume_{i}": self._held(item) for i, item in enumerate(inputs)}
         for group, (worker, declared, produced) in self._needs.items():
             groups[group] = self._need(group, worker, declared, produced, inputs)
         first, header = groups["Volume_0"]
         header = self._untokened(header)  # a default holds none of the image's values: no stage may take it
-        from_output = self._core.from_output
-        for i, entry in enumerate(self._declared[len(inputs) :], start=len(inputs)):
+        for i, entry in enumerate(list(self._declared.values())[len(inputs) :], start=len(inputs)):
             group = f"Volume_{i}"
             if group in from_output:
                 with suppress(KeyError):
@@ -1247,6 +1104,15 @@ class AppSession:
         return data_to_image(values, attributes) if is_an_image(attributes) else (values, attributes)
 
 
+def _copy_workspace(destination: Path, keep: Callable[[Path], bool]) -> None:
+    """Copy the working directory's files ``keep`` accepts to the same places under ``destination``."""
+    for file in Path(".").rglob("*"):
+        if file.is_file() and "__pycache__" not in file.parts and keep(file):
+            target = destination / file
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, target)
+
+
 class KonfAIApp(AbstractKonfAIApp):
     """
     Local runner for KonfAI applications.
@@ -1262,26 +1128,9 @@ class KonfAIApp(AbstractKonfAIApp):
     workspace.
     """
 
-    #: The apps whose ``needs`` are running, outermost first: one met twice is a cycle.
-
     def __init__(self, app: str, download: bool, force_update: bool) -> None:
-        """
-        Create a local KonfAI app runner from either a HuggingFace model spec
-        or a local directory.
-
-        Parameters
-        ----------
-        app : str
-            Either:
-            - "repo_id:app_name" (HuggingFace style), or
-            - a local path identifying a model directory.
-
-        Notes
-        -----
-        Sets `self.app_repository` to either:
-        - LocalAppRepositoryFromHF
-        - LocalAppRepositoryFromDirectory
-        """
+        """A local runner of ``app`` (``repo_id:app_name`` or a folder), its files fetched when ``download`` is set and
+        refreshed from the Hub when ``force_update`` is; ``TypeError`` for an app that does not resolve to a local one."""
         self.app_repository: LocalAppRepository
         # `download` means "make sure the bundle is here", `force_update` means "refresh it from the Hub".
         # Folding the first into the second made every app job revalidate the cache file by file against
@@ -1299,110 +1148,10 @@ class KonfAIApp(AbstractKonfAIApp):
 
     @staticmethod
     def _match_supported(file: Path) -> bool:
-        """
-        Check whether the file has an extension supported by KonfAI datasets.
-
-        Parameters
-        ----------
-        file : Path
-            Candidate file.
-
-        Returns
-        -------
-        bool
-            True if the file matches one of `SUPPORTED_EXTENSIONS`.
-        """
+        """Whether ``file`` has an extension KonfAI's datasets read (``SUPPORTED_EXTENSIONS``) or is an ITK ``.tfm``."""
         lower = file.name.lower()
         # ITK's text .tfm is a transform file konfai's own listing does not know: staged for itktransform.
         return lower.endswith(".tfm") or any(lower.endswith("." + ext) for ext in SUPPORTED_EXTENSIONS)
-
-    @staticmethod
-    def _supported_suffix(file: Path) -> str:
-        """
-        Return the registered format extension of `file`, with a leading dot.
-
-        For names carrying extra dots (e.g. ``patient.1.nii.gz``) this returns the
-        longest matching supported extension (``.nii.gz``) rather than every dotted
-        segment (``.1.nii.gz``), so the ``Volume_i`` copy keeps a name KonfAI can read.
-
-        Parameters
-        ----------
-        file : Path
-            A file already known to have a supported extension.
-
-        Returns
-        -------
-        str
-            The extension (dot-prefixed); falls back to `file.suffix` if nothing matches.
-        """
-        return storage_form(file)
-
-    @staticmethod
-    def _list_supported_files(paths: list[Path | str]) -> list[Path]:
-        """
-        Expand a list of input paths into a flat list of supported files.
-
-        Each element in `paths` may be:
-        - a file: must match supported extensions
-        - a directory: recursively scanned for supported files, listed in
-          sorted path order so that cases pair consistently across groups
-
-        Parameters
-        ----------
-        paths : list[Path]
-            Files and/or directories provided by the user.
-
-        Returns
-        -------
-        list[Path]
-            All discovered supported files.
-
-        Raises
-        ------
-        AppRepositoryError
-            If a path does not exist, or contains no supported files.
-        """
-        files = []
-        for path in paths:
-            if isinstance(path, str):
-                raise AppRepositoryError(
-                    f"'{path}' is a URI, and this command stages local files only.", "Copy the volume locally first."
-                )
-            if not path.exists():
-                raise AppRepositoryError(
-                    f"Input path does not exist: '{path}'.", "Check the path given to -i, --gt or --mask."
-                )
-
-            if path.is_file():
-                if KonfAIApp._match_supported(path):
-                    files.append(path)
-                else:
-                    raise AppRepositoryError(
-                        f"'{path}' is not a supported image format.",
-                        "Give a volume KonfAI reads (.mha, .nii.gz, .nrrd, DICOM, OME-Zarr...).",
-                    )
-            else:
-                files.extend(sorted(f for f in path.rglob("*") if f.is_file() and KonfAIApp._match_supported(f)))
-                if not files:
-                    raise AppRepositoryError(f"No supported volume found in '{path}'.")
-        return files
-
-    @staticmethod
-    def _directory_volume_suffix(path: Path) -> str | None:
-        """Return the staging suffix if ``path`` is a directory that is ITSELF one volume.
-
-        A DICOM series and an OME-Zarr store are directories, not files, so they must be staged
-        whole (not fragmented into their slices/chunks). Returns the extension the KonfAI dataset
-        backend resolves the staged volume under (``.ome.zarr``/``.zarr`` for an OME-Zarr store,
-        ``""`` for a DICOM series directory (read as a bare ``Volume_i`` directory)) or ``None``
-        for a plain directory that holds separate per-case files.
-        """
-        return directory_volume_form(path)
-
-    @staticmethod
-    def _is_dicom_file(path: Path) -> bool:
-        """Whether a file carries the DICOM Part-10 magic: ``DICM`` at offset 128."""
-        return is_dicom_file(path)
 
     @staticmethod
     def _case_names(cases: int) -> list[str]:
@@ -1414,24 +1163,20 @@ class KonfAIApp(AbstractKonfAIApp):
         """Expand input paths into ordered ``(source, staged_suffix)`` units for the ``Dataset/`` layout.
 
         A unit is either a single supported file, or a directory that is itself one volume (an
-        OME-Zarr store or a DICOM series directory: see :meth:`_directory_volume_suffix`), or an
+        OME-Zarr store or a DICOM series directory: see :func:`~konfai.utils.utils.directory_volume_form`), or an
         OME-Zarr store named by a URI, read in place. A plain directory is walked so each contained
         file / store / series becomes its own case, in sorted order so cases pair consistently across
-        input groups.
-
-        Raises
-        ------
-        AppRepositoryError
-            If a path does not exist, is an unsupported file, or yields no volume.
+        input groups. ``AppRepositoryError`` for a path that does not exist, an unsupported file, or a path that yields
+        no volume.
         """
         units: list[tuple[Path | str, str]] = []
         visited: set[Path] = set()
 
         def walk(path: Path) -> None:
-            directory_suffix = KonfAIApp._directory_volume_suffix(path)
+            directory_suffix = directory_volume_form(path)
             if path.is_file():
                 if KonfAIApp._match_supported(path):
-                    units.append((path, KonfAIApp._supported_suffix(path)))
+                    units.append((path, storage_form(path)))
             elif directory_suffix is not None:
                 units.append((path, directory_suffix))
             else:
@@ -1499,23 +1244,8 @@ class KonfAIApp(AbstractKonfAIApp):
                 matches = sorted(case.glob(f"{group}*"))
                 if not matches:
                     continue
-                suffix = KonfAIApp._directory_volume_suffix(matches[0])
-                return KonfAIApp._unit_backend(matches[0], storage_form(matches[0]) if suffix is None else suffix)
-        return "mha"
-
-    @staticmethod
-    def _unit_backend(source: Path, suffix: str) -> str:
-        """The backend token a staged unit is read through: an OME-Zarr store, a DICOM series (a bare
-        directory, no suffix), an ITK transform file (a ``.h5`` no ITK image reader takes: a field, an
-        affine or a composite, which a Resample or a TransformPoints reads as a transform) or an image file."""
-        if suffix in (".ome.zarr", ".zarr"):
-            return "omezarr"
-        if suffix == "":
-            return "dicom"
-        if suffix.lower() == ".tfm" or (
-            suffix.lower() == ".h5" and not sitk.ImageFileReader.GetImageIOFromFileName(str(source))
-        ):
-            return "itktransform"
+                suffix = directory_volume_form(matches[0])
+                return entry_backend(matches[0], storage_form(matches[0]) if suffix is None else suffix)
         return "mha"
 
     @staticmethod
@@ -1559,7 +1289,7 @@ class KonfAIApp(AbstractKonfAIApp):
         if isinstance(source, str):
             KonfAIApp._name_remote_entry(source, case, entry)
             return
-        backend = KonfAIApp._unit_backend(source, suffix)
+        backend = entry_backend(source, suffix)
         root = Path("Dataset" if backend == primary else f"Dataset_{backend}")
         # In lower case: the transform backend looks an entry up as <entry>.h5 or .tfm, an image by its stem.
         link_entry(source, root / case / f"{entry}{suffix.lower()}")
@@ -1575,9 +1305,7 @@ class KonfAIApp(AbstractKonfAIApp):
         path = Path(config_file)
         if (not extra and not manifest.is_file()) or not path.is_file():
             return
-        yaml = YAML()
-        with open(path, encoding="utf-8") as file:
-            data = yaml.load(file)
+        data = _load_yaml(path)
         target = Path("Dataset").resolve()
         for section in (data or {}).values():
             dataset = section.get("Dataset") if isinstance(section, dict) else None
@@ -1599,28 +1327,11 @@ class KonfAIApp(AbstractKonfAIApp):
                     spec = f"{root_spec}:{f'{flag}:' if flag else ''}{backend}{at}"
                     if spec not in entries:
                         entries.append(spec)
-        with open(path, "w", encoding="utf-8") as file:
-            yaml.dump(data, file)
+        _dump_yaml(data, path)
 
     def _write_inputs_to_dataset(self, inputs: list[list[Path | str]]) -> list[list[Path | str]]:
-        """
-        Build the on-disk Dataset/ structure for inference/evaluation inputs.
-
-        Expected structure:
-            ./Dataset/P{idx}/Volume_{i}{suffix}
-
-        (a unit whose storage backend differs from the first input's goes to ``./Dataset_<backend>``, see
-        :meth:`_stage`).
-
-        Where:
-        - i is the input-group index (e.g., channel/modalities)
-        - idx is the patient/case index
-
-        Parameters
-        ----------
-        inputs : list[list[Path | str]]
-            Nested list of paths. Each inner list is scanned for supported files.
-        """
+        """Stage the input groups as ``./Dataset/P{case}/Volume_{group}{suffix}`` (:meth:`_stage_groups`) and return
+        their units as staged."""
         KonfAIApp._stage_dataset()
         return KonfAIApp._stage_groups(inputs, "Volume")
 
@@ -1637,7 +1348,7 @@ class KonfAIApp(AbstractKonfAIApp):
             # ./Dataset, the root every config reads, takes the backend of the first input staged on disk: a
             # store read in place lands in no root.
             local = next(((s, suffix) for s, suffix in listed[0] if isinstance(s, Path)), None) if listed else None
-            primary = KonfAIApp._unit_backend(*local) if local is not None else "mha"
+            primary = entry_backend(*local) if local is not None else "mha"
         else:
             primary = KonfAIApp._detect_group_format(Path("Dataset"), "Volume_0")
         # A transform never takes ./Dataset, the root every config reads as images: its own root is declared beside it.
@@ -1659,7 +1370,7 @@ class KonfAIApp(AbstractKonfAIApp):
         ``("mha", 0)`` when no entry names it.
 
         ``@N`` is a property of a dataset ENTRY: every group of that entry is read at that one level. So a
-        synthesised default must be readable at the same level as the inputs it stands in for, and the
+        synthesized default must be readable at the same level as the inputs it stands in for, and the
         config is the only place that level is declared.
 
         Format-neutral by construction: ``split_format_level`` knows nothing about any backend, and an
@@ -1672,8 +1383,7 @@ class KonfAIApp(AbstractKonfAIApp):
         path = Path(config_file)
         if not path.is_file():
             return "mha", 0
-        with open(path, encoding="utf-8") as file:
-            data = YAML().load(file)
+        data = _load_tree(path)  # as the run reads it, its included blocks in place
         target = dataset_dir.resolve()
         for section in (data or {}).values():
             dataset = section.get("Dataset") if isinstance(section, dict) else None
@@ -1689,7 +1399,7 @@ class KonfAIApp(AbstractKonfAIApp):
     def write_constant(
         dataset: Dataset, group: str, name: str, shape: list[int], attributes: Attribute, value: int
     ) -> None:
-        """Case ``name`` of ``group`` as ``shape`` uint8 voxels all at ``value``, placed by ``attributes``.
+        """Case ``name`` of ``group`` as ``shape`` uint8 pixels all at ``value``, placed by ``attributes``.
 
         Written slab by slab along the first spatial axis, about 16 MiB a slab, so a default mask never holds its
         volume. A format that takes no region write gets it whole, within the rank's memory budget only.
@@ -1721,7 +1431,7 @@ class KonfAIApp(AbstractKonfAIApp):
                 stream.write_slice(slices, block[:, : stop - start])
 
     def _fill_optional_inputs(self, provided: int, prediction_file: str = "Prediction.yml") -> None:
-        """Synthesise declared defaults for optional inputs the caller did not provide.
+        """Synthesize declared defaults for optional inputs the caller did not provide.
 
         Inputs map positionally to ``Volume_0..N-1`` in ``app.json`` declaration order, so only trailing
         inputs can be omitted. An optional input may declare a ``default`` in app.json (``"ones"`` /
@@ -1799,37 +1509,9 @@ class KonfAIApp(AbstractKonfAIApp):
                             "Give the InferenceStack an inference with -uncertainty wrote.",
                         )
 
-    def _write_gt_to_dataset(self, gt: list[list[Path | str]]) -> None:
-        """
-        Write ground-truth volumes into the Dataset/ structure.
-
-        Expected structure:
-            ./Dataset/P{idx}/Reference_{i}{suffix}
-
-        Parameters
-        ----------
-        gt : list[list[Path | str]]
-            Ground truth file paths grouped similarly to inputs.
-        """
-        KonfAIApp._stage_groups(gt, "Reference")
-
     def _write_mask_or_default(self, mask: list[list[Path | str]] | None, config_file: str) -> None:
-        """
-        Write mask volumes into the Dataset/ structure or generate default masks.
-
-        If `mask` is None:
-        - creates a mask of ones for each case using the shape/metadata of Volume_0, at the level
-          ``config_file`` declares for its root (:meth:`_staged_cases`)
-
-        If `mask` is provided:
-        - symlinks mask files as:
-            ./Dataset/P{idx}/Mask_{i}{suffix}
-
-        Parameters
-        ----------
-        mask : list[list[Path | str]] | None
-            Optional mask paths.
-        """
+        """Stage the masks as ``Mask_{group}``; without any, write for each case a mask of ones on the grid of its
+        image, at the level ``config_file`` declares for its root (:meth:`_staged_cases`)."""
         if mask is None:
             # One channel of ones, which a masked metric broadcasts over the image's, on the grid of Volume_0 when it
             # is an image and no field, else of the Reference_0 beside it (a registration's transform masks nothing),
@@ -1869,14 +1551,16 @@ class KonfAIApp(AbstractKonfAIApp):
         the workspace (``tmp_dir`` set): there ``output`` must keep the results alone, not the inputs. A
         ``Dataset`` konfai-apps did not stage there is the user's data (a project run with ``-o .``).
         """
-        for link in KonfAIApp._dataset_roots():
-            if link.is_symlink():
-                link.unlink()
-            elif not (link / _STAGED_MARKER).is_file():
+        roots = KonfAIApp._dataset_roots()
+        for link in roots:  # every root checked before any goes, so that "nothing was deleted" holds
+            if not link.is_symlink() and not (link / _STAGED_MARKER).is_file():
                 raise AppRepositoryError(
                     f"'{link.resolve()}' was not staged by konfai-apps, and this workspace stages its inputs there.",
                     "Nothing was deleted. Move it, or choose another --output (fine-tune) or --tmp-dir.",
                 )
+        for link in roots:
+            if link.is_symlink():
+                link.unlink()
             else:
                 shutil.rmtree(link, ignore_errors=True)
 
@@ -1890,6 +1574,16 @@ class KonfAIApp(AbstractKonfAIApp):
         return dataset
 
     @staticmethod
+    def _copy_into(result: Path, output: Path) -> None:
+        """``result``'s files in ``output``, whose folders keep their permissions and dates: ``copytree`` gives them the
+        workspace's, which it may not where they are another user's."""
+        for folder, _, names in os.walk(result, followlinks=True):
+            target = output / Path(folder).relative_to(result)
+            target.mkdir(parents=True, exist_ok=True)
+            for name in names:
+                shutil.copyfile(Path(folder, name), target / name)
+
+    @staticmethod
     def _collect_result(output: Path, tmp_dir: Path | None, name: str) -> None:
         """Collect a stage's results into ``output``: the mirror of :meth:`_stage_result_dir`.
 
@@ -1901,14 +1595,14 @@ class KonfAIApp(AbstractKonfAIApp):
         if tmp_dir is None:
             result = Path(f"./{name}")
             if result.exists():
-                shutil.copytree(result, output, dirs_exist_ok=True)
+                KonfAIApp._copy_into(result, output)
         else:
             # What a criterion saves by itself (an evaluation's MAE or Dice map, at the ``dataset`` path its
             # config names, ``./Evaluations/...``) lands in the workspace rather than in ``output``: bring it
             # along, unless one of the two folders holds the other already.
             result, target = Path(f"./{name}").resolve(), output.resolve()
             if result.exists() and result != target and target not in result.parents and result not in target.parents:
-                shutil.copytree(result, target, dirs_exist_ok=True)
+                KonfAIApp._copy_into(result, target)
             KonfAIApp._clear_dataset()
 
     @run_distributed_app
@@ -1931,21 +1625,11 @@ class KonfAIApp(AbstractKonfAIApp):
         quiet: bool = False,
         tmp_dir: Path | None = None,
     ) -> None:
-        """
-        Run inference locally for the given inputs.
-
-        Steps:
-        1. Build Dataset/ from `inputs`
-        2. Install inference assets (models/config) via `self.app_repository.install_inference`
-        3. Call `konfai.predictor.predict(...)`
-        4. Copy generated predictions into `output` if they exist
-
-        Notes
-        -----
-        - Executes inside an isolated temporary workspace (via run_distributed_app).
-        - GPU defaults to `cuda_visible_devices()`.
-        """
-        gpu = cuda_visible_devices() if gpu is None else gpu
+        """Predict ``inputs`` with the app in this process: the inputs staged as a dataset, the app's config and models
+        installed, ``konfai.predictor.predict``, and the predictions collected into ``output``."""
+        gpu = default_gpus() if gpu is None else gpu
+        declared = {name: entry.required for name, entry in self.app_repository.get_inputs().items()}
+        inputs_taken({self.app_repository.get_name(): declared}, len(inputs))
         units = self._write_inputs_to_dataset(inputs)  # as staged, for its journal
         names = KonfAIApp._case_names(len(units[0]))
         needs_refused = self._run_needs(inputs, names, gpu, cpu, quiet)
@@ -2040,7 +1724,7 @@ class KonfAIApp(AbstractKonfAIApp):
 
         for app_id in self.app_repository.get_needs().values():
             _need_chain(app_id)  # a cycle, refused before anything starts
-        gpu = cuda_visible_devices()[:1] if gpu is None else gpu
+        gpu = default_gpus()[:1] if gpu is None else gpu
         workspace = Path(tempfile.mkdtemp(prefix="konfai_session_")).resolve()
         caller_dir = os.getcwd()
         try:
@@ -2048,7 +1732,9 @@ class KonfAIApp(AbstractKonfAIApp):
             # only once it holds it.
             with (
                 PredictionSession(gpu=gpu, predictions_dir=workspace / "Predictions", incremental=incremental) as core,
+                _outside_an_app_run("session()"),
                 _workspace(workspace),
+                self.app_repository.held(),
             ):
                 session: AppSession | None = None
                 needs: dict[str, Any] = {}
@@ -2126,9 +1812,7 @@ class KonfAIApp(AbstractKonfAIApp):
 
         refusals: list[CaseReadError] = []
         for group, app_id in self.app_repository.get_needs().items():
-            chain, above = _need_chain(app_id), os.environ.get(NEEDS_CHAIN)
-            os.environ[NEEDS_CHAIN] = json.dumps(chain)  # as a worker's process is told
-            try:
+            with environment_variable(NEEDS_CHAIN, json.dumps(_need_chain(app_id))):  # as a worker's process is told
                 needed, declared, produced = KonfAIApp._needed(app_id)
                 output = Path(f"./Needs/{group}").resolve()
                 set_aside = None
@@ -2143,7 +1827,7 @@ class KonfAIApp(AbstractKonfAIApp):
                         continue
                     by_name: dict[str, Path] = {}
                     for volume in volumes:  # named without its storage suffix alone: Seg.z.mha is Seg.z
-                        name = volume.name.removesuffix(self._supported_suffix(volume))
+                        name = volume.name.removesuffix(storage_form(volume))
                         if by_name.setdefault(name, volume) != volume:
                             raise AppRepositoryError(
                                 f"The app needed as '{group}' wrote '{name}' twice for case '{case}':"
@@ -2151,12 +1835,7 @@ class KonfAIApp(AbstractKonfAIApp):
                                 "Give the needed app one output volume per case and name.",
                             )
                     chosen = KonfAIApp._one_output(group, by_name, produced, case)
-                    self._stage(chosen, self._supported_suffix(chosen), case, group, primary)
-            finally:
-                if above is None:
-                    os.environ.pop(NEEDS_CHAIN, None)
-                else:
-                    os.environ[NEEDS_CHAIN] = above
+                    self._stage(chosen, storage_form(chosen), case, group, primary)
         refusal = merged_refusal(refusals)
         if refusal is not None:  # read, a group a case lacks fails the whole run: such a case is not predicted at all
             self._unstage(refusal.cases)
@@ -2188,25 +1867,12 @@ class KonfAIApp(AbstractKonfAIApp):
         quiet: bool = False,
         tmp_dir: Path | None = None,
     ) -> None:
-        """
-        Run evaluation locally against ground-truth.
-
-        Steps:
-        1. Build Dataset/ from inputs and gt
-        2. Ensure masks exist (provided or generated)
-        3. Install evaluation assets via `self.app_repository.install_evaluation`
-        4. Call `konfai.evaluator.evaluate(...)`
-        5. Copy evaluation outputs into `output`
-
-        Notes
-        -----
-        - Runs inside an isolated workspace (run_distributed_app).
-        - GPU defaults to `cuda_visible_devices()`.
-        """
-        gpu = cuda_visible_devices() if gpu is None else gpu
+        """Evaluate ``inputs`` against ``gt`` (none: the prediction alone) within ``mask`` (none: ones) with the app's
+        ``evaluation_file``, and collect the evaluations into ``output``."""
+        gpu = default_gpus() if gpu is None else gpu
         self._write_inputs_to_dataset(inputs)
         if gt:  # an evaluation of the prediction alone (a field's Jacobian) has no reference
-            self._write_gt_to_dataset(gt)
+            KonfAIApp._stage_groups(gt, "Reference")
         # The config first: a default mask is sized at the level it declares for the inputs.
         self.app_repository.install_evaluation(evaluation_file)
         self._write_mask_or_default(mask, evaluation_file)
@@ -2238,26 +1904,13 @@ class KonfAIApp(AbstractKonfAIApp):
         tmp_dir: Path | None = None,
         gt: list[list[Path | str]] | None = None,
     ) -> None:
-        """
-        Run uncertainty estimation locally: an evaluation of the stack (``Volume_0``), against the references ``gt``
-        (``Reference_i``) an uncertainty config reads beside it (an ensemble's landmarks, a segmentation it
-        propagates).
-
-        Steps:
-        1. Validate that inputs are multi-component inference stacks
-        2. Install uncertainty assets via `self.app_repository.install_uncertainty`
-        3. Call evaluator with an explicit output directory (./Uncertainties)
-        4. Copy uncertainty results into `output`
-
-        Notes
-        -----
-        - Runs inside an isolated workspace (run_distributed_app).
-        - GPU defaults to `cuda_visible_devices()`.
-        """
-        gpu = cuda_visible_devices() if gpu is None else gpu
+        """Measure the uncertainty of inference stacks: an evaluation of the stack (``Volume_0``), against the
+        references ``gt`` (``Reference_i``) an uncertainty config reads beside it (an ensemble's landmarks, a
+        segmentation it propagates), collected into ``output``."""
+        gpu = default_gpus() if gpu is None else gpu
         self._write_inference_stack_to_dataset(inputs)
         if gt:
-            self._write_gt_to_dataset(gt)
+            KonfAIApp._stage_groups(gt, "Reference")
         self.app_repository.install_uncertainty(uncertainty_file)
         self._declare_dataset_roots(uncertainty_file)
         from konfai.evaluator import evaluate
@@ -2286,7 +1939,7 @@ class KonfAIApp(AbstractKonfAIApp):
     ) -> None:
         """
         Have KonfAI Scout look at results of this app as a reader does at a viewer, and write a report a case:
-        ``<output>/<case>/report.md`` and ``report.json`` (the verdict, each error with its box in millimetres) and
+        ``<output>/<case>/report.md`` and ``report.json`` (the verdict, each error with its box in millimeters) and
         the views it looked at.
 
         ``inputs`` are what the app read, in its order, then what it wrote (``-i image -i segmentation``); ``gt``
@@ -2331,45 +1984,42 @@ class KonfAIApp(AbstractKonfAIApp):
                 "KonfAI Scout's own model takes a GPU of 24 GB, and this run is given none.",
                 "Name the GPU (--gpu 0), or have another reader inspect (--provider).",
             )
-        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-        if provider == "scout" and gpu is not None:  # its server starts on the run's first GPU
-            os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu[0])
-        try:
-            names = (
-                konfai_scout.case.label_names(labels)
-                if labels
-                else {value: entry.name for value, entry in (self.app_repository.get_terminology() or {}).items()}
-            )
-            config = konfai_scout.ScoutConfig(
-                provider=provider,
-                model=model,
-                base_url=base_url,
-                depth=depth,
-                allow_cloud_images=allow_cloud_images,
-                keep_evaluations=False,
-            )
-            konfai_scout.providers.check_privacy(config)  # refused here, before anything is read or written
-            for name, files in zip(KonfAIApp._case_names(len(groups[0])), zip(*groups, strict=True), strict=True):
-                references = files[len(inputs) : len(inputs) + len(gt or [])]
-                roles = run_roles(task, files[: len(inputs)], references, files[-1] if mask else None)
-                report = konfai_scout.inspect(
-                    konfai_scout.InspectionCase(task, name, roles, names), config, output / name
+        # Scout's server starts on the run's first GPU; then this process sees its own again, for the next workflow.
+        with (
+            environment_variable("CUDA_VISIBLE_DEVICES", str(gpu[0])) if provider == "scout" and gpu else nullcontext()
+        ):
+            try:
+                names = (
+                    konfai_scout.case.label_names(labels)
+                    if labels
+                    else {value: entry.name for value, entry in (self.app_repository.get_terminology() or {}).items()}
                 )
-                # Scout's links to the images, which are not the output's to keep
-                shutil.rmtree(output / name / "work", ignore_errors=True)
-                if report.conclusion is None:
-                    raise AppRepositoryError(f"The inspection of {name} did not conclude: {report.error}")
-                errors = sum(observation.kind != "measured_property" for observation in report.observations)
-                print(
-                    f"[KonfAI-Apps] {name}: {report.conclusion.verdict}, {errors} error(s) noted: "
-                    f"{output / name / 'report.md'}"
+                config = konfai_scout.ScoutConfig(
+                    provider=provider,
+                    model=model,
+                    base_url=base_url,
+                    depth=depth,
+                    allow_cloud_images=allow_cloud_images,
+                    keep_evaluations=False,
                 )
-        except (ValueError, konfai_scout.providers.ProviderError) as error:  # a case or a reader Scout refuses
-            raise AppRepositoryError(str(error)) from error
-        finally:  # the devices this process sees are its own again: the next workflow chooses among them all
-            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
-            if visible is not None:
-                os.environ["CUDA_VISIBLE_DEVICES"] = visible
+                konfai_scout.providers.check_privacy(config)  # refused here, before anything is read or written
+                for name, files in zip(KonfAIApp._case_names(len(groups[0])), zip(*groups, strict=True), strict=True):
+                    references = files[len(inputs) : len(inputs) + len(gt or [])]
+                    roles = run_roles(task, files[: len(inputs)], references, files[-1] if mask else None)
+                    report = konfai_scout.inspect(
+                        konfai_scout.InspectionCase(task, name, roles, names), config, output / name
+                    )
+                    # Scout's links to the images, which are not the output's to keep
+                    shutil.rmtree(output / name / "work", ignore_errors=True)
+                    if report.conclusion is None:
+                        raise AppRepositoryError(f"The inspection of {name} did not conclude: {report.error}")
+                    errors = sum(observation.kind != "measured_property" for observation in report.observations)
+                    print(
+                        f"[KonfAI-Apps] {name}: {report.conclusion.verdict}, {errors} error(s) noted: "
+                        f"{output / name / 'report.md'}"
+                    )
+            except (ValueError, konfai_scout.providers.ProviderError) as error:  # a case or a reader Scout refuses
+                raise AppRepositoryError(str(error)) from error
 
     def pipeline(
         self,
@@ -2410,72 +2060,75 @@ class KonfAIApp(AbstractKonfAIApp):
         Behavior:
 
         - always runs inference
-        - runs evaluation only if ``gt`` is provided
+        - runs evaluation only if ``gt`` is provided, of what this run predicted: one group per output the app declares
         - runs uncertainty only if ``uncertainty=True``
         - has KonfAI Scout inspect each result only if ``inspect`` names who reads (a provider of
           :meth:`inspect`), ``gt`` being its reference for a segmentation or a synthesis
         """
-        gpu = cuda_visible_devices() if gpu is None else gpu
-        self.infer(
-            inputs=inputs,
-            output=output / "Predictions",
-            ensemble=ensemble,
-            ensemble_models=ensemble_models,
-            tta=tta,
-            mc=mc,
-            patch_size=patch_size,
-            max_voxels=max_voxels,
-            batch_size=batch_size,
-            config_overrides=config_overrides,
-            uncertainty=uncertainty,
-            prediction_file=prediction_file,
-            gpu=gpu,
-            cpu=cpu,
-            quiet=quiet,
-            tmp_dir=tmp_dir,
-        )
-        predictions_dir = output / "Predictions"
-        staged = KonfAIApp._case_names(len(KonfAIApp._list_input_units(inputs[0])))
-        volumes = [volume for files in case_volumes(predictions_dir, len(staged)).values() for volume in files]
-        from .ensemble import is_stack
-
-        outputs = [volume for volume in volumes if not is_stack(volume)]
-        inference_stacks = [volume for volume in volumes if is_stack(volume)]
-        if gt is not None:
-            self.evaluate([outputs], gt, output / "Evaluations", mask, evaluation_file, gpu, cpu, quiet, tmp_dir)
-        if uncertainty:
-            self.uncertainty([inference_stacks], output / "Uncertainties", uncertainty_file, gpu, cpu, quiet, tmp_dir)
-        if inspect:
-            # a case's result is one volume, the app's first output; a registration's --gt is what its evaluation
-            # file reads (images, landmarks), which is not Scout's reference: it is inspected without one
-            produced = next(iter(self.app_repository.get_outputs()), None)
-            results = []
-            for case, found in case_volumes(predictions_dir, len(staged)).items():
-                found = [volume for volume in found if not is_stack(volume)]
-                named = [
-                    volume for volume in found if volume.name.removesuffix(self._supported_suffix(volume)) == produced
-                ]
-                if len(named) != 1:
-                    raise AppRepositoryError(
-                        f"Case '{case}' has {len(named)} predicted volume(s) named after the app's output"
-                        f" '{produced}', and Scout inspects one result a case.",
-                        f"'{predictions_dir}' keeps what an earlier run wrote there: inspect the one meant with"
-                        " `konfai-apps inspect`, or predict into an empty folder.",
-                    )
-                results.append(named[0])
-            reference = gt if self.app_repository.get_task() != "registration" else None
-            self.inspect(
-                [*inputs, results],
-                reference,
-                output / "Inspections",
-                mask if reference else None,  # the region the reference is scored in, as the evaluation's
-                provider=inspect,
-                allow_cloud_images=allow_cloud_images,
+        gpu = default_gpus() if gpu is None else gpu
+        with self.app_repository.held():  # its stages run on one commit of the app
+            self.infer(
+                inputs=inputs,
+                output=output / "Predictions",
+                ensemble=ensemble,
+                ensemble_models=ensemble_models,
+                tta=tta,
+                mc=mc,
+                patch_size=patch_size,
+                max_voxels=max_voxels,
+                batch_size=batch_size,
+                config_overrides=config_overrides,
+                uncertainty=uncertainty,
+                prediction_file=prediction_file,
                 gpu=gpu,
                 cpu=cpu,
                 quiet=quiet,
                 tmp_dir=tmp_dir,
             )
+            predictions_dir = output / "Predictions"
+            from .ensemble import is_stack
+            from .interactive import JOURNAL, read_journal
+
+            # What this run wrote, case by case, as infer journals it: another folder of the output is an earlier run's.
+            written = [
+                e["data"]["outputs"] for e in read_journal(predictions_dir / JOURNAL) if e["type"] == "Prediction"
+            ]
+            results: list[list[Path | str]] = [  # one group per output the app declares
+                [predictions_dir / case[name]["path"] for case in written if name in case]
+                for name in self.app_repository.get_outputs()
+            ]
+            if gt is not None:
+                self.evaluate(results, gt, output / "Evaluations", mask, evaluation_file, gpu, cpu, quiet, tmp_dir)
+            if uncertainty:
+                # a stack is where its stage writes it, which may be a folder no output is in
+                held = {
+                    case: [volume for volume in files if is_stack(volume)]
+                    for case, files in case_volumes(predictions_dir, len(written)).items()
+                }
+                if crowded := next((case for case, of_case in held.items() if len(of_case) > 1), None):
+                    raise AppRepositoryError(
+                        f"Case '{crowded}' has {len(held[crowded])} inference stacks under '{predictions_dir}',"
+                        " and the uncertainty reads one a case.",
+                        f"'{predictions_dir}' keeps what an earlier run wrote there: predict into an empty folder.",
+                    )
+                stacks: list[Path | str] = [stack for of_case in held.values() for stack in of_case]
+                self.uncertainty([stacks], output / "Uncertainties", uncertainty_file, gpu, cpu, quiet, tmp_dir)
+            if inspect:
+                # a case's result is one volume, the app's first output; a registration's --gt is what its evaluation
+                # file reads (images, landmarks), which is not Scout's reference: it is inspected without one
+                reference = gt if self.app_repository.get_task() != "registration" else None
+                self.inspect(
+                    [*inputs, *results[:1]],
+                    reference,
+                    output / "Inspections",
+                    mask if reference else None,  # the region the reference is scored in, as the evaluation's
+                    provider=inspect,
+                    allow_cloud_images=allow_cloud_images,
+                    gpu=gpu,
+                    cpu=cpu,
+                    quiet=quiet,
+                    tmp_dir=tmp_dir,
+                )
 
     @staticmethod
     def _weights_only_checkpoint(checkpoint_path: Path) -> dict[str, Any]:
@@ -2513,31 +2166,12 @@ class KonfAIApp(AbstractKonfAIApp):
         keep_training_artifacts: bool = False,
         artifacts_root: Path | None = None,
     ) -> None:
-        """
-        Fine-tune one or several checkpoints of the app locally.
-
-        Steps:
-
-        1. Install training assets/config and resolve the selected checkpoint(s) via
-           `self.app_repository.install_fine_tune`.
-        2. Link the user dataset into ./Dataset.
-        3. For each selected checkpoint: sanitize it to weights-only, write a per-model config with a
-           distinct ``train_name``, run `konfai.trainer.train(...)` in resume mode, then copy the
-           produced checkpoint back into the output app.
-
-        By default the output directory is left as a clean, resolvable app bundle (app.json + config +
-        code + fine-tuned checkpoint(s)) with training artifacts (Checkpoints/Statistics) kept out of it.
-        Pass ``keep_training_artifacts=True`` to instead write ``Checkpoints/``/``Statistics/`` into the
-        workspace, so a caller that runs in the workspace (konfai-mcp) keeps the full, inspectable run.
-
-        Notes
-        -----
-        - Runs inside an isolated workspace (run_distributed_app). The CLI passes ``tmp_dir=output``
-          (the workspace IS the output dir); other callers get the bundle files copied into ``output``.
-        - Fine-tuning requires a CUDA GPU when the loss relies on GPU-only components.
-        - `models` selects which checkpoint(s) to fine-tune (default: the first available).
-        """
-        gpu = cuda_visible_devices() if gpu is None else gpu
+        """Fine-tune the checkpoints ``models`` names (default: the first available) on ``dataset``, each resumed from
+        its weights alone under its own ``train_name``. ``output`` is left a resolvable app (app.json, config, code,
+        fine-tuned checkpoints) without the training's ``Checkpoints/`` and ``Statistics/``; ``keep_training_artifacts``
+        writes those into the workspace instead, for a caller that runs there (konfai-mcp). The CLI passes
+        ``tmp_dir=output``: the workspace is the output folder."""
+        gpu = default_gpus() if gpu is None else gpu
 
         staged = Path("./Dataset")
         KonfAIApp._clear_dataset()  # before the install writes into the workspace
@@ -2564,16 +2198,12 @@ class KonfAIApp(AbstractKonfAIApp):
             train_root = work_dir
             # Relative classpaths ('classpath: sub/UNet.yml') resolve against the config's parent, so the
             # app's support files must sit beside the per-model config copies in the scratch dir.
-            for support in Path(".").rglob("*"):
-                if not support.is_file() or "__pycache__" in support.parts:
-                    continue
-                if support.suffix.lower() not in {".py", ".yml", ".yaml"}:
-                    continue
-                if support.resolve() == config_path.resolve():
-                    continue
-                dest = train_root / support
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(support, dest)
+            _copy_workspace(
+                train_root,
+                lambda file: (
+                    file.suffix.lower() in {".py", ".yml", ".yaml"} and file.resolve() != config_path.resolve()
+                ),
+            )
         art_root = artifacts_root.resolve() if artifacts_root is not None else train_root
         try:
             for checkpoint_name, checkpoint_src in selected_models:
@@ -2584,12 +2214,9 @@ class KonfAIApp(AbstractKonfAIApp):
                 save_weights(KonfAIApp._weights_only_checkpoint(checkpoint_src), sanitized_ckpt)
 
                 model_config = train_root / f"{config_path.stem}_{stem}{config_path.suffix}"
-                yaml = YAML()
-                with open(config_path) as file:
-                    data = yaml.load(file)
+                data = _load_yaml(config_path)
                 data["Trainer"]["train_name"] = train_name
-                with open(model_config, "w") as file:
-                    yaml.dump(data, file)
+                _dump_yaml(data, model_config)
 
                 # A loss-less RESUME still writes a checkpoint, so the `if not produced` check below cannot
                 # catch it: refuse before the expensive run instead of returning an unchanged checkpoint.
@@ -2640,13 +2267,7 @@ class KonfAIApp(AbstractKonfAIApp):
                 # Walk the whole bundle so nested assets survive (a subpackaged .yml/.py, requirements.txt,
                 # app.json, and the fine-tuned checkpoints): a root-only iterdir silently drops everything nested.
                 # The ./Dataset symlink is the user's input, not a bundle asset, so it is excluded.
-                skip = {"Dataset"}
-                for artifact in Path(".").rglob("*"):
-                    if not artifact.is_file() or "__pycache__" in artifact.parts or skip.intersection(artifact.parts):
-                        continue
-                    dst = output_dir / artifact.relative_to(".")
-                    dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(artifact, dst)
+                _copy_workspace(output_dir, lambda file: "Dataset" not in file.parts)
         finally:
             if work_dir is not None:
                 shutil.rmtree(work_dir, ignore_errors=True)
@@ -2664,7 +2285,7 @@ def volumes(folder: Path) -> dict[str, Path]:
     found: dict[str, Path] = {}
 
     def walk(path: Path) -> None:
-        if path.is_dir() and KonfAIApp._directory_volume_suffix(path) is None:
+        if path.is_dir() and directory_volume_form(path) is None:
             for child in sorted(path.iterdir(), key=lambda entry: entry.name):
                 walk(child)
         elif path.is_dir() or KonfAIApp._match_supported(path):

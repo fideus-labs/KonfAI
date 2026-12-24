@@ -21,11 +21,13 @@ SlicerKonfAI (a separate repository outside this CI) uses konfai-apps in exactly
 renames a CLI flag or changes the ``{values, constraints}`` shape breaks a clinician's Slicer session instead
 of failing here. This test freezes both, sourced from the Slicer repo:
 
-- CLI argv: the ``konfai-apps infer`` / ``eval`` commands Slicer spawns as a subprocess
+- CLI argv: the ``konfai-apps infer`` / ``eval`` / ``uncertainty`` commands Slicer spawns as a subprocess
   (``KonfAILib/widgets/panels/inference.py`` and ``.../panels/qa.py``). Load-bearing flags/dests: the
-  subcommand names ``infer``/``eval``, ``-i``/``-o``, ``--set NAME=VALUE`` (dest ``config_overrides``),
-  ``--patch-size`` (dest ``patch_size``), ``--batch-size`` (dest ``batch_size``), ``--download``, ``--gpu``,
-  ``--cpu``, ``--gt``, ``--mask``.
+  subcommand names ``infer``/``eval``/``uncertainty``, ``-i``/``-o``, ``--set NAME=VALUE`` (dest
+  ``config_overrides``), ``--patch-size`` (dest ``patch_size``), ``--batch-size`` (dest ``batch_size``),
+  ``--download``, ``--gpu``, ``--cpu``, ``--gt``, ``--mask``, ``-uncertainty``, ``--evaluation-file``,
+  ``--uncertainty-file``, and the options that send a command to a server (``KonfAILib/logic/servers.py``):
+  ``--host``, ``--port``, ``--token``, ``--ca-cert``, ``--https``.
 - get_parameters() JSON: the Advanced dialog renders ``app.get_parameters()`` -> ``{"values", "constraints"}``
   and reads each constraint's ``choices`` / ``min`` / ``max`` keys (``.../panels/inference.py``:
   ``_build_value_editor``).
@@ -46,17 +48,20 @@ from konfai_apps.cli import main_apps
 
 
 class _CapturingApp:
-    """Stub standing in for ``KonfAIApp``: records how ``main_apps`` constructed and dispatched it, so the
-    test asserts the parsed CLI reaches ``.infer``/``.evaluate`` without running any real inference."""
+    """Stub standing in for ``KonfAIApp``, and with a ``remote`` for ``KonfAIAppClient``: records how ``main_apps``
+    constructed and dispatched it, so the test asserts the parsed CLI reaches ``.infer``/``.evaluate``/
+    ``.uncertainty`` without running any real inference."""
 
     last: "_CapturingApp | None" = None
 
-    def __init__(self, app: str, download: bool, force_update: bool) -> None:
+    def __init__(self, app: str, download: bool, force_update: bool, remote: Any = None) -> None:
         self.app = app
         self.download = download
         self.force_update = force_update
+        self.remote = remote
         self.infer_kwargs: dict[str, Any] | None = None
         self.evaluate_kwargs: dict[str, Any] | None = None
+        self.uncertainty_kwargs: dict[str, Any] | None = None
         _CapturingApp.last = self
 
     def infer(self, **kwargs: Any) -> None:
@@ -65,9 +70,13 @@ class _CapturingApp:
     def evaluate(self, **kwargs: Any) -> None:
         self.evaluate_kwargs = kwargs
 
+    def uncertainty(self, **kwargs: Any) -> None:
+        self.uncertainty_kwargs = kwargs
+
 
 def _run_cli(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> _CapturingApp:
     monkeypatch.setattr(app_module, "KonfAIApp", _CapturingApp)
+    monkeypatch.setattr(app_module, "KonfAIAppClient", lambda app, remote: _CapturingApp(app, False, False, remote))
     monkeypatch.setattr(sys, "argv", ["konfai-apps", *argv])
     main_apps()
     assert _CapturingApp.last is not None
@@ -84,7 +93,7 @@ def test_infer_argv_slicer_builds_parses_and_dispatches(monkeypatch: pytest.Monk
             "Volume.mha",
             "-o",
             "Output",
-            "--ensemble_models",
+            "--ensemble-models",
             "CV_0",
             "--tta",
             "0",
@@ -143,6 +152,50 @@ def test_eval_argv_slicer_builds_parses_and_dispatches(monkeypatch: pytest.Monke
     assert kwargs["gt"] and kwargs["gt"][0]
     assert kwargs["mask"] and kwargs["mask"][0]
     assert "inputs" in kwargs and "output" in kwargs
+
+
+@pytest.mark.parametrize(
+    ("argv", "call", "dest", "value"),
+    [
+        # panels/inference.py: the stack an uncertainty run reads.
+        (["infer", "MyApp", "-i", "Volume.mha", "-o", "Output", "-uncertainty"], "infer", "uncertainty", True),
+        # panels/qa.py: the config of the evaluation tab.
+        (
+            ["eval", "MyApp", "-i", "Volume.mha", "-o", "Evaluation", "--evaluation-file", "Evaluation_1.yml"],
+            "evaluate",
+            "evaluation_file",
+            "Evaluation_1.yml",
+        ),
+        # panels/qa.py: the uncertainty subcommand and the config of its tab.
+        (
+            [
+                "uncertainty",
+                "MyApp",
+                "-i",
+                "Volume.mha",
+                "-o",
+                "Uncertainty",
+                "--uncertainty-file",
+                "Uncertainty_1.yml",
+            ],
+            "uncertainty",
+            "uncertainty_file",
+            "Uncertainty_1.yml",
+        ),
+    ],
+)
+def test_the_other_options_slicer_passes_reach_the_app(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str], call: str, dest: str, value: object
+) -> None:
+    assert getattr(_run_cli(monkeypatch, argv), f"{call}_kwargs")[dest] == value
+
+
+def test_the_server_options_slicer_passes_send_the_command_to_that_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    # logic/servers.py, cli_args(): --host and --port, then --token, then --ca-cert or --https.
+    argv = ["infer", "MyApp", "-i", "Volume.mha", "-o", "Output", "--host", "node", "--port", "8001"]
+    remote = _run_cli(monkeypatch, [*argv, "--token", "secret", "--ca-cert", "ca.pem"]).remote
+    assert (remote.host, remote.port, remote.token, remote.ca_cert) == ("node", 8001, "secret", "ca.pem")
+    assert _run_cli(monkeypatch, [*argv, "--https"]).remote.https
 
 
 def test_get_parameters_returns_values_and_constraints_shape(tmp_path: Path) -> None:

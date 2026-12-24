@@ -116,10 +116,9 @@ def test_a_case_of_one_patch_is_copied_straight_into_the_host_buffer(monkeypatch
 
 
 @CUDA
-def test_owned_cpu_results_survive_shape_dtype_and_buffer_reuse():
+def test_the_staging_buffer_is_reused_for_a_patch_of_its_shape_and_dtype():
     owner = _owner(force_pinned=True)
-    retained = []
-    previous_buffer = None
+    previous = None
     for shape, dtype, value in [
         ((2, 3, 3), torch.float16, 1),
         ((2, 3, 3), torch.float16, 2),
@@ -127,16 +126,10 @@ def test_owned_cpu_results_survive_shape_dtype_and_buffer_reuse():
         ((3, 3, 3), torch.float32, 4),
     ]:
         source = torch.full(shape, value, dtype=dtype, device="cuda")
-        owned = owner._offload_to_cpu(source)
-        assert not owned.is_pinned()
-        assert owned.data_ptr() != owner._pin_buffer.data_ptr()
-        if value == 2:
-            assert owner._pin_buffer is previous_buffer
-        previous_buffer = owner._pin_buffer
-        retained.append((owned, value))
-        owner._pin_buffer.fill_(-99)
-    for result, value in retained:
-        assert torch.equal(result, torch.full_like(result, value))
+        with owner._borrow_cpu_patch(source) as patch:
+            assert patch is owner._pin_buffer and torch.equal(patch, source.cpu())
+        assert (patch is previous) == (value == 2)
+        previous = patch
 
 
 @CUDA
@@ -167,7 +160,8 @@ def test_failed_pinned_allocation_keeps_the_pageable_fallback(monkeypatch):
     owner._blend_patch(0, 0, source, accumulator)
     assert attempts == [True] and owner._pin_buffer is None
     assert torch.equal(accumulator.assemble()[:, :3], source.cpu())
-    assert torch.equal(owner._offload_to_cpu(source), source.cpu())
+    with owner._borrow_cpu_patch(source) as patch:
+        assert torch.equal(patch, source.cpu())
 
 
 @CUDA

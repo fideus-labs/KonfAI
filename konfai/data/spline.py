@@ -22,11 +22,11 @@ corners aligned. Neither library is a KonfAI dependency, so their arithmetic is 
 code runs it (``ni_splines.c``, ``NI_ZoomShift``): the same float64 operations in the same order give the same bits.
 
 A cubic B-spline interpolates through a prefilter that is an infinite recursion along every axis, but the recursion
-forgets where it started as ``0.268^n``: a region of the result is read off a window of the volume ``HALO`` voxels wider
+forgets where it started as ``0.268^n``: a region of the result is read off a window of the volume ``HALO`` pixels wider
 than its taps (``window_of``), the window prefiltered alone. A value so read differs from the whole volume's by at
 most 16 float64 ulps of the volume's largest magnitude, or one float32 ulp of itself: only a value under about
 ``2^-25`` of the largest can differ by more than its ulp (an exact 0 against the last tail of a far impulse), and a NaN
-reaches only the windows that hold it, where the whole volume's recursion spreads it over every voxel.
+reaches only the windows that hold it, where the whole volume's recursion spreads it over every pixel.
 """
 
 import itertools
@@ -38,23 +38,23 @@ from konfai.utils.runtime import map_over_rank_pool
 
 #: The pole of the cubic B-spline prefilter, ``sqrt(3) - 2``, as scipy writes it.
 _POLE = -0.267949192431122706472553658494127633
-#: Voxels scipy pads a ``mode='nearest'`` prefilter with (``_prepad_for_spline_filter``).
+#: Pixels scipy pads a ``mode='nearest'`` prefilter with (``_prepad_for_spline_filter``).
 _NPAD = 12
-#: Past this ratio of an axis's spacing to the finest, that coarse axis is resampled apart, by nearest neighbour.
+#: Past this ratio of an axis's spacing to the finest, that coarse axis is resampled apart, by nearest neighbor.
 ANISO_THRESHOLD = 3.0
-#: Output voxels per chunk of the tap sum: the sum is per voxel, so a chunk only bounds the temporaries (2 MiB each,
-#: about a core's cache) and the chunks run on the rank's threads.
-_CHUNK = 1 << 18
-#: Voxels a resample through this module writes at once, when it cuts a volume into slabs to spare its float64 copies.
+#: Output pixels per tile of the tap sum, on a grid no coarser than the source: a tile bounds the temporaries (1 MiB
+#: each, under a core's cache) and the tiles run on the rank's threads.
+_TILE = 1 << 17
+#: Pixels a resample through this module writes at once, when it cuts a volume into slabs to spare its float64 copies.
 SLAB_VOXELS = 1 << 24
-#: Voxels a window reads past a cubic B-spline's taps. The prefilter's error at a window's edge falls as ``0.268^n``,
+#: Pixels a window reads past a cubic B-spline's taps. The prefilter's error at a window's edge falls as ``0.268^n``,
 #: under a float64's rounding of the volume's largest value (``2^-53``, times the prefilter's gain on three axes) past
-#: about 30 voxels; what lies further, a NaN or a value's last tail, the window does not see.
+#: about 30 pixels; what lies further, a NaN or a value's last tail, the window does not see.
 HALO = 32
 
 
 def _prefilter_axis(c: np.ndarray) -> None:
-    """``apply_filter`` along axis 0, in place, mode ``nearest`` (scipy's reflect initialisation)."""
+    """``apply_filter`` along axis 0, in place, mode ``nearest`` (scipy's reflect initialization)."""
     n = c.shape[0]
     if n < 2:
         return
@@ -102,37 +102,55 @@ def _sum_taps(
     source: np.ndarray,
     coordinates: list[np.ndarray],
     order: int,
-    starts: list[int] | None = None,
-    extents: list[int] | None = None,
+    starts: list[int],
+    extents: list[int],
+    reverse: bool = False,
 ) -> np.ndarray:
-    """``NI_ZoomShift``'s sum: per output voxel, the taps in C order, each coefficient times its weights axis by
+    """``NI_ZoomShift``'s sum: per output pixel, the taps in C order, each coefficient times its weights axis by
     axis, accumulated from 0. ``coordinates`` are continuous indices into ``source`` per axis; a tap past an edge
-    reads the edge (mode ``nearest``). ``source`` may be a window ``starts`` into a volume of ``extents``: the
-    coordinates and the edges stay the volume's."""
-    starts = starts or [0] * source.ndim
-    extents = extents or list(source.shape)
+    reads the edge (mode ``nearest``). ``source`` is a window ``starts`` into a volume of ``extents``: the
+    coordinates and the edges are the volume's. With ``reverse``, the sum and its rounding are those of the
+    transposed volume, the last axis first. A coefficient times its first weights is shared by the pixels that read
+    it."""
     taps = []
     for axis, cc in enumerate(coordinates):
         start, weights = _weights(cc, order)
         index = np.clip(start[:, None] + np.arange(order + 1), 0, extents[axis] - 1) - starts[axis]
         taps.append((index, weights))
+    axes = range(source.ndim)[:: -1 if reverse else 1]
     out = np.empty(tuple(len(cc) for cc in coordinates))
-    rows = max(1, _CHUNK // max(1, math.prod(out.shape[1:])))
+    # A coarser grid reads several coefficients per output pixel, up to 64. Its tiles shrink by the root of that count:
+    # by all of it, there would be so many that the threads wait for one another.
+    tile = int(_TILE / math.sqrt(math.prod(max(1.0, len(np.unique(index)) / len(index)) for index, _ in taps)))
+    steps = [max(1, min(size, tile // max(1, math.prod(out.shape[dim + 1 :])))) for dim, size in enumerate(out.shape)]
 
-    def fill(first: int) -> None:
-        part = slice(first, first + rows)
+    def fill(corner: tuple[int, ...]) -> None:
+        part = tuple(slice(first, first + step) for first, step in zip(corner, steps, strict=True))
+        reads, picks = [], []
+        for axis, (index, weights) in enumerate(taps):
+            index, weights = index[part[axis]], weights[part[axis]]
+            read, inverse = np.unique(index, return_inverse=True)
+            reads.append(read)
+            picks.append(
+                (inverse.reshape(index.shape), weights.reshape(-1, order + 1, *[1] * (source.ndim - 1 - axis)))
+            )
         total = np.zeros(out[part].shape)
-        for corner in itertools.product(range(order + 1), repeat=source.ndim):
-            picked = [taps[0][0][part, corner[0]], *(taps[axis][0][:, corner[axis]] for axis in range(1, source.ndim))]
-            coefficient = source[np.ix_(*picked)]
-            if order > 0:
-                for axis in range(source.ndim):
-                    weight = taps[axis][1][part if axis == 0 else slice(None), corner[axis]]
-                    coefficient *= weight.reshape([-1 if a == axis else 1 for a in range(source.ndim)])
-            total += coefficient
+
+        def add(term: np.ndarray, depth: int) -> None:
+            if depth == source.ndim:
+                np.add(total, term, out=total)
+                return
+            index, weights = picks[axes[depth]]
+            for tap in range(order + 1):
+                taken = term.take(index[:, tap], axis=axes[depth])
+                if order > 0:
+                    taken *= weights[:, tap]
+                add(taken, depth + 1)
+
+        add(source[np.ix_(*reads)], 0)
         out[part] = total
 
-    map_over_rank_pool(fill, range(0, out.shape[0], rows))
+    map_over_rank_pool(fill, list(itertools.product(*map(range, [0] * out.ndim, out.shape, steps))))
     return out
 
 
@@ -156,11 +174,12 @@ def zoom_window(
     region: tuple[slice, ...],
     order: int,
     corners: bool = False,
+    reverse: bool = False,
 ) -> np.ndarray:
     """``region`` of ``scipy.ndimage.zoom(volume, ..., order=order, mode='nearest', grid_mode=not corners)`` of the
     ``extents``-long volume, in float64, read off ``window``, its part from ``starts`` on
     (:func:`window_of`). At order 3 the window is prefiltered as scipy prefilters the volume: padded by 12 of its edge
-    voxels where it meets the volume's edges (``spline_filter(np.pad(volume, 12, 'edge'), 3, mode='nearest')``)."""
+    pixels where it meets the volume's edges (``spline_filter(np.pad(volume, 12, 'edge'), 3, mode='nearest')``)."""
     if order not in (0, 1, 3):
         raise ValueError(f"spline order {order}: 0, 1 or 3")
     source = np.asarray(window, dtype=np.float64)
@@ -177,9 +196,9 @@ def zoom_window(
     coordinates = [
         _zoom_coordinates(n, m, corners, shift)[part] for n, m, part in zip(extents, shape, region, strict=True)
     ]
-    # The window's first voxel in the padded volume's indices, and the padded volume's extents.
+    # The window's first pixel in the padded volume's indices, and the padded volume's extents.
     first = [int(start + shift) - before for start, (before, _) in zip(starts, pads, strict=True)]
-    return _sum_taps(source, coordinates, order, first, [int(n + 2 * shift) for n in extents])
+    return _sum_taps(source, coordinates, order, first, [int(n + 2 * shift) for n in extents], reverse)
 
 
 def window_of(
@@ -191,7 +210,7 @@ def window_of(
     axis: int | None = None,
 ) -> list[slice]:
     """The part of a volume of ``extents`` that ``region`` of its resampling onto ``shape`` reads: the taps of the
-    zoom and, at order 3, ``HALO`` voxels past them; with ``axis`` resampled apart (:func:`resample_region`), the
+    zoom and, at order 3, ``HALO`` pixels past them; with ``axis`` resampled apart (:func:`resample_region`), the
     slices picked along it, each whole."""
     window = []
     for dim, (n, m, part) in enumerate(zip(extents, shape, region, strict=True)):
@@ -221,9 +240,7 @@ def zoom_region(
     off ``window``, the part of the ``extents``-long volume from ``starts`` on that holds its taps: the zoom grid's samples,
     to the bit, without the whole volume. The zoom runs on the volume as a NIfTI array holds it, (x, y, z), the
     reverse of these axes (z, y, x): the order of the sum and its rounding are that volume's."""
-    flip = tuple(reversed(range(window.ndim)))
-    xyz = zoom_window(window.transpose(flip), starts[::-1], extents[::-1], shape[::-1], region[::-1], 1, corners=True)
-    return xyz.transpose(flip)
+    return zoom_window(window, starts, extents, shape, region, 1, corners=True, reverse=True)
 
 
 def value_range(array: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

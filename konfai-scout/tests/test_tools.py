@@ -30,6 +30,35 @@ def unsure_reader():
     return ScriptedProvider([Turn(text="UNSURE\nNothing decides.", tool_calls=[], stop="end_turn", usage=Usage(0, 0))])
 
 
+# what a scripted client sends: the note of the planted defect, the view that shows it, the conclusion
+NOTE = {
+    "kind": "suspected_error",
+    "defect": "missing_structure",
+    "severity": "major",
+    "confidence": 0.7,
+    "description": "the cube is absent from the prediction",
+    "box_mm": None,
+    "plane": "axial",
+    "measurements": [],
+}
+VIEW = {"plane": "axial", "mode": "prediction", "position_mm": None, "index": None, "zoom": None, "window": None}
+CONCLUDE = {"verdict": "defective", "summary": "the cube is missing", "confidence": 0.7}
+
+
+def scripted_calls(case) -> list[tuple]:
+    """One turn of a scripted client on a segmentation case: two views, a measurement, the note of a small box at the
+    centre, which the first view shows, and the conclusion."""
+    world = case.grid.world_box()
+    centre = {"center": ((world.low_xyz + world.high_xyz) / 2).tolist(), "size": 6.0}
+    return [
+        ("view", VIEW),
+        ("view", {**VIEW, "mode": "both"}),
+        ("region_stats", {"box_mm": {"center": [0.0, 0.0, 0.0], "size": 10.0}}),
+        ("note", lambda views: {**NOTE, "views": views[:1], "box_mm": centre}),
+        ("conclude", CONCLUDE),
+    ]
+
+
 def run(box: Toolbox, name: str, **arguments) -> dict:
     result = box.call(ToolCall(id=f"c{len(box.calls)}", name=name, arguments=arguments))
     return {"error": result.text} if result.is_error else json.loads(result.text)

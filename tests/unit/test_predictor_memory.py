@@ -15,6 +15,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
@@ -200,39 +201,26 @@ def test_model_composite_refuses_empty_sources_for_a_model_with_weights() -> Non
         composite.load([])
 
 
+def _dataset_iter(rows: Sequence[int] = (0,), patch_transforms: Sequence[object] = ()) -> DatasetIter:
+    """A dataset double whose one case is one 2x2 patch per offset of ``rows``, swept along axis 0."""
+    patch = SimpleNamespace(
+        patch_size=[2, 2],
+        placement="pad",
+        get_patch_slices=lambda index_augmentation: [(slice(row, row + 2), slice(0, 2)) for row in rows],
+        get_sweep_axis=lambda index_augmentation: 0,
+    )
+    manager = SimpleNamespace(name="CASE_000", patch=patch, cache_attributes=[Attribute({"Origin": [0.0, 0.0]})])
+    group = SimpleNamespace(transforms=[], patch_transforms=list(patch_transforms))
+
+    def get_dataset_from_index(group_dest: str, index: int) -> SimpleNamespace:
+        assert (group_dest, index) == ("dest", 0)
+        return manager
+
+    double = SimpleNamespace(groups_src={"src": {"dest": group}}, get_dataset_from_index=get_dataset_from_index)
+    return cast(DatasetIter, double)
+
+
 def test_output_dataset_uses_batch_attributes_when_manager_cache_is_cold() -> None:
-    class DummyPatch:
-        patch_size: ClassVar[list[int]] = [2, 2]
-        placement = "pad"
-
-        @staticmethod
-        def get_patch_slices(index_augmentation: int):
-            del index_augmentation
-            return [(slice(0, 2), slice(0, 2))]
-
-        @staticmethod
-        def get_sweep_axis(index_augmentation: int) -> int:
-            # These grids are cut along axis 0, which is what these doubles' slices assume.
-            del index_augmentation
-            return 0
-
-    class DummyManager:
-        name = "CASE_000"
-        patch = DummyPatch()
-        cache_attributes: ClassVar[list[Attribute]] = [Attribute({"Origin": [0.0, 0.0]})]
-
-    class DummyGroupTransform:
-        patch_transforms: ClassVar[list[object]] = []
-
-    class DummyDatasetIter:
-        groups_src: ClassVar[dict[str, dict[str, object]]] = {"src": {"dest": DummyGroupTransform()}}
-
-        @staticmethod
-        def get_dataset_from_index(group_dest: str, index: int):
-            assert group_dest == "dest"
-            assert index == 0
-            return DummyManager()
-
     output_dataset = OutputDataset(
         same_as_group="src:dest",
         dataset_filename="./Output:mha",
@@ -251,7 +239,7 @@ def test_output_dataset_uses_batch_attributes_when_manager_cache_is_cold() -> No
         index_augmentation=0,
         index_patch=0,
         layer=torch.zeros(1, 2, 2),
-        dataset=cast(DatasetIter, DummyDatasetIter()),
+        dataset=_dataset_iter(),
         attribute=streamed_attribute,
     )
 
@@ -260,45 +248,12 @@ def test_output_dataset_uses_batch_attributes_when_manager_cache_is_cold() -> No
 
 
 def test_output_dataset_offloads_patch_predictions_to_cpu_before_accumulating() -> None:
-    class DummyPatch:
-        patch_size: ClassVar[list[int]] = [2, 2]
-        placement = "pad"
-
-        @staticmethod
-        def get_patch_slices(index_augmentation: int):
-            # Two patches: a case's only patch is not staged (test_predictor_offload_borrow).
-            del index_augmentation
-            return [(slice(0, 2), slice(0, 2)), (slice(2, 4), slice(0, 2))]
-
-        @staticmethod
-        def get_sweep_axis(index_augmentation: int) -> int:
-            # These grids are cut along axis 0, which is what these doubles' slices assume.
-            del index_augmentation
-            return 0
-
-    class DummyManager:
-        name = "CASE_000"
-        patch = DummyPatch()
-        cache_attributes: ClassVar[list[Attribute]] = [Attribute({"Origin": [0.0, 0.0]})]
-
-    class DummyGroupTransform:
-        patch_transforms: ClassVar[list[object]] = []
-
-    class DummyDatasetIter:
-        groups_src: ClassVar[dict[str, dict[str, object]]] = {"src": {"dest": DummyGroupTransform()}}
-
-        @staticmethod
-        def get_dataset_from_index(group_dest: str, index: int):
-            assert group_dest == "dest"
-            assert index == 0
-            return DummyManager()
-
     class FakeCudaTensor:
         def __init__(self) -> None:
             self.device = torch.device("cuda:0")
             self.cpu_calls = 0
 
-        # Small enough to stay under the pinned-offload threshold, so ``_offload_to_cpu`` takes the
+        # Small enough to stay under the pinned-offload threshold, so ``_borrow_cpu_patch`` takes the
         # plain ``detach().cpu()`` path this test asserts on.
         def numel(self) -> int:
             return 4
@@ -327,7 +282,7 @@ def test_output_dataset_offloads_patch_predictions_to_cpu_before_accumulating() 
         index_augmentation=0,
         index_patch=0,
         layer=cast(torch.Tensor, fake_layer),
-        dataset=cast(DatasetIter, DummyDatasetIter()),
+        dataset=_dataset_iter((0, 2)),  # a case's only patch is not staged (test_predictor_offload_borrow)
         attribute=Attribute(),
     )
 
@@ -337,84 +292,6 @@ def test_output_dataset_offloads_patch_predictions_to_cpu_before_accumulating() 
     assert fake_layer.cpu_calls == 1
     assert accumulator._result is not None
     assert accumulator._result.device.type == "cpu"
-
-
-def _single_patch_dataset_iter() -> DatasetIter:
-    """A dataset double whose one case is one 2x2 patch, swept along axis 0, with no transform."""
-
-    class DummyPatch:
-        patch_size: ClassVar[list[int]] = [2, 2]
-        placement = "pad"
-
-        @staticmethod
-        def get_patch_slices(index_augmentation: int):
-            del index_augmentation
-            return [(slice(0, 2), slice(0, 2))]
-
-        @staticmethod
-        def get_sweep_axis(index_augmentation: int) -> int:
-            del index_augmentation
-            return 0
-
-    class DummyManager:
-        name = "CASE_000"
-        patch = DummyPatch()
-        cache_attributes: ClassVar[list[Attribute]] = [Attribute({"Origin": [0.0, 0.0]})]
-
-    class DummyGroupTransform:
-        transforms: ClassVar[list[object]] = []
-        patch_transforms: ClassVar[list[object]] = []
-
-    class DummyDatasetIter:
-        groups_src: ClassVar[dict[str, dict[str, object]]] = {"src": {"dest": DummyGroupTransform()}}
-
-        @staticmethod
-        def get_dataset_from_index(group_dest: str, index: int):
-            assert group_dest == "dest"
-            assert index == 0
-            return DummyManager()
-
-    return cast(DatasetIter, DummyDatasetIter())
-
-
-def _three_patch_dataset_iter(patch_transforms: list[object]) -> DatasetIter:
-    """A dataset double whose one case is three 2x2 patches down axis 0, mirroring ``patch_transforms``."""
-
-    class DummyPatch:
-        patch_size: ClassVar[list[int]] = [2, 2]
-        placement = "pad"
-
-        @staticmethod
-        def get_patch_slices(index_augmentation: int):
-            del index_augmentation
-            return [(slice(row, row + 2), slice(0, 2)) for row in (0, 2, 4)]
-
-        @staticmethod
-        def get_sweep_axis(index_augmentation: int) -> int:
-            del index_augmentation
-            return 0
-
-    class DummyManager:
-        name = "CASE_000"
-        patch = DummyPatch()
-        cache_attributes: ClassVar[list[Attribute]] = [Attribute({"Origin": [0.0, 0.0]})]
-
-    class DummyGroupTransform:
-        pass
-
-    group = DummyGroupTransform()
-    group.patch_transforms = patch_transforms  # type: ignore[attr-defined]
-
-    class DummyDatasetIter:
-        groups_src: ClassVar[dict[str, dict[str, object]]] = {"src": {"dest": group}}
-
-        @staticmethod
-        def get_dataset_from_index(group_dest: str, index: int):
-            assert group_dest == "dest"
-            assert index == 0
-            return DummyManager()
-
-    return cast(DatasetIter, DummyDatasetIter())
 
 
 def test_patch_headers_are_copied_only_for_a_patch_inverse_to_undo_on() -> None:
@@ -449,13 +326,13 @@ def test_patch_headers_are_copied_only_for_a_patch_inverse_to_undo_on() -> None:
 
     plain = output_dataset()
     for index_patch in range(3):
-        plain.add_layer(0, 0, index_patch, torch.zeros(1, 2, 2), _three_patch_dataset_iter([]), Attribute())
+        plain.add_layer(0, 0, index_patch, torch.zeros(1, 2, 2), _dataset_iter((0, 2, 4)), Attribute())
     assert list(plain.attributes[0][0]) == [0]
 
     undo = Undo()
     inverted = output_dataset()
     for index_patch in range(3):
-        inverted.add_layer(0, 0, index_patch, torch.zeros(1, 2, 2), _three_patch_dataset_iter([undo]), Attribute())
+        inverted.add_layer(0, 0, index_patch, torch.zeros(1, 2, 2), _dataset_iter((0, 2, 4), [undo]), Attribute())
     headers = inverted.attributes[0][0]
     assert list(headers) == [0, 1, 2]
     assert [undone is headers[index_patch] for index_patch, undone in enumerate(undo.undone_on)] == [True] * 3
@@ -477,7 +354,7 @@ def test_get_output_hands_the_assembled_volume_on_as_a_view() -> None:
         patch_combine=None,
         reduction="Mean",
     )
-    dataset = _single_patch_dataset_iter()
+    dataset = _dataset_iter()
     output_dataset.add_layer(0, 0, 0, torch.arange(12, dtype=torch.float32).reshape(3, 2, 2), dataset, Attribute())
     assembled = output_dataset.output_layer_accumulator[0][0]._result
     assert assembled is not None
@@ -494,7 +371,7 @@ def test_the_reduction_device_is_asked_for_the_case_it_reduces(monkeypatch: pyte
     output_dataset = OutputDataset(
         same_as_group="src:dest", dataset_filename="./Output:mha", group="out", patch_combine=None, reduction="Mean"
     )
-    dataset = _single_patch_dataset_iter()
+    dataset = _dataset_iter()
     output_dataset.add_layer(0, 0, 0, torch.zeros(3, 2, 2), dataset, Attribute())
     asked: list[str] = []
     monkeypatch.setattr(
@@ -520,6 +397,26 @@ def test_predict_log_skips_measure_sync_when_tensorboard_is_disabled(monkeypatch
     )
 
     predictor._predict_log({})
+
+
+@pytest.mark.parametrize(("it", "drawn"), [(0, [("Prediction/CT", 2, 0), ("Prediction/Head.Conv", 1, 0)]), (1, [])])
+def test_predict_log_draws_the_data_log_at_the_status_cadence(it: int, drawn: list) -> None:
+    from konfai.utils.runtime import DataLog
+
+    predictor = cast(Any, _Predictor.__new__(_Predictor))
+    predictor._has_runtime_measures, predictor.global_rank, predictor.it = False, 0, it
+    predictor.data_log = DataLog.parse(["CT/IMAGES/2", "Head:Conv/IMAGES/1"])
+    calls: list[tuple[str, int, int]] = []
+    predictor.tb = SimpleNamespace(add_images=lambda name, images, it: calls.append((name, len(images), it)))
+    predictor.model_composite = SimpleNamespace(
+        module=SimpleNamespace(
+            get_networks=dict, get_layers=lambda inputs, names: [(names[0], torch.rand(3, 1, 2, 2), None)]
+        )
+    )
+
+    predictor._predict_log({"CT": SimpleNamespace(tensor=torch.rand(3, 1, 2, 2), is_input=True)})
+
+    assert calls == drawn
 
 
 def _loop_doubles(batches: int) -> tuple[_Predictor, Any, dict[str, Any], Any]:
@@ -986,12 +883,6 @@ def test_gate_approved_blend_falls_back_to_cpu_when_the_allocation_fails() -> No
     # The gate samples free VRAM once per case; another process can reclaim it before the
     # volume-sized first allocation lands. The blend must retry on the memory-safe CPU path instead
     # of killing the run (``get_output`` reconciles mixed devices afterwards).
-    class DummyGroupTransform:
-        patch_transforms: ClassVar[list[object]] = []
-
-    class DummyDatasetIter:
-        groups_src: ClassVar[dict[str, dict[str, object]]] = {"src": {"dest": DummyGroupTransform()}}
-
     class OOMThenRecordAccumulator:
         def __init__(self) -> None:
             self.devices: list[str] = []
@@ -1039,7 +930,7 @@ def test_gate_approved_blend_falls_back_to_cpu_when_the_allocation_fails() -> No
         index_augmentation=0,
         index_patch=0,
         layer=cast(torch.Tensor, FakeCudaTensor()),
-        dataset=cast(DatasetIter, DummyDatasetIter()),
+        dataset=_dataset_iter(),
         attribute=Attribute(),
     )
 
@@ -1050,12 +941,6 @@ def test_gate_approved_blend_falls_back_to_cpu_when_the_allocation_fails() -> No
 def test_mid_blend_oom_stays_fatal() -> None:
     # Only the volume-sized FIRST allocation may retry on CPU: once patches are blended into a
     # GPU-resident buffer, a CPU retry would mix devices inside one accumulator: re-raise instead.
-    class DummyGroupTransform:
-        patch_transforms: ClassVar[list[object]] = []
-
-    class DummyDatasetIter:
-        groups_src: ClassVar[dict[str, dict[str, object]]] = {"src": {"dest": DummyGroupTransform()}}
-
     class MidBlendOOMAccumulator:
         @staticmethod
         def is_empty() -> bool:
@@ -1094,7 +979,7 @@ def test_mid_blend_oom_stays_fatal() -> None:
             index_augmentation=0,
             index_patch=1,
             layer=cast(torch.Tensor, FakeCudaTensor()),
-            dataset=cast(DatasetIter, DummyDatasetIter()),
+            dataset=_dataset_iter(),
             attribute=Attribute(),
         )
     assert output_dataset._accum_device[0].type == "cuda"
@@ -1199,35 +1084,30 @@ def _dataset(monkeypatch: pytest.MonkeyPatch) -> OutputDataset:
 def test_offload_cpu_tensor_is_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
     ds = _dataset(monkeypatch)
     x = torch.randn(3, 4, 4)
-    out = ds._offload_to_cpu(x)
-    assert torch.equal(out, x.detach().cpu())
+    with ds._borrow_cpu_patch(x) as out:
+        assert torch.equal(out, x)
     assert ds._pin_buffer is None  # no page-locked buffer allocated for a CPU patch
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="pinned staging only applies to CUDA patches")
-def test_offload_large_cuda_patch_is_bit_identical_and_pageable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_offload_large_cuda_patch_is_bit_identical_through_one_pinned_buffer(monkeypatch: pytest.MonkeyPatch) -> None:
     ds = _dataset(monkeypatch)
     # above _PINNED_OFFLOAD_MIN_BYTES (64 MiB): 40M fp16 elements = 80 MiB
     x = torch.empty(40 * 1024 * 1024, dtype=torch.float16, device="cuda").normal_()
 
-    out = ds._offload_to_cpu(x)
-
-    assert torch.equal(out, x.detach().cpu())  # staging through pinned memory changes nothing numerically
-    assert out.device.type == "cpu"
-    assert not out.is_pinned()  # the stored patch must be pageable, not page-locked
-    assert ds._pin_buffer is not None and ds._pin_buffer.is_pinned()
-    # the one-patch pinned buffer is reused, not reallocated, for the next same-shape patch
-    reused = ds._pin_buffer
-    ds._offload_to_cpu(x)
-    assert ds._pin_buffer is reused
+    with ds._borrow_cpu_patch(x) as out:
+        assert torch.equal(out, x.cpu())  # staging through pinned memory changes nothing numerically
+        assert out is ds._pin_buffer and out.is_pinned()
+    with ds._borrow_cpu_patch(x) as again:
+        assert again is out  # reused, not reallocated, for the next same-shape patch
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="pinned staging only applies to CUDA patches")
 def test_offload_small_cuda_patch_takes_plain_path(monkeypatch: pytest.MonkeyPatch) -> None:
     ds = _dataset(monkeypatch)
     x = torch.randn(8, 8, 8, device="cuda")  # well under the staging threshold
-    out = ds._offload_to_cpu(x)
-    assert torch.equal(out, x.detach().cpu())
+    with ds._borrow_cpu_patch(x) as out:
+        assert torch.equal(out, x.cpu())
     assert ds._pin_buffer is None  # small patches never allocate the pinned buffer
 
 
@@ -1365,7 +1245,7 @@ def test_a_fold_enters_each_patch_once_also_the_first_of_a_case(sink: str) -> No
             same_as_group="src:dest", dataset_filename="./Output:mha", group="out", patch_combine=None, reduction="Mean"
         )
     output_dataset.patch_combine = Raised()
-    dataset = _single_patch_dataset_iter()
+    dataset = _dataset_iter()
     output_dataset.add_layer(0, 0, 0, torch.zeros(2, 2, 2), dataset, Attribute())
 
     assert torch.equal(output_dataset._get_output(0, 0, [2], dataset), torch.ones(1, 2, 2, 2))
@@ -1392,7 +1272,7 @@ def _labels_of_three_models(after_reduction: list, fold=None) -> torch.Tensor:
     output_dataset.patch_combine, output_dataset.reduction = fold or Highest(), Concat()
     output_dataset.after_reduction_transforms = after_reduction
     output_dataset._streaming_enabled = False
-    dataset = _single_patch_dataset_iter()
+    dataset = _dataset_iter()
     probabilities = torch.eye(3)[[2, 1, 2]].flatten()[:, None, None].expand(-1, 2, 2).clone()
     output_dataset.add_layer(0, 0, 0, probabilities, dataset, Attribute(), [3, 3, 3])
     return output_dataset.get_output(0, [3, 3, 3], dataset)
@@ -1430,7 +1310,7 @@ def test_most_confident_refuses_models_of_different_class_counts() -> None:
     )
     output_dataset.patch_combine = MostConfident()
     with pytest.raises(PredictorError, match=r"\[2, 4\]"):
-        output_dataset.add_layer(0, 0, 0, torch.rand(6, 2, 2), _single_patch_dataset_iter(), Attribute(), [2, 4])
+        output_dataset.add_layer(0, 0, 0, torch.rand(6, 2, 2), _dataset_iter(), Attribute(), [2, 4])
 
 
 def test_an_app_s_fold_splits_models_of_different_class_counts_itself() -> None:
@@ -1451,7 +1331,7 @@ def test_an_app_s_fold_splits_models_of_different_class_counts_itself() -> None:
     )
     output_dataset.patch_combine = Parts()
     output_dataset._streaming_enabled = False
-    dataset = _single_patch_dataset_iter()
+    dataset = _dataset_iter()
     probabilities = torch.tensor([0.0, 1, 0, 0, 0, 1])[:, None, None].expand(-1, 2, 2).clone()
     output_dataset.add_layer(0, 0, 0, probabilities, dataset, Attribute(), [2, 4])
     assert output_dataset._get_output(0, 0, [2, 4], dataset)[..., 0, 0].flatten().tolist() == [1, 3]
@@ -1472,6 +1352,6 @@ def test_the_mean_of_several_models_folds_whole_by_an_app_s_fold() -> None:
     )
     output_dataset.patch_combine = Last()
     output_dataset._streaming_enabled = False
-    dataset = _single_patch_dataset_iter()
+    dataset = _dataset_iter()
     output_dataset.add_layer(0, 0, 0, torch.rand(3, 2, 2), dataset, Attribute(), [3, 3, 3])
     assert output_dataset._get_output(0, 0, [3, 3, 3], dataset).shape == (1, 3, 2, 2)

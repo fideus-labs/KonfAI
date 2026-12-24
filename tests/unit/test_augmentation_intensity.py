@@ -149,6 +149,17 @@ def test_a_blur_in_the_plane_asks_for_no_halo_on_the_slice_axis() -> None:
     assert halo[1] == halo[2] > 0
 
 
+def test_a_blur_in_the_plane_of_an_image_blurs_both_axes() -> None:
+    draw = GaussianBlur(sigma_min=1.0, sigma_max=1.0, in_plane=True)
+    draw.load(1.0)
+    draw.state_init(0, [[9, 9]], [Attribute()])
+    point = torch.zeros(1, 9, 9)
+    point[0, 4, 4] = 1
+    blurred = draw._compute("CASE_000", 0, 0, point)[0]
+    assert blurred[3, 4] == blurred[4, 3] > 0
+    assert draw.patch_locality(0, 0, Attribute()).halo == (3, 3)
+
+
 def test_a_statistic_a_draw_ahead_of_it_invalidates_is_refused(streaming_dataset_stub) -> None:
     """A pass measures the stage's input as it was under the draw that ran, and the draw is redrawn
     every epoch: reusing that number would standardize the copy by the previous epoch's case. The

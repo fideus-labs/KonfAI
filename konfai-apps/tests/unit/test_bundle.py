@@ -16,9 +16,7 @@
 
 """Tests for the app-bundle assembler."""
 
-import codecs
 import json
-import locale
 import os
 import re
 import shutil
@@ -42,22 +40,6 @@ VALID_META = {
 def _write(path, obj):
     path.write_text(json.dumps(obj))
     return path
-
-
-@pytest.fixture
-def ascii_locale():
-    """The locale's encoding set to ASCII: a file opened without an encoding takes it, as it takes the
-    ANSI code page on Windows, and any character outside it fails there the same way."""
-    if sys.flags.utf8_mode:
-        pytest.skip("UTF-8 mode ignores the locale's encoding")
-    previous = locale.setlocale(locale.LC_CTYPE)
-    locale.setlocale(locale.LC_CTYPE, "C")
-    try:
-        if codecs.lookup(locale.getencoding()).name == "utf-8":
-            pytest.skip("this platform's C locale is UTF-8")
-        yield
-    finally:
-        locale.setlocale(locale.LC_CTYPE, previous)
 
 
 def _weights(path, value=0.0):
@@ -110,6 +92,19 @@ def test_a_runs_checkpoint_is_published_as_weights_only(tmp_path):
 
 class _Pickled:
     pass
+
+
+def test_a_checkpoint_of_the_hugging_face_cache_is_packaged(tmp_path):
+    # A snapshot of the cache links each file to a blob named by its hash, with no suffix to tell its format by.
+    app_json = _write(tmp_path / "app.json", VALID_META)
+    _weights(tmp_path / "net.safetensors", 1.0)
+    (tmp_path / "net.safetensors").rename(tmp_path / "86b6716598fe")
+    (tmp_path / "net.safetensors").symlink_to(tmp_path / "86b6716598fe")
+
+    bundle = assemble_bundle("MR", tmp_path / "out", app_json, [], [str(tmp_path / "net.safetensors")])
+
+    assert not (bundle / "net.safetensors").is_symlink()
+    assert safe_torch_load(bundle / "net.safetensors", "cpu")["Model"]["Net"]["weight"].item() == 1.0
 
 
 def test_a_checkpoint_holding_objects_is_refused_not_unpickled(tmp_path):
@@ -356,40 +351,54 @@ DECLARED = {"defaults": {"model:Net": {"depth": 3}}, "schemas": {"model:Net": {"
 
 
 def _stub_export(monkeypatch):
-    """A model that loads from nothing, and an ONNX export that writes a stub graph and its manifest."""
+    """A model that holds the checkpoint it loads, and an ONNX export that writes a stub graph (the shape of the
+    weight it holds, or what it exports without one) and its manifest."""
     from pathlib import Path
     from types import SimpleNamespace
 
     import konfai.export as exporter
     import konfai.network.network as network
-    import konfai.utils.runtime as runtime
 
-    model = SimpleNamespace(eval=lambda: None, load=lambda *args, **kwargs: None, patch=None)
+    held: dict[str, dict] = {}
+    model = SimpleNamespace(
+        eval=lambda: None,
+        load=lambda state, **kwargs: held.update(state),
+        patch=None,
+        parameters=lambda: [],
+        named_parameters=lambda **kwargs: [],
+        named_modules=lambda **kwargs: [],
+    )
     monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **kwargs: model))
-    monkeypatch.setattr(runtime, "safe_torch_load", lambda *args: {})
     monkeypatch.setattr(exporter, "_declared_classes", lambda *args: DECLARED)
 
     def export_stub(_model, directory, _example, _head, extra_manifest=None, **kwargs):
+        Path(directory).mkdir(parents=True, exist_ok=True)  # as the export does
         path = Path(directory) / "model.onnx"
-        path.write_bytes(b"exported model")
-        manifest = {"model": path.name, **(extra_manifest or {})}
+        weight = held.get("Model", {}).get("Net", {}).get("weight")
+        path.write_bytes(b"exported model" if weight is None else str(list(weight.shape)).encode())
+        output = {"channels": 1 if weight is None else len(weight)}
+        conditions = {"kept": [], "needed": ["'input'[2] >= 2", path.read_text()]}
+        manifest = {"konfai_edge_manifest": 1, "model": path.name, "output": output, "conditions": conditions}
+        manifest |= extra_manifest or {}
         (Path(directory) / "manifest.json").write_text(json.dumps(manifest))
         return path, manifest
 
     monkeypatch.setattr(exporter, "export_to_onnx", export_stub)
 
 
-@pytest.mark.parametrize("checkpoints", [None, ["fold0.pt", "fold1.pt"]])
-def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, checkpoints):
-    # Every checkpoint shares one graph: model.onnx and its manifest, whatever their count.
-    from konfai_apps.bundle import export_portable_into_bundle
+@pytest.mark.parametrize("checkpoints", [None, ["fold0.safetensors", "fold1.safetensors"]])
+def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, ascii_locale, checkpoints):
+    # Every checkpoint of the same shapes shares one graph: model.onnx and its manifest, whatever their count.
+    from konfai_apps.bundle import export_graph_into_bundle
 
-    metadata = {**VALID_META, "portable_assets": ["previous.onnx"]}
-    (tmp_path / "app.json").write_text(json.dumps(metadata))
+    for name in checkpoints or []:
+        _weights(tmp_path / name)
+    metadata = {**VALID_META, "short_description": "modèle", "portable_assets": ["previous.onnx"]}
+    (tmp_path / "app.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
     (tmp_path / "native_auxiliary.onnx").write_bytes(b"required by native custom code")
     (tmp_path / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
     _stub_export(monkeypatch)
-    result = export_portable_into_bundle(
+    result = export_graph_into_bundle(
         tmp_path, checkpoints=checkpoints, patch_size=[4, 4], in_channels=1, output_module="Head"
     )
     assert result == tmp_path / "model.onnx"
@@ -403,7 +412,7 @@ def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, c
         return {"patch_combine": {"fusion:Surest": {"enter": "model.fusion.Surest.enter"}}}
 
     monkeypatch.setattr(exporter, "_export_enters", entered)
-    export_portable_into_bundle(
+    export_graph_into_bundle(
         tmp_path, checkpoints=checkpoints, patch_size=[4, 4], in_channels=1, output_module="Head"
     )
     declared = set(json.loads((tmp_path / "app.json").read_text())["portable_assets"])
@@ -412,6 +421,117 @@ def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, c
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert {key: manifest[key] for key in DECLARED} == DECLARED
     assert (tmp_path / "native_auxiliary.onnx").read_bytes() == b"required by native custom code"
+
+
+def test_a_member_of_other_shapes_is_a_graph_of_its_own_one_per_architecture(tmp_path, monkeypatch):
+    # A model whose load builds a layer to the checkpoint's shapes (TotalSegmentator's parts) differs per member.
+    from konfai_apps.bundle import export_graph_into_bundle
+
+    own = ["c.onnx", "features.onnx", "model.features.onnx"]  # the app's own stay, whatever they are called
+    for name in own:
+        (tmp_path / name).write_bytes(b"written earlier")
+    (tmp_path / "app.json").write_text(json.dumps(VALID_META | {"portable_assets": own}))
+    (tmp_path / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
+    for name, classes in (("a", 1), ("b", 3), ("c", 1), ("d", 3)):
+        save_weights({"Model": {"Net": {"weight": torch.zeros(classes)}}}, tmp_path / f"{name}.safetensors")
+    _stub_export(monkeypatch)
+    export_graph_into_bundle(
+        tmp_path, checkpoints=[f"{name}.safetensors" for name in "abcd"], patch_size=[4, 4], in_channels=1
+    )
+    manifest = json.loads((tmp_path / "manifest.json").read_text())
+    assert manifest["members"] == {"b.safetensors": "model_1", "d.safetensors": "model_1"}
+    assert manifest["conditions"] == {"kept": [], "needed": ["'input'[2] >= 2", "[1]", "[3]"]}
+    assert {path.name for path in tmp_path.glob("*.onnx")} == {*own, "model.onnx", "model_1.onnx"}
+    # each graph holds its architecture's first checkpoint: a's for model.onnx, b's for model_1.onnx
+    assert (tmp_path / "model.onnx").read_bytes() == b"[1]"
+    assert (tmp_path / "model_1.onnx").read_bytes() == b"[3]"
+    declared = set(json.loads((tmp_path / "app.json").read_text())["portable_assets"])
+    assert declared == {*own, "model.onnx", "model_1.onnx", "manifest.json"}
+    # an export of one architecture leaves the graph of no other behind
+    export_graph_into_bundle(tmp_path, checkpoints=["a.safetensors"], patch_size=[4, 4], in_channels=1)
+    assert {path.name for path in tmp_path.glob("*.onnx")} == {*own, "model.onnx"}
+    declared = json.loads((tmp_path / "app.json").read_text())["portable_assets"]
+    assert set(declared) == {*own, "manifest.json", "model.onnx"}
+
+
+def test_the_model_onnx_of_an_app_exported_as_sub_networks_is_its_own(tmp_path):
+    from konfai_apps.bundle import exported_graphs
+
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"konfai_edge_manifest": 1, "forward": {"graphs": {"Net:step": "model.Net.step"}}})
+    )
+    assert exported_graphs(tmp_path) == {"model.Net.step.onnx"}
+
+
+def test_the_graph_an_argument_of_a_stage_names_is_the_app_s(tmp_path):
+    from konfai_apps.bundle import exported_graphs
+
+    manifest = {
+        "konfai_edge_manifest": 1,
+        "model": "m.onnx",
+        "reads": [{"preprocessing": [{"params": {"model": "own.onnx"}}]}],
+    }
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    assert exported_graphs(tmp_path) == {"m.onnx"}
+
+
+def test_checkpoints_of_other_output_channels_share_no_graph_that_enters_a_patch(tmp_path, monkeypatch):
+    # The Fold's enter is one graph, traced on the first checkpoint's channels, whatever it makes of them.
+    import konfai.export as exporter
+    from konfai_apps.bundle import export_graph_into_bundle
+
+    (tmp_path / "app.json").write_text(json.dumps(VALID_META))
+    (tmp_path / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
+    for name, classes in (("a", 2), ("b", 3)):
+        save_weights({"Model": {"Net": {"weight": torch.zeros(classes)}}}, tmp_path / f"{name}.safetensors")
+    _stub_export(monkeypatch)
+    entered = {"patch_combine": {"fusion:Surest": {"enter": "model.fusion.Surest.enter", "channels": 1}}}
+    monkeypatch.setattr(exporter, "_export_enters", lambda *args: entered)
+    with pytest.raises(AppMetadataError, match=r"'b\.safetensors' has other output channels than the first"):
+        export_graph_into_bundle(
+            tmp_path, checkpoints=["a.safetensors", "b.safetensors"], patch_size=[4, 4], in_channels=1
+        )
+
+
+@pytest.mark.parametrize("unnamed", [[], ["Net:step"]])
+def test_graphs_that_name_no_weight_take_one_checkpoint(tmp_path, monkeypatch, unnamed):
+    # A sub-network calling the model's weights from outside: its graph holds them as constants, the first checkpoint's,
+    # whatever another sub-network names.
+    import konfai.export as exporter
+    from konfai_apps.bundle import export_graph_into_bundle
+
+    (tmp_path / "app.json").write_text(json.dumps(VALID_META))
+    (tmp_path / "Prediction.yml").write_text("Predictor: {}\n")
+    for name in ("a", "b"):
+        _weights(tmp_path / f"{name}.safetensors")
+    forward = {"graphs": {"Net:step": "model.Net.step"}, "parameters": {"Net:step": False, "Net:body": bool(unnamed)}}
+
+    def export_stub(_config, directory, *_args, **_kwargs):
+        for name in ("model.Net.step.onnx", "manifest.json"):
+            (directory / name).write_text("{}")
+        return directory / "manifest.json", {"parameters": True, "forward": forward, "unnamed": unnamed}
+
+    monkeypatch.setattr(exporter, "export_prediction", export_stub)
+    with pytest.raises(AppMetadataError, match="Net:step hold weights of the model"):
+        export_graph_into_bundle(tmp_path, checkpoints=["a.safetensors", "b.safetensors"])
+    assert not list(tmp_path.glob("*.onnx")) and not (tmp_path / "manifest.json").exists()
+    export_graph_into_bundle(tmp_path, checkpoints=["a.safetensors"])
+    assert "model.Net.step.onnx" in json.loads((tmp_path / "app.json").read_text())["portable_assets"]
+
+
+def test_a_graph_of_its_own_never_replaces_a_file_of_the_app(tmp_path, monkeypatch):
+    from konfai_apps.bundle import export_graph_into_bundle
+
+    (tmp_path / "app.json").write_text(json.dumps(VALID_META))
+    (tmp_path / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
+    (tmp_path / "model_1.onnx").write_bytes(b"run natively")
+    for name, classes in (("a", 1), ("b", 3)):
+        save_weights({"Model": {"Net": {"weight": torch.zeros(classes)}}}, tmp_path / f"{name}.safetensors")
+    _stub_export(monkeypatch)
+    with pytest.raises(AppMetadataError, match=r"model_1\.onnx"):
+        export_graph_into_bundle(tmp_path, checkpoints=["a.safetensors", "b.safetensors"], patch_size=[4, 4])
+    assert (tmp_path / "model_1.onnx").read_bytes() == b"run natively"
+    assert not (tmp_path / "model.onnx").exists()
 
 
 def test_repackaging_preserves_a_checkpoint_declared_with_a_relative_prefix(tmp_path):
@@ -640,6 +760,61 @@ def _exporting(tmp_path, transforms: dict | None = None) -> tuple:
     return root, config, exporting
 
 
+def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, monkeypatch):
+    # The app.json is written anew: the graphs the last export wrote stay known as KonfAI Edge's own, so the next one
+    # replaces them, and drops the graph of an architecture that left.
+    from konfai_apps.bundle import export_graph_into_bundle
+
+    root = _support_workspace(tmp_path)
+    (root / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
+    for name, classes in (("a", 1), ("b", 3)):
+        save_weights({"Model": {"Net": {"weight": torch.zeros(classes)}}}, root / f"{name}.safetensors")
+    _stub_export(monkeypatch)
+    both = ["a.safetensors", "b.safetensors"]
+    for named, graphs in (
+        (both, ["model.onnx", "model_1.onnx"]),
+        (both, ["model.onnx", "model_1.onnx"]),
+        (both[:1], ["model.onnx"]),
+    ):
+
+        def finish(update, named=named):
+            export_graph_into_bundle(update, checkpoints=named, patch_size=[4, 4], in_channels=1)
+
+        bundle = assemble_bundle(
+            "Seg",
+            tmp_path / "out",
+            root / "app.json",
+            configs=[root / "Prediction.yml"],
+            checkpoints=[root / name for name in named],
+            finish=finish,
+        )
+        assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
+        assert json.loads((bundle / "app.json").read_text())["portable_assets"] == ["manifest.json", *graphs]
+
+
+@pytest.mark.parametrize("named", ["./Dataset/:mha", "default|./Dataset:mha", None])
+def test_the_graphs_of_sub_networks_are_called_on_the_cases_of_the_folder_the_command_runs_in(
+    tmp_path, monkeypatch, named
+):
+    # The export runs beside the bundle, which holds no case: ./Dataset is the caller's, as the config's other runs
+    # read, and the one KonfAI reads for a config that names none.
+    pytest.importorskip("onnxscript")
+    sitk = pytest.importorskip("SimpleITK")
+    root, config, exporting = _exporting(tmp_path)
+    config["Predictor"]["Model"]["graphs"] = ["Logits"]
+    config["Predictor"]["Dataset"] |= {"batch_size": 1} | ({"dataset_filenames": [named]} if named else {})
+    (root / "Prediction.yml").write_text(json.dumps(config))
+    (tmp_path / "Dataset" / "P000").mkdir(parents=True)
+    volume = torch.randn(2, 16, 16).numpy()
+    sitk.WriteImage(sitk.GetImageFromArray(volume), str(tmp_path / "Dataset" / "P000" / "MR.mha"))
+    monkeypatch.chdir(tmp_path)
+
+    bundle = _cli(root, **exporting)
+
+    assert json.loads((bundle / "manifest.json").read_text())["forward"]["graphs"] == {"Logits": "model.Logits"}
+    assert (bundle / "model.Logits.onnx").is_file()
+
+
 def test_a_bundle_takes_an_update_only_once_its_export_and_its_extension_are_checked(tmp_path, capsys):
     # The update is exported and checked on the bundle it makes, beside the bundle: an extension that does not load
     # leaves the bundle the config and the graph it ran before, the manifest the refused export wrote anew included.
@@ -649,7 +824,7 @@ def test_a_bundle_takes_an_update_only_once_its_export_and_its_extension_are_che
     root, config, exporting = _exporting(tmp_path)
     (root / "own.wasm").write_bytes(wasmtime.wat2wasm(_MODULE))
     bundle = _cli(root, extension=str(root / "own.wasm"), **exporting)
-    assert f"Portable model exported: {bundle / 'model.onnx'}" in capsys.readouterr().out
+    assert f"Model graph exported: {bundle / 'model.onnx'}" in capsys.readouterr().out
     before = {path.name: path.read_bytes() for path in bundle.iterdir() if path.is_file()}
     config["Predictor"]["outputs_dataset"]["Head:Softmax"]["OutputDataset"]["final_transforms"] = "None"
     (root / "Prediction.yml").write_text(json.dumps(config))
@@ -657,7 +832,7 @@ def test_a_bundle_takes_an_update_only_once_its_export_and_its_extension_are_che
 
     with pytest.raises(AppMetadataError, match="is no WebAssembly module"):
         _cli(root, extension=str(root / "own.wasm"), **exporting)
-    assert "Portable model exported" not in capsys.readouterr().out
+    assert "Model graph exported" not in capsys.readouterr().out
     assert "manifest.json" in before and "model.onnx" in before
     assert {path.name: path.read_bytes() for path in bundle.iterdir() if path.is_file()} == before
     assert not list(bundle.parent.glob(".Seg.*"))

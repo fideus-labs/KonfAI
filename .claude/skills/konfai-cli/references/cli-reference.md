@@ -6,7 +6,7 @@ plus `list`, which prints the components a config can reference.
 
 ```text
 konfai <TRAIN|RESUME|PREDICTION|EVALUATION|TRANSFORM> [options]
-konfai list <transforms|augmentations|criteria|reductions|models|blocks>
+konfai list <transform|augmentation|criterion|reduction|scheduler|model|block>
 konfai --version
 ```
 
@@ -107,12 +107,12 @@ konfai TRANSFORM --config Transform.yml
 
 ## `list`: the components a config can reference
 
-`konfai list {transforms,augmentations,criteria,reductions,models,blocks}` prints the spelling a
+`konfai list {transform,augmentation,criterion,reduction,scheduler,model,block}` prints the spelling a
 YAML config uses for each component of that family, with its one-line doc. It takes none of the
 run flags.
 
 ```bash
-konfai list criteria
+konfai list criterion
 ```
 
 ## `konfai-cluster`: SLURM submission

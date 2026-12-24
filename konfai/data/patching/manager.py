@@ -86,7 +86,7 @@ from konfai.data.transform import (
 )
 from konfai.data.transform.base import MEASURING_STATISTICS
 from konfai.data.transform.resample import _host_array
-from konfai.utils.budget import host_out_of_memory
+from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes
 from konfai.utils.dataset import Attribute, Dataset, decompressed, is_an_image
 from konfai.utils.dataset.statistics import data_statistics, needs_moments
 from konfai.utils.errors import DatasetManagerError, KonfAIWarning, PatchError
@@ -234,7 +234,7 @@ class DatasetManager:
         self._patch_stream_sources: dict[tuple[int, bool], _PatchStreamSource | None] = {}
         self._stream_refusals: dict[tuple[int, bool], str] = {}
         # The copies whose plan resolved and whose every segment fits the budget: the answer the
-        # loader asks for every patch, memoised beside the refusals (measured 270-440 us a patch
+        # loader asks for every patch, memoized beside the refusals (measured 270-440 us a patch
         # without it, 15 us with: the sizer re-priced the sweep on every read of a cached dataset).
         self._stream_ok: set[tuple[int, bool]] = set()
         self._stream_evolved: dict[tuple[int, bool], Attribute] = {}
@@ -293,7 +293,7 @@ class DatasetManager:
         #: streamed route records it there too, so the stage needs no seed.
         self._scope_served: set[tuple[int, int]] = set()
         #: The copies whose plan refused for want of a statistic no pass had measured yet. A pass may
-        #: have measured it since, and the refusal is memoised, so the next load drops the plans.
+        #: have measured it since, and the refusal is memoized, so the next load drops the plans.
         self._awaiting_measurement: set[int] = set()
         #: Per copy waiting on a pass: the chain and the source its plan was drawn on, for an extremum a
         #: stage wants of its own input, measured by slabs through the stages before it (:meth:`_measure_extrema`).
@@ -305,7 +305,7 @@ class DatasetManager:
         self._swept_entries: set[tuple[str, str, str]] = set()
         # reset_state=False: the first manager built for a case draws (state_init draws a missing
         # index), and every later group's manager reuses that draw: redrawing here would give each
-        # group its own geometry and desynchronise the per-copy patch grids across groups.
+        # group its own geometry and desynchronize the per-copy patch grids across groups.
         self.reset_augmentation(reset_state=False)
         self.cache_attributes_bak = copy.deepcopy(self.cache_attributes)
         # The case as STORED, untouched forever: a boundary-based plan legitimately rewrites the
@@ -333,7 +333,7 @@ class DatasetManager:
 
     def _draw_expand_copies(self, reset_state: bool) -> None:
         """Draw the :class:`Expand` copies by walking the per-copy tail stage by stage: each draw is
-        parameterised on the grid and case state the stages before it leave. Each draw is seeded from
+        parameterized on the grid and case state the stages before it leave. Each draw is seeded from
         ``(Expand.seed, case name, draw class, rank among its class)``, not the draw's position in
         the tail, so an intensity draw one chain lacks does not shift the geometric ones.
         """
@@ -453,31 +453,34 @@ class DatasetManager:
         for i in range(len(self.cache_attributes) - 1):
             self.cache_attributes[i + 1].update(self.cache_attributes[0])
         if self._awaiting_measurement:
-            # This pass may have measured the statistic a plan refused for. The refusal is memoised,
+            # This pass may have measured the statistic a plan refused for. The refusal is memoized,
             # so drop the plans and let the next request find the chain streamable.
             self._awaiting_measurement.clear()
             self._invalidate_stream_plans()
         self.loaded = True
 
+    def _last_written(self, stages: Sequence[Stage], entry: str) -> tuple[int, torch.Tensor, Attribute] | None:
+        """Where a whole-volume pass over ``stages`` resumes: past the last ``Save`` whose ``entry`` exists, with
+        that cache and its header, unless the run rewrites; ``None`` when it starts from the source."""
+        for i in reversed(range(len(stages))):
+            stage = stages[i]
+            if isinstance(stage, Save):
+                dataset, group_dest = save_destination(stage, self.dataset, self.group_dest)
+                if not self._rewrite_saves and dataset.is_dataset_exist(group_dest, entry):
+                    data, attrib = dataset.read_data(group_dest, entry)
+                    return i + 1, self._on_chain_device(torch.from_numpy(data)), attrib
+        return None
+
+    def _on_chain_device(self, tensor: torch.Tensor) -> torch.Tensor:
+        return tensor if self._chain_device is None else tensor.to(self._chain_device)
+
     def _load_whole(self, pre_transform: list[Transform]) -> torch.Tensor:
-        i = len(pre_transform)
-        data: np.ndarray | None = None
-        for transform_function in reversed(pre_transform):
-            if isinstance(transform_function, Save):
-                dataset, group_dest = save_destination(transform_function, self.dataset, self.group_dest)
-                if not self._rewrite_saves and dataset.is_dataset_exist(group_dest, self.name):
-                    data, attrib = dataset.read_data(group_dest, self.name)
-                    self.cache_attributes[0].update(attrib)
-                    break
-            i -= 1
-
-        if i == 0:
-            data, _ = self.dataset.read_data(self.group_src, self.name)
-
-        assert data is not None  # nosec B101 - a Save short-circuits the loop or i reaches 0
-        tensor = torch.from_numpy(data)
-        if self._chain_device is not None:
-            tensor = tensor.to(self._chain_device)
+        resumed = self._last_written(pre_transform, self.name)
+        if resumed is None:
+            i, tensor = 0, self._on_chain_device(torch.from_numpy(self.dataset.read_data(self.group_src, self.name)[0]))
+        else:
+            i, tensor, attrib = resumed
+            self.cache_attributes[0].update(attrib)
 
         if len(pre_transform):
             tensor = self._apply_chain(tensor, pre_transform[i:], self.cache_attributes[0], self.name, record=True)
@@ -662,10 +665,10 @@ class DatasetManager:
         channels: list[int] | None,
         keys: Iterable[str] | None = None,
     ) -> dict[str, float]:
-        """Read (and memoise) the whole-volume statistics of one on-disk group for this case.
+        """Read (and memoize) the whole-volume statistics of one on-disk group for this case.
 
-        ``read_data_statistics`` scans the stored volume without materialising it, but it is a full
-        pass: memoised per (dataset, group, entry, channels) so a per-patch consumer does not re-scan
+        ``read_data_statistics`` scans the stored volume without materializing it, but it is a full
+        pass: memoized per (dataset, group, entry, channels) so a per-patch consumer does not re-scan
         once per patch. ``keys`` is what the stage asked for (``min``, ``max_per_channel``, ...): a
         request without a moment is scanned for its extrema only, in the stored dtype.
         """
@@ -744,7 +747,7 @@ class DatasetManager:
     def _measure_extrema(self, copies: Sequence[int]) -> bool:
         """Measure by slabs the extrema a waiting stage wants of its own input, through the stages before it as they
         stream, where a whole-volume pass would hold the case: a minimum and a maximum are the same numbers whatever
-        order the voxels are met in. Whether it measured any; a statistic it cannot serve, or a source this run has
+        order the pixels are met in. Whether it measured any; a statistic it cannot serve, or a source this run has
         still to write (a ``Save`` cache), is left to that pass."""
         extrema = {"Min", "Max", "MinPerChannel", "MaxPerChannel", "NanMinPerChannel", "NanMaxPerChannel"}
         measured = False
@@ -1041,7 +1044,12 @@ class DatasetManager:
             return [int(e) for e in cast(AugmentedStage, stage).stream_shape(list(shape))]
         if not stage.memoize_shape:  # it may keep records of its own, which the last fold sets
             return [int(e) for e in stage.transform_shape(self.group_src, self.name, list(shape), attribute)]
-        key = (id(stage), tuple(shape), tuple(sorted(dict.items(attribute))))
+        # Less the box the case keeps from its landing fold, which its later folds start with (_adopt_case_facts).
+        kept = ("box", "boxempty")
+        state = [
+            item for item in dict.items(attribute) if not any(Attribute._is_stack_member(item[0], k) for k in kept)
+        ]
+        key = (id(stage), tuple(shape), tuple(sorted(state)))
         try:
             known = self._folds.get(key)
         except TypeError:  # a value set past Attribute's text (dict.update): no state to key the fold on
@@ -1401,18 +1409,14 @@ class DatasetManager:
         rather than falling back (:meth:`stream_refusal` says why beforehand); an unwritten ``Save``
         upstream is swept first (:meth:`_stream_ready`), as on the DataLoader path.
         """
-        if not self._stream_ready(a, apply_augmentations):
+        ready = self._stream_ready(a, apply_augmentations)
+        source = self._resolve_patch_stream_source(a, apply_augmentations) if ready else None
+        if source is None:
             raise PatchError(
                 f"Case '{self.name}' cannot stream its chain, so it cannot serve a region.",
                 self.stream_refusal(a, apply_augmentations)
                 or self._sweep_failure
                 or "See stream_refusal() for the refusing stage.",
-            )
-        source = self._resolve_patch_stream_source(a, apply_augmentations)
-        if source is None:  # pragma: no cover - _stream_ready just resolved it
-            raise PatchError(
-                f"Case '{self.name}' cannot stream its chain, so it cannot serve a region.",
-                self.stream_refusal(a, apply_augmentations) or "See stream_refusal() for the refusing stage.",
             )
         tensor, _attribute, _keys = self._replay_streamed_region(source, target, self.stored_attributes, None)
         return tensor
@@ -1423,7 +1427,7 @@ class DatasetManager:
         a device that outlived the call would move a later ``get_data()`` onto CUDA inside a
         DataLoader worker."""
         previous = self._chain_device
-        self._chain_device = device if device is not None and device.type != "cpu" else None
+        self.set_chain_device(device)
         try:
             yield
         finally:
@@ -1568,15 +1572,19 @@ class DatasetManager:
         every stream is then aborted; an interrupt is re-raised."""
         spatial = list(reference.out_spatial)
         channels = int(reference.source_shape[0])
-        # Keyed to the segment being swept: ITS stages (the re-planned source's) and ITS store.
-        sizer = self._sizer(
-            spatial,
-            channels,
-            source.stage_plans,
-            tuple(source.stages),
-            self._entry_granularity(source.dataset, source.group, source.entry),
-        )
-        tile, growth = sizer.start()
+        granularity = self._entry_granularity(source.dataset, source.group, source.entry)
+
+        def sizer_through(member: _SweepMember) -> SegmentSizer:
+            # a member's tail is pointwise (its pulls are the block's own): only its channels add to the cost
+            return self._sizer(spatial, channels, source.stage_plans, (*source.stages, *member.stages), granularity)
+
+        # Keyed to the segment being swept: ITS stages (the re-planned source's, then the widest member's tail)
+        # and ITS store.
+        sizer = max(map(sizer_through, members), key=lambda candidate: candidate.chain_channels()[2:])
+        try:
+            tile, growth = sizer.start()
+        except DatasetManagerError as refusal:  # no region fits the budget: a refusal the caller routes, as planned
+            return set(), str(refusal.args[0])
         if tile[0] != growth.rows:
             # A cube: its bands grow in multiples of the cube's own height, not of the rows the
             # cube was sized from, so every band starts on the output's chunk grid.
@@ -1672,7 +1680,7 @@ class DatasetManager:
                             scope = Attribute(region_attribute)
                             restated = set(keys_before)
                             # Dispatched exactly as the stages before the marker are, so a tail stage
-                            # reading a companion volume (Mask) or drawing from the voxel's place
+                            # reading a companion volume (Mask) or drawing from the pixel's place
                             # (Noise, CutOUT) is told where its block sits.
                             member_tensor = self._run_streamed_stages(
                                 member.stages,
@@ -1761,34 +1769,17 @@ class DatasetManager:
             self._read_granularity = None if granularity is None else tuple(granularity[1:])
         return cast(tuple[int, ...] | None, self._read_granularity)
 
-    def region_reads(self, rows: int, a: int = 0) -> "BlockReads | None":
-        """What a decomposition into ``rows``-row regions costs this chain in source voxels. ``None``
-        when the chain cannot stream.
-
-        The same aggregates the sweep sizes against (:class:`BlockReads`): ``widest_pull``, the source
-        window one region materialises, which for a chain that resamples is not the region;
-        ``widest_excess``, what the store decodes above that window, a chunked one serving a window by
-        the block-aligned hull; and ``total``, what all the regions read together.
-
-        Closed form, from the chain's own pull maps and the store's metadata: no voxel is read.
-        """
-        segments = self.sweep_segments(a, apply_augmentations=False)
-        if not segments:
+    def region_sizer(self) -> SegmentSizer | None:
+        """The pricing view of the regions this chain serves, from the chain's own pull maps and the store's
+        metadata: the segment past its last boundary, the stored volume itself when no stage follows the store.
+        ``None`` when the chain cannot stream."""
+        source = self._resolve_patch_stream_source(0, False)
+        if source is None:
             return None
-        segment = segments[-1]
-        spatial = [int(extent) for extent in segment.landing]
-        tile = [max(1, min(int(rows), spatial[0])), *spatial[1:]]
-        return self.sizer_for(segment).block_reads(tile)
-
-    def sweep_block_bytes(
-        self, spatial: list[int], channels: int, plans: Sequence["_ReadStagePlan"], tile: list[int], depth: int
-    ) -> int:
-        """:meth:`SegmentSizer.sweep_block_bytes` of the whole declared chain against the raw source."""
-        return self._chain_sizer(spatial, channels, plans).sweep_block_bytes(tile, depth)
-
-    def _sweep_shape(self, spatial: list[int], plans: Sequence["_ReadStagePlan"], rows: int) -> list[int]:
-        """:meth:`SegmentSizer.sweep_shape` of the whole declared chain against the raw source."""
-        return self._chain_sizer(spatial, 1, plans).sweep_shape(rows)
+        stored = SweepSegment(
+            source.dataset, source.group, source.entry, list(source.shape), list(source.shape[1:]), ()
+        )
+        return self.sizer_for((self.sweep_segments() or [stored])[-1])
 
     def working_multiple(self) -> float:
         """What this chain allocates beyond what it is handed, in volumes-worth: the largest a stage
@@ -1802,12 +1793,6 @@ class DatasetManager:
             ),
             default=0.0,
         )
-
-    def _sweep_tile(
-        self, spatial: list[int], channels: int, plans: Sequence["_ReadStagePlan"] = (), depth: int | None = None
-    ) -> list[int]:
-        """:meth:`SegmentSizer.sweep_tile` of the whole declared chain against the raw source."""
-        return self._chain_sizer(spatial, channels, plans).sweep_tile(depth)
 
     def _sizer(
         self,
@@ -1829,11 +1814,6 @@ class DatasetManager:
             device=self._chain_device,
             block_reads_memo=self._block_reads,
         )
-
-    def _chain_sizer(self, spatial: Sequence[int], channels: int, plans: Sequence["_ReadStagePlan"]) -> SegmentSizer:
-        """The single-segment view: the whole declared chain reading the raw source. Right whenever
-        the chain has no ``Save`` boundary; a boundary's segments must go through :meth:`sizer_for`."""
-        return self._sizer(spatial, channels, plans, tuple(self.transforms), self.read_granularity())
 
     def sizer_for(self, segment: SweepSegment) -> SegmentSizer:
         """The pricing view keyed to ``segment``: its own stages, and its OWN store's grain."""
@@ -1904,7 +1884,7 @@ class DatasetManager:
             if persist:
                 self._refill_case_attribute(a)
             keys_before = set(cache_attribute.keys()) if persist else set()
-            # Told where the patch sits, like every region: a per-voxel stage reading a companion
+            # Told where the patch sits, like every region: a per-pixel stage reading a companion
             # volume (a mask) reads the part that lines up with it.
             spatial = tuple(int(extent) for extent in stream_source.shape[1:])
             region = tuple(plan.data_slices[len(plan.data_slices) - len(spatial) :])
@@ -2021,7 +2001,7 @@ class DatasetManager:
             with self._chain_device_scope(device), torch.autocast(device.type, enabled=False):
                 return self._landed_region(source, region, 0)[0]
 
-        # A first voxel says the type and the channels the chain lands, and records on the case what the network's
+        # A first pixel says the type and the channels the chain lands, and records on the case what the network's
         # header and the way back read.
         voxel = read(tuple(slice(0, 1) for _ in case))
         shape = torch.Size([*voxel.shape[: voxel.dim() - len(case)], *(side.stop for side in case)])
@@ -2050,7 +2030,7 @@ class DatasetManager:
         A stage keys its per-case records by the CASE name, so the copies of an Expand share one key
         and the last WALK's records win. The write sweeps re-plan before sweeping and the whole-volume
         path re-records at call time; the patch replay is the consumer left over, and reading two
-        copies interleaved would hand one copy the other's grids. Headers only: no voxel is read.
+        copies interleaved would hand one copy the other's grids. Headers only: no pixel is read.
 
         Once per change of copy, not per patch: consecutive patches nearly always belong to one copy.
         """
@@ -2099,8 +2079,8 @@ class DatasetManager:
         self._declare_region_reads(reads)
 
     def streamed_read_amplification(self, a: int, is_input: bool, apply_augmentations: bool) -> float | None:
-        """How many times this case's own voxels one pass over its patches reads, or ``None`` if it
-        does not stream.
+        """How many times one pass over this case's patches reads the pixels it streams from (the case as
+        stored, or the last Save's cache), or ``None`` if it does not stream.
 
         Named from the plans alone: nothing is read. A ``REGRID`` stage pulls a window wider than the
         patch it serves, and the widening compounds with a 2.5D stack, so a patch of one landed slice
@@ -2110,7 +2090,7 @@ class DatasetManager:
         source = self._resolve_patch_stream_source(a, apply_augmentations)
         if source is None or source.pending_sweeps:
             return None
-        stored = float(np.prod(self.base_shape[1:], dtype=np.float64))
+        stored = float(np.prod(source.shape[1:], dtype=np.float64))
         if stored <= 0:
             return None
         read = 0.0
@@ -2250,7 +2230,7 @@ class DatasetManager:
     ) -> torch.Tensor:
         """Walk STAGES over a region already read, each on the region pair the fold computed for it:
         HALO reads the enlarged region and is cropped back, ORIENTATION remaps what it read, a CROP's
-        remap is its action (not re-applied), REGRID interpolates to its target extent, a per-voxel
+        remap is its action (not re-applied), REGRID interpolates to its target extent, a per-pixel
         stage is told where its region sits.
 
         ``restated`` receives the keys a region stage's case-level geometry adds to the scope.
@@ -2352,7 +2332,11 @@ class DatasetManager:
         else:
             if not self.loaded:
                 # A failed Save sweep lands here past the buffered-path guard (which saw a pending
-                # plan and skipped the full load): load classically, which writes the caches too.
+                # plan and skipped the full load): load classically, which writes the caches too,
+                # where the rank's budget holds the whole case.
+                from konfai.data.materialize import CaseMaterializer  # it imports this module
+
+                CaseMaterializer(self)._enforce_fallback_budget(per_rank_budget_bytes())
                 self.load(self.transforms, self.data_augmentations_list, load_augmentations=False)
             data = self.patch.get_data(self._get_tensor(a), index, a, is_input)
         if patch_transforms:

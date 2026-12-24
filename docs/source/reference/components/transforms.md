@@ -49,11 +49,11 @@ loaded whole.
 | `WorldCoordinates` | Replace the case by its voxels' world coordinates, one channel per axis. Resampled through a map and its inverse, it lets `PointDistance` read the round trip's error. | | channels | no | no |
 | `Padding` | Pad; `mode` accepts `"constant:<value>"`, `reflect`, `replicate`, `circular`. | `padding=[0,0,0,0,0,0], mode="constant", inverse=True` | yes | yes | yes |
 | `Crop` | Crop to the bounding box of a foreground, or to a fixed `shape` ([options](#crop-options)). | `source=None, labels=None, margin_mm=0.0, fill=None, nonzero=False, handed=False, empty="refuse", inverse=True, shape=None, points=None, onto=None` | yes | yes | yes |
-| `Canonical` | Reorient to RAS (3-D), or to `orientation` (`LPS` for a model trained on arrays in DICOM order). An oblique volume is resampled onto the nearest axis-aligned grid. With `resample=False`, it is only permuted and flipped onto the nearest axes (for RAS, nibabel's `as_closest_canonical`). | `inverse=True, fill=0.0, resample=True, orientation="RAS"` | yes | yes | yes, if not oblique (always with `resample=False`) |
+| `Canonical` | Reorient to RAS (3-D; a 2-D case passes unchanged), or to `orientation` (`LPS` for a model trained on arrays in DICOM order). An oblique volume is resampled onto the nearest axis-aligned grid. With `resample=False`, it is only permuted and flipped onto the nearest axes (for RAS, nibabel's `as_closest_canonical`). | `inverse=True, fill=0.0, resample=True, orientation="RAS"` | yes | yes | yes, if not oblique (always with `resample=False`) |
 | `Permute` | Permute spatial axes (`dims="1\|0\|2"`); the geometry follows. | `dims="1\|0\|2", inverse=True` | yes | yes | yes |
 | `Flip` | Flip spatial axes; the geometry follows. | `dims="1\|0\|2", inverse=True` | no | yes | yes |
 | `Squeeze` | `tensor.squeeze(dim)`; a case's channel axis stays. | `dim`, `inverse=True` | yes | yes | no ‡ |
-| `Flatten` | Flatten to 1-D. | | yes | no | no ‡ |
+| `Flatten` | Flatten the spatial axes into one. | | yes | no | no ‡ |
 
 A transform group holding a stack (an ensemble's members, `InferenceStack`) is applied one member at a time.
 `Resample` returns one result per member, stacked with their count, over the whole volume; `TransformPoints`
@@ -157,7 +157,7 @@ These work on a stack of ensemble members (prediction post-processing).
 
 | Name | Purpose | Key arguments | Shape | Stream |
 | --- | --- | --- | --- | --- |
-| `InferenceStack` | Write the stack of members; return their mean or median (`mode`: `mean`, `median`, `Seg`), or with `Labels` vote members whose every channel is a label map (one per checkpoint, as a `Fold` leaves them). | `dataset=None, name=None, mode="mean"` | no | no |
+| `InferenceStack` | Write the stack of members under the group `name` (`InferenceStack` when none is given); return their mean or median (`mode`: `mean`, `median`, `Seg`), or with `Labels` vote members whose every channel is a label map (one per checkpoint, as a `Fold` leaves them). | `dataset=None, name=None, mode="mean"` | no | no |
 | `Variance`, `StandardDeviation` | Per-voxel variance or standard deviation over the members. | | no † | yes |
 | `SegmentationDisagreement` | Per-voxel disagreement between segmentations. | `ignore_background=False` | no † | yes |
 | `Magnitude` | Vector magnitude over the channels (a displacement field). | | no † | yes |

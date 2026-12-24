@@ -17,7 +17,7 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-38b3cc?style=flat-square" alt="Python 3.11+"></a>
   <a href="https://github.com/fideus-labs/KonfAI/actions/workflows/konfai_ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/fideus-labs/KonfAI/konfai_ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://konfai.readthedocs.io/en/latest/"><img src="https://img.shields.io/readthedocs/konfai?style=flat-square&label=Docs" alt="Documentation"></a>
-  <a href="https://huggingface.co/models?library=konfai"><img src="https://img.shields.io/badge/Hugging%20Face-21%20apps-e0a64a?style=flat-square&logo=huggingface&logoColor=white" alt="21 apps on Hugging Face"></a>
+  <a href="https://huggingface.co/models?library=konfai"><img src="https://img.shields.io/badge/Hugging%20Face-90%20apps-e0a64a?style=flat-square&logo=huggingface&logoColor=white" alt="90 apps on Hugging Face"></a>
   <a href="https://www.arxiv.org/abs/2508.09823"><img src="https://img.shields.io/badge/arXiv-2508.09823-ee7f72?style=flat-square" alt="arXiv 2508.09823"></a>
   <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-8b7cf6?style=flat-square" alt="Apache-2.0"></a>
 </p>
@@ -95,7 +95,7 @@ pip install "konfai[imaging]" konfai-apps
 konfai-apps infer VBoussot/TotalSegmentator-KonfAI:total -i ct.nii.gz -o Output/ --gpu 0
 ```
 
-The weights come from Hugging Face on the first run. 21 apps are published in six repositories, and every one
+The weights come from Hugging Face on the first run. 90 apps are published in ten repositories, and every one
 takes the same commands (`infer`, `eval`,
 `uncertainty`, `fine-tune`), from a terminal, from Python, from a server or from 3D Slicer.
 
@@ -110,7 +110,9 @@ takes the same commands (`infer`, `eval`,
 | [**DentalSegmentator-KonfAI**](https://huggingface.co/VBoussot/DentalSegmentator-KonfAI) | Jaws, teeth and mandibular canal of a CT or a CBCT |
 | [**IMPACT-Seg**](https://huggingface.co/HCedric/IMPACTSeg) | 126 structures on CT, CBCT and MRI, with one network |
 | [**IMPACT-Synth**](https://huggingface.co/VBoussot/ImpactSynth) | A synthetic CT from an MR or a CBCT |
-| [**IMPACT-Reg**](https://huggingface.co/VBoussot/ImpactReg) | Aligns two scans of any modality: 12 presets over elastix with IMPACT, ConvexAdam and FireANTs |
+| [**IMPACT-Reg**](https://huggingface.co/VBoussot/ImpactReg) | Aligns two scans of any modality: 11 presets over elastix with IMPACT, ConvexAdam and FireANTs |
+| [**IMPACT-Seg-Lesion**](https://huggingface.co/HCedric/IMPACT-Seg-Lesion) | One lesion of a CT, an MR or a PET, from clicks or a box |
+| **FidOpt baselines** | 68 published methods, ported to run in KonfAI: [segmentation](https://huggingface.co/fideus-labs/fidopt-segmentation), [registration](https://huggingface.co/fideus-labs/fidopt-registration) and [synthesis](https://huggingface.co/fideus-labs/fidopt-synthesis) |
 
 In 3D Slicer, [SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) runs every app on the volumes of a scene,
 and [SlicerImpactReg](https://github.com/vboussot/SlicerImpactReg) the registration presets. A model you trained
@@ -285,8 +287,8 @@ metrics do not.
       <sub><a href="https://github.com/fideus-labs/KonfAI/tree/main/apps/totalsegmentator">the measurements</a></sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <h2>21</h2>
-      published apps, from six repositories, that run with the same four commands<br>
+      <h2>90</h2>
+      published apps, from ten repositories, that run with the same four commands<br>
       <sub><a href="https://huggingface.co/models?library=konfai">on Hugging Face</a></sub>
     </td>
   </tr>

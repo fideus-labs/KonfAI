@@ -22,7 +22,6 @@ SimpleITK-backed PlacedMask."""
 import itertools
 from pathlib import Path
 
-import konfai.data.augmentation as augmentation_module
 import numpy as np
 import pytest
 import torch
@@ -39,7 +38,7 @@ from konfai.data.augmentation import (
 )
 from konfai.data.transform import LocalityKind
 from konfai.utils.dataset import Attribute
-from konfai.utils.errors import AugmentationError
+from konfai.utils.errors import AugmentationError, TransformError
 
 # --------------------------------------------------------------------------------------
 # Per-sample state: draw caching, reset, and inverse slot lookup
@@ -588,9 +587,9 @@ def test_noise_refuses_a_schedule_its_rescale_cannot_hold(steps, beta_start, bet
 def test_simpleitk_augmentations_fail_clearly_when_dependency_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("konfai.data.augmentation.base.sitk", None)
+    monkeypatch.setattr("konfai.utils.ITK.sitk", None)
 
-    with pytest.raises(AugmentationError, match="SimpleITK"):
+    with pytest.raises(TransformError, match="SimpleITK"):
         PlacedMask("mask.mha", 0)
     # Elastix evaluates its lattice with KonfAI's own kernel: no SimpleITK needed.
     Elastix()
@@ -609,7 +608,7 @@ def test_placed_mask_reads_pixels_only_on_first_compute(tmp_path: Path, monkeypa
         read_count += 1
         return original_read_image(path)
 
-    monkeypatch.setattr(augmentation_module.sitk, "ReadImage", counting_read_image)
+    monkeypatch.setattr(sitk, "ReadImage", counting_read_image)
     augmentation = PlacedMask(str(mask_path), 0)
     augmentation._state_init(0, [[2, 2]], [Attribute()])
 

@@ -16,8 +16,10 @@
 
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import patch
 
 import pytest
 
@@ -26,6 +28,13 @@ if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
 import konfai_mcp  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _restored_environment() -> Iterator[None]:
+    """The CLI writes its options in the environment, which the next test of the process would read."""
+    with patch.dict(os.environ):
+        yield
 
 
 def test_cli_sets_environment_and_forwards_transport(monkeypatch) -> None:
@@ -41,66 +50,45 @@ def test_cli_sets_environment_and_forwards_transport(monkeypatch) -> None:
     monkeypatch.delenv("KONFAI_MCP_TRANSPORT", raising=False)
     monkeypatch.delenv("KONFAI_MCP_SESSION", raising=False)
     monkeypatch.delenv("KONFAI_MCP_WORKSPACES_ROOT", raising=False)
-    monkeypatch.delenv("KONFAI_MCP_PORT", raising=False)
     monkeypatch.delenv("KONFAI_MCP_BEARER_TOKEN", raising=False)
     monkeypatch.delenv("KONFAI_MCP_STATELESS_HTTP", raising=False)
     monkeypatch.delenv("KONFAI_MCP_JSON_RESPONSE", raising=False)
 
-    previous = {
-        key: os.environ.get(key)
-        for key in (
-            "KONFAI_MCP_TRANSPORT",
-            "KONFAI_MCP_SESSION",
-            "KONFAI_MCP_WORKSPACES_ROOT",
-            "KONFAI_MCP_PORT",
-            "KONFAI_MCP_PATH",
-            "KONFAI_MCP_LOG_LEVEL",
-            "KONFAI_MCP_BEARER_TOKEN",
-        )
-    }
-    try:
-        konfai_mcp.main(
-            [
-                "--transport",
-                "sse",
-                "--session",
-                "challenge round 1",
-                "--workspace-root",
-                "/tmp/konfai-workspaces",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8123",
-                "--path",
-                "/mcp",
-                "--log-level",
-                "warning",
-                "--bearer-token",
-                "dev-token",
-            ]
-        )
+    konfai_mcp.main(
+        [
+            "--transport",
+            "sse",
+            "--session",
+            "challenge round 1",
+            "--workspace-root",
+            "/tmp/konfai-workspaces",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "8123",
+            "--path",
+            "/mcp",
+            "--log-level",
+            "warning",
+            "--bearer-token",
+            "dev-token",
+        ]
+    )
 
-        assert captured == {
-            "transport": "sse",
-            "host": "127.0.0.1",
-            "port": 8123,
-            "path": "/mcp",
-            "log_level": "warning",
-            "bearer_token": "dev-token",
-            "stateless_http": False,
-            "json_response": False,
-        }
-        assert os.environ["KONFAI_MCP_TRANSPORT"] == "sse"
-        assert os.environ["KONFAI_MCP_SESSION"] == "challenge round 1"
-        assert os.environ["KONFAI_MCP_WORKSPACES_ROOT"] == "/tmp/konfai-workspaces"
-        assert os.environ["KONFAI_MCP_PORT"] == "8123"
-        assert os.environ["KONFAI_MCP_BEARER_TOKEN"] == "dev-token"
-    finally:
-        for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
+    assert captured == {
+        "transport": "sse",
+        "host": "127.0.0.1",
+        "port": 8123,
+        "path": "/mcp",
+        "log_level": "warning",
+        "bearer_token": "dev-token",
+        "stateless_http": False,
+        "json_response": False,
+    }
+    assert os.environ["KONFAI_MCP_TRANSPORT"] == "sse"
+    assert os.environ["KONFAI_MCP_SESSION"] == "challenge round 1"
+    assert os.environ["KONFAI_MCP_WORKSPACES_ROOT"] == "/tmp/konfai-workspaces"
+    assert os.environ["KONFAI_MCP_BEARER_TOKEN"] == "dev-token"
 
 
 def test_main_rejects_invalid_transport_env(monkeypatch: pytest.MonkeyPatch) -> None:

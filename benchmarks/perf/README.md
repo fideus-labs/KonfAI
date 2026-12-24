@@ -117,9 +117,9 @@ such as `wall_s_whole`, `peak_rss_gib_whole` and `konfai_wall_s_b1`. A failed sc
 leaving the failed scenario out. Run `run_all.py --quick` directly when only checking the scripts.
 
 Every bench accepts `--force` (time on a busy machine, warnings recorded), `--repeats N` (`--steps`
-for the training step, `--seconds` for the reads), `--quick` (smaller inputs, one repeat: a smoke
-test of the bench itself, never a number to publish) and `--out DIR`. Results and baselines are
-git-ignored: a baseline stays on the machine that took it, with its fingerprint.
+for the training step, `--seconds` for the reads) and `--quick` (smaller inputs, one repeat: a smoke
+test of the bench itself, never a number to publish). Results and baselines are git-ignored: a
+baseline stays on the machine that took it, with its fingerprint.
 
 ## Reading a result
 

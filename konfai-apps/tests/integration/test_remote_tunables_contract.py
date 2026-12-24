@@ -47,8 +47,10 @@ from konfai_apps.remote_options import REMOTE_OPTION_FIELDS
 TUNABLE_VALUES: dict[str, Any] = {
     "patch_size": [160, 160, 160],
     "batch_size": 2,
-    "config_overrides": ["iterations=300", "Predictor.Dataset.batch_size=2"],
+    "config_overrides": ["iterations=300", "Predictor.manual_seed=3"],
 }
+#: The demo app's configs, as the server reads them to check a client's ``config_overrides``.
+_SHIPPED = {"Prediction.yml": {"Predictor": {"Model": {}}}, "Config.yml": {"Trainer": {"Model": {}}}}
 
 
 def _make_client(app_id: str = "demo") -> app_module.KonfAIAppClient:
@@ -103,6 +105,8 @@ def remote_stack(monkeypatch: pytest.MonkeyPatch) -> Any:
     """
     monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
     monkeypatch.setattr(app_server, "_APPS", ["demo"])
+    shipped = types.SimpleNamespace(_manifest={})
+    monkeypatch.setattr(app_server, "_shipped_config", lambda app, remote, name: (shipped, _SHIPPED[name]))
 
     recorded: dict[str, list] = {"cmds": [], "jobs": [], "posts": []}
 
@@ -200,7 +204,7 @@ def test_fine_tune_tunables_reach_the_local_op(
     dataset = tmp_path / "cohort"
     (dataset / "P000").mkdir(parents=True)
     _write_volume(dataset / "P000" / "Volume_0.mha")
-    overrides = ["lr_decay=0.5", "Trainer.Model.UNet.dropout=0.1"]
+    overrides = ["lr_decay=0.5", "dropout=0.1"]
 
     _make_client().fine_tune(
         dataset=dataset, name="Tune", output=tmp_path / "out", cpu=1, batch_size=2, config_overrides=overrides
@@ -237,6 +241,22 @@ def test_an_inspection_reads_on_the_server_with_what_stays_on_it(
     assert "provider" in response.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    ("override", "reason"),
+    [("Predictor.Dataset.batch_size=2", "path from the config root"), ("loss=os:system", "does not ship")],
+)
+def test_a_server_refuses_the_set_a_client_may_not_send(remote_stack: dict, override: str, reason: str) -> None:
+    with TestClient(app_server.app) as test_client:
+        response = test_client.post(
+            "/apps/demo/infer",
+            files=[("inputs", ("a.nii.gz", b"volume"))],
+            data={"options": json.dumps({"config_overrides": [override]})},
+        )
+    assert response.status_code == 422
+    assert reason in response.json()["detail"]
+    assert remote_stack["cmds"] == []
+
+
 def test_ops_without_tunables_send_no_options_field(remote_stack: dict, tmp_path: Path) -> None:
     volume = _write_volume(tmp_path / "a.nii.gz")
     reference = _write_volume(tmp_path / "ref.nii.gz")
@@ -248,14 +268,14 @@ def test_ops_without_tunables_send_no_options_field(remote_stack: dict, tmp_path
     assert submit["response"].json()["accepted_options"] == []
 
 
-def test_no_tunables_keeps_old_server_compatibility(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_an_empty_list_of_overrides_sends_no_options_field(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     posts: list[dict] = []
 
-    def old_server_post(url, data=None, headers=None, timeout=None, verify=True):  # type: ignore[no-untyped-def]
+    def post(url, data=None, headers=None, timeout=None, verify=True):  # type: ignore[no-untyped-def]
         posts.append(decode_multipart(data)[1])
-        return _StubServerResponse({"job_id": "job-1"})  # pre-options server: no accepted_options
+        return _StubServerResponse({"job_id": "job-1"})
 
-    monkeypatch.setattr(app_module.requests, "post", old_server_post)
+    monkeypatch.setattr(app_module.requests, "post", post)
     monkeypatch.setattr(app_module.KonfAIAppClient, "stream_logs", lambda self, job_id: None)
     monkeypatch.setattr(app_module.KonfAIAppClient, "download_result", lambda self, job_id, output: None)
     volume = _write_volume(tmp_path / "a.nii.gz")

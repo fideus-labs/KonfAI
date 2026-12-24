@@ -123,6 +123,16 @@ def test_a_label_thinner_than_the_coarse_spacing_survives_the_coarsening() -> No
     assert dilate(_CASE, image, attribute) is image  # an image is not a label map
 
 
+def test_a_case_that_fits_is_not_dilated_by_a_larger_one() -> None:
+    attribute = Attribute(geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+    dilate = CoarseLabelDilate(64)
+    dilate.transform_shape("Volume", "LARGE", [16, 16, 16], attribute)
+    dilate.transform_shape("Volume", "SMALL", [4, 4, 4], attribute)
+    label = torch.zeros(1, 4, 4, 4, dtype=torch.uint8)
+    label[0, 0, 0, 0] = 1
+    assert dilate("SMALL", label, attribute).sum() == 1
+
+
 def test_a_store_of_one_level_is_read_at_it(tmp_path: Path) -> None:
     """A store with one level answers every level with it, and never comes to one too coarse: the search for the
     coarsest level still fine enough looped forever on a store written without a pyramid, past the voxel budget."""

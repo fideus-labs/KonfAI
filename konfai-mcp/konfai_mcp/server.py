@@ -32,7 +32,6 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Sequence
-from contextlib import suppress
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from urllib.parse import urlsplit
@@ -66,9 +65,19 @@ from .capabilities import describe_config_schema as _describe_config_schema
 from .capabilities import describe_konfai_capabilities as _describe_konfai_capabilities
 from .catalog import COMPONENT_KINDS
 from .catalog import list_components as _catalog_list_components
+from .config_io import validate_yaml_content, write_config
+from .experiment_state import ACTIVE_STATUS
 from .extensions import check_external_dependency as _check_external_dependency
 from .extensions import describe_extension_points as _describe_extension_points
-from .file_io import HDF5_SUFFIXES, volume_geometry, write_json_atomic
+from .file_io import (
+    HDF5_SUFFIXES,
+    read_dataset_sidecar,
+    read_text,
+    read_text_range,
+    read_text_tail,
+    volume_geometry,
+    write_json_atomic,
+)
 from .guide import (
     CLARIFY_TASK_AND_GROUPS_PROMPT,
     DEBUG_CONFIG_WARNING_PROMPT,
@@ -82,39 +91,25 @@ from .runner import discard_scratch_configs
 from .runner import run_api_in_subprocess as _run_api_in_subprocess
 from .server_apps import AppService
 from .server_experiments import SessionService
-from .server_jobs import Job, JobRegistry
-from .server_scout import FidoptAdapter, ScoutService
+from .server_jobs import Job, JobRegistry, isoformat
+from .server_scout import FidoptAdapter, ScoutService, read_report, report_dir
 from .server_support import (
     WORKFLOW_CONFIG_FILES,
     DatasetGroupUnreadableError,
-    WorkspaceLayout,
     available_templates,
     case_directories,
     classpath_requires_import,
-    compute_rules,
     config_design_summary,
-    configuration_rules,
     copy_template_subset,
-    dataset_mapping_doc,
-    docs_index,
-    examples_doc,
     finite,
-    modeling_rules,
-    patching_rules,
-    prediction_rules,
-    read_dataset_sidecar,
-    read_text,
-    read_text_range,
-    read_text_tail,
     round_floats,
     summarize_classpath_signature,
     template_dir,
     template_guidance_summary,
-    validate_yaml_content,
     workflow_root_name,
-    write_config,
 )
 from .workflows import WORKFLOW_SPECS, JobKind, WorkflowKind, workflow_choice_description
+from .workspace import WorkspaceLayout, run_config_path
 
 mcp = FastMCP("KonfAI", instructions=SERVER_INSTRUCTIONS)
 
@@ -212,38 +207,28 @@ class _LeanSchemas(McpMiddleware):
         ]
 
 
-class _ToolUsage(McpMiddleware):
-    """One JSON line per call in ``<workspaces root>/tool_calls.jsonl`` (tool, session, ok, ms): which tools agents
-    actually call and which ones they get wrong, the data the next consolidation of the surface rests on.
-    No argument is written. ``sort | uniq -c`` on the tool field is the tally."""
-
-    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-        started = time.monotonic()
-        ok = True
-        try:
-            return await call_next(context)
-        except Exception:
-            ok = False
-            raise
-        finally:
-            line = {
-                "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "tool": context.message.name,
-                "session": WORKSPACE_LAYOUT.current_session,
-                "ok": ok,
-                "ms": round(1000 * (time.monotonic() - started)),
-            }
-            with suppress(OSError), (WORKSPACES_ROOT / "tool_calls.jsonl").open("a", encoding="utf-8") as log:
-                log.write(json.dumps(line) + "\n")
-
-
 mcp.add_middleware(_LeanSchemas())
-mcp.add_middleware(_ToolUsage())
 
 _WAIT_DESC = (
     "Block until the job ends (or timeout_s expires) and return its final status instead of the launch payload."
 )
 _WAIT_TIMEOUT_DESC = "wait: seconds before returning the current status with timed_out=true."
+# Parameters several tools share, word for word.
+_ReadSession = Annotated[
+    str | None, Field(description="Read another session's run without switching (default: the current session).")
+]
+_RunGpu = Annotated[int | list[int] | None, Field(description="GPU index or indices; omit for CPU (excludes cpu).")]
+_Overwrite = Annotated[
+    bool,
+    Field(description="Overwrite existing run outputs without prompting (KonfAI --overwrite)."),
+]
+_Tensorboard = Annotated[bool, Field(description="Launch TensorBoard alongside the run (KonfAI --tensorboard).")]
+_TrainConfigFile = Annotated[
+    str | None,
+    Field(
+        description="Alternate train config filename in the session workspace (e.g. 'Config_GAN.yml'; default Config.yml)."
+    ),
+]
 
 
 def _launched(payload: dict[str, Any], wait: bool, timeout_s: float | None) -> dict[str, Any]:
@@ -272,23 +257,22 @@ WORKSPACES_ROOT = (
 WORKSPACES_ROOT.mkdir(parents=True, exist_ok=True)
 WORKSPACE_LAYOUT = WorkspaceLayout(WORKSPACES_ROOT)
 MAX_LOG_TAIL_LINES = int(os.environ.get("KONFAI_MCP_LOG_TAIL_LINES", "200"))
-ACTIVE_JOB_STATES = {"queued", "running"}
-VALIDATION_LEVELS = {"instantiate", "setup", "train_step"}
 WORKFLOWS = set(WORKFLOW_SPECS)
-JOB_REGISTRY = JobRegistry(ACTIVE_JOB_STATES, workspace_layout=WORKSPACE_LAYOUT)
+JOB_REGISTRY = JobRegistry(workspace_layout=WORKSPACE_LAYOUT)
 _JOBS_LOCK = JOB_REGISTRY.lock
 _JOBS = JOB_REGISTRY.jobs
 
 
-SESSION = SessionService(
-    examples_root=EXAMPLES_ROOT,
-    workspace_layout=WORKSPACE_LAYOUT,
-    job_registry=JOB_REGISTRY,
-    max_log_tail_lines=MAX_LOG_TAIL_LINES,
-    active_job_states=ACTIVE_JOB_STATES,
-    validation_levels=VALIDATION_LEVELS,
-    workflows=WORKFLOWS,
-)
+def _session_service(workspace_layout: WorkspaceLayout, job_registry: JobRegistry) -> SessionService:
+    return SessionService(
+        examples_root=EXAMPLES_ROOT,
+        workspace_layout=workspace_layout,
+        job_registry=job_registry,
+        max_log_tail_lines=MAX_LOG_TAIL_LINES,
+    )
+
+
+SESSION = _session_service(WORKSPACE_LAYOUT, JOB_REGISTRY)
 
 APP_SERVICE = AppService(workspace_layout=WORKSPACE_LAYOUT)
 SCOUT_SERVICE = ScoutService(WORKSPACE_LAYOUT)
@@ -317,16 +301,8 @@ def _activate_session_locked(name: str) -> None:
     # with the old session) during construction, which includes disk IO for persisted jobs. Readers
     # that grab two globals back-to-back keep a nanosecond-scale window; stdio is single-client.
     workspace_layout = WorkspaceLayout(WORKSPACES_ROOT, name)
-    job_registry = JobRegistry(ACTIVE_JOB_STATES, workspace_layout=workspace_layout)
-    session = SessionService(
-        examples_root=EXAMPLES_ROOT,
-        workspace_layout=workspace_layout,
-        job_registry=job_registry,
-        max_log_tail_lines=MAX_LOG_TAIL_LINES,
-        active_job_states=ACTIVE_JOB_STATES,
-        validation_levels=VALIDATION_LEVELS,
-        workflows=WORKFLOWS,
-    )
+    job_registry = JobRegistry(workspace_layout=workspace_layout)
+    session = _session_service(workspace_layout, job_registry)
     app_service = AppService(workspace_layout=workspace_layout)
     scout_service = ScoutService(workspace_layout)
     fidopt = FidoptAdapter(workspace_layout)
@@ -345,7 +321,7 @@ def _read_text_tail(path: Path, max_lines: int = MAX_LOG_TAIL_LINES) -> str:
 
 
 def _job_payload(job: Job) -> dict[str, Any]:
-    return JOB_REGISTRY.payload(job, SESSION._isoformat)
+    return JOB_REGISTRY.payload(job)
 
 
 def _write_workflow_config(
@@ -372,10 +348,6 @@ def _write_workflow_config(
             else ["check_config", f"run_{workflow}"]
         ),
     }
-
-
-def _isoformat(timestamp: float | None) -> str | None:
-    return SESSION._isoformat(timestamp)
 
 
 def _normalize_int_list(value: int | list[int] | None, *, field_name: str) -> list[int] | None:
@@ -470,7 +442,7 @@ def _normalize_dataset_inputs(
     return dataset_path, dataset_paths
 
 
-def _job_devices(gpu: list[int] | None, cpu: int | None, cluster: dict[str, Any] | None = None) -> list[str]:
+def _job_devices(gpu: list[int] | None, cluster: dict[str, Any] | None = None) -> list[str]:
     """Device reservation for the job registry: disjoint sets may run concurrently.
 
     KonfAI defaults to CPU when no gpu is given, so None/empty gpu reserves 'cpu'; a SLURM job
@@ -483,7 +455,7 @@ def _job_devices(gpu: list[int] | None, cpu: int | None, cluster: dict[str, Any]
     return ["cpu"]
 
 
-def _app_job_devices(gpu: list[int] | None, cpu: int | None) -> list[str]:
+def _app_job_devices(gpu: list[int] | None) -> list[str]:
     """Device reservation for an APP job: konfai-apps defaults an omitted gpu to every visible CUDA
     device (``cuda_visible_devices()``), unlike core workflows which default to CPU: register what
     the job will actually hold so concurrent scheduling sees the real reservation."""
@@ -492,7 +464,7 @@ def _app_job_devices(gpu: list[int] | None, cpu: int | None) -> list[str]:
             gpu = konfai_pkg.cuda_visible_devices()
         except Exception:
             gpu = None
-    return _job_devices(gpu, cpu)
+    return _job_devices(gpu)
 
 
 def _cpu_fallback_warnings(gpu: list[int] | None, cluster: dict[str, Any] | None, cpu: int | None) -> list[str]:
@@ -520,35 +492,20 @@ def _cpu_fallback_warnings(gpu: list[int] | None, cluster: dict[str, Any] | None
     ]
 
 
-def _resolve_train_config(config_file: str | None) -> Path:
-    """Resolve the training config: the session Config.yml, or an alternate sibling (e.g. Config_GAN.yml)."""
+def _resolve_config(kind: WorkflowKind, config_file: str | None) -> Path:
+    """The session's config of ``kind``, or an alternate sibling (e.g. Config_GAN.yml, Transform_masks.yml)."""
     if config_file is None:
-        config_path = SESSION.config_path("train")
+        config_path = SESSION.config_path(kind)
         if not config_path.exists():
-            raise ValueError("Config.yml not found. Write a training config first.")
+            wanted = "training" if kind == "train" else kind
+            raise ValueError(f"{config_path.name} not found. Write a {wanted} config first.")
         return config_path
     if Path(config_file).name != config_file or config_file in {".", ".."}:
         raise ValueError("config_file must be a direct child of the session workspace.")
     config_path = SESSION.workspace_dir() / config_file
     if not config_path.exists():
         raise ValueError(f"{config_file} not found in the session workspace.")
-    validate_yaml_content(config_path.read_text(encoding="utf-8"), config_file, expected_root="Trainer")
-    return config_path
-
-
-def _resolve_transform_config(config_file: str | None) -> Path:
-    """The session Transform.yml, or an alternate sibling (e.g. Transform_masks.yml): two chains need two files."""
-    if config_file is None:
-        config_path = SESSION.config_path("transform")
-        if not config_path.exists():
-            raise ValueError("Transform.yml not found. Write a transform config first.")
-        return config_path
-    if Path(config_file).name != config_file or config_file in {".", ".."}:
-        raise ValueError("config_file must be a direct child of the session workspace.")
-    config_path = SESSION.workspace_dir() / config_file
-    if not config_path.exists():
-        raise ValueError(f"{config_file} not found in the session workspace.")
-    validate_yaml_content(config_path.read_text(encoding="utf-8"), config_file, expected_root="Transformer")
+    validate_yaml_content(config_path.read_text(encoding="utf-8"), config_file, workflow_root_name(kind))
     return config_path
 
 
@@ -601,7 +558,7 @@ def _runtime_job_spec(
         runner_command = "RESUME"
     normalized_gpu = _normalize_int_list(gpu, field_name="gpu")
     command = [
-        "konfai_mcp.api",
+        "konfai_mcp.runner:run_workflow_api",
         runner_command,
         "-c",
         str(config_path),
@@ -660,13 +617,37 @@ def _launch_job(
         runtime_log_path=runtime_log_path,
         extra_manifest={**(extra_manifest or {}), "environment": _environment_snapshot()},
         target=target,
-        kwargs={**(kwargs or {}), "cwd": str(workspace)},
+        kwargs=kwargs,
     )
     payload = _job_payload(job)
     preflight = _vram_preflight(job.devices)
     if preflight is not None:
         payload["vram_preflight"] = preflight
     return payload
+
+
+def _launch_workflow(
+    kind: WorkflowKind,
+    config_path: Path,
+    *,
+    gpu: list[int] | None,
+    cpu: int | None,
+    cluster: dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None = None,
+    **run: Any,
+) -> dict[str, Any]:
+    """Launch a workflow job of the session; ``run`` holds the other arguments of ``_runtime_job_spec``, ``manifest``
+    what the job record keeps beside its devices."""
+    spec = _runtime_job_spec(kind=kind, config_path=config_path, gpu=gpu, cpu=cpu, cluster=cluster, **run)
+    return _launch_job(
+        kind,
+        spec["command"],
+        config_path,
+        extra_manifest={"devices": {"gpu": gpu or [], "cpu": cpu}, **(manifest or {})},
+        target=spec["target"],
+        kwargs=spec["kwargs"],
+        devices=_job_devices(gpu, cluster),
+    )
 
 
 def _config_overrides(set_parameters: dict[str, Any] | None) -> list[str] | None:
@@ -720,8 +701,7 @@ def _launch_app_job(spec: dict[str, Any]) -> dict[str, Any]:
             if "gpu" in spec  # the spec says (a FidOpt job): its runner takes no gpu argument
             else kwargs.get("gpu")
             if kwargs.get("gpu") is not None
-            else (kwargs.get("extra") or {}).get("gpu"),
-            kwargs.get("cpu") if kwargs.get("cpu") is not None else (kwargs.get("extra") or {}).get("cpu"),
+            else (kwargs.get("extra") or {}).get("gpu")
         ),
         runtime_log_path=None,
         extra_manifest={
@@ -732,7 +712,7 @@ def _launch_app_job(spec: dict[str, Any]) -> dict[str, Any]:
             "environment": _environment_snapshot(),
         },
         target=spec["target"],
-        kwargs={**kwargs, "cwd": str(workspace)},
+        kwargs=kwargs,
         set_parameters=set_parameters,
     )
     payload = _job_payload(job)
@@ -744,7 +724,7 @@ def _launch_app_job(spec: dict[str, Any]) -> dict[str, Any]:
 
 
 def _cancel_job_payload(job_id: str, wait_s: float = 5.0) -> dict[str, Any]:
-    return JOB_REGISTRY.cancel(job_id, _isoformat, wait_s=wait_s)
+    return JOB_REGISTRY.cancel(job_id, wait_s=wait_s)
 
 
 def _round_gb(value: float | None) -> float | None:
@@ -880,7 +860,7 @@ def _environment_snapshot() -> dict[str, Any]:
         "konfai": KONFAI_VERSION,
         "packages": {name: version_of(name) for name in ("torch", "numpy", "SimpleITK", "fastmcp", "konfai-apps")},
         "gpus": capabilities["gpu"]["visible_names"],
-        "captured_at": _isoformat(time.time()),
+        "captured_at": isoformat(time.time()),
     }
 
 
@@ -909,7 +889,7 @@ def server_info() -> dict[str, Any]:
         "session_workspace_initialized": WORKSPACE_LAYOUT.session_workspace_exists(),
         "jobs": {
             "total": len(jobs),
-            "active": len([job for job in jobs if job.status in ACTIVE_JOB_STATES]),
+            "active": len([job for job in jobs if job.status in ACTIVE_STATUS]),
         },
         "runtime": {
             "gpu_available": capabilities["gpu"]["available"],
@@ -926,7 +906,6 @@ def server_info() -> dict[str, Any]:
             "capabilities": "server://capabilities",
             "tool_index": "guide://tool-index",
             "config_design": "guide://config-design",
-            "docs_index": "docs://index",
         },
     }
 
@@ -953,56 +932,8 @@ async def read_tool_index() -> dict[str, Any]:
 
 @mcp.resource("guide://config-design")
 def read_config_design_summary() -> dict[str, Any]:
-    """Read the compact KonfAI config-design summary first, then go into docs if needed."""
+    """Read the compact KonfAI config-design summary."""
     return config_design_summary()
-
-
-@mcp.resource("docs://index")
-def read_docs_index() -> dict[str, Any]:
-    """List the broader reasoning docs available through the MCP server."""
-    return docs_index()
-
-
-@mcp.resource("docs://patching")
-def read_patching_doc() -> dict[str, Any]:
-    """Read the detailed KonfAI patching doc."""
-    return patching_rules()
-
-
-@mcp.resource("docs://modeling")
-def read_modeling_doc() -> dict[str, Any]:
-    """Read the detailed KonfAI modeling doc."""
-    return modeling_rules()
-
-
-@mcp.resource("docs://configuration")
-def read_configuration_doc() -> dict[str, Any]:
-    """Read the detailed KonfAI configuration doc."""
-    return configuration_rules()
-
-
-@mcp.resource("docs://prediction")
-def read_prediction_doc() -> dict[str, Any]:
-    """Read the prediction authoring doc: TTA, multi-model ensembles, outputs_dataset reassembly."""
-    return prediction_rules()
-
-
-@mcp.resource("docs://compute")
-def read_compute_doc() -> dict[str, Any]:
-    """Read the compute doc: device selection, DDP semantics, memory knobs, SLURM submission."""
-    return compute_rules()
-
-
-@mcp.resource("docs://dataset-mapping")
-def read_dataset_mapping_doc() -> dict[str, Any]:
-    """Read the dataset-to-task mapping doc for clarifying inputs, targets, and support groups."""
-    return dataset_mapping_doc()
-
-
-@mcp.resource("docs://examples")
-def read_examples_doc() -> dict[str, Any]:
-    """Read how example templates should be used by an agent."""
-    return examples_doc(EXAMPLES_ROOT)
 
 
 @mcp.resource("templates://list")
@@ -1013,7 +944,7 @@ def list_templates() -> list[str]:
 
 @mcp.resource("template://{name}/summary")
 def read_template_summary(name: str) -> dict[str, Any]:
-    """Read the compact template summary, including config/model hints, before opening broader docs."""
+    """Read the compact template summary, including config/model hints."""
     return template_guidance_summary(EXAMPLES_ROOT, name, WORKFLOWS)
 
 
@@ -1217,7 +1148,7 @@ def _tool_inspect_dataset(
             if key not in {"dataset_path", "extension", "group", "total_cases", "sample_names", "sampled"}
         }
 
-    # One object per group: what it holds, what it is missing, and what its voxels look like. Splitting
+    # One object per group: what it holds, what it is missing, and what its pixels look like. Splitting
     # those across sibling maps made the reader join them by key, and made the payload say each group's
     # name four times.
     for group, group_statistics in statistics.items():
@@ -1230,7 +1161,7 @@ def _tool_inspect_dataset(
             value = labels["unique"][0]
             warnings.append(
                 f"group '{group}' holds only 0 in every sampled case: as a mask it is empty (a metric or a validation "
-                "'inside' it covers no voxel)"
+                "'inside' it covers no pixel)"
                 if value == 0
                 else f"group '{group}' holds the single value {value} in every sampled case: as a mask it restricts "
                 "nothing (a metric or a validation 'inside' it is whole-volume)"
@@ -1367,14 +1298,8 @@ def inspect_object_signature(
 
 @_tool(description=(TOOL_DESCRIPTIONS["list_components"]))
 def list_components(
-    kind: Annotated[
-        str,
-        Field(
-            description=f"Component kind, one of {COMPONENT_KINDS}; aliases accepted (loss/metric -> criterion, plurals)."
-        ),
-    ],
+    kind: Annotated[str, Field(description=f"Component kind, one of {COMPONENT_KINDS}.")],
 ) -> dict[str, Any]:
-    """Enumerate the available KonfAI components of one kind (loss/metric/transform/augmentation/reduction/scheduler/model/block)."""
     return {**_catalog_list_components(kind), "session": WORKSPACE_LAYOUT.current_session}
 
 
@@ -1388,7 +1313,7 @@ def describe_konfai_capabilities() -> dict[str, Any]:
 def describe_config_schema(
     workflow: Annotated[
         str,
-        Field(description=workflow_choice_description("Workflow whose schema to describe") + " Aliases accepted."),
+        Field(description=workflow_choice_description("Workflow whose schema to describe")),
     ],
     path: Annotated[
         str | None,
@@ -1406,7 +1331,7 @@ def describe_extension_points(
     kind: Annotated[
         str | None,
         Field(
-            description="Extension kind: loss/metric/model/augmentation/transform/scheduler/pretrained (aliases accepted); omit for all."
+            description="Extension kind: loss/metric/model/augmentation/transform/scheduler/pretrained; omit for all."
         ),
     ] = None,
 ) -> dict[str, Any]:
@@ -1499,7 +1424,7 @@ _APP_ENSEMBLE_DESC = "Number of checkpoints to ensemble; 0 with no ensemble_mode
 _APP_ENSEMBLE_MODELS_DESC = "Explicit checkpoint names to ensemble (see describe_app checkpoints; overrides ensemble)."
 _APP_PATCH_SIZE_DESC = "Force the inference patch size (overrides the app's config default)."
 _APP_MAX_VOXELS_DESC = (
-    "Voxels a pass holds before KonfAI resamples or tiles it (default: sized from the free GPU memory and the RAM "
+    "Pixels a pass holds before KonfAI resamples or tiles it (default: sized from the free GPU memory and the RAM "
     "budget)."
 )
 _APP_BATCH_SIZE_DESC = (
@@ -1639,16 +1564,16 @@ def run_app(
         "force_update": force_update,
     }
     if action == "evaluate":
-        spec = APP_SERVICE.prepare_evaluate(
-            **common, gt=gt or [], mask=mask, evaluation_file=evaluation_file or "Evaluation.yml"
-        )
+        extra: dict[str, Any] = {"evaluation_file": evaluation_file or "Evaluation.yml"}
+        spec = APP_SERVICE.prepare_action(action, **common, gt=gt or [], mask=mask, extra=extra)
     elif action == "uncertainty":
-        spec = APP_SERVICE.prepare_uncertainty(**common, uncertainty_file=uncertainty_file or "Uncertainty.yml")
+        extra = {"uncertainty_file": uncertainty_file or "Uncertainty.yml"}
+        spec = APP_SERVICE.prepare_action(action, **common, extra=extra)
     else:
         model: dict[str, Any] = {
             "tta": tta or 0,
             "ensemble": ensemble or 0,
-            "ensemble_models": ensemble_models,
+            "ensemble_models": ensemble_models or [],
             "patch_size": patch_size,
             "batch_size": batch_size,
             "config_overrides": _config_overrides(set_parameters),
@@ -1656,9 +1581,8 @@ def run_app(
         if action == "infer":
             spec = APP_SERVICE.prepare_infer(**common, **model, max_voxels=max_voxels, uncertainty=bool(uncertainty))
         else:
-            spec = APP_SERVICE.prepare_pipeline(
-                **common, **model, gt=gt, mask=mask, uncertainty=uncertainty is not False
-            )
+            extra = {**model, "uncertainty": uncertainty is not False}
+            spec = APP_SERVICE.prepare_action(action, **common, gt=gt, mask=mask, extra=extra)
     return _launched(_launch_app_job(spec), wait, timeout_s)
 
 
@@ -1794,7 +1718,7 @@ def run_scout_inspection(
 def fidopt_table(
     dataset: Annotated[str, Field(description="A FidOpt dataset name.")],
     research: Annotated[
-        bool, Field(description="The research board (every licence) instead of the official one.")
+        bool, Field(description="The research board (every license) instead of the official one.")
     ] = False,
 ) -> dict[str, Any]:
     """A dataset's board as FidOpt prints it."""
@@ -1803,22 +1727,23 @@ def fidopt_table(
 
 @_tool(description=(TOOL_DESCRIPTIONS["fidopt_run"]))
 def fidopt_run(
-    operation: Annotated[Literal["check", "run", "tune"], Field(description="The FidOpt operation.")],
+    operation: Annotated[Literal["check", "run"], Field(description="The FidOpt operation.")],
     method: Annotated[
-        str, Field(description="A method name from fidopt_catalog, or NAME@VARIANT; run also takes identity.")
+        str, Field(description="A method's fidopt_catalog name (<repository>:<App>[#<preset>]); run takes identity.")
     ],
     dataset: Annotated[
         str | None, Field(description="The dataset (optional for check: the synthetic convention check).")
     ] = None,
     cases: Annotated[
-        list[str] | None, Field(description="Case names (run: --case each; check: the case after --on).")
+        list[str] | None, Field(description="Case names (run: --case each; check: the one case after --on).")
     ] = None,
     scout: Annotated[
-        str | None, Field(description="PROVIDER or PROVIDER:MODEL: inspect the scored outputs with Scout.")
+        str | None,
+        Field(description="PROVIDER[:MODEL]: inspect the scored outputs with Scout (needs a FidOpt that has --scout)."),
     ] = None,
     scout_allow_cloud: Annotated[bool, Field(description="Authorise Scout to send images to a cloud API.")] = False,
     extra: Annotated[
-        list[str] | None, Field(description="Further fidopt flags (e.g. --family NAME, --try LABEL=SETTINGS).")
+        list[str] | None, Field(description="Further fidopt flags (e.g. --gpu 1; run: --dev, --set NAME=VALUE).")
     ] = None,
     wait: Annotated[bool, Field(description=_WAIT_DESC)] = False,
     timeout_s: Annotated[float | None, Field(description=_WAIT_TIMEOUT_DESC)] = None,
@@ -1946,9 +1871,9 @@ def package_app_from_session(
         Field(
             description=(
                 "Also export the model's graph for KonfAI Edge inside the bundle (default False): model.onnx + "
-                "manifest.json, holding the first packaged checkpoint's weights (every checkpoint shares the graph). "
-                "The result's 'onnx' names model.onnx, or manifest.json for a model naming sub-networks (Model.graphs), "
-                "each then a graph of its own."
+                "manifest.json, holding the first packaged checkpoint's weights, which every checkpoint of the same "
+                "shapes shares; one of other shapes gets its own, model_<n>.onnx. The result's 'onnx' names model.onnx "
+                "(manifest.json for a model naming sub-networks, Model.graphs, each then a graph of its own)."
             )
         ),
     ] = False,
@@ -2145,7 +2070,6 @@ def _tool_initialize_session(
             workspace,
             template,
             overwrite,
-            include_python=include_support_files,
             workflows=selected_workflows,
             include_support_files=include_support_files,
         )
@@ -2157,16 +2081,7 @@ def _tool_initialize_session(
         "seeded_from_example": from_example,
         "workflows": selected_workflows,
         "copied_files": copied_files,
-        "resources": (
-            SESSION.session_summary()["resources"]
-            if any(workspace.iterdir())
-            else {
-                "configs": {workflow: f"session://current/config/{workflow}" for workflow in WORKFLOW_CONFIG_FILES},
-                "log": "session://current/log",
-                "metrics": "session://current/metrics",
-                "summary": "session://current/summary",
-            }
-        ),
+        "resources": SESSION.session_summary()["resources"],
         "next_actions": ["write_workflow_config", "check_config", "summarize_session"],
     }
     if skipped_python:
@@ -2270,7 +2185,8 @@ def _tool_import_experiment(
             if target.exists():
                 skipped.append(path.name)
                 continue
-            if include_artifacts == "link":
+            # A job writes and deletes in every other folder: linked, it would do so in the source experiment.
+            if include_artifacts == "link" and path.name == "Dataset":
                 try:
                     os.symlink(path, target, target_is_directory=True)
                 except OSError:  # Windows without developer mode (WinError 1314), or a filesystem without links
@@ -2375,9 +2291,7 @@ def get_run_metrics(
             description="Metric split, uppercased to Metric_<SPLIT>.json (default 'TRAIN'; a miss lists available splits)."
         ),
     ] = "TRAIN",
-    session: Annotated[
-        str | None, Field(description="Read another session's run without switching (default: the current session).")
-    ] = None,
+    session: _ReadSession = None,
 ) -> dict[str, Any]:
     """Read one specific run's evaluation metric JSON (per-case and aggregates)."""
     return round_floats(SESSION.run_metrics_payload(run_name, split=split, session=session))
@@ -2417,9 +2331,7 @@ def read_training_curves(
     max_points: Annotated[
         int, Field(description="Downsampling cap per curve; the last event is always kept (default 200).")
     ] = 200,
-    session: Annotated[
-        str | None, Field(description="Read another session's run without switching (default: the current session).")
-    ] = None,
+    session: _ReadSession = None,
 ) -> dict[str, Any]:
     """Read a run's TensorBoard scalar curves as downsampled series."""
     return SESSION.training_curves_payload(run_name, tags=tags, max_points=max_points, session=session)
@@ -2507,37 +2419,50 @@ def export_run_record(
 
 @_tool(description=(TOOL_DESCRIPTIONS["diff_run_configs"]))
 def diff_run_configs(
-    job_id_a: Annotated[str, Field(description="Job whose config snapshot is the diff's 'from' side.")],
-    job_id_b: Annotated[str, Field(description="Job whose config snapshot is the diff's 'to' side.")],
+    job_id_a: Annotated[str | None, Field(description="Job whose config snapshot is the diff's 'from' side.")] = None,
+    job_id_b: Annotated[str | None, Field(description="Job whose config snapshot is the diff's 'to' side.")] = None,
     filename: Annotated[
-        str, Field(description="Which snapshotted config file to diff (default 'Config.yml').")
-    ] = "Config.yml",
+        str | None,
+        Field(description="Which snapshotted config file of a job to diff (default: the one it was launched with)."),
+    ] = None,
+    run_a: Annotated[
+        str | None, Field(description="Instead of job_id_a, a run name: the config its run directory holds.")
+    ] = None,
+    run_b: Annotated[
+        str | None, Field(description="Instead of job_id_b, a run name: the config its run directory holds.")
+    ] = None,
 ) -> dict[str, Any]:
-    """Unified-diff the launch-time config snapshots of two jobs."""
+    """Unified-diff the configs of two runs, each named by a job (its launch-time snapshot) or by a run name."""
 
-    def snapshot_text(job_id: str) -> str:
+    def side(job_id: str | None, run: str | None) -> tuple[str, Path]:
+        if run is not None and job_id is None:
+            path = run_config_path(SESSION.workspace_dir(), run)
+            if path is None:
+                raise ValueError(f"No config found for run '{run}'.")
+            return run, path
+        if job_id is None or run is not None:
+            raise ValueError("Name each side by a job id or by a run name, one of the two.")
         job = JOB_REGISTRY.get(job_id)
         if job.manifest_path is None or not job.manifest_path.exists():
             raise ValueError(f"No manifest recorded for job '{job_id}'.")
-        manifest = json.loads(read_text(job.manifest_path))
-        snapshots = manifest.get("config_snapshots") or {}
-        if filename not in snapshots:
-            raise ValueError(f"No '{filename}' snapshot for job '{job_id}'. Available: {sorted(snapshots)}.")
-        return Path(snapshots[filename]).read_text(encoding="utf-8", errors="replace")
+        snapshots = json.loads(read_text(job.manifest_path)).get("config_snapshots") or {}
+        name = filename or job.config_path.name
+        if name not in snapshots:
+            raise ValueError(f"No '{name}' snapshot for job '{job_id}'. Available: {sorted(snapshots)}.")
+        return job_id, Path(snapshots[name])
 
-    text_a = snapshot_text(job_id_a)
-    text_b = snapshot_text(job_id_b)
+    (owner_a, path_a), (owner_b, path_b) = side(job_id_a, run_a), side(job_id_b, run_b)
     diff_lines = list(
         difflib.unified_diff(
-            text_a.splitlines(),
-            text_b.splitlines(),
-            fromfile=f"{job_id_a}/{filename}",
-            tofile=f"{job_id_b}/{filename}",
+            path_a.read_text(encoding="utf-8", errors="replace").splitlines(),
+            path_b.read_text(encoding="utf-8", errors="replace").splitlines(),
+            fromfile=f"{owner_a}/{path_a.name}",
+            tofile=f"{owner_b}/{path_b.name}",
             lineterm="",
         )
     )
     return {
-        "filename": filename,
+        "filename": path_a.name if path_a.name == path_b.name else None,
         "job_a": job_id_a,
         "job_b": job_id_b,
         "identical": not diff_lines,
@@ -2566,7 +2491,7 @@ def describe_model_outputs(
         workflow,
         "instantiate",
         None,
-        config_path=_resolve_train_config(config_file) if config_file is not None else None,
+        config_path=_resolve_config("train", config_file) if config_file is not None else None,
         collect_model_outputs=True,
     )
     if not result.get("ok", False):
@@ -2706,7 +2631,7 @@ def _tool_validate_config_semantics(
         workflow,
         level,
         resolved_models,
-        config_path=_resolve_train_config(config_file) if config_file is not None else None,
+        config_path=_resolve_config("train", config_file) if config_file is not None else None,
     )
     summary_actions = [action for action in SESSION.session_summary()["next_actions"] if action != "check_config"]
     if result.get("ok", False):
@@ -2871,26 +2796,13 @@ def leaderboard(
 
 @_tool(description=(TOOL_DESCRIPTIONS["run_train"]))
 def run_train(
-    gpu: Annotated[
-        int | list[int] | None,
-        Field(description="GPU index or indices; omit for CPU (excludes cpu)."),
-    ] = None,
+    gpu: _RunGpu = None,
     cpu: Annotated[int | None, Field(description=_RUN_CPU_DESC)] = None,
-    overwrite: Annotated[
-        bool,
-        Field(description="Overwrite existing run outputs without prompting (KonfAI --overwrite)."),
-    ] = False,
+    overwrite: _Overwrite = False,
     quiet: Annotated[bool, Field(description="Quiet console output (KonfAI --quiet).")] = False,
-    tensorboard: Annotated[
-        bool, Field(description="Launch TensorBoard alongside the run (KonfAI --tensorboard).")
-    ] = False,
+    tensorboard: _Tensorboard = False,
     single_process: Annotated[bool, Field(description="Inline, one process (no DDP spawn, no GPU setup).")] = False,
-    config_file: Annotated[
-        str | None,
-        Field(
-            description="Alternate train config filename in the session workspace (e.g. 'Config_GAN.yml'; default Config.yml)."
-        ),
-    ] = None,
+    config_file: _TrainConfigFile = None,
     cluster: Annotated[
         dict[str, Any] | None,
         Field(
@@ -2903,13 +2815,13 @@ def run_train(
     """Launch a training job from the session train config (Config.yml or an alternate config_file)."""
     normalized_gpu = _normalize_int_list(gpu, field_name="gpu")
     cluster = _validate_cluster(cluster)
-    config_path = _resolve_train_config(config_file)
+    config_path = _resolve_config("train", config_file)
     blocked = SESSION.workflow_blocker("train", config_path=config_path)
     if blocked is not None:
         return blocked
-    job_spec = _runtime_job_spec(
-        kind="train",
-        config_path=config_path,
+    payload = _launch_workflow(
+        "train",
+        config_path,
         gpu=normalized_gpu,
         cpu=cpu,
         overwrite=overwrite,
@@ -2917,15 +2829,7 @@ def run_train(
         single_process=single_process,
         tensorboard=tensorboard,
         cluster=cluster,
-    )
-    payload = _launch_job(
-        "train",
-        job_spec["command"],
-        config_path,
-        extra_manifest={"devices": {"gpu": normalized_gpu or [], "cpu": cpu}, "cluster": cluster},
-        target=job_spec["target"],
-        kwargs=job_spec["kwargs"],
-        devices=_job_devices(normalized_gpu, cpu, cluster),
+        manifest={"cluster": cluster},
     )
     cpu_fallback = _cpu_fallback_warnings(normalized_gpu, cluster, cpu)
     if cpu_fallback:
@@ -2965,32 +2869,19 @@ def run_resume(
     lr: Annotated[
         float | None, Field(description="Learning-rate override; omit to continue the restored schedule.")
     ] = None,
-    gpu: Annotated[
-        int | list[int] | None,
-        Field(description="GPU index or indices; omit for CPU (excludes cpu)."),
-    ] = None,
+    gpu: _RunGpu = None,
     cpu: Annotated[int | None, Field(description=_RUN_CPU_DESC)] = None,
-    overwrite: Annotated[
-        bool,
-        Field(description="Overwrite existing run outputs without prompting (KonfAI --overwrite)."),
-    ] = False,
+    overwrite: _Overwrite = False,
     quiet: Annotated[bool, Field(description="Quiet console output (KonfAI --quiet).")] = False,
-    tensorboard: Annotated[
-        bool, Field(description="Launch TensorBoard alongside the run (KonfAI --tensorboard).")
-    ] = False,
+    tensorboard: _Tensorboard = False,
     single_process: Annotated[bool, Field(description="Inline, one process (no DDP spawn, no GPU setup).")] = False,
-    config_file: Annotated[
-        str | None,
-        Field(
-            description="Alternate train config filename in the session workspace (e.g. 'Config_GAN.yml'; default Config.yml)."
-        ),
-    ] = None,
+    config_file: _TrainConfigFile = None,
     wait: Annotated[bool, Field(description=_WAIT_DESC)] = False,
     timeout_s: Annotated[float | None, Field(description=_WAIT_TIMEOUT_DESC)] = None,
 ) -> dict[str, Any]:
     """Resume training from a checkpoint (optimizer/scheduler/epoch restored) via KonfAI's RESUME command."""
     normalized_gpu = _normalize_int_list(gpu, field_name="gpu")
-    config_path = _resolve_train_config(config_file)
+    config_path = _resolve_config("train", config_file)
     resolved_model: Path | str | None
     if model is not None and model.startswith(("http://", "https://")):
         # KonfAI's RESUME accepts remote checkpoint URLs; pass them through untouched.
@@ -3020,9 +2911,9 @@ def run_resume(
     blocked = SESSION.workflow_blocker("train", config_path=config_path)
     if blocked is not None:
         return blocked
-    job_spec = _runtime_job_spec(
-        kind="train",
-        config_path=config_path,
+    launched = _launch_workflow(
+        "train",
+        config_path,
         gpu=normalized_gpu,
         cpu=cpu,
         overwrite=overwrite,
@@ -3031,19 +2922,7 @@ def run_resume(
         tensorboard=tensorboard,
         resume_model=resolved_model,
         lr=lr,
-    )
-    launched = _launch_job(
-        "train",
-        job_spec["command"],
-        config_path,
-        extra_manifest={
-            "devices": {"gpu": normalized_gpu or [], "cpu": cpu},
-            "resume_from": str(resolved_model),
-            "lr_override": lr,
-        },
-        target=job_spec["target"],
-        kwargs=job_spec["kwargs"],
-        devices=_job_devices(normalized_gpu, cpu),
+        manifest={"resume_from": str(resolved_model), "lr_override": lr},
     )
     return _launched(launched, wait, timeout_s)
 
@@ -3056,15 +2935,9 @@ def run_batch(
             description="Train config filenames in the session workspace, run sequentially (each needs a distinct train_name)."
         ),
     ],
-    gpu: Annotated[
-        int | list[int] | None,
-        Field(description="GPU index or indices; omit for CPU (excludes cpu)."),
-    ] = None,
+    gpu: _RunGpu = None,
     cpu: Annotated[int | None, Field(description=_RUN_CPU_DESC)] = None,
-    overwrite: Annotated[
-        bool,
-        Field(description="Overwrite existing run outputs without prompting (KonfAI --overwrite)."),
-    ] = False,
+    overwrite: _Overwrite = False,
     quiet: Annotated[
         bool, Field(description="Suppress console output for a quieter execution (KonfAI --quiet; default True).")
     ] = True,
@@ -3111,7 +2984,7 @@ def run_batch(
             if stop_on_error:
                 break
             continue
-        while payload["status"] in ACTIVE_JOB_STATES:
+        while payload["status"] in ACTIVE_STATUS:
             time.sleep(max(poll_interval_s, 0.05))
             payload = _job_payload(JOB_REGISTRY.get(payload["job_id"]))
         results.append(
@@ -3276,10 +3149,7 @@ def run_prediction(
             description="Checkpoint path(s) to predict with (string or list; default: the configured run's newest checkpoint)."
         ),
     ] = None,
-    gpu: Annotated[
-        int | list[int] | None,
-        Field(description="GPU index or indices; omit for CPU (excludes cpu)."),
-    ] = None,
+    gpu: _RunGpu = None,
     cpu: Annotated[int | None, Field(description=_RUN_CPU_DESC)] = None,
     overwrite: Annotated[
         bool, Field(description="Overwrite existing prediction outputs without prompting (KonfAI --overwrite).")
@@ -3302,46 +3172,27 @@ def run_prediction(
     missing = [str(path) for path in resolved_models if not path.exists()]
     if missing:
         raise ValueError(f"Model checkpoint(s) not found: {missing}")
-    # No checkpoint at all is not a missing prerequisite this side can judge: KonfAI runs a model with zero
-    # parameters as constructed (a registration engine has no weights to load) and refuses a parameterised
-    # one itself, where the model is known. Blocking here made every weightless app unlaunchable through
-    # the MCP. The readiness summary still reports the absent checkpoint, so it stays visible as advice.
-    if resolved_models:
-        blocked = SESSION.workflow_blocker("prediction", [str(path) for path in resolved_models])
-        if blocked is not None:
-            return blocked
+    blocked = SESSION.workflow_blocker("prediction", [str(path) for path in resolved_models])
+    if blocked is not None:
+        return blocked
 
-    job_spec = _runtime_job_spec(
-        kind="prediction",
-        config_path=config_path,
+    launched = _launch_workflow(
+        "prediction",
+        config_path,
         models=resolved_models,
         gpu=normalized_gpu,
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
         single_process=single_process,
-    )
-    launched = _launch_job(
-        "prediction",
-        job_spec["command"],
-        config_path,
-        extra_manifest={
-            "devices": {"gpu": normalized_gpu or [], "cpu": cpu},
-            "models": [str(path) for path in resolved_models],
-        },
-        target=job_spec["target"],
-        kwargs=job_spec["kwargs"],
-        devices=_job_devices(normalized_gpu, cpu),
+        manifest={"models": [str(path) for path in resolved_models]},
     )
     return _launched(launched, wait, timeout_s)
 
 
 @_tool(description=(TOOL_DESCRIPTIONS["run_evaluation"]))
 def run_evaluation(
-    gpu: Annotated[
-        int | list[int] | None,
-        Field(description="GPU index or indices; omit for CPU (excludes cpu)."),
-    ] = None,
+    gpu: _RunGpu = None,
     cpu: Annotated[int | None, Field(description=_RUN_CPU_DESC)] = None,
     overwrite: Annotated[
         bool, Field(description="Overwrite existing evaluation outputs without prompting (KonfAI --overwrite).")
@@ -3359,23 +3210,14 @@ def run_evaluation(
     blocked = SESSION.workflow_blocker("evaluation")
     if blocked is not None:
         return blocked
-    job_spec = _runtime_job_spec(
-        kind="evaluation",
-        config_path=config_path,
+    launched = _launch_workflow(
+        "evaluation",
+        config_path,
         gpu=normalized_gpu,
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
         single_process=single_process,
-    )
-    launched = _launch_job(
-        "evaluation",
-        job_spec["command"],
-        config_path,
-        extra_manifest={"devices": {"gpu": normalized_gpu or [], "cpu": cpu}},
-        target=job_spec["target"],
-        kwargs=job_spec["kwargs"],
-        devices=_job_devices(normalized_gpu, cpu),
     )
     return _launched(launched, wait, timeout_s)
 
@@ -3389,28 +3231,19 @@ def _tool_run_transform(
     config_file: str | None = None,
 ) -> dict[str, Any]:
     """Launch a dataset transform job from the current session `Transform.yml`."""
-    config_path = _resolve_transform_config(config_file)
+    config_path = _resolve_config("transform", config_file)
     normalized_gpu = _normalize_int_list(gpu, field_name="gpu")
     blocked = SESSION.workflow_blocker("transform", config_path=config_path)
     if blocked is not None:
         return blocked
-    job_spec = _runtime_job_spec(
-        kind="transform",
-        config_path=config_path,
-        gpu=gpu,
+    return _launch_workflow(
+        "transform",
+        config_path,
+        gpu=normalized_gpu,
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
         single_process=single_process,
-    )
-    return _launch_job(
-        "transform",
-        job_spec["command"],
-        config_path,
-        extra_manifest={"devices": {"gpu": normalized_gpu or [], "cpu": cpu}},
-        target=job_spec["target"],
-        kwargs=job_spec["kwargs"],
-        devices=_job_devices(normalized_gpu, cpu),
     )
 
 
@@ -3424,7 +3257,7 @@ def _tool_plan_transform(
     same devices would launch (the plan divides the shared budget by them)."""
     _device_args(gpu, cpu)  # the launch's own check: gpu and cpu exclusive, cpu > 0
     ranks = len(_normalize_int_list(gpu, field_name="gpu") or []) or max(1, int(cpu or 1))
-    config_path = _resolve_transform_config(config_file)
+    config_path = _resolve_config("transform", config_file)
     blocked = SESSION.workflow_blocker("transform", config_path=config_path)
     if blocked is not None:
         return blocked
@@ -3452,13 +3285,11 @@ def cancel_job(
     return _cancel_job_payload(job_id, wait_s=wait_s)
 
 
-def _tool_request_validation(
-    kind: WorkflowKind = "train",
-    job_id: str | None = None,
-) -> dict[str, Any]:
+def _tool_request_validation(job_id: str | None = None) -> dict[str, Any]:
     """Ask a running training job to run a validation pass now, via SIGUSR1."""
-    job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job(kind)
-    if job is None or job.status not in ACTIVE_JOB_STATES:
+    job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job("train")
+    # Only a trainer handles SIGUSR1: sent to another job's group, it terminates the processes that job spawned.
+    if job is None or job.kind != "train" or job.status not in ACTIVE_STATUS:
         return {"ok": False, "detail": "No running training job to validate."}
     sigusr1 = getattr(signal, "SIGUSR1", None)  # absent on Windows
     delivered = sigusr1 is not None and JOB_REGISTRY.notify(job, sigusr1)
@@ -3485,7 +3316,7 @@ def _live_control_state(job: Job, runtime_log: Path) -> dict[str, Any]:
     control_path = runtime_log.parent / "control.json"
     sent = control_request(control_path).get("revision", 0)
     waiting = sent if sent > control_answered(control_path) else None
-    running = job.status in ACTIVE_JOB_STATES
+    running = job.status in ACTIVE_STATUS
     if waiting is None:
         detail = "Every request was answered." if answers else "No request was sent to this run."
     elif running:
@@ -3516,7 +3347,7 @@ def _tool_set_live_tunables(
         return {"ok": False, "detail": "No training job with a run directory yet."}
     if not request:
         return {"ok": True, **_live_control_state(job, runtime_log), "next_actions": next_actions}
-    if job.status not in ACTIVE_JOB_STATES:
+    if job.status not in ACTIVE_STATUS:
         return {"ok": False, "detail": "No running training job to tune."}
     control_path = WORKSPACE_LAYOUT.resolve_workspace_relative_path(str(runtime_log.parent / "control.json"))
     control_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3525,7 +3356,7 @@ def _tool_set_live_tunables(
     if revision - 1 > control_answered(control_path):
         # the trainer reads the last request only: one it has not answered yet travels on in this one
         request = {key: value for key, value in pending.items() if key not in ("revision", "source")} | request
-    write_json_atomic(control_path, {"revision": revision, "source": [source, _isoformat(time.time())], **request})
+    write_json_atomic(control_path, {"revision": revision, "source": [source, isoformat(time.time())], **request})
     return {
         "ok": True,
         **_live_control_state(job, runtime_log),
@@ -3617,7 +3448,7 @@ def _tool_wait_for_job(
     interval = max(poll_interval_s, 0.05)
     while True:
         payload = _job_payload(JOB_REGISTRY.get(job_id))
-        if payload["status"] not in ACTIVE_JOB_STATES:
+        if payload["status"] not in ACTIVE_STATUS:
             return payload
         if deadline is not None and time.time() >= deadline:
             # A healthy 2h training outlives any single wait: that is a fact to report, not a failure
@@ -3677,7 +3508,7 @@ async def read_file(
         str,
         Field(
             description="Relative to the session, or absolute for a dataset file; with template, the file name "
-            "inside that template; a resource URI (docs://..., guide://..., template://...) reads that resource."
+            "inside that template; a resource URI (skill://..., guide://..., template://...) reads that resource."
         ),
     ],
     template: Annotated[str | None, Field(description="An example template name: read one of its files.")] = None,
@@ -3781,9 +3612,7 @@ def run_transform(
         bool,
         Field(description="Plan only: every case's verdict and the budget; nothing of the deliverable is written."),
     ] = False,
-    gpu: Annotated[
-        int | list[int] | None, Field(description="GPU index or indices; omit for CPU (excludes cpu).")
-    ] = None,
+    gpu: _RunGpu = None,
     cpu: Annotated[int | None, Field(description=_RUN_CPU_DESC)] = None,
     overwrite: Annotated[bool, Field(description="Recompute outputs that already exist.")] = False,
     quiet: Annotated[bool, Field(description="Suppress the console output.")] = False,
@@ -3815,7 +3644,10 @@ def session(
     source_dir: Annotated[str | None, Field(description="import: the experiment directory to adopt.")] = None,
     include_artifacts: Annotated[
         Literal["link", "copy", "none"],
-        Field(description="import: how Checkpoints, Predictions, Evaluations, Statistics and Dataset come along."),
+        Field(
+            description="import: 'link' links Dataset and copies the outputs (Checkpoints, Predictions, Evaluations,"
+            " Statistics, Cluster); 'copy' copies Dataset too; 'none' leaves them all out."
+        ),
     ] = "link",
     overwrite: Annotated[bool, Field(description="import: replace files already in the session.")] = False,
     switch: Annotated[bool, Field(description="create: make the new session current.")] = True,
@@ -3879,7 +3711,6 @@ def control_training(
         bool,
         Field(description="End the run when the epoch under way ends, on its validation, checkpoint and resume point."),
     ] = False,
-    kind: Annotated[WorkflowKind, Field(description="Job kind to target when job_id is omitted.")] = "train",
     source: Annotated[
         str, Field(pattern=r"^[\w.-]{1,40}$", description="Who sends the request: recorded with what it changes.")
     ] = "assistant",
@@ -3890,7 +3721,7 @@ def control_training(
             lr=lr, it_validation=it_validation, job_id=job_id, stop_after_epoch=stop_after_epoch, source=source
         )
     if validate_now:
-        validation = _tool_request_validation(kind=kind, job_id=job_id)
+        validation = _tool_request_validation(job_id)
         payload = {**payload, "validation": validation} if payload else validation
     if not payload:
         return _tool_set_live_tunables(job_id=job_id)
@@ -3978,7 +3809,10 @@ def read_scout_report(
     name: Annotated[str | None, Field(description="The inspection's name; omitted: the session's inspections.")] = None,
 ) -> dict[str, Any]:
     if name:
-        return SCOUT_SERVICE.read_report(name)
+        return {
+            **read_report(report_dir(SCOUT_SERVICE.root(), name)),
+            "next_actions": ["read_scout_report", "run_scout_inspection", "preview_volume"],
+        }
     return {"reports": SCOUT_SERVICE.list_reports(), "next_actions": ["read_scout_report", "run_scout_inspection"]}
 
 
@@ -4015,31 +3849,19 @@ def fidopt_catalog(
     anatomy: Annotated[str | None, Field(description="Keep the datasets whose anatomy mentions this word.")] = None,
     methods: Annotated[bool, Field(description="Include the methods (of the task, or of the dataset's task).")] = True,
 ) -> dict[str, Any]:
-    data_root = os.environ.get("FIDOPT_DATA")
-    corpus = {
-        "path": data_root,
-        # what fidopt_run can score here: the corpus is built by each user, a descriptor alone is not a dataset
-        "datasets_present": (
-            sorted(p.name for p in Path(data_root).expanduser().iterdir() if p.is_dir() and any(p.iterdir()))
-            if data_root and Path(data_root).expanduser().is_dir()
-            else []
-        ),
-    }
+    catalog = FIDOPT.catalog(dataset, task)
+    corpus = catalog["corpus"]  # what fidopt_run can score here: a descriptor alone is not a dataset
+    found = catalog["methods"] if methods else []
     if dataset:
-        described = FIDOPT.describe_dataset(dataset)
-        wanted = described.get("task")
-        # by name: fidopt_catalog(task=...) describes them
-        listed = [m["name"] for m in FIDOPT.list_methods() if not wanted or m.get("task") == wanted] if methods else []
         return {
-            "dataset": _head(described),
-            "methods": listed,
+            "dataset": _head(catalog["dataset"]),
+            "methods": found,  # by name: fidopt_catalog(task=...) describes them
             "corpus": corpus,
             "next_actions": ["fidopt_table", "fidopt_run"],
         }
-    datasets = FIDOPT.list_datasets(task)
+    datasets = catalog["datasets"]
     if anatomy:
         datasets = [d for d in datasets if anatomy.lower() in str(d.get("anatomy") or "").lower()]
-    found = FIDOPT.list_methods() if methods else []
     if len(datasets) > _FIDOPT_LISTED:
         # too many to read: what there is to choose from, and the two filters that bring a listing
         counts: dict[str, Counter[str]] = {}
@@ -4085,25 +3907,19 @@ def main(
     path: str | None = None,
     log_level: str | None = None,
     bearer_token: str | None = None,
-    stateless_http: bool | None = None,
-    json_response: bool | None = None,
+    stateless_http: bool = False,
+    json_response: bool = False,
 ) -> None:
     # MCP specification revision 2025-03-26 made HTTP sessions optional: a streamable HTTP
     # server MAY skip issuing an Mcp-Session-Id header, in which case every request is
     # self-contained and replicas need no session affinity. FastMCP exposes this as
     # stateless_http (and json_response for plain JSON bodies instead of per-request SSE).
-    if stateless_http is None:
-        stateless_http = _env_flag("KONFAI_MCP_STATELESS_HTTP")
-    if json_response is None:
-        json_response = _env_flag("KONFAI_MCP_JSON_RESPONSE")
     if (stateless_http or json_response) and transport != "streamable-http":
         raise ValueError(
             "stateless_http and json_response only apply to the 'streamable-http' transport "
             "(stdio is inherently per-process and the deprecated SSE transport requires sessions)."
         )
-    auth_provider = _configure_transport_auth(
-        transport, bearer_token=bearer_token or os.environ.get("KONFAI_MCP_BEARER_TOKEN")
-    )
+    auth_provider = _configure_transport_auth(transport, bearer_token=bearer_token)
     transport_kwargs: dict[str, Any] = {}
     if transport == "stdio":
         if log_level is not None:

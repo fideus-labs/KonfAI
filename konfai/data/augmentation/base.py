@@ -25,12 +25,8 @@ from functools import partial
 import numpy as np
 import torch
 
-try:
-    import SimpleITK as sitk
-except ImportError:
-    sitk = None  # type: ignore[assignment]
 from konfai import konfai_root
-from konfai.data.geometry import AxisRemap
+from konfai.data.geometry import AxisRemap, remap_region, remap_shape
 from konfai.data.transform import LocalityKind, PatchLocality, RegionContext
 from konfai.data.transform.base import _FOREIGN_LOCALITY, _UNDECLARED_LOCALITY
 from konfai.utils.config import _escape_key_component, apply_config, record_given_arguments
@@ -38,14 +34,6 @@ from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import AugmentationError
 from konfai.utils.runtime import NeedDevice, preserved_rng, seed_all
 from konfai.utils.utils import get_module, module_attribute
-
-
-def _require_simpleitk() -> None:
-    """Raise a clear project error when an augmentation requires SimpleITK."""
-    if sitk is None:
-        raise AugmentationError(
-            "SimpleITK is required for this augmentation. Install it with `pip install konfai[itk]`."
-        )
 
 
 def _translate_matrix(t: torch.Tensor) -> torch.Tensor:
@@ -62,7 +50,7 @@ def _scale_matrix(s: torch.Tensor) -> torch.Tensor:
     return matrix
 
 
-def _rotation_3d_matrix(rotation: torch.Tensor, center: torch.Tensor | None = None) -> torch.Tensor:
+def _rotation_3d_matrix(rotation: torch.Tensor) -> torch.Tensor:
     a = torch.tensor(
         [
             [torch.cos(rotation[2]), -torch.sin(rotation[2]), 0],
@@ -84,26 +72,13 @@ def _rotation_3d_matrix(rotation: torch.Tensor, center: torch.Tensor | None = No
             [0, torch.sin(rotation[0]), torch.cos(rotation[0])],
         ]
     )
-    rotation_matrix = torch.cat(
-        (
-            torch.cat((a.mm(b).mm(c), torch.zeros((3, 1))), dim=1),
-            torch.tensor([[0, 0, 0, 1]]),
-        ),
-        dim=0,
-    )
-    if center is not None:
-        translation_before = torch.eye(4)
-        translation_before[:-1, -1] = -center
-        rotation_matrix = translation_before.mm(rotation_matrix)
-    if center is not None:
-        translation_after = torch.eye(4)
-        translation_after[:-1, -1] = center
-        rotation_matrix = rotation_matrix.mm(translation_after)
-    return rotation_matrix
+    matrix = torch.eye(4)
+    matrix[:3, :3] = a.mm(b).mm(c)
+    return matrix
 
 
 def _axis_rotation_matrix(theta: torch.Tensor, axis: torch.Tensor) -> torch.Tensor:
-    """Rodrigues rotation of a colour vector about ``axis`` by ``theta``, as a 4x4 homogeneous matrix.
+    """Rodrigues rotation of a color vector about ``axis`` by ``theta``, as a 4x4 homogeneous matrix.
 
     About the luma axis (1, 1, 1)/sqrt(3) it preserves luma and is the identity at theta = 0. The
     4th (alpha) channel is left untouched.
@@ -119,25 +94,11 @@ def _axis_rotation_matrix(theta: torch.Tensor, axis: torch.Tensor) -> torch.Tens
     return matrix
 
 
-def _rotation_2d_matrix(rotation: torch.Tensor, center: torch.Tensor | None = None) -> torch.Tensor:
-    return torch.cat(
-        (
-            torch.cat(
-                (
-                    torch.tensor(
-                        [
-                            [torch.cos(rotation[0]), -torch.sin(rotation[0])],
-                            [torch.sin(rotation[0]), torch.cos(rotation[0])],
-                        ]
-                    ),
-                    torch.zeros((2, 1)),
-                ),
-                dim=1,
-            ),
-            torch.tensor([[0, 0, 1]]),
-        ),
-        dim=0,
-    )
+def _rotation_2d_matrix(rotation: torch.Tensor) -> torch.Tensor:
+    cos, sin = torch.cos(rotation[0]), torch.sin(rotation[0])
+    matrix = torch.eye(3)
+    matrix[:2, :2] = torch.tensor([[cos, -sin], [sin, cos]])
+    return matrix
 
 
 class Prob:
@@ -164,18 +125,14 @@ class DataAugmentationsList:
         for augmentation, prob in self.data_augmentationsLoader.items():
             module, name = get_module(augmentation, "konfai.data.augmentation")
             # A key is read as a dotted path, and a classpath carries dots of its own.
-            drawn = apply_config(
+            bind = apply_config(
                 f"{konfai_root()}.Dataset.augmentations.{key}.data_augmentations.{_escape_key_component(augmentation)}"
-            )(module_attribute(module, name))()
+            )
+            drawn = bind(module_attribute(module, name))()
             # A foreign class is handed over wrapped, the wrapper reading its own parameters from
             # the subtree the class read its arguments from.
             data_augmentation: DataAugmentation = (
-                drawn
-                if isinstance(drawn, DataAugmentation)
-                else apply_config(
-                    f"{konfai_root()}.Dataset.augmentations.{key}"
-                    f".data_augmentations.{_escape_key_component(augmentation)}"
-                )(partial(Foreign, drawn, augmentation))()
+                drawn if isinstance(drawn, DataAugmentation) else bind(partial(Foreign, drawn, augmentation))()
             )
             # A foreign class brings its own gate (`prob`, `p`), which a second gate would compose with.
             data_augmentation.load(1.0 if isinstance(data_augmentation, Foreign) else prob.prob)
@@ -237,14 +194,11 @@ class DataAugmentation(NeedDevice, ABC):
         shapes: list[list[int]],
         caches_attribute: list[Attribute],
     ) -> list[list[int]]:
-        if index is not None:
-            if index not in self.who_index:
-                self.who_index[index] = torch.where(torch.rand(len(shapes)) < self._prob)[0].tolist()
-            else:
-                return self.shape_index[index]
-        else:
+        if index is None:
             index = 0
-            self.who_index[index] = torch.where(torch.rand(len(shapes)) < self._prob)[0].tolist()
+        elif index in self.who_index:
+            return self.shape_index[index]
+        self.who_index[index] = torch.where(torch.rand(len(shapes)) < self._prob)[0].tolist()
 
         if len(self.who_index[index]) > 0:
             for i, shape in enumerate(
@@ -304,7 +258,8 @@ class DataAugmentation(NeedDevice, ABC):
         return self._stream_shape(index, self._slot(index, a), shape)
 
     def _stream_shape(self, index: int, a: int, shape: list[int]) -> list[int]:
-        return shape
+        remap = self._axis_remap(index, a)
+        return shape if remap is None else remap_shape(shape, remap)
 
     def axis_remap(self, index: int, a: int) -> AxisRemap | None:
         """The index remap copy *a*'s draw is when it reorders the axes (a Permute, a quarter turn), or
@@ -344,6 +299,9 @@ class DataAugmentation(NeedDevice, ABC):
         target_slices: tuple[slice, ...],
         source_spatial_shape: list[int],
     ) -> list[slice]:
+        remap = self._axis_remap(index, a)
+        if remap is not None:
+            return remap_region(target_slices, source_spatial_shape, remap)
         raise AugmentationError(
             f"{type(self).__name__} declared a region patch-locality but does not implement _stream_region_source().",
             "Implement _stream_region_source() or declare a non-region _patch_locality().",
@@ -371,7 +329,7 @@ class DataAugmentation(NeedDevice, ABC):
     ) -> torch.Tensor:
         """Apply the draw of copy *a* to one region, told where it sits (the same contract as
         :meth:`konfai.data.transform.Transform.stream_region`). The default is the draw itself; a
-        draw parameterised by the place overrides ``_stream_region``."""
+        draw parameterized by the place overrides ``_stream_region``."""
         if a not in self.who_index[index]:
             return tensor
         slot = self._slot(index, a)
@@ -427,15 +385,15 @@ class DataAugmentation(NeedDevice, ABC):
         pass
 
 
-#: Voxels hashed at once. The hash holds about a dozen float32 volumes-worth of int64 and float64
-#: temporaries per voxel, so the field is built a slab at a time and only its float32 result is whole.
+#: Pixels hashed at once. The hash holds about a dozen float32 volumes-worth of int64 and float64
+#: temporaries per pixel, so the field is built a slab at a time and only its float32 result is whole.
 _FIELD_SLAB_VOXELS = 1 << 18
 
 
 def _hashed_normal_field(
     seed: int, shape: tuple[int, ...], offsets: tuple[int, ...], full: tuple[int, ...], device: torch.device
 ) -> torch.Tensor:
-    """A standard-normal field over ``shape`` (channel first) whose value at a voxel is a function of
+    """A standard-normal field over ``shape`` (channel first) whose value at a pixel is a function of
     ``(seed, channel, position in the full volume)``, so a region holds its part of the field."""
     channels, spatial = int(shape[0]), tuple(int(extent) for extent in shape[1:])
     positions = [

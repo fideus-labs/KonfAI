@@ -124,7 +124,7 @@ class _TargetGrid(ABC):
 
 
 class _OwnGrid(_TargetGrid):
-    """No change of grid: the map moves what the voxels hold, not where they are."""
+    """No change of grid: the map moves what the pixels hold, not where they are."""
 
     def of(self, source: Grid, name: str) -> Grid:
         del name
@@ -145,7 +145,7 @@ class _DerivedGrid(_TargetGrid):
         tolerance: float = 0.0,
         scale: list[float] | None = None,
     ) -> None:
-        # A value <= 0 is the KEEP-THIS-AXIS sentinel, normalised to 0 here: that axis takes the
+        # A value <= 0 is the KEEP-THIS-AXIS sentinel, normalized to 0 here: that axis takes the
         # source's own density/extent in `of`, so a request rescales only the axes it names.
         self.spacing = None if spacing is None else np.asarray([max(0.0, float(value)) for value in spacing])
         self.shape = None if shape is None else tuple(max(0, int(value)) for value in shape)
@@ -224,18 +224,18 @@ def _counted(product: float, rule: Callable[[float], int]) -> int:
 
 class _RuleGrid(_DerivedGrid):
     """A ``spacing`` or ``scale`` grid placed and counted by a rule of its own (``s`` the case's spacing, ``s'`` the
-    one asked for, ``n`` the case's voxels along an axis):
+    one asked for, ``n`` the case's pixels along an axis):
 
-    - ``faces``: ``round(s / s' * n)`` voxels, the outer faces where the case's are;
-    - ``zoom`` (``scipy.ndimage.zoom`` with its corners aligned): ``round(n * s / s')`` voxels, the first and
-      the last voxel centers where the case's are. The header then records voxel 0 where it was and the spacing
+    - ``faces``: ``round(s / s' * n)`` pixels, the outer faces where the case's are;
+    - ``zoom`` (``scipy.ndimage.zoom`` with its corners aligned): ``round(n * s / s')`` pixels, the first and
+      the last pixel centers where the case's are. The header then records pixel 0 where it was and the spacing
       ``s / (s / s')``, so a grid placed after it counts from that spacing;
-    - ``centers``: ``round((n - 1) s / s' + 1)`` voxels, the spacing ``s'`` exactly, voxel 0's center where it was
-      when the map between the two grids is a scaling to 1e-8 of a voxel; otherwise (a direction off the axes, whose
+    - ``centers``: ``round((n - 1) s / s' + 1)`` pixels, the spacing ``s'`` exactly, pixel 0's center where it was
+      when the map between the two grids is a scaling to 1e-8 of a pixel; otherwise (a direction off the axes, whose
       columns a float32 header leaves a little skewed) index ``n / 2`` of the case on index ``m / 2`` of the grid;
-    - ``ceil`` (lab2im's ``resample_volume``): ``ceil(n s / s')`` voxels, the spacing ``s'`` exactly, the lower
+    - ``ceil`` (lab2im's ``resample_volume``): ``ceil(n s / s')`` pixels, the spacing ``s'`` exactly, the lower
       outer faces where the case's are;
-    - ``floor`` (torch's ``interpolate(scale_factor=s / s')``): ``floor(n s / s')`` voxels, placed as ``ceil``'s.
+    - ``floor`` (torch's ``interpolate(scale_factor=s / s')``): ``floor(n s / s')`` pixels, placed as ``ceil``'s.
 
     ``ceil`` and ``floor`` count ``n s / s'`` as the integer it is within a millionth of itself; a ``scale`` under
     ``floor`` is counted as torch counts it, to the last bit.
@@ -294,9 +294,9 @@ class _RuleGrid(_DerivedGrid):
 
     @staticmethod
     def _centers_origin(source: Grid, size: tuple[int, ...], wanted: np.ndarray) -> np.ndarray:
-        """Voxel 0 of the centers grid. The case's matrix is a rotation times ``U``, the upper triangular factor of its
+        """Pixel 0 of the centers grid. The case's matrix is a rotation times ``U``, the upper triangular factor of its
         Gram matrix, so a case index ``i`` lies at ``U i / s'`` on a grid of that rotation. A corner of the case that
-        is the least along every axis of that grid, to 1e-8, keeps its place; otherwise the two grids are centred,
+        is the least along every axis of that grid, to 1e-8, keeps its place; otherwise the two grids are centered,
         index ``n / 2`` of the case on index ``m / 2`` of the grid, along the case's direction, which the grid keeps
         (that rotation to the skew of its columns, 1e-9 for a float32 header)."""
         matrix = source.direction_xyz @ np.diag(source.spacing_xyz)
@@ -321,7 +321,7 @@ class _RuleGrid(_DerivedGrid):
 
 
 def _own_voxels(tensor: torch.Tensor, target_slices: tuple[slice, ...], region_starts: list[int]) -> torch.Tensor:
-    """What a resample onto the case's own grid reads with no map: the voxels of ``tensor``, held from
+    """What a resample onto the case's own grid reads with no map: the pixels of ``tensor``, held from
     ``region_starts``."""
     held = [slice(t.start - start, t.stop - start) for t, start in zip(target_slices, region_starts, strict=True)]
     return tensor[(slice(None),) * (tensor.dim() - len(held)) + tuple(held)]
@@ -367,7 +367,7 @@ class _VoxelBudgetGrid(_TargetGrid):
 
 class CoarseLabelDilate(Transform):
     """Before a coarsening ``Resample``: a label map (a label dtype) max-pooled by half the coarsening factor on each
-    axis, so that no structure thinner than the coarse spacing is missed by every nearest-neighbour sample (an empty
+    axis, so that no structure thinner than the coarse spacing is missed by every nearest-neighbor sample (an empty
     mask made the registration engines return a zero field). Anything else passes through. No inverse."""
 
     working_multiple = 15.0
@@ -383,9 +383,8 @@ class CoarseLabelDilate(Transform):
         grid, _ = Grid.from_header(list(shape), cache_attribute, f"case '{name}'")
         steps = [float(step) for step in grid.spacing_xyz]
         coarse = coarse_spacing(list(grid.size_zyx), steps, self.max_voxels)
-        if coarse is not None:
-            factors = [goal / step for goal, step in zip(reversed(coarse), reversed(steps), strict=True)]
-            self._radius[name] = [math.ceil(factor / 2 - 1e-6) if factor > 1 else 0 for factor in factors]
+        factors = [goal / step for goal, step in zip(reversed(coarse or steps), reversed(steps), strict=True)]
+        self._radius[name] = [math.ceil(factor / 2 - 1e-6) if factor > 1 else 0 for factor in factors]
         return shape
 
     def _widest(self) -> list[int]:
@@ -569,8 +568,6 @@ def _warp_field_float32(stages: SpatialStages, region: Grid) -> "Any | None":
     stands in only where the field IS the output grid and is the whole map: one order-1 stage, no
     affine beside it. Anything else keeps the composite path.
     """
-    from konfai.data.geometry import DisplacementStage
-
     if len(stages) != 1:
         return None
     stage = stages[0]
@@ -600,8 +597,8 @@ def _warp_field_float32(stages: SpatialStages, region: Grid) -> "Any | None":
 def _itk_picks_as_the_walk() -> bool:
     """Whether this platform's ITK reads a change of grid at the index the walk reads
     (:func:`~konfai.data.sampling.scanline_index`). ITK's arithmetic is its compiler's, which fuses
-    multiply-adds on some platforms and so moves an exact half-voxel tie. Where it does not pick as the
-    walk picks, a whole volume is walked as its regions are, so a route or a budget never changes a voxel.
+    multiply-adds on some platforms and so moves an exact half-pixel tie. Where it does not pick as the
+    walk picks, a whole volume is walked as its regions are, so a route or a budget never changes a pixel.
     Probed once per process on a half-spacing resample of a permuted and of an oblique grid."""
     if sitk is None:
         return False
@@ -717,7 +714,7 @@ class _StoredMap:
     """What the plan keeps of a case's decoded stored transform: its bound, and whether the map IS
     the bound's affine part (every stage affine, folded exactly as the walk folds them).
 
-    The decoded stages are not kept: a cohort of fields would stay resident and be serialised to
+    The decoded stages are not kept: a cohort of fields would stay resident and be serialized to
     every rank. They are decoded again where a region of their case is sampled
     (:meth:`Resample._stored_stages`), and a BSpline's for the plan to price a region by where it
     sends that region (:meth:`Resample._region_reach`).
@@ -757,19 +754,13 @@ def _stages_bytes(stages: SpatialStages) -> int:
     return sum(stage.values.nbytes for stage in stages if isinstance(stage, DisplacementStage))
 
 
-#: How many times over a region's field window is materialised at once while the region is sampled.
+#: How many times over a region's field window is materialized at once while the region is sampled.
 #: Handing the field to ITK costs three: the values the read cached, the rank component images
 #: encode_transform_stages builds from them, and the vector image sitk.Compose builds beside those
 #: (konfai/utils/ITK.py, all live at the DisplacementFieldTransform call). Priced rather than probed: a run cut in its FIRST region has nothing
 #: measured yet. Charged on every route, though only the host one goes through ITK: over-charging
 #: costs a shorter region, under-charging costs the run.
 _FIELD_WINDOW_COPIES = 3.0
-
-#: What one element of a decoded field weighs under the bit-exact walk: read as float64 whatever
-#: the store holds (:meth:`_DisplacementSource.read`), against the plan's count at
-#: :data:`~konfai.data.patching.budget.CASE_ELEMENT_BYTES`. Under ``precision: fast`` the field is
-#: held in float32 and weighs half (:meth:`Resample._field_element_bytes`).
-_FIELD_ELEMENT_BYTES = 8
 
 
 class _DisplacementSource:
@@ -860,7 +851,7 @@ class _DisplacementSource:
         )
 
     def infos(self, name: str) -> tuple[list[int], Attribute]:
-        """The field entry's shape and header, without reading a voxel of it."""
+        """The field entry's shape and header, without reading a pixel of it."""
         return self._root_for(name).get_infos(self.group_for(name), name)
 
     def probe(self, name: str) -> None:
@@ -908,7 +899,7 @@ class _DisplacementSource:
 
 
 def _reached(region: Grid, stages: SpatialStages) -> WorldBox:
-    """Where ``stages`` send ``region``'s voxels: walked along its faces once a displacement is among
+    """Where ``stages`` send ``region``'s pixels: walked along its faces once a displacement is among
     them (:func:`~konfai.data.sampling.walked_box`), exact through an affine alone."""
     if any(isinstance(stage, DisplacementStage) for stage in stages):
         return walked_box(region, stages)
@@ -920,7 +911,7 @@ class Resample(TransformInverse):
 
     **Which grid to write on**: at most one of:
 
-    - nothing (the default): the case's own grid. The map moves the anatomy; the voxels stay put.
+    - nothing (the default): the case's own grid. The map moves the anatomy; the pixels stay put.
     - ``spacing``: the same field of view at another density, in physical order ``(x, y, z)``. A
       component left at ``0`` keeps its axis.
     - ``shape``: the same field of view at a given count, in array order ``(Z, Y, X)``. A component
@@ -932,7 +923,7 @@ class Resample(TransformInverse):
 
     **What map to write it through**: any of, composed in this order:
 
-    - ``field``: a displacement field, read in world units at each TARGET voxel, on its own grid and
+    - ``field``: a displacement field, read in world units at each TARGET pixel, on its own grid and
       spacing: a field solved at 120 um moves a volume stored at 30 um without being upsampled.
     - ``transforms``: transforms stored beside the cases (rigid, affine, BSpline, dense field, or a
       composite of them) mapping GROUP to whether to invert it. The LAST declared is applied first,
@@ -941,36 +932,36 @@ class Resample(TransformInverse):
     Left out, the map is the identity and this is a change of grid and nothing else.
 
     ONE INTERPOLATION, ALWAYS. A grid change and a warp asked for together are composed into a single
-    coordinate per target voxel and the source is read once, at the displaced point.
+    coordinate per target pixel and the source is read once, at the displaced point.
 
     ``interpolation`` is ``nearest``, ``linear`` (the default; a label dtype, ``uint8``, ``int64`` or
     ``bool``, defaults to ``nearest``) or ``cubic``: Keys' cubic convolution (Catmull-Rom, a = -1/2),
-    interpolating and patch-local (four taps per axis, one extra voxel of streamed halo). It is NOT a
+    interpolating and patch-local (four taps per axis, one extra pixel of streamed halo). It is NOT a
     prefiltered B-spline: ``bspline`` is, scipy's ``order=3`` (``mode='nearest'``), for a change of grid alone.
     Its prefilter recurses along whole lines but forgets where it started as ``0.268^n``, so a region reads
-    ``konfai.data.spline.HALO`` voxels past its taps, and a value differs from the whole volume's by at most 16
+    ``konfai.data.spline.HALO`` pixels past its taps, and a value differs from the whole volume's by at most 16
     float64 ulps of the volume's largest magnitude or one float32 ulp of itself (a NaN past the window it does not
     see); clipped to its input's range (the faces grid), it needs that range per channel, which the plan measures
     before the regions are read.
     ``inverse_interpolation`` is the one the inverse reads with when it is not the forward's (an image
     resampled by B-spline whose logits are carried back linearly).
-    ``nearest_even`` is a nearest neighbour whose exact half-voxel ties go to the even voxel, as
+    ``nearest_even`` is a nearest neighbor whose exact half-pixel ties go to the even pixel, as
     torch's ``grid_sample`` picks; ``nearest`` takes ITK's, up.
 
     ``grid`` places a ``spacing`` grid by a rule (:class:`_RuleGrid`): ``konfai`` (the default, ``align``
-    decides), ``faces`` (``round(s / s' * n)`` voxels, extents aligned; ``linear`` and ``bspline`` are
+    decides), ``faces`` (``round(s / s' * n)`` pixels, extents aligned; ``linear`` and ``bspline`` are
     scikit-image's ``resize`` orders 1 and 3, clipped to the input's range, and an axis whose spacing is over
-    three times the finest is resampled apart, by nearest neighbour), ``zoom`` (``scipy.ndimage.zoom`` with
-    its corners aligned, the header's spacing ``s / (s / s')``), ``centers`` (voxel 0
-    kept, ``round((n - 1) s / s' + 1)`` voxels) or ``ceil`` (lab2im's ``resample_volume``: ``ceil(n s / s')``
-    voxels of ``s'`` exactly, the lower outer faces aligned; with ``fill: edge``, its clamped samples) or ``floor``
-    (``floor(n s / s')`` voxels, placed as ``ceil``'s: torch's ``interpolate(scale_factor=s / s')``, with
+    three times the finest is resampled apart, by nearest neighbor), ``zoom`` (``scipy.ndimage.zoom`` with
+    its corners aligned, the header's spacing ``s / (s / s')``), ``centers`` (pixel 0
+    kept, ``round((n - 1) s / s' + 1)`` pixels) or ``ceil`` (lab2im's ``resample_volume``: ``ceil(n s / s')``
+    pixels of ``s'`` exactly, the lower outer faces aligned; with ``fill: edge``, its clamped samples) or ``floor``
+    (``floor(n s / s')`` pixels, placed as ``ceil``'s: torch's ``interpolate(scale_factor=s / s')``, with
     ``fill: edge``). ``scale`` names the density as ``spacing`` does, by how many times the case's it is on each
     axis, in array order as a ``shape``: on grid ``konfai``, torch's ``interpolate(size=floor(n * scale))``.
     ``tolerance`` keeps the grid of a case whose spacing is that close to the one asked for on every axis: it is
     neither resampled nor filtered (``mri_synthseg``'s 0.05 mm).
 
-    IT STREAMS, and what a region reads is known before a voxel of the SOURCE is touched. A rigid or
+    IT STREAMS, and what a region reads is known before a pixel of the SOURCE is touched. A rigid or
     affine map is an exact affine. A BSpline and a dense field are values on a grid read through a
     non-negative kernel that sums to one, so the sup-norm of those values bounds the displacement at
     every point. A field on disk is read region by region, and the sup of the values just read bounds
@@ -978,7 +969,7 @@ class Resample(TransformInverse):
     the reads as if the field were zero, and says so.
 
     ``align`` decides where a ``spacing`` or a ``shape`` grid SITS: ``extent`` keeps the field of
-    view (the outer faces coincide), ``origin`` keeps voxel zero's centre where it is. A
+    view (the outer faces coincide), ``origin`` keeps pixel zero's center where it is. A
     ``reference`` states its own placement and ignores this.
 
     WHAT IT REFUSES, rather than resample from a window it cannot size or in a space it does not have:
@@ -997,7 +988,7 @@ class Resample(TransformInverse):
     field group) declares ``WHOLE_VOLUME`` with its reason and the run proceeds assembled. One that
     no route can serve refuses as the plan is built, before a byte is written. A case reaching only
     PART of the target grid is legal and common (the rest takes ``fill``), and the plan prints how
-    much of the grid it covers. ``fill: edge`` gives it the volume's edge voxel instead, each sample clamped to
+    much of the grid it covers. ``fill: edge`` gives it the volume's edge pixel instead, each sample clamped to
     the volume.
 
     ``antialias`` filters a downsampling as a library does (:mod:`~konfai.data.transform.antialias`):
@@ -1006,7 +997,7 @@ class Resample(TransformInverse):
     ``resize(anti_aliasing=True)``, a Gaussian run before the resample, whose width follows the scale: a region reads that
     much further (a B-spline's, the whole volume), and which reads past the volume what ``antialias_border`` says
     (``mirror`` as scikit-image, ``reflect``, ``nearest`` or ``constant``: zeros). ``antialias_sigma`` sets its width
-    as lab2im does, that many voxels of the grid written along each axis the resample does not refine (0.25), in
+    as lab2im does, that many pixels of the grid written along each axis the resample does not refine (0.25), in
     place of scikit-image's. The inverse, an enlargement, is not filtered, and reads outside the grid
     ``inverse_fill`` when it is not ``fill``.
     """
@@ -1165,7 +1156,7 @@ class Resample(TransformInverse):
 
     @property
     def coarsening(self) -> int | None:
-        """The voxel budget of a ``coarsened`` resample, None for any other."""
+        """The pixel budget of a ``coarsened`` resample, None for any other."""
         return self._target.max_voxels if isinstance(self._target, _VoxelBudgetGrid) else None
 
     def __getstate__(self) -> dict:
@@ -1306,9 +1297,9 @@ class Resample(TransformInverse):
 
     def slab_height_sensitive(self, name: str) -> bool:
         """Whether this case's streamed values can depend on the slab height: only a map that does
-        not factorise (a rotation, a displacement field) interpolates through per-voxel coordinates
+        not factorize (a rotation, a displacement field) interpolates through per-pixel coordinates
         whose float rounding differs with where the region starts, and a change of grid with no map
-        factorises or is walked as ITK walks the whole grid (``scanline_map``). True when the headers
+        factorizes or is walked as ITK walks the whole grid (``scanline_map``). True when the headers
         cannot settle it."""
         try:
             source, target = self._grids_of(name)
@@ -1378,7 +1369,9 @@ class Resample(TransformInverse):
             stacked, members = stacked_groups(self, cast("dict[str, bool]", self.transforms), name)
             with as_member(self, stacked, 0) if members else nullcontext():
                 priced = self._decode_stored(name, headers_only=True)
-                has_field = self._stored_has_field(name)
+                # Whether any member of the stored map is a dense field: asked rather than counted, one entry
+                # decoding to several stages.
+                has_field = bool(self._stored_field_headers(name))
             # A BSpline decodes to an order-3 stage on its coefficients; a dense field read as a
             # transform to an order-1 one, whose windows are measured from its values at run time.
             displacements = [stage for stage in priced if isinstance(stage, DisplacementStage)]
@@ -1409,14 +1402,6 @@ class Resample(TransformInverse):
             return self._pricing_bound(name).map_box(region.world_box())
         stages = self._keep_priced(name, self._priced.get(name) or self._decode_stored(name, headers_only=True))
         return region_reach(region, stages)
-
-    def _stored_has_field(self, name: str) -> bool:
-        """Whether any member of this case's stored map is a dense field, from headers alone.
-
-        Asked rather than counted: one entry can decode to several stages, so a stage count says
-        nothing about how many members there were.
-        """
-        return bool(self._stored_field_headers(name))
 
     def _stored_field_headers(self, name: str) -> list[tuple[list[int], Attribute]]:
         """The shape and header of every dense-field member of this case's stored map."""
@@ -1518,7 +1503,7 @@ class Resample(TransformInverse):
         return tuple(stages)
 
     def _pricing_bound(self, name: str) -> TransformBound:
-        """The map's bound as the PLAN prices it: headers and declarations, never a voxel.
+        """The map's bound as the PLAN prices it: headers and declarations, never a pixel.
 
         A field prices as zero displacement, declared or stored: nothing bounds one from headers.
         The run never trusts this window, since a field's regions are sized from the values it reads
@@ -1656,7 +1641,7 @@ class Resample(TransformInverse):
 
     def _sigmas(self, name: str) -> list[float]:
         """The Gaussian run before the resample, per axis: scikit-image's, of the two extents; with
-        ``antialias_sigma``, that many voxels of the grid written along each axis it does not refine (lab2im's), and
+        ``antialias_sigma``, that many pixels of the grid written along each axis it does not refine (lab2im's), and
         none for a case that keeps its grid."""
         source, target = self._grids_of(name)
         if not self.antialias_sigma:
@@ -1692,7 +1677,7 @@ class Resample(TransformInverse):
         """The sampling grid, plus the field windows this case's region holds beside it.
 
         A region's field window is its own world box on the FIELD's grid, no halo whatever the
-        displacement, so its size relative to the region is a ratio of voxel densities and both are
+        displacement, so its size relative to the region is a ratio of pixel densities and both are
         in the headers. A field solved on the case's own grid costs three volumes-worth beside the
         three the sampling grid costs; one solved four times coarser per axis costs a sixteenth of
         that. A dense field stored under ``transforms`` is read on its region's box and handed to ITK
@@ -1700,7 +1685,7 @@ class Resample(TransformInverse):
         are not both known answers the class's figure.
         """
         base = float(self.working_multiple)
-        # NOT the general walk. A map that does not factorise is walked coordinate by coordinate in
+        # NOT the general walk. A map that does not factorize is walked coordinate by coordinate in
         # float64 and holds 21.4 to 21.6 volumes-worth where a separable one holds 0.19 to 2.85, but
         # that walk slabs ITSELF against the declared budget (konfai.data.sampling), so it is bounded
         # whatever the region is.
@@ -1712,7 +1697,7 @@ class Resample(TransformInverse):
             if self.transforms is not None:
                 fields.extend(self._stored_field_headers(name))
             target_voxel = float(np.prod(np.abs(np.asarray(target.spacing_xyz, dtype=np.float64))))
-            # Components times the field's voxels per target voxel, per field.
+            # Components times the field's pixels per target pixel, per field.
             windows = []
             for shape, attribute in fields:
                 field = Grid.of([int(extent) for extent in shape[1:]], attribute, f"the field for case '{name}'")
@@ -1853,14 +1838,11 @@ class Resample(TransformInverse):
         sub_tensor: torch.Tensor,
         target_slices: tuple[slice, ...],
         region_starts: list[int],
-        budget_bytes: float | None = None,
     ) -> torch.Tensor:
         # 'fast' walks the coordinates in float32 for the whole sample: an opt-in the stage's
         # declaration made for its own data. The default context is the bit-exact float64 walk.
-        if self.precision == "fast":
-            with coordinate_precision(torch.float32):
-                return self._sample_in_context(name, sub_tensor, target_slices, region_starts, budget_bytes)
-        return self._sample_in_context(name, sub_tensor, target_slices, region_starts, budget_bytes)
+        with coordinate_precision(torch.float32) if self.precision == "fast" else nullcontext():
+            return self._sample_in_context(name, sub_tensor, target_slices, region_starts)
 
     def _sample_in_context(
         self,
@@ -1868,9 +1850,7 @@ class Resample(TransformInverse):
         sub_tensor: torch.Tensor,
         target_slices: tuple[slice, ...],
         region_starts: list[int],
-        budget_bytes: float | None = None,
     ) -> torch.Tensor:
-        """One region's resample; ``budget_bytes`` bounds the walk's slabs (the machine's when None)."""
         source, target = self._grids_of(name)
         region = target.sub_grid(target_slices)
         stages = self._stages(name, region)
@@ -1881,9 +1861,10 @@ class Resample(TransformInverse):
             # scipy's sum to the bit, on float64: its rounding is what a cast to integers then truncates.
             array = _host_array(sub_tensor)
             read = [zoom_region(c, region_starts, shape, target.size_zyx, target_slices) for c in array]
-            out = np.stack(read).astype(array.dtype, copy=False)
-            return torch.from_numpy(np.ascontiguousarray(out)).to(device=sub_tensor.device, dtype=sub_tensor.dtype)
-        # A map that factorises is read one axis at a time, without a coordinate per voxel, and it is
+            out = read[0][None] if len(read) == 1 else np.stack(read)  # a stack copies the region
+            out = out.astype(array.dtype, copy=False)
+            return torch.from_numpy(out).to(device=sub_tensor.device, dtype=sub_tensor.dtype)
+        # A map that factorizes is read one axis at a time, without a coordinate per pixel, and it is
         # most maps: any target that keeps its source's direction. The general form is what a rotation
         # or a displacement needs.
         axes = separable_source_index(target, source, stages, sub_tensor.device, target_slices)
@@ -1891,15 +1872,15 @@ class Resample(TransformInverse):
             order = blend_order(target, source)
             return gather_separable(sub_tensor, axes, region_starts, shape, mode, self.fill_value, order)
         # On the HOST, ITK's own resampler is the fastest one there is: sitk.Resample over the same
-        # region, through the same stages, is 12x the torch walk per voxel (27 vs 326 ns, 12
+        # region, through the same stages, is 12x the torch walk per pixel (27 vs 326 ns, 12
         # threads); the walk is written for the GPU, where it is 40x faster again. Same rule, same
         # window, same fill, same working dtype, so the two agree to the ulp of the blend. On an
         # INTEGER payload that ulp can straddle a truncation boundary and become one whole unit
-        # (2 voxels in 7560 through a rotation, pinned in test_sampling.py); a nearest pick copies
-        # voxels and has no such seam. On the host the exact answer is also the cheapest.
+        # (2 pixels in 7560 through a rotation, pinned in test_sampling.py); a nearest pick copies
+        # pixels and has no such seam. On the host the exact answer is also the cheapest.
         #
         # A REGION is read by the filter through its own origin and scanline, not the whole grid's,
-        # which moves exact half-voxel ties. With no map between the grids, a region is walked on
+        # which moves exact half-pixel ties. With no map between the grids, a region is walked on
         # the whole grid's terms instead, as ITK reads the whole grid (scanline_map).
         # Cubic is Keys' kernel, which ITK does not have: it keeps its own walk.
         as_itk = mode not in ("cubic", "nearest_even") and scanline_map(target, source, stages)
@@ -1916,10 +1897,8 @@ class Resample(TransformInverse):
             # On the host this walk stands in for ITK's filter, so it keeps ITK's float64 whatever
             # the precision: 'fast' is a trade the device walk makes.
             with coordinate_precision(torch.float64):
-                return self._walk(
-                    sub_tensor, target, source, stages, target_slices, region_starts, mode, True, budget_bytes
-                )
-        return self._walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, as_itk, budget_bytes)
+                return self._walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, True)
+        return self._walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, as_itk)
 
     def _walk(
         self,
@@ -1931,7 +1910,6 @@ class Resample(TransformInverse):
         region_starts: list[int],
         mode: str,
         as_itk: bool,
-        budget_bytes: float | None,
         fill: float | str | None = None,
     ) -> torch.Tensor:
         """One region through the torch walk: the device's route, and the host's where ITK's filter
@@ -1945,7 +1923,7 @@ class Resample(TransformInverse):
         # budget and changes no value: the row indices stay global to the region and the gather's
         # window and starts are the region's own.
         rows_total = int(region.size_zyx[0])
-        rows = walk_rows(region, stages, sub_tensor.device, budget_bytes)
+        rows = walk_rows(region, stages, sub_tensor.device)
 
         def walk(start: int, stop: int) -> torch.Tensor:
             if not as_itk:
@@ -2114,7 +2092,7 @@ class Resample(TransformInverse):
 
     @property
     def _tap_margin(self) -> int:
-        """Cubic reads four taps per axis (floor-1 .. floor+2): one more voxel of window each way."""
+        """Cubic reads four taps per axis (floor-1 .. floor+2): one more pixel of window each way."""
         return 2 if {"cubic", "bspline"} & {self.interpolation, self.inverse_interpolation} else 1
 
     def write_stream_cache_attribute(
@@ -2423,9 +2401,7 @@ class Resample(TransformInverse):
         # the budget.
         own_walk = mode in ("cubic", "nearest_even")
         as_itk = not own_walk and tensor.device.type == "cpu" and scanline_map(target, source, ())
-        return self._walk(
-            tensor, target, source, (), target_slices, region_starts, mode, as_itk, None, self.inverse_fill
-        )
+        return self._walk(tensor, target, source, (), target_slices, region_starts, mode, as_itk, self.inverse_fill)
 
     @property
     def _target_is_own(self) -> bool:
@@ -2509,7 +2485,7 @@ class Displace(TransformPoints):
 class TransformToField(Transform):
     """A case's transform as a displacement field: a stored field as it is; any other transform (an affine, a
     B-spline, their composite), which has no grid of its own, sampled on the grid of ``reference_group`` (the fixed
-    image), ``T(x) - x`` at each voxel centre, in world units, marked a field. The measures of a field (its Jacobian,
+    image), ``T(x) - x`` at each pixel center, in world units, marked a field. The measures of a field (its Jacobian,
     its bending energy, its displacement lengths) then read a native transform as they read a field.
 
     Applied to the transform's own group, named ``group`` (``Volume_0``): what it reads there is the transform's
@@ -2522,7 +2498,7 @@ class TransformToField(Transform):
         self.reference_group = reference_group
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
-        """A stored field its header marks one passes as it is, voxel by voxel. Anything else is sampled whole: a
+        """A stored field its header marks one passes as it is, pixel by pixel. Anything else is sampled whole: a
         transform with no grid of its own, and an image the header alone cannot tell from a field."""
         if DISPLACEMENT_FIELD_ATTRIBUTE in cache_attribute:
             return PatchLocality(LocalityKind.POINTWISE)
@@ -2583,9 +2559,9 @@ class TransformToField(Transform):
 
 
 class WorldCoordinates(Transform):
-    """Replace a case by the world coordinates of its voxel centres: one channel per axis (x, y, z), in the unit of
+    """Replace a case by the world coordinates of its pixel centers: one channel per axis (x, y, z), in the unit of
     its spacing, from its ``Origin``, ``Spacing`` and ``Direction``. A ``Resample`` through a map then reads, at each
-    voxel, where the map sends it: through a registration and the one registered back, the distance to the case's
+    pixel, where the map sends it: through a registration and the one registered back, the distance to the case's
     own coordinates (``PointDistance``) is the round trip's error, its inverse consistency.
     """
 

@@ -143,6 +143,18 @@ def test_the_page_cache_is_not_held_memory(monkeypatch: pytest.MonkeyPatch, tmp_
     assert budget.available_memory_bytes() == (40_000_000_000, "cgroup limit")
 
 
+def test_a_kernel_that_does_not_count_its_own_memory_still_says_what_is_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Linux before 5.18 writes no ``kernel`` line in memory.stat."""
+    leaf = _fake_cgroup(monkeypatch, tmp_path, "/docker/abc")
+    (leaf / "memory.max").write_text("50000000000\n")
+    (leaf / "memory.stat").write_text("anon 9000000000\nfile 39000000000\nshmem 0\n")
+    _fake_host_available(monkeypatch, 512 * 2**30)
+
+    assert budget.available_memory_bytes() == (41_000_000_000, "cgroup limit")
+
+
 def test_cgroup_v1_holds_rss_not_the_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     leaf = _fake_cgroup(monkeypatch, tmp_path, "/docker/abc", v1=True)
     (leaf / "memory.limit_in_bytes").write_text("8000000000\n")
@@ -251,7 +263,7 @@ def _make_train(memory_budget: str | float | None) -> DataTrain:
 
 
 def test_estimate_matches_known_fixture() -> None:
-    assert _make_train(None)._estimate_cached_bytes() == _DATASET_BYTES
+    assert _make_train(None)._estimate_bytes()[1] == _DATASET_BYTES
 
 
 def test_estimate_counts_one_copy_per_augmentation_draw() -> None:
@@ -280,7 +292,7 @@ def test_estimate_counts_one_copy_per_augmentation_draw() -> None:
     data._validation_names = []
 
     # 1 base copy + 4 draws.
-    assert data._estimate_cached_bytes() == 5 * _DATASET_BYTES
+    assert data._estimate_bytes()[1] == 5 * _DATASET_BYTES
 
 
 def test_budget_larger_than_dataset_caches() -> None:
@@ -946,4 +958,4 @@ def test_the_estimate_counts_the_shape_the_chain_lands_on() -> None:
         data._validation_managers = {}
         data.case_names = list(_CASES)
         data._validation_names = []
-        assert data._estimate_cached_bytes() == len(_CASES) * expected * CASE_ELEMENT_BYTES
+        assert data._estimate_bytes()[1] == len(_CASES) * expected * CASE_ELEMENT_BYTES

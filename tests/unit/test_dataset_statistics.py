@@ -394,6 +394,28 @@ def test_the_scan_answers_the_same_whatever_the_budget_read_it_in(
             np.testing.assert_array_equal(got[key], reference[key], err_msg=f"{key} at {budget} B")
 
 
+@pytest.mark.parametrize(("budget_rows", "step"), [(460, 128), (400, 64), (230, 32)])
+def test_a_budget_under_a_stored_block_decodes_it_by_its_largest_fraction_that_fits(
+    tmp_path: Path, image_attributes, monkeypatch: pytest.MonkeyPatch, budgeted_scan: None, budget_rows: int, step: int
+) -> None:
+    """Two chunks of 128 rows: a scan by whole chunks holds 384 rows, by halves 256, by quarters 192, each beside the
+    decoded chunks the store keeps (0.15 of the budget). At 230 rows, steps of 2, the scan's own height, decoded each
+    chunk 64 times; at 400, whole chunks left no room for the ones kept, and the run ended on a MemoryError."""
+    pytest.importorskip("zarr")
+    monkeypatch.setattr(statistics_module, "_STATISTICS_CHUNK_ELEMENTS", 3 * 16 * 16)
+    dataset = Dataset(tmp_path / "store", "omezarr")
+    volume = _volume((1, 256, 16, 16))
+    dataset.write("CT", "P0", volume, image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+    assert dataset.read_granularity("CT", "P0") == (1, 128, 16, 16)
+    set_per_rank_budget(budget_rows * 16 * 16 * volume.itemsize)
+    blocks = _scan_blocks(dataset, monkeypatch)
+
+    got = dataset.read_data_statistics("CT", "P0")
+
+    assert [shape[1] for shape in blocks if shape[2:] == (16, 16)] == [step] * (256 // step)
+    _assert_close_to_numpy(got, volume)
+
+
 def test_a_store_s_grain_keeps_the_scan_on_the_pieces_of_the_volume_in_hand(
     tmp_path: Path, image_attributes, monkeypatch: pytest.MonkeyPatch
 ) -> None:

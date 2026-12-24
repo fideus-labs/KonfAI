@@ -23,7 +23,8 @@ from typing import cast
 
 import pytest
 import torch
-from konfai.models.python.classification.convNeXt import ConvNeXt, LayerScaler
+import torch.nn.functional as F
+from konfai.models.python.classification.convNeXt import ConvNeXt, LayerNorm, LayerScaler
 from konfai.models.python.classification.resnet import ResNet
 from konfai.models.python.features.mind import MIND
 from konfai.models.python.generation import cStyleGan, diffusionGan, gan
@@ -283,6 +284,10 @@ DOCUMENTED_MODEL_SPECS: dict = {
         ),
         [(1, 1, 32, 32), (1, 1, 32, 32)],
     ),
+    "GeneratorV3": (
+        lambda: diffusionGan.GeneratorV3(dim=2, channels=_SMALL),
+        [(1, 1, 32, 32)],
+    ),
     "DiffusionCycleGan": (
         lambda: diffusionGan.DiffusionCycleGan(
             diffusionGan.CycleGanGeneratorV3(dim=2, channels=_SMALL),
@@ -356,6 +361,40 @@ def test_documented_model_takes_a_training_step(model_name: str) -> None:
     torch.stack([output.float().mean() for output in outputs]).sum().backward()
 
     assert all(p.grad is not None and bool(torch.isfinite(p.grad).all()) for p in parameters)
+
+
+@pytest.mark.parametrize("dim", [1, 2, 3])
+@pytest.mark.parametrize("transposed", [False, True])
+def test_a_modulated_convolution_equals_one_convolution_per_sample(dim: int, transposed: bool) -> None:
+    """The batch goes through one grouped convolution: each sample must get the kernel its own style scales
+    along the input channels, brought to unit norm."""
+    torch.manual_seed(0)
+    layer = getattr(torch.nn, f"Conv{'Transpose' if transposed else ''}{dim}d")(3, 4, 3, stride=2, padding=1)
+    modulated = cStyleGan.ModulatedConv(5, layer)
+    inner = modulated.convs[0]
+    tensor, styles = torch.randn(2, 3, *[9] * dim), torch.randn(2, 5)
+
+    convolve = getattr(F, f"conv{'_transpose' if transposed else ''}{dim}d")
+    expected = []
+    for sample, style in zip(tensor, inner.affine(styles), strict=True):
+        channel_axis = (-1, 1) if transposed else (1, -1)
+        kernel = inner.weight * (style.view(*channel_axis, *[1] * dim) + 1)
+        kernel = kernel / (kernel.pow(2).sum(dim=tuple(range(1, kernel.ndim)), keepdim=True) + 1e-8).sqrt()
+        expected.append(convolve(sample[None], kernel, stride=2, padding=1))
+
+    torch.testing.assert_close(modulated(tensor, styles), torch.cat(expected))
+
+
+@pytest.mark.parametrize("dim", [1, 2, 3])
+def test_the_channels_first_layer_norm_equals_torch_over_the_channel_axis(dim: int) -> None:
+    torch.manual_seed(0)
+    layer = LayerNorm(4, data_format="channels_first")
+    layer.weight.data.normal_()
+    layer.bias.data.normal_()
+    tensor = torch.randn(2, 4, *[5] * dim)
+
+    expected = F.layer_norm(tensor.movedim(1, -1), (4,), layer.weight, layer.bias, layer.eps).movedim(-1, 1)
+    torch.testing.assert_close(layer(tensor), expected)
 
 
 def test_gan_default_builds_fresh_unshared_subnetworks() -> None:

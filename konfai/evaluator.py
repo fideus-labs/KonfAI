@@ -18,7 +18,6 @@
 """Evaluation workflow classes and helpers for KonfAI."""
 
 import json
-import math
 import os
 import warnings
 from collections.abc import Iterable
@@ -51,7 +50,7 @@ from konfai.utils.runtime import (
     run_distributed_app,
     synchronize_data,
 )
-from konfai.utils.utils import split_path_spec
+from konfai.utils.utils import get_statistic, split_path_spec
 
 # SimpleITK reads the default origin and direction back from these: they store none to compare.
 _NO_GEOMETRY_FORMATS = frozenset({"png", "jpg", "jpeg", "bmp", "tif", "tiff"})
@@ -122,15 +121,22 @@ class Statistics:
     def __init__(self, filename: Path) -> None:
         self.measures: dict[str, dict[str, float]] = {}
         self.filename = filename
-        # Per-metric optimisation direction ("max"/"min"), from each criterion's `maximize` property.
+        # Per-metric optimization direction ("max"/"min"), from each criterion's `maximize` property.
         self.directions: dict[str, str] = {}
         self._incremental_path: Path | None = None
         #: The cases of the split that could not be read, and why: listed beside the aggregate.
         self.set_aside: dict[str, str] = {}
 
     def open_incremental(self, path: Path) -> None:
-        """Append every case recorded from now on to ``path``, one JSON object per line, as it completes."""
+        """Append every case recorded from now on to ``path``, one JSON object per line, as it completes. A run
+        stopped mid-line left a tail without its end: it is closed first, so the next row starts a line of its own
+        rather than joining the cut one, which would drop both."""
         self._incremental_path = path
+        if path.is_file() and path.stat().st_size:
+            with open(path, "rb+") as file:
+                file.seek(-1, os.SEEK_END)
+                if file.read(1) != b"\n":
+                    file.write(b"\n")
 
     def add(self, values: dict[str, float], name_dataset: str) -> None:
         """Add the metric values of one dataset case.
@@ -139,10 +145,8 @@ class Statistics:
             values (dict): Metric names to values.
             name_dataset (str): Case identifier.
         """
-        for name, value in values.items():
-            if name_dataset not in self.measures:
-                self.measures[name_dataset] = {}
-            self.measures[name_dataset][name] = value
+        if values:
+            self.measures.setdefault(name_dataset, {}).update(values)
         if self._incremental_path is not None and values:
             recorded = {name: float(value) if np.isfinite(value) else None for name, value in values.items()}
             with open(self._incremental_path, "a") as file:
@@ -174,30 +178,8 @@ class Statistics:
 
     @staticmethod
     def get_statistic(values: list[float], direction: str | None = None) -> dict[str, float]:
-        """Max, min, std, quartiles, mean and count of the non-NaN ``values``: all NaN when there is none. With the
-        metric's ``direction`` (``max``: higher is better), ``worst30`` too: the mean of its worst 30 % of values
-        (at least one), the robustness Learn2Reg reports as DSC30 and TRE30: a method that fails some cases shows
-        there and not in the mean."""
-        array = np.asarray(values, dtype=float)
-        count = int(np.count_nonzero(~np.isnan(array)))
-        keys = ("max", "min", "std", "25pc", "50pc", "75pc", "mean", *(("worst30",) if direction else ()))
-        if count == 0:
-            return dict.fromkeys(keys, np.nan) | {"count": 0.0}
-        statistics = {
-            "max": float(np.nanmax(array)),
-            "min": float(np.nanmin(array)),
-            "std": float(np.nanstd(array)),
-            "25pc": float(np.nanpercentile(array, 25)),
-            "50pc": float(np.nanpercentile(array, 50)),
-            "75pc": float(np.nanpercentile(array, 75)),
-            "mean": float(np.nanmean(array)),
-            "count": float(count),
-        }
-        if direction:
-            ordered = np.sort(array[~np.isnan(array)])
-            worst = ordered[: math.ceil(0.3 * count)] if direction == "max" else ordered[-math.ceil(0.3 * count) :]
-            statistics["worst30"] = float(worst.mean())
-        return statistics
+        """A metric's aggregate over the cases (:func:`konfai.utils.utils.get_statistic`)."""
+        return get_statistic(values, direction)
 
     @staticmethod
     def _to_serializable(obj: Any) -> Any:
@@ -227,33 +209,25 @@ class Statistics:
         measures = {}
         for output in outputs:
             measures.update(output)
-        # "case"/"aggregates" are nested dicts, "directions" maps metric name -> "max"/"min".
-        result: dict[str, Any] = {}
-        result["case"] = {}
-        for name, v in measures.items():
-            for metric_name, value in v.items():
-                if metric_name not in result["case"]:
-                    result["case"][metric_name] = {}
-                result["case"][metric_name][name] = value
-
-        result["aggregates"] = {}
-        tmp: dict[str, list[float]] = {}
-        for _, v in measures.items():
-            for metric_name, _ in v.items():
-                if metric_name not in tmp:
-                    tmp[metric_name] = []
-                tmp[metric_name].append(v[metric_name])
-        for metric_name, values in tmp.items():
-            result["aggregates"][metric_name] = Statistics.get_statistic(values, self.directions.get(metric_name))
-
-        directions = {name: self.directions[name] for name in result["aggregates"] if name in self.directions}
+        case: dict[str, dict[str, float]] = {}
+        for name, values in measures.items():
+            for metric_name, value in values.items():
+                case.setdefault(metric_name, {})[name] = value
+        # The summary first: a reader that stops early (an agent's bounded read, a head) still gets it.
+        result: dict[str, Any] = {
+            "aggregates": {
+                metric_name: Statistics.get_statistic(list(values.values()), self.directions.get(metric_name))
+                for metric_name, values in case.items()
+            },
+            "case": case,
+        }
+        # "directions" maps metric name -> "max"/"min".
+        directions = {name: self.directions[name] for name in case if name in self.directions}
         if directions:
             result["directions"] = directions
         if self.set_aside:
             result["set_aside"] = dict(sorted(self.set_aside.items()))
 
-        # The summary first: a reader that stops early (an agent's bounded read, a head) still gets it.
-        result = {"aggregates": result.pop("aggregates"), **result}
         # Staged, then renamed: a report on disk marks its split complete, so it is never left partial.
         staging = self.filename.with_name(f"{self.filename.name}.{os.getpid()}.tmp")
         try:
@@ -337,7 +311,7 @@ class Evaluator(DistributedObject):
         self._last_result: dict[str, float] = {}
         #: Cases an interrupted run already scored: their batches are skipped, their rows reach the aggregate.
         self._scored_names: set[str] = set()
-        # Per-voxel error maps under the patched path: one region-write sink per (metric, case).
+        # Per-pixel error maps under the patched path: one region-write sink per (metric, case).
         self._map_sinks: dict[tuple[str, str, int], DataStream] = {}
         self._iter_dataset: DatasetIter | None = None
         # The metrics' device; tensors arrive from the DataLoader on CPU, `run_process` sets the real device.
@@ -376,7 +350,7 @@ class Evaluator(DistributedObject):
         Args:
             world_size (int): Number of processes in the distributed evaluation setup.
         """
-        # A metric's per-voxel map is the evaluation's one per-case output.
+        # A metric's per-pixel map is the evaluation's one per-case output.
         maps = {
             spec
             for targets in self.metrics.values()
@@ -440,10 +414,10 @@ class Evaluator(DistributedObject):
     def _scored_by_this_config(self) -> bool:
         """Whether the config the case rows were scored with, archived beside them, is this run's. Compared in key
         order: a mapping of stages runs in the order it is written, so a reordered chain is another config."""
-        archived, base = self.metric_path / config_file().name, config_file().resolve().parent
+        archived = self.metric_path / config_file().name
 
         def ordered(path: Path) -> str:
-            return json.dumps(_record_tree(path, base)[0], default=str)
+            return json.dumps(_record_tree(path, config_file())[0], default=str)
 
         return archived.exists() and ordered(archived) == ordered(config_file())
 
@@ -508,8 +482,8 @@ class Evaluator(DistributedObject):
         Dataset(filename, file_format).write(group, output.name[0], map_.squeeze(0).numpy(), output.attribute[0])
 
     def _voxelwise_pairs(self, tensors: dict[str, torch.Tensor]) -> dict[tuple[str, str], list[str]]:
-        """Each output and target group a metric compares voxel to voxel, with those metrics' names. A metric
-        reading the geometry (unless it declares ``voxelwise_targets``: a mask it lays on the output's voxels) or
+        """Each output and target group a metric compares pixel to pixel, with those metrics' names. A metric
+        reading the geometry (unless it declares ``voxelwise_targets``: a mask it lays on the output's pixels) or
         taking a target on any grid is left out, and so is one resampling a target of another shape, and a pair
         that is not two images (landmarks, a transform, a label): fewer than two spatial axes."""
         pairs: dict[tuple[str, str], list[str]] = {}
@@ -533,9 +507,9 @@ class Evaluator(DistributedObject):
         return pairs
 
     def _refuse_other_grids(self, batch_sample: BatchSample, tensors: dict[str, torch.Tensor]) -> None:
-        """Refuse a case whose output and a target a metric compares voxel to voxel lie on two grids:
+        """Refuse a case whose output and a target a metric compares pixel to pixel lie on two grids:
         torch raises on most pairs and broadcasts an axis of one in silence. Leading axes of one are no
-        mismatch: [Y, X] and [1, Y, X] hold the same voxels."""
+        mismatch: [Y, X] and [1, Y, X] hold the same pixels."""
         for (output_group, group), voxelwise in self._voxelwise_pairs(tensors).items():
             output = tuple(tensors[output_group].shape[2:])
             target = tuple(tensors[group].shape[2:])
@@ -559,8 +533,8 @@ class Evaluator(DistributedObject):
         return {key: item.attribute[0].get_np_array(key) for key in ("Origin", "Spacing", "Direction")}
 
     def _warn_other_geometries(self, batch_sample: BatchSample, tensors: dict[str, torch.Tensor]) -> None:
-        """Warn, once for the case, about each output and target a metric compares voxel to voxel on one
-        shape but two geometries: each voxel is scored against one at another place. The origin is compared
+        """Warn, once for the case, about each output and target a metric compares pixel to pixel on one
+        shape but two geometries: each pixel is scored against one at another place. The origin is compared
         within a thousandth of the smallest spacing, as a header stored in float32 (NIfTI) moves it by more
         than ITK's 1e-6 times the spacing; the spacing keeps ITK's tolerance (1e-6 times the first spacing)
         and so does the direction (1e-6)."""
@@ -694,8 +668,8 @@ class Evaluator(DistributedObject):
         output_group: str,
         patch_map: torch.Tensor,
     ) -> None:
-        """Write one patch's per-voxel map into its case's region-write sink: ``partial_map`` is
-        voxel-local and the disjoint unpadded grid writes every voxel once."""
+        """Write one patch's per-pixel map into its case's region-write sink: ``partial_map`` is
+        voxel-local and the disjoint unpadded grid writes every pixel once."""
         manager = self._manager(output_group, item)
         array = patch_map.numpy()
         sink = self._map_sinks.get(key)
@@ -708,6 +682,7 @@ class Evaluator(DistributedObject):
                 [array.shape[0], *manager.shapes[0]],
                 array.dtype,
                 Attribute(manager.cache_attributes[0]),
+                list(array.shape),
             )
             if sink is None:
                 raise EvaluatorError(

@@ -24,9 +24,8 @@ import json
 import math
 import multiprocessing
 import os
-import re
 import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
 from pathlib import Path
 from typing import Any
@@ -62,18 +61,10 @@ from konfai.utils.runtime import (
 )
 from konfai.utils.utils import concretize_patch_size, get_module, module_attribute
 
-#: The fewest voxels a case runs on in ``mode: resample``: an out-of-memory under it ends the run (exit 75).
+#: The fewest pixels a case runs on in ``mode: resample``: an out-of-memory under it ends the run (exit 75).
 RESAMPLE_FLOOR_VOXELS = 32**3
 #: The blocks taken in the order they are written: a chain's stages, a case's copies, the model's inputs.
 _ORDERED_BLOCKS = ("transforms", "augmentations", "groups_src", "groups_dest")
-#: What each block gained since 1.9.1, with its default: absent from a cohort's record, it changed nothing.
-_ADDED_DEFAULTS: dict[str, dict[str, Any]] = {
-    "OutputDataset": {"exact_format": False},
-    "Normalize": {"percentiles": None},
-    "KeepLargestComponent": {"min_size": 0},
-    "Otsu": {"bins": 128, "midpoint": False},
-    "Resample": {"scale": None, "tolerance": 0.0, "antialias_sigma": 0.0, "antialias_border": "mirror"},
-}
 
 
 def _recipe_changes(was: Any, now: Any, path: str = "") -> Iterator[str]:
@@ -84,14 +75,11 @@ def _recipe_changes(was: Any, now: Any, path: str = "") -> Iterator[str]:
         if [was] != [now]:  # in a list, a NaN equals itself
             yield f"'{path}' is {now!r}, was {was!r}"
         return
-    # KonfAI's own class only: `Clip`, `konfai.data.transform:Clip` or `Clip#2`, never the `Clip` of another module
-    own = re.search(r"(?:^|\.)(?:konfai[.:]data[.:]transform(?:[.:]\w+)*:)?(\w+)(?:#\d+)?$", path)
-    added = _ADDED_DEFAULTS.get(own[1], {}) if own else {}
     for key in {**was, **now}:
         where = f"{path}.{key}" if path else str(key)
         if key in was and key in now:
             yield from _recipe_changes(was[key], now[key], where)
-        elif key in was or key not in added or str(now[key]) != str(added[key]):
+        else:
             yield f"'{where}' is {'new' if key in now else 'gone'}"
     named = "Model." in path and all(isinstance(entry, dict) for entry in now.values())
     if (named or path.endswith(_ORDERED_BLOCKS)) and was.keys() == now.keys() and list(was) != list(now):
@@ -145,7 +133,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.case_names: dict[str, str] = {}
         self.dataset = dataset
         self._capture_vram_patch_template(dataset.patch)
-        #: The voxel budget every case is coarsened to in ``mode: resample``, None while none is.
+        #: The pixel budget every case is coarsened to in ``mode: resample``, None while none is.
         self._resample_voxels: int | None = None
         #: Per OME-Zarr root, the pyramid level its config reads, before ``mode: resample`` read a coarser one.
         self._declared_levels: dict[str, int] = {}
@@ -265,6 +253,19 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         """
         self.size = len(self.gpu_checkpoints) + 1 if self.gpu_checkpoints else 1
         refuse_shared_single_file(world_size // self.size, self.outputs_dataset.values(), PredictorError)
+        for name, output_dataset in self.outputs_dataset.items():
+            # A Concat leaves the copies (reduction) or the members (combine) stacked ahead of the channels: no image
+            # holds [K, C, ...], so the first after-reduction stage must take that axis.
+            concat = "reduction" if isinstance(output_dataset.reduction, Concat) else None
+            if concat is None and isinstance(self.combine, Concat) and len(self.path_to_models) > 1:
+                concat = "combine"
+            if concat is not None and not output_dataset.after_reduction_transforms:
+                raise PredictorError(
+                    f"Output '{name}' is folded by {concat} Concat with no after_reduction_transforms: Concat stacks"
+                    " the copies ahead of the channels, which no output image holds.",
+                    "Give it a first after_reduction_transforms stage that takes the stack: InferenceStack writes it,"
+                    " 'Sum: {dim: 0}' folds it; or fold with Mean or Median.",
+                )
         for dataset_filename in self.datasets_filename:
             path = self.predict_path / dataset_filename
             if not os.path.exists(path):
@@ -289,10 +290,10 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         # over it, and the new cases are not computed with it.
         archived, weights = self.predict_path / "Prediction.yml", self.predict_path / "Weights.json"
         identity = [weights_identity(source) for source in checkpoint_sources(self.path_to_models)]
-        base = config_file().resolve().parent
         if self._done_case_indices:
             if archived.exists() and weights.exists():
-                changes = list(_recipe_changes(_record_tree(archived, base)[0], _record_tree(config_file(), base)[0]))
+                recipe = config_file()
+                changes = list(_recipe_changes(_record_tree(archived, recipe)[0], _record_tree(recipe, recipe)[0]))
                 if json.loads(weights.read_text()) != identity:
                     changes.append("the checkpoints")
             else:
@@ -453,7 +454,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 if set_aside or unread:
                     raise CaseReadError.of_prediction(set_aside + unread, len(cases) + len(unread), self.records)
                 return
-            except torch.cuda.OutOfMemoryError:
+            except torch.cuda.OutOfMemoryError as out_of_memory:
                 restarts += 1
                 # The restart loop IS the sizing iteration: the run that just OOMed already measured the
                 # step's transient. Read it BEFORE the reset, free the in-flight state (open streamed sinks
@@ -462,49 +463,36 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 for output_dataset in self.outputs_dataset.values():
                     output_dataset.reset()
                 moved = [output_dataset.finish_on_host() for output_dataset in self.outputs_dataset.values()]
+                replan: Callable[[], None] | None = None
                 if any(moved):
                     # The error rose after the forward (the blend, the reduction, the inverses back to the case's own
                     # grid): those go to the host, and the forward keeps its batch and its members.
-                    vram.reset_peak(device)
-                    print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> finishing on the host, restarting.")
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                if self.model_composite.release_resident():
+                    change = "finishing on the host, restarting."
+                elif self.model_composite.release_resident():
                     # The resident members give their room back before the batch or the patch shrinks.
-                    vram.reset_peak(device)
-                    print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> checkpoints reload, restarting.")
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                if measure_batch_on is not None and predictor.batch > 1:
+                    change = "checkpoints reload, restarting."
+                elif measure_batch_on is not None and predictor.batch > 1:
                     # A measured batch over what the device holds halves before any patch shrinks.
                     batch_cap = predictor.batch // 2
-                    vram.reset_peak(device)
-                    print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> batch {batch_cap}, restarting.")
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                if self._vram_patch_template is None:
+                    change = f"batch {batch_cap}, restarting."
+                elif self._vram_patch_template is None:
                     raise  # no free axis declared: not auto-patched
-                if self.dataset.patch.mode == "resample":
+                elif self.dataset.patch.mode == "resample":
                     voxels = self._coarser_voxels(measured, vram.usable_after_oom(device))
                     if voxels < RESAMPLE_FLOOR_VOXELS:
                         raise
-                    vram.reset_peak(device)
-                    print(
-                        f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> "
-                        f"resampling each case to at most {voxels:,} pixels and restarting this rank's cases."
-                    )
-                    self._coarsen(voxels)
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                candidate = self._shrunken_patch(measured, vram.usable_after_oom(device))
-                if candidate is None:
-                    raise
+                    replan = functools.partial(self._coarsen, voxels)
+                    change = f"resampling each case to at most {voxels:,} pixels and restarting this rank's cases."
+                else:
+                    candidate = self._shrunken_patch(measured, vram.usable_after_oom(device))
+                    if candidate is None:
+                        raise
+                    replan = functools.partial(self._adopt_patch_candidate, candidate)
+                    change = f"re-planning the free patch axes to {candidate} and restarting this rank's cases."
                 vram.reset_peak(device)
-                print(
-                    f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> "
-                    f"re-planning the free patch axes to {candidate} and restarting this rank's cases."
-                )
-                self._adopt_patch_candidate(candidate)
+                if replan is not None:
+                    vram.replan_after_oom(replan, out_of_memory, global_rank)
+                print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> {change}")
                 dataloader = self._rank_dataloader(world_size, global_rank)
             except BaseException:
                 # Any other failure ends the run: each sink still open aborts here, its partial entry removed, as a
@@ -561,7 +549,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         return self.dataset.get_data(world_size)[0][global_rank][0]
 
     def _presize_patch(self, gpu: int | None) -> bool:
-        """Size the free patch axes before the first step: to the patch's voxel budget on ``gpu`` (None: the CPU)
+        """Size the free patch axes before the first step: to the patch's pixel budget on ``gpu`` (None: the CPU)
         when the worst case holds more (cut into patches in ``tile`` mode, every case coarsened in ``resample`` mode),
         then rounded up to the model's valid input multiple (``_presize_free_axes``). True when the grids were re-cut."""
         patch, worst = self.dataset.patch, self.dataset.worst_case_shape()
@@ -587,7 +575,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         return True
 
     def _coarser_voxels(self, measured: int | None, usable: float) -> int:
-        """The voxel budget a ``resample`` run takes after running out of memory: at most half the largest case it ran
+        """The pixel budget a ``resample`` run takes after running out of memory: at most half the largest case it ran
         at, less when the measured step says the card holds less."""
         current = self.dataset.worst_case_voxels()
         voxels = current // 2
@@ -625,7 +613,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
 
     def _read_coarse_levels(self, voxels: int) -> dict[tuple[str, str], Grid]:
         """Point every OME-Zarr root read at level 0 to its coarsest pyramid level still at least as fine as the
-        coarse grid of each of its cases, so that ``mode: resample`` reads a fraction of the voxels (a whole-brain
+        coarse grid of each of its cases, so that ``mode: resample`` reads a fraction of the pixels (a whole-brain
         light-sheet store is hundreds of gigabytes at level 0). Returns the level-0 grid of each ``(group, case)``
         read from a coarser level: the grid its outputs go back onto. A root whose config names a level keeps it.
         """

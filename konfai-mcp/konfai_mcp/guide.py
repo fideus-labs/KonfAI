@@ -43,8 +43,8 @@ SERVER_INSTRUCTIONS = (
     "returns its final status), then get_job_status(wait=True), and read_job_log when it fails. "
     "An app from list_apps runs unasked; a new app source or any other app takes allow_untrusted_code=True: "
     "the user's decision, never yours. "
-    "initialize_session(overwrite=True), delete_run and session(action='delete') destroy data. Resources: docs://* "
-    "the guides, session://current/* the session, job://{job_id}/* one job, guide://tool-index every tool."
+    "initialize_session(overwrite=True), delete_run and session(action='delete') destroy data. Resources: "
+    "session://current/* the session, job://{job_id}/* one job, guide://tool-index every tool."
 )
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
@@ -54,18 +54,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a model, inspect_dataset to train one."
     ),
     "describe_config_schema": (
-        "Top-level schema of a workflow config (train, prediction, evaluation, transform), generated from KonfAI's "
-        "own classes: each field's literal yaml_key, type, default, whether required, and the classpath to drill "
-        "into with inspect_object_signature. Next: write_workflow_config."
+        "One block of a workflow config's JSON Schema (train, prediction, evaluation, transform; the root block "
+        "unless path names a nested one), the schema check_config validates against: the literal keys to write, "
+        "each with its type and default, and those a config cannot leave out. Next: write_workflow_config."
     ),
     "list_components": (
-        "Built-in KonfAI components of one kind (model, loss, metric, transform, augmentation, scheduler, ...): "
-        "name, where it goes in the YAML, the classpath to inspect. Next: inspect_object_signature."
+        "Built-in KonfAI components of one kind (model, criterion for a loss or a metric, transform, augmentation, "
+        "...): name, where it goes in the YAML, the classpath to inspect. Next: inspect_object_signature."
     ),
     "inspect_object_signature": (
         "Signature, defaults, doc and contract hints of any configurable classpath: built-in, local File:Class, "
         "external package.module:Class, or a declarative .yml model (its hyperparameters, loss-attachable leaves "
-        "and how to adapt it, with the file's content: no read_file needed). Parsed statically, never built. Next: write_workflow_config, check_config."
+        "and how to adapt it, with the file's content: no read_file needed). Never built: a local file or a .yml is parsed, an installed class is imported in a subprocess. Next: write_workflow_config, check_config."
     ),
     "describe_extension_points": (
         "How to add a component of a kind (loss, metric, model, transform, augmentation, scheduler, pretrained "
@@ -74,7 +74,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "check_component": (
         "Pre-flight a component before wiring it into a config. Without kind: whether the classpath's top-level "
-        "package is importable (version, licence, install hint), checked without importing it here. With kind: "
+        "package is importable (version, license, install hint), checked without importing it here. With kind: "
         "smoke-test the classpath on dummy tensors in an isolated subprocess (a transform's shape contract, a "
         "criterion's return and backward). The smoke test runs the code: only on code you or the user wrote."
     ),
@@ -96,7 +96,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "check_config": (
         "Check the session's workflow config. level 'review': schema and semantic checks only (blocking_issues, "
-        "warnings; no runtime object built). 'instantiate' builds the KonfAI objects, 'setup' also the dataloader, "
+        "warnings; no runtime object built). 'instantiate' builds the KonfAI objects, 'setup' also the dataloader "
+        "(a transform has none: run_transform(dry_run=True) plans it), "
         "'train_step' runs one forward and backward on one batch (train only): each in an isolated subprocess, "
         "nothing launched; every level includes the review's findings, one call is enough. Next: run_train, run_prediction, run_evaluation, or fix the config."
     ),
@@ -113,7 +114,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "columns and rows), JSON or YAML sidecar, case list, an image volume's header (size, spacing, origin, "
         "direction), or a Transform.h5 summarised (type, parameters or displacement statistics). "
         "template=<example name> reads a file shipped with that template. A resource URI "
-        "(skill://konfai-apps/SKILL.md, docs://patching, guide://tool-index, template://Segmentation/summary...) "
+        "(skill://konfai-apps/SKILL.md, guide://tool-index, template://Segmentation/summary...) "
         "reads that resource, for a client that cannot read resources itself. Other binary files are refused. "
         "Never writes."
     ),
@@ -129,7 +130,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "preview_volume": (
         "One slice of a volume as a PNG (any SimpleITK-readable file), windowed between the 1st and 99th "
         "percentile and downsampled, for a visual check of a case or a prediction; the plane's min, max, mean and "
-        "unique values come with it (a black image is a constant plane). Reads only."
+        "unique values come with it (a black image is a constant plane). Writes nothing in the session or the dataset."
     ),
     "run_transform": (
         "Batch-process a dataset with the session Transform.yml chain: read, transform, write. dry_run=True plans "
@@ -146,7 +147,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "session": (
         "Manage session workspaces: action 'list' (says whether a host pinned the session); 'create' (name; switches to it; from_example seeds it in the same call, else the workspace is empty until initialize_session); 'switch' (name); 'delete' (the "
         "current one; force cancels its jobs); 'import' (adopt an on-disk KonfAI experiment from source_dir: its "
-        "configs and code, its artifacts linked, copied or left out). create, switch and delete are refused while "
+        "configs, code and outputs are copied, its Dataset is linked). create, switch and delete are refused while "
         "a job runs or when a host UI pinned the session. Next: initialize_session, summarize_session."
     ),
     "write_session_file": (
@@ -170,7 +171,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "traceback. Next: check_config then the matching run_* tool, or cancel_job."
     ),
     "read_live_metrics": (
-        "Parsed runtime metrics of a running or finished training (latest snapshot, recent entries, per-stage "
+        "Parsed runtime metrics of a running or finished training, prediction or evaluation (latest snapshot, recent entries, per-stage "
         "summaries) instead of raw log lines. Does not block."
     ),
     "control_training": (
@@ -199,11 +200,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "export_run_record": (
         "The reproducibility record of one run in one payload: the job manifest (command, devices, environment "
-        "with package versions), the launch-time config snapshots, the resolved config, every split's metrics "
+        "with package versions), the config as launched and as resolved, every split's metrics "
         "and a log tail."
     ),
     "diff_run_configs": (
-        "Unified diff of the exact configs two jobs ran with, from their immutable launch-time snapshots."
+        "Unified diff of the configs of two runs. A side named by a job reads its immutable launch-time "
+        "snapshot; a side named by a run reads the config its run directory holds, which a run no job of this "
+        "server launched has too."
     ),
     "delete_run": (
         "Delete one run's outputs of a kind (train: its Statistics and Checkpoints; prediction, evaluation, "
@@ -247,7 +250,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "run_app": (
         "Run a published app as published on the user's data: action infer, evaluate (the app's own "
         "Evaluation.yml against gt), uncertainty, or pipeline (all three). A registration app runs through "
-        "impact-reg-konfai: inputs [[fixed...], [moving...]] plus optional masks; outputs <output>/P000/Transform.h5 "
+        'impact-reg-konfai (one of 2-D images only, "dimensions": [2] in its app.json, runs as any app): inputs '
+        "[[fixed...], [moving...]] plus optional masks; outputs <output>/P000/Transform.h5 "
         "(fixed point to moving point, mm) and P000/Moved on the fixed grid; score it with "
         "run_registration_evaluate. set_parameters takes tunables by name or by full dotted config path. Imports "
         "the app's code and installs its requirements: an app of a catalogue source runs as is, any other needs "
@@ -279,7 +283,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "run_registration_evaluate": (
         "Score a registration against what the pair has: labels (Dice), landmarks (TRE in mm, fixed points "
-        "pushed through the transform), same-modality images (MAE), and a field's folded-voxel fraction. Pass "
+        "pushed through the transform), same-modality images (MAE), and a field's folded-pixel fraction. Pass "
         "the ORIGINAL moving data: the transform warps it. Every list holds one path per case, paired by order "
         "(or a single path reused for every case). Run with and without transforms to report the gain. "
         "A tracked impact-reg-konfai job, no trust gate; Evaluation_summary.json holds the aggregates."
@@ -298,12 +302,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "listed."
     ),
     "fidopt_catalog": (
-        "FidOpt's benchmark catalogue through its own code. Up to 100 matching datasets: one line each (task, "
+        "FidOpt's benchmark catalogue, read through fidopt catalog. Up to 100 matching datasets: one line each (task, "
         "anatomy, modalities, cases) and the methods, described when a single task is in play, by name otherwise. "
         "More, as with no filter: how many datasets each task and anatomy holds and each task's method names; "
-        "task= and anatomy= narrow it. dataset=<name>: that dataset's descriptor (cases, truth, labels, licence; a "
-        "list past 30 entries is cut and counted) and its task's method names. corpus lists the dataset folders "
-        "built here (FIDOPT_DATA); a derived dataset reads its source's. Downloads nothing. Next: fidopt_table, "
+        "task= and anatomy= narrow it. dataset=<name>: that dataset's descriptor (cases, truth, labels, license; a "
+        "list past 30 entries is cut and counted) and its task's method names. corpus lists the datasets that have "
+        "cases here (FIDOPT_DATA); a derived dataset reads its source's. Downloads no case. Next: fidopt_table, "
         "fidopt_run."
     ),
     "fidopt_table": (
@@ -311,7 +315,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "local rows."
     ),
     "fidopt_run": (
-        "Launch one FidOpt operation as a tracked job: check, run or tune a method on a dataset's cases (only the "
+        "Launch one FidOpt operation as a tracked job: check or run a method on a dataset's cases (only the "
         "operations KONFAI_MCP_FIDOPT_ALLOWED permits); scout='PROVIDER[:MODEL]' adds Scout's inspection of the "
         "scored outputs. Next: get_job_status(wait=True), fidopt_table."
     ),
@@ -361,8 +365,7 @@ PLAN_CONFIG_STRATEGY_PROMPT = (
     "asking questions.\n"
     "If something remains ambiguous and would materially change the config, state the "
     "smallest necessary clarifying question first.\n"
-    "Use guide://config-design first, then consult docs://patching, docs://modeling, "
-    "docs://configuration, and template resources only if needed.\n"
+    "Use guide://config-design first, then the template resources only if needed.\n"
     "Explain the likely consequences for patch_size, extend_slice, dataset groups, "
     "and output definitions, but do not hardcode a final answer without reasoning."
 )

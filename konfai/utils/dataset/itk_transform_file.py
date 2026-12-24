@@ -49,7 +49,7 @@ from konfai.utils.dataset.attribute import (
     is_an_image,
     record_region,
 )
-from konfai.utils.dataset.h5 import _get_h5_file_lock, _h5_read_pool, _open_h5
+from konfai.utils.dataset.h5 import _get_h5_file_lock, _h5_read_pool, _open_h5, require_h5py
 from konfai.utils.dataset.staging import is_staging_entry
 from konfai.utils.dataset.stream import DataStream
 from konfai.utils.errors import DatasetManagerError
@@ -146,11 +146,8 @@ class ItkTransformFile(AbstractFile):
     read_errors = (OSError, KeyError, RuntimeError)  # h5py, and SimpleITK's transform reader
 
     def __init__(self, filename: str, read: bool) -> None:
-        if h5py is None:
-            raise DatasetManagerError(
-                "An ':itktransform' dataset needs h5py.",
-                "Install it with: pip install konfai[hdf5]",
-            )
+        global h5py
+        h5py = require_h5py("itktransform")
         self.filename = filename
         self.read = read
 
@@ -171,12 +168,6 @@ class ItkTransformFile(AbstractFile):
     def can_stream(cls, file_format: str, attributes: Attribute) -> bool:
         del file_format
         return is_an_image(attributes)  # only a displacement FIELD writes by regions
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, value, traceback):
-        pass
 
     def _path(self, name: str) -> str:
         for extension in ("h5", "tfm"):
@@ -221,8 +212,11 @@ class ItkTransformFile(AbstractFile):
         return _encode_transform_leaves(transform, name, attributes), attributes
 
     def bounded_region_reads(self, name: str) -> bool:
-        shape, _attributes = self.get_infos("", name)
-        return _is_field_shape(shape)
+        # Only a field in HDF5 is read by region; a text transform file is decoded whole.
+        if not h5py.is_hdf5(self._read_path(name)):
+            return False
+        with self._field_file(name) as file:
+            return self._field_header(file) is not None
 
     @contextlib.contextmanager
     def _field_file(self, name: str) -> Iterator[Any]:
@@ -344,13 +338,12 @@ class ItkTransformFile(AbstractFile):
             with file:
                 # One buffer, as in _ItkTransformDataStream.write_slice.
                 parameters[:] = np.ascontiguousarray(np.moveaxis(array, 0, -1), dtype=np.float64).ravel()
+        if native is not None and native.resolve() == Path(final).resolve():
+            native = None  # the entry itself: the replace below publishes over it
         os.replace(staging, final)
         if native is not None:
             native.unlink(missing_ok=True)
-        try:  # one entry per name
-            os.remove(os.path.join(self.filename, f"{name}.tfm"))
-        except FileNotFoundError:
-            pass
+        Path(self.filename, f"{name}.tfm").unlink(missing_ok=True)  # one entry per name
 
     def open_data_stream(
         self,
@@ -371,7 +364,7 @@ class ItkTransformFile(AbstractFile):
         file, parameters = _create_itk_transform_file(staging, spatial, attributes)
         return _ItkTransformDataStream(file, parameters, staging, final, [len(spatial), *spatial])
 
-    def _entries(self) -> list[str]:
+    def get_group(self) -> list[str]:
         return sorted(
             {
                 path.stem
@@ -383,10 +376,7 @@ class ItkTransformFile(AbstractFile):
 
     def get_names(self, group: str) -> list[str]:
         del group
-        return self._entries()
-
-    def get_group(self) -> list[str]:
-        return self._entries()
+        return self.get_group()
 
     def is_exist(self, group: str, name: str | None = None) -> bool:
         return os.path.exists(self._path(name if name else group))

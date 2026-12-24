@@ -62,7 +62,7 @@ def test_every_example_config_is_valid(path: Path) -> None:
 
 @pytest.mark.parametrize("command", ["TRAIN", "PREDICTION", "EVALUATION", "TRANSFORM"])
 def test_the_defaults_init_writes_are_valid(command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    filename = next(name for name, (root, _) in WORKFLOWS.items() if main_module._INIT_TARGETS[command][1] == root)
+    filename = main_module._COMMANDS[command][3]
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["konfai", command, "--init", "-q", "-c", filename])
     main_module.main()

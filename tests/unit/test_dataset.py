@@ -41,7 +41,7 @@ from konfai.utils.dataset import (
     read_landmarks,
 )
 from konfai.utils.dataset import raw_block as raw_block_module
-from konfai.utils.dataset.h5 import _get_h5_file_lock
+from konfai.utils.dataset.h5 import H5File, _get_h5_file_lock
 from konfai.utils.errors import DatasetManagerError
 
 sitk = pytest.importorskip("SimpleITK")
@@ -204,6 +204,16 @@ def test_h5_missing_group_raises_the_designed_refusal_not_attributeerror(tmp_pat
         ):
             with pytest.raises(DatasetManagerError, match="is not in"):
                 read()
+
+
+def test_an_h5_write_before_the_file_is_opened_is_refused(tmp_path: Path) -> None:
+    """Dropped in silence, a write outside the ``with`` block read as done, and a stream that could not be
+    opened as a format that cannot write by regions."""
+    backend = H5File(str(tmp_path / "Cases"), False)
+    with pytest.raises(DatasetManagerError, match="before it is opened"):
+        backend.data_to_file("CT", np.zeros((1, 2, 2), dtype=np.float32))
+    with pytest.raises(DatasetManagerError, match="before it is opened"):
+        backend.open_data_stream("CT", [1, 2, 2], np.dtype(np.float32), Attribute())
 
 
 @pytest.mark.parametrize("file_format", ["h5", "itktransform"])
@@ -1547,6 +1557,28 @@ def test_the_readers_own_itk_keys_do_not_travel_with_the_volume(tmp_path: Path) 
     assert not [key for key in attributes.keys() if key.startswith("ITK_")]
 
 
+def test_the_header_read_records_what_the_pixel_read_records_after_another_tool_changed_the_header(
+    tmp_path: Path,
+) -> None:
+    """A file KonfAI wrote carries its geometry stack as header fields, and a tool that rewrites the
+    header keeps them: the plan (the header read) and the pixels then have to follow the same geometry."""
+    attributes = Attribute()
+    attributes["Origin"] = np.zeros(3)
+    attributes["Spacing"] = np.asarray([1.0, 1.0, 2.0])
+    attributes["Direction"] = np.eye(3).reshape(-1)
+    Dataset(tmp_path / "Dataset", "mha").write("CT", "CASE_000", np.zeros((1, 3, 4, 5), dtype=np.float32), attributes)
+    path = str(tmp_path / "Dataset" / "CASE_000" / "CT.mha")
+    image = sitk.ReadImage(path)
+    image.SetSpacing((0.5, 0.5, 4.0))
+    sitk.WriteImage(image, path)
+
+    dataset = Dataset(tmp_path / "Dataset", "mha")
+    _, planned = dataset.get_infos("CT", "CASE_000")
+    _, read = dataset.read_data("CT", "CASE_000")
+    np.testing.assert_array_equal(planned.get_np_array("Spacing"), [0.5, 0.5, 4.0])
+    assert dict(planned) == dict(read)
+
+
 # --------------------------------------------------------------------------------------
 # Region reads off the raw pixel block of an uncompressed MetaImage / NIfTI / NRRD
 # --------------------------------------------------------------------------------------
@@ -2229,6 +2261,62 @@ def test_a_metaimage_entry_keeps_its_pixels_through_its_transfers_and_an_interru
     for name in ("a.mhd", "b.mhd"):
         image = sitk.ReadImage(str(tmp_path / name))
         assert image.GetSpacing() == (1.0, 1.0, 1.0) and sitk.GetArrayFromImage(image).max() == 1.0
+
+
+def test_a_replaced_metaimage_leaves_the_pixels_another_header_reads(tmp_path: Path, image_attributes) -> None:
+    """Two headers on one .raw: neither a write nor a published transfer over the first takes the second's pixels."""
+    sitk = pytest.importorskip("SimpleITK")
+    from konfai.utils.dataset import staged_entry, transfer_entry
+
+    dataset, case = Dataset(tmp_path, "mhd"), tmp_path / "P000"
+    header = image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    for value, second in ((1.0, "after_a_write.mhd"), (2.0, "after_a_transfer.mhd")):
+        dataset.write("CT", "P000", np.full((1, 2, 3, 4), value, np.float32), header)
+        (case / second).write_bytes((case / "CT.mhd").read_bytes())
+    dataset.write("MR", "P000", np.zeros((1, 2, 3, 4), np.float32), header)
+    with staged_entry(case / "CT.mhd") as staged:
+        transfer_entry(case / "MR.mhd", staged)
+
+    read = [sitk.GetArrayFromImage(sitk.ReadImage(str(path))).max() for path in sorted(case.glob("*.mhd"))]
+    assert read == [0.0, 0.0, 2.0, 1.0]  # CT, MR, after_a_transfer, after_a_write
+
+
+@pytest.mark.parametrize("spelling", ["./{}", "{folder}/{}", "unreadable"])
+def test_a_replaced_metaimage_leaves_the_pixels_another_header_may_read(
+    tmp_path: Path, image_attributes, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """The other header names them another way, or cannot be read to tell."""
+    from konfai.utils.dataset import raw_block
+
+    dataset, case = Dataset(tmp_path, "mhd"), tmp_path / "P000"
+    header = image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    dataset.write("CT", "P000", np.ones((1, 2, 3, 4), np.float32), header)
+    (pixels,) = [path for path in case.iterdir() if path.suffix != ".mhd"]
+    named = (case / "CT.mhd").read_text().replace(pixels.name, spelling.format(pixels.name, folder=case.as_posix()))
+    (case / "other.mhd").write_text(named)
+    if spelling == "unreadable":
+        real = raw_block._mha_header
+
+        def read(path: str):
+            if Path(path).name == "other.mhd":
+                raise PermissionError(path)
+            return real(path)
+
+        monkeypatch.setattr(raw_block, "_mha_header", read)
+    dataset.write("CT", "P000", np.zeros((1, 2, 3, 4), np.float32), header)
+
+    assert pixels.is_file()
+
+
+@pytest.mark.parametrize("text", ["liver;spleen", '["liver", "spleen"]'])
+def test_a_region_of_an_image_keeps_its_own_labels_key(tmp_path: Path, image_attributes, text: str) -> None:
+    """``Labels`` follows the rows of a point set; on an image it is the header's own text."""
+    header = image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    header["Labels"] = text
+    dataset = Dataset(tmp_path, "h5")
+    dataset.write("SEG", "P000", np.ones((1, 4, 3, 2), np.uint8), header)
+    region = (slice(0, 1), slice(1, 3), slice(0, 3), slice(0, 2))
+    assert dataset.read_data_slice("SEG", "P000", region)[1]["Labels"] == text
 
 
 def _detached_header(folder: Path, name: str, pixels: str, header: str = "ElementDataFile = {}\n") -> Path:

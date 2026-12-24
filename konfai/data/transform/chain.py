@@ -74,7 +74,7 @@ def resolve_operator(reduce: "Reduce") -> Reduction:
 
 
 class Reduce(Transform):
-    """Fold every case of a group into one volume, at fixed voxel.
+    """Fold every case of a group into one volume, at fixed pixel.
 
     Everything before it runs once per case, this folds the cases together, everything after it runs
     once on the result. A chain carrying one is driven by the reduction engine.
@@ -165,7 +165,7 @@ class Expand(Transform):
     ``pattern`` names each copy's entry: ``str.format`` over ``{name}`` (the case) and ``{a}`` (the
     copy ordinal, 1-based). Both tokens are required.
 
-    Every draw after this marker is parameterised from ``(seed, case, which draw this is)``, not from
+    Every draw after this marker is parameterized from ``(seed, case, which draw this is)``, not from
     a shared RNG. Left unset, ``seed`` is the run's ``manual_seed``, so an image chain and its mask
     chain produce matching copies. Set it to ask two chains for different copies of the same cases.
     """

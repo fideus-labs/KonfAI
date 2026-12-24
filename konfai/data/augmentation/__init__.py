@@ -21,7 +21,6 @@ from konfai.data.augmentation.base import DataAugmentation as DataAugmentation
 from konfai.data.augmentation.base import DataAugmentationsList as DataAugmentationsList
 from konfai.data.augmentation.base import Foreign as Foreign
 from konfai.data.augmentation.base import Prob as Prob
-from konfai.data.augmentation.base import sitk as sitk
 from konfai.data.augmentation.color import HUE as HUE
 from konfai.data.augmentation.color import Brightness as Brightness
 from konfai.data.augmentation.color import ColorTransform as ColorTransform
@@ -37,6 +36,7 @@ from konfai.data.augmentation.placed import CutOUT as CutOUT
 from konfai.data.augmentation.placed import Noise as Noise
 from konfai.data.augmentation.placed import PlacedDraw as PlacedDraw
 from konfai.data.augmentation.placed import PlacedMask as PlacedMask
+from konfai.data.augmentation.placed import sitk as sitk
 from konfai.data.augmentation.spatial import Elastix as Elastix
 from konfai.data.augmentation.spatial import EulerTransform as EulerTransform
 from konfai.data.augmentation.spatial import Flip as Flip

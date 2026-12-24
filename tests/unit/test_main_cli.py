@@ -64,6 +64,17 @@ def test_the_version_is_looked_up_only_when_asked_for(monkeypatch: pytest.Monkey
     assert capsys.readouterr().out.strip() == real_version("konfai")
 
 
+@pytest.mark.parametrize("option", [["--checkpoints_dir", "Out"], ["--checkpoints_dir=Out"]])
+def test_an_option_written_with_an_underscore_is_refused_by_its_one_spelling(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], option: list[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["konfai", "TRAIN", *option])
+    with pytest.raises(SystemExit) as exited:
+        main_module.main()
+    assert exited.value.code == 2
+    assert "'--checkpoints_dir': it is written '--checkpoints-dir'" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("argv", "exit_code"),
     [
@@ -378,13 +389,13 @@ def test_predict_evaluate_expose_tensorboard_param():
 @pytest.mark.parametrize(
     ("kind", "member"),
     [
-        ("transforms", "Resample"),
-        ("augmentations", "Flip"),
-        ("criteria", "Dice"),
-        ("reductions", "Median"),
-        ("schedulers", "CosineAnnealing"),
-        ("models", "default|UNet.yml"),
-        ("blocks", "Conv"),
+        ("transform", "Resample"),
+        ("augmentation", "Flip"),
+        ("criterion", "Dice"),
+        ("reduction", "Median"),
+        ("scheduler", "CosineAnnealing"),
+        ("model", "default|UNet.yml"),
+        ("block", "Conv"),
     ],
 )
 def test_konfai_list_prints_each_component_family(
@@ -399,13 +410,15 @@ def test_konfai_list_prints_each_component_family(
     assert any(line.split()[0] == member for line in lines)
 
 
-def test_konfai_list_refuses_an_unknown_kind(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["konfai", "list", "optimizers"])
+@pytest.mark.parametrize("kind", ["optimizer", "transforms", "loss"])
+def test_konfai_list_refuses_a_name_that_is_no_kind(monkeypatch: pytest.MonkeyPatch, capsys, kind: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["konfai", "list", kind])
 
     with pytest.raises(SystemExit) as exc_info:
         main_module.main()
 
     assert exc_info.value.code == 2  # an argparse choices error, before anything heavy loads
+    assert "transform, augmentation, criterion" in capsys.readouterr().err.replace("'", "")
 
 
 @pytest.mark.parametrize("argv", [["TRAIN"], ["TRAIN", "--init"]])
