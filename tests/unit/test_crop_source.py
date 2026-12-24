@@ -37,6 +37,7 @@ from konfai.data.transform import (  # noqa: E402
     Flip,
     KeepLargestComponent,
     Resample,
+    Save,
     TensorCast,
     Transform,
     UnNormalize,
@@ -517,3 +518,27 @@ def test_a_volume_written_to_a_shape_is_brought_to_a_larger_one_by_the_next_run(
     )
     assert first.shape == (20, 16, 16)
     np.testing.assert_array_equal(second, np.pad(first, ((3, 3), (4, 4), (2, 2))))
+
+
+@pytest.mark.parametrize("streamed", ["1", "0"])
+@pytest.mark.parametrize("before", [Clip(min_value=-400, max_value=400), Crop(source="total", labels=[3, 7, 9])])
+def test_a_cache_does_not_hand_back_the_box_of_a_crop_after_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: Transform, streamed: str
+) -> None:
+    """The click moves between two runs and the cache stays: the second run cuts its window around the new click."""
+    from konfai.utils.dataset.memory_file import points_entry
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", streamed)
+    ct = _write_case(tmp_path / "Raw", "mha")
+    clipped = sitk.Clamp(ct, ct.GetPixelID(), -400, 400) if isinstance(before, Clip) else ct
+    for run, (i, j, k) in enumerate(((8, 9, 12), (20, 25, 28))):
+        click = np.array([ct.TransformIndexToPhysicalPoint((i, j, k))])
+        Dataset(tmp_path / "Raw", "fcsv").write("PROMPTS", "P000", *points_entry(click, ["positive"]))
+        window = Crop(shape=[4, 6, 8], points="PROMPTS", fill=0)
+        chains = {"CT": {"CT": [before, Save(dataset="./Cache:mha"), window, Write(dataset=f"./Out{run}:mha")]}}
+        api.transform(f"R{run}", "./Raw:mha", chains, transforms_dir=tmp_path / "T", memory_budget=BUDGET, quiet=True)
+        written = sitk.ReadImage(str(tmp_path / f"Out{run}" / "P000" / "CT.mha"))
+        expected = sitk.RegionOfInterest(clipped, (8, 6, 4), (i - 4, j - 3, k - 2))
+        assert written.GetOrigin() == pytest.approx(expected.GetOrigin(), abs=1e-5)
+        np.testing.assert_array_equal(sitk.GetArrayFromImage(written), sitk.GetArrayFromImage(expected))

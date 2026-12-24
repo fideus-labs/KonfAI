@@ -368,7 +368,7 @@ class CaseMaterializer:
                 # the run resumes from the cache: the stages after it fold its extent and header, as the sweep
                 shape, cached = destination.get_infos(group, entry)
                 spatial = [int(extent) for extent in shape[1:]]
-                for key, value in cached.items():
+                for key, value in manager.cached_header(stage, cached).items():
                     attributes[key] = value
         return targets
 

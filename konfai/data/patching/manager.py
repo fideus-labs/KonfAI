@@ -20,6 +20,7 @@
 
 import contextlib
 import copy
+import itertools
 import queue
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -75,6 +76,7 @@ from konfai.data.patching.sweep import (
     save_destination,
 )
 from konfai.data.transform import (
+    Crop,
     Expand,
     LocalityKind,
     PatchLocality,
@@ -121,10 +123,11 @@ def _is_case_fact(key: str) -> bool:
     return any(Attribute._is_stack_member(key, fact) for fact in _CASE_FACTS)
 
 
-def _as_stored(header: Attribute) -> Attribute:
-    """``header`` as a case starts from it: without the case facts the run that wrote the entry recorded, which are of
-    the volume that run read."""
-    return Attribute({key: value for key, value in dict.items(header) if not _is_case_fact(key)})
+def _as_stored(header: Attribute, crops: int = 0) -> Attribute:
+    """``header`` as a case takes it: without the case facts the run that wrote the entry recorded, which are of the
+    volume that run read, but for those of its first ``crops``, which made the pixels of a cache."""
+    kept = tuple(f"_{rank}" for rank in range(crops))
+    return Attribute({k: v for k, v in dict.items(header) if not _is_case_fact(k) or k.endswith(kept)})
 
 
 def _stage_identity(stage: Stage) -> int:
@@ -480,8 +483,13 @@ class DatasetManager:
                 dataset, group_dest = save_destination(stage, self.dataset, self.group_dest)
                 if not self._rewrite_saves and dataset.is_dataset_exist(group_dest, entry):
                     data, attrib = dataset.read_data(group_dest, entry)
-                    return i + 1, self._on_chain_device(torch.from_numpy(data)), attrib
+                    return i + 1, self._on_chain_device(torch.from_numpy(data)), self.cached_header(stage, attrib)
         return None
+
+    def cached_header(self, save: Save, header: Attribute) -> Attribute:
+        """The ``header`` of the cache ``save`` wrote, less the boxes of the crops after it: the run finds its own."""
+        before = itertools.takewhile(lambda stage: stage is not save, self.transforms)
+        return _as_stored(header, sum(isinstance(stage, Crop) for stage in before))
 
     def _on_chain_device(self, tensor: torch.Tensor) -> torch.Tensor:
         return tensor if self._chain_device is None else tensor.to(self._chain_device)
@@ -1178,7 +1186,7 @@ class DatasetManager:
                     # the boundary read its geometry: stacked over the source keys exactly as the
                     # whole-volume cache-hit merges the cached header.
                     stream_cache_attribute = Attribute(self.cache_attributes_bak[0])
-                    for attribute_key, attribute_value in boundary_attributes.items():
+                    for attribute_key, attribute_value in self.cached_header(transform, boundary_attributes).items():
                         stream_cache_attribute[attribute_key] = attribute_value
                     pending.clear()
                     trailing_transforms = []

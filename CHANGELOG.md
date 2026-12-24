@@ -467,6 +467,8 @@ width its members land on: the slabs and the write probe took the stored width. 
 - **transform**: `Canonical` passes a 2-D case through, as its plan says: it stopped on a torch error
 - **transform**: `Crop` finds its own box on a `.mha` or `.h5` that an earlier run wrote cropped: it took the box that run
 left in the header and cut the volume there
+- **data**: a run that resumes from a `Save` cache cuts a `Crop` placed after it to the box it measures, not to the one of
+the run that wrote the cache: after a click had moved, the output was written at the old place
 - **transform**: `Clip` takes a `uint16` or a `uint32` volume, and a bound its type cannot hold becomes the nearest
 value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. The volume keeps its type
 - **data**: when a `Save` sweep fails, the whole case is loaded in its place only within the memory budget, as TRANSFORM
