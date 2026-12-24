@@ -20,6 +20,7 @@
 
 import functools
 import hashlib
+import itertools
 import json
 import math
 import multiprocessing
@@ -38,11 +39,12 @@ from konfai import config_file, cuda_visible_devices, konfai_root, predictions_d
 from konfai.data.data_manager import DataPrediction, GrowingBatchSampler
 from konfai.data.geometry import Grid
 from konfai.data.reduction import Concat
+from konfai.data.transform import Transform, TransformInverse
 from konfai.data.transform.resample import CoarseLabelDilate, Resample, coarse_spacing
 from konfai.network.network import Model, ModelLoader, Network, place_graph
 from konfai.predictor.ensemble import ModelComposite
 from konfai.predictor.loop import _Predictor
-from konfai.predictor.output import OutputDatasetLoader
+from konfai.predictor.output import OutputDatasetLoader, OutputLayerDataset
 from konfai.utils import vram
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import startup_clock
@@ -84,6 +86,22 @@ def _recipe_changes(was: Any, now: Any, path: str = "") -> Iterator[str]:
     named = "Model." in path and all(isinstance(entry, dict) for entry in now.values())
     if (named or path.endswith(_ORDERED_BLOCKS)) and was.keys() == now.keys() and list(was) != list(now):
         yield f"'{path}' is in the order {', '.join(map(str, now))}, was {', '.join(map(str, was))}"
+
+
+def _refuse_a_grid_half_undone(output: str, chain: Sequence[Transform]) -> None:
+    """Refuse an ``output`` whose way back undoes a stage of the grid and not the next: the headers are taken back last
+    first, so the stage undone would take the other's, and the output would lie elsewhere."""
+    states = Transform.write_stream_cache_attribute  # what a stage that moves the grid overrides
+    moving = [
+        s for s in chain if isinstance(s, TransformInverse) and type(s).write_stream_cache_attribute is not states
+    ]
+    for undone, kept in itertools.pairwise(moving):
+        if undone.apply_inverse and not kept.apply_inverse:
+            raise PredictorError(
+                f"Output '{output}' undoes '{type(undone).__name__}' and not '{type(kept).__name__}' after it, which has"
+                " 'inverse: false': its header would place it elsewhere.",
+                "Undo both, or give 'inverse: false' to the stages of the grid before it too.",
+            )
 
 
 @config()
@@ -225,6 +243,10 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         # declared a box of the case on its group would put its own answer back by.
         boxed: dict[str, str] = {}
         for name, output_dataset in self.outputs_dataset.items():
+            if not isinstance(output_dataset, OutputLayerDataset):  # tied to no input group, a layer undoes nothing
+                _refuse_a_grid_half_undone(
+                    name, self.dataset.groups_src[output_dataset.group_src][output_dataset.group_dest].transforms
+                )
             if output_dataset._placed is not None and boxed.setdefault(output_dataset.group_dest, name) != name:
                 raise PredictorError(
                     f"Outputs '{boxed[output_dataset.group_dest]}' and '{name}' are both declared a box of their case"

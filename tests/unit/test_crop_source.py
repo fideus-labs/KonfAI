@@ -45,7 +45,7 @@ from konfai.data.transform import (  # noqa: E402
 )
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE  # noqa: E402
 from konfai.utils.dataset import DISPLACEMENT_FIELD_ATTRIBUTE, Attribute, Dataset  # noqa: E402
-from konfai.utils.errors import TransformError  # noqa: E402
+from konfai.utils.errors import PredictorError, TransformError  # noqa: E402
 
 # The synthetic case of the fixture, in nibabel's (i, j, k) order: a label map and its CT on one grid.
 SHAPE_IJK = (30, 36, 40)
@@ -598,3 +598,47 @@ def test_a_crop_behind_an_expand_cuts_each_copy_to_its_own_box(
     np.testing.assert_array_equal(np.stack(written), np.stack(expected))
     with pytest.raises(TransformError, match="'Permute' before it draws each copy anew"):
         run("Refused", "./Raw:mha", [*copies, Crop(source="total")])
+
+
+def _predict(chain: list[Transform], final: list[Transform] | None = None) -> "sitk.Image":
+    """The CT of ``./Raw`` through ``chain``, a network that hands it back, and the way back."""
+    model = torch.nn.Conv3d(1, 1, 1)
+    torch.nn.init.ones_(model.weight)
+    torch.nn.init.zeros_(model.bias)
+    options: dict[str, Any] = {
+        "transforms": {"CT": [TensorCast(dtype="float32"), *chain]},
+        "final_transforms": final,
+        "quiet": True,
+        "overwrite": True,
+    }
+    workspace = api.predict_model(
+        model, "./Raw:mha", inputs="CT", patch=[0, 0, 0], output="./Pred:mha", name="P", **options
+    )
+    return sitk.ReadImage(str(next(Path(workspace).glob("Pred/P000/*.mha"))))
+
+
+def test_an_output_that_undoes_a_crop_and_not_the_grid_stage_after_it_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Undone alone, the crop took the header the later stage had left. The other way round, each has its own."""
+    monkeypatch.chdir(tmp_path)
+    _write_case(tmp_path / "Raw", "mha")
+    finer = [zoom / 2 for zoom in ZOOMS]
+    refused = [Crop(source="total", labels=[3], fill=0), Resample(spacing=finer, inverse=False)]
+    with pytest.raises(PredictorError, match="undoes 'Crop' and not 'Resample' after it"):
+        _predict(refused)
+    kept = _predict([Crop(source="total", labels=[3], fill=0, inverse=False), Resample(spacing=finer)])
+    assert kept.GetSize() == (5, 12, 7)
+    ct = sitk.ReadImage(str(tmp_path / "Raw" / "P000" / "CT.mha"))
+    assert kept.GetOrigin() == pytest.approx(ct.TransformIndexToPhysicalPoint((4, 8, 5)), abs=1e-5)
+
+    copy_config = api._config_copy
+
+    def as_layer(tree: dict) -> Path:
+        output = tree["Predictor"]["outputs_dataset"]["Model"]["OutputDataset"]
+        output["name_class"] = "OutputLayerDataset"
+        del output["same_as_group"]
+        return copy_config(tree)
+
+    monkeypatch.setattr(api, "_config_copy", as_layer)
+    assert _predict(refused).GetSize() == (10, 24, 14)  # a layer undoes nothing, so there is nothing to refuse
