@@ -761,7 +761,6 @@ class _Trainer:
         self.model.eval()
         self.model.module.set_state(NetState.PREDICTION)
         if self.model_ema is not None:
-            self.model_ema.eval()
             _ema_network(self.model_ema).set_state(NetState.PREDICTION)
         if dist.is_initialized():
             # The batch statistics are each rank's own: what is scored is the model rank 0 saves.
@@ -1236,7 +1235,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                     )
             self.model.load(state_dict, init=True, ema=False, override_lr=self.override_lr)
             if self.ema_decay > 0:
-                self.model_ema = AveragedModel(self.model, **self._ema_update())
+                self.model_ema = AveragedModel(self.model, **self._ema_update()).eval()
                 _ema_network(self.model_ema).load(state_dict, init=False, ema=True)
                 if "Model_EMA_n_averaged" in state_dict:
                     self.model_ema.n_averaged.fill_(cast(int, state_dict["Model_EMA_n_averaged"]))

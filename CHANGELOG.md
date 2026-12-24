@@ -421,8 +421,8 @@ from there
 - **trainer**: on several GPUs, `ReduceLROnPlateau`, the default schedule, reads the mean loss of the GPUs: each read its
 own, and their learning rates could part
 - **trainer**: the processes of `--cpu 2` or more each step on weights of their own; they moved the same ones, each in turn
-- **trainer**: the validation a fine-tune runs before its first epoch puts the EMA copy in evaluation mode: its dropout
-drew, and its batch normalization read the batch and moved its statistics
+- **trainer**: the EMA copy is in evaluation mode from the start. In the validation a fine-tune runs before its first epoch
+its dropout drew, and its batch normalization read the batch and moved its statistics
 - **patching**: a model trained through a `ModelPatch` that blends its patches (`Mean`, `Cosinus`, `Gaussian`) goes
 backward through the reassembled output; torch refused the blend, which wrote each patch into a shared buffer
 - **network**: the discriminator of a GAN trains. Since 1.5.5 its weights were still frozen by the generator's branch when

@@ -491,59 +491,22 @@ def test_ema_runs_torchs_fused_rule_and_matches_the_per_tensor_one() -> None:
     assert int(fused.n_averaged) == int(per_tensor.n_averaged) == 3
 
 
-def test_a_validation_before_the_first_epoch_runs_the_ema_copy_in_eval_mode(tmp_path: Path, monkeypatch) -> None:
-    """The copy is taken from a model in training mode, and a fine-tune validates before its first epoch: its
-    dropout and its batch statistics must be the ones of an evaluation."""
-    modes: list[bool] = []
-
-    class Probe(Network):
-        def forward(self, *_args: Any, **_kwargs: Any) -> None:
-            modes.append(self.training)
-
-    class Placed(nn.Module):
-        def __init__(self, module: Network) -> None:
-            super().__init__()
-            self.module = module
-
-        def forward(self, batch: Any) -> None:
-            self.module(batch)
-
-    class Loader(list):
-        sampler = None
-
-    monkeypatch.setattr(trainer_module, "_dataset", lambda _: SimpleNamespace(reset_augmentation=lambda _: None))
-    monkeypatch.setattr(trainer_module, "description", lambda *_: "")
-    network = Probe()
-    trainer = _build_trainer(tmp_path, monkeypatch, ["now"], model=Placed(network), dataloader_validation=Loader([{}]))
-    trainer.model_ema = AveragedModel(network)
-    monkeypatch.setattr(trainer, "_validation_log", lambda _: {})
-
-    trainer._validate()
-
-    assert modes == [False, False]
-    assert network.training
-
-
-def test_restoring_the_ema_weights_is_charged_to_the_checkpoint_phase(tmp_path: Path, monkeypatch) -> None:
+def test_the_ema_copy_is_restored_in_the_checkpoint_phase_and_evaluates(tmp_path: Path, monkeypatch) -> None:
     """The EMA copy is restored from the same checkpoint as the model, and the startup line
-    accounts for it there: reported under ``setup`` it would read as the loaders' cost."""
+    accounts for it there: reported under ``setup`` it would read as the loaders' cost. The copy never trains: its
+    dropout and its batch statistics are the ones of an evaluation, from the first image logged."""
     import time
 
     from konfai.utils.clock import restart_startup_clock
 
-    class _SlowLoad:
-        def load(self, state_dict: dict, **kwargs) -> None:
+    class _SlowCopy(nn.Linear):
+        def load(self, state_dict: dict, *, ema: bool, **kwargs) -> None:
             del state_dict, kwargs
-            time.sleep(0.05)
+            time.sleep(0.05 if ema else 0)
 
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: tmp_path / "Statistics")
     monkeypatch.setattr(trainer_module, "konfai_state", lambda: "TRAIN")
-    monkeypatch.setattr(
-        trainer_module,
-        "AveragedModel",
-        lambda model, **kwargs: SimpleNamespace(module=_SlowLoad(), n_averaged=torch.zeros(1, dtype=torch.long)),
-    )
     (tmp_path / "Statistics").mkdir()
     config_path = tmp_path / "Config.yml"
     config_path.write_text("Trainer:\n", encoding="utf-8")
@@ -556,7 +519,7 @@ def test_restoring_the_ema_weights_is_charged_to_the_checkpoint_phase(tmp_path: 
     trainer.ema_decay = 0.999
     trainer.model_ema = None
     trainer.override_lr = None
-    trainer.model = cast(Any, SimpleNamespace(load=lambda *args, **kwargs: None))
+    trainer.model = _SlowCopy(1, 1)
     trainer.dataset = cast(Any, SimpleNamespace(get_data=lambda world_size: ([], [], [])))
     trainer.config_path_src = config_path
     trainer.config_namefile = tmp_path / "Statistics" / "RUN" / "Config_0.yml"
@@ -565,7 +528,7 @@ def test_restoring_the_ema_weights_is_charged_to_the_checkpoint_phase(tmp_path: 
     with clock.phase("setup"):
         trainer.setup(1)
 
-    assert trainer.model_ema is not None
+    assert trainer.model.training and not trainer.model_ema.module.training
     # A sleep can return a hair short of what it asked for (0.04977 on a Windows runner), so the
     # bound is the sleep less the platform's timer granularity. Charged to setup it would be 0.
     assert clock.spent("checkpoint") >= 0.04
