@@ -1191,6 +1191,27 @@ def test_polylr_fresh_run_unchanged() -> None:
     assert scheduler.last_epoch == -1
 
 
+@pytest.mark.parametrize("marker", ["", ";accu;"])
+def test_a_shared_discriminator_is_thawed_by_its_own_criteria(marker: str) -> None:
+    """The flags are set up to the last module the criteria name: past it, the generator's branch freezes the same
+    weights. A criterion that reads the discriminator patch by patch names the module with a marker."""
+
+    class Discriminator(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
+
+    shared, root = Discriminator(), Network(in_channels=1, dim=2)
+    root.add_module("Real", shared, requires_grad=True)
+    root.add_module("Fake_detach", shared)
+    root.add_module("Fake", shared, requires_grad=False)
+
+    root._requires_grad([f"Real.{marker}Head", f"Fake_detach.{marker}Head"])
+    assert all(parameter.requires_grad for parameter in shared.parameters())
+    root._requires_grad([f"Fake.{marker}Head"])
+    assert not any(parameter.requires_grad for parameter in shared.parameters())
+
+
 def test_composite_criteria_are_scheduled_on_the_owning_networks_counter() -> None:
     """A composite root never steps its own _it (only networks owning measure+optimizer do), so
     criteria scheduled on the root's counter freeze at 0: start/stop windows and loss-weight

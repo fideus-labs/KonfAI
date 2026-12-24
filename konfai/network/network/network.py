@@ -457,15 +457,16 @@ class ModuleArgsDict(torch.nn.Module, ABC):
                 for k, v, u in module.named_module_args_dict():
                     yield name + "." + k, v, u
 
-    def _requires_grad(self, keys: list[str]):
-        keys = keys.copy()
+    def _requires_grad(self, keys: Iterable[str]) -> None:
+        """Set the flags the graph declares, up to the last module ``keys`` names, each layer or patch of one."""
+        remaining = {strip_accumulated(key) for key in keys}
         for name, module, args in self.named_module_args_dict():
             requires_grad = args.requires_grad
             if requires_grad is not None and module is not None:
                 module.requires_grad_(requires_grad)
-            if name in keys:
-                keys.remove(name)
-                if len(keys) == 0:
+            if name in remaining:
+                remaining.remove(name)
+                if not remaining:
                     break
 
     def _trace_downsampling(self, seeds: list[list[int]], seen: list[list[int]]) -> list[int]:
@@ -1313,7 +1314,7 @@ class Network(ModuleArgsDict, ABC):
         if self.measure:
             if self.scaler and self.optimizer:
                 # The flags of a GAN's shared discriminator are the root's, where the criteria name their outputs.
-                root._requires_grad(list(self.measure.outputs_criterions.keys()))
+                root._requires_grad(self.measure.outputs_criterions)
                 should_step = self.steps_this_batch()
                 for loss in self.measure.get_loss():
                     self.scaler.scale(loss / self.nb_batch_per_step).backward()
