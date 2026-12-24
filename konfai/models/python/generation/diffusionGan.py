@@ -108,7 +108,8 @@ class DiscriminatorADA(network.Network):
             self.noise_step = noise_step
 
         def forward(self, tensor: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-            return self.time_embed((p * self.noise_step).long().repeat(tensor.shape[0]))
+            # Detached too: a GAN sets every flag of its discriminator, this one with them.
+            return self.time_embed((p * self.noise_step).long().repeat(tensor.shape[0])).detach()
 
     class DDPMTE(torch.nn.Module):
         def __init__(self, in_channels: int, out_channels: int) -> None:

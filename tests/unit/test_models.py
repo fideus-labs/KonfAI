@@ -317,6 +317,13 @@ def test_a_gan_step_moves_both_networks_from_the_weights_of_its_forward(
     assert not any(torch.equal(held[name], moved[name]) for name in held if name.startswith("Discriminator_B"))
 
 
+def test_the_time_table_of_a_diffusion_discriminator_stays_fixed() -> None:
+    """A GAN sets every flag of its discriminator: the table takes no gradient whatever its own says."""
+    table = diffusionGan.DiscriminatorADA.TimeEmbedding().requires_grad_(True)
+
+    assert not table(torch.zeros(2, 1), torch.zeros(1)).requires_grad
+
+
 def test_a_gan_reloads_from_the_safetensors_it_was_saved_to(tmp_path: Path) -> None:
     """The model itself holds no weight, only its two networks do, and the file has no entry for it."""
     saved, loaded = (gan.Gan(gan.Generator(dim=2), gan.Discriminator(dim=2)) for _ in range(2))
