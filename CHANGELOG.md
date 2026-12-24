@@ -167,6 +167,20 @@ for `local`, `vllm` or `ollama`: another name is refused by a message that lists
 A `--config` JSON that holds a setting Scout does not know is refused by name, with the settings a config holds: it was
 ignored, and the inspection ran on the default. Correct the name or remove the setting.
 
+#### Each network of a GAN reads its own block
+
+The generator and the discriminator of `Gan`, `DiffusionGan`, `DiffusionGanV2` and `DiffusionCycleGan` read their
+arguments (`dim`, `channels`, `nb_batch_per_step`) under their own name, where their optimizer and their criteria are.
+Both read them beside the two names, and what their own blocks held was ignored. Move them:
+
+```yaml
+Model:
+  classpath: generation.gan.Gan
+  Gan:
+    Generator: {dim: 2}
+    Discriminator: {dim: 2}
+```
+
 ### 🔀 Behavior changes
 
 - a `Resample` that changes the spacing or the size of a sagittal, coronal or oblique volume no longer gives

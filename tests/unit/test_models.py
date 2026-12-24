@@ -232,6 +232,29 @@ def test_rigid_head_regresses_a_rotation_not_only_a_translation() -> None:
     assert not torch.allclose(moved, moving, atol=1e-3)
 
 
+@pytest.mark.parametrize(
+    ("classpath", "generator", "discriminator"),
+    [
+        ("gan.Gan", "Generator", "Discriminator"),
+        ("diffusionGan.DiffusionGan", "GeneratorV1", "DiscriminatorADA"),
+        ("diffusionGan.DiffusionGanV2", "GeneratorV2", "Discriminator"),
+        ("diffusionGan.DiffusionCycleGan", "CycleGanGeneratorV3", "CycleGanDiscriminator"),
+    ],
+)
+def test_each_network_of_a_gan_reads_its_own_block(
+    classpath: str, generator: str, discriminator: str, write_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network's arguments are read where its optimizer and its criteria are: ``<Model block>.<network name>``."""
+    block = classpath.rsplit(".", 1)[-1]
+    write_config(f"Trainer: {{Model: {{{block}: {{{generator}: {{dim: 2}}, {discriminator}: {{dim: 1}}}}}}}}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+
+    networks = ModelLoader(f"generation.{classpath}").get_model(train=True).get_networks()
+
+    dims = {name.rsplit(".", 1)[-1]: network.dim for name, network in networks.items()}
+    assert (dims[generator], dims[discriminator]) == (2, 1)
+
+
 def test_nested_unet_refuses_attention_it_does_not_have() -> None:
     # attention reaches every nested block and no block reads it, so asking for gates must raise
     # instead of silently building the plain model.

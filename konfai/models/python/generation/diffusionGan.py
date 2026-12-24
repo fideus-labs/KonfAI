@@ -25,10 +25,12 @@ from konfai.data.patching import ModelPatch
 from konfai.models.python.generation import gan
 from konfai.models.python.segmentation import NestedUNet, UNet
 from konfai.network import blocks, network
+from konfai.utils.config import config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError
 
 
+@config()
 class Discriminator(network.Network):
     # The blocks this family shares with the plain GAN are that module's, under the nested classpaths
     # published configs spell; the ones that differ (the head's pooling, the time embedding) stay here.
@@ -86,6 +88,7 @@ class Discriminator(network.Network):
         )
 
 
+@config()
 class DiscriminatorADA(network.Network):
     class TimeEmbedding(torch.nn.Module):
         """A frozen sinusoidal embedding of the diffusion step, looked up from the ADA probability."""
@@ -287,6 +290,7 @@ class DiscriminatorADA(network.Network):
         )
 
 
+@config()
 class GeneratorV1(network.Network):
     GeneratorStem = gan.Generator.GeneratorStem
 
@@ -368,6 +372,7 @@ class GeneratorV1(network.Network):
         self.add_module("GeneratorModel", GeneratorV1.GeneratorBlock(32, dim))
 
 
+@config()
 class GeneratorV2(network.Network):
     out_branch: tuple[int | str, ...] = (0,)
 
@@ -463,6 +468,7 @@ class GeneratorV2(network.Network):
         )
 
 
+@config()
 class GeneratorV3(GeneratorV2):
     out_branch: tuple[int | str, ...] = ("pB",)
 
@@ -561,6 +567,7 @@ class DiffusionGanV2(network.Network):
         )
 
 
+@config()
 class CycleGanDiscriminator(network.Network):
     def __init__(
         self,
@@ -596,6 +603,7 @@ class CycleGanDiscriminator(network.Network):
         )
 
 
+@config()
 class CycleGanGeneratorV1(network.Network):
     def __init__(
         self,
@@ -630,6 +638,7 @@ class CycleGanGeneratorV1(network.Network):
         )
 
 
+@config()
 class CycleGanGeneratorV2(network.Network):
     GeneratorBlock: type[Any] = GeneratorV2.GeneratorBlock
 
@@ -691,6 +700,7 @@ class CycleGanGeneratorV2(network.Network):
         )
 
 
+@config()
 class CycleGanGeneratorV3(CycleGanGeneratorV2):
     GeneratorBlock = GeneratorV3.GeneratorBlock
 
