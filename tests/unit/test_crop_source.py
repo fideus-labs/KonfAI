@@ -569,3 +569,32 @@ def test_a_handed_box_is_read_under_the_declared_budget(
         options: dict[str, Any] = {"transforms": {"CT": chain}, "dataset_options": {"memory_budget": BUDGET}}
         api.evaluate("E", "./Raw:mha", {"CT": {"CT": [MAE()]}}, evaluations_dir=tmp_path / "E", quiet=True, **options)
     assert known == [256 * 2**20]
+
+
+@pytest.mark.parametrize("streamed", ["1", "0"])
+def test_a_crop_behind_an_expand_cuts_each_copy_to_its_own_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, streamed: str
+) -> None:
+    """A draw that swaps axes gives each copy its own margins: each is what cropping the written copy gives. A box read
+    off the stored case cannot follow a draw, and is refused behind one."""
+    from konfai.data.augmentation import Permute
+    from konfai.data.transform import Expand
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", streamed)
+    _write_case(tmp_path / "Raw", "mha")
+
+    def run(name: str, source: str, stages: list[Any]) -> list[np.ndarray]:
+        chains = {"CT": {"CT": [*stages, Write(dataset=f"./{name}:nii")]}}
+        api.transform(name, source, chains, transforms_dir=tmp_path / "T", memory_budget=BUDGET, quiet=True)
+        copies = sorted((tmp_path / name).glob("P000*/CT.nii"))
+        return [sitk.GetArrayFromImage(sitk.ReadImage(str(copy))) for copy in copies]
+
+    crop, copies = Crop(shape=[6, 8, 10]), [Expand(nb=2, seed=3), Permute()]
+    drawn = run("Drawn", "./Raw:mha", copies)
+    assert drawn[0].shape != (40, 36, 30)
+    expected, written = run("Twice", "./Drawn:nii", [crop]), run("Once", "./Raw:mha", [*copies, crop])
+    assert [array.shape for array in written] == [(6, 8, 10)] * 2
+    np.testing.assert_array_equal(np.stack(written), np.stack(expected))
+    with pytest.raises(TransformError, match="'Permute' before it draws each copy anew"):
+        run("Refused", "./Raw:mha", [*copies, Crop(source="total")])

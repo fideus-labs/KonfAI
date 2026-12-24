@@ -182,10 +182,11 @@ class CaseMaterializer:
         resumed = manager._last_written(tail, entry)
         if resumed is None:
             manager.load(manager._expand_pre, [], load_augmentations=False)
-            start, tensor, attribute = 0, manager.data[0].clone(), Attribute(manager.cache_attributes[0])
+            start, tensor = 0, manager.data[0].clone()
+            attribute = manager.header_of_copy(a, manager.cache_attributes[0])
         else:
             start, tensor, header = resumed
-            attribute = Attribute(manager.cache_attributes_bak[0])
+            attribute = manager.header_of_copy(a, manager.cache_attributes_bak[0])
             attribute.update(header)
         manager._apply_chain(tensor, tail[start:], attribute, entry)
 
@@ -352,7 +353,7 @@ class CaseMaterializer:
         writes none of the Saves up to it."""
         manager = self.manager
         spatial = [int(extent) for extent in manager.base_shape[1:]]
-        attributes = Attribute(manager.cache_attributes_bak[0])
+        attributes = manager.header_of_copy(a, manager.cache_attributes_bak[0])
         targets: list[tuple[Save, list[int], Attribute]] = []
         for position, stage in enumerate(manager.chain_stages(a)):
             spatial = manager._fold_case_state(stage, spatial, attributes)

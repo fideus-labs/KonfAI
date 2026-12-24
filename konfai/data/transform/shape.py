@@ -430,6 +430,13 @@ class Crop(TransformInverse):
         if self._record() in cache_attribute:
             known = self._parse_box(cache_attribute[self._record()])
             return [int(s - a - b) for (a, b), s in zip(known, shape, strict=False)]
+        drawn = [type(stage).__name__ for stage in self.preceding or () if not isinstance(stage, Transform)]
+        if drawn and (self.shape is None or self.points is not None):
+            raise TransformError(
+                f"'Crop' finds its box on the case as stored, and '{drawn[0]}' before it draws each copy anew: the box"
+                " would cut another region of the copy.",
+                "Put the Crop before the draw, or crop the copies to a 'shape', or in a second TRANSFORM run.",
+            )
         box: np.ndarray | None
         if self.shape is not None:
             # Margins, not a box: a margin below zero is a pad.

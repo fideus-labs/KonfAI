@@ -471,6 +471,8 @@ left in the header and cut the volume there
 the run that wrote the cache: after a click had moved, the output was written at the old place
 - `Crop(handed: true)` reads the case under the declared `memory_budget` in TRANSFORM, EVALUATION and TRAIN: the budget
 was not known yet, and the box was found under the machine's memory
+- **transform**: a `Crop(shape: ...)` after an `Expand` cuts each copy to its own box, where every copy took the first
+one's. A `Crop` to a foreground, to another group or around a prompt is refused after a draw, which moves the copy
 - **transform**: `Clip` takes a `uint16` or a `uint32` volume, and a bound its type cannot hold becomes the nearest
 value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. The volume keeps its type
 - **data**: when a `Save` sweep fails, the whole case is loaded in its place only within the memory budget, as TRANSFORM

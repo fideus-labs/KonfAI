@@ -1131,6 +1131,12 @@ class DatasetManager:
             if _is_case_fact(key):
                 dict.setdefault(case, key, value)
 
+    def header_of_copy(self, a: int, header: Attribute) -> Attribute:
+        """The case's ``header`` with the boxes of copy ``a``: a ``Crop`` behind an ``Expand`` finds one per copy."""
+        header = _as_stored(header)
+        self._adopt_case_facts(self.cache_attributes_bak[a], header)
+        return header
+
     def chain_stages(self, a: int = 0) -> list[Stage]:
         """The ordered stages copy ``a`` is made of: the one definition of what a copy IS.
 
@@ -1154,7 +1160,7 @@ class DatasetManager:
         # Plan from the case as STORED (the pristine backup), never from the live attribute: the live
         # one carries what earlier patches or epochs wrote, and planning from it would hand a stage
         # its own output as the description of its input on every epoch after the first.
-        stream_cache_attribute = Attribute(self.cache_attributes_bak[0])
+        stream_cache_attribute = self.header_of_copy(a, self.cache_attributes_bak[0])
         pending: list[_PendingSweep] = []
         trailing_transforms: list[Stage] = []
         sweep_refusal: str | None = None
@@ -1185,7 +1191,7 @@ class DatasetManager:
                     # Streaming from a Save cache: the stored volume is the cache, so the stages after
                     # the boundary read its geometry: stacked over the source keys exactly as the
                     # whole-volume cache-hit merges the cached header.
-                    stream_cache_attribute = Attribute(self.cache_attributes_bak[0])
+                    stream_cache_attribute = self.header_of_copy(a, self.cache_attributes_bak[0])
                     for attribute_key, attribute_value in self.cached_header(transform, boundary_attributes).items():
                         stream_cache_attribute[attribute_key] = attribute_value
                     pending.clear()
