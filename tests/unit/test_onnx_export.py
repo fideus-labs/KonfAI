@@ -2262,8 +2262,8 @@ def test_a_nested_model_patch_is_refused_only_when_the_head_sees_one_patch(tmp_p
 
 @pytest.mark.parametrize("kind, inputs", [("Instance", 3), ("Layer", 3), ("Layer", 2)])
 def test_a_graph_is_checked_with_its_normalizations_computed_in_float64(kind, inputs):
-    # ONNX Runtime's CPU kernels sum in float32: on an offset activation of a million pixels they land far from torch,
-    # the rewrite the checks run lands within torch's own rounding.
+    # ONNX Runtime's CPU kernels sum in float32, some releases with less care than others: on an offset activation of a
+    # million pixels the rewrite the checks run lands closer to torch than any, within torch's own rounding.
     onnx = pytest.importorskip("onnx")
     ort = pytest.importorskip("onnxruntime")
     from konfai.export import _float64_norms
@@ -2297,7 +2297,7 @@ def test_a_graph_is_checked_with_its_normalizations_computed_in_float64(kind, in
     kernel = off(model)
     wide = _float64_norms(model)
     onnx.checker.check_model(wide)
-    assert off(wide) < 1e-3 < kernel
+    assert off(wide) < min(1e-5, kernel)
 
 
 class _Decoding(torch.nn.Module):  # a model whose forward calls its decoder, as Model.graphs names it

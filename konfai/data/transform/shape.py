@@ -269,7 +269,8 @@ class Crop(TransformInverse):
     them. With ``source`` the box is measured on another group of the same case (a segmentation, say),
     its non-zero pixels or its ``labels``, and carried onto the grid this stage is handed through
     physical space: the pixels whose centers lie in the box's outer faces. On the same grid that is the
-    box itself, index for index. ``margin_mm`` grows the box by ``int(margin_mm / spacing)`` pixels per
+    box itself, index for index. With ``source`` and ``nonzero``, what the grown box holds of the stored volume
+    is cropped again, to its pixels other than 0. ``margin_mm`` grows the box by ``int(margin_mm / spacing)`` pixels per
     axis, the spacing read as float32 as a NIfTI header stores it, clipped to the volume. Without ``source`` the box is measured on the stored volume, so an
     input a stage before moved onto another grid is refused, unless ``handed``: the box is then that of
     the volume as the stages before this one in its chain leave it, found by replaying them once on the
@@ -281,7 +282,8 @@ class Crop(TransformInverse):
 
     A case with no foreground is refused by name, unless ``empty: fill``: the box is then the near corner
     pixel grown by the margin, on which the stages after it run, and the inverse writes ``fill`` over the
-    whole input grid, dropping what they computed: with ``fill: 0``, an empty segmentation.
+    whole input grid, dropping what they computed: with ``fill: 0``, an empty segmentation. With ``empty: keep``
+    the volume is kept whole.
 
     With ``shape`` there is no foreground to find: the volume becomes exactly ``shape`` pixels per axis in array order
     (an axis at 0 or below kept whole), read off the header: its center where it is larger, the first ``(n - c) // 2``
@@ -332,11 +334,11 @@ class Crop(TransformInverse):
                 f"'Crop' was given shape: {shape} and a foreground to find its box in.",
                 "A shape crops the volume's center: give it without source, labels, nonzero, handed or margin_mm.",
             )
-        if empty not in ("refuse", "fill") or (empty == "fill" and fill is None):
+        if empty not in ("refuse", "fill", "keep") or (empty == "fill" and fill is None):
             raise TransformError(
                 f"'Crop' was given empty: {empty!r} and fill: {fill}.",
-                "empty is refuse (a case with no foreground is refused) or fill (the inverse writes fill"
-                " everywhere), which needs fill to be a value.",
+                "empty is refuse (a case with no foreground is refused), keep (its volume is kept whole) or fill (the"
+                " inverse writes fill everywhere), which needs fill to be a value.",
             )
         if margin_mm < 0:
             raise TransformError(
@@ -459,8 +461,16 @@ class Crop(TransformInverse):
             self._nothing_to_crop(where)
             # empty: fill. The near corner pixel, grown as any box: a zoom Resample cannot undo a 1-pixel axis.
             box = np.zeros((len(shape), 2), dtype=np.int64)
-            cache_attribute["boxempty"] = 1
+            if self.empty == "keep":
+                box[:, 1] = np.asarray(shape) - 1
+            else:
+                cache_attribute["boxempty"] = 1
         box = self._grown(box, shape, cache_attribute)
+        holder = self.dataset_holding(group_src, name) if self.source is not None and self.nonzero else None
+        if holder is not None and "boxempty" not in cache_attribute:
+            Crop._require_the_stored_grid(holder, group_src, name, shape, cache_attribute)
+            held = self._foreground_box(holder, group_src, name, nonzero=True, within=box)
+            box = box if held is None else held
         for i, ((_, b), s) in enumerate(zip(box, shape, strict=False)):
             # The scan reports the last foreground index; the box carries the margin after it.
             box[i][1] = max(int(s - b - 1), 0)
@@ -574,8 +584,8 @@ class Crop(TransformInverse):
         return np.any(voxels, axis=0)
 
     def _nothing_to_crop(self, where: str) -> None:
-        """Refuse a case with no foreground in ``where``, by this stage's rule, unless ``empty: fill``."""
-        if self.empty == "fill":
+        """Refuse a case with no foreground in ``where``, by this stage's rule, unless ``empty`` says what to do."""
+        if self.empty != "refuse":
             return
         if self.labels is not None:
             what = f"no pixel holding one of the labels {self.labels}"
@@ -585,8 +595,8 @@ class Crop(TransformInverse):
             what = "every pixel is at or under its 5th percentile"
         raise TransformError(
             f"'Crop' found no foreground in {where}: {what}.",
-            "There is nothing to crop to: give the Crop empty: fill to write its fill everywhere, drop it for this"
-            " case or crop to another mask.",
+            "There is nothing to crop to: give the Crop empty: fill to write its fill everywhere or empty: keep to keep"
+            " the volume whole, drop it for this case or crop to another mask.",
         )
 
     def _grown(self, box: np.ndarray, shape: list[int], cache_attribute: Attribute) -> np.ndarray:
@@ -655,20 +665,25 @@ class Crop(TransformInverse):
             f"'Crop' measures its box on the stored volume '{group_src}/{name}', but a stage before it moved"
             " the volume onto another grid: the box would cut the wrong region.",
             "Place Crop before the stages that change the grid (Resample, Padding, Canonical),"
-            " measure the box on another group with 'source', or crop the written volume in a second"
+            " measure the box on another group with 'source' alone, or crop the written volume in a second"
             " TRANSFORM run.",
         )
 
     @staticmethod
     def _foreground_box(
-        source: Dataset, group: str, name: str, labels: list[int] | None = None, nonzero: bool = False
+        source: Dataset,
+        group: str,
+        name: str,
+        labels: list[int] | None = None,
+        nonzero: bool = False,
+        within: np.ndarray | None = None,
     ) -> np.ndarray | None:
         """The bounding box of the foreground of ``group``, first and last index per spatial axis, from
         bounded passes over the stored volume, every channel voting, ``None`` for none. The foreground is
         the pixels holding one of ``labels``; without them, the non-zero pixels (``nonzero``) or those
-        above the 5th percentile. Memoized on the dataset."""
+        above the 5th percentile, in the box ``within`` alone where one is given. Memoized on the dataset."""
         memo = source.case_facts.setdefault((group, name), {})
-        key = "box" if labels is None and not nonzero else f"box {labels if labels is not None else 'nonzero'}"
+        key = f"box {nonzero if labels is None else labels} {within}"
         if key not in memo:
             threshold = 0 if labels is not None or nonzero else source.read_data_quantile(group, name, 0.05)
             first: np.ndarray | None = None
@@ -676,6 +691,12 @@ class Crop(TransformInverse):
             offset = 0
             for block in source.iter_data_blocks(group, name)():
                 foreground = Crop._foreground(block, labels, nonzero, threshold)
+                if within is not None:
+                    edges = np.stack([within[:, 0], within[:, 1] + 1], axis=1)
+                    edges[0] = np.maximum(edges[0] - offset, 0)  # in the block's own rows
+                    inside = np.zeros_like(foreground)
+                    inside[tuple(slice(*edge) for edge in edges)] = True
+                    foreground &= inside
                 if foreground.any():
                     spans = np.asarray(foreground_spans(foreground))
                     spans[0] += offset  # the block's first row in the volume

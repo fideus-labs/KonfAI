@@ -1542,7 +1542,7 @@ def test_install_requirements_skips_protected_and_non_pep508_lines(
                 "--extra-index-url https://example.com/simple",
                 "git+https://github.com/foo/bar.git#egg=bar",
                 "torch==1.0.0",
-                "konfai>=1.0",
+                "konfai>=0.0",
                 "konfai-nonexistent-xyz==1.2.3",
             ]
         )
@@ -1559,7 +1559,7 @@ def test_install_requirements_skips_protected_and_non_pep508_lines(
     cmd = captured[0]
     assert cmd[6:] == ["konfai-nonexistent-xyz==1.2.3"]
     assert "torch==1.0.0" not in cmd
-    assert "konfai>=1.0" not in cmd
+    assert "konfai>=0.0" not in cmd
 
 
 def test_install_requirements_protects_against_non_canonical_spellings(
@@ -1571,7 +1571,7 @@ def test_install_requirements_protects_against_non_canonical_spellings(
     app_root = tmp_path / "repo" / "demo_app"
     _write_app_with_requirements(
         app_root,
-        "\n".join(["konfai_apps>=1.0", "Torch==1.0.0", "konfai-nonexistent-xyz==1.2.3"]) + "\n",
+        "\n".join(["konfai_apps>=0.0", "Torch==1.0.0", "konfai-nonexistent-xyz==1.2.3"]) + "\n",
     )
     repo = app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name)
 

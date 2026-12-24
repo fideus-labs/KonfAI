@@ -58,7 +58,7 @@ _version = _release_version()
 
 setup(
     install_requires=[
-        "fastapi>=0.110",
+        "fastapi>=0.132",  # the first to refuse a JSON body of no stated type, which any web page can send
         "uvicorn[standard]>=0.29",  # [standard] pulls websockets -- the integrated terminal socket
         "fastmcp>=2.4",
         _sibling("konfai-mcp", _version),

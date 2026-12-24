@@ -1094,13 +1094,16 @@ def _tta_mirrors(config: dict, copies: int, preset: str) -> list[tuple[int, ...]
 
 def _reorients(engine: str, block: dict) -> bool:
     """Whether ``engine``, with the parameters of ``block``, reorients a pair it registers whole
-    (``world_aligned_pair``): ConvexAdam always, elastix and FireANTs only for IMPACT's feature models, which read the
-    pixel axes."""
+    (``world_aligned_pair``): elastix and FireANTs for IMPACT's feature models, ConvexAdam for one that reads the pixel
+    axes (``reads_pixel_axes``)."""
     if engine == "elastix":
         return bool(block.get("models")) or any(level.get("models") for level in (block.get("levels") or {}).values())
     if engine == "fireants":
         return block.get("deformable_metric") == "impact"
-    return True
+    from impact_reg_konfai.models.orientation import reads_pixel_axes
+
+    stages = [level.get("models") for level in (block.get("levels") or {}).values()] or [block.get("models")]
+    return reads_pixel_axes(model["ref"] for models in stages for model in (models or {}).values())
 
 
 def _sampled_engine(preset: str, overrides: Sequence[str] = ()) -> str | None:

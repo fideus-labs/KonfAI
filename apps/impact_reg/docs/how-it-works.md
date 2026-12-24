@@ -97,7 +97,8 @@ moving image ─► network ──► feature maps M(x) ─┘                  
 
 1. **Image.** Each image keeps its own geometry. Before the features are computed, both images are handed over with
    their pixel axes in the same (LPS) order: a network computes its channels along the axes it is given, so a
-   flipped or permuted copy of the same anatomy would otherwise give different channels.
+   flipped or permuted copy of the same anatomy would otherwise give different channels. ConvexAdam on MIND alone
+   leaves the axes as they are: it reads both images on the fixed grid, and MIND is no trained network.
 2. **Network.** A TorchScript file from [`VBoussot/impact-torchscript-models`](https://huggingface.co/VBoussot/impact-torchscript-models)
    turns an image into a list of feature maps, one per layer, shallow to deep. It normalizes its own input.
 3. **Feature maps.** `layers_mask` picks layers by position: `'01'` asks for the first two layers and keeps the

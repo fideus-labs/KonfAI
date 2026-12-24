@@ -33,6 +33,7 @@ import numpy as np
 import torch
 
 from konfai.network import network
+from konfai.utils.budget import host_limit_lifted
 from konfai.utils.dataset import Attribute, data_to_image, is_an_image
 from konfai.utils.errors import KonfAIError
 from konfai.utils.vram import out_of_memory_as_torch
@@ -72,7 +73,10 @@ class ExternalTool(torch.nn.Module):
     def call(self, images: list["sitk.Image | None"], device_index: int, header: Attribute) -> np.ndarray:
         """The engine on one sample: its images in branch order, then the device index. ``header`` is the first
         branch's attributes, which the output carries: what a subclass records there reaches the output's file."""
-        return self._engine(*images, device_index)
+        # A program the engine starts inherits this process's data limit: what the machine has free, not the budget a
+        # rank on the host is held to. An engine that shrinks its own work past the budget replaces this method.
+        with host_limit_lifted(to_free=True):
+            return self._engine(*images, device_index)
 
     def forward(self, *tensors: torch.Tensor, attributes: list[list[Attribute]]) -> torch.Tensor:
         device_index = tensors[0].device.index if tensors[0].device.type == "cuda" else -1

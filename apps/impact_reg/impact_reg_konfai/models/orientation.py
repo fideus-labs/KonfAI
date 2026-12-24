@@ -21,10 +21,23 @@ another axis order or sign (a NIfTI with diag(-1, -1, 1) beside a DICOM, a sagit
 other channels, and comparing fixed and moving channel by channel then compares different descriptors. Handing both
 images over with their pixel axes in LPS order makes their features comparable. The registration result is physical,
 so the caller samples it on the original fixed grid: nothing downstream changes.
+
+ConvexAdam reads the moving image on the fixed grid, so both images already share their axes. It hands them over in LPS
+order for a network trained on one orientation, and as they come for MIND, as its authors do (``reads_pixel_axes``).
 """
+
+from collections.abc import Iterable
+from pathlib import Path
 
 import numpy as np
 import SimpleITK as sitk
+from konfai.metric.measure.impact import model_key
+
+
+def reads_pixel_axes(refs: Iterable[str]) -> bool:
+    """Whether one of the models ``refs`` answers otherwise along other pixel axes, two images on one grid compared: a
+    network does, while MIND's channels only change places, alike in both images."""
+    return any(Path(model_key(ref)).parent.name != "MIND" for ref in refs)
 
 
 def world_aligned(image: sitk.Image) -> sitk.Image:

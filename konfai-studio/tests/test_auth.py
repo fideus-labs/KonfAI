@@ -48,6 +48,15 @@ def test_without_a_token_the_deployment_is_open(monkeypatch: pytest.MonkeyPatch)
         assert client.get("/api/auth").json() == {"required": False, "authenticated": True}
 
 
+def test_a_body_of_no_stated_type_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one body a web page of another site can send without the browser asking first: read as JSON, it would drive
+    a Studio that runs without a token."""
+    monkeypatch.delenv("KONFAI_STUDIO_TOKEN", raising=False)
+    with TestClient(app) as client:
+        assert client.post("/api/slicer/open", json={"paths": []}).status_code == 400
+        assert client.post("/api/slicer/open", content=b'{"paths": []}').status_code == 422
+
+
 def test_a_token_shuts_every_data_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KONFAI_STUDIO_TOKEN", TOKEN)
     with TestClient(app) as client:

@@ -175,9 +175,12 @@ rounding, a nearest pick exactly half-way between two pixels can take the other 
 infinity where ITK writes the largest float32. A resample onto a grid of another direction keeps ITK's values.
 - a linear or cubic `Resample` whose target pixel lies exactly on a source pixel takes that pixel: a NaN or an infinity
 beside it no longer enters the value.
-- **impact-reg**: `--out-of-core sampled` turns a pair along LPS only where a run on the whole pair does: always for
-ConvexAdam, and with IMPACT's models for elastix and FireANTs. On grey values, those two now take a pair with a flipped
-or permuted header as it came, so their sampled result on such a pair changes and follows the run on the whole pair.
+- **impact-reg**: `--out-of-core sampled` turns a pair along LPS only where a run on the whole pair does: with IMPACT's
+models for elastix and FireANTs, with a model other than MIND for ConvexAdam. On grey values, elastix and FireANTs now
+take a pair with a flipped or permuted header as it came, so their sampled result on such a pair changes and follows the
+run on the whole pair.
+- **impact-reg**: ConvexAdam on MIND alone no longer turns a pair along LPS: it registers the images on their own axes,
+as its authors' code does. The field of a pair with a flipped or permuted header changes.
 - `Flatten` keeps the channel axis, as its plan says: `[1, 4, 5, 6]` gives `[1, 120]`, where it gave `[120]`.
 - `InferenceStack` writes its stack under the group its `name` gives: it wrote `InferenceStack` whatever the name. A
 config that gives no `name`, or that one, keeps its outputs.
@@ -210,6 +213,9 @@ filter with `recursive`.
 - `Normalize(percentiles: [1, 99])`: two percentiles of the volume mapped onto `min_value` and `max_value`.
 - `Otsu(bins, midpoint)`: `bins: 256` with `midpoint: true` is scikit-image's `threshold_otsu`.
 - `Mean`: the mean over an axis, beside `Sum`.
+- `Crop(empty: keep)`: a case with no foreground is kept whole, where it is refused by default or written as `fill`.
+- `Crop` takes `nonzero` beside `source`: what the source's box holds of the volume is cropped again, to its pixels other
+than 0. `nonzero` was ignored there.
 - `Resample(grid: ceil)` and `Resample(grid: floor)`: `ceil(n s / s')` or `floor(n s / s')` pixels of exactly the spacing
 asked for, the lower outer faces aligned. `ceil` is lab2im's `resample_volume`, `floor` torch's
 `interpolate(scale_factor=...)`. With them: `scale` (the density as a multiple of the case's), `tolerance` (a case
@@ -490,6 +496,10 @@ over the others'
 - **augmentation**: `GaussianBlur(in_plane: true)` blurs both axes of a 2D image: the first one stayed sharp
 - **memory**: the budget reads a cgroup's use on Linux before 5.18, whose `memory.stat` has no `kernel` line
 - **studio**: the scores table lists the metric files the leaderboard ranks: a region Scout measured was shown as a run
+- **studio**: FastAPI 0.132 or later is required: an older one read a JSON body of no stated type, so a web page open in
+the same browser could call a Studio running without a token
+- **network**: on the CPU, an app's external tool, and elastix in impact-reg, may take the memory the machine has free:
+the program was held to the run's memory budget, and stopped on an allocation the machine could give
 
 ### ⚡ Performance
 

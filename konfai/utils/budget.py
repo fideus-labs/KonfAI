@@ -360,7 +360,8 @@ def host_limit_lifted(to_free: bool = False) -> Iterator[None]:
     """The limit :func:`host_memory_limit` holds, given back while an independent run starts: a child process
     inherits it, and a nested app sizes itself on what the machine has free, not on this rank's budget. With
     ``to_free``, raised only to what the machine has free (:func:`available_memory_bytes`): what runs then fails
-    past it where the kernel would kill the process."""
+    past it where the kernel would kill the process. The block holds ``_host_lock``: it does not enter
+    :func:`host_limit_beside_files` (``safe_torch_load(mmap=True)``), which would wait for it for good."""
     limits = _limits()
     if limits is None:
         yield

@@ -158,7 +158,9 @@ def test_sampled_mode_runs_the_engine_a_set_of_the_classpath_names(
 @pytest.mark.parametrize(
     ("engine", "block", "reorients"),
     [
-        ("convexadam", {}, True),
+        ("convexadam", {"models": {"0": {"ref": "r:MIND/R1D2_3D.pt"}}}, False),
+        ("convexadam", {"models": {"0": {"ref": "r:MIND/R1D2_3D.pt"}, "1": {"ref": "r:TS/M730.pt"}}}, True),
+        ("convexadam", {"levels": {"0": {"models": {"0": {"ref": "r@v:TS/M730.pt"}}}}}, True),
         ("elastix", {}, False),
         ("elastix", {"levels": {"0": {"models": {"0": {}}}}}, True),
         ("fireants", {"deformable_metric": "fusedcc"}, False),

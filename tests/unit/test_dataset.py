@@ -2277,8 +2277,8 @@ def test_a_replaced_metaimage_leaves_the_pixels_another_header_reads(tmp_path: P
     with staged_entry(case / "CT.mhd") as staged:
         transfer_entry(case / "MR.mhd", staged)
 
-    read = [sitk.GetArrayFromImage(sitk.ReadImage(str(path))).max() for path in sorted(case.glob("*.mhd"))]
-    assert read == [0.0, 0.0, 2.0, 1.0]  # CT, MR, after_a_transfer, after_a_write
+    read = {path.stem: sitk.GetArrayFromImage(sitk.ReadImage(str(path))).max() for path in case.glob("*.mhd")}
+    assert read == {"CT": 0.0, "MR": 0.0, "after_a_transfer": 2.0, "after_a_write": 1.0}
 
 
 @pytest.mark.parametrize("spelling", ["./{}", "{folder}/{}", "unreadable"])

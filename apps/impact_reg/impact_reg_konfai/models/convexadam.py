@@ -72,7 +72,7 @@ from .impact_loss import (
     sorted_specs,
 )
 from .intensity import PairRegistration, center_of_mass_translation, is_partial_mask
-from .orientation import world_aligned_pair
+from .orientation import reads_pixel_axes, world_aligned_pair
 
 DIM = 3
 
@@ -549,12 +549,14 @@ class ConvexAdamEngine:
             moving_mask = None if moving_mask is None else _translated(moving_mask, shift)
         device = f"cuda:{device_index}" if device_index >= 0 else "cpu"
         self.check_gradients()
-        # Feature networks compute their channels along the pixel axes they are given: both images go in with their
-        # pixel axes in LPS order, as in the elastix and FireANTs engines, each mask with its image. Nothing is
+        # Feature networks compute their channels along the pixel axes they are given: for one, both images go in with
+        # their pixel axes in LPS order, as in the elastix and FireANTs engines, each mask with its image. Nothing is
         # resampled, so the physical space and every transform stay the same, and the field is sampled on the fixed
-        # image as it came.
+        # image as it came. On MIND alone the pair goes in as it came: on a flipped axis whose size is no multiple of
+        # the spacing, the cells would start from the other end and the field would leave ConvexAdam's.
         grid = fixed
-        fixed, moving, fixed_mask, moving_mask = world_aligned_pair(fixed, moving, fixed_mask, moving_mask)
+        if reads_pixel_axes(spec.ref for specs in self._stage_models.values() for spec in specs):
+            fixed, moving, fixed_mask, moving_mask = world_aligned_pair(fixed, moving, fixed_mask, moving_mask)
         reoriented = fixed is not grid
         # KonfAI sizes SimpleITK's thread pool to this rank's share of the cores (apply_cpu_thread_budget); ITK
         # Python keeps a pool of its own, which would take every core in every rank.

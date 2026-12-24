@@ -19,7 +19,9 @@
 import itertools
 import json
 import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -36,7 +38,20 @@ class _FeaturesAndHead(torch.nn.Module):
         return [x * 2.0, (x > 0).long()]
 
 
-def test_every_model_is_fetched_at_a_pinned_revision_unless_its_ref_names_one(tmp_path: Path, monkeypatch) -> None:
+@pytest.fixture
+def hub_errors(monkeypatch) -> SimpleNamespace:
+    """The errors of ``huggingface_hub``, which the ``dev`` extra leaves out: a test replaces the download beside them."""
+    missing = type("EntryNotFoundError", (Exception,), {})
+    errors = SimpleNamespace(
+        EntryNotFoundError=missing, LocalEntryNotFoundError=type("LocalEntryNotFoundError", (missing,), {})
+    )
+    monkeypatch.setitem(sys.modules, "huggingface_hub.errors", errors)
+    return errors
+
+
+def test_every_model_is_fetched_at_a_pinned_revision_unless_its_ref_names_one(
+    tmp_path: Path, monkeypatch, hub_errors
+) -> None:
     calls: list[tuple] = []
 
     def download(repo_id: str, filename: str, revision: str | None, repo_type: str) -> str:
@@ -65,11 +80,9 @@ def test_every_model_is_fetched_at_a_pinned_revision_unless_its_ref_names_one(tm
     ]
 
 
-def test_a_file_the_pinned_revision_lacks_names_the_revision_and_the_way_to_another(monkeypatch) -> None:
-    errors = pytest.importorskip("huggingface_hub.errors")
-
+def test_a_file_the_pinned_revision_lacks_names_the_revision_and_the_way_to_another(monkeypatch, hub_errors) -> None:
     def download(**kwargs: object) -> str:
-        raise errors.EntryNotFoundError("404")
+        raise hub_errors.EntryNotFoundError("404")
 
     monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: download)
     with pytest.raises(MeasureError) as raised:

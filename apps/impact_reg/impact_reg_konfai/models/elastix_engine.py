@@ -35,6 +35,7 @@ import numpy as np
 import SimpleITK as sitk
 import tqdm
 from filelock import FileLock
+from konfai.utils.budget import host_limit_lifted
 from konfai.utils.dataset import as_affine
 from konfai.utils.vram import device_out_of_memory
 
@@ -582,15 +583,17 @@ class ElastixEngine:
         # environment, which every copy of ITK in the process reads: the published elastix links ITK statically
         # into the IMPACT plugin too, and its -threads crashes that plugin.
         env["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(sitk.ProcessObject.GetGlobalDefaultNumberOfThreads())
-        proc = subprocess.Popen(  # nosec B603
-            args,
-            cwd=str(work),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            env=env,
-        )
+        # elastix cannot shrink its work: it takes what the machine has free, not the budget the rank is held to.
+        with host_limit_lifted(to_free=True):
+            proc = subprocess.Popen(  # nosec B603
+                args,
+                cwd=str(work),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=env,
+            )
         # Drive a tqdm bar over elastix's iteration lines so SlicerKonfAI (which parses the "N% done"
         # progress line) shows real progress. The description mirrors KonfAI's bars: resolution level + the
         # metric value.

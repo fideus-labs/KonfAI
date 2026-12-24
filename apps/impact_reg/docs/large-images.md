@@ -144,9 +144,10 @@ A level the samples hold whole is registered as FireANTs registers it: each stag
 image. `feature_map_update_interval` is not
 available by boxes.
 
-The twins are written with their pixel axes along LPS, permuted and flipped as a run on the whole pair reorients its
-images (nothing resampled; an oblique image keeps the rotation left), since a feature network computes its channels
-along the pixel axes. The field comes back on the fixed image's own grid.
+When a feature network compares the images, the twins are written with their pixel axes along LPS, permuted and flipped
+as a run on the whole pair reorients its images (nothing resampled; an oblique image keeps the rotation left), since a
+network computes its channels along the pixel axes. On grey values, and for ConvexAdam on MIND alone, they keep the axes
+of the images. The field comes back on the fixed image's own grid.
 
 ## Options
 

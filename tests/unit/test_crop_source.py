@@ -222,6 +222,60 @@ def test_the_inverse_of_an_empty_crop_under_empty_fill_is_the_fill_on_the_whole_
         Crop(source="total", fill=0, empty="zeros")
 
 
+@pytest.mark.parametrize("stored", ["mha", "mhd"])
+def test_an_empty_crop_under_empty_keep_is_the_whole_volume_streamed_or_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """No pixel of the source holds a label: under ``empty: keep`` nothing is cropped, on either route, and the
+    inverse gives back what it is handed."""
+    monkeypatch.chdir(tmp_path)
+    ct = _write_case(tmp_path / "Raw", stored)
+    crop = Crop(source="total", labels=[42], margin_mm=20.0, fill=0, empty="keep")
+    chains = {"CT": {"CT": [crop, Write(dataset=f"./Out:{stored}")]}}
+    api.transform("CROP", f"./Raw:{stored}", chains, transforms_dir=tmp_path / "T", memory_budget=BUDGET, quiet=True)
+    written = sitk.ReadImage(str(tmp_path / "Out" / "P000" / f"CT.{stored}"))
+    assert written.GetOrigin() == pytest.approx(ct.GetOrigin(), abs=1e-5)
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(written), sitk.GetArrayFromImage(ct))
+
+    dataset = Dataset(tmp_path / "Raw", stored)
+    data, attribute = dataset.read_data("CT", "P000")
+    header = Attribute(attribute)
+    crop.set_datasets([dataset])
+    assert crop.transform_shape("CT", "P000", list(data.shape[1:]), attribute) == list(data.shape[1:])
+    region = (slice(3, 9), slice(0, 5), slice(20, 30))
+    assert crop.stream_region_source("P000", region, list(data.shape[1:]), attribute) == list(region)
+    out = crop("P000", torch.from_numpy(data), attribute)
+    np.testing.assert_array_equal(crop.inverse("P000", out, attribute).numpy(), data)
+    assert attribute == header
+
+
+def test_nonzero_with_a_source_crops_the_zeros_its_box_holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``source`` and ``nonzero``: the box of the labels, then the pixels other than 0 inside it, not those of the whole
+    volume, read block by block. A box that holds zeros alone is kept."""
+    monkeypatch.setattr("konfai.utils.dataset.statistics._STATISTICS_CHUNK_ELEMENTS", 3 * 20 * 20)
+    ct, total = np.zeros((20, 20, 20), np.int16), np.zeros((20, 20, 20), np.uint8)
+    ct[4:15, 6:9, 3:10] = 5
+    ct[0, 0, 0] = ct[17, 18, 19] = -1
+    total[2:18, 4:12, 5:16], total[10, 14:17, 2] = 1, 2
+    (tmp_path / "P000").mkdir()
+    for name, array in (("CT", ct), ("total", total)):
+        sitk.WriteImage(sitk.GetImageFromArray(array), str(tmp_path / "P000" / f"{name}.mha"))
+    dataset = Dataset(tmp_path, "mha")
+    data, header = dataset.read_data("CT", "P000")
+    for label, box in (
+        (1, (slice(4, 15), slice(6, 9), slice(5, 10))),
+        (2, (slice(10, 11), slice(14, 17), slice(2, 3))),
+    ):
+        crop, attribute = Crop(source="total", labels=[label], nonzero=True, fill=0), Attribute(header)
+        crop.set_datasets([dataset])
+        assert crop.transform_shape("CT", "P000", [20, 20, 20], attribute) == [side.stop - side.start for side in box]
+        out = crop("P000", torch.from_numpy(data), attribute)
+        np.testing.assert_array_equal(out.numpy(), data[(slice(None), *box)])
+        expected = np.zeros_like(data)
+        expected[(slice(None), *box)] = 1
+        np.testing.assert_array_equal(crop.inverse("P000", torch.ones_like(out), attribute).numpy(), expected)
+
+
 def test_a_handed_box_is_its_own_chains_when_two_chains_share_their_stage_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

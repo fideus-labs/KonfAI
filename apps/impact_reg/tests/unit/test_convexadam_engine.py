@@ -536,6 +536,29 @@ def test_the_field_is_the_physical_fixed_to_moving_map_on_an_oblique_anisotropic
 
 
 @pytest.mark.slow  # itk-impact runs the coarse stage on the CPU, ITK's modules load first
+@pytest.mark.parametrize("folder", ["MIND", "TS"])
+def test_a_flipped_header_moves_the_cells_of_a_network_alone(tmp_path: Path, folder: str) -> None:
+    # Cells of 3 pixels leave out the last of the 40 rows, the first once the axis is flipped. MIND is compared on the
+    # cells of the images as they came, as ConvexAdam's authors do: the pair read in a mirror gives the mirrored field.
+    import itk
+
+    if not hasattr(itk, "ImpactCoarseRegistration"):
+        pytest.skip("itk-impact is not installed")
+    (tmp_path / folder).mkdir()
+    models = {"0": convexadam.ModelSpec(ref=_intensity_model(tmp_path / folder), distance="L1")}
+    net = _net(tmp_path, models=models, grid_spacing=3, displacement_half_width=2, stages=["coarse"])
+
+    def field(sign: int) -> np.ndarray:
+        pair = [_ct_phantom() + 1000.0, _ct_phantom((4.0, -3.0, 5.0)) + 1000.0]
+        for image in pair:
+            image.SetDirection((sign, 0, 0, 0, sign, 0, 0, 0, 1))
+            image.SetOrigin([sign * image.GetOrigin()[0], sign * image.GetOrigin()[1], image.GetOrigin()[2]])
+        return net["Registration"]._engine.register(*pair, -1) * np.array([sign, sign, 1])[:, None, None, None]
+
+    assert np.allclose(field(-1), field(1), atol=1e-3) is (folder == "MIND")
+
+
+@pytest.mark.slow  # itk-impact runs the coarse stage on the CPU, ITK's modules load first
 def test_a_pair_beyond_the_coarse_search_starts_from_the_translation_between_its_centres(tmp_path: Path) -> None:
     # The coarse search spans displacement_half_width x grid_spacing voxels each way (10 mm here): past it, the pair
     # only registers from a starting translation, which the field carries.

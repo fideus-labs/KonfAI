@@ -100,13 +100,14 @@ By default, the foreground is the volume's voxels above its 5th percentile.
 - `nonzero`: the foreground is the voxels other than 0.
 - `labels`: the foreground is the voxels holding one of these labels.
 - `source`: measure the box on another group of the case (its non-zero voxels, or its `labels`) and carry it
-  onto this grid through physical space. Without `source`, the box is measured on the stored volume, so `Crop`
+  onto this grid through physical space. With `nonzero` too, what the box and its margin hold of the stored volume
+  is then cropped to its own non-zero voxels. Without `source`, the box is measured on the stored volume, so `Crop`
   must come before any stage that changes the grid.
 - `handed`: measure the box on the volume as the stages before `Crop` leave it, found by replaying them once on
   the whole volume. `nonzero: true, handed: true, fill: 0` crops the non-zero box of a resampled array.
 - `margin_mm`: grow the box by `int(margin_mm / spacing)` voxels per axis, clipped to the volume.
 - `empty`: a case with no foreground is refused. With `empty: fill`, the box is the near corner voxel grown by
-  the margin, and the inverse writes `fill` over the whole grid.
+  the margin, and the inverse writes `fill` over the whole grid. With `empty: keep`, the volume is kept whole.
 - `shape`: instead of a foreground, make the volume exactly that many voxels per axis, in array order (an axis
   at 0 is kept whole). The stage keeps the centre where the volume is larger and pads with `fill` (the edge
   without it) where it is smaller. The inverse undoes both.
