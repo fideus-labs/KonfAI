@@ -28,6 +28,7 @@ import re
 import shutil
 import sys
 import textwrap
+import traceback
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
@@ -88,6 +89,8 @@ def _exit_on_refusal() -> Iterator[None]:
         if type(error).__name__ != "OutOfMemoryError":
             raise
         # Not a designed refusal but one a caller acts on: IMPACT-Reg re-plans smaller on this exit code.
+        if env_flag("KONFAI_DEBUG", False):
+            traceback.print_exc()
         print(f"[KonfAI] out of GPU memory: {(str(error).splitlines() or ['CUDA'])[0]}", file=sys.stderr)
         sys.exit(EXIT_OUT_OF_MEMORY)
 

@@ -371,7 +371,7 @@ ONNX export has no subcommand: it is a Python function ({doc}`../usage/python-ap
 | `KONFAI_APPS_SESSION_IDLE_SECONDS` | Seconds without a request after which `konfai-apps-server` closes an interactive session (default 900). |
 | `KONFAI_DECOMPRESSED_DIRECTORY` | Where compressed images are decompressed for region reads (default `~/.cache/konfai/decompressed`). |
 | `KONFAI_TENSORBOARD_HOST` | The address TensorBoard binds (default `127.0.0.1`). TensorBoard has no authentication: from another machine, forward the port with `ssh -N -L <port>:127.0.0.1:<port> user@server`. |
-| `KONFAI_DEBUG` | `1` shows the full traceback of a KonfAI refusal. |
+| `KONFAI_DEBUG` | `1` shows the full traceback of a KonfAI refusal, and of an app that runs out of GPU memory. |
 | `KONFAI_STREAMED_WRITES` | `0` turns off streamed prediction writes, to compare against. |
 | `KONFAI_STREAM_WORTH_THRESHOLD` | The output size above which prediction streams, as a share of the budget (`0` always streams). |
 | `KONFAI_ASYNC_WRITES` | Turns the background writer on or off. |

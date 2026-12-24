@@ -581,15 +581,22 @@ def test_an_input_keeps_a_uri_and_the_output_refuses_one() -> None:
         parser.parse_args(["-i", "scan.mha", "-o", "s3://bucket/out"])
 
 
-def test_an_out_of_memory_run_exits_with_its_own_code() -> None:
+@pytest.mark.parametrize("debug", ["0", "1"])
+def test_an_out_of_memory_run_exits_with_its_own_code(
+    debug: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """IMPACT-Reg runs a preset as a child and retries smaller on EXIT_OUT_OF_MEMORY: an out-of-memory error must end
-    the process with it, not with a traceback and exit code 1."""
+    the process with it, not with a traceback and exit code 1. KONFAI_DEBUG=1 shows PyTorch's own message too."""
     import torch
     from konfai.utils.errors import EXIT_OUT_OF_MEMORY
 
+    monkeypatch.setenv("KONFAI_DEBUG", debug)
     with pytest.raises(SystemExit) as stopped, apps_cli_module._exit_on_refusal():
-        raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 4.35 GiB")
+        raise torch.cuda.OutOfMemoryError("what to do") from torch.cuda.OutOfMemoryError("Tried to allocate 4.35 GiB")
     assert stopped.value.code == EXIT_OUT_OF_MEMORY
+    shown = capsys.readouterr().err
+    assert shown.endswith("[KonfAI] out of GPU memory: what to do\n")
+    assert ("Tried to allocate 4.35 GiB" in shown) == (debug == "1")
 
 
 def test_publish_checks_the_app_then_uploads_it_under_the_konfai_library(

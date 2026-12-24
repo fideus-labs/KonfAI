@@ -475,6 +475,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     # A measured batch over what the device holds halves before any patch shrinks.
                     batch_cap = predictor.batch // 2
                     change = f"batch {batch_cap}, restarting."
+                elif self.dataset.patch is None and device is not None and self.size == 1:
+                    raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory
                 elif self._vram_patch_template is None:
                     raise  # no free axis declared: not auto-patched
                 elif self.dataset.patch.mode == "resample":
