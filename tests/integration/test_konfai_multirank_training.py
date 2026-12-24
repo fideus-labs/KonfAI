@@ -106,15 +106,19 @@ Trainer:
   EarlyStopping: None
 """
 
+#: The mean loss of the two ranks stops falling by the threshold one step before the first rank's own does.
+PLATEAU = "schedulers: {ReduceLROnPlateau: {nb_step: 0, patience: 0, threshold: 0.0016}}, "
+
 
 def _criterion(name: str, **arguments: object) -> str:
     listed = "".join(f", {key}: {value}" for key, value in arguments.items())
     return f"{{targets_criterions: {{B: {{criterions_loader: {{{name}: {{is_loss: true{listed}}}}}}}}}}}"
 
 
-def _network(cadence: int, **criteria: str) -> str:
+def _network(cadence: int, schedule: str = "", **criteria: str) -> str:
     read = ", ".join(f"'{output}': {criterion}" for output, criterion in criteria.items())
-    return f"{{optimizer: {{name: SGD, lr: 0.1}}, nb_batch_per_step: {cadence}, outputs_criterions: {{{read}}}}}"
+    settings = f"optimizer: {{name: SGD, lr: 0.1}}, nb_batch_per_step: {cadence}, {schedule}"
+    return f"{{{settings}outputs_criterions: {{{read}}}}}"
 
 
 def _gan(generator: int, discriminator: int) -> str:
@@ -156,6 +160,7 @@ def _train(root: Path, model: str, arguments: str, ranks: int) -> dict[str, torc
     [
         pytest.param("Net", _network(1, Head=_criterion("MSE")), 4, id="network"),
         pytest.param("Net", _network(2, Head=_criterion("MSE")), 4, id="network-accumulated"),
+        pytest.param("Net", _network(1, PLATEAU, Head=_criterion("MSE")), 4, id="network-plateau"),
         pytest.param("Gan", _gan(1, 1), 8, id="gan"),
         pytest.param("Gan", _gan(1, 2), 8, id="gan-two-cadences"),
     ],

@@ -1334,7 +1334,12 @@ class Network(ModuleArgsDict, ABC):
                 if self.measure:
                     plateau = cast(torch.optim.lr_scheduler.ReduceLROnPlateau, _scheduler)
                     # The minimized values, not the reported ones: a Dice loss reports the coefficient.
-                    plateau.step(sum(self.measure.get_last_losses(0).values()))
+                    loss = torch.tensor(sum(self.measure.get_last_losses(0).values()), dtype=torch.float64)
+                    if dist.is_initialized():
+                        # The mean of the ranks': on losses of their own, their rates part, then their weights.
+                        loss = loss.to(next(self.parameters()).device) / dist.get_world_size()
+                        dist.all_reduce(loss)
+                    plateau.step(loss.item())
             else:
                 _scheduler.step()
 

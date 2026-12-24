@@ -418,6 +418,8 @@ With more, it did, but stopped when a weight took no gradient, that of a head wi
 since 1.4.5 at least is concerned, a training on one GPU is not. `RESUME` reads the checkpoint of such a run and averages
 from there
 - **trainer**: `ema_decay` works on several GPUs: since 1.8.2 the run stopped as it started its processes
+- **trainer**: on several GPUs, `ReduceLROnPlateau`, the default schedule, reads the mean loss of the GPUs: each read its
+own, and their learning rates could part
 - **trainer**: the processes of `--cpu 2` or more each step on weights of their own; they moved the same ones, each in turn
 - **trainer**: the validation a fine-tune runs before its first epoch puts the EMA copy in evaluation mode: its dropout
 drew, and its batch normalization read the batch and moved its statistics
