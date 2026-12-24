@@ -52,6 +52,7 @@ from konfai.data.data_manager import BatchSample, DatasetIter, DataTrain
 from konfai.data.data_manager.subset import case_list_encoding
 from konfai.network.network import Measure, Model, ModelLoader, NetState, Network, place_graph
 from konfai.utils import vram
+from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import SweepClock, startup_clock
 from konfai.utils.config import apply_config, config, snapshot, strict_config
 from konfai.utils.errors import ConfigError, KonfAIWarning, TrainerError
@@ -1172,6 +1173,8 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
         # The split is drawn on the launcher before spawn, from the run's seed: an unseeded split would be
         # redrawn on RESUME and leak validation cases into training.
         seed_all(self.drawn_seed)
+        # Before prepare(), where a handed Crop reads its case, whole or by regions as the budget holds it.
+        set_per_rank_budget(self.dataset.resolved_budget().per_rank_bytes(node_local_ranks()))
         self.dataset.prepare()
         self.model.bind(
             self.autocast, state, self.dataset.get_groups_dest(), self.gradient_checkpoints, self.gpu_checkpoints

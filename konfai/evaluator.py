@@ -299,8 +299,9 @@ class Evaluator(DistributedObject):
         criterions = [metric for targets in self.metrics.values() for group in targets.values() for metric in group]
         self.dataset.auto_patch_allowed = all(getattr(metric, "reducible", False) for metric in criterions)
         self.dataset.patch_halo = max((int(getattr(metric, "halo", 0)) for metric in criterions), default=0)
-        self.dataset.prepare()
+        # Before prepare(), where a handed Crop reads its case, whole or by regions as the budget holds it.
         set_per_rank_budget(self.dataset.resolved_budget().per_rank_bytes(node_local_ranks()))
+        self.dataset.prepare()
         bound_chunk_cache()
         # Set iff the budget patched: batches carry one disjoint patch, accumulated until the case's last.
         self._streamed = self.dataset.patch is not None

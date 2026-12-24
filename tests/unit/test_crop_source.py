@@ -542,3 +542,30 @@ def test_a_cache_does_not_hand_back_the_box_of_a_crop_after_it(
         expected = sitk.RegionOfInterest(clipped, (8, 6, 4), (i - 4, j - 3, k - 2))
         assert written.GetOrigin() == pytest.approx(expected.GetOrigin(), abs=1e-5)
         np.testing.assert_array_equal(sitk.GetArrayFromImage(written), sitk.GetArrayFromImage(expected))
+
+
+@pytest.mark.parametrize("workflow", ["transform", "evaluate"])
+def test_a_handed_box_is_read_under_the_declared_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str
+) -> None:
+    """The box is found while the cases are planned: the run's ``memory_budget`` is known by then."""
+    import konfai.utils.budget as budget
+    from konfai.metric.measure import MAE
+
+    _write_case(tmp_path / "Raw", "mha")
+    replayed, known = Crop._replayed_box, []
+
+    def spied(self: Crop, *args: Any) -> np.ndarray | None:
+        known.append(budget.per_rank_budget_bytes())
+        return replayed(self, *args)
+
+    monkeypatch.setattr(Crop, "_replayed_box", spied)
+    monkeypatch.chdir(tmp_path)
+    chain = [TensorCast(dtype="float32"), Crop(nonzero=True, handed=True)]
+    if workflow == "transform":
+        chains = {"CT": {"CT": [*chain, Write(dataset="./Out:mha")]}}
+        api.transform("T", "./Raw:mha", chains, transforms_dir=tmp_path / "T", memory_budget=BUDGET, quiet=True)
+    else:
+        options: dict[str, Any] = {"transforms": {"CT": chain}, "dataset_options": {"memory_budget": BUDGET}}
+        api.evaluate("E", "./Raw:mha", {"CT": {"CT": [MAE()]}}, evaluations_dir=tmp_path / "E", quiet=True, **options)
+    assert known == [256 * 2**20]

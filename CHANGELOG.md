@@ -469,6 +469,8 @@ width its members land on: the slabs and the write probe took the stored width. 
 left in the header and cut the volume there
 - **data**: a run that resumes from a `Save` cache cuts a `Crop` placed after it to the box it measures, not to the one of
 the run that wrote the cache: after a click had moved, the output was written at the old place
+- `Crop(handed: true)` reads the case under the declared `memory_budget` in TRANSFORM, EVALUATION and TRAIN: the budget
+was not known yet, and the box was found under the machine's memory
 - **transform**: `Clip` takes a `uint16` or a `uint32` volume, and a bound its type cannot hold becomes the nearest
 value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. The volume keeps its type
 - **data**: when a `Save` sweep fails, the whole case is loaded in its place only within the memory budget, as TRANSFORM

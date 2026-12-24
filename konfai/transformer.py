@@ -369,6 +369,8 @@ class Transformer(DistributedObject):
         # before prepare(), where the chains are bound and the draws happen.
         self.dataset.manual_seed = self.manual_seed
         # prepare() binds the chains and runs every parse-time refusal before any byte is read.
+        # The budget goes first: a handed Crop reads its case there, whole or by regions as the budget holds it.
+        set_per_rank_budget(self.dataset.resolved_budget().per_rank_bytes(node_local_ranks()))
         self.dataset.prepare()
         self._overwrite = False
         self._budget_bytes: float | None = None
