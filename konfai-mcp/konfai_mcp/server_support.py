@@ -508,20 +508,28 @@ def _yaml_model_path(reference: str, workspace_dir: Path | None) -> Path | None:
     return Path(raw)
 
 
-def _yaml_last_leaf(spec: dict[str, Any]) -> str:
+def _yaml_children(spec: dict[str, Any], networks: dict[str, Any]) -> Any:
+    """The modules a spec nests: its own, or those of the declared network it holds."""
+    held = networks.get(str(spec.get("network")))
+    return (held if isinstance(held, dict) else spec).get("modules")
+
+
+def _yaml_last_leaf(spec: dict[str, Any], networks: dict[str, Any]) -> str:
     """Descend a module spec through its last nested child down to the producing leaf name chain."""
     chain: list[str] = []
-    nested = spec.get("modules")
+    nested = _yaml_children(spec, networks)
     while isinstance(nested, list) and nested:
         last = nested[-1]
         if not isinstance(last, dict):
             break
         chain.append(str(last.get("name", "")))
-        nested = last.get("modules")
+        nested = _yaml_children(last, networks)
     return ":".join(part for part in chain if part)
 
 
-def _yaml_terminal_outputs(module_specs: list[Any], prefix: str = "") -> tuple[list[str], list[str]]:
+def _yaml_terminal_outputs(
+    module_specs: list[Any], networks: dict[str, Any], prefix: str = ""
+) -> tuple[list[str], list[str]]:
     """Collect the ``out_branch: [-1]`` heads of a YAML modules tree.
 
     Returns ``(heads, leaves)``: the ':'-joined paths of the marked modules, and for each the full
@@ -537,11 +545,11 @@ def _yaml_terminal_outputs(module_specs: list[Any], prefix: str = "") -> tuple[l
         out_branch = spec.get("out_branch") or []
         if any(str(branch) == "-1" for branch in out_branch):
             heads.append(path)
-            leaf_chain = _yaml_last_leaf(spec)
+            leaf_chain = _yaml_last_leaf(spec, networks)
             leaves.append(f"{path}:{leaf_chain}" if leaf_chain else path)
-        nested = spec.get("modules")
+        nested = _yaml_children(spec, networks)
         if isinstance(nested, list):
-            nested_heads, nested_leaves = _yaml_terminal_outputs(nested, path)
+            nested_heads, nested_leaves = _yaml_terminal_outputs(nested, networks, path)
             heads.extend(nested_heads)
             leaves.extend(nested_leaves)
     return heads, leaves
@@ -566,7 +574,7 @@ def summarize_yaml_model_signature(reference: str, path: Path) -> dict[str, Any]
     name = str(data.get("name", path.stem))
     parameters = data.get("parameters") or {}
     parameter_summaries = [{"name": key, "default": _serialize_default(value)} for key, value in parameters.items()]
-    terminal_outputs, terminal_leaves = _yaml_terminal_outputs(data.get("modules") or [])
+    terminal_outputs, terminal_leaves = _yaml_terminal_outputs(data.get("modules") or [], data.get("networks") or {})
     doc_lines: list[str] = []
     for line in text.splitlines():
         if line.startswith("#"):

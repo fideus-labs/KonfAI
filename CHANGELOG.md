@@ -260,6 +260,10 @@ already that close to the spacing asked for keeps its grid), `antialias_sigma` a
 ensemble (`combine: Concat`) fold side by side when they have as many classes each, and are refused otherwise.
 - `InferenceStack(mode: Labels)`: one label map per checkpoint, voted.
 
+A model YAML declares several networks under `networks`, and a module holds one by its name (`network: Generator`): a
+GAN trains without a Python class. Each network reads its optimizer, schedulers, criteria and patch in the block of its
+name.
+
 Models: `PlainConvUNet(deep_supervision: false)` builds the finest head alone, which is what a published inference
 checkpoint holds, and `ResidualEncoderUNet(norm_mode=...)` takes weights trained with batch normalization. The defaults do
 not change.

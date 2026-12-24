@@ -155,6 +155,49 @@ modules:
 
 `examples/Segmentation/UNet.yml` is a complete example.
 
+### Several networks in one file
+
+A model made of networks that train apart, such as a GAN, declares them under `networks`. A module then holds one
+by its name, and several modules can hold the same one:
+
+```yaml
+name: Gan
+networks:
+  Generator:
+    network: {dim: 2}
+    modules: [...]
+  Discriminator:
+    network: {dim: 2}
+    modules: [...]
+modules:
+  - {name: Generator_A_to_B, network: Generator, out_branch: [pB]}
+  - {name: Discriminator_B, network: Discriminator, in_branch: [1], out_branch: [-1], requires_grad: true, training: true}
+  - {name: detach, type: Detach, in_branch: [pB], out_branch: [pB_detach]}
+  - {name: Discriminator_pB_detach, network: Discriminator, in_branch: [pB_detach], out_branch: [-1], training: true}
+  - {name: Discriminator_pB, network: Discriminator, in_branch: [pB], out_branch: [-1], requires_grad: false, training: true}
+```
+
+Each network has its own optimizer, schedulers, criteria and patch, in a block of its name. A criterion names its
+output by its path in the whole model:
+
+```yaml
+Model:
+  classpath: Gan.yml
+  Gan:
+    Generator:
+      optimizer: {name: AdamW, lr: 0.0002}
+      outputs_criterions:
+        Discriminator_pB:Head: ...          # the generator is judged by the discriminator
+    Discriminator:
+      optimizer: {name: AdamW, lr: 0.0002}
+      outputs_criterions:
+        Discriminator_B:Head: ...           # real images
+        Discriminator_pB_detach:Head: ...   # generated images, cut from the generator
+```
+
+`requires_grad: false` freezes the discriminator while it judges the generator, and `requires_grad: true` gives it its
+gradient back. `training: true` keeps a module out of the prediction, which runs the generator alone.
+
 ### The catalog
 
 `default|<Name>.yml` picks a model from KonfAI's catalog (`konfai/models/yaml/`):

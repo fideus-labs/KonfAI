@@ -282,7 +282,7 @@ class _SchemaBuilder:
         network's (a YAML model's ``parameters``, its optimizer, schedulers and criteria)."""
         properties, required, _ = self.parameters(self.model_loader)
         network_properties, _, _ = self.parameters(
-            _class("konfai.utils.model_builder:YamlNetwork"), exclude=("name", "module_specs")
+            _class("konfai.utils.model_builder:YamlNetwork"), exclude=("name", "module_specs", "networks")
         )
         schema = self._object(properties, required, True, self.model_loader)
         schema["additionalProperties"] = _nullable({"type": "object", "properties": network_properties})

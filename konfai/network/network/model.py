@@ -129,27 +129,45 @@ class ModelLoader:
             konfai_args = f"{konfai_root()}.Model"
         yaml_path = self._yaml_path()
         if yaml_path is not None:
-            from konfai.utils.model_builder import build_model_from_yaml
+            from konfai.utils.model_builder import build_model_from_yaml, declared_networks
 
-            name = yaml_path.stem
+            block = f"{konfai_args}.{yaml_path.stem}"
+            without = [] if train else konfai_without
+            nested = declared_networks(yaml_path)
 
-            def builder(
-                parameters: dict[str, Any] | None = None,
-                optimizer: OptimizerLoader = OptimizerLoader(),
+            def settings(
+                optimizer: OptimizerLoader | None = OptimizerLoader(),
                 schedulers: dict[str, LRSchedulersLoader] | None = None,
                 outputs_criterions: dict[str, TargetCriterionsLoader] | None = None,
                 patch: ModelPatch | None = None,
-            ) -> Network:
+            ) -> dict[str, Any]:
+                return {
+                    "optimizer": optimizer,
+                    "schedulers": schedulers,
+                    "outputs_criterions": outputs_criterions,
+                    "patch": patch,
+                }
+
+            def builder(parameters: dict[str, Any] | None = None) -> Network:
+                # The networks of a model step their own weights: the model itself has an optimizer if its block asks.
+                bound = partial(settings, optimizer=None) if nested else settings
+                own = apply_config(block)(bound)(konfai_without=without)
+                if nested and own["optimizer"] and not own["outputs_criterions"]:
+                    places = " or ".join(f"'{block}.{name}.optimizer'" for name in nested)
+                    raise ConfigError(
+                        f"'{block}.optimizer' would step nothing: the model has no criterion of its own.",
+                        f"Move it to {places}, or remove it.",
+                    )
                 return build_model_from_yaml(
                     yaml_path=yaml_path,
                     parameters=parameters,
-                    optimizer=optimizer,
-                    schedulers=schedulers,
-                    outputs_criterions=outputs_criterions,
-                    patch=patch,
+                    networks={
+                        name: apply_config(f"{block}.{name}")(settings)(konfai_without=without) for name in nested
+                    },
+                    **own,
                 )
 
-            model = apply_config(f"{konfai_args}.{name}")(builder)(konfai_without=konfai_without if not train else [])
+            model = apply_config(block)(builder)(konfai_without=without)
             return self._apply_options(model)
 
         classpath = self.classpath

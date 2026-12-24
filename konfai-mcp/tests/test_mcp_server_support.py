@@ -234,6 +234,23 @@ def test_inspect_signature_summarizes_a_catalog_yaml_model() -> None:
         server_support.summarize_classpath_signature("default|DoesNotExist.yml")
 
 
+def test_the_outputs_of_a_yaml_model_go_through_the_networks_it_declares(tmp_path: Path) -> None:
+    path = tmp_path / "Gan.yml"
+    path.write_text(
+        """
+networks:
+  Discriminator:
+    modules: [{name: Conv, type: Conv}, {name: Head, modules: [{name: Conv, type: Conv}]}]
+modules:
+  - {name: Discriminator_B, network: Discriminator, in_branch: [1], out_branch: [-1]}
+""",
+        encoding="utf-8",
+    )
+    assert server_support.summarize_yaml_model_signature("Gan.yml", path)["terminal_leaves"] == [
+        "Discriminator_B:Head:Conv"
+    ]
+
+
 @pytest.mark.usefixtures("workspace_root")
 def test_read_back_tools_and_workspace_jail(
     load_mcp_server: Callable[[], ModuleType],

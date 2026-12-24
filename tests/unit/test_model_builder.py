@@ -22,16 +22,20 @@
 # while the pre-commit isort hook wants a separate first-party section.
 # They cannot agree on test files, so both are told to skip and the
 # ruff-compatible order below is maintained by hand.
+from types import SimpleNamespace
+
 import pytest
 import torch
 from konfai.network.network import ModelLoader, ModuleArgsDict, Network
 from konfai.utils import model_builder
+from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError
 from konfai.utils.model_builder import (
     build_model_from_yaml,
     list_registered_modules,
     register_module,
 )
+from konfai.utils.runtime import State
 
 BUILTIN_TYPES = [
     "ArgMax",
@@ -420,3 +424,106 @@ modules:
         # was the YAML route's default and trained nothing, silently.
         assert model.optimizerLoader is not None
         assert "optimizer:" in config_path.read_text(encoding="utf-8")
+
+
+_GAN = """
+parameters: {width: 4}
+networks:
+  Generator:
+    network: {dim: 2}
+    modules:
+      - {name: Conv, type: Conv, args: {dim: 2, in_channels: 1, out_channels: 1, kernel_size: 3, padding: 1}}
+  Discriminator:
+    network: {dim: 2}
+    modules:
+      - {name: Conv, type: Conv, args: {dim: 2, in_channels: 1, out_channels: "${width}", kernel_size: 3}}
+      - {name: Head, type: Conv, args: {dim: 2, in_channels: "${width}", out_channels: 1, kernel_size: 1}}
+modules:
+  - {name: Generator_A_to_B, network: Generator, out_branch: [pB]}
+  - {name: Discriminator_B, network: Discriminator, in_branch: [1], out_branch: [-1], requires_grad: true,
+     training: true}
+  - {name: detach, type: Detach, in_branch: [pB], out_branch: [pB_detach]}
+  - {name: Discriminator_pB_detach, network: Discriminator, in_branch: [pB_detach], out_branch: [-1], training: true}
+  - {name: Discriminator_pB, network: Discriminator, in_branch: [pB], out_branch: [-1], requires_grad: false,
+     training: true}
+"""
+
+
+def _towards(value: int) -> str:
+    return f"{{targets_criterions: {{B: {{criterions_loader: {{PatchGanLoss: {{is_loss: true, target: {value}}}}}}}}}}}"
+
+
+class TestNestedNetworks:
+    """``networks`` in a model YAML: a GAN whose generator and discriminator train apart, without a Python class."""
+
+    def test_each_network_trains_from_its_own_block(self, tmp_path, monkeypatch) -> None:
+        (tmp_path / "Gan.yml").write_text(_GAN, encoding="utf-8")
+        config = tmp_path / "Config.yml"
+        config.write_text(
+            f"""
+Trainer:
+  Model:
+    Gan:
+      parameters: {{width: 3}}
+      Generator:
+        optimizer: {{name: SGD, lr: 0.5}}
+        outputs_criterions: {{"Discriminator_pB:Head": {_towards(1)}}}
+      Discriminator:
+        optimizer: {{name: SGD, lr: 0.25}}
+        outputs_criterions:
+          "Discriminator_B:Head": {_towards(1)}
+          "Discriminator_pB_detach:Head": {_towards(0)}
+""",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("KONFAI_config_file", str(config))
+        monkeypatch.setenv("KONFAI_CONFIG_MODE", "Done")
+        monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+        torch.manual_seed(0)
+
+        model = ModelLoader("Gan.yml").get_model(train=True)
+        model.bind(False, State.TRAIN, ["A", "B"])
+
+        networks = model.get_networks()
+        assert set(networks) == {"Gan", "Gan.Generator", "Gan.Discriminator"}
+        assert model["Discriminator_B"] is model["Discriminator_pB"] is networks["Gan.Discriminator"]
+        assert model["Discriminator_B"]["Conv"].out_channels == 3
+        rates = {
+            name: network.optimizer and network.optimizer.param_groups[0]["lr"] for name, network in networks.items()
+        }
+        assert rates == {"Gan": None, "Gan.Generator": 0.5, "Gan.Discriminator": 0.25}
+
+        before = {name: parameter.detach().clone() for name, parameter in model.named_parameters()}
+        model.forward(
+            {
+                group: SimpleNamespace(tensor=torch.randn(2, 1, 8, 8), is_input=True, attribute=[Attribute()])
+                for group in ("A", "B")
+            }
+        )
+        model.backward(model)
+        still = [name for name, parameter in model.named_parameters() if torch.equal(parameter, before[name])]
+        assert not still
+
+    def test_an_optimizer_beside_the_networks_is_refused_with_its_place(self, tmp_path, monkeypatch) -> None:
+        # The model has no loss of its own: it would step nothing, and each network would run on its default.
+        (tmp_path / "Gan.yml").write_text(_GAN, encoding="utf-8")
+        config = tmp_path / "Config.yml"
+        config.write_text("Trainer: {Model: {Gan: {optimizer: {name: SGD}}}}", encoding="utf-8")
+        monkeypatch.setenv("KONFAI_config_file", str(config))
+        monkeypatch.setenv("KONFAI_CONFIG_MODE", "Done")
+        monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+        with pytest.raises(ConfigError, match=r"Move it to 'Trainer\.Model\.Gan\.Generator\.optimizer' or "):
+            ModelLoader("Gan.yml").get_model(train=True)
+
+    @pytest.mark.parametrize(
+        ("edit", "message"),
+        [
+            (("network: Generator,", "network: Generatr,"), "Unknown network 'Generatr'"),
+            (("network: Generator,", "network: Generator, type: Conv,"), "is defined by it: remove"),
+            (("  Generator:\n", "  a.b:\n"), "Invalid network name 'a.b'"),
+            (("  Generator:\n", "  Generator:\n    optimizer: {}\n"), "must be a mapping of 'modules'"),
+        ],
+    )
+    def test_a_network_that_is_not_one_is_refused(self, edit, message) -> None:
+        with pytest.raises(ConfigError, match=message):
+            build_model_from_yaml(_GAN.replace(*edit))
