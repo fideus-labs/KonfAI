@@ -255,6 +255,57 @@ def test_each_network_of_a_gan_reads_its_own_block(
     assert (dims[generator], dims[discriminator]) == (2, 1)
 
 
+def _gan_after_one_step(write_config, discriminator_lr: float) -> dict[str, torch.Tensor]:
+    """The weights of a ``Gan`` after one training step under SGD, its generator's rate at 0.5."""
+
+    def towards(value: int) -> str:
+        return f"{{targets_criterions: {{B: {{criterions_loader: {{PatchGanLoss: {{is_loss: true, target: {value}}}}}}}}}}}"
+
+    write_config(
+        f"""
+Trainer:
+  Model:
+    Gan:
+      Generator:
+        dim: 2
+        nb_batch_per_step: 1
+        ModelPatch: None
+        optimizer: {{name: SGD, lr: 0.5}}
+        outputs_criterions: {{"Discriminator_pB:Head:Flatten": {towards(1)}}}
+      Discriminator:
+        dim: 2
+        nb_batch_per_step: 1
+        optimizer: {{name: SGD, lr: {discriminator_lr}}}
+        outputs_criterions:
+          "Discriminator_B:Head:Flatten": {towards(1)}
+          "Discriminator_pB_detach:Head:Flatten": {towards(0)}
+"""
+    )
+    torch.manual_seed(0)
+    model = ModelLoader("generation.gan.Gan").get_model(train=True)
+    model.bind(False, State.TRAIN, ["A", "B"])
+    batch = {
+        group: SimpleNamespace(tensor=torch.randn(2, 1, 32, 32), is_input=True, attribute=[Attribute()])
+        for group in ("A", "B")
+    }
+    model.forward(batch)
+    model.backward(model)
+    return {name: parameter.detach().clone() for name, parameter in model.named_parameters()}
+
+
+def test_a_gan_step_moves_both_networks_from_the_weights_of_its_forward(
+    write_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The discriminator moves, though the generator's branch freezes it last; the generator's gradient goes back
+    through the weights the forward read, whatever step the discriminator, declared first, takes."""
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    held, moved = (_gan_after_one_step(write_config, rate) for rate in (0.0, 0.25))
+
+    still = {name.split(".")[0] for name in held if torch.equal(held[name], moved[name])}
+    assert still == {"Generator_A_to_B"}
+    assert not any(torch.equal(held[name], moved[name]) for name in held if name.startswith("Discriminator_B"))
+
+
 def test_nested_unet_refuses_attention_it_does_not_have() -> None:
     # attention reaches every nested block and no block reads it, so asking for gates must raise
     # instead of silently building the plain model.

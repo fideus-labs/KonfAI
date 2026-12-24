@@ -409,6 +409,11 @@ a text file (`.tfm`) is read whole, as ITK decodes it
 drew, and its batch normalization read the batch and moved its statistics
 - **patching**: a model trained through a `ModelPatch` that blends its patches (`Mean`, `Cosinus`, `Gaussian`) goes
 backward through the reassembled output; torch refused the blend, which wrote each patch into a shared buffer
+- **network**: the discriminator of a GAN trains. Since 1.5.5 its weights were still frozen by the generator's branch when
+its loss went backward, so no step moved them: a GAN trained with 1.5.5 to 1.9.1, that of `examples/Synthesis` included,
+kept the discriminator it started with. Train it again
+- **network**: the networks of a model step after the last backward, on one GPU as under DDP: a generator declared after its
+discriminator went backward through weights the discriminator had just moved
 - **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own
 stages add
 - **transform**: a copy resumes past the `Save` it already wrote, and a `Save` after an existing one is planned at that

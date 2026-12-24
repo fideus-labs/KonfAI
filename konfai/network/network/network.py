@@ -1292,14 +1292,13 @@ class Network(ModuleArgsDict, ABC):
         return no_sync() if callable(no_sync) else nullcontext()
 
     def backward(self, model: Any) -> dict[str, Any]:
-        """Backpropagate the graph, then step any optimizers waiting for DDP reductions. A DDP bucket can
-        span several nested networks, so stepping the first before the last one's backward completes uses
-        local gradients. Only distributed execution defers the steps."""
-        pending: list[Network] | None = [] if isinstance(model, torch.nn.parallel.DistributedDataParallel) else None
+        """Backpropagate the graph, then step its optimizers. None steps before the last backward: a GAN's
+        generator goes back through the weights its discriminator would have moved, which a fused step hides
+        from torch's own check, and a DDP bucket can span several nested networks."""
+        pending: list[Network] = []
         result = self._backward(pending)
-        if pending is not None:
-            for network in pending:
-                network._optimizer_step()
+        for network in pending:
+            network._optimizer_step()
         return result
 
     def _optimizer_step(self) -> None:
@@ -1309,19 +1308,17 @@ class Network(ModuleArgsDict, ABC):
         self.optimizer.zero_grad(set_to_none=True)
 
     @_function_network
-    def _backward(self, pending: list["Network"] | None):
+    def _backward(self, pending: list["Network"], root: "Network"):
         if self.measure:
             if self.scaler and self.optimizer:
-                self._requires_grad(list(self.measure.outputs_criterions.keys()))
+                # The flags of a GAN's shared discriminator are the root's, where the criteria name their outputs.
+                root._requires_grad(list(self.measure.outputs_criterions.keys()))
                 should_step = self.steps_this_batch()
                 for loss in self.measure.get_loss():
                     self.scaler.scale(loss / self.nb_batch_per_step).backward()
 
                 if should_step:
-                    if pending is None:
-                        self._optimizer_step()
-                    else:
-                        pending.append(self)
+                    pending.append(self)
                 self._it += 1
 
     @_function_network
