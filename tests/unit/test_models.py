@@ -40,6 +40,7 @@ from konfai.network.network import Measure, ModelLoader
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError
 from konfai.utils.runtime import State
+from konfai.utils.runtime.environment import safe_torch_load, save_weights
 
 # --------------------------------------------------------------------------------------
 # UNet
@@ -304,6 +305,17 @@ def test_a_gan_step_moves_both_networks_from_the_weights_of_its_forward(
     still = {name.split(".")[0] for name in held if torch.equal(held[name], moved[name])}
     assert still == {"Generator_A_to_B"}
     assert not any(torch.equal(held[name], moved[name]) for name in held if name.startswith("Discriminator_B"))
+
+
+def test_a_gan_reloads_from_the_safetensors_it_was_saved_to(tmp_path: Path) -> None:
+    """The model itself holds no weight, only its two networks do, and the file has no entry for it."""
+    saved, loaded = (gan.Gan(gan.Generator(dim=2), gan.Discriminator(dim=2)) for _ in range(2))
+    save_weights({"Model": saved.network_states()}, str(tmp_path / "gan.safetensors"))
+
+    loaded.load(safe_torch_load(str(tmp_path / "gan.safetensors"), torch.device("cpu")), init=False)
+
+    expected = dict(saved.named_parameters())
+    assert all(torch.equal(parameter, expected[name]) for name, parameter in loaded.named_parameters())
 
 
 def test_nested_unet_refuses_attention_it_does_not_have() -> None:

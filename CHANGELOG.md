@@ -412,6 +412,8 @@ backward through the reassembled output; torch refused the blend, which wrote ea
 - **network**: the discriminator of a GAN trains. Since 1.5.5 its weights were still frozen by the generator's branch when
 its loss went backward, so no step moved them: a GAN trained with 1.5.5 to 1.9.1, that of `examples/Synthesis` included,
 kept the discriminator it started with. Train it again
+- **network**: a model made of networks alone, a GAN, reloads from a `.safetensors` file; it was refused for the weights
+the model itself does not have
 - **network**: the networks of a model step after the last backward, on one GPU as under DDP: a generator declared after its
 discriminator went backward through weights the discriminator had just moved
 - **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own

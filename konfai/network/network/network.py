@@ -770,14 +770,15 @@ class Network(ModuleArgsDict, ABC):
             model_state_dict_tmp: dict[str, torch.Tensor] = {}
             if isinstance(value, dict):
                 by_name = {k.split(".")[-1]: v for k, v in value.items()}
-                if self.get_name() not in by_name:
+                # A model made of networks alone holds no weight, and a safetensors file no entry for it.
+                if self.get_name() not in by_name and self.state_dict():
                     raise ConfigError(
                         f"The checkpoint holds no weights for the network '{self.get_name()}': "
                         f"its networks are {sorted(value)}.",
                         "A checkpoint entry is keyed by the network's name: the class name of a Python model, "
                         "the 'name' (else the file name) of a YAML model. Load it into the model that wrote it.",
                     )
-                model_state_dict_tmp = by_name[self.get_name()]
+                model_state_dict_tmp = by_name.get(self.get_name(), {})
             modules_name = self.get_mapping()
             model_state_dict: OrderedDict[str, torch.Tensor] = OrderedDict()
 
