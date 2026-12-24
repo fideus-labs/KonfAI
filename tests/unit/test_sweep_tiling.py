@@ -215,10 +215,13 @@ def test_a_chain_that_widens_the_channel_axis_is_priced_on_what_it_lands(tmp_pat
     assert after < before * classes  # the pulled regions did not widen with it
 
 
-def test_a_landing_that_fits_whole_is_priced_once() -> None:
+@pytest.mark.parametrize(("allowance", "found"), [(100, 64), (40, 40), (1, 1), (0, None)])
+def test_one_row_is_priced_only_where_no_taller_height_holds(allowance: int, found: int | None) -> None:
     asked: list[int] = []
-    assert tallest_rows(lambda rows: asked.append(rows) or rows, 100, 64, 1) == 64
-    assert asked == [64]
+    assert tallest_rows(lambda rows: asked.append(rows) or rows, allowance, 64, 1) == found
+    assert asked[0] == 64
+    assert (asked == [64]) == (found == 64)
+    assert (1 in asked) == (allowance < 2)
 
 
 def test_the_first_region_is_the_tallest_under_half_of_the_budget(tmp_path: Path) -> None:
