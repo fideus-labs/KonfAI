@@ -1577,6 +1577,23 @@ def test_accumulation_sync_spans_the_step_and_skips_the_reduction_off_the_bounda
     assert ddp.entered == 2
 
 
+# ---- the optimizer step ----
+
+
+def test_a_network_no_criterion_has_reached_yet_does_not_step() -> None:
+    """A discriminator that starts at iteration N, under autocast: the scaler refuses a step without a gradient."""
+    network = Network(in_channels=1, dim=2)
+    network.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+    network.optimizer = torch.optim.SGD(network.parameters(), lr=0.1)
+    network.scaler = torch.amp.GradScaler("cpu")
+    network.scaler.scale(torch.ones(1))
+    before = [parameter.detach().clone() for parameter in network.parameters()]
+
+    network._optimizer_step()
+
+    assert all(torch.equal(*pair) for pair in zip(before, network.parameters(), strict=True))
+
+
 class _NeverRuns(torch.nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         raise AssertionError("the walk ran past the last requested output")

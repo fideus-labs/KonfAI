@@ -1312,6 +1312,8 @@ class Network(ModuleArgsDict, ABC):
 
     def _optimizer_step(self) -> None:
         assert self.scaler is not None and self.optimizer is not None  # nosec B101 - checked by _backward
+        if all(parameter.grad is None for group in self.optimizer.param_groups for parameter in group["params"]):
+            return  # no criterion of this network has started: the scaler refuses a step without a gradient
         self.scaler.step(self.optimizer)
         self.scaler.update()
         self.optimizer.zero_grad(set_to_none=True)
