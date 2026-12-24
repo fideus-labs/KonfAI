@@ -576,6 +576,9 @@ pixels 1.3 s instead of 2.3 s.
 over 118 classes.
 - **impact-reg**: ConvexAdam loads the ITK modules it runs, not all those itk-impact depends on: 0.5 s instead of 16 s
 on a busy laptop. A run on the demo pair peaks at 2.0 GB of host memory instead of 2.7 GB.
+- **transform**: `Crop(handed: true)` with `nonzero` or `labels` finds its box region by region where the stages before
+it do not fit the memory budget whole. A CT of 1,598 slices was refused on a machine of 8 GB; its box is now found there
+in 2 to 7 s, with a peak of 1.7 GB.
 - **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
 223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
 

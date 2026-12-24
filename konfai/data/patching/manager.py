@@ -744,6 +744,38 @@ class DatasetManager:
             self.unload_augmentation()
             passed = True
 
+    def received_blocks(
+        self,
+        a: int,
+        stages: list[Stage],
+        dataset: Dataset,
+        group: str,
+        entry: str,
+        attribute: Attribute,
+        shape: Sequence[int],
+    ) -> Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]] | None:
+        """The volume copy ``a``'s ``stages`` leave of a stored entry of spatial ``shape``, never held whole: a factory of
+        passes over it, each region with its place, or ``None`` where a stage cannot serve a region. The regions are the
+        sweep's, read one at a time: priced on the budget, the channels and the windows of the stages, and one the
+        budget cannot hold is refused by name."""
+        self._require_statistics()
+        landing, probe = list(shape), Attribute(attribute)
+        for stage in stages:
+            landing = self._fold_case_state(stage, landing, probe)
+        streams, plans, _, _ = self._plan_stream_region(
+            a, stages, dataset, group, entry, Attribute(attribute), list(shape), landing_shape=landing
+        )
+        if not streams:
+            return None
+        source = _PatchStreamSource(dataset, group, entry, [0, *shape], stages, plans)
+        channels = int(dataset.get_infos(group, entry)[0][0])
+        granularity = self._entry_granularity(dataset, group, entry)
+        tile = self._sizer(landing, channels, plans, stages, granularity).sweep_tile(0)
+        return lambda: (
+            (target, _host_array(self._replay_streamed_region(source, target, Attribute(attribute), None)[0]))
+            for target in _sweep_targets(landing, tile)
+        )
+
     def _measure_extrema(self, copies: Sequence[int]) -> bool:
         """Measure by slabs the extrema a waiting stage wants of its own input, through the stages before it as they
         stream, where a whole-volume pass would hold the case: a minimum and a maximum are the same numbers whatever
@@ -757,32 +789,18 @@ class DatasetManager:
             stages, dataset, group, entry, attribute, shape = self._waiting_chains[a]
             if not dataset.is_dataset_exist(group, entry):
                 continue
-            channels = int(dataset.get_infos(group, entry)[0][0])
             for index, stage in enumerate(stages):
                 locality = self._wanted_measurements.get(id(stage), {}).get(a)
                 # A stage taking a statistic an earlier one records (Normalize behind a saving Clip) is the pass's.
                 if locality is None or locality.takes_present or not locality.stat_keys <= extrema:
                     continue
-                prefix, landing, probe = stages[:index], list(shape), Attribute(attribute)
-                for earlier in prefix:
-                    landing = self._fold_case_state(earlier, landing, probe)
-                streams, plans, _, _ = self._plan_stream_region(
-                    a, prefix, dataset, group, entry, Attribute(attribute), list(shape), landing_shape=landing
-                )
-                if not streams:
+                regions = self.received_blocks(a, stages[:index], dataset, group, entry, attribute, shape)
+                if regions is None:
                     break  # a stage before it waits too: the whole-volume pass measures both
-                source = _PatchStreamSource(dataset, group, entry, [0, *shape], prefix, plans)
-                # Regions as the sweep cuts them, read one at a time: priced on the budget, the channels and the
-                # windows of the stages before; one the budget cannot hold is refused by name.
-                granularity = self._entry_granularity(dataset, group, entry)
-                tile = self._sizer(landing, channels, plans, prefix, granularity).sweep_tile(0)
-                regions = (
-                    _host_array(self._replay_streamed_region(source, target, Attribute(attribute), None)[0])
-                    for target in _sweep_targets(landing, tile)
-                )
                 # The channels the stage declares, as the store's statistics are read for it.
                 keys = [_STREAM_STATS[key] for key in locality.stat_keys]
-                stats, held = data_statistics(regions, locality.stat_channels, keys), Attribute()
+                blocks, held = (block for _, block in regions()), Attribute()
+                stats = data_statistics(blocks, locality.stat_channels, keys)
                 for key in sorted(locality.stat_keys):
                     held[key] = np.asarray(stats[_STREAM_STATS[key]], dtype=np.float64)
                 self._measured_statistics[(a, id(stage))] = {key: held[key] for key in sorted(locality.stat_keys)}

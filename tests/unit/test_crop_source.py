@@ -17,6 +17,7 @@
 """``Crop(source=...)``: the box of another group of the case, grown by a margin in mm."""
 
 import gc
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -28,8 +29,21 @@ import torch
 sitk = pytest.importorskip("SimpleITK")
 
 from konfai import api  # noqa: E402
-from konfai.data.transform import Crop, Write  # noqa: E402
-from konfai.utils.dataset import Attribute, Dataset  # noqa: E402
+from konfai.data.patching import DatasetManager  # noqa: E402
+from konfai.data.transform import (  # noqa: E402
+    Canonical,
+    Clip,
+    Crop,
+    Flip,
+    KeepLargestComponent,
+    Resample,
+    TensorCast,
+    Transform,
+    UnNormalize,
+    Write,
+)
+from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE  # noqa: E402
+from konfai.utils.dataset import DISPLACEMENT_FIELD_ATTRIBUTE, Attribute, Dataset  # noqa: E402
 from konfai.utils.errors import TransformError  # noqa: E402
 
 # The synthetic case of the fixture, in nibabel's (i, j, k) order: a label map and its CT on one grid.
@@ -285,8 +299,9 @@ def test_a_handed_box_is_its_own_chains_when_two_chains_share_their_stage_names(
 
     monkeypatch.setattr(budget, "per_rank_budget_bytes", lambda: 256.0 * 2**20)  # the replay is priced (BUDGET)
 
-    class KeepHalf:
+    class KeepHalf(Transform):  # declares no locality: the volume is replayed whole
         def __init__(self, first: bool) -> None:
+            super().__init__()
             self.first = first
 
         def __eq__(self, other: object) -> bool:  # both chains' stages equal, and unhashable: the memo goes by identity
@@ -294,9 +309,6 @@ def test_a_handed_box_is_its_own_chains_when_two_chains_share_their_stage_names(
 
         def transform_shape(self, group: str, name: str, shape: list[int], attribute: object) -> list[int]:
             return shape
-
-        def case_working_multiple(self, name: str) -> float:
-            return 1.0
 
         def __call__(self, name: str, tensor: torch.Tensor, attribute: object) -> torch.Tensor:
             kept = torch.zeros_like(tensor)
@@ -335,7 +347,92 @@ def test_a_handed_replay_over_the_memory_budget_is_refused_before_the_read(monke
 
     holder = SimpleNamespace(case_facts={}, read_data=unread, get_infos=lambda group, name: ([1, 8, 8, 8], Attribute()))
     crop = Crop(nonzero=True, handed=True)
-    crop.preceding = []
+    crop.preceding = [KeepLargestComponent()]  # reads the whole volume, so the replay does too
     # Stored at 8^3, handed at 64^3 (a Resample before it enlarged it): the larger extent is what the replay holds.
     with pytest.raises(TransformError, match="memory budget"):
         crop._handed_box(cast(Any, holder), "CT", "P000", [64, 64, 64])
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("rule", [{"nonzero": True}, {"labels": [3]}])
+def test_a_handed_box_over_the_memory_budget_is_found_region_by_region(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: dict[str, Any], empty: bool
+) -> None:
+    """The whole replay's box, for a third of the volume's memory."""
+    import konfai.utils.budget as budget
+
+    volume = np.zeros((120, 96, 88), dtype=np.int16)
+    if not empty:
+        volume[9:101, 15:74, 12:67] = np.random.default_rng(0).integers(0, 5, (92, 59, 55))
+    image = sitk.GetImageFromArray(volume)
+    image.SetSpacing((0.8, 0.9, 2.5))
+    image.SetDirection((-1, 0, 0, 0, -1, 0, 0, 0, 1))
+    (tmp_path / "P000").mkdir()
+    sitk.WriteImage(image, str(tmp_path / "P000" / "CT.mha"))
+    labels = "labels" in rule
+    chain: list[Transform] = [
+        TensorCast(dtype="float32", inverse=False),
+        Canonical(resample=False),
+        Resample(spacing=[1.5] * 3, grid="centers", fill="edge", interpolation="nearest" if labels else "linear"),
+        Flip(dims="1|2"),
+        *([] if labels else [Clip(min_value=0, max_value=4), UnNormalize(min_value=-2, max_value=2)]),
+    ]
+    shape, header = Dataset(tmp_path, "mha").get_infos("CT", "P000")
+    handed = list(shape[1:])
+    for stage in chain:
+        handed = stage.transform_shape("CT", "P000", handed, header)
+        stage.write_stream_cache_attribute(header, handed, "P000")
+
+    def box() -> tuple[list[list[int]] | None, int]:
+        crop = Crop(handed=True, **rule)
+        crop.preceding = chain
+        tracemalloc.start()
+        found = crop._handed_box(Dataset(tmp_path, "mha"), "CT", "P000", handed)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return None if found is None else found.tolist(), peak
+
+    expected, held = box()
+    assert (expected is None) == empty
+    assert held > volume.nbytes
+
+    def unread(*_: object) -> None:
+        raise AssertionError("the volume was read whole")
+
+    monkeypatch.setattr(budget, "rank_budget_bytes", lambda: 2e6)
+    monkeypatch.setattr(Dataset, "read_data", unread)
+    found, held = box()
+    assert found == expected
+    assert held < volume.nbytes / 3
+
+
+def test_a_box_read_by_regions_leaves_no_twin_and_the_cases_after_it_are_judged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A box is read while its case is planned: the uncompressed twin of the case goes with it, and the next case, moved
+    by a stack of two fields, serves no region, so the price of its whole replay refuses it."""
+    import konfai.utils.budget as budget
+
+    monkeypatch.setenv("KONFAI_DECOMPRESSED_DIRECTORY", str(tmp_path / "twins"))
+    volume = np.zeros((60, 42, 44), dtype=np.float32)
+    volume[15:44, 16:25, 17:26] = 100
+    for name, members in (("A", 1), ("B", 2)):
+        (tmp_path / name).mkdir()
+        sitk.WriteImage(sitk.GetImageFromArray(volume), str(tmp_path / name / "CT.mha"), True)
+        field = sitk.GetImageFromArray(np.full((*volume.shape, 3 * members), 0.5, dtype=np.float32), isVector=True)
+        field.SetMetaData(DISPLACEMENT_FIELD_ATTRIBUTE, "true")
+        if members > 1:
+            field.SetMetaData(MEMBERS_ATTRIBUTE, str(members))
+        sitk.WriteImage(field, str(tmp_path / name / "T.mha"))
+    crop = Crop(nonzero=True, handed=True)
+    crop.preceding = [Resample(transforms={"T": False})]
+    dataset = Dataset(tmp_path, "mha")
+    for stage in (chain := [*crop.preceding, crop]):
+        stage.set_datasets([dataset])
+    whole = DatasetManager(0, "CT", "CT", "A", dataset, None, chain, [])
+    monkeypatch.setattr(budget, "rank_budget_bytes", lambda: 2e6)
+    dataset.case_facts.clear()
+    assert DatasetManager(0, "CT", "CT", "A", dataset, None, chain, []).spatial_shape == whole.spatial_shape
+    assert not list(tmp_path.glob("twins/**/*.mha"))
+    with pytest.raises(TransformError, match="memory budget"):
+        DatasetManager(1, "CT", "CT", "B", dataset, None, chain, [])

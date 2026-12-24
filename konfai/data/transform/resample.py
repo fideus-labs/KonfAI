@@ -1141,7 +1141,7 @@ class Resample(TransformInverse):
         # ITK's input image on the host route, filled in place from one region to the next.
         self._sitk_input = _SitkInput()
         self._refusal: str | None = None
-        self._probed = False
+        self._probed = -1  # how many cases the probe judged; none yet, and the group's fields not either
         #: Per case: the grid its outputs go back onto when that is not the grid it was read on (a coarsening
         #: resample reading a store from a coarser pyramid level, see ``coarsened``).
         self._native: dict[str, Grid] = {}
@@ -1576,9 +1576,9 @@ class Resample(TransformInverse):
             return PatchLocality(LocalityKind.WHOLE_VOLUME, reason="a spline reads the antialiased image whole")
         if spline is not None:
             return spline
-        if not self._probed:
-            self._probed = True
+        if self._refusal is None and self._probed < len(self._grids):
             self._refusal = self._probe_cohort()
+            self._probed = len(self._grids)
         if self._refusal is not None:
             return PatchLocality(LocalityKind.WHOLE_VOLUME, reason=self._refusal)
         return PatchLocality(LocalityKind.REGRID)
@@ -1599,7 +1599,7 @@ class Resample(TransformInverse):
         # The field group's HEADERS are the cohort's business here: an unreadable entry anywhere
         # under it fails both routes. A field that merely records no bound streams: its windows are
         # sized from the values the run reads (measured_region_source).
-        if self.displacement is not None:
+        if self.displacement is not None and self._probed < 0:
             unreadable = self.displacement.unreadable_header()
             if unreadable is not None:
                 return (
@@ -1607,7 +1607,7 @@ class Resample(TransformInverse):
                     " of the field must pull is unknown. Check the field store: one unreadable entry"
                     " anywhere under it falls the whole group back"
                 )
-        for name in self._grids:
+        for name in list(self._grids)[max(self._probed, 0) :]:
             try:
                 if stacked_groups(self, self.transforms or {}, name)[1]:
                     return (

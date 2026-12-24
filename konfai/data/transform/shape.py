@@ -20,7 +20,7 @@
 
 import itertools
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Annotated, Any, ClassVar, cast
 
 import numpy as np
@@ -273,8 +273,10 @@ class Crop(TransformInverse):
     is cropped again, to its pixels other than 0. ``margin_mm`` grows the box by ``int(margin_mm / spacing)`` pixels per
     axis, the spacing read as float32 as a NIfTI header stores it, clipped to the volume. Without ``source`` the box is measured on the stored volume, so an
     input a stage before moved onto another grid is refused, unless ``handed``: the box is then that of
-    the volume as the stages before this one in its chain leave it, found by replaying them once on the
-    stored volume as the chain is planned (the volume is held whole, on the host, for that replay).
+    the volume as the stages before this one in its chain leave it, found by running them once on the
+    stored volume as the chain is planned: whole, on the host, or, where the memory budget does not hold it, region by
+    region (with ``nonzero`` or ``labels``, each of them serving a region). A B-spline's region is the whole volume's to a
+    few float64 ulps, and exactly 0 far from the content: there, on a floating volume, the ``nonzero`` box is tighter.
 
     Spacing and direction are kept and the origin moves to the box's near corner,
     ``O + D (start * spacing)`` (ITK's ``RegionOfInterest``); the inverse restores it and pads the
@@ -530,26 +532,49 @@ class Crop(TransformInverse):
         # ids are never another chain's while the box is remembered.
         key = ("box handed", rule, tuple(id(stage) for stage in self.preceding), tuple(shape))
         if key not in memo:
-            self._price_replay(holder, group_src, name, shape)
-            array, stored = holder.read_data(group_src, name)
-            tensor, attribute = torch.from_numpy(array), Attribute(stored)
-            for stage in self.preceding:
-                stage.transform_shape(group_src, name, list(tensor.shape[1:]), attribute)
-                tensor = stage(name, tensor, attribute)
-            if [int(extent) for extent in tensor.shape[1:]] != [int(extent) for extent in shape]:
-                raise TransformError(
-                    f"'Crop' replayed the stages before it on '{group_src}/{name}' and got {list(tensor.shape[1:])}"
-                    f" where the plan hands it {list(shape)}.",
-                    "Report this: a stage's transform_shape disagrees with its call.",
-                )
-            memo[key] = (tuple(self.preceding), self._box_of(tensor))
+            memo[key] = (tuple(self.preceding), self._replayed_box(holder, group_src, name, shape))
         box = memo[key][1]
         return None if box is None else np.array(box, copy=True)
 
-    def _price_replay(self, holder: Dataset, group_src: str, name: str, handed: list[int]) -> None:
-        """Refuse a replay whose whole volume, in float32 at the larger of its stored and handed extents (a
-        Resample before it may enlarge it), with the most any stage before it holds, is over this rank's memory
-        budget: it is read before any plan prices it."""
+    def _replayed_box(self, holder: Dataset, group_src: str, name: str, shape: list[int]) -> np.ndarray | None:
+        """The box over the volume the stages before this one leave, whole where the memory budget holds it; else, by
+        ``labels`` or ``nonzero``, over the regions those stages serve, one held at a time."""
+        preceding = cast("list[Any]", self.preceding)
+        refusal = self._replay_refusal(holder, group_src, name, shape)
+        by_rule = self.labels is not None or self.nonzero
+        if refusal is not None and by_rule:
+            from konfai.data.patching import DatasetManager  # it imports this module
+            from konfai.utils.budget import rank_budget_bytes
+
+            case = DatasetManager(0, group_src, group_src, name, holder, None, [], [])
+            case.set_memory_budget(rank_budget_bytes())
+            stored = case.stored_attributes
+            regions = case.received_blocks(0, preceding, holder, group_src, name, stored, case.spatial_shape)
+            if regions is not None:
+                box = Crop._box_over(regions(), self.labels, self.nonzero)
+                case.release_case()
+                return box
+        if refusal is not None:
+            raise refusal
+        array, attribute = holder.read_data(group_src, name)
+        tensor, attribute = torch.from_numpy(array), Attribute(attribute)
+        for stage in preceding:
+            stage.transform_shape(group_src, name, list(tensor.shape[1:]), attribute)
+            tensor = stage(name, tensor, attribute)
+        if [int(extent) for extent in tensor.shape[1:]] != [int(extent) for extent in shape]:
+            raise TransformError(
+                f"'Crop' replayed the stages before it on '{group_src}/{name}' and got {list(tensor.shape[1:])}"
+                f" where the plan hands it {list(shape)}.",
+                "Report this: a stage's transform_shape disagrees with its call.",
+            )
+        values = tensor.detach().cpu().numpy()
+        whole = tuple(slice(0, extent) for extent in values.shape[1:])
+        return Crop._box_over([(whole, values)], self.labels, self.nonzero, 0 if by_rule else np.quantile(values, 0.05))
+
+    def _replay_refusal(self, holder: Dataset, group_src: str, name: str, handed: list[int]) -> TransformError | None:
+        """Why a replay on the whole volume is refused: in float32 at the larger of its stored and handed extents (a
+        Resample before it may enlarge it), with the most any stage before it holds, it is over this rank's memory
+        budget. It is priced before the volume is read, as no plan has priced it yet; ``None`` where it fits."""
         from konfai.utils.budget import rank_budget_bytes
 
         stored, _ = holder.get_infos(group_src, name)
@@ -558,30 +583,30 @@ class Crop(TransformInverse):
         stages = cast("list[Transform]", self.preceding)
         needed = voxels * 4 * (1 + max((stage.case_working_multiple(name) for stage in stages), default=1.0))
         budget = rank_budget_bytes()
-        if needed > budget:
-            raise TransformError(
-                f"'Crop' with handed replays the stages before it on '{group_src}/{name}' whole: {needed / 2**30:.1f}"
-                f" GiB, over this rank's memory budget of {budget / 2**30:.1f} GiB.",
-                "Raise the memory budget, measure the box on another group with 'source', or drop handed.",
-            )
-
-    def _box_of(self, tensor: torch.Tensor) -> np.ndarray | None:
-        """First and last foreground index per spatial axis of ``tensor``, every channel voting, by this
-        stage's rule: ``labels``, ``nonzero``, else above its 5th percentile (numpy's quantile, as
-        ``Dataset.read_data_quantile`` reads the stored volume's); ``None`` for none."""
-        values = tensor.detach().cpu().numpy()
-        threshold = 0 if self.labels is not None or self.nonzero else np.quantile(values, 0.05)
-        foreground = self._foreground(values, self.labels, self.nonzero, threshold)
-        return np.asarray(foreground_spans(foreground), dtype=np.int64) if foreground.any() else None
+        if needed <= budget:
+            return None
+        return TransformError(
+            f"'Crop' with handed replays the stages before it on '{group_src}/{name}' whole: {needed / 2**30:.1f}"
+            f" GiB, over this rank's memory budget of {budget / 2**30:.1f} GiB.",
+            "Raise the memory budget, measure the box on another group with 'source', or drop handed.",
+        )
 
     @staticmethod
-    def _foreground(values: np.ndarray, labels: list[int] | None, nonzero: bool, threshold: Any) -> np.ndarray:
-        """Where a channel of ``values`` holds one of ``labels``, else a non-zero pixel, else one above ``threshold``."""
-        if labels is not None:
-            voxels = np.isin(values, labels)
-        else:
-            voxels = values != 0 if nonzero else values > threshold
-        return np.any(voxels, axis=0)
+    def _box_over(
+        regions: Iterable[tuple[tuple[slice, ...], np.ndarray]],
+        labels: list[int] | None,
+        nonzero: bool,
+        threshold: Any = 0,
+    ) -> np.ndarray | None:
+        """First and last foreground index per spatial axis over ``regions``, each with its place in the volume:
+        where a channel holds one of ``labels``, else a non-zero pixel, else one above ``threshold``. ``None`` for none."""
+        spans = []
+        for place, values in regions:
+            held = np.isin(values, labels) if labels is not None else values != 0 if nonzero else values > threshold
+            foreground = np.any(held, axis=0)
+            if foreground.any():
+                spans.append(np.asarray(foreground_spans(foreground), np.int64) + [[side.start] for side in place])
+        return np.stack([np.min(spans, axis=0)[:, 0], np.max(spans, axis=0)[:, 1]], axis=1) if spans else None
 
     def _nothing_to_crop(self, where: str) -> None:
         """Refuse a case with no foreground in ``where``, by this stage's rule, unless ``empty`` says what to do."""
@@ -686,24 +711,19 @@ class Crop(TransformInverse):
         key = f"box {nonzero if labels is None else labels} {within}"
         if key not in memo:
             threshold = 0 if labels is not None or nonzero else source.read_data_quantile(group, name, 0.05)
-            first: np.ndarray | None = None
-            last: np.ndarray | None = None
-            offset = 0
-            for block in source.iter_data_blocks(group, name)():
-                foreground = Crop._foreground(block, labels, nonzero, threshold)
-                if within is not None:
-                    edges = np.stack([within[:, 0], within[:, 1] + 1], axis=1)
-                    edges[0] = np.maximum(edges[0] - offset, 0)  # in the block's own rows
-                    inside = np.zeros_like(foreground)
-                    inside[tuple(slice(*edge) for edge in edges)] = True
-                    foreground &= inside
-                if foreground.any():
-                    spans = np.asarray(foreground_spans(foreground))
-                    spans[0] += offset  # the block's first row in the volume
-                    first = spans[:, 0] if first is None else np.minimum(first, spans[:, 0])
-                    last = spans[:, 1] if last is None else np.maximum(last, spans[:, 1])
-                offset += int(block.shape[1])
-            memo[key] = None if first is None or last is None else np.stack([first, last], axis=1).astype(np.int64)
+            shape = [int(extent) for extent in source.get_infos(group, name)[0][1:]]
+            inside = [slice(0, extent) for extent in shape] if within is None else [slice(a, b + 1) for a, b in within]
+
+            def regions() -> Iterator[tuple[tuple[slice, ...], np.ndarray]]:
+                row = 0
+                for block in source.iter_data_blocks(group, name)():
+                    first, stop = max(inside[0].start, row), min(inside[0].stop, row + block.shape[1])
+                    if first < stop:
+                        rows = slice(first - row, stop - row)
+                        yield (slice(first, stop), *inside[1:]), block[(slice(None), rows, *inside[1:])]
+                    row += int(block.shape[1])
+
+            memo[key] = Crop._box_over(regions(), labels, nonzero, threshold)
         return None if memo[key] is None else np.array(memo[key], copy=True)
 
     @staticmethod
