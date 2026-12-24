@@ -26,11 +26,12 @@ import warnings
 from abc import ABC
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import torch
+import torch.distributed as dist
 from torch.utils.checkpoint import checkpoint
 
 from konfai import konfai_root
@@ -1284,26 +1285,10 @@ class Network(ModuleArgsDict, ABC):
         if self.measure:
             self.measure.release_targets()
 
-    def steps_this_batch(self) -> bool:
-        """Whether this network's optimizer steps on the batch about to be run, read before ``forward``
-        so the DDP synchronization can be decided for the whole step."""
-        return (self._it + 1) % self.nb_batch_per_step == 0
-
-    def accumulation_sync(self, model: Any) -> AbstractContextManager[Any]:
-        """The DDP context the coming forward AND backward run under: ``no_sync`` when no network of the
-        graph steps on this batch, the ordinary reduction otherwise. DDP marks the gradients to reduce
-        during ``forward``, so the context must wrap the forward too. A graph whose networks step at
-        different cadences reduces whenever one of them does."""
-        trained = [network for network in self.get_networks().values() if network.optimizer is not None]
-        if not trained or any(network.steps_this_batch() for network in trained):
-            return nullcontext()
-        no_sync = getattr(model, "no_sync", None)
-        return no_sync() if callable(no_sync) else nullcontext()
-
     def backward(self, model: Any) -> dict[str, Any]:
         """Backpropagate the graph, then step its optimizers. None steps before the last backward: a GAN's
         generator goes back through the weights its discriminator would have moved, which a fused step hides
-        from torch's own check, and a DDP bucket can span several nested networks."""
+        from torch's own check."""
         pending: list[Network] = []
         result = self._backward(pending)
         for network in pending:
@@ -1312,7 +1297,11 @@ class Network(ModuleArgsDict, ABC):
 
     def _optimizer_step(self) -> None:
         assert self.scaler is not None and self.optimizer is not None  # nosec B101 - checked by _backward
-        if all(parameter.grad is None for group in self.optimizer.param_groups for parameter in group["params"]):
+        # Once each: a module routed under two names lists its weights twice.
+        parameters = list(dict.fromkeys(p for group in self.optimizer.param_groups for p in group["params"]))
+        if dist.is_initialized():
+            _average_gradients(parameters)
+        if all(parameter.grad is None for parameter in parameters):
             return  # no criterion of this network has started: the scaler refuses a step without a gradient
         self.scaler.step(self.optimizer)
         self.scaler.update()
@@ -1324,13 +1313,12 @@ class Network(ModuleArgsDict, ABC):
             if self.scaler and self.optimizer:
                 # The flags of a GAN's shared discriminator are the root's, where the criteria name their outputs.
                 root._requires_grad(self.measure.outputs_criterions)
-                should_step = self.steps_this_batch()
                 for loss in self.measure.get_loss():
                     self.scaler.scale(loss / self.nb_batch_per_step).backward()
 
-                if should_step:
-                    pending.append(self)
                 self._it += 1
+                if self._it % self.nb_batch_per_step == 0:
+                    pending.append(self)
 
     @_function_network
     def update_lr(self):
@@ -1399,6 +1387,24 @@ class Network(ModuleArgsDict, ABC):
         for module in self.modules():
             if isinstance(module, ModuleArgsDict):
                 module._training = state
+
+
+def _average_gradients(parameters: list[torch.nn.Parameter]) -> None:
+    """Average the gradients of a step over the ranks. DDP's reducer does not fit the graph: it starts from the tensors
+    ``forward`` returns, and a training graph returns none, or wants every weight in every loss, where a head may have
+    no criterion and a criterion may start later."""
+    holding = torch.tensor([parameter.grad is not None for parameter in parameters], device=parameters[0].device).int()
+    dist.all_reduce(holding)
+    works = []
+    for parameter, ranks in zip(parameters, holding.tolist(), strict=True):
+        if not ranks:
+            continue
+        if parameter.grad is None:  # this rank's batch gave the weight no gradient, another's did
+            parameter.grad = torch.zeros_like(parameter)
+        parameter.grad /= dist.get_world_size()
+        works.append(dist.all_reduce(parameter.grad, async_op=True))
+    for work in works:
+        work.wait()
 
 
 def place_graph(module: ModuleArgsDict, device: int, _counter: list[int] | None = None):

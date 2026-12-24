@@ -34,7 +34,7 @@ from konfai.metric.measure import Dice
 from konfai.metric.schedulers import Constant, CosineAnnealing, PolyLRScheduler
 from konfai.network.blocks import Add
 from konfai.network.network import CriterionsAttr, Measure, MinimalModel, ModuleArgsDict, Network
-from konfai.network.network.network import _channels_last
+from konfai.network.network.network import _average_gradients, _channels_last
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError, MeasureError
 
@@ -1514,69 +1514,6 @@ def test_bind_refuses_a_train_whose_optimizer_and_loss_sit_on_different_networks
         root.bind(False, State.TRAIN, [])
 
 
-# ---- DDP synchronisation across an accumulation window ----
-
-
-class _NoSyncModel:
-    """A stand-in for the DDP wrapper: records when ``no_sync`` is entered."""
-
-    def __init__(self) -> None:
-        self.entered = 0
-
-    def no_sync(self):
-        from contextlib import contextmanager
-
-        @contextmanager
-        def context():
-            self.entered += 1
-            yield
-
-        return context()
-
-
-def test_accumulation_sync_spans_the_step_and_skips_the_reduction_off_the_boundary() -> None:
-    """DDP marks the gradients to reduce in ``forward``: a ``no_sync`` around the backward alone
-    reduced every micro-batch. The context is decided before the forward, and holds only when no
-    network of the graph steps on this batch."""
-
-    class LeafA(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2, nb_batch_per_step=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-
-    class LeafB(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2, nb_batch_per_step=3)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=None, dim=2)
-            self.add_module("A", LeafA())
-            self.add_module("B", LeafB())
-
-    root = Root()
-    a, b = cast(Network, root["A"]), cast(Network, root["B"])
-    for leaf in (a, b):
-        leaf.optimizer = torch.optim.SGD(leaf.parameters(), lr=0.1)
-    ddp = _NoSyncModel()
-
-    entered: list[bool] = []
-    for it in range(6):
-        a._it = b._it = it
-        before = ddp.entered
-        with root.accumulation_sync(ddp):
-            pass
-        entered.append(ddp.entered > before)
-    # A steps on it 1, 3, 5; B on 2, 5: only it 0 and 4 accumulate everywhere, so only they skip.
-    assert entered == [True, False, False, False, True, False]
-
-    untrained = Root()  # no optimizer anywhere: nothing accumulates, the ordinary context
-    with untrained.accumulation_sync(ddp):
-        pass
-    assert ddp.entered == 2
-
-
 # ---- the optimizer step ----
 
 
@@ -1592,6 +1529,25 @@ def test_a_network_no_criterion_has_reached_yet_does_not_step() -> None:
     network._optimizer_step()
 
     assert all(torch.equal(*pair) for pair in zip(before, network.parameters(), strict=True))
+
+
+def test_a_weight_only_another_rank_has_a_gradient_for_is_averaged_here_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch without a pixel of the mask gives this rank no gradient: skipping the weight would leave the other rank
+    waiting, or pair its reduction with the next weight's."""
+    both, theirs, neither = (torch.nn.Parameter(torch.zeros(1)) for _ in range(3))
+    both.grad = torch.tensor([4.0])
+    sent = [torch.tensor([1, 1, 0]), torch.tensor([1.0]), torch.tensor([3.0])]  # what the other rank adds, in order
+
+    def all_reduce(tensor: torch.Tensor, async_op: bool = False) -> SimpleNamespace:
+        tensor += sent.pop(0)
+        return SimpleNamespace(wait=lambda: None)
+
+    monkeypatch.setattr(torch.distributed, "all_reduce", all_reduce)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
+    _average_gradients([both, theirs, neither])
+
+    assert (both.grad.item(), cast(torch.Tensor, theirs.grad).item(), neither.grad) == (3.0, 3.0, None)
+    assert not sent
 
 
 class _NeverRuns(torch.nn.Module):

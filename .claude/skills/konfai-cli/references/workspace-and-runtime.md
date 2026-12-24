@@ -64,7 +64,7 @@ context rewrites the file (materialising defaults; `None` round-trips as the lit
 
 ## Parallelism and clusters
 
-- **DDP, one process per GPU.** The runtime computes `world_size = len(gpu_ids)` (or the CPU
+- **One process per GPU.** The runtime computes `world_size = len(gpu_ids)` (or the CPU
   worker count when no GPU) and `mp.spawn`s that many processes; each runs one rank.
   Disk/log side effects are gated on `global_rank == 0`.
 - **SLURM.** `konfai-cluster` submits the same subcommands to a scheduler via `submitit`

@@ -412,6 +412,13 @@ a text file (`.tfm`) is read whole, as ITK decodes it
 - **omezarr**: a read after a write through the same dataset returns the store just written; a local path that holds a
 `#` or a `?` opens, and an affine written there no longer replaces the folder named before the `#`; a pyramid scale factor below 1 is refused by name
 - **dataset**: `C:\out:omezarr@2` keeps its drive, and `./x:y:omezarr@2` its path `./x:y`
+- **trainer**: a training on several GPUs averages their gradients at every step. With `nb_batch_per_step: 1`, the default,
+it never did: each GPU trained a model of its own on its share of the cases, and the checkpoint held the first one's.
+With more, it did, but stopped when a weight took no gradient, that of a head without a criterion for one. Every release
+since 1.4.5 at least is concerned, a training on one GPU is not. `RESUME` reads the checkpoint of such a run and averages
+from there
+- **trainer**: `ema_decay` works on several GPUs: since 1.8.2 the run stopped as it started its processes
+- **trainer**: the processes of `--cpu 2` or more each step on weights of their own; they moved the same ones, each in turn
 - **trainer**: the validation a fine-tune runs before its first epoch puts the EMA copy in evaluation mode: its dropout
 drew, and its batch normalization read the batch and moved its statistics
 - **patching**: a model trained through a `ModelPatch` that blends its patches (`Mean`, `Cosinus`, `Gaussian`) goes
@@ -422,7 +429,7 @@ kept the discriminator it started with. Train it again. One read patch by patch,
 `;accu;` criteria, trains too
 - **network**: a model made of networks alone, a GAN, reloads from a `.safetensors` file; it was refused for the weights
 the model itself does not have
-- **network**: the networks of a model step after the last backward, on one GPU as under DDP: a generator declared after its
+- **network**: the networks of a model step after the last backward: a generator declared after its
 discriminator went backward through weights the discriminator had just moved
 - **network**: under autocast, a network whose criteria all `start` later waits for them; the first step stopped on an
 error of torch

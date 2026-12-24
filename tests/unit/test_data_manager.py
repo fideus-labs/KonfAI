@@ -68,7 +68,7 @@ from torch.utils.data._utils.pin_memory import pin_memory as torch_pin_memory
 
 @pytest.mark.parametrize("state", [State.TRAIN, State.RESUME])
 def test_train_split_equalises_indivisible_shards(monkeypatch: pytest.MonkeyPatch, state: State) -> None:
-    # DDP(static_graph=True) needs every rank to run the same number of backward all-reduces per epoch,
+    # The ranks average their gradients at every step, so each must run the same number per epoch,
     # so shards must be equal length. They are equalised by PADDING (wrapping the shard's own head), not
     # truncating: 7 patches over 3 ranks -> [3, 3, 3]. Every original sample still trains (truncation
     # would permanently drop the tail sample, which _split runs once so no epoch shuffle recovers it).
@@ -1144,8 +1144,8 @@ def test_windowed_sampler_keeps_a_bounded_set_of_cases_resident() -> None:
 def test_windowed_sampler_epoch_length_is_equal_across_ddp_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every rank must run the same number of batches, whatever cases its shard happens to hold.
 
-    ``Data._split`` pads the shards to equal length precisely because DDP(static_graph=True) hangs
-    when the ranks disagree on the batch count. A length read from the per-rank case-to-worker
+    ``Data._split`` pads the shards to equal length precisely because the averaging of the gradients
+    hangs when the ranks disagree on the batch count. A length read from the per-rank case-to-worker
     partition undoes that: the shards carry the same NUMBER of patches but different cases, so the
     partitions (and the epoch) come out different sizes.
     """
@@ -1459,7 +1459,7 @@ def test_a_window_keeps_a_worker_reading_each_volume_once() -> None:
 
 @pytest.mark.parametrize("entries, world_size", [(8, 4), (4, 4), (3, 4), (1, 4)])
 def test_every_rank_gets_a_shard_of_the_same_length(entries: int, world_size: int, monkeypatch) -> None:
-    # DDP(static_graph=True) needs every rank to run the same number of backward all-reduces. A shard
+    # The ranks average their gradients at every step, so each must run the same number. A shard
     # fills itself from its own head, and one holding nothing has no head: fewer entries than ranks
     # left it empty, and an empty rank runs no backward at all: the hang this equalises against.
     monkeypatch.setenv("KONFAI_STATE", "TRAIN")

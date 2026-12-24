@@ -17,6 +17,7 @@
 
 """Training workflow entrypoints and orchestration for KonfAI."""
 
+import copy
 import functools
 import math
 import os
@@ -36,7 +37,6 @@ import torch
 import torch.distributed as dist
 import tqdm
 from ruamel.yaml import YAML
-from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader
 
@@ -87,16 +87,9 @@ def _checkpoint_score(path: Path, default: float) -> float:
     return float(state.get("loss", default))
 
 
-def _ddp_kwargs(model: Network, local_rank: int, size: int) -> dict[str, Any]:
-    """DDP options for the graph's gradient accumulation cadence: an accumulating network needs the
-    ordinary reducer, a graph stepping every batch keeps the static-graph fast path."""
-    accumulates = any(
-        network.optimizer is not None and network.nb_batch_per_step > 1 for network in model.get_networks().values()
-    )
-    options: dict[str, Any] = {"static_graph": not accumulates}
-    if len(cuda_visible_devices()) and size == 1:
-        options.update({"device_ids": [local_rank], "output_device": local_rank})
-    return options
+def _ema_rule(decay: float, averaged: Any, current: Any, updates: Any) -> None:
+    """torch's rule, which it returns as a closure: the copy goes pickled to the ranks a run spawns."""
+    get_ema_multi_avg_fn(decay)(averaged, current, updates)
 
 
 def _checkpoint_rng() -> dict[str, Any]:
@@ -638,7 +631,7 @@ class _Trainer:
         self.checkpoint_save(self._deferred_score)
 
     def train(self) -> None:
-        """One training epoch: autocast, DDP or CPU, EMA, logging, checkpoints, validation at ``it_validation``."""
+        """One training epoch: autocast, EMA, logging, checkpoints, validation at ``it_validation``."""
         self._epoch_complete = False
         self._deferred_score = None
         self._resume_cursor = _EPOCH_NOT_COMPLETED
@@ -660,13 +653,10 @@ class _Trainer:
         ):
             for batch_index, batch_sample in batch_iter:
                 with torch.amp.autocast("cuda", enabled=self.autocast):
-                    # Forward and backward under one DDP context: a micro-batch that steps no
-                    # optimizer accumulates locally, the one that closes the window reduces.
-                    with self.model.module.accumulation_sync(self.model):
-                        with clock.phase("forward"):
-                            self.model(batch_sample, clock=clock)
-                        with clock.phase("backward+step"):
-                            self.model.module.backward(self.model)
+                    with clock.phase("forward"):
+                        self.model(batch_sample, clock=clock)
+                    with clock.phase("backward+step"):
+                        self.model.module.backward(self.model)
                     if self.model_ema is not None:
                         with clock.phase("ema"):
                             self.model_ema.update_parameters(self.model.module)
@@ -773,6 +763,12 @@ class _Trainer:
         if self.model_ema is not None:
             self.model_ema.eval()
             _ema_network(self.model_ema).set_state(NetState.PREDICTION)
+        if dist.is_initialized():
+            # The batch statistics are each rank's own: what is scored is the model rank 0 saves.
+            ema = [] if self.model_ema is None else [_ema_network(self.model_ema)]
+            for module in (self.model.module, *ema):
+                for buffer in module.buffers():
+                    dist.broadcast(buffer, 0)
 
         batch_sample: BatchSample = {}
         # A rank's padding is its last batch (``Data._split_validation``): run, so every rank runs as
@@ -1344,7 +1340,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
 
     def _ema_update(self) -> dict[str, Any]:
         """The EMA rule for AveragedModel: torch's fused ``multi_avg_fn``."""
-        return {"multi_avg_fn": get_ema_multi_avg_fn(self.ema_decay)}
+        return {"multi_avg_fn": functools.partial(_ema_rule, self.ema_decay)}
 
     def run_process(
         self,
@@ -1353,7 +1349,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
         local_rank: int,
         dataloaders: list[DataLoader],
     ):
-        """Launch the training via ``_Trainer``: wrap the model with DDP or the CPU fallback, attach EMA.
+        """Launch the training via ``_Trainer``: place the model and its EMA copy on this rank.
 
         Args:
             world_size (int): Number of model replicas sharding the data: the spawned process count
@@ -1362,18 +1358,22 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
             local_rank (int): Local rank within the node.
             dataloaders (list[DataLoader]): Training and validation dataloaders.
         """
-        model = place_graph(self.model, local_rank * self.size) if len(cuda_visible_devices()) else self.model
+        if len(cuda_visible_devices()):
+            model = place_graph(self.model, local_rank * self.size)
+        else:
+            if dist.is_initialized():
+                # The ranks of a machine are handed the same memory: each steps on weights of its own.
+                self.model, self.model_ema = copy.deepcopy((self.model, self.model_ema))
+            model = self.model
         if self.channels_last:
             Network.set_channels_last(model)
         if self.torch_compile:
             eager = self.model.compile_walk()
             if eager is not None and global_rank == 0:
                 print(f"[KonfAI] torch_compile is set, but the graph walk stays eager: {eager}.", flush=True)
-        if dist.is_initialized():
-            model = DDP(model, **_ddp_kwargs(model, local_rank, self.size))
-        else:
-            model = Model(model)
         if self.model_ema is not None:
+            # Left on the host, where the ranks of a machine are handed the same memory: each counts its own.
+            self.model_ema.n_averaged = self.model_ema.n_averaged.clone()
             self.model_ema.module = place_graph(_ema_network(self.model_ema), local_rank * self.size)
             if self.channels_last:
                 Network.set_channels_last(_ema_network(self.model_ema))
@@ -1397,7 +1397,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                     self.it_validation,
                     self.it_lr_update,
                     self.it,
-                    cast(Model, model),  # DDP stands in for Model: the same module/train/eval/call surface
+                    Model(model),
                     self.model_ema,
                     self.config_namefile,
                     dataloaders[0],

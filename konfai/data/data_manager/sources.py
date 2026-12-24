@@ -1070,7 +1070,7 @@ class Data(DataSources):
             return [[] for _ in range(world_size)]
 
         mappings: list[list[tuple[int, int, int]]] = []
-        # One-pass workflows shard by CASE; the TRAIN branch below pads duplicates for DDP, which
+        # One-pass workflows shard by CASE; the TRAIN branch below pads duplicates, which
         # would hand the same case to two ranks, two concurrent writers of one per-case output.
         if konfai_state() in _ONE_PASS_STATES:
             mapping_by_index: dict[int, list[tuple[int, int, int]]] = {}
@@ -1085,8 +1085,8 @@ class Data(DataSources):
                 mappings.append([entry for case in sorted(shard) for entry in mapping_by_index[case]])
         else:
             mappings = Data._contiguous(mapping, world_size)
-            # TRAIN/RESUME wraps the model in DDP(static_graph=True): every rank must run the same
-            # number of backward all-reduces per epoch, so the shards are equalized in length. PAD
+            # TRAIN/RESUME averages the gradients of the ranks at every step: each must run the same
+            # number of steps per epoch, so the shards are equalized in length. PAD
             # the shorter shards (wrapping their own head) rather than truncating, which would
             # permanently drop the tail sample of the longer shards. A shard that holds nothing has
             # no head to fill from and takes the mapping's head. world_size == 1 is a no-op.
@@ -1099,10 +1099,10 @@ class Data(DataSources):
         mapping: list[tuple[int, int, int]], world_size: int, batch_size: int
     ) -> list[tuple[list[tuple[int, int, int]], int]]:
         """Contiguous shards, each with the padding it ends with: every entry is scored once, on one
-        rank. DDP needs the same number of forwards on every rank, and the shards differ by one entry
+        rank. The ranks train and validate in step, and the shards differ by one entry
         at most, so a shard a batch short (its length a multiple of the batch) takes one entry more,
         its head or the mapping's: a batch of its own at the end, run and never scored. A one-pass
-        workflow runs no DDP and scores a case from all its patches: its shards are ``_split``'s."""
+        workflow has no step to share and scores a case from all its patches: its shards are ``_split``'s."""
         if konfai_state() in _ONE_PASS_STATES:
             return [(shard, 0) for shard in Data._split(mapping, world_size)]
         shards = Data._contiguous(mapping, world_size)
