@@ -167,11 +167,18 @@ for `local`, `vllm` or `ollama`: another name is refused by a message that lists
 A `--config` JSON that holds a setting Scout does not know is refused by name, with the settings a config holds: it was
 ignored, and the inspection ran on the default. Correct the name or remove the setting.
 
+#### A key one level above its block is refused
+
+A key that nothing reads, written one level above a block that reads it and took its default, stops TRAIN, PREDICTION
+and EVALUATION, with the path to move it to. It was a warning, and the run went on with the default. A misspelt key was
+already refused so.
+
 #### Each network of a GAN reads its own block
 
 The generator and the discriminator of `Gan`, `DiffusionGan`, `DiffusionGanV2` and `DiffusionCycleGan` read their
-arguments (`dim`, `channels`, `nb_batch_per_step`) under their own name, where their optimizer and their criteria are.
-Both read them beside the two names, and what their own blocks held was ignored. Move them:
+arguments (`dim`, `channels`, `nb_batch_per_step`, the `name` of the `optimizer`) under their own name, where the
+settings of their optimizer are. Both read them beside the two names, and what their own blocks held was ignored. A
+config that still holds one there is refused, one that an earlier KonfAI completed too. Move them:
 
 ```yaml
 Model:

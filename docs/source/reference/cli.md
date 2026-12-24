@@ -81,9 +81,9 @@ Trainer.Dataset.groups_src.CT.groups_dest.CT.transforms: unknown 'Standardise' (
 missing arguments. It builds nothing, reads no data and leaves the file as written. It exits 1 when the run
 would refuse the config, so it fits a CI job.
 
-A key KonfAI does not read is a warning, with two exceptions that are errors: any such key under `TRANSFORM`,
-and a misspelling of a key the file leaves out, because the default would replace your value. Files, channels
-and a model's own arguments are checked when the workflow runs.
+A key KonfAI does not read is a warning, with three exceptions that are errors: any such key under `TRANSFORM`,
+a misspelling of a key the file leaves out, and a key written one level above the block that reads it, because the
+default would replace your value. Files, channels and a model's own arguments are checked when the workflow runs.
 
 ### Listing components
 

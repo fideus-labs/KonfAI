@@ -37,6 +37,7 @@ from konfai.models.python.segmentation.residualencoderunet import ResidualEncode
 from konfai.models.python.segmentation.UNet import UNet
 from konfai.models.python.segmentation.unetplusplus import UNetPlusPlus
 from konfai.network.network import Measure, ModelLoader
+from konfai.utils.config import strict_config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError
 from konfai.utils.runtime import State
@@ -254,6 +255,15 @@ def test_each_network_of_a_gan_reads_its_own_block(
 
     dims = {name.rsplit(".", 1)[-1]: network.dim for name, network in networks.items()}
     assert (dims[generator], dims[discriminator]) == (2, 1)
+
+    # Beside the two names, where both read them until 1.9.1: refused, saying where they go.
+    path = write_config(f"Trainer: {{Model: {{{block}: {{dim: 2}}}}}}\n")
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ConfigError) as refused, strict_config("Trainer", refuse=False):
+        ModelLoader(f"generation.{classpath}").get_model(train=True)
+    homes = " and ".join(f"'Trainer.Model.{block}.{name}.dim'" for name in sorted((generator, discriminator)))
+    assert f"'Trainer.Model.{block}.dim': move it to {homes}." in str(refused.value)
+    assert path.read_text(encoding="utf-8") == before
 
 
 def _gan_after_one_step(write_config, discriminator_lr: float) -> dict[str, torch.Tensor]:

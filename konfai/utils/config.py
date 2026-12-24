@@ -499,6 +499,19 @@ class _KeyLedger:
                     lines.append(f"'{'.'.join(level)}.{key}': did you mean '{close[0]}'?")
         return lines
 
+    def misplaced(self, root: str) -> list[str]:
+        """One line per key under ROOT nothing read, while a block right under its level reads it and took its
+        default: the argument of a model written beside the network that takes it, for one."""
+        lines = []
+        for level in sorted(level for level in self.present if level[0] == root):
+            blocks = sorted(block for block in self.consumed if block[:-1] == level)
+            for key in sorted(self.present[level] - self.consumed[level]):
+                homes = [block for block in blocks if key in self.consumed[block] and key not in self.present[block]]
+                if homes:
+                    paths = " and ".join(f"'{'.'.join(home)}.{key}'" for home in homes)
+                    lines.append(f"'{'.'.join(level)}.{key}': move it to {paths}.")
+        return lines
+
 
 # The ledgers of the open strict_config() blocks; empty outside them, where the binder records nothing.
 _ledgers: list[_KeyLedger] = []
@@ -585,13 +598,15 @@ def strict_config(root: str, refuse: bool = True) -> Iterator[None]:
     finally:
         _ledgers.remove(ledger)
         unknown = ledger.unknown(root)
-        # A misspelt key beside the key that took its default in its place: the value written would be
-        # lost to the default, so the workflows that only warn about an unknown key refuse this one.
+        # A misspelt key beside the key that took its default in its place, or a key one level above the block that
+        # reads it: the value written would be lost to the default, so the workflows that only warn about an unknown
+        # key refuse this one.
         misspelt = ledger.misspellings(root) if completed and not refuse else []
+        misplaced = ledger.misplaced(root) if completed and not refuse else []
         if shared is not None:
             _shared_trees.remove(shared)
             # A failed or refused run leaves the file as it was.
-            if (completed or _initializing) and not ((refuse and unknown) or misspelt):
+            if (completed or _initializing) and not ((refuse and unknown) or misspelt or misplaced):
                 shared.flush()
     if misspelt:
         raise ConfigError(
@@ -599,6 +614,13 @@ def strict_config(root: str, refuse: bool = True) -> Iterator[None]:
             " so its value would be lost.",
             *misspelt,
             "Fix the spelling, or remove the key.",
+        )
+    if misplaced:
+        raise ConfigError(
+            f"Key(s) at the wrong level of the {root} configuration: the block that reads each took its default,"
+            " so its value would be lost.",
+            *misplaced,
+            "Move the key, or remove it.",
         )
     if unknown:
         _report(

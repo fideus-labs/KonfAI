@@ -52,7 +52,8 @@ type: a number, a string, a list, a nested object. A few rules:
 - **A value of the wrong shape is refused**, with its path: a block where a number is expected, `2.5` for an
   integer, a list for a single object.
 - **A key nothing reads is reported** with the closest valid name. `TRANSFORM` refuses it; the other
-  workflows warn, and refuse it when its value would be lost (`epoch: 20` beside `epochs`).
+  workflows warn, and refuse it when its value would be lost (`epoch: 20` beside `epochs`, or a key written one
+  level above the block that reads it).
 
 (config-discover)=
 ## Finding a component's arguments
