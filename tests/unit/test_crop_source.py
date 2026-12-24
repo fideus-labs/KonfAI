@@ -596,6 +596,12 @@ def test_a_crop_behind_an_expand_cuts_each_copy_to_its_own_box(
     expected, written = run("Twice", "./Drawn:nii", [crop]), run("Once", "./Raw:mha", [*copies, crop])
     assert [array.shape for array in written] == [(6, 8, 10)] * 2
     np.testing.assert_array_equal(np.stack(written), np.stack(expected))
+    # The plan prices the copies too, through the stages after the crop.
+    tail = [crop, Resample(spacing=[zoom / 2 for zoom in ZOOMS])]
+    expected, written = run("TwiceFiner", "./Drawn:nii", tail), run("OnceFiner", "./Raw:mha", [*copies, *tail])
+    assert len(written) == 2
+    for copy, alone in zip(written, expected, strict=True):
+        np.testing.assert_array_equal(copy, alone)
     with pytest.raises(TransformError, match="'Permute' before it draws each copy anew"):
         run("Refused", "./Raw:mha", [*copies, Crop(source="total")])
 

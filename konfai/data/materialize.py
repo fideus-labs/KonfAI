@@ -425,7 +425,7 @@ class CaseMaterializer:
             for a in range(manager.total_augmentations + 1):
                 channels = int(manager.base_shape[0])
                 spatial = [int(extent) for extent in manager.base_shape[1:]]
-                attributes = Attribute(manager.stored_attributes)
+                attributes = manager.header_of_copy(a, manager.stored_attributes)
                 for stage in manager.chain_stages(a):
                     channels = stage.output_channels(channels)
                     spatial = manager._fold_case_state(stage, list(spatial), attributes)
