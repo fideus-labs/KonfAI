@@ -389,6 +389,8 @@ a text file (`.tfm`) is read whole, as ITK decodes it
 - **omezarr**: a read after a write through the same dataset returns the store just written; a local path that holds a
 `#` or a `?` opens, and an affine written there no longer replaces the folder named before the `#`; a pyramid scale factor below 1 is refused by name
 - **dataset**: `C:\out:omezarr@2` keeps its drive, and `./x:y:omezarr@2` its path `./x:y`
+- **trainer**: the validation a fine-tune runs before its first epoch puts the EMA copy in evaluation mode: its dropout
+drew, and its batch normalization read the batch and moved its statistics
 - **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own
 stages add
 - **transform**: a copy resumes past the `Save` it already wrote, and a `Save` after an existing one is planned at that

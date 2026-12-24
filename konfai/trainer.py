@@ -645,7 +645,6 @@ class _Trainer:
         self.model.train()
         self.model.module.set_state(NetState.TRAIN)
         if self.model_ema is not None:
-            self.model_ema.eval()
             _ema_network(self.model_ema).set_state(NetState.TRAIN)
 
         clock = SweepClock()
@@ -772,6 +771,7 @@ class _Trainer:
         self.model.eval()
         self.model.module.set_state(NetState.PREDICTION)
         if self.model_ema is not None:
+            self.model_ema.eval()
             _ema_network(self.model_ema).set_state(NetState.PREDICTION)
 
         batch_sample: BatchSample = {}

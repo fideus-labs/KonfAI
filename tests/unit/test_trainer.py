@@ -491,6 +491,39 @@ def test_ema_runs_torchs_fused_rule_and_matches_the_per_tensor_one() -> None:
     assert int(fused.n_averaged) == int(per_tensor.n_averaged) == 3
 
 
+def test_a_validation_before_the_first_epoch_runs_the_ema_copy_in_eval_mode(tmp_path: Path, monkeypatch) -> None:
+    """The copy is taken from a model in training mode, and a fine-tune validates before its first epoch: its
+    dropout and its batch statistics must be the ones of an evaluation."""
+    modes: list[bool] = []
+
+    class Probe(Network):
+        def forward(self, *_args: Any, **_kwargs: Any) -> None:
+            modes.append(self.training)
+
+    class Placed(nn.Module):
+        def __init__(self, module: Network) -> None:
+            super().__init__()
+            self.module = module
+
+        def forward(self, batch: Any) -> None:
+            self.module(batch)
+
+    class Loader(list):
+        sampler = None
+
+    monkeypatch.setattr(trainer_module, "_dataset", lambda _: SimpleNamespace(reset_augmentation=lambda _: None))
+    monkeypatch.setattr(trainer_module, "description", lambda *_: "")
+    network = Probe()
+    trainer = _build_trainer(tmp_path, monkeypatch, ["now"], model=Placed(network), dataloader_validation=Loader([{}]))
+    trainer.model_ema = AveragedModel(network)
+    monkeypatch.setattr(trainer, "_validation_log", lambda _: {})
+
+    trainer._validate()
+
+    assert modes == [False, False]
+    assert network.training
+
+
 def test_restoring_the_ema_weights_is_charged_to_the_checkpoint_phase(tmp_path: Path, monkeypatch) -> None:
     """The EMA copy is restored from the same checkpoint as the model, and the startup line
     accounts for it there: reported under ``setup`` it would read as the loaders' cost."""
