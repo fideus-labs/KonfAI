@@ -238,6 +238,8 @@ filter with `recursive`.
 - `Crop(empty: keep)`: a case with no foreground is kept whole, where it is refused by default or written as `fill`.
 - `Crop` takes `nonzero` beside `source`: what the source's box holds of the volume is cropped again, to its pixels other
 than 0. `nonzero` was ignored there.
+- A chain takes several `Crop`, each with its own box, where the second was refused: nnU-Net's crop of the zeros after a
+resampling, behind a crop to another app's mask.
 - `Resample(grid: ceil)` and `Resample(grid: floor)`: `ceil(n s / s')` or `floor(n s / s')` pixels of exactly the spacing
 asked for, the lower outer faces aligned. `ceil` is lab2im's `resample_volume`, `floor` torch's
 `interpolate(scale_factor=...)`. With them: `scale` (the density as a multiple of the case's), `tolerance` (a case

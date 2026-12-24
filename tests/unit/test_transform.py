@@ -584,11 +584,6 @@ def test_a_crop_to_a_shape_is_mri_synthsegs_crop_then_pad_from_the_header_alone(
     assert torch.equal(back[:, 1:5], volume[:, 1:5]) and not back[:, [0, 5, 6]].any()
     with pytest.raises(TransformError, match="shape"):
         Crop(shape=[4, 4, 4], source="BODY")
-    # A second crop of the chain would read the first's box.
-    again = Crop(shape=[2, 0, 0])
-    again.preceding = [crop]
-    with pytest.raises(TransformError, match="earlier 'Crop'"):
-        again.transform_shape("CT", "case", [4, 5, 9], Attribute())
 
 
 @pytest.mark.parametrize("fill", [0.0, None])

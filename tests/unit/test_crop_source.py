@@ -436,3 +436,46 @@ def test_a_box_read_by_regions_leaves_no_twin_and_the_cases_after_it_are_judged(
     assert not list(tmp_path.glob("twins/**/*.mha"))
     with pytest.raises(TransformError, match="memory budget"):
         DatasetManager(1, "CT", "CT", "B", dataset, None, chain, [])
+
+
+@pytest.mark.parametrize("by_regions", [False, True])
+def test_a_chain_crops_twice_each_with_its_own_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_regions: bool
+) -> None:
+    """A crop, a resample, then a crop to what the grid they hand it holds: written as two runs of one crop each write
+    it, and undone to the case's own grid."""
+    monkeypatch.chdir(tmp_path)
+    _write_case(tmp_path / "Raw", "mha")
+    if by_regions:
+        monkeypatch.setattr(Crop, "_replay_refusal", lambda self, *_: TransformError("over the budget"))
+    options: dict[str, Any] = {"transforms_dir": tmp_path / "T", "memory_budget": BUDGET, "quiet": True}
+
+    def chain() -> list[Any]:
+        finer = Resample(spacing=[zoom / 2 for zoom in ZOOMS])
+        return [Crop(labels=[3, 7], margin_mm=2.0, fill=0), finer, Crop(labels=[7], handed=True, fill=0)]
+
+    def run(name: str, source: str, stages: list[Any]) -> "sitk.Image":
+        chains = {"total": {"total": [*stages, Write(dataset=f"./{name}:nii")]}}
+        assert [entry.verdict for entry in api.plan_transform(name, source, chains, **options).entries] == ["STREAM"]
+        api.transform(name, source, chains, **options)
+        return sitk.ReadImage(str(tmp_path / name / "P000" / "total.nii"))
+
+    once, *rest = chain()
+    run("First", "./Raw:mha", [once])
+    expected, written = run("Second", "./First:nii", rest), run("Both", "./Raw:mha", chain())
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(written), sitk.GetArrayFromImage(expected))
+    assert written.GetOrigin() == pytest.approx(expected.GetOrigin(), abs=1e-5)
+    assert written.GetSize() == (36, 8, 10)
+
+    dataset = Dataset(tmp_path / "Raw", "mha")
+    data, attribute = dataset.read_data("total", "P000")
+    stored, tensor, stages = Attribute(attribute), torch.from_numpy(data), chain()
+    for rank, stage in enumerate(stages):
+        stage.preceding = stages[:rank]
+        stage.set_datasets([dataset])
+        stage.transform_shape("total", "P000", list(tensor.shape[1:]), attribute)
+        tensor = stage("P000", tensor, attribute)
+    for stage in reversed(stages):
+        tensor = stage.inverse("P000", tensor, attribute)
+    np.testing.assert_array_equal(tensor.numpy(), np.where(data == 7, data, 0))
+    assert attribute == stored

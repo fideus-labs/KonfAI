@@ -113,6 +113,8 @@ def _covers(region: tuple[slice, ...], target: tuple[slice, ...]) -> bool:
 #: landing and the plan's walks are a few dozen; training adds the states each epoch's draws hand the stages after
 #: them. An entry is a shape and a few attributes' text, so the bound is on count: a case's few kilobytes at most.
 FOLDS_KEPT = 256
+#: What a stage's shape fold records of the case for its later folds: a ``Crop``'s box, and the mark of an empty one.
+_CASE_FACTS = ("box", "boxempty")
 
 
 def _stage_identity(stage: Stage) -> int:
@@ -762,6 +764,7 @@ class DatasetManager:
         landing, probe = list(shape), Attribute(attribute)
         for stage in stages:
             landing = self._fold_case_state(stage, landing, probe)
+        self._adopt_case_facts(probe, attribute := Attribute(attribute))
         streams, plans, _, _ = self._plan_stream_region(
             a, stages, dataset, group, entry, Attribute(attribute), list(shape), landing_shape=landing
         )
@@ -1063,9 +1066,8 @@ class DatasetManager:
         if not stage.memoize_shape:  # it may keep records of its own, which the last fold sets
             return [int(e) for e in stage.transform_shape(self.group_src, self.name, list(shape), attribute)]
         # Less the box the case keeps from its landing fold, which its later folds start with (_adopt_case_facts).
-        kept = ("box", "boxempty")
         state = [
-            item for item in dict.items(attribute) if not any(Attribute._is_stack_member(item[0], k) for k in kept)
+            (k, v) for k, v in dict.items(attribute) if not any(Attribute._is_stack_member(k, f) for f in _CASE_FACTS)
         ]
         key = (id(stage), tuple(shape), tuple(sorted(state)))
         try:
@@ -1109,10 +1111,9 @@ class DatasetManager:
         """Keep what a landing fold computed about the CASE (Crop's content-derived box) off its walk
         state. The geometry the fold evolved is the walk's own; the box is expensive, immutable per
         case, and read by every later fold, the streamed replays and the run. An empty box's mark goes with it."""
-        if "box" in folding and "box" not in case:
-            case["box"] = folding["box"]
-            if "boxempty" in folding:
-                case["boxempty"] = folding["boxempty"]
+        for key, value in dict.items(folding):
+            if any(Attribute._is_stack_member(key, fact) for fact in _CASE_FACTS):
+                dict.setdefault(case, key, value)
 
     def chain_stages(self, a: int = 0) -> list[Stage]:
         """The ordered stages copy ``a`` is made of: the one definition of what a copy IS.

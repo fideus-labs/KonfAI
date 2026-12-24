@@ -261,8 +261,8 @@ class Crop(TransformInverse):
     """Crop a volume to the bounding box of a foreground.
 
     The content-dependent box is computed once (``transform_shape``) and kept on the case as ``box``
-    margins; cropping is then the translation ``out[o] = volume[o + start]``. Dropped pixels make it
-    a ``LocalityKind.CROP``, the stored volume's statistics not being the output's.
+    margins, one record per ``Crop`` of the chain; cropping is then the translation ``out[o] = volume[o + start]``.
+    Dropped pixels make it a ``LocalityKind.CROP``, the stored volume's statistics not being the output's.
 
     The foreground is, by default, the stored volume's pixels above its 5th percentile; with ``nonzero``
     its pixels other than 0; with ``labels`` the pixels holding one of
@@ -364,9 +364,16 @@ class Crop(TransformInverse):
         self.onto = onto
         self.reads_input_only = source is None and points is None and onto is None
 
+    def _record(self, name: str = "box") -> str:
+        """The key this stage keeps ``name`` of the case under. The ``Crop`` stages of a chain each take their own rung
+        of the attribute's stack, by their rank; one that no chain binds takes the last pushed."""
+        if self.preceding is None:
+            return name
+        return f"{name}_{sum(isinstance(stage, Crop) for stage in self.preceding)}"
+
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         # ``transform_shape`` puts the box on the case, but a group carries only what its writer stored.
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return PatchLocality(
                 LocalityKind.WHOLE_VOLUME,
                 reason="the case carries no 'box' yet; the foreground box is computed and recorded"
@@ -376,7 +383,7 @@ class Crop(TransformInverse):
         return PatchLocality(LocalityKind.REGRID if self._pads(cache_attribute) else LocalityKind.CROP)
 
     def _pads(self, cache_attribute: Attribute) -> bool:
-        return bool((self._parse_box(cache_attribute["box"]) < 0).any())
+        return bool((self._parse_box(cache_attribute[self._record()]) < 0).any())
 
     def _border(self) -> tuple[str, float]:
         """How a pad fills: with ``fill``, else with the edge."""
@@ -390,7 +397,7 @@ class Crop(TransformInverse):
         cache_attribute: Attribute,
     ) -> list[slice]:
         # Output index o holds source index o + start; a pad pulls only what of the volume the region covers.
-        box = Crop._parse_box(cache_attribute["box"])
+        box = Crop._parse_box(cache_attribute[self._record()])
         if self._pads(cache_attribute):
             return _pulled(target_slices, [-int(start) for start, _ in box], source_spatial_shape)
         return [
@@ -401,10 +408,10 @@ class Crop(TransformInverse):
     def stream_region(
         self, name: str, tensor: torch.Tensor, context: RegionContext, cache_attribute: Attribute
     ) -> torch.Tensor:
-        if "box" not in cache_attribute or not self._pads(cache_attribute):
+        if self._record() not in cache_attribute or not self._pads(cache_attribute):
             return self(name, tensor, cache_attribute)
         mode, value = self._border()
-        box = Crop._parse_box(cache_attribute["box"])
+        box = Crop._parse_box(cache_attribute[self._record()])
         return _pad_region(tensor, context, [-int(start) for start, _ in box], mode, value)
 
     def write_stream_cache_attribute(
@@ -412,27 +419,22 @@ class Crop(TransformInverse):
     ) -> None:
         del name
         # A read stores the geometry stacked (``Origin_0``): only the stack-aware ``in`` sees it.
-        if "box" not in cache_attribute or not Grid.readable(cache_attribute):
+        if self._record() not in cache_attribute or not Grid.readable(cache_attribute):
             return
-        _move_origin(cache_attribute, Crop._parse_box(cache_attribute["box"])[:, 0].tolist())
+        _move_origin(cache_attribute, Crop._parse_box(cache_attribute[self._record()])[:, 0].tolist())
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         # The crop box is the foreground bounding box, so the output shape needs the pixel data: a
         # box already on the case is reused, otherwise it is computed once. It has one row per
         # spatial axis, aligned with the channel-stripped ``shape``.
-        if any(isinstance(stage, Crop) for stage in self.preceding or ()):
-            raise TransformError(
-                "'Crop' keeps its box under 'box', where an earlier 'Crop' of the chain keeps its own.",
-                "Crop once.",
-            )
-        if "box" in cache_attribute:
-            known = self._parse_box(cache_attribute["box"])
+        if self._record() in cache_attribute:
+            known = self._parse_box(cache_attribute[self._record()])
             return [int(s - a - b) for (a, b), s in zip(known, shape, strict=False)]
         box: np.ndarray | None
         if self.shape is not None:
             # Margins, not a box: a margin below zero is a pad.
             margins = self._centre(shape) if self.points is None else self._around(name, shape, cache_attribute)
-            cache_attribute["box"] = margins
+            cache_attribute[self._record()] = margins
             return [int(s - a - b) for (a, b), s in zip(margins, shape, strict=True)]
         if self.handed:
             holder = self.dataset_holding(group_src, name)
@@ -466,17 +468,17 @@ class Crop(TransformInverse):
             if self.empty == "keep":
                 box[:, 1] = np.asarray(shape) - 1
             else:
-                cache_attribute["boxempty"] = 1
+                cache_attribute[self._record("boxempty")] = 1
         box = self._grown(box, shape, cache_attribute)
         holder = self.dataset_holding(group_src, name) if self.source is not None and self.nonzero else None
-        if holder is not None and "boxempty" not in cache_attribute:
+        if holder is not None and self._record("boxempty") not in cache_attribute:
             Crop._require_the_stored_grid(holder, group_src, name, shape, cache_attribute)
             held = self._foreground_box(holder, group_src, name, nonzero=True, within=box)
             box = box if held is None else held
         for i, ((_, b), s) in enumerate(zip(box, shape, strict=False)):
             # The scan reports the last foreground index; the box carries the margin after it.
             box[i][1] = max(int(s - b - 1), 0)
-        cache_attribute["box"] = box
+        cache_attribute[self._record()] = box
         return [int(s - a - b) for (a, b), s in zip(box, shape, strict=False)]
 
     def _centre(self, shape: list[int]) -> np.ndarray:
@@ -732,25 +734,25 @@ class Crop(TransformInverse):
         return flat.reshape(-1, 2)
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return tensor
-        box = self._parse_box(cache_attribute["box"])
+        box = self._parse_box(cache_attribute[self._record()])
         self.write_stream_cache_attribute(cache_attribute, list(tensor.shape[1:]), name)
         return _margined(tensor, box, self._border())
 
     def _pop_box(self, cache_attribute: Attribute) -> tuple[np.ndarray, bool]:
         """Take back what the forward recorded: the box, and whether the case had no foreground."""
-        box = self._parse_box(cache_attribute.pop("box"))
+        box = self._parse_box(cache_attribute.pop(self._record()))
         # Only an ``empty: fill`` stage records it; another Crop of the chain leaves it to that one.
-        empty = self.empty == "fill" and "boxempty" in cache_attribute
+        empty = self.empty == "fill" and self._record("boxempty") in cache_attribute
         if empty:
-            cache_attribute.pop("boxempty")
+            cache_attribute.pop(self._record("boxempty"))
         if Grid.readable(cache_attribute):  # the forward pushed an origin only on a case with a geometry
             cache_attribute.pop("Origin")
         return box, empty
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return tensor
         box, empty = self._pop_box(cache_attribute)
         mode, value = self._border()
@@ -789,23 +791,23 @@ class Crop(TransformInverse):
         # filling the rest. With no box the inverse hands its input back.
         if self.onto is not None:
             return PatchLocality(LocalityKind.WHOLE_VOLUME, reason=f"the window is pasted onto '{self.onto}', whole")
-        return PatchLocality(LocalityKind.REGRID if "box" in cache_attribute else LocalityKind.POINTWISE)
+        return PatchLocality(LocalityKind.REGRID if self._record() in cache_attribute else LocalityKind.POINTWISE)
 
     def inverse_window(self, cache_attribute: Attribute) -> list[int] | None:
         # With fill, what the box dropped comes back as fill around the window; pasted onto a group, it comes from it.
-        if self.fill is None or self.onto is not None or "box" not in cache_attribute:
+        if self.fill is None or self.onto is not None or self._record() not in cache_attribute:
             return None
-        return [int(near) for near, _ in self._parse_box(cache_attribute["box"])]
+        return [int(near) for near, _ in self._parse_box(cache_attribute[self._record()])]
 
     def inverse_transform_shape(self, shape: list[int], cache_attribute: Attribute) -> list[int]:
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return shape
-        box = self._parse_box(cache_attribute["box"])
+        box = self._parse_box(cache_attribute[self._record()])
         return [int(extent + near + far) for extent, (near, far) in zip(shape, box, strict=False)]
 
     def inverse_stream_cache_attribute(self, cache_attribute: Attribute, source_spatial_shape: list[int]) -> None:
         del source_spatial_shape
-        if "box" in cache_attribute:
+        if self._record() in cache_attribute:
             self._pop_box(cache_attribute)
 
     def stream_region_target(
@@ -813,7 +815,7 @@ class Crop(TransformInverse):
     ) -> list[slice]:
         # Output index o holds input index o - start; past the box, the box's nearest row, which the edge repeats.
         del name
-        box = self._parse_box(cache_attribute["box"])
+        box = self._parse_box(cache_attribute[self._record()])
         return _pulled(target_slices, [int(start) for start, _ in box], source_spatial_shape)
 
     def stream_region_inverse(
