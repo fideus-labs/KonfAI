@@ -522,6 +522,7 @@ Trainer:
             (("network: Generator,", "network: Generator, type: Conv,"), "is defined by it: remove"),
             (("  Generator:\n", "  a.b:\n"), "Invalid network name 'a.b'"),
             (("  Generator:\n", "  Generator:\n    optimizer: {}\n"), "must be a mapping of 'modules'"),
+            (("  Generator:\n", "  YamlNetwork:\n"), "'YamlNetwork' has the name of the model"),
         ],
     )
     def test_a_network_that_is_not_one_is_refused(self, edit, message) -> None:

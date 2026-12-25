@@ -460,6 +460,11 @@ def build_model_from_yaml(
     name = definition.get("name", Path(yaml_path).stem if yaml_path is not None else "YamlNetwork")
     if not isinstance(name, str) or not name:
         raise ConfigError("The model 'name' must be a non-empty string.")
+    if name in _networks_of(definition):
+        raise ConfigError(
+            f"The network '{name}' has the name of the model that holds it.",
+            "A checkpoint finds the weights of each by its name: rename one of the two.",
+        )
     settings = {
         "optimizer": optimizer,
         "schedulers": schedulers,
