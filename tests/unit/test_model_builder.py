@@ -28,6 +28,7 @@ import pytest
 import torch
 from konfai.network.network import ModelLoader, ModuleArgsDict, Network
 from konfai.utils import model_builder
+from konfai.utils.config import strict_config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError
 from konfai.utils.model_builder import (
@@ -36,6 +37,7 @@ from konfai.utils.model_builder import (
     register_module,
 )
 from konfai.utils.runtime import State
+from ruamel.yaml import YAML
 
 BUILTIN_TYPES = [
     "ArgMax",
@@ -528,3 +530,27 @@ Trainer:
     def test_a_network_that_is_not_one_is_refused(self, edit, message) -> None:
         with pytest.raises(ConfigError, match=message):
             build_model_from_yaml(_GAN.replace(*edit))
+
+
+def test_a_yaml_model_reads_its_settings_under_its_files_name(tmp_path, monkeypatch) -> None:
+    """Its ``name`` keys its weights in a checkpoint; the config names its file."""
+    model = (
+        "name: Other\nmodules: [{name: Conv, type: Conv2d, args: {in_channels: 1, out_channels: 1, kernel_size: 1}}]"
+    )
+    (tmp_path / "Net.yml").write_text(model, encoding="utf-8")
+    loss = "{Conv: {targets_criterions: {B: {criterions_loader: {MSE: {start: 3}}}}}}"
+    config = tmp_path / "Config.yml"
+    config.write_text(
+        f"Trainer: {{Model: {{Net: {{optimizer: {{name: SGD, lr: 0.5}}, outputs_criterions: {loss}}}}}}}",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KONFAI_config_file", str(config))
+    monkeypatch.setenv("KONFAI_CONFIG_MODE", "Done")
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    with strict_config("Trainer"):
+        network = ModelLoader("Net.yml").get_model(train=True)
+        network.init(False, State.TRAIN, ["A", "B"])
+
+    assert list(network.network_states()) == ["Other"]
+    assert network.optimizer is not None and network.optimizer.param_groups[0]["lr"] == 0.5
+    assert "Other" not in YAML().load(config)["Trainer"]["Model"]

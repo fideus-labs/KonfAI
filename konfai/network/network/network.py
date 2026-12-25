@@ -628,6 +628,13 @@ class Network(ModuleArgsDict, ABC):
         #: The compiled graph walk ``get_layers`` reads, set by :meth:`compile_walk`.
         self._walk: Callable[[list[torch.Tensor], tuple[str, ...]], list[tuple[str, torch.Tensor]]] | None = None
         self.outputsGroup: list[OutputsGroup] = []
+        #: Set on the root by ModelLoader: the key of its block in the config's ``Model``, its own name when empty.
+        self._config_block = ""
+
+    def config_block(self, key: str) -> str:
+        """The key, in the config's ``Model``, of the network the root's walk names ``key``: a YAML model is configured
+        under its file's name, and its ``name`` may be another."""
+        return self._config_block + key.removeprefix(self.get_name()) if self._config_block else key
 
     @_function_network
     def network_states(self) -> OrderedDict:
@@ -953,6 +960,7 @@ class Network(ModuleArgsDict, ABC):
 
     @_function_network
     def init(self, autocast: bool, state: State, group_dest: list[str], key: str, root: "Network") -> None:
+        key = root.config_block(key)
         if self.outputs_criterions_loader:
             self.measure = Measure(key, self.outputs_criterions_loader)
             # Validate the criterion targets against the ROOT graph, where runtime matching also happens:
@@ -1149,12 +1157,12 @@ class Network(ModuleArgsDict, ABC):
         self.init(autocast, state, group_dest)
         if state != State.PREDICTION:
             # A graph with no optimizer or no loss would run every epoch without a step: name the key.
-            root = os.environ.get("KONFAI_ROOT", "Trainer")
+            block = f"{os.environ.get('KONFAI_ROOT', 'Trainer')}.Model.{self.config_block(self.get_name())}"
             networks = self.get_networks().values()
             if all(network.optimizer is None for network in networks):
                 raise ConfigError(
                     f"No optimizer resolved for '{self.get_name()}': nothing would train.",
-                    f"Give '{root}.Model.{self.get_name()}.optimizer' (for instance "
+                    f"Give '{block}.optimizer' (for instance "
                     "'optimizer: {name: AdamW}'), or remove the key to take the default.",
                 )
             losses = [
@@ -1172,7 +1180,7 @@ class Network(ModuleArgsDict, ABC):
                 raise ConfigError(
                     f"'{self.get_name()}' attaches no training loss: no criterion has 'is_loss: true', "
                     "so no weight would change.",
-                    f"Declare one under '{root}.Model.{self.get_name()}.outputs_criterions.<output>"
+                    f"Declare one under '{block}.outputs_criterions.<output>"
                     ".targets_criterions.<target>.criterions_loader.<Criterion>' with 'is_loss: true'.",
                 )
             for network in losses:

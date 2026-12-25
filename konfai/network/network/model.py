@@ -168,6 +168,7 @@ class ModelLoader:
                 )
 
             model = apply_config(block)(builder)(konfai_without=without)
+            model._config_block = yaml_path.stem
             return self._apply_options(model)
 
         classpath = self.classpath
@@ -183,6 +184,7 @@ class ModelLoader:
             )
             model.set_name(name)
 
+        model._config_block = getattr(cls, "_key", name)
         return self._apply_options(model)
 
 
