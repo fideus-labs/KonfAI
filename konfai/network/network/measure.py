@@ -484,10 +484,11 @@ class Measure:
                     # flags are the cheap half of that test and gate it: 0.02 us a call against 2.94 for
                     # the count over the group (timeit, 20000 calls).
                     if training and criterions_attr.accumulation and criterions_attr.is_loss:
+                        group = criterions_attr.group
                         accumulated = [
-                            record
-                            for record in self._loss[criterions_attr.group].values()
-                            if record.accumulation and record.is_loss
+                            self._loss[group][attr.name]
+                            for _, attr in self.criteria()
+                            if attr.group == group and attr.accumulation and attr.is_loss and attr.runs(it)
                         ]
                         if len({len(record) for record in accumulated}) == 1:
                             loss = _summed(record.get_last_loss() for record in accumulated) / nb_patch

@@ -1502,6 +1502,21 @@ def _train_step(measure, output: torch.Tensor, target: torch.Tensor) -> None:
     sum(measure.get_loss()).backward()
 
 
+@pytest.mark.parametrize(("window", "gradients"), [({"start": 3}, [1, 3, 3]), ({"stop": 3}, [3, 3, 1])])
+def test_an_accumulated_loss_trains_beside_one_not_started_or_ended(tmp_path, monkeypatch, window, gradients) -> None:
+    # The backward waits for a value of every accumulated loss of the group, and one outside its iterations has none.
+    from konfai.utils.dataset import Attribute
+
+    criteria = {"MAE": {"accumulation": True}, "MSE": {"accumulation": True} | window}
+    measure, _ = _measure_from_config(tmp_path, monkeypatch, criteria)
+    target = torch.zeros(1, 1, 4, 4)
+    for it, gradient in zip((0, 3, 4), gradients, strict=True):
+        output = torch.ones_like(target).requires_grad_()
+        measure.update("out", output, {"ref": (target, [Attribute()])}, it=it, nb_patch=1, training=True)
+        measure.reset_loss()
+        assert output.grad is not None and output.grad.sum() == gradient
+
+
 def _criterion_yaml(config) -> dict:
     import yaml
 

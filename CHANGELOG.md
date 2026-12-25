@@ -352,6 +352,8 @@ channel after the first convolution, in training (0 by default)
 
 ### 🐛 Bug Fixes
 
+- **train**: an accumulated loss (`accumulation: true`) trains when another one of its group has not started (`start`) or
+has ended (`stop`): their backward waited for a value of each, and none of them trained outside that loss's iterations
 - **resample**: a label map brought back from `grid: zoom` takes the pixel scipy's `zoom` takes where a position falls
 exactly between two, as at the center of an axis going from an even to an odd size: on about one CT in five, one plane of
 a TotalSegmentator app's labels was a pixel off the authors' tool
