@@ -196,7 +196,7 @@ An output can carry several criteria: `examples/Segmentation` puts a cross entro
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis. |
+| `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis; `[]` is the whole case, 2-D or 3-D. |
 | `overlap` | `null` | Overlap between patches: voxels, a fraction, `"20%"`, or one per axis. `null`: 20%. |
 | `pad_value` | `null` | What pads a patch past the volume (after it under `placement: pad`, half before and half after otherwise). `null`: the data's minimum; `edge`: the volume's edge voxel. |
 | `placement` | `pad` | Where the patches of an axis sit. `pad`: every `patch - overlap` voxels, the last one cut at the volume's end and padded. `end`: the same step, the last one moved back to end on the last voxel. `spread`: the fewest patches that cover the axis at that step, spread evenly from its first voxel to its last. Under `end` and `spread` only an axis shorter than the patch is padded. |

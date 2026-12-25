@@ -292,7 +292,7 @@ def next_patch_candidate(
     """One shrink step toward a patch whose step fits ``usable_bytes``; ``None`` = nothing smaller.
 
     ``candidate`` is the size that just failed; ``patch_size`` is the user's per-axis convention
-    (``0`` = free, ``N`` = pinned, ``None`` = all free): only free axes move, and they move by patch
+    (``0`` = free, ``N`` = pinned, ``None`` or empty = all free): only free axes move, and they move by patch
     COUNT. The free axis whose patch is the longest takes one more patch, and each patch of an axis is the
     shortest that covers it in that count with its ``overlap``: the fewest patches, the axis cut into
     equal parts (two patches of 295 pixels cover 531 overlapping by 59, where two of 392 overlap by 253).
@@ -302,7 +302,7 @@ def next_patch_candidate(
     multiples (``snap``). ``None`` means no smaller candidate exists (every free axis at its floor, or
     ``usable_bytes`` leaves the step no memory at all): the caller owns the error message.
     """
-    free = [d for d, p in enumerate(patch_size) if p == 0] if patch_size is not None else list(range(len(candidate)))
+    free = [d for d, p in enumerate(patch_size) if p == 0] if patch_size else list(range(len(candidate)))
     if not free or usable_bytes <= 0:
         return None
     fits = None
@@ -343,7 +343,9 @@ class VramAutoPatchMixin:
         """Capture the user's free-axis convention before any re-plan materializes sizes over it."""
         self._vram_patch_template: list[int] | None = (
             [int(size) for size in patch.patch_size]
-            if patch is not None and patch.patch_size is not None and any(size == 0 for size in patch.patch_size)
+            if patch is not None
+            and patch.patch_size is not None
+            and (not patch.patch_size or any(size == 0 for size in patch.patch_size))
             else None
         )
         self._vram_patch_overlap: OverlapSpec = patch.overlap if patch is not None else None

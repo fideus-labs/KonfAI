@@ -182,7 +182,8 @@ def concretize_patch_size(
 ) -> list[int]:
     """Resolve the per-axis patch convention onto a concrete shape: ``0`` = free axis -> full extent.
 
-    ``[0,0,0]`` (or ``None``) is the whole volume; ``[1,0,0]`` is a full 2D slice; a positive entry
+    ``[0,0,0]`` (or ``None``) is the whole volume, ``[]`` the whole case whatever its axes; ``[1,0,0]`` is a full 2D
+    slice; a positive entry
     passes through, clamped to the extent. ``multiple`` (the model's ``downsampling_factor``) rounds a
     free axis UP to a valid input size (122 -> 128 for a factor 16); the rounded size may exceed the
     extent, where ``pad_to_patch`` fills it and the accumulator crops it back. A factor shorter than the
@@ -190,6 +191,8 @@ def concretize_patch_size(
     """
     if patch_size is None:
         return list(shape)
+    if not patch_size:
+        patch_size = [0] * len(shape)
     if len(shape) != len(patch_size):
         raise DatasetManagerError(
             f"Dimension mismatch: 'patch_size' has {len(patch_size)} dimensions, but 'shape' has {len(shape)}.",

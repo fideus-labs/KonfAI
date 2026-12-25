@@ -361,9 +361,12 @@ launched is compared too
 `size_px`
 - **models**: the catalog's `SegResNet.yml` takes `dropout`, MONAI's `dropout_prob`: the probability of dropping a whole
 channel after the first convolution, in training (0 by default)
+- **data**: `patch_size: []` is the whole case whatever its axes: one config takes 2-D and 3-D images, cut or coarsened
+when a case holds more than `max_voxels`
 
 ### 🐛 Bug Fixes
 
+- **data**: `max_voxels` beside `patch_size: None` is refused: it was ignored
 - **train**: an accumulated loss (`accumulation: true`) trains when another one of its group has not started (`start`) or
 has ended (`stop`): their backward waited for a value of each, and none of them trained outside that loss's iterations
 - **network**: an image of fewer axes than the network convolves, a 2-D image given to a 3-D network, is refused by name

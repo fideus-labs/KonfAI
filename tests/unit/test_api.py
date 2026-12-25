@@ -1370,7 +1370,7 @@ def test_a_prediction_session_sizes_its_patch_afresh_for_each_run(
                 np.testing.assert_allclose(np.moveaxis(values, 0, -1), expected, rtol=0, atol=1e-6, err_msg=case)
 
 
-@pytest.mark.parametrize(("shape", "patch"), [((8, 8), None), ((8, 8), (0, 0)), ((4, 8, 8), (1, 0, 0))])
+@pytest.mark.parametrize(("shape", "patch"), [((8, 8), None), ((8, 8), ()), ((8, 8), (0, 0)), ((4, 8, 8), (1, 0, 0))])
 def test_an_image_of_fewer_axes_than_the_network_convolves_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: tuple[int, ...], patch: tuple[int, ...] | None
 ) -> None:
@@ -1380,7 +1380,7 @@ def test_an_image_of_fewer_axes_than_the_network_convolves_is_refused(
     model = torch.nn.Sequential(torch.nn.Conv3d(1, 2, 3, padding=1))
     with api._registered_live_model(model) as token:
         checkpoint = api._live_checkpoint(model, tmp_path)
-        tree = _session_tree(token, patch=patch or (0, 0))
+        tree = _session_tree(token, patch=patch or ())
         if patch is None:
             tree["Predictor"]["Dataset"]["Patch"] = "None"
         with (
@@ -1388,6 +1388,27 @@ def test_an_image_of_fewer_axes_than_the_network_convolves_is_refused(
             api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session,
         ):
             session.run({"FLAT": {"CT": image}})
+
+
+def test_an_empty_patch_size_is_the_whole_case_whatever_its_axes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``patch_size: []`` declares no axis: one session runs a 2-D case then a 3-D one, whole, or cut under a cap."""
+    monkeypatch.chdir(tmp_path)
+    model, seen = torch.nn.Sequential(torch.nn.LeakyReLU()), []
+    model.register_forward_pre_hook(lambda _module, inputs: seen.append(tuple(inputs[0].shape[2:])))
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        for cap, windows in ((None, [(9, 8), (5, 9, 8)]), (200, [(9, 8), (5, 5, 8), (5, 5, 8)])):
+            tree = _session_tree(token, patch=())
+            tree["Predictor"]["Dataset"]["Patch"].update(max_voxels=cap, overlap=0)
+            seen.clear()
+            with api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session:
+                for shape in ((9, 8), (5, 9, 8)):
+                    image = np.ones((1, *shape), dtype=np.float32), {}
+                    values, _ = session.run({"P": {"CT": image}})["P"]["PRED"]
+                    np.testing.assert_array_equal(values, image[0])
+            assert seen == windows
 
 
 def test_a_session_s_forward_draws_the_seed_of_the_case_it_is_handed_on_every_run(

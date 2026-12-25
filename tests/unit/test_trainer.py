@@ -409,6 +409,7 @@ def test_agreed_patch_takes_the_per_axis_min_of_the_proposals() -> None:
     # Ranks at their floor propose None and abstain; the survivors agree on the per-axis MIN so
     # every rank trains the same grid.
     assert trainer_module._agreed_patch([None, [1, 16, 16], [1, 12, 24]], [0, 0, 0]) == [1, 12, 16]
+    assert trainer_module._agreed_patch([[8, 16]], []) == [8, 16]  # an empty patch_size: the case's axes
 
 
 def test_agreed_patch_is_none_when_every_rank_is_at_the_floor() -> None:

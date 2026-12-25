@@ -82,6 +82,8 @@ def test_the_patch_mode_is_tile_or_resample() -> None:
         DatasetPatch([0, 0, 0], mode="shrink")
     with pytest.raises(ConfigError):
         DatasetPatch([0, 0, 0], max_voxels=0)
+    with pytest.raises(ConfigError, match="no axis to cut"):  # it was ignored
+        DatasetPatch(None, max_voxels=1000)
 
 
 def test_an_unset_max_voxels_is_the_tighter_of_the_gpu_and_the_host(monkeypatch: pytest.MonkeyPatch) -> None:

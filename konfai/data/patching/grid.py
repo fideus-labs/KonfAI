@@ -68,10 +68,10 @@ class Patch(ABC):
             )
         if placement not in get_args(Placement):
             raise ConfigError(f"Patch has an unknown placement '{placement}'.", f"Give one of {get_args(Placement)}.")
-        if extend_slice != 0 and patch_size is not None and patch_size[0] != 1:
+        if extend_slice != 0 and patch_size is not None and 1 not in patch_size[:1]:
             raise ValueError(
                 "`extend_slice` can only be used when patch_size[0] == 1 "
-                f"(got patch_size[0]={patch_size[0]}, extend_slice={extend_slice})"
+                f"(got patch_size={patch_size}, extend_slice={extend_slice})"
             )
         self.patch_size = patch_size
         self.overlap = overlap
@@ -191,7 +191,7 @@ class Patch(ABC):
             for dim_it, _slice in enumerate(reversed(slices)):
                 axis = nspatial - 1 - dim_it
                 extent = data_shape[-dim_it - 1]
-                declared = self.patch_size[axis]
+                declared = self.patch_size[axis] if self.patch_size else 0
                 if declared != 0:
                     target = declared
                 else:
@@ -312,6 +312,11 @@ class DatasetPatch(Patch):
             )
         if max_voxels is not None and max_voxels <= 0:
             raise ConfigError(f"Patch max_voxels must be positive, not {max_voxels}.", "Leave it unset for no cap.")
+        if max_voxels is not None and patch_size is None:
+            raise ConfigError(
+                "Patch max_voxels has no axis to cut: patch_size is None.",
+                "Write 'patch_size: []' for the whole case, cut or coarsened when it holds more.",
+            )
         self.mode = mode
         self.max_voxels = max_voxels
         self.vram_bytes_per_voxel = vram_bytes_per_voxel

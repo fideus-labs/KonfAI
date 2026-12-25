@@ -1164,7 +1164,7 @@ def _agreed_patch(gathered: list, template: list[int]) -> list[int] | None:
         return None
     if any(
         not isinstance(proposal, list)
-        or len(proposal) != len(template)
+        or len(proposal) != len(template or proposal)
         or not all(isinstance(size, int) for size in proposal)
         for proposal in proposals
     ):
