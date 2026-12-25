@@ -558,6 +558,8 @@ itself scored -39062504. `IMPACTReg(distance="LNCC")` and the FireANTs engine of
 - **vram**: when a card runs out of memory and the groups of a case cannot be cut into smaller patches together (an
 image and a prompt of shape `[3]`), a prediction or a training ends on the memory error, after a line that says the
 patch axes cannot be planned again: it ended on a refusal about the patch grid
+- **train**: a RESUME or a fine-tuning on a checkpoint that does not fit the model names it and the tensors missing or
+in excess, as a prediction does: it ended on a Python traceback
 - **network**: on a RESUME of a model split over two GPUs (`gpu_checkpoints`), the optimizer state of a parameter goes
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's

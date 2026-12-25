@@ -28,7 +28,7 @@ from typing import Any, cast
 import torch
 
 from konfai.data.reduction import Reduction, _Running
-from konfai.network.network import Network
+from konfai.network.network import Network, load_checkpoint
 from konfai.utils import vram
 from konfai.utils.errors import PredictorError
 from konfai.utils.kept import MEMBER
@@ -293,19 +293,7 @@ class ModelComposite(Network):
                     for tensor in self._weights:
                         tensor.data = tensor.data.clone()
             model.set_name(self._base_model_name)
-            try:
-                model.load(state, init=False)
-            except RuntimeError as error:
-                # The stock loader's strict load: a checkpoint of another architecture.
-                if not _stock_loader(model) or isinstance(error, torch.cuda.OutOfMemoryError):
-                    raise
-                named = "The in-memory checkpoint" if isinstance(source, dict) else f"Checkpoint '{source}'"
-                raise PredictorError(
-                    f"{named} does not fit the model this configuration builds.",
-                    str(error).strip(),
-                    f"Predictor.Model.{self._base_model_name} must declare the architecture the checkpoint"
-                    " was trained with: the same parameters as in the training Config.yml.",
-                ) from error
+            load_checkpoint(model, state, source, PredictorError, init=False)
             # A custom load() may append modules on CPU: co-locate them with the placed model.
             _colocate_loaded_modules(model)
             if self._resident is not None:

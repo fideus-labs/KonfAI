@@ -49,7 +49,7 @@ from konfai.network.network.loaders import LRSchedulersLoader, OptimizerLoader, 
 from konfai.network.network.measure import Measure
 from konfai.utils.clock import SweepClock
 from konfai.utils.dataset import Attribute
-from konfai.utils.errors import ConfigError, KonfAIWarning
+from konfai.utils.errors import ConfigError, KonfAIWarning, NamedKonfAIError
 from konfai.utils.on_demand import held
 from konfai.utils.runtime import State, get_device
 from konfai.utils.utils import env_flag
@@ -58,6 +58,10 @@ if TYPE_CHECKING:
     from konfai.utils.pretrained import PretrainedFrom
 
 _log = logging.getLogger(__name__)
+
+
+class StateMismatchError(RuntimeError):
+    """The strict load's refusal: the tensors a state lacks, holds in excess, or holds in another shape."""
 
 
 def _leaf_spatial_stride(module: torch.nn.Module) -> list[int] | None:
@@ -727,7 +731,7 @@ class Network(ModuleArgsDict, ABC):
 
         if len(error_msgs) > 0:
             formatted_errors = "\n\t".join(error_msgs)
-            raise RuntimeError(
+            raise StateMismatchError(
                 f"Error(s) in loading state_dict for {self.__class__.__name__}:\n\t{formatted_errors}",
             )
 
@@ -1442,6 +1446,23 @@ def place_graph(module: ModuleArgsDict, device: int, _counter: list[int] | None 
                 if isinstance(v, torch.Tensor):
                     state[k] = v.to(parameter.device)
     return module
+
+
+def load_checkpoint(
+    model: Network, state: dict[str, Any], source: Any, refusal: type[NamedKonfAIError], **options: Any
+) -> None:
+    """``model.load(state, **options)``; a checkpoint of another architecture is refused by its ``source``, with the
+    tensors that do not fit."""
+    try:
+        model.load(state, **options)
+    except StateMismatchError as error:
+        named = "The in-memory checkpoint" if isinstance(source, dict) else f"Checkpoint '{source}'"
+        raise refusal(
+            f"{named} does not fit the model this configuration builds.",
+            str(error),
+            f"{refusal.TYPE}.Model.{model.get_name()} must declare the architecture the checkpoint"
+            " was trained with: the same parameters as in the training Config.yml.",
+        ) from error
 
 
 class MinimalModel(Network):

@@ -50,7 +50,7 @@ from konfai import (
 )
 from konfai.data.data_manager import BatchSample, DatasetIter, DataTrain
 from konfai.data.data_manager.subset import case_list_encoding
-from konfai.network.network import Measure, Model, ModelLoader, NetState, Network, place_graph
+from konfai.network.network import Measure, Model, ModelLoader, NetState, Network, load_checkpoint, place_graph
 from konfai.utils import vram
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import SweepClock, startup_clock
@@ -1110,6 +1110,9 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
         save_checkpoint_mode (str): Either "BEST" or "ALL".
     """
 
+    #: The checkpoint a RESUME starts from; a TRAIN has none.
+    path_to_model = ""
+
     def __init__(
         self,
         model: ModelLoader = ModelLoader(),
@@ -1236,7 +1239,9 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                         f" written by {self._resume_state['world_size']}, this run has {world_size // self.size}.",
                         f"Relaunch RESUME on {self._resume_state['world_size']} training rank(s).",
                     )
-            self.model.load(state_dict, init=True, ema=False, override_lr=self.override_lr)
+            load_checkpoint(
+                self.model, state_dict, self.path_to_model, TrainerError, ema=False, override_lr=self.override_lr
+            )
             if self.ema_decay > 0:
                 self.model_ema = AveragedModel(self.model, **self._ema_update()).eval()
                 _ema_network(self.model_ema).load(state_dict, init=False, ema=True)

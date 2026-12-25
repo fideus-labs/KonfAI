@@ -582,6 +582,40 @@ def test_resume_refuses_another_rank_count_before_writing_its_statistics(
         assert (statistics / "Train_4.txt").is_file()
 
 
+def test_a_resume_on_a_checkpoint_of_another_architecture_is_refused_as_a_prediction_refuses_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Fine-tuning an app from weights of an earlier version of it ended on a bare RuntimeError."""
+    from konfai.data.reduction import Mean
+    from konfai.predictor import ModelComposite
+    from konfai.utils.errors import PredictorError
+
+    class _Net(Network):
+        def __init__(self, layer: str) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module(layer, nn.Conv2d(1, 1, 1))
+
+    monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
+    monkeypatch.setattr(trainer_module, "konfai_state", lambda: "RESUME")
+    checkpoint = tmp_path / "old.pt"
+    torch.save({"Model": _Net("Old").network_states()}, checkpoint)
+
+    trainer = cast(Any, Trainer.__new__(Trainer))
+    trainer.name = "RUN"
+    trainer.override_lr = None
+    trainer.model = _Net("New")
+    trainer.set_model(checkpoint)
+    composite = ModelComposite(_Net("New"), Mean())
+
+    with pytest.raises(TrainerError) as resumed:
+        trainer.setup(1)
+    with pytest.raises(PredictorError) as predicted:
+        composite.load([checkpoint])
+    message = str(resumed.value)
+    assert all(name in message for name in ("old.pt", '"New.weight"', '"Old.weight"', "Trainer.Model._Net"))
+    assert message == str(predicted.value).replace("Predictor", "Trainer")
+
+
 # ---- RESUME LR override ----
 
 # Resume/fine-tune learning-rate override semantics for ``Network.load``.
