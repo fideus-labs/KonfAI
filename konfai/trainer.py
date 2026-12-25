@@ -1262,7 +1262,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
 
         state = State[konfai_state()]
         # The model's downsampling multiple is final before init(); each case's free axis rounds up to it.
-        self.dataset.set_free_axis_multiple(self.model.downsampling_factor())
+        self.dataset.set_free_axis_multiple(self.model.downsampling_factor(), self.model.convolved_axes())
         # The split is drawn on the launcher before spawn, from the run's seed: an unseeded split would be
         # redrawn on RESUME and leak validation cases into training.
         seed_all(self.drawn_seed)

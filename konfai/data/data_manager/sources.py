@@ -509,6 +509,8 @@ class Data(DataSources):
     ) -> None:
         super().__init__(dataset_filenames, groups_src, subset, memory_budget)
         self.patch = patch
+        #: The axes the network's convolutions work on (:meth:`set_free_axis_multiple`).
+        self.convolved_axes = 0
         self.validation = validation
         self.validation_augmentations = validation_augmentations
         self.data_augmentations_list = data_augmentations_list or {}
@@ -794,6 +796,23 @@ class Data(DataSources):
         if managers is not None and (self.case_names, self._validation_names) != (names[:split], names[split:]):
             managers = None  # not a cut of the run order: the built indices would not follow the partitions
         self._build_partitions(dataset_name, managers)
+        self._refuse_flat_cases()
+
+    def _refuse_flat_cases(self) -> None:
+        """Refuse a case that gives the network fewer axes than its every convolution works on. torch would take the
+        batch for one volume, a channel or a case for an axis of it, and write a wrong result."""
+        squeezed = self.patch.patch_size.count(1) if self.patch is not None and self.patch.patch_size else 0
+        axes: dict[str, int] = {}
+        for prepared in (self._managers, self._validation_managers):
+            for manager in (manager for managers in (prepared or {}).values() for manager in managers):
+                axes[manager.name] = max(axes.get(manager.name, 0), len(manager.shapes[0]) - squeezed)
+        for name, given in axes.items():
+            if given < self.convolved_axes:
+                raise DatasetManagerError(
+                    f"The network convolves {self.convolved_axes} axes, and case '{name}' gives it {given}.",
+                    f"Give it an image of {self.convolved_axes} axes"
+                    + (", or a patch_size without a 1." if squeezed else "."),
+                )
 
     def _readable(
         self, names: list[str], dataset_name: dict[str, dict[str, list[str]]], set_aside: dict[str, str]
@@ -870,10 +889,11 @@ class Data(DataSources):
         ``worst_case_shape`` overstates it when the grids differ per axis (a long thin volume beside a wide flat one)."""
         return max((math.prod(int(n) for n in shape) for shape in self._prepared_shapes()), default=0)
 
-    def set_free_axis_multiple(self, multiple: list[int] | None) -> None:
-        """Record the model's per-axis downsampling factor on the shared patch BEFORE ``prepare()``
-        cuts the grids, so every case's free (``0``) axis rounds up to a valid model input. A no-op
-        without a patch (evaluation) or without a free axis."""
+    def set_free_axis_multiple(self, multiple: list[int] | None, convolved_axes: int = 0) -> None:
+        """Record what the model asks of its input BEFORE ``prepare()``: its per-axis downsampling factor, on the
+        shared patch, so every case's free (``0``) axis rounds up to a valid size (a no-op without a patch or a free
+        axis), and the axes its convolutions work on, which each case must have (:meth:`_refuse_flat_cases`)."""
+        self.convolved_axes = convolved_axes
         if self.patch is not None:
             self.patch.free_axis_multiple = multiple
 

@@ -49,7 +49,7 @@ from konfai.data.transform import (  # noqa: E402
 )
 from konfai.metric.measure import MAE, Dice  # noqa: E402
 from konfai.predictor import OutputDataset  # noqa: E402
-from konfai.utils.errors import ConfigError, KonfAIError  # noqa: E402
+from konfai.utils.errors import ConfigError, DatasetManagerError, KonfAIError  # noqa: E402
 
 # --------------------------------------------------------------------------- recording and trees
 
@@ -1368,6 +1368,26 @@ def test_a_prediction_session_sizes_its_patch_afresh_for_each_run(
                 values, _ = session.run({case: {"CT": image_to_data(image)}})[case]["PRED"]
                 expected = sitk.GetArrayFromImage(sitk.ReadImage(str(workspace / "Pred" / case / "PRED.mha")))
                 np.testing.assert_allclose(np.moveaxis(values, 0, -1), expected, rtol=0, atol=1e-6, err_msg=case)
+
+
+@pytest.mark.parametrize(("shape", "patch"), [((8, 8), None), ((8, 8), (0, 0)), ((4, 8, 8), (1, 0, 0))])
+def test_an_image_of_fewer_axes_than_the_network_convolves_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: tuple[int, ...], patch: tuple[int, ...] | None
+) -> None:
+    """torch reads the batch of a 2-D image as one volume without a batch: the prediction was written, and wrong."""
+    monkeypatch.chdir(tmp_path)
+    image = np.zeros((1, *shape), dtype=np.float32), {}
+    model = torch.nn.Sequential(torch.nn.Conv3d(1, 2, 3, padding=1))
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        tree = _session_tree(token, patch=patch or (0, 0))
+        if patch is None:
+            tree["Predictor"]["Dataset"]["Patch"] = "None"
+        with (
+            pytest.raises(DatasetManagerError, match=r"convolves 3 axes, and case 'FLAT.*' gives it 2"),
+            api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session,
+        ):
+            session.run({"FLAT": {"CT": image}})
 
 
 def test_a_session_s_forward_draws_the_seed_of_the_case_it_is_handed_on_every_run(

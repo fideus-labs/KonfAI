@@ -973,6 +973,11 @@ class Network(ModuleArgsDict, ABC):
         factor = [max((f[axis] for f in seen), default=1) for axis in range(ndim)]
         return factor if any(f > 1 for f in factor) else None
 
+    def convolved_axes(self) -> int:
+        """The fewest spatial axes a convolution or a pooling of the network works on, 0 without any."""
+        # ponytail: read off the modules, so a forward that calls ``F.conv3d`` itself is not seen
+        return min((len(s) for s in map(_leaf_spatial_stride, self.modules()) if s is not None), default=0)
+
     @_function_network
     def init(self, autocast: bool, state: State, group_dest: list[str], key: str, root: "Network") -> None:
         key = root.config_block(key)
