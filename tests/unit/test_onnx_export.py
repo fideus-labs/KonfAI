@@ -334,6 +334,28 @@ def test_a_reflected_border_is_read_by_index(tmp_path, axes, dynamic):
         np.testing.assert_array_equal(session.run(None, {"input": x.numpy()})[0], wanted)
 
 
+def test_an_index_keeps_its_own_type(tmp_path):
+    # The exporter's own index_select casts it to int64, which WebGPU has no type for.
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import export_to_onnx
+
+    class Neighbours(torch.nn.Module):
+        def named_forward(self, x):
+            index = torch.arange(x.shape[3], dtype=torch.int32) - 1
+            yield "read", x.index_select(3, index.clamp(min=0))
+
+    path, _ = export_to_onnx(Neighbours(), tmp_path, torch.rand(1, 2, 8, 9), ["read"])
+    graph = onnx.shape_inference.infer_shapes(onnx.load(str(path))).graph
+    types = {value.name: value.type.tensor_type.elem_type for value in graph.value_info}
+    assert {types[node.input[1]] for node in graph.node if node.op_type == "Gather"} == {onnx.TensorProto.INT32}
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = torch.rand(1, 2, 8, 9)
+    [(_, wanted)] = Neighbours().named_forward(x)
+    np.testing.assert_array_equal(session.run(None, {"input": x.numpy()})[0], wanted)
+
+
 @pytest.mark.parametrize("dynamic", [False, True])
 def test_a_layer_past_reflected_borders_keeps_its_field(tmp_path, dynamic):
     pytest.importorskip("onnxscript")

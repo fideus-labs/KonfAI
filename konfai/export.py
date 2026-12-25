@@ -285,6 +285,17 @@ def _pad(x: Any, pad: Sequence[Any], mode: str = "constant", value: float | None
     return x
 
 
+def _index_select(x: Any, dim: int, index: Any) -> Any:
+    """``aten.index_select``, one ``Gather`` by the index in its own type: the exporter's own casts it to int64, which
+    WebGPU has no type for."""
+    from onnxscript import opset18 as op
+    from onnxscript.function_libs.torch_lib.ops.core import aten_index_select
+
+    if len(x.shape) == 0 or len(index.shape) != 1:
+        return aten_index_select(x, dim, index)
+    return op.Gather(x, index, axis=dim)
+
+
 @contextmanager
 def _left_torch() -> Iterator[None]:
     """The trace's failure in the model's own code (a step in NumPy, ``.item()``, a branch on a value) refused naming
@@ -407,6 +418,7 @@ def _write_onnx(
                     torch.ops.aten.scalar_tensor.default: _scalar_tensor,
                     operator.floordiv: _floordiv,
                     torch.ops.aten.pad.default: _pad,
+                    torch.ops.aten.index_select.default: _index_select,
                 },
             ),
         )

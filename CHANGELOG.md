@@ -701,6 +701,9 @@ holding them a second time: the 87 graphs of 67 published apps go from 15.4 GB t
 folder, under their names. Where the two are symbolic links, as in the Hugging Face cache, ONNX Runtime opens the graph
 (1.24.1 refuses it), and the `onnx` package does not: give it a plain copy
 (`hf download <repository> --local-dir <folder>`). An app whose checkpoint is a `.pt` keeps the weights in its graph.
+- **export**: a model that reads an axis with `index_select` and an int32 index is exported as one `Gather` of that axis,
+and the index stays int32, the integer WebGPU has. A model no longer has to move that axis first and back, which cost
+ANTs_Denoise more than half of its time on the CPU.
 - **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
 223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
 - **data**: a percentile of a stored volume is found by counting its values 16 bits at a time. On one thread, 52 million
