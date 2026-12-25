@@ -920,14 +920,19 @@ def own_cells(own: Sequence[slice], strides: Sequence[int]) -> tuple[slice, ...]
 
 
 def _feature_grid(
-    shape: tuple[int, ...], patch: int, overlap: float, multiple: int, pad_value: float | None = None
+    shape: tuple[int, ...],
+    patch: int,
+    overlap: float,
+    multiple: int,
+    pad_value: float | None = None,
+    minimum: int = 0,
 ) -> ModelPatch:
     """The grid one extraction runs on, cut as the predictor cuts a network's input: ``patch`` 0, or an axis no longer
     than it, is one tile spanning that axis (a cube wider than the axis would pad it up to the tile); the tiles share
     ``overlap`` of their width under a raised-cosine window that sums to one; a free axis rounds up to ``multiple``
     (an encoder-decoder's skip connections), cropped back off at blend time, padded with ``pad_value`` (a tile's own
-    minimum when None)."""
-    size = [int(patch) if 0 < patch < extent else 0 for extent in shape]
+    minimum when None); an axis shorter than the network's smallest input ``minimum`` is one tile padded up to it."""
+    size = [int(patch) if 0 < patch < extent else (minimum if extent < minimum else 0) for extent in shape]
     share: float | int = float(overlap) if patch > 0 else 0
     grid = ModelPatch(size, share, pad_value=pad_value)
     if multiple > 1:
@@ -1281,7 +1286,9 @@ class ImpactFeatureModel:
             count = 0
             for box, own in boxes():
                 # Padded as ``volume`` pads a tile, up to the input multiple after the block's own pixels.
-                grid = _feature_grid(tuple(box.shape[2:]), 0, 0.0, self.multiple, float(statistics["ImageMin"]))
+                grid = _feature_grid(
+                    tuple(box.shape[2:]), 0, 0.0, self.multiple, float(statistics["ImageMin"]), self.minimum
+                )
                 (box,) = next(iter(grid.disassemble(box)))
                 tensor, _, stats, *direction = self.inputs(box, statistics)
                 layer = norm_input(tensor, stats, direction[0] if direction else torch.tensor([]), gathered)
@@ -1321,7 +1328,9 @@ class ImpactFeatureModel:
         network = self.network(image.device)
         statistics = statistics if statistics is not None else _statistics(image)[0]
         # Padded with the image's minimum: a block of a larger image as the whole image is.
-        grid = _feature_grid(tuple(image.shape[2:]), patch, overlap, self.multiple, float(statistics["ImageMin"]))
+        grid = _feature_grid(
+            tuple(image.shape[2:]), patch, overlap, self.multiple, float(statistics["ImageMin"]), self.minimum
+        )
         if norms is None and 0 < patch < max(image.shape[2:]) and self.fov is not None:
             # Blocks and halos (half the receptive field) on the normalizations' stride and the input multiple, so
             # that each meets their cells, and is padded at the image's end, as the whole image is.
