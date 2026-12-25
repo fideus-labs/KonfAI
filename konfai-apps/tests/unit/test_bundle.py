@@ -362,7 +362,7 @@ def _stub_export(monkeypatch):
     held: dict[str, dict] = {}
     model = SimpleNamespace(
         eval=lambda: None,
-        set_state=lambda _: None,
+        named_forward=None,
         load=lambda state, **kwargs: held.update(state),
         patch=None,
         parameters=lambda: [],

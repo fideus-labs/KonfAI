@@ -2243,8 +2243,7 @@ def test_a_nested_model_patch_is_refused_only_when_the_head_sees_one_patch(tmp_p
     gated = _nested_patch_network(gated=True)
     gated.bind(False, State.PREDICTION, ["x"])
     gated.set_state(NetState.TRAIN)
-    with pytest.raises(PredictorError, match=r"ModelPatch of Inner .* head 'Post'"):
-        export_to_onnx(gated, tmp_path / "gated", example)
+    export_to_onnx(gated, tmp_path / "gated", example)  # as a prediction runs it, whatever ran before
 
     bound = _nested_patch_network()
     bound.bind(False, State.PREDICTION, ["x"])
@@ -2416,7 +2415,8 @@ def test_a_gan_is_exported_without_its_discriminator(tmp_path, monkeypatch):
     # As a prediction runs it: a `training: true` module reads the real image, which no prediction holds.
     ort = pytest.importorskip("onnxruntime")
     pytest.importorskip("onnxscript")
-    from konfai.export import export_prediction
+    from konfai.export import export_prediction, export_to_onnx, list_output_modules
+    from konfai.utils.model_builder import build_model_from_yaml
 
     conv = "{name: Conv, type: Conv, args: {dim: 2, in_channels: 1, out_channels: 1, kernel_size: 1}"
     (tmp_path / "Gan.yml").write_text(
@@ -2435,6 +2435,12 @@ def test_a_gan_is_exported_without_its_discriminator(tmp_path, monkeypatch):
     path, _manifest = export_prediction("Prediction.yml", tmp_path / "out", in_channels=1)
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     assert [entry.name for entry in session.get_inputs()] == ["input"]
+    # The other ways in, handed the model as it was built.
+    window = torch.rand(1, 1, 8, 8)
+    model = build_model_from_yaml(yaml_path=tmp_path / "Gan.yml")
+    assert [name for name, _shape in list_output_modules(model, window)] == ["Conv"]
+    model = build_model_from_yaml(yaml_path=tmp_path / "Gan.yml")
+    assert export_to_onnx(model, tmp_path / "head", window)[1]["output_module"] == "Conv"
 
 
 @pytest.mark.parametrize(
@@ -2450,7 +2456,7 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     import konfai.network.network as network
     from konfai.utils.utils import get_patch_slices_from_shape
 
-    model = SimpleNamespace(eval=lambda: None, set_state=lambda _: None, patch=None, parameters=list)
+    model = SimpleNamespace(eval=lambda: None, named_forward=None, patch=None, parameters=list)
     monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **_: model))
     seen: dict[str, Any] = {}
 
@@ -2545,7 +2551,7 @@ def test_a_prediction_exports_the_window_konfai_binds_where_its_config_states_no
 
     model = SimpleNamespace(
         eval=lambda: None,
-        set_state=lambda _: None,
+        named_forward=None,
         patch=None,
         dim=3,
         downsampling_factor=lambda: [factor] * 3,

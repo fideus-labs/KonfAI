@@ -79,9 +79,15 @@ def _require(module: str) -> ModuleType:
 
 
 def _routed(model: torch.nn.Module) -> ModuleArgsDict:
-    """``model`` as the routed graph the export walks; refused without ``named_forward``."""
+    """``model`` as the routed graph the export walks, put to predict: a ``Network`` without the modules that run in
+    training alone (a GAN's discriminator). Refused without ``named_forward``."""
+    from konfai.network.network import NetState, Network
+
     if not hasattr(model, "named_forward"):
         raise PredictorError("export expects a KonfAI Network exposing `named_forward`.")
+    model.eval()
+    if isinstance(model, Network):
+        model.set_state(NetState.PREDICTION)
     return cast("ModuleArgsDict", model)
 
 
@@ -112,7 +118,6 @@ def list_output_modules(model: torch.nn.Module, *example_input: torch.Tensor) ->
     """Return ``(dotted_name, shape)`` for every output of the routed graph, to discover the
     inference head to export. One example per group the model reads, in its graph's order."""
     graph = _routed(model)
-    model.eval()
     outputs: list[tuple[str, tuple[int, ...]]] = []
     with torch.no_grad():
         for name, tensor in graph.named_forward(*example_input):
@@ -228,7 +233,6 @@ def select_inference_head(model: torch.nn.Module, *example_input: torch.Tensor) 
     specific head.
     """
     graph = _routed(model)
-    model.eval()
     head: str | None = None
     with torch.no_grad():
         for name, tensor in graph.named_forward(*example_input):
@@ -1278,7 +1282,7 @@ def export_to_onnx(
     out_dir = Path(output_dir)
     onnx_path = out_dir / "model.onnx"
 
-    model.eval()
+    _routed(model)
     given = example_input if isinstance(example_input, tuple) else (example_input,)
     # one window: a graph that fixes its batch takes a single one, and a free batch is traced on two copies
     examples = tuple(_smooth((1, *x.shape[1:]), x.dtype, at).to(x.device) for at, x in enumerate(given))
@@ -1461,7 +1465,7 @@ def export_prediction(
     from konfai.data.data_manager import DataPrediction
     from konfai.data.patching import DatasetPatch
     from konfai.data.patching.blend import blend_overlap
-    from konfai.network.network import ModelLoader, NetState
+    from konfai.network.network import ModelLoader
     from konfai.network.network.model import graph_module
     from konfai.utils.config import _inline, _load_tree
     from konfai.utils.runtime import safe_torch_load
@@ -1530,8 +1534,7 @@ def export_prediction(
                 " window through the network in one forward.",
                 "Set ModelPatch to None.",
             )
-        model.eval()
-        model.set_state(NetState.PREDICTION)  # without the modules that run in training alone (a GAN's discriminator)
+        _routed(model)
         if checkpoint is not None:
             model.load(safe_torch_load(checkpoint, "cpu"), init=False)
         if not size:  # a patch_size of 0 on every axis of the model's
