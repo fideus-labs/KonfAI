@@ -355,7 +355,7 @@ def test_a_handed_replay_over_the_memory_budget_is_refused_before_the_read(monke
 
 
 @pytest.mark.parametrize("empty", [False, True])
-@pytest.mark.parametrize("rule", [{"nonzero": True}, {"labels": [3]}])
+@pytest.mark.parametrize("rule", [{}, {"nonzero": True}, {"labels": [3]}])
 def test_a_handed_box_over_the_memory_budget_is_found_region_by_region(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: dict[str, Any], empty: bool
 ) -> None:
@@ -400,11 +400,12 @@ def test_a_handed_box_over_the_memory_budget_is_found_region_by_region(
     def unread(*_: object) -> None:
         raise AssertionError("the volume was read whole")
 
-    monkeypatch.setattr(budget, "rank_budget_bytes", lambda: 2e6)
+    monkeypatch.setattr(budget, "_per_rank_bytes", 2e6)
     monkeypatch.setattr(Dataset, "read_data", unread)
     found, held = box()
     assert found == expected
-    assert held < volume.nbytes / 3
+    # The percentile counts a piece of 2^18 values at a time, as 64-bit integers.
+    assert held < volume.nbytes / 3 + (0 if rule else 1 << 21)
 
 
 def test_a_box_read_by_regions_leaves_no_twin_and_the_cases_after_it_are_judged(
@@ -431,7 +432,7 @@ def test_a_box_read_by_regions_leaves_no_twin_and_the_cases_after_it_are_judged(
     for stage in (chain := [*crop.preceding, crop]):
         stage.set_datasets([dataset])
     whole = DatasetManager(0, "CT", "CT", "A", dataset, None, chain, [])
-    monkeypatch.setattr(budget, "rank_budget_bytes", lambda: 2e6)
+    monkeypatch.setattr(budget, "_per_rank_bytes", 2e6)
     dataset.case_facts.clear()
     assert DatasetManager(0, "CT", "CT", "A", dataset, None, chain, []).spatial_shape == whole.spatial_shape
     assert not list(tmp_path.glob("twins/**/*.mha"))
@@ -448,7 +449,7 @@ def test_a_chain_crops_twice_each_with_its_own_box(
     monkeypatch.chdir(tmp_path)
     _write_case(tmp_path / "Raw", "mha")
     if by_regions:
-        monkeypatch.setattr(Crop, "_replay_refusal", lambda self, *_: TransformError("over the budget"))
+        monkeypatch.setattr("konfai.data.transform.base.rank_budget_bytes", lambda: 0.0)  # no whole replay fits
     options: dict[str, Any] = {"transforms_dir": tmp_path / "T", "memory_budget": BUDGET, "quiet": True}
 
     def chain() -> list[Any]:
@@ -553,13 +554,13 @@ def test_a_handed_box_is_read_under_the_declared_budget(
     from konfai.metric.measure import MAE
 
     _write_case(tmp_path / "Raw", "mha")
-    replayed, known = Crop._replayed_box, []
+    measured, known = Crop.measure_handed, []
 
     def spied(self: Crop, *args: Any) -> np.ndarray | None:
         known.append(budget.per_rank_budget_bytes())
-        return replayed(self, *args)
+        return measured(self, *args)
 
-    monkeypatch.setattr(Crop, "_replayed_box", spied)
+    monkeypatch.setattr(Crop, "measure_handed", spied)
     monkeypatch.chdir(tmp_path)
     chain = [TensorCast(dtype="float32"), Crop(nonzero=True, handed=True)]
     if workflow == "transform":

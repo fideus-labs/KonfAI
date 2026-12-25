@@ -19,8 +19,7 @@
 """Extent and orientation transforms: padding, cropping, axis permutation, flips, canonical orientation, gradients."""
 
 import itertools
-import math
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Annotated, Any, ClassVar, cast
 
 import numpy as np
@@ -54,6 +53,7 @@ from konfai.data.transform.prompts import centre, interactions, offset_of, on_gr
 from konfai.data.transform.resample import _resample_with_sitk
 from konfai.utils.config import Range
 from konfai.utils.dataset import Attribute, Dataset
+from konfai.utils.dataset.statistics import data_quantiles
 from konfai.utils.errors import TransformError
 
 
@@ -524,80 +524,16 @@ class Crop(TransformInverse):
         return np.asarray(rows, dtype=np.int64)
 
     def _handed_box(self, holder: Dataset, group_src: str, name: str, shape: list[int]) -> np.ndarray | None:
-        """The foreground box of the volume as the stages before this one leave it: those stages replayed
-        once, whole, on the stored volume and a scratch copy of its header (``transform_shape`` then the
-        call, as the plan and the whole-volume route run them). Memoized on the dataset by the rule, the
-        stages before it (the chain's own, built once) and the shape they hand, so a chain replays once a case."""
-        if self.preceding is None:
-            raise TransformError(
-                "'Crop' with handed measures its box on the volume it is handed, and this stage was not bound in"
-                " a group's chain, so the stages before it are unknown.",
-                "Put the Crop in a group's transforms, or drop handed.",
-            )
-        memo = holder.case_facts.setdefault((group_src, name), {})
+        """The foreground box of the volume as the stages before this one leave it (:meth:`measure_handed`)."""
         rule = f"labels {self.labels}" if self.labels is not None else "nonzero" if self.nonzero else "percentile"
-        # The stages themselves, not their names: two chains of one group (CT_1mm, CT_2mm) name the same classes. By
-        # identity (a stage may compare equal to another, or not hash), and kept beside their box, so a freed chain's
-        # ids are never another chain's while the box is remembered.
-        key = ("box handed", rule, tuple(id(stage) for stage in self.preceding), tuple(shape))
-        if key not in memo:
-            memo[key] = (tuple(self.preceding), self._replayed_box(holder, group_src, name, shape))
-        box = memo[key][1]
-        return None if box is None else np.array(box, copy=True)
 
-    def _replayed_box(self, holder: Dataset, group_src: str, name: str, shape: list[int]) -> np.ndarray | None:
-        """The box over the volume the stages before this one leave, whole where the memory budget holds it; else, by
-        ``labels`` or ``nonzero``, over the regions those stages serve, one held at a time."""
-        from konfai.data.patching import DatasetManager  # it imports this module
-        from konfai.utils.budget import rank_budget_bytes
+        def box(passes: Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]) -> np.ndarray | None:
+            by_value = rule == "percentile"
+            threshold = data_quantiles(lambda: (block for _, block in passes()), [0.05])[0] if by_value else 0
+            return Crop._box_over(passes(), self.labels, self.nonzero, threshold)
 
-        preceding = cast("list[Any]", self.preceding)
-        case = DatasetManager(0, group_src, group_src, name, holder, None, [], [])
-        attribute = case.stored_attributes
-        refusal = self._replay_refusal(holder, group_src, name, shape)
-        by_rule = self.labels is not None or self.nonzero
-        if refusal is not None and by_rule:
-            case.set_memory_budget(rank_budget_bytes())
-            regions = case.received_blocks(0, preceding, holder, group_src, name, attribute, case.spatial_shape)
-            if regions is not None:
-                box = Crop._box_over(regions(), self.labels, self.nonzero)
-                case.release_case()
-                return box
-        if refusal is not None:
-            raise refusal
-        tensor = torch.from_numpy(holder.read_data(group_src, name)[0])
-        for stage in preceding:
-            stage.transform_shape(group_src, name, list(tensor.shape[1:]), attribute)
-            tensor = stage(name, tensor, attribute)
-        if [int(extent) for extent in tensor.shape[1:]] != [int(extent) for extent in shape]:
-            raise TransformError(
-                f"'Crop' replayed the stages before it on '{group_src}/{name}' and got {list(tensor.shape[1:])}"
-                f" where the plan hands it {list(shape)}.",
-                "Report this: a stage's transform_shape disagrees with its call.",
-            )
-        values = tensor.detach().cpu().numpy()
-        whole = tuple(slice(0, extent) for extent in values.shape[1:])
-        return Crop._box_over([(whole, values)], self.labels, self.nonzero, 0 if by_rule else np.quantile(values, 0.05))
-
-    def _replay_refusal(self, holder: Dataset, group_src: str, name: str, handed: list[int]) -> TransformError | None:
-        """Why a replay on the whole volume is refused: in float32 at the larger of its stored and handed extents (a
-        Resample before it may enlarge it), with the most any stage before it holds, it is over this rank's memory
-        budget. It is priced before the volume is read, as no plan has priced it yet; ``None`` where it fits."""
-        from konfai.utils.budget import rank_budget_bytes
-
-        stored, _ = holder.get_infos(group_src, name)
-        channels = stored[0] if len(stored) > len(handed) else 1
-        voxels = channels * max(math.prod(stored[-len(handed) :]), math.prod(handed))
-        stages = cast("list[Transform]", self.preceding)
-        needed = voxels * 4 * (1 + max((stage.case_working_multiple(name) for stage in stages), default=1.0))
-        budget = rank_budget_bytes()
-        if needed <= budget:
-            return None
-        return TransformError(
-            f"'Crop' with handed replays the stages before it on '{group_src}/{name}' whole: {needed / 2**30:.1f}"
-            f" GiB, over this rank's memory budget of {budget / 2**30:.1f} GiB.",
-            "Raise the memory budget, measure the box on another group with 'source', or drop handed.",
-        )
+        found = self.measure_handed(f"box, {rule}", box, holder, group_src, name, shape)
+        return None if found is None else np.array(found, copy=True)
 
     @staticmethod
     def _box_over(

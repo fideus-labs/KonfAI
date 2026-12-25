@@ -104,8 +104,7 @@ By default, the foreground is the volume's voxels above its 5th percentile.
   is then cropped to its own non-zero voxels. Without `source`, the box is measured on the stored volume, so `Crop`
   must come before any stage that changes the grid.
 - `handed`: measure the box on the volume as the stages before `Crop` leave it, found by running them once more: on
-  the whole volume, or region by region where it does not fit the memory budget (with `nonzero` or `labels`, when
-  each of those stages can).
+  the whole volume, or region by region where it does not fit the memory budget, when each of those stages can.
   `nonzero: true, handed: true, fill: 0` crops the non-zero box of a resampled array.
 - `margin_mm`: grow the box by `int(margin_mm / spacing)` voxels per axis, clipped to the volume.
 - `empty`: a case with no foreground is refused. With `empty: fill`, the box is the near corner voxel grown by

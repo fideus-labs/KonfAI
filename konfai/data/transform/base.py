@@ -19,11 +19,13 @@
 """The transform contract: locality, regions, the base classes and the loader."""
 
 import importlib
+import math
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any, TypeVar, cast
 
 import numpy as np
 import torch
@@ -32,11 +34,14 @@ try:
     import SimpleITK as sitk
 except ImportError:
     sitk = None  # type: ignore[assignment]
+from konfai.utils.budget import rank_budget_bytes
 from konfai.utils.config import _escape_key_component, apply_config, record_given_arguments
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import KonfAIWarning, TransformError
 from konfai.utils.runtime import NeedDevice
 from konfai.utils.utils import get_module
+
+_Measured = TypeVar("_Measured")
 
 
 class LocalityKind(Enum):
@@ -305,6 +310,83 @@ class Transform(NeedDevice, ABC):
             f"No dataset holds the group '{group}' for case '{name}'.",
             "Check the group name against the datasets the run reads.",
         )
+
+    def measure_handed(
+        self,
+        what: str,
+        measure: Callable[[Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
+        holder: Dataset,
+        group: str,
+        name: str,
+        shape: Sequence[int],
+        in_order: bool = False,
+    ) -> _Measured:
+        """What ``measure`` finds in the volume the stages before this one leave of ``holder``'s entry, handed at
+        spatial ``shape``: for a stage that needs a fact of its input as its case is planned (``Crop(handed=True)``'s
+        box), from its :meth:`transform_shape`. ``measure`` is given a factory of passes over the volume, each block
+        with its place: one block where the memory budget holds its whole replay, else the regions those stages serve,
+        one held at a time, whole planes along the first axis if ``in_order``. The answer is kept on ``holder`` for the
+        case, under ``what`` it is, so the folds of a plan replay the stages once; it is shared, and not to be written
+        into."""
+        if self.preceding is None:
+            raise TransformError(
+                f"'{type(self).__name__}' measures the volume it is handed, and this stage was not bound in a group's"
+                " chain, so the stages before it are unknown.",
+                "Put it in a group's transforms.",
+            )
+        memo = holder.case_facts.setdefault((group, name), {})
+        # The stages themselves, not their names: two chains of one group (CT_1mm, CT_2mm) name the same classes. By
+        # identity (a stage may compare equal to another, or not hash), and kept beside their answer, so a freed chain's
+        # ids are never another chain's while the answer is remembered.
+        stages = tuple(self.preceding)
+        key = (what, tuple(id(stage) for stage in stages), tuple(shape))
+        if key not in memo:
+            memo[key] = (stages, self._measured(measure, holder, group, name, shape, in_order))
+        return memo[key][1]
+
+    def _measured(
+        self,
+        measure: Callable[[Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
+        holder: Dataset,
+        group: str,
+        name: str,
+        shape: Sequence[int],
+        in_order: bool,
+    ) -> _Measured:
+        from konfai.data.patching import DatasetManager  # it imports this module
+
+        case = DatasetManager(0, group, group, name, holder, None, [], [])
+        attribute, stages, stored = case.stored_attributes, cast("list[Any]", self.preceding), case.spatial_shape
+        # Priced before the volume is read, as no plan has priced it yet: in float32 at the larger of its stored and
+        # handed extents (a Resample may enlarge it), with the most any stage before this one holds.
+        working = max((stage.case_working_multiple(name) for stage in stages), default=1.0)
+        needed = 4 * (1 + working) * case.base_shape[0] * max(math.prod(stored), math.prod(shape))
+        budget = rank_budget_bytes()
+        if needed > budget:
+            passes = case.received_blocks(0, stages, holder, group, name, attribute, stored, in_order)
+            if passes is None:
+                raise TransformError(
+                    f"'{type(self).__name__}' measures the volume the stages before it leave of '{group}/{name}', and"
+                    f" they serve no region of it the memory budget holds. Whole, it holds {needed / 2**30:.1f} GiB, over"
+                    f" this rank's budget of {budget / 2**30:.1f} GiB.",
+                    "Raise the memory budget, or measure the volume as stored or another group.",
+                )
+            measured = measure(passes)
+            case.release_case()
+            return measured
+        tensor = torch.from_numpy(holder.read_data(group, name)[0])
+        for stage in stages:
+            stage.transform_shape(group, name, list(tensor.shape[1:]), attribute)
+            tensor = stage(name, tensor, attribute)
+        if list(tensor.shape[1:]) != [int(extent) for extent in shape]:
+            raise TransformError(
+                f"'{type(self).__name__}' replayed the stages before it on '{group}/{name}' and got"
+                f" {list(tensor.shape[1:])} where the plan hands it {list(shape)}.",
+                "Report this: a stage's transform_shape disagrees with its call.",
+            )
+        values = tensor.detach().cpu().numpy()
+        place = tuple(slice(0, extent) for extent in values.shape[1:])
+        return measure(lambda: iter([(place, values)]))
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         return shape
