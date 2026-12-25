@@ -23,6 +23,7 @@ optional ``Model.py`` / ``requirements.txt``) and validates the metadata. With `
 
 from __future__ import annotations
 
+import filecmp
 import json
 import os
 import shutil
@@ -314,12 +315,8 @@ def assemble_bundle(
         held = json.loads((bundle / "app.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         held = {}
-    # the graphs an earlier export wrote stay KonfAI Edge's own while the bundle holds them
-    if kept := {name for name in held.get("portable_assets", []) if (bundle / name).is_file()} - files.keys():
-        metadata["portable_assets"] = sorted(kept.union(metadata.get("portable_assets", [])))
     staging.mkdir(parents=True)
     try:
-        (staging / "app.json").write_text(json.dumps(metadata, indent=2))
         for destination, staged in files.items():
             if staged is not None:
                 target = staging / destination
@@ -328,8 +325,17 @@ def assemble_bundle(
                     _publish_weights(Path(given[destination]), target)
                 else:
                     shutil.copy(staged, target)
+        # The graphs an earlier export wrote stay KonfAI Edge's own while the bundle holds them, and leave it with the
+        # weights they were exported from, which they read in the checkpoint's file.
+        kept = {name for name in held.get("portable_assets", []) if (bundle / name).is_file()} - files.keys()
+        graphs = exported_graphs(bundle)
+        if graphs and not all(_same_file(staging / name, bundle / name) for name in held.get("models", [])):
+            kept -= {"manifest.json", *graphs}
+        if kept:
+            metadata["portable_assets"] = sorted(kept.union(metadata.get("portable_assets", [])))
+        (staging / "app.json").write_text(json.dumps(metadata, indent=2))
         if finish is None:
-            _replace_bundle(staging, bundle, metadata["models"])
+            _replace_bundle(staging, bundle, kept)
             return bundle
         # The update is finished on the bundle it makes, which then takes the bundle's place: the bundle as it was,
         # every file the export reads beside the staged ones, none of those the update drops.
@@ -354,7 +360,7 @@ def assemble_bundle(
                         link.unlink()
                         link.symlink_to(os.path.relpath(update / target.relative_to(spelled), link.parent))
                         break
-        _replace_bundle(staging, update, metadata["models"])
+        _replace_bundle(staging, update, kept)
         finish(update)
         if bundle.exists():
             bundle.rename(previous)
@@ -478,10 +484,15 @@ def _carried(bundle: Path, checkpoints: Collection[str], source: str, target: st
     shutil.copy2(source, target)
 
 
-def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
+def _same_file(one: Path, other: Path) -> bool:
+    """Whether both are files of the same bytes."""
+    return one.is_file() and other.is_file() and filecmp.cmp(one, other, shallow=False)
+
+
+def _replace_bundle(staging: Path, bundle: Path, portable: Collection[str]) -> None:
     """Move the staged export over ``bundle``: a fresh bundle is the staging directory renamed; an
-    existing one takes every staged file and loses the checkpoints its previous ``app.json``
-    declared that ``models`` no longer does."""
+    existing one takes every staged file and loses the checkpoints, the support files and the graphs its
+    previous ``app.json`` declared that are neither staged nor among the ``portable`` ones it keeps."""
     if not bundle.exists():
         staging.rename(bundle)
         return
@@ -491,6 +502,7 @@ def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
         previous = [str(m) for m in old_metadata.get("models", [])] + [
             str(path) for path in old_metadata.get("support_files", [])
         ]
+        previous += [str(name) for name in old_metadata.get("portable_assets", []) if name not in portable]
     except (OSError, ValueError):
         pass
     staged_files = sorted(path for path in staging.rglob("*") if path.is_file())
@@ -867,6 +879,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
         if checking:
             export_and_check(update)
 
+    graphs = exported_graphs(out)
     bundle = assemble_bundle(
         name=args["name"],
         out_dir=args["out"],
@@ -884,6 +897,8 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
     print(f"[KonfAI-Apps] Bundle assembled at {bundle}")
     if "artifact" in report:
         print(f"[KonfAI-Apps] Model graph exported: {bundle / report['artifact']}")
+    elif graphs and not exported_graphs(bundle):
+        print("[KonfAI-Apps] The graph of the earlier weights is removed: --onnx exports the model's again.")
     if "checked" in report:
         names = ", ".join(dict.fromkeys(report["checked"] or [])) or "no class of the app"
         print(

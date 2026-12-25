@@ -362,6 +362,7 @@ def _stub_export(monkeypatch):
     held: dict[str, dict] = {}
     model = SimpleNamespace(
         eval=lambda: None,
+        set_state=lambda _: None,
         load=lambda state, **kwargs: held.update(state),
         patch=None,
         parameters=lambda: [],
@@ -826,6 +827,14 @@ def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, 
         )
         assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
         assert json.loads((bundle / "app.json").read_text())["portable_assets"] == ["manifest.json", *graphs]
+    # Without an export, the graph stays with the weights it reads, and leaves with them.
+    for weight, graphs in ((0, ["model.onnx"]), (1, [])):
+        save_weights({"Model": {"Net": {"weight": torch.full((1,), float(weight))}}}, root / "a.safetensors")
+        configs, checkpoints = [root / "Prediction.yml"], [root / "a.safetensors"]
+        bundle = assemble_bundle("Seg", tmp_path / "out", root / "app.json", configs=configs, checkpoints=checkpoints)
+        assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
+        assert (bundle / "manifest.json").exists() == bool(graphs)
+        assert ("portable_assets" in json.loads((bundle / "app.json").read_text())) == bool(graphs)
 
 
 @pytest.mark.parametrize("named", ["./Dataset/:mha", "default|./Dataset:mha", None])
