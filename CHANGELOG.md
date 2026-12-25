@@ -677,6 +677,12 @@ folder, under their names. Where the two are symbolic links, as in the Hugging F
 - **data**: the percentiles of a stored volume are found by counting its values 16 bits at a time, all in the same
 passes. On one thread, 52 million pixels take 0.15 s instead of 1.2 s in int16 and 0.55 s instead of 3.4 s in float32,
 with the same answers.
+- **data**: a percentile, a mean, a deviation or a `Standardize(nonzero=True)` that follows a stage changing the values
+is measured region by region where the case does not fit the memory budget, and the case then streams. The whole volume
+was loaded, whatever the budget. On a scan of 512 × 512 × 799 pixels with a budget of 2 GB, a CBCT to CT synthesis holds
+1.1 GiB instead of 1.6, and writes the same pixels.
+- **predictor**: a case that fits the memory budget and whose chain measures a statistic is read once: it was measured in
+a pass of its own, then read again.
 
 ## v1.9.1 (2026-12-17)
 

@@ -23,6 +23,7 @@ segment's own facts.
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import cast
 
 import numpy as np
 import torch
@@ -99,6 +100,8 @@ class SegmentSizer:
     group: str
     budget_bytes: float | None
     device: torch.device | None
+    #: The most units a region grows to, ``GROWTH_CAP_UNITS`` without one.
+    growth_units: int | None = None
     block_reads_memo: dict[tuple, tuple[tuple, BlockReads]] = field(default_factory=dict, repr=False)
 
     # ------------------------------------------------------------------ chain facts
@@ -199,8 +202,8 @@ class SegmentSizer:
         return self.block_rows if self.block_rows > 1 else int(budget.SWEEP_SLAB_ROWS)
 
     def cap_rows(self) -> int:
-        """The tallest region the growth reaches: ``GROWTH_CAP_UNITS`` units, the landing at most."""
-        units = budget.GROWTH_CAP_UNITS * max(self.unit_rows(), int(budget.SWEEP_SLAB_ROWS))
+        """The tallest region the growth reaches: ``growth_units`` units, the landing at most."""
+        units = (self.growth_units or budget.GROWTH_CAP_UNITS) * max(self.unit_rows(), int(budget.SWEEP_SLAB_ROWS))
         return max(1, min(int(self.spatial[0]), units))
 
     def _slab(self, rows: int) -> list[int]:
@@ -256,6 +259,20 @@ class SegmentSizer:
             lambda rows: self.sweep_block_bytes(self._slab(rows), depth), budget_bytes, cap, self.block_rows, full
         )
         return self._slab(rows), RegionGrowth(rows, cap, budget_bytes)
+
+    def planes_tile(self, piece: int) -> list[int] | None:
+        """The slab of whole planes, a whole number of ``piece`` rows high, for a fold that takes them in order: the
+        tallest a sweep's first share of the budget holds, else the whole of it; ``None`` where it holds no piece."""
+        for share in (_START_SHARE, 1.0):
+            rows = tallest_rows(
+                lambda rows: self.sweep_block_bytes(self._slab(rows), 0),
+                cast(float, self.budget_bytes) * share,
+                max(piece, self.cap_rows()),
+                self.block_rows,
+            )
+            if rows is not None and rows >= piece:
+                return self._slab(rows - rows % piece)
+        return None
 
     def growth(self, depth: int | None = None) -> RegionGrowth:
         return self.start(depth)[1]

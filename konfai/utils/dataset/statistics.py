@@ -462,6 +462,12 @@ def needs_moments(keys: Iterable[str] | None) -> bool:
     return keys is None or any(key.startswith(("mean", "std")) for key in keys)
 
 
+def asks_nonzero(keys: Iterable[str] | None) -> bool:
+    """Whether a statistics request is for those over the pixels that are not 0 (:func:`nonzero_statistics`): a stage
+    asks for them alone."""
+    return keys is not None and any(key.startswith("nonzero") for key in keys)
+
+
 def _empty_statistics_state(channels: int) -> dict[str, Any]:
     return {
         "count": 0.0,
@@ -510,12 +516,6 @@ def read_masked_data_statistics(
     return masked_statistics(_walk_slabs([(source, group), (mask_source, mask_group)], name, shape))
 
 
-def read_nonzero_data_statistics(source: Any, group: str, name: str) -> dict[str, list[float]]:
-    """Each channel's mean and population standard deviation over its pixels that are not 0, streamed:
-    what ``Standardize(nonzero=True)`` seeds a streamed case with (:func:`nonzero_statistics`)."""
-    return nonzero_statistics(source.iter_data_blocks(group, name)())
-
-
 def data_statistics(
     blocks: Iterable[np.ndarray], channels: list[int] | None = None, keys: Iterable[str] | None = None
 ) -> dict[str, Any]:
@@ -524,6 +524,8 @@ def data_statistics(
     from every channel before the channels are selected. Blocks of a whole number of pieces fold to the same
     bits whatever their height, so a volume in hand folds to what a scan of its store reads. ``keys`` as
     :meth:`Dataset.read_data_statistics` takes them."""
+    if asks_nonzero(keys):
+        return nonzero_statistics(block if channels is None else block[channels] for block in blocks)
     update = _update_running_statistics if needs_moments(keys) else _update_running_extrema
     state = None
     for block in blocks:
@@ -547,7 +549,7 @@ def nonzero_statistics(blocks: Iterable[np.ndarray]) -> dict[str, list[float]]:
                     states[index] = _update_running_statistics(states[index], selected.reshape(1, -1))
     means = [state["mean"] if state else 0.0 for state in states]
     stds = [math.sqrt(state["m2"] / state["count"]) if state else 1.0 for state in states]
-    return {"mean_per_channel": means, "std_per_channel": [std or 1.0 for std in stds]}
+    return {"nonzero_mean_per_channel": means, "nonzero_std_per_channel": [std or 1.0 for std in stds]}
 
 
 def masked_statistics(blocks: Iterable[Sequence[np.ndarray]]) -> dict[str, Any]:

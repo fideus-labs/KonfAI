@@ -38,6 +38,9 @@ _STREAM_STATS = {
     # NaN left out, as scikit-image's resize takes the range it clips to.
     "NanMinPerChannel": "nanmin_per_channel",
     "NanMaxPerChannel": "nanmax_per_channel",
+    # Over the pixels that are not 0, as Standardize(nonzero=True) takes them.
+    "NonzeroMeanPerChannel": "nonzero_mean_per_channel",
+    "NonzeroStdPerChannel": "nonzero_std_per_channel",
 }
 _STREAM_STAT_KEYS = frozenset(_STREAM_STATS)
 

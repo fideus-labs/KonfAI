@@ -14,10 +14,11 @@ The contract of a stage, a draw, a reduction or a backend is the docstring of it
 `PatchLocality`, `DataAugmentation`, `Reduction`, `AbstractFile`). Read it before declaring anything.
 
 - **A volume is read whole in these cases only.** A stage cannot serve a region: TRANSFORM's plan says `WHOLE-VOLUME`,
-  sizes it with `working_multiple` and refuses a case over the budget; a loader names the stage. A `GLOBAL_STAT` stage
-  follows one that changes its input: its statistic takes one whole read per case
-  (`DatasetManager.warm_stream_statistics`). The read fits the memory budget: the TRAIN cache, an EVALUATION case, a
-  PREDICTION case with TTA copies (`DatasetIter._loads_whole`). A model has `patch_size` 0 on every axis.
+  sizes it with `working_multiple` and refuses a case over the budget; a loader names the stage. The read fits the
+  memory budget: the TRAIN cache, an EVALUATION case, a PREDICTION case with TTA copies (`DatasetIter._loads_whole`), or
+  one whose `GLOBAL_STAT` stage follows one that changes its input (`DatasetManager.warm_stream_statistics`). Over the
+  budget that statistic is measured by regions, except under a mask, for a stage's own `Statistic:`, for a draw's, or
+  behind a `Save` still to write. A model has `patch_size` 0 on every axis.
 - A `WHOLE_VOLUME` that comes from the configuration carries a `reason`: the plan prints it, and the user has nothing
   else to act on.
 - A new stage or a changed locality passes `tests/unit/test_transform_locality_contract.py`, which compares the

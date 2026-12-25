@@ -23,6 +23,7 @@ import multiprocessing
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -52,7 +53,7 @@ from konfai.data.data_manager import (
 from konfai.data.data_manager import samples as samples_module
 from konfai.data.data_manager.samples import _cache_worker_count
 from konfai.data.patching import DatasetManager, DatasetPatch
-from konfai.data.transform import Gradient, Resample, Standardize, TensorCast, Transform, TransformLoader
+from konfai.data.transform import Clip, Gradient, Resample, Standardize, TensorCast, Transform, TransformLoader
 from konfai.utils.clock import restart_startup_clock
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import DatasetManagerError, TransformError
@@ -1522,6 +1523,7 @@ def _prepared_prediction(
     file_format: str,
     shapes: tuple[tuple[int, ...], ...] = ((8, 8), (8, 8)),
     multiple: list[int] | None = None,
+    stages: tuple[Transform, ...] = (),
     **kwargs,
 ) -> DataPrediction:
     """A prediction over cases of ``shapes`` (two 8x8 ones) stored in ``file_format``, its managers built."""
@@ -1531,9 +1533,11 @@ def _prepared_prediction(
         store.write("CT", f"CASE_{index:03d}", np.zeros((1, *shape), np.float32), attributes)
     kwargs.setdefault("patch", DatasetPatch(patch_size=[4, 4], overlap=None))
     kwargs.setdefault("augmentations", None)
+    chain = {str(rank): SimpleNamespace(get_transform=lambda *_, s=s, **__: s) for rank, s in enumerate(stages)}
+    group = GroupTransform(transforms=cast("dict[str, TransformLoader]", chain), patch_transforms=None)
     dataset = DataPrediction(
         dataset_filenames=[f"{root}:{file_format}"],
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
+        groups_src={"CT": Group(groups_dest={"CT": group})},
         subset=PredictionSubset(),
         **kwargs,
     )
@@ -1584,6 +1588,56 @@ def test_a_one_pass_reader_loads_a_tta_case_that_fits_the_budget_whole(
     samples[0]
 
     assert samples.data["CT"][0].loaded is loaded
+
+
+@pytest.mark.parametrize(("fits", "workers"), [(True, False), (True, True), (False, False)])
+def test_a_one_pass_reader_measures_a_statistic_ahead_only_for_a_case_it_does_not_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fits: bool, workers: bool
+) -> None:
+    """A percentile of a clipped input. Where the budget holds the case whole, its load measures as it serves: one
+    pass. Where it does not, the percentile is measured by regions, and the patches are read as regions too. Workers
+    would each load it: it is measured once before them, and they read its patches as regions."""
+    pytest.importorskip("SimpleITK")
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40 if fits else 1000)
+    monkeypatch.setattr(samples_module, "_said_why_a_case_is_materialized", False)
+    measured = []
+    received = DatasetManager.received_blocks
+    monkeypatch.setattr(DatasetManager, "received_blocks", lambda *args: measured.append(1) or received(*args))
+    stages = (Clip(-1, 1), Clip("min", "percentile:90"))
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "mha", "mha", stages=stages).get_data(1)
+    samples = loaders[0].dataset
+    if workers:
+        samples.read_order.share()
+    samples.load("Prediction")
+
+    patches = [samples[index]["CT"].tensor for index in range(4)]
+
+    assert bool(measured) is not fits
+    assert samples.data["CT"][0].loaded is (fits and not workers)
+    assert not any(patch.any() for patch in patches)
+    assert "cannot be read as a region" not in capsys.readouterr().out
+
+
+def test_the_cases_are_priced_before_the_threads_that_warm_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A price walks the plans of every group of its case, which a thread may be warming for another group."""
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40)
+    priced = []
+    price = samples_module.CaseMaterializer.load_bytes
+
+    def spied(self, copies):
+        priced.append(threading.current_thread())
+        return price(self, copies)
+
+    monkeypatch.setattr(samples_module.CaseMaterializer, "load_bytes", spied)
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "h5", "h5").get_data(1)
+    loaders[0].dataset.load("Prediction")
+    assert priced and set(priced) == {threading.current_thread()}
 
 
 def test_a_case_that_cannot_stream_is_explained_after_one_loaded_for_fitting_the_budget(

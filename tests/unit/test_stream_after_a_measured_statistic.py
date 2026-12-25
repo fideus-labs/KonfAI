@@ -31,7 +31,7 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
-from konfai.data.augmentation import ContrastAroundMean, Gamma
+from konfai.data.augmentation import ContrastAroundMean, Flip, Gamma
 from konfai.data.augmentation.base import DataAugmentationsList
 from konfai.data.patching import DatasetManager, DatasetPatch
 from konfai.data.transform import (
@@ -208,11 +208,15 @@ def test_a_later_transform_recording_the_same_keys_leaves_both_routes_on_the_fir
 
 
 def test_a_stage_no_pass_can_measure_is_not_measured_again(streaming_dataset_stub):
-    """``Statistics`` wants Min/Max/Mean/Std and records ImageMin and the like, so no pass gives its seed,
-    and the numbers other stages recorded under those names are not its own. It is refused for good,
-    not measured again at every warm-up."""
+    """A stage that wants Min/Max/Mean/Std and records none of them: no pass gives its seed, and the numbers other
+    stages recorded under those names are not its own. It is refused for good, not measured again at every warm-up."""
+
+    class Silent(Statistics):
+        def __call__(self, name, tensors, cache_attribute):
+            return tensors
+
     stub = streaming_dataset_stub(_volume(20.0))
-    chain = [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True, save_clip_max=True), Standardize(), Statistics()]
+    chain = [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True, save_clip_max=True), Standardize(), Silent()]
     case = _case(stub, chain)
     for _ in range(3):
         case.warm_stream_statistics([0], apply_augmentations=False)
@@ -1052,3 +1056,75 @@ def test_a_statistic_under_a_mask_is_the_masks_on_both_routes(tmp_path, chain, e
         atol=2e-5,
     )
     assert _same(streamed, _patches(case, 0, False))
+
+
+def _ct(root, extent: int = 41) -> Dataset:
+    """A volume with a background at 0, stored on a grid the chains below resample."""
+    volume = np.random.default_rng(5).normal(40.0, 300.0, size=(1, extent, 29, 31)).astype(np.float32)
+    volume[:, :, :9] = 0.0
+    source = Dataset(root / "src", "mha")
+    source.write("CT", CASE_NAME, volume, geometry())
+    return source
+
+
+@pytest.mark.parametrize("copies", [0, 1])
+@pytest.mark.parametrize(
+    ("stages", "scans"),
+    [
+        pytest.param([Clip("min", "percentile:97")], 3, id="percentile"),
+        pytest.param([Clip("percentile:3", "percentile:97", True, True), Normalize()], 2, id="saved"),
+        pytest.param([Standardize()], 1, id="moments"),
+        pytest.param([Standardize(nonzero=True, inverse=False), Normalize()], 2, id="nonzero"),
+        pytest.param([Statistics()], 1, id="recorded"),
+    ],
+)
+def test_a_statistic_after_a_resample_is_measured_by_regions_where_a_whole_pass_does_not_fit(
+    tmp_path, monkeypatch, stages, scans, copies
+):
+    """The numbers of the whole-volume pass, to the bit, the volume read by regions alone, once for every copy."""
+    pytest.importorskip("SimpleITK")
+    monkeypatch.setattr("konfai.utils.dataset.statistics._STATISTICS_UPDATE_ELEMENTS", 3 * 24 * 26)  # several pieces
+    chain = [TensorCast("float32"), Resample(spacing=[1.3, 1.3, 1.7]), *stages]
+    draws = [DataAugmentationsList(nb=1, data_augmentations={})] if copies else []
+    for listed in draws:
+        listed.data_augmentations = [Flip(f_prob=[1.0, 0.0, 0.0])]
+        listed.data_augmentations[0].load(1.0)
+    cases = [
+        DatasetManager(0, "CT", "CT", CASE_NAME, _ct(tmp_path), DatasetPatch([8, 16, 16]), bound(chain), draws)
+        for _ in range(2)
+    ]
+    drawn = list(range(copies + 1))
+    assert cases[0].warm_stream_statistics(drawn, bool(copies)) is True
+
+    passes = []
+    received = DatasetManager.received_blocks
+
+    def counted(self, *args, **kwargs):
+        regions = received(self, *args, **kwargs)
+        return regions and (lambda: passes.append(1) or regions())
+
+    def unread(*_):
+        raise AssertionError("the volume was read whole")
+
+    monkeypatch.setattr(DatasetManager, "received_blocks", counted)
+    monkeypatch.setattr(Dataset, "read_data", unread)
+    assert cases[1].warm_stream_statistics(drawn, bool(copies), fits=False) is False
+    assert len(passes) == scans
+    for a in drawn:
+        whole, regions = (_patches(case, a, bool(copies)) for case in cases)
+        assert _same(whole, regions)
+        assert dict(cases[0].cache_attributes[a]) == dict(cases[1].cache_attributes[a])
+
+
+def test_a_moment_is_measured_by_blocks_where_the_budget_holds_no_plane(tmp_path, monkeypatch):
+    pytest.importorskip("SimpleITK")
+    chain = [TensorCast("float32"), Resample(spacing=[1.3, 1.3, 1.7]), Standardize()]
+    whole, regions = (
+        DatasetManager(0, "CT", "CT", CASE_NAME, _ct(tmp_path), DatasetPatch([8, 16, 16]), bound(chain), [])
+        for _ in range(2)
+    )
+    assert whole.warm_stream_statistics([0], False) is True
+    monkeypatch.setattr("konfai.data.patching.sizer.SegmentSizer.planes_tile", lambda *_: None)
+    monkeypatch.setattr(Dataset, "read_data", lambda *_: pytest.fail("the volume was read whole"))
+    assert regions.warm_stream_statistics([0], False, fits=False) is False
+    torch.testing.assert_close(_patches(regions, 0, False), _patches(whole, 0, False), rtol=1e-5, atol=1e-5)

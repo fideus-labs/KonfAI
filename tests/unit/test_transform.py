@@ -731,7 +731,7 @@ def test_standardize_nonzero_standardizes_each_channel_over_its_non_zero_voxels_
     out = Standardize(nonzero=True, inverse=False)("c", volume.clone(), attribute)
     expected = volume.to(torch.float32, copy=True)
     seed = nonzero_statistics([volume.numpy()])
-    for channel, mean, std in zip(expected, seed["mean_per_channel"], seed["std_per_channel"], strict=True):
+    for channel, mean, std in zip(expected, *seed.values(), strict=True):
         values = channel[channel != 0]
         channel[channel != 0] = (values - mean) / std
     assert out.dtype is torch.float32

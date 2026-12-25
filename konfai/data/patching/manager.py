@@ -90,9 +90,15 @@ from konfai.data.transform import (
 )
 from konfai.data.transform.base import MEASURING_STATISTICS
 from konfai.data.transform.resample import _host_array
-from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes
+from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes, rank_budget_bytes
 from konfai.utils.dataset import Attribute, Dataset, decompressed, is_an_image
-from konfai.utils.dataset.statistics import data_statistics, needs_moments
+from konfai.utils.dataset.statistics import (
+    asks_nonzero,
+    data_quantiles,
+    data_statistics,
+    needs_moments,
+    piece_rows,
+)
 from konfai.utils.errors import DatasetManagerError, KonfAIWarning, PatchError
 from konfai.utils.kept import of_image
 from konfai.utils.on_demand import OnDemand
@@ -106,6 +112,30 @@ _SLAB_BYTES = 256 << 20
 #: The refusal of a statistic whose input an earlier stage changes: the one a statistic declared on
 #: the stage, a reordered chain or a Save cures.
 STATISTIC_AFTER_A_VALUE_CHANGE = "needs whole-volume statistics, but an earlier stage changes the values"
+
+#: The statistics one pass gives whatever the order the pixels are met in.
+_EXTREMA = frozenset({"Min", "Max", "MinPerChannel", "MaxPerChannel", "NanMinPerChannel", "NanMaxPerChannel"})
+
+
+def _statistics_over(
+    regions: Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]], locality: PatchLocality
+) -> dict[str, str]:
+    """The ``stat_keys`` of ``locality`` over the volume ``regions`` passes over, as a stage records them: a moment in
+    float32, a number a channel, of the channels the stage declares, as the store's statistics are read for it."""
+    channels, held = locality.stat_channels, Attribute()
+
+    def blocks() -> Iterator[np.ndarray]:
+        return (block for _, block in regions())
+
+    folded = {key: _STREAM_STATS[key] for key in locality.stat_keys if key in _STREAM_STATS}
+    statistics = data_statistics(blocks(), channels, folded.values()) if folded else {}
+    for key, name in folded.items():
+        value = np.asarray(statistics[name], dtype=np.float64)
+        held[key] = value if key in _EXTREMA else np.atleast_1d(value).astype(np.float32)
+    if percentiles := sorted(locality.stat_keys - folded.keys()):
+        found = data_quantiles(blocks, [float(key.partition(":")[2]) / 100 for key in percentiles], channels)
+        held.update(zip(percentiles, map(float, found), strict=True))
+    return {key: held[key] for key in sorted(locality.stat_keys)}
 
 
 def _covers(region: tuple[slice, ...], target: tuple[slice, ...]) -> bool:
@@ -317,7 +347,7 @@ class DatasetManager:
         #: have measured it since, and the refusal is memoized, so the next load drops the plans.
         self._awaiting_measurement: set[int] = set()
         #: Per copy waiting on a pass: the chain and the source its plan was drawn on, for an extremum a
-        #: stage wants of its own input, measured by slabs through the stages before it (:meth:`_measure_extrema`).
+        #: stage wants of its own input, measured by regions through the stages before it (:meth:`_measure_by_regions`).
         self._waiting_chains: dict[int, tuple[list[Stage], Dataset, str, str, Attribute, list[int]]] = {}
 
         # Save caches already swept by THIS run, keyed by (store, group, entry): under --overwrite the
@@ -721,8 +751,8 @@ class DatasetManager:
         # A scan that folded the moments serves every request; an extrema-only one serves only
         # the extrema, and is kept under its own key beside a later full one.
         full = (source_dataset, source_group, source_entry, selected, True)
-        key = full if needs_moments(keys) else (source_dataset, source_group, source_entry, selected, False)
-        if full in self._disk_statistics:
+        key = full if needs_moments(keys) else (*full[:4], "nonzero" if asks_nonzero(keys) else False)
+        if full in self._disk_statistics and not asks_nonzero(keys):
             return self._disk_statistics[full]
         return self._scanned(
             key, lambda: source_dataset.read_data_statistics(source_group, source_entry, channels, keys)
@@ -750,7 +780,9 @@ class DatasetManager:
             self._statistics_deferred = False
             self._invalidate_stream_plans()
 
-    def warm_stream_statistics(self, copies: Sequence[int] = (0,), apply_augmentations: bool = True) -> bool:
+    def warm_stream_statistics(
+        self, copies: Sequence[int] = (0,), apply_augmentations: bool = True, fits: bool = True, loads: bool = False
+    ) -> bool:
         """Read now the statistics the copies' streamed plans will want, and resolve those plans, in the
         process that forks the workers.
 
@@ -758,7 +790,9 @@ class DatasetManager:
         for every epoch; but the memo holding it lives on this manager, and a DataLoader worker that
         is not persistent is forked anew for each epoch. Filled before the fork, the scan happens
         once for the run instead of once per worker per epoch. A chain that wants no statistic
-        resolves its plan here and reads nothing. Whether a pass read the whole volume and a copy then streams.
+        resolves its plan here and reads nothing. ``fits``: the memory budget holds a whole-volume pass over the case.
+        ``loads``: a case that waits for a pass is loaded whole by its reader, which measures as it serves, so nothing
+        is measured ahead of it. Whether a pass read the whole volume and a copy then streams.
         """
         # A probe resolves the plans with the statistics still deferred, so it reads nothing: a case none of
         # whose copies can stream, and that no pass would change, is left alone rather than scanned.
@@ -775,10 +809,11 @@ class DatasetManager:
             known = len(self._measured_statistics) + len(self._unmeasurable)
             # A case in hand is served whole, and unloading it would take it from under its buffer; a pass
             # that answered nothing new would answer nothing the next time either.
-            if not self._awaiting_measurement.intersection(refused) or self.loaded or known == answered:
+            waits = self._awaiting_measurement.intersection(refused)
+            if not waits or loads or self.loaded or known == answered:
                 return passed and len(refused) < len(copies)
             answered = known
-            if self._measure_extrema(refused):
+            if self._measure_by_regions(refused, fits):
                 continue
             # A stage here wants its own input, which the chain has changed, and only a pass over the volume
             # can say it: one pass for every copy and every stage waiting on it. Nothing a selected draw
@@ -798,11 +833,14 @@ class DatasetManager:
         entry: str,
         attribute: Attribute,
         shape: Sequence[int],
+        in_order: bool = False,
     ) -> Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]] | None:
         """The volume copy ``a``'s ``stages`` leave of a stored entry of spatial ``shape``, never held whole: a factory of
         passes over it, each region with its place, or ``None`` where a stage cannot serve a region. The regions are the
-        sweep's, read one at a time: priced on the budget, the channels and the windows of the stages, and one the
-        budget cannot hold is refused by name."""
+        sweep's, read one at a time: priced on this rank's budget, the channels and the windows of the stages, and one
+        the budget cannot hold is refused by name. ``in_order``, they are whole planes, by the pieces the statistics of
+        a volume in hand are folded in, so that a running mean over them is that volume's to the bit; ``None`` too where
+        the budget holds no such piece."""
         self._require_statistics()
         landing, probe = list(shape), Attribute(attribute)
         for stage in stages:
@@ -816,18 +854,25 @@ class DatasetManager:
         source = _PatchStreamSource(dataset, group, entry, [0, *shape], stages, plans)
         channels = int(dataset.get_infos(group, entry)[0][0])
         granularity = self._entry_granularity(dataset, group, entry)
-        tile = self._sizer(landing, channels, plans, stages, granularity).sweep_tile(0)
+        sizer = self._sizer(landing, channels, plans, stages, granularity)
+        # Measured, not written: a unit reads as fast as the growth's tallest region, and holds less.
+        sizer.budget_bytes, sizer.growth_units = self._sweep_budget_bytes or rank_budget_bytes(), 1
+        if in_order:
+            tile = sizer.planes_tile(piece_rows([sizer.chain_channels()[1], *landing]))
+        else:
+            tile = sizer.sweep_tile(0)
+        if tile is None:
+            return None
         return lambda: (
             (target, _host_array(self._replay_streamed_region(source, target, Attribute(attribute), None)[0]))
             for target in _sweep_targets(landing, tile)
         )
 
-    def _measure_extrema(self, copies: Sequence[int]) -> bool:
-        """Measure by slabs the extrema a waiting stage wants of its own input, through the stages before it as they
-        stream, where a whole-volume pass would hold the case: a minimum and a maximum are the same numbers whatever
-        order the pixels are met in. Whether it measured any; a statistic it cannot serve, or a source this run has
-        still to write (a ``Save`` cache), is left to that pass."""
-        extrema = {"Min", "Max", "MinPerChannel", "MaxPerChannel", "NanMinPerChannel", "NanMaxPerChannel"}
+    def _measure_by_regions(self, copies: Sequence[int], fits: bool) -> bool:
+        """Measure the statistics a waiting stage wants of its own input over the regions the stages before it serve,
+        none held whole: the extrema always, the others where no whole-volume pass ``fits`` the budget. Whether it
+        measured any; a stage's own ``Statistic:``, or a source this run has still to write (a ``Save`` cache), is left
+        to the whole-volume pass."""
         measured = False
         for a in copies:
             if a not in self._waiting_chains:
@@ -837,19 +882,22 @@ class DatasetManager:
                 continue
             for index, stage in enumerate(stages):
                 locality = self._wanted_measurements.get(id(stage), {}).get(a)
-                if locality is None or not locality.stat_keys <= extrema:
+                if locality is None or any(key.startswith("Statistic:") for key in locality.stat_keys):
                     continue
-                regions = self.received_blocks(a, stages[:index], dataset, group, entry, attribute, shape)
+                if fits and not locality.stat_keys <= _EXTREMA:
+                    continue
+                folded = not locality.stat_keys.intersection(_STREAM_STATS) <= _EXTREMA
+                source = (a, stages[:index], dataset, group, entry, attribute, shape)
+                # Of blocks smaller than a plane, a moment is that of the whole volume but for its last bits.
+                regions = (folded and self.received_blocks(*source, in_order=True)) or self.received_blocks(*source)
                 if regions is None:
                     break  # a stage before it waits too: the whole-volume pass measures both
-                # The channels the stage declares, as the store's statistics are read for it.
-                keys = [_STREAM_STATS[key] for key in locality.stat_keys]
-                blocks, held = (block for _, block in regions()), Attribute()
-                stats = data_statistics(blocks, locality.stat_channels, keys)
-                for key in sorted(locality.stat_keys):
-                    held[key] = np.asarray(stats[_STREAM_STATS[key]], dtype=np.float64)
-                self._measured_statistics[(a, id(stage))] = {key: held[key] for key in sorted(locality.stat_keys)}
-                del self._wanted_measurements[id(stage)][a]
+                statistics = _statistics_over(regions, locality)
+                # No selected draw precedes a waiting stage: it is handed the same volume in every copy of the source.
+                wanted = self._wanted_measurements[id(stage)]
+                for same in [c for c in wanted if self._waiting_chains[c][1:4] == (dataset, group, entry)]:
+                    self._measured_statistics[(same, id(stage))] = statistics
+                    del wanted[same]
                 measured = True
         if measured:
             self._awaiting_measurement.clear()
