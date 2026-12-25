@@ -50,7 +50,7 @@ from konfai.utils.dataset.itk_transform_file import ItkTransformFile
 from konfai.utils.dataset.ome_zarr_file import OmeZarrFile
 from konfai.utils.dataset.sitk_file import SitkFile, _require_sitk
 from konfai.utils.dataset.staging import _recover_orphaned_backup, is_staging_entry
-from konfai.utils.dataset.statistics import _block_rows, _lerp_like_numpy, _order_statistics, data_statistics
+from konfai.utils.dataset.statistics import _block_rows, data_quantiles, data_statistics
 from konfai.utils.errors import CaseReadError, DatasetManagerError, KonfAIError
 from konfai.utils.utils import (
     STORE_FORMS,
@@ -674,13 +674,7 @@ class Dataset:
         """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) without
         holding the volume: bounded passes over :meth:`iter_data_blocks`, of the ``channels`` given
         (every one without)."""
-        blocks = self.iter_data_blocks(groups, name)
-        selected = blocks if channels is None else lambda: (block[channels] for block in blocks())
-        low, high, weight = _order_statistics(selected, float(q))
-        if not np.issubdtype(np.asarray(low).dtype, np.inexact):
-            # numpy.quantile promotes an integer input to float64 before it interpolates.
-            low, high = np.float64(low), np.float64(high)
-        return _lerp_like_numpy(low, high, weight) if weight else low
+        return data_quantiles(self.iter_data_blocks(groups, name), [q], channels)[0]
 
     def bounded_region_reads(self, groups: str, name: str) -> bool:
         """Whether a region read of this entry decodes only the region, or the whole volume (GIPL, a

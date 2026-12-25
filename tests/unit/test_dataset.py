@@ -42,6 +42,7 @@ from konfai.utils.dataset import (
 )
 from konfai.utils.dataset import raw_block as raw_block_module
 from konfai.utils.dataset.h5 import H5File, _get_h5_file_lock
+from konfai.utils.dataset.statistics import data_quantiles
 from konfai.utils.errors import DatasetManagerError
 
 sitk = pytest.importorskip("SimpleITK")
@@ -1503,6 +1504,28 @@ def test_read_data_quantile_is_numpys_without_holding_the_volume(
     if kept:
         got = [dataset.read_data_quantile("G", "ends", q) for q in (0.05, 0.5, 0.95)]
         np.testing.assert_allclose(got, np.quantile(ends, (0.05, 0.5, 0.95)), rtol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", ["?", "u1", "i1", ">i2", "u2", "i4", "u8", "i8", "f2", ">f4", "f8"])
+def test_quantiles_of_every_type_a_store_holds_are_found_in_the_same_passes(dtype: str) -> None:
+    kind = np.dtype(dtype)
+    bits = np.random.default_rng(3).integers(0, 256, (2, 30, 20, 10 * kind.itemsize), dtype=np.uint8)
+    volume = bits.view(kind) if kind.kind != "b" else bits > 99
+    if kind.kind == "f":
+        volume = np.where(np.isfinite(volume), volume, -0.0).astype(kind)  # values of every magnitude
+    passes = []
+
+    def blocks():
+        passes.append(1)
+        return (volume[:, start : start + 7] for start in range(0, 30, 7))
+
+    qs = (0.0, 0.05, 0.05, 0.5, 1.0)
+    found = data_quantiles(blocks, qs)
+    assert len(passes) == max(1, kind.itemsize // 2)
+    ordered = np.sort(volume.reshape(-1))
+    for q, got in zip(qs, found, strict=True):
+        rank = q * (ordered.size - 1)
+        assert ordered[int(np.floor(rank))] <= got <= ordered[int(np.ceil(rank))]
 
 
 def test_a_transform_file_the_h5_pool_holds_stays_readable_as_a_transform(tmp_path: Path) -> None:

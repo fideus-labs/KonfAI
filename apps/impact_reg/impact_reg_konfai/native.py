@@ -33,7 +33,7 @@ from typing import Any
 import h5py
 import numpy as np
 from konfai.data.geometry import invert_remap, nearest_remap
-from konfai.utils.dataset.statistics import _lerp_like_numpy, _order_statistics
+from konfai.utils.dataset.statistics import data_quantiles
 
 #: Side of a twin's chunks, in pixels. A box read with its halo touches the few chunks under it, each read whole,
 #: wherever it lands: a 70^3 box touches 27 chunks, 3.4 MiB for 1.3 MiB of pixels, where the raw rows of a
@@ -313,18 +313,17 @@ def _bands(array) -> Iterator[tuple[tuple[int, int], np.ndarray]]:
         yield (depth.start, rows.start), np.asarray(array[depth, rows])
 
 
-def mapped_quantile(mapped: Mapped, q: float) -> float:
-    """``numpy.quantile`` of the map's values, as KonfAI's ``read_data_quantile`` takes it: by bounded passes over
-    its bands, never the image whole."""
-    low, high, weight = _order_statistics(lambda: (band for _, band in _bands(mapped.array)), q)
-    return float(_lerp_like_numpy(low, high, weight) if weight else low)
+def mapped_quantiles(mapped: Mapped, *qs: float) -> tuple[float, ...]:
+    """``numpy.quantile`` of the map's values for each of ``qs``, as KonfAI's ``read_data_quantile`` takes it: by
+    bounded passes over its bands, never the image whole."""
+    return tuple(map(float, data_quantiles(lambda: (band for _, band in _bands(mapped.array)), qs)))
 
 
 def mapped_window(mapped: Mapped) -> tuple[float, float]:
     """The range a mapped image is winsorized to: its 0.5-99.5 percentiles, or its whole range where they meet (a
     small bright object on a background), which ``intensity.winsorized`` leaves alone."""
-    bounds = mapped_quantile(mapped, 0.005), mapped_quantile(mapped, 0.995)
-    return bounds if bounds[1] > bounds[0] else (mapped_quantile(mapped, 0.0), mapped_quantile(mapped, 1.0))
+    low, start, end, high = mapped_quantiles(mapped, 0.0, 0.005, 0.995, 1.0)
+    return (start, end) if end > start else (low, high)
 
 
 def mapped_translation(

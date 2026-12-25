@@ -1293,14 +1293,14 @@ def test_a_mapped_twin_holds_its_voxels_and_its_geometry(tmp_path: Path) -> None
 
 
 def test_a_mapped_image_gives_numpy_s_quantiles(tmp_path: Path) -> None:
-    from impact_reg_konfai.native import mapped_quantile, mapped_window, mmap_image
+    from impact_reg_konfai.native import mapped_quantiles, mapped_window, mmap_image
 
     array = np.random.default_rng(1).normal(0.0, 1.0, (30, 20, 25)).astype(np.float32)
     path = tmp_path / "image.mha"
     sitk.WriteImage(sitk.GetImageFromArray(array), str(path), useCompression=False)
     mapped = mmap_image(path)
     for q in (0.0, 0.005, 0.5, 0.995, 1.0):
-        assert mapped_quantile(mapped, q) == float(np.quantile(array, q))
+        assert mapped_quantiles(mapped, q) == (float(np.quantile(array, q)),)
     flat = np.zeros_like(array)
     flat[0, 0, 0] = 7.0  # the 0.5-99.5 percentiles meet: the whole range, as intensity.winsorized leaves it
     sitk.WriteImage(sitk.GetImageFromArray(flat), str(tmp_path / "flat.mha"), useCompression=False)

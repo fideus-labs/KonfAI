@@ -149,7 +149,7 @@ def _block_rows(
     holds ``element_bytes`` an element. An entry shorter than a piece is one block, one piece."""
     if len(shape) < 2:
         return 1
-    piece = min(int(shape[1]), _statistics_chunk_length(shape, 1, _STATISTICS_UPDATE_ELEMENTS))
+    piece = piece_rows(shape)
     if entries:
         return _scan_rows(entries, name, shape, piece, halo, fold_bytes)
     padded = _padded(shape, halo)
@@ -241,15 +241,20 @@ def _statistics_block_elements(
     return max(1, min(_STATISTICS_CHUNK_ELEMENTS, int((budget - reserved) / held)))
 
 
-def _statistics_plane_elements(shape: list[int] | tuple[int, ...], axis: int) -> int:
+def _statistics_plane_elements(shape: Sequence[int], axis: int) -> int:
     """What one step along ``axis`` costs: a chunk spans every other axis whole (channels included)."""
     return int(np.prod([extent for other, extent in enumerate(shape) if other != axis], dtype=np.int64))
 
 
-def _statistics_chunk_length(shape: list[int] | tuple[int, ...], axis: int, budget: int) -> int:
+def _statistics_chunk_length(shape: Sequence[int], axis: int, budget: int) -> int:
     """How far along ``axis`` a chunk may reach to hold about ``budget`` elements: that budget over
     the per-step cost, floored to one step."""
     return max(1, budget // max(1, _statistics_plane_elements(shape, axis)))
+
+
+def piece_rows(shape: Sequence[int]) -> int:
+    """The rows of one piece of the fold of a volume of ``shape``, channels first (:func:`_update_pieces`)."""
+    return min(int(shape[1]), _statistics_chunk_length(shape, 1, _STATISTICS_UPDATE_ELEMENTS))
 
 
 def _update_pieces(block: np.ndarray) -> Iterator[np.ndarray]:
@@ -258,14 +263,9 @@ def _update_pieces(block: np.ndarray) -> Iterator[np.ndarray]:
     if block.ndim < 2:
         yield block
         return
-    rows = _statistics_chunk_length(block.shape, 1, _STATISTICS_UPDATE_ELEMENTS)
+    rows = max(1, piece_rows(block.shape))
     for start in range(0, block.shape[1], rows):
         yield block[:, start : start + rows]
-
-
-#: Values a quantile scan collects at once when a bin has narrowed this far: the one buffer it holds.
-_QUANTILE_COLLECT_CAP = 1 << 22
-_QUANTILE_BINS = 1 << 16
 
 
 def _quantile_positions(count: int, q: float) -> tuple[int, int, float]:
@@ -289,109 +289,78 @@ def _lerp_like_numpy(a: Any, b: Any, t: float) -> Any:
     return result
 
 
-def _keys(values: np.ndarray) -> np.ndarray:
-    """Integers in the order of ``values``: an integer's own, a float's bits with its sign folded (infinities at the
-    ends). Binned by these, a bin narrows whatever the values' span: an infinity, a 64-bit range."""
-    if values.dtype == np.uint64:
-        return (values ^ np.uint64(1 << 63)).view(np.int64)
-    if not np.issubdtype(values.dtype, np.floating):
-        return values.astype(np.int64)
-    bits = values.view(f"int{8 * values.itemsize}").astype(np.int64)
-    return np.where(bits < 0, -(bits & ((1 << (8 * values.itemsize - 1)) - 1)), bits)
+def _in_order(values: np.ndarray) -> np.ndarray:
+    """Unsigned integers of the values' size, in their order: an integer's own, a float's bits with its sign folded, the
+    infinities at the ends."""
+    bits = values.view(f"u{values.itemsize}")
+    if values.dtype.kind == "u":
+        return bits
+    top = 8 * values.itemsize - 1
+    flips = bits.dtype.type(1 << top)
+    if values.dtype.kind == "f":  # every bit of a value below 0
+        flips = (values.view(f"i{values.itemsize}") >> top).view(bits.dtype) | flips
+    return bits ^ flips
 
 
-def _binned(block: np.ndarray, low: Any, high: Any) -> tuple[np.ndarray, np.ndarray]:
-    """The block's values inside ``[low, high]`` and the bin each falls in (monotone in the value): their keys
-    (:func:`_keys`) divided before they are subtracted, which a 64-bit span would overflow."""
-    flat = block.reshape(-1)
-    inside = flat[(flat >= low) & (flat <= high)]
-    first, last = (int(key) for key in _keys(np.array([low, high], dtype=flat.dtype)))
-    width = (last - first) // _QUANTILE_BINS + 1
-    return inside, np.minimum(_keys(inside) // width - first // width, _QUANTILE_BINS - 1)
+def _of_order(place: int, dtype: np.dtype) -> Any:
+    """The value of ``dtype`` whose place :func:`_in_order` gives."""
+    sign = 1 << (8 * dtype.itemsize - 1)
+    if dtype.kind == "f" and not place & sign:
+        place = 2 * sign - 1 - place
+    elif dtype.kind != "u":
+        place ^= sign
+    return np.array([place], dtype=f"u{dtype.itemsize}").view(dtype)[0]
 
 
-def _binned_pieces(
-    blocks: Callable[[], Iterator[np.ndarray]], low: Any, high: Any
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """:func:`_binned` over every block, one update piece at a time: binning holds about seven times
-    what it is handed, and a block is sized for :data:`_STATISTICS_BLOCKS_IN_FLIGHT` in flight."""
-    for block in blocks():
-        for piece in _update_pieces(block):
-            yield _binned(piece, low, high)
+def data_quantiles(
+    blocks: Callable[[], Iterator[np.ndarray]], qs: Sequence[float], channels: list[int] | None = None
+) -> list[Any]:
+    """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) for each of ``qs``, of a volume handed
+    as passes over its blocks, in any order, without holding it; of the ``channels`` given (every one without).
 
+    Each pass counts the values by the next 16 bits of their place in the order of their type (:func:`_in_order`), so a
+    type of 8 or 16 bits takes one pass, one of 32 two, one of 64 four, however many quantiles are asked."""
 
-def _min_of(current: Any, candidate: Any) -> Any:
-    """``min`` of a running value that may not exist yet and a candidate."""
-    return candidate if current is None or candidate < current else current
+    def pieces() -> Iterator[np.ndarray]:
+        for block in blocks():
+            for piece in _update_pieces(block if channels is None else block[channels]):
+                yield piece.reshape(-1).astype(piece.dtype.newbyteorder("="), copy=False)
 
+    def tally(places: np.ndarray, counts: np.ndarray) -> None:
+        counts += np.bincount(places.astype(np.intp) & 0xFFFF, minlength=1 << 16)
 
-def _max_of(current: Any, candidate: Any) -> Any:
-    """``max`` of a running value that may not exist yet and a candidate."""
-    return candidate if current is None or candidate > current else current
-
-
-def _order_statistics(blocks: Callable[[], Iterator[np.ndarray]], q: float) -> tuple[Any, Any, float]:
-    """The two order statistics ``numpy.quantile(..., q)`` interpolates between, and the weight, over
-    everything the blocks hold, without holding it: one pass counts and bounds the values, then
-    passes narrow a value interval by histogram until the rank's bin holds few enough to collect."""
-    count = 0
-    low = high = None
-    for block in blocks():
-        flat = block.reshape(-1)
-        if flat.size == 0:
-            continue
-        if np.issubdtype(flat.dtype, np.floating) and np.isnan(flat).any():
-            # numpy.quantile of anything holding a NaN is NaN, and a bin can hold no NaN.
-            return np.nan, np.nan, 0.0
-        count += int(flat.size)
-        low, high = _min_of(low, flat.min()), _max_of(high, flat.max())
-    if count == 0:
+    dtype, shift, counts = np.dtype(np.uint8), 0, {0: np.zeros(1 << 16, dtype=np.int64)}
+    for piece in pieces():
+        if piece.dtype.kind == "f" and np.isnan(piece).any():
+            return [np.nan] * len(qs)  # as numpy.quantile of anything holding a NaN
+        dtype, shift = piece.dtype, max(0, 8 * piece.itemsize - 16)
+        tally(_in_order(piece) >> shift, counts[0])
+    if not counts[0].any():
         raise ValueError("quantile of an empty volume")
-    assert low is not None and high is not None  # nosec B101 - count > 0
-    first, second, weight = _quantile_positions(count, q)
-    below = 0  # values strictly under the interval, all levels folded
-    inside_count = count  # values in the interval
-    min_above: Any = None  # the smallest value strictly over the interval
+    positions = [_quantile_positions(int(counts[0].sum()), float(q)) for q in qs]
+    # Of each order statistic, the leading bits found, and its rank among the values that start with them.
+    found = {rank: (0, rank) for low, high, _ in positions for rank in (low, high)}
     while True:
-        if low == high:
-            value = low
-            if second == first or first - below + 1 < inside_count:
-                return value, value, weight
-            return value, min_above if min_above is not None else value, weight
-        histogram = np.zeros(_QUANTILE_BINS, dtype=np.int64)
-        for _inside, index in _binned_pieces(blocks, low, high):
-            histogram += np.bincount(index, minlength=_QUANTILE_BINS)
-        cumulative = np.cumsum(histogram)
-        chosen = int(np.searchsorted(cumulative, first - below, side="right"))
-        before_bin = int(cumulative[chosen - 1]) if chosen else 0
-        in_bin = int(histogram[chosen])
-        collected: list[np.ndarray] = []
-        bin_low = bin_high = None
-        above_local: Any = None
-        for inside, index in _binned_pieces(blocks, low, high):
-            if not inside.size:
-                continue
-            members = inside[index == chosen]
-            if members.size:
-                bin_low, bin_high = _min_of(bin_low, members.min()), _max_of(bin_high, members.max())
-                if in_bin <= _QUANTILE_COLLECT_CAP:
-                    collected.append(members)
-            higher = inside[index > chosen]
-            if higher.size:
-                above_local = _min_of(above_local, higher.min())
-        if above_local is not None:
-            min_above = _min_of(min_above, above_local)
-        below += before_bin
-        rank_in_bin = first - below
-        if collected:
-            values = np.sort(np.concatenate(collected))
-            value = values[rank_in_bin]
-            if second == first:
-                return value, value, weight
-            second_value = values[rank_in_bin + 1] if rank_in_bin + 1 < values.size else min_above
-            return value, second_value if second_value is not None else value, weight
-        assert bin_low is not None and bin_high is not None  # nosec B101 - the bin holds target's rank
-        low, high, inside_count = bin_low, bin_high, in_bin
+        for wanted, (top, rank) in found.items():
+            below = np.cumsum(counts[top])
+            digit = int(np.searchsorted(below, rank, side="right"))
+            found[wanted] = (top << 16 | digit, rank - (int(below[digit - 1]) if digit else 0))
+        if not shift:
+            break
+        shift -= 16
+        counts = {top: np.zeros(1 << 16, dtype=np.int64) for top, _ in found.values()}
+        for piece in pieces():
+            places = _in_order(piece) >> shift
+            for top, among in counts.items():
+                tally(places[places >> 16 == top], among)
+    values = {rank: _of_order(top, dtype) for rank, (top, _) in found.items()}
+    if not np.issubdtype(dtype, np.inexact):
+        # numpy.quantile promotes an integer input to float64 before it interpolates.
+        values = {rank: np.float64(value) for rank, value in values.items()}
+    return [
+        _lerp_like_numpy(values[low], values[high], weight) if weight else values[low]
+        for low, high, weight in positions
+    ]
 
 
 def _fold_extremum(fold: Callable[[float, float], float], current: float, candidate: float) -> float:

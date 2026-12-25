@@ -674,6 +674,9 @@ folder, under their names. Where the two are symbolic links, as in the Hugging F
 (`hf download <repository> --local-dir <folder>`). An app whose checkpoint is a `.pt` keeps the weights in its graph.
 - **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
 223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
+- **data**: the percentiles of a stored volume are found by counting its values 16 bits at a time, all in the same
+passes. On one thread, 52 million pixels take 0.15 s instead of 1.2 s in int16 and 0.55 s instead of 3.4 s in float32,
+with the same answers.
 
 ## v1.9.1 (2026-12-17)
 
