@@ -2689,6 +2689,15 @@ def test_max_voxels_lands_in_the_prediction_patch(tmp_path: Path) -> None:
     assert collect_remote_options("infer", {"max_voxels": 5000}) == {"max_voxels": 5000}
 
 
+@pytest.mark.parametrize("budget", [{"max_voxels": 5000}, {"patch_size": [96]}])
+def test_a_budget_over_a_patch_that_is_no_mapping_is_refused(tmp_path: Path, budget: dict) -> None:
+    config = tmp_path / "Prediction.yml"
+    config.write_text("Predictor:\n  Dataset:\n    Patch: None\n    batch_size: 1\n")
+
+    with pytest.raises(AppRepositoryError, match=f"no mapping to hold '{next(iter(budget))}'"):
+        app_repository_module.LocalAppRepository._set_patch_size_and_batch_size(None, str(config), **budget)
+
+
 @pytest.mark.parametrize(
     ("app_id", "url", "verify"),
     [

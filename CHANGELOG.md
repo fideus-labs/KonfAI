@@ -374,6 +374,8 @@ a TotalSegmentator app's labels was a pixel off the authors' tool
 - **resample**: a volume holding NaN or infinities reads the same region by region as whole when the resample leaves an
 axis alone
 - **apps**: an app's configs are read from its complete listing, not from what the cache holds (#405)
+- **apps**: `--max-voxels` or `--patch-size` on an app whose `Patch` is not a mapping (`Patch: None`) is refused with what
+to write, where it ended on Python's `'str' object does not support item assignment`
 - **reduction**: vote on wide unsigned labels under torch 2.12
 - **reduction**: keep the vote within the planes it declares
 - **schema**: resolve default markers in declared_defaults

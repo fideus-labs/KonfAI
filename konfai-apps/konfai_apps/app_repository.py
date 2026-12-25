@@ -1479,9 +1479,15 @@ class LocalAppRepository(AppRepositoryInfo):
         data = _load_yaml(inference_file_path)
 
         tmp = data["Predictor"]["Dataset"]
+        if (patch_size is not None or max_voxels is not None) and not isinstance(tmp.get("Patch"), dict):
+            raise AppRepositoryError(
+                f"The config has no mapping to hold '{'max_voxels' if patch_size is None else 'patch_size'}': an"
+                " `!include`, a list or a single value stands there.",
+                "Write that block in the config itself, as a mapping.",
+            )
         if patch_size is not None:
             if len(patch_size) == 1:
-                existing = tmp.get("Patch", {}).get("patch_size")
+                existing = tmp["Patch"].get("patch_size")
                 dim = len(existing) if isinstance(existing, list) and len(existing) > 1 else 3
                 patch_size = patch_size * dim
             tmp["Patch"]["patch_size"] = patch_size
