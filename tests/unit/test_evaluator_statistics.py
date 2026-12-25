@@ -20,7 +20,7 @@ import json
 
 import numpy as np
 import pytest
-from konfai.evaluator import Statistics
+from konfai.evaluator import CriterionsLoader, Statistics
 
 
 class TestGetStatisticCount:
@@ -159,3 +159,16 @@ def test_a_row_after_a_cut_tail_starts_its_own_line(tmp_path) -> None:
     statistics.open_incremental(path)
     statistics.add({"Dice": 0.7}, "P003")
     assert Statistics.load_incremental([path]) == {"P001": {"Dice": 0.9}, "P003": {"Dice": 0.7}}
+
+
+def test_a_metric_of_a_group_whose_name_holds_a_dot_reads_its_own_block(tmp_path, monkeypatch) -> None:
+    config = tmp_path / "Evaluation.yml"
+    metric = "{targets_criterions: {ref.v2: {criterions_loader: {MAESaveMap: {group: map}}}}}"
+    config.write_text(f"Evaluator: {{metrics: {{seg.v2: {metric}}}}}", encoding="utf-8")
+    monkeypatch.setenv("KONFAI_config_file", str(config))
+    monkeypatch.setenv("KONFAI_CONFIG_MODE", "Done")
+    monkeypatch.setenv("KONFAI_ROOT", "Evaluator")
+
+    (criterion,) = CriterionsLoader({"MAESaveMap": None}).get_criterions("seg.v2", "ref.v2")
+
+    assert criterion.group == "map"

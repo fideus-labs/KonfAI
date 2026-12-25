@@ -36,7 +36,7 @@ from konfai.network.network import build_configured_criterions
 from konfai.network.network.measure import CriterionResult, call_criterion, criterion_keys
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import SweepClock
-from konfai.utils.config import _record_tree, apply_config, config, snapshot, strict_config
+from konfai.utils.config import _escape_key_component, _record_tree, apply_config, config, snapshot, strict_config
 from konfai.utils.dataset import Attribute, Dataset, DataStream, is_an_image, refuse_shared_single_file
 from konfai.utils.errors import ConfigError, EvaluatorError, KonfAIWarning
 from konfai.utils.ome_zarr import bound_chunk_cache
@@ -78,7 +78,8 @@ class CriterionsLoader:
             dict[Criterion, Any],
             build_configured_criterions(
                 self.criterions_loader,
-                f"{konfai_root()}.metrics.{output_group}.targets_criterions.{target_group}",
+                f"{konfai_root()}.metrics.{_escape_key_component(output_group)}"
+                f".targets_criterions.{_escape_key_component(target_group)}",
             ),
         )
 

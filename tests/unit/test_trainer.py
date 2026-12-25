@@ -594,6 +594,7 @@ def test_a_resume_on_a_checkpoint_of_another_architecture_is_refused_as_a_predic
         def __init__(self, layer: str) -> None:
             super().__init__(in_channels=1, dim=2)
             self.add_module(layer, nn.Conv2d(1, 1, 1))
+            self._config_block = "Net"  # a YAML model's file
 
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
     monkeypatch.setattr(trainer_module, "konfai_state", lambda: "RESUME")
@@ -612,7 +613,7 @@ def test_a_resume_on_a_checkpoint_of_another_architecture_is_refused_as_a_predic
     with pytest.raises(PredictorError) as predicted:
         composite.load([checkpoint])
     message = str(resumed.value)
-    assert all(name in message for name in ("old.pt", '"New.weight"', '"Old.weight"', "Trainer.Model._Net"))
+    assert all(name in message for name in ("old.pt", '"New.weight"', '"Old.weight"', "Trainer.Model.Net "))
     assert message == str(predicted.value).replace("Predictor", "Trainer")
 
 

@@ -1468,7 +1468,7 @@ def load_checkpoint(
         raise refusal(
             f"{named} does not fit the model this configuration builds.",
             str(error),
-            f"{refusal.TYPE}.Model.{model.get_name()} must declare the architecture the checkpoint"
+            f"{refusal.TYPE}.Model.{model.config_block(model.get_name())} must declare the architecture the checkpoint"
             " was trained with: the same parameters as in the training Config.yml.",
         ) from error
 
