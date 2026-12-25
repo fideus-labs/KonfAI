@@ -564,6 +564,8 @@ weight 1. An output, a target or a group whose name holds a dot reads its own bl
 under the file's name, where its other keys are: they were read under `name`, so the block written was ignored
 - **train**: a RESUME or a fine-tuning on a checkpoint that does not fit the model names it and the tensors missing or
 in excess, as a prediction does: it ended on a Python traceback
+- **train**: a RESUME on a file without a `Model` entry is refused, as in a prediction: it trained from new weights. On a
+checkpoint of a training that holds no optimizer state, it says that a new optimizer starts
 - **network**: on a RESUME of a model split over two GPUs (`gpu_checkpoints`), the optimizer state of a parameter goes
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's

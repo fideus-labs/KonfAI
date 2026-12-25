@@ -500,7 +500,7 @@ def test_the_ema_copy_is_restored_in_the_checkpoint_phase_and_evaluates(tmp_path
     from konfai.utils.clock import restart_startup_clock
 
     class _SlowCopy(nn.Linear):
-        def load(self, state_dict: dict, *, ema: bool, **kwargs) -> None:
+        def load(self, state_dict: dict, *, ema: bool = False, **kwargs) -> None:
             del state_dict, kwargs
             time.sleep(0.05 if ema else 0)
 
@@ -571,6 +571,7 @@ def test_resume_refuses_another_rank_count_before_writing_its_statistics(
         return {}
 
     trainer._load = load
+    trainer.path_to_model = "resume_latest.pt"
 
     if refused:
         with pytest.raises(TrainerError, match="written by 1, this run has 2"):
@@ -582,10 +583,10 @@ def test_resume_refuses_another_rank_count_before_writing_its_statistics(
         assert (statistics / "Train_4.txt").is_file()
 
 
-def test_a_resume_on_a_checkpoint_of_another_architecture_is_refused_as_a_prediction_refuses_it(
-    tmp_path: Path, monkeypatch
-) -> None:
-    """Fine-tuning an app from weights of an earlier version of it ended on a bare RuntimeError."""
+@pytest.mark.parametrize("entry", ["Model", "Weights"], ids=["another-architecture", "no-weights-entry"])
+def test_a_resume_refuses_the_checkpoint_a_prediction_refuses(tmp_path: Path, monkeypatch, entry: str) -> None:
+    """Weights of another architecture ended on a bare RuntimeError, and a file without a ``Model`` entry trained from
+    new weights without a word."""
     from konfai.data.reduction import Mean
     from konfai.predictor import ModelComposite
     from konfai.utils.errors import PredictorError
@@ -599,7 +600,7 @@ def test_a_resume_on_a_checkpoint_of_another_architecture_is_refused_as_a_predic
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
     monkeypatch.setattr(trainer_module, "konfai_state", lambda: "RESUME")
     checkpoint = tmp_path / "old.pt"
-    torch.save({"Model": _Net("Old").network_states()}, checkpoint)
+    torch.save({entry: _Net("Old").network_states()}, checkpoint)
 
     trainer = cast(Any, Trainer.__new__(Trainer))
     trainer.name = "RUN"
@@ -613,7 +614,8 @@ def test_a_resume_on_a_checkpoint_of_another_architecture_is_refused_as_a_predic
     with pytest.raises(PredictorError) as predicted:
         composite.load([checkpoint])
     message = str(resumed.value)
-    assert all(name in message for name in ("old.pt", '"New.weight"', '"Old.weight"', "Trainer.Model.Net "))
+    named = ('"New.weight"', '"Old.weight"', "Trainer.Model.Net ") if entry == "Model" else ("['Weights']", "'_Net'")
+    assert all(name in message for name in ("old.pt", *named))
     assert message == str(predicted.value).replace("Predictor", "Trainer")
 
 
@@ -677,6 +679,17 @@ def test_resume_without_override_keeps_decayed_lr_and_restores_scheduler() -> No
     assert net.optimizer.param_groups[0]["lr"] != _CONFIG_LR
     # The scheduler continues from where it left off instead of restarting at 0.
     assert scheduler.last_epoch == _NB_LR_UPDATE
+
+
+def test_a_checkpoint_of_a_training_says_its_optimizer_is_missing_and_weights_alone_do_not(caplog) -> None:
+    net, _, ctx = _make_net(lambda opt: torch.optim.lr_scheduler.StepLR(opt, step_size=1, gamma=_GAMMA))
+    del ctx["state_dict"][f"{net.get_name()}_optimizer_state_dict"]
+
+    net.load({}, init=False)
+    assert "optimizer" not in caplog.text
+
+    net.load({**ctx["state_dict"], f"{net.get_name()}_it": 4}, init=False)
+    assert "holds no optimizer state" in caplog.text
 
 
 def test_resume_with_override_restarts_lr_and_scheduler() -> None:

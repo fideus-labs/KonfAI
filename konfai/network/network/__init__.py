@@ -37,6 +37,7 @@ from konfai.network.network.network import Network as Network
 from konfai.network.network.network import OutputsGroup as OutputsGroup
 from konfai.network.network.network import load_checkpoint as load_checkpoint
 from konfai.network.network.network import place_graph as place_graph
+from konfai.network.network.network import stock_loader as stock_loader
 
 __all__ = [
     "CriterionsAttr",
@@ -59,4 +60,5 @@ __all__ = [
     "graph_module",
     "load_checkpoint",
     "place_graph",
+    "stock_loader",
 ]

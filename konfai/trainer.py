@@ -1110,9 +1110,6 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
         save_checkpoint_mode (str): Either "BEST" or "ALL".
     """
 
-    #: The checkpoint a RESUME starts from; a TRAIN has none.
-    path_to_model = ""
-
     def __init__(
         self,
         model: ModelLoader = ModelLoader(),
@@ -1239,9 +1236,9 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                         f" written by {self._resume_state['world_size']}, this run has {world_size // self.size}.",
                         f"Relaunch RESUME on {self._resume_state['world_size']} training rank(s).",
                     )
-            load_checkpoint(
-                self.model, state_dict, self.path_to_model, TrainerError, ema=False, override_lr=self.override_lr
-            )
+                load_checkpoint(self.model, state_dict, self.path_to_model, TrainerError, override_lr=self.override_lr)
+            else:
+                self.model.load(state_dict, override_lr=self.override_lr)
             if self.ema_decay > 0:
                 self.model_ema = AveragedModel(self.model, **self._ema_update()).eval()
                 _ema_network(self.model_ema).load(state_dict, init=False, ema=True)

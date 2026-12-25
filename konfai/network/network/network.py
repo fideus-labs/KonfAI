@@ -820,6 +820,12 @@ class Network(ModuleArgsDict, ABC):
             self.pretrained_source.seed(self)
         if f"{state_key}_optimizer_state_dict" in state_dict and self.optimizer:
             self.optimizer.load_state_dict(state_dict[f"{state_key}_optimizer_state_dict"])
+        elif f"{state_key}_it" in state_dict and self.optimizer and not ema:  # weights alone start a new training
+            _log.warning(
+                "Checkpoint '%s' holds no optimizer state: a new optimizer starts at the learning rate of the config,"
+                " or of --lr.",
+                state_key,
+            )
         if f"{state_key}_it" in state_dict:
             _it = state_dict.get(f"{state_key}_it")
             if isinstance(_it, int):
@@ -1456,15 +1462,27 @@ def place_graph(module: ModuleArgsDict, device: int, _counter: list[int] | None 
     return module
 
 
+def stock_loader(model: Network) -> bool:
+    """Whether ``model`` loads through ``Network.load``: a class that overrides ``load`` owns its format."""
+    return getattr(type(model), "load", None) in (Network.load, MinimalModel.load)
+
+
 def load_checkpoint(
     model: Network, state: dict[str, Any], source: Any, refusal: type[NamedKonfAIError], **options: Any
 ) -> None:
-    """``model.load(state, **options)``; a checkpoint of another architecture is refused by its ``source``, with the
-    tensors that do not fit."""
+    """``model.load(state, **options)``, which is silent on a state without weights and bare on one of another
+    architecture: both are refused by their ``source``. A model without a parameter loads nothing."""
+    named = "The in-memory checkpoint" if isinstance(source, dict) else f"Checkpoint '{source}'"
+    if "Model" not in state and stock_loader(model) and any(True for _ in model.parameters()):
+        raise refusal(
+            f"{named} holds no 'Model' entry (top-level keys: {sorted(map(str, state))[:12]}): not a KonfAI checkpoint,"
+            f" so '{model.get_name()}' would keep its constructor weights.",
+            "Give a checkpoint a KonfAI TRAIN wrote, or a model class whose 'load' reads this format. "
+            "To load EMA weights alone, export their network entries under 'Model'.",
+        )
     try:
         model.load(state, **options)
     except StateMismatchError as error:
-        named = "The in-memory checkpoint" if isinstance(source, dict) else f"Checkpoint '{source}'"
         raise refusal(
             f"{named} does not fit the model this configuration builds.",
             str(error),
