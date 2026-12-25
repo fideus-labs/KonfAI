@@ -2412,6 +2412,31 @@ def test_a_sub_network_s_graph_keeps_its_free_axes_or_is_refused_before_it_is_wr
         assert [dim.HasField("dim_param") for dim in handed.type.tensor_type.shape.dim] == [True, True, True]
 
 
+def test_a_gan_is_exported_without_its_discriminator(tmp_path, monkeypatch):
+    # As a prediction runs it: a `training: true` module reads the real image, which no prediction holds.
+    ort = pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxscript")
+    from konfai.export import export_prediction
+
+    conv = "{name: Conv, type: Conv, args: {dim: 2, in_channels: 1, out_channels: 1, kernel_size: 1}"
+    (tmp_path / "Gan.yml").write_text(
+        f"network: {{dim: 2}}\nmodules:\n  - {conv}, out_branch: [pB]}}\n"
+        f"  - {conv.replace('Conv', 'Real', 1)}, in_branch: [1], out_branch: [-1], training: true}}\n"
+    )
+    output = {"dataset_filename": "./Unused:mha", "group": "PRED", "same_as_group": "CT:CT", "reduction": "Mean"}
+    group = {"transforms": None, "patch_transforms": None, "is_input": True}
+    config = {
+        "Model": {"classpath": "Gan.yml", "Gan": {}},
+        "Dataset": {"groups_src": {"CT": {"groups_dest": {"CT": group}}}, "Patch": {"patch_size": [1, 8, 8]}},
+        "outputs_dataset": {"Conv": {"OutputDataset": output}},
+    }
+    (tmp_path / "Prediction.yml").write_text(yaml.safe_dump({"Predictor": config}))
+    monkeypatch.chdir(tmp_path)
+    path, _manifest = export_prediction("Prediction.yml", tmp_path / "out", in_channels=1)
+    session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    assert [entry.name for entry in session.get_inputs()] == ["input"]
+
+
 @pytest.mark.parametrize(
     ("patch_size", "overlap"),
     [([128, 64], 16), ([128, 64], 0.25), ([1, 256, 256], "20%"), ([1, 256, 256], [0, 0.2, 0.2])],
@@ -2425,7 +2450,7 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     import konfai.network.network as network
     from konfai.utils.utils import get_patch_slices_from_shape
 
-    model = SimpleNamespace(eval=lambda: None, patch=None, parameters=list)
+    model = SimpleNamespace(eval=lambda: None, set_state=lambda _: None, patch=None, parameters=list)
     monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **_: model))
     seen: dict[str, Any] = {}
 
@@ -2519,7 +2544,12 @@ def test_a_prediction_exports_the_window_konfai_binds_where_its_config_states_no
     import konfai.network.network as network
 
     model = SimpleNamespace(
-        eval=lambda: None, patch=None, dim=3, downsampling_factor=lambda: [factor] * 3, parameters=list
+        eval=lambda: None,
+        set_state=lambda _: None,
+        patch=None,
+        dim=3,
+        downsampling_factor=lambda: [factor] * 3,
+        parameters=list,
     )
     monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **_: model))
     seen: dict[str, Any] = {}

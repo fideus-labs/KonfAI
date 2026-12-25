@@ -377,6 +377,8 @@ its manifest does not name: export a bundle of 1.9.1 into an empty folder, or de
 that file names
 - **apps**: `bundle` without `--onnx` removes the graph of the weights it replaces: the bundle held the new weights beside
 a graph of the old ones
+- **export**: a model with modules that run in training alone (`training: true`), such as a GAN, is exported as it
+predicts: the export ran them, and stopped on the image they read
 - **mcp**: `package_app_from_session(onnx=True)` exports a model naming sub-networks (`Model.graphs`) on the session's
 cases
 - **apps**: `bundle` takes a checkpoint from the Hugging Face cache, where its name links to a file without a suffix: it

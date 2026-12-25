@@ -1461,7 +1461,7 @@ def export_prediction(
     from konfai.data.data_manager import DataPrediction
     from konfai.data.patching import DatasetPatch
     from konfai.data.patching.blend import blend_overlap
-    from konfai.network.network import ModelLoader
+    from konfai.network.network import ModelLoader, NetState
     from konfai.network.network.model import graph_module
     from konfai.utils.config import _inline, _load_tree
     from konfai.utils.runtime import safe_torch_load
@@ -1531,6 +1531,7 @@ def export_prediction(
                 "Set ModelPatch to None.",
             )
         model.eval()
+        model.set_state(NetState.PREDICTION)  # without the modules that run in training alone (a GAN's discriminator)
         if checkpoint is not None:
             model.load(safe_torch_load(checkpoint, "cpu"), init=False)
         if not size:  # a patch_size of 0 on every axis of the model's
