@@ -25,7 +25,7 @@ import subprocess
 import sys
 
 import pytest
-from impact_reg_konfai import PRESETS_REVISION, cli, impact_reg
+from impact_reg_konfai import cli, impact_reg
 from konfai.utils.errors import KonfAIError
 
 
@@ -183,14 +183,16 @@ def test_show_says_what_a_preset_will_do(
 
 @pytest.mark.parametrize(
     ("override", "expected"),
-    [(None, ("VBoussot/ImpactReg", PRESETS_REVISION)), ("me/Presets@v2", ("me/Presets", "v2"))],
+    [(None, ("VBoussot/ImpactReg", "v1.9.2")), ("me/Presets@v2", ("me/Presets", "v2"))],
 )
-def test_the_preset_repo_reaches_konfai_apps_with_its_revision(override: str | None, expected: tuple) -> None:
-    # A release pins the presets by setting PRESETS_REVISION; konfai-apps must read it back as the revision of
-    # every Hugging Face call, and KONFAI_IMPACTREG_REPO must still win. A fresh interpreter: the constant is
-    # read from the environment at import.
-    from konfai_apps.app_repository import split_repo_reference
+def test_the_preset_repo_reaches_konfai_apps_with_its_revision(
+    monkeypatch: pytest.MonkeyPatch, override: str | None, expected: tuple
+) -> None:
+    # The presets are read at the tag of konfai-apps' release, as any app is, unless KONFAI_IMPACTREG_REPO names a
+    # revision. A fresh interpreter: the constant is read from the environment at import.
+    from konfai_apps import app_repository
 
+    monkeypatch.setattr(app_repository, "_release_tag", lambda repo_id: "v1.9.2")
     env = {key: value for key, value in os.environ.items() if key != "KONFAI_IMPACTREG_REPO"}
     if override:
         env["KONFAI_IMPACTREG_REPO"] = override
@@ -201,7 +203,7 @@ def test_the_preset_repo_reaches_konfai_apps_with_its_revision(override: str | N
         text=True,
         check=True,
     ).stdout.strip()
-    assert split_repo_reference(repo) == expected
+    assert app_repository.split_repo_reference(repo) == expected
 
 
 def _failing_app(error: BaseException) -> type:

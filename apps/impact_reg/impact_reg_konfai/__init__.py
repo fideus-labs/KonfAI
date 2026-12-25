@@ -18,11 +18,6 @@
 
 import os
 
-#: The revision of ``VBoussot/ImpactReg`` this package resolves its presets at. A release pins it here, to the
-#: Hugging Face tag of the presets it was tested against, so that a later edit of the presets never reaches an
-#: install that does not know their keys; "main" follows the repository as it moves.
-PRESETS_REVISION = "901113afcc63c380c9aaba8c6542ad2db19ea8c5"
-
 #: How a case registers (``--out-of-core``): auto, whole where it fits the device and sampled where it does not (a
 #: preset of another engine than elastix, ConvexAdam and FireANTs: tiled where it declares a tile pass, else whole on
 #: a resampled pair); whole, in one piece on its native grid; tiled, a global pass on the pair resampled to fit, then
@@ -30,6 +25,6 @@ PRESETS_REVISION = "901113afcc63c380c9aaba8c6542ad2db19ea8c5"
 ROUTES = ("auto", "whole", "tiled", "sampled")
 
 #: Where the presets are resolved from: ``KONFAI_IMPACTREG_REPO`` when set (a local directory of preset folders,
-#: for development and offline use, or a Hugging Face ``<repo>[@<revision>]``), else ``PRESETS_REVISION`` of
-#: ``VBoussot/ImpactReg``. Here rather than in ``impact_reg`` so that reading it imports no torch.
-PRESETS_REPO = os.environ.get("KONFAI_IMPACTREG_REPO", f"VBoussot/ImpactReg@{PRESETS_REVISION}")
+#: for development and offline use, or a Hugging Face ``<repo>[@<revision>]``), else ``VBoussot/ImpactReg``, read as
+#: konfai-apps reads any app: at the tag of its own release. Here rather than in ``impact_reg``: reading it imports no torch.
+PRESETS_REPO = os.environ.get("KONFAI_IMPACTREG_REPO", "VBoussot/ImpactReg")

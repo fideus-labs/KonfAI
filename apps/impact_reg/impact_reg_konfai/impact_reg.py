@@ -99,8 +99,6 @@ from konfai_apps.presets import merge_presets, read_presets, split_preset, user_
 from impact_reg_konfai import PRESETS_REPO, ROUTES
 from impact_reg_konfai.plane import is_flat, lift_field, lift_plane, project_field, project_image
 
-# Preset apps live on this Hugging Face repo, at the revision this release pins; KONFAI_IMPACTREG_REPO points
-# it at a local directory of preset folders (each with an app.json) for development / offline use.
 IMPACT_REG_KONFAI_REPO = PRESETS_REPO
 
 if TYPE_CHECKING:

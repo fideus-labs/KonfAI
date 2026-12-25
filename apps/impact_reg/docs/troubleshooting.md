@@ -43,7 +43,7 @@ GPU: the run's `CUDA_VISIBLE_DEVICES` becomes the ids given, replacing any mask 
 
 | Variable | Effect |
 |---|---|
-| `KONFAI_IMPACTREG_REPO` | where the presets come from: a Hugging Face repository (`VBoussot/ImpactReg`), `repo@revision` to pin one, or a local directory of preset folders |
+| `KONFAI_IMPACTREG_REPO` | where the presets come from: a Hugging Face repository (`VBoussot/ImpactReg`, read at the tag of the installed konfai-apps), `repo@revision` to pin one, or a local directory of preset folders |
 | `KONFAI_ELASTIX_DIR` | an elastix-IMPACT install to use instead of downloading one |
 | `KONFAI_ELASTIX_EXTRA_LIB` | a folder added to the library path of the elastix process: the LibTorch an elastix-IMPACT build of your own was linked against |
 | `KONFAI_APPS_INSTALL_REQUIREMENTS=0` | never pip-install a preset's requirements |

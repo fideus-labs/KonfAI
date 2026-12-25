@@ -46,16 +46,17 @@ pytestmark = [
 
 
 def _presets() -> Path:
-    """The preset folders this package resolves: KONFAI_IMPACTREG_REPO's directory, or the pinned revision on HF."""
+    """The preset folders this package resolves: KONFAI_IMPACTREG_REPO's directory, or its revision on HF."""
     from impact_reg_konfai import PRESETS_REPO
 
     if Path(PRESETS_REPO).is_dir():
         return Path(PRESETS_REPO)
     from huggingface_hub import snapshot_download
+    from konfai_apps.app_repository import split_repo_reference
 
-    repo, _, revision = PRESETS_REPO.partition("@")
+    repo, revision = split_repo_reference(PRESETS_REPO)
     patterns = ["*/app.json", "*/*.yml", "*/*.txt"]
-    return Path(snapshot_download(repo, revision=revision or None, allow_patterns=patterns))  # nosec B615
+    return Path(snapshot_download(repo, revision=revision, allow_patterns=patterns))  # nosec B615
 
 
 def _unknown_keys(cls: type, block: dict, path: str) -> list[str]:
