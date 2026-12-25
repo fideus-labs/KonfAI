@@ -28,7 +28,7 @@ import pytest
 import torch
 from konfai import api
 from konfai.metric.measure import MAE
-from konfai.trainer import Trainer
+from konfai.trainer import Trainer, TrainerError
 from konfai.utils.live_control import LiveControl, merged, parse_answer, settings
 from ruamel.yaml import YAML
 
@@ -62,6 +62,12 @@ class FullLoss(MSE):
             self.met = True
             raise torch.cuda.OutOfMemoryError("CUDA out of memory (simulated)")
         return super().forward(output, *targets)
+
+
+class Negative(MSE):
+    def forward(self, output, *targets):
+        loss, value = super().forward(output, *targets)
+        return loss - 10, value
 
 
 class ModuleLoss(MSE):
@@ -420,18 +426,27 @@ def test_a_criterion_is_built_again_only_when_its_own_arguments_change(run: Run,
     assert len(built) == 3
 
 
+_LATE, _ENDED = {"MAE": _MAE, "MSE": {"start": 6}}, {"MAE": _MAE, "MSE": {"stop": 5}}
+
+
 @pytest.mark.parametrize(
-    ("change", "it_validation"), [(_set(MSE={}) | {"lr": 1e-4}, 4), (_set(MAE={"reduction": "sum"}), 1)]
+    ("live", "criteria", "it_validation"),
+    [
+        ({5: _set(MSE={}) | {"lr": 1e-4}}, None, 4),
+        ({5: _set(MAE={"reduction": "sum"})}, None, 1),
+        ({}, _LATE, 1),
+        ({}, _ENDED, 4),
+    ],
 )
 def test_the_best_checkpoint_is_looked_for_again_when_the_losses_change(
-    run: Run, tmp_path: Path, monkeypatch, change: dict, it_validation: int
+    run: Run, tmp_path: Path, monkeypatch, live: dict, criteria: dict | None, it_validation: int
 ) -> None:
     """Scores of other losses do not compare: the best before the change stays, beside the best after it. The change
     comes while the checkpoint before it is written, and in the middle of a window."""
     save = torch.save
     monkeypatch.setattr(torch, "save", lambda *args, **kwargs: (time.sleep(0.1), save(*args, **kwargs)))
     for mode in ("ALL", "BEST"):
-        run(mode, {5: change}, epochs=5, save_checkpoint_mode=mode, it_validation=it_validation)
+        run(mode, live, epochs=5, save_checkpoint_mode=mode, it_validation=it_validation, criteria=criteria)
 
     best: dict[str, tuple[float, int]] = {}
     for it, state in _checkpoints(tmp_path, "ALL").items():
@@ -447,13 +462,23 @@ def test_a_window_a_loss_has_not_filled_is_not_scored(run: Run, tmp_path: Path) 
     assert [np.isfinite(state["loss"]) for _, state in sorted(_checkpoints(tmp_path, "RUN").items())] == [1, 0, 1]
 
 
-@pytest.mark.parametrize(("loss", "live"), [(_MAE, {5: _set(MSE={})}), (_MAE | {"start": 3}, {})])
-def test_a_loss_added_or_started_late_starts_early_stopping_and_the_plateau_over(
-    run: Run, tmp_path: Path, loss: dict, live: dict
+@pytest.mark.parametrize(
+    ("criteria", "live", "monitor"),
+    [
+        ({"MAE": _MAE}, {5: _set(MSE={})}, None),
+        ({"MAE": _MAE | {"start": 3}}, {}, None),
+        (_LATE, {}, None),
+        (_LATE, {}, ["Out:CT:MAE", "Out:CT:MSE"]),
+        # it lowers the score: without it, no score would be a better one
+        ({"MAE": _MAE, "LiveNet:Negative": {"stop": 5}}, {}, None),
+    ],
+)
+def test_early_stopping_and_the_plateau_start_over_when_a_loss_starts_or_ends(
+    run: Run, tmp_path: Path, criteria: dict, live: dict, monitor: list[str] | None
 ) -> None:
-    """The sum of the losses jumps as one starts: neither takes the jump for a training that stopped improving."""
-    out = {"Out": {"targets_criterions": {"CT": {"criterions_loader": {"MAE": loss}}}}}
-    plateau = {"ReduceLROnPlateau": {"nb_step": 0, "patience": 12}}
+    """The sum of the losses jumps there: neither takes the jump for a training that stopped improving."""
+    out = {"Out": {"targets_criterions": {"CT": {"criterions_loader": criteria}}}}
+    plateau = {"ReduceLROnPlateau": {"nb_step": 0, "patience": 14}}
     net = {"outputs_criterions": out, "optimizer": {"name": "AdamW", "lr": 0.001}, "schedulers": plateau}
     run(
         "RUN",
@@ -462,11 +487,17 @@ def test_a_loss_added_or_started_late_starts_early_stopping_and_the_plateau_over
         epochs=5,
         it_lr_update=1,
         it_validation=1,
-        EarlyStopping={"patience": 6},
+        EarlyStopping={"patience": 6, "monitor": monitor},
     )
 
     last = _checkpoints(tmp_path, "RUN")[20]
     assert last["LiveNet_optimizer_state_dict"]["param_groups"][0]["lr"] == 0.001
+
+
+def test_a_monitored_name_nothing_measures_is_refused_before_the_training(run: Run, tmp_path: Path) -> None:
+    with pytest.raises(TrainerError, match=r"Out:CT:Dice[^\n]*\n.*Out:CT:MAE"):
+        run("RUN", EarlyStopping={"monitor": ["Out:CT:MAE", "Out:CT:Dice"]})
+    assert not list((tmp_path / "Checkpoints").rglob("*.pt"))
 
 
 def test_a_card_a_new_loss_fills_restarts_the_run_where_it_was(run: Run, tmp_path: Path, monkeypatch) -> None:

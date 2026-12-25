@@ -249,6 +249,13 @@ does: it took the lower.
 - a model of several networks (a GAN) stops once every learning rate has decayed to zero, where it ran to its last
 epoch; a model whose root is at zero while a nested network keeps a rate of its own trains on, where it stopped.
 - a negative integer `overlap` of a `Patch` is refused: it was replaced by the default fraction without a word.
+- a training's score sums the losses under way only, those started (`start`) and not ended (`stop`). A loss alone that
+started late gave a score of 0 until then, which no later checkpoint could beat, and one that had ended kept its last
+values in the sum. When a loss starts or ends, the best checkpoint so far is kept, and the search for the best, early
+stopping and a plateau schedule start again: they took the jump of the sum for a training that no longer improved. A
+checkpoint saved before a loss has filled its first window carries no score.
+- a name of `EarlyStopping.monitor` that no loss and no metric of the training has is refused before the training, where
+it stopped the run at its first validation.
 - `KONFAI_DEBUG` no longer records the last layer reached in `KONFAI_DEBUG_LAST_LAYER`.
 - `PlacedMask` without SimpleITK raises `TransformError`, as the transforms do, where it raised `AugmentationError`: the
 message names the same extra to install.

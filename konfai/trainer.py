@@ -136,12 +136,11 @@ class EarlyStoppingBase:
 
     def __init__(self):
         self.early_stop = False
+        #: The criteria the scores seen sum (``_Trainer._scored``): those of others do not compare with them.
+        self.scored: dict[str, str] | None = None
 
     def is_stopped(self) -> bool:
         return self.early_stop
-
-    def get_score(self, values: dict[str, float]):
-        return sum(list(values.values()))
 
     def is_better(self, score: float, reference: float) -> bool:
         """True if `score` is strictly better than `reference` under this monitor's direction."""
@@ -158,8 +157,9 @@ class EarlyStoppingBase:
     def stop(self) -> None:
         self.early_stop = True
 
-    def restart(self) -> None:
-        """Forget the scores seen: the next one is the first."""
+    def restart(self, scored: dict[str, str]) -> None:
+        """Forget the scores seen: the next one is the first, and sums ``scored``."""
+        self.scored = scored
 
 
 @config()
@@ -201,7 +201,8 @@ class EarlyStopping(EarlyStoppingBase):
         self.stopped_otherwise = self.stopped_otherwise or not self.early_stop
         super().stop()
 
-    def restart(self) -> None:
+    def restart(self, scored: dict[str, str]) -> None:
+        super().restart(scored)
         self.counter = 0
         self.best_score = None
 
@@ -210,20 +211,10 @@ class EarlyStopping(EarlyStoppingBase):
         patience, so a RESUME with a larger one trains on; a stop for another reason stands."""
         self.counter = state["counter"]
         self.best_score = state["best_score"]
+        self.scored = state.get("scored")
         # A cursor that does not record why it stopped keeps its stop.
         self.stopped_otherwise = state.get("stopped_otherwise", state["early_stop"])
         self.early_stop = self.stopped_otherwise or (state["early_stop"] and self.counter >= self.patience)
-
-    def get_score(self, values: dict[str, float]):
-        if len(self.monitor) == 0:
-            return super().get_score(values)
-        for v in self.monitor:
-            if v not in values.keys():
-                raise TrainerError(
-                    f"Metric '{v}' specified in EarlyStopping.monitor not found in logged values. "
-                    f"Available keys: {sorted(values.keys())}. Please check your configuration."
-                )
-        return sum([i for v, i in values.items() if v in self.monitor])
 
     def __call__(self, current_score: float) -> bool:
         if self.best_score is None:
@@ -414,6 +405,8 @@ class _Trainer:
         #: The iteration of the last save: an exit at the same iteration has nothing new to record.
         self._saved_at_it = it
         self._loss_score: dict[str, float] = {}
+        if self.early_stopping.scored is None:  # a new run, or a checkpoint that does not say
+            self.early_stopping.scored = self._scored()
         if self.global_rank == 0 and self.save_checkpoint_mode == "BEST":
             self._initialize_best_checkpoint_state()
         self.data_log = DataLog.parse(data_log)
@@ -463,29 +456,52 @@ class _Trainer:
         """The names early stopping monitors, none when the score sums the losses."""
         return self.early_stopping.monitor if isinstance(self.early_stopping, EarlyStopping) else []
 
+    def _scored_at(self, network: Network) -> int:
+        """The iteration a score reads ``network``'s criteria at: the last step's, or the one after it, which a
+        validation pass runs at."""
+        return network._it - (self.dataloader_validation is None)
+
     def _scored(self) -> dict[str, str]:
-        """The criteria a score sums, the losses or those early stopping monitors: the config key of each, and its own
-        arguments. Only scores of the same ones compare."""
-        monitored = self._monitored()
-        return {
-            attr.key: json.dumps(CriterionsAttr.own_arguments(value_at(self._config, attr.key)), default=str)
+        """The criteria a score sums now, the losses or those early stopping monitors, one not started or finished left
+        out: the name of each, and its own arguments. Only scores of the same ones compare."""
+        criteria = {
+            attr.name: (attr, attr.runs(self._scored_at(network)))
             for network in self.model.module.get_networks().values()
             if network.measure is not None
             for _, attr in network.measure.criteria()
-            if (attr.name in monitored if monitored else attr.is_loss)
+        }
+        monitored = self._monitored()
+        if unknown := sorted(set(monitored) - criteria.keys()):
+            raise TrainerError(
+                f"EarlyStopping.monitor names {unknown}, which this training does not measure.",
+                f"Available names: {sorted(criteria)}.",
+            )
+        return {
+            name: json.dumps(CriterionsAttr.own_arguments(value_at(self._config, attr.key)), default=str)
+            for name, (attr, runs) in criteria.items()
+            if runs and (name in monitored if monitored else attr.is_loss)
         }
 
     def _score(self, values: dict[str, float]) -> float | None:
         """The score of the window logged last, which logged ``values``: the sum of the losses, or of what early
         stopping monitors, in the direction of its mode. ``None`` before the first of them starts, and while one
-        fills its first window: the sum would leave it out."""
-        scored = self._scored().keys()
+        fills its first window. Once it sums other criteria, early stopping starts over and the best is looked for
+        again."""
+        scored = self._scored()
         window = self.it_validation if self.dataloader_validation is None else len(self.dataloader_validation)
-        for network in self.model.module.get_networks().values():
-            if network.measure is not None and scored & network.measure.filling(window, network._it):
-                return None
+        filling = any(
+            scored.keys() & network.measure.filling(window, self._scored_at(network))
+            for network in self.model.module.get_networks().values()
+            if network.measure is not None
+        )
+        if not scored or filling:
+            return None
+        if scored != self.early_stopping.scored:
+            self._checkpoint_writer.join()  # the write under way may name the best
+            self.early_stopping.restart(scored)
+            self._best_checkpoint_path = self._best_checkpoint_loss = None
         logged = values if self._monitored() else self._loss_score
-        return self.early_stopping.get_score(logged) if logged else None
+        return sum(logged[name] for name in scored)
 
     def _declare_measure_window(self) -> None:
         """The widest window the logs read from a criterion's history: the training window or the
@@ -680,7 +696,7 @@ class _Trainer:
                 "early_stopping": (
                     {
                         key: getattr(self.early_stopping, key)
-                        for key in ("counter", "best_score", "early_stop", "stopped_otherwise")
+                        for key in ("counter", "best_score", "early_stop", "stopped_otherwise", "scored")
                     }
                     if isinstance(self.early_stopping, EarlyStopping)
                     else None
@@ -900,8 +916,6 @@ class _Trainer:
     def _apply_live_tunables(self, pending: dict[str, Any]) -> None:
         """Make the changes rank 0 polled. Rank 0 answers the request with one line of the log: what changed, or why
         nothing did."""
-        # The write under way may name the best checkpoint, which a change of the losses forgets.
-        self._checkpoint_writer.join()
         applied: list[dict[str, Any]] = []
         refusal = None
         try:
@@ -960,7 +974,6 @@ class _Trainer:
             if lost:
                 raise ConfigError(f"Early stopping monitors {lost}, which would no longer be measured.")
         _on_every_rank(lambda: _write_tree(self._config_snapshot, config) if self.global_rank == 0 else None)
-        scored = self._scored()
         self._config = config
         for changed, measured in zip(self._models(), measures, strict=False):  # none when no criterion changes
             changed.take_measures(measured)
@@ -969,9 +982,6 @@ class _Trainer:
         self.it_validation = changes.get("Trainer.it_validation", self.it_validation)
         self.epochs = last
         self._declare_measure_window()
-        if self._scored() != scored:  # scores of other criteria do not compare: the best is looked for again
-            self.early_stopping.restart()
-            self._best_checkpoint_path = self._best_checkpoint_loss = None
         return applied
 
     def _learning_rates(self) -> list[float]:

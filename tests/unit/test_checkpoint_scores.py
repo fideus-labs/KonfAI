@@ -41,6 +41,7 @@ def test_best_scan_maps_metadata_and_releases_every_file_before_pruning(tmp_path
     trainer = _Trainer.__new__(_Trainer)
     trainer.train_name = "run"
     trainer.model = SimpleNamespace(module=SimpleNamespace(get_networks=dict))
+    trainer.dataloader_validation = None
     trainer.early_stopping = EarlyStoppingBase()
     trainer.early_stopping.mode = mode
     trainer._best_checkpoint_path = None

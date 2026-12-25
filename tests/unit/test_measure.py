@@ -1709,17 +1709,20 @@ class TestDiceLabelDtypes:
 
 
 def test_checkpoint_preserves_bounded_measure_history_and_plateau_decisions(tmp_path):
-    from konfai.network.network import Measure, Network
+    from konfai.network.network import CriterionsAttr, Measure, Network
 
     def model():
         network = Network()
+        network._it = 1
         network.optimizer = torch.optim.SGD([torch.nn.Parameter(torch.ones(1))], lr=0.1)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(network.optimizer, patience=1, factor=0.1)
         network.schedulers = {scheduler: 0}
         network.measure = object.__new__(Measure)
-        network.measure.outputs_criterions = {}
+        attr = CriterionsAttr()
+        attr.name = "out:target:MAE"
+        network.measure.outputs_criterions = {"out": {"target": {MAE(): attr}}}
         record = Measure.Loss("MAE", "out", "target", 0, True, False)
-        network.measure._loss = {0: {"out:target:MAE": record}}
+        network.measure._loss = {0: {attr.name: record}}
         network.measure.set_window(2)
         return network, record
 

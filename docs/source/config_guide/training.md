@@ -72,8 +72,9 @@ iteration (within 20 iterations on several GPUs). KonfAI Studio does it from the
 - The config kept in `Statistics/<train_name>/` follows the run, and lists every change under `Interventions`: when, by
   whom, from what to what. A checkpoint keeps the same list: `RESUME` brings the run to the changes its checkpoint was
   trained under, whether you give it the first config or the one kept there.
-- Adding a loss, removing one or changing its arguments changes what the score sums: the best checkpoint so far is kept,
-  and the search for the best, early stopping and a plateau schedule start again. A change of weight does not.
+- Adding a loss, removing one or changing its arguments changes what the score sums, as a loss that starts late (`start`)
+  or ends (`stop`) does: the best checkpoint so far is kept, and the search for the best, early stopping and a plateau
+  schedule start again. A change of weight does not.
 
 ### Seeds and the validation split
 
@@ -110,7 +111,7 @@ list of case names.
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `monitor` | `null` | The logged losses or metrics summed into the score. `null`: the losses. |
+| `monitor` | `null` | The logged losses or metrics summed into the score, each from its `start` to its `stop`. `null`: the losses. |
 | `patience` | `10` | Validations without improvement before stopping. |
 | `min_delta` | `0.0` | The smallest change that counts as an improvement. |
 | `mode` | `min` | `min` or `max`: the direction that improves. |

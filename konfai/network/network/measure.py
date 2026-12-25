@@ -369,14 +369,10 @@ class Measure:
         return before.keys() == dict(self.criteria()).keys()
 
     def filling(self, n: int, it: int) -> set[str]:
-        """The config key of each criterion under way at iteration ``it`` that has not given ``n`` values yet, its
-        ``start`` just reached or itself added live: a read of ``n`` values leaves it out."""
+        """The name of each criterion computed at iteration ``it`` that has not given ``n`` values yet, its ``start``
+        just reached or itself added live: a read of ``n`` values leaves it out."""
         records = dict(self._records())
-        return {
-            attr.key
-            for _, attr in self.criteria()
-            if attr.start < it and (attr.stop is None or it <= attr.stop) and records[attr.name].recorded < n
-        }
+        return {attr.name for _, attr in self.criteria() if attr.runs(it) and records[attr.name].recorded < n}
 
     def _target(self, group: str, tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
         # Uploaded when a criterion first reads it: the host waits on the device once a step anyway,
@@ -465,7 +461,7 @@ class Measure:
             groups = [group for group in target_group.split(";") if group in batch_data_with_attribute]
             target_attribute = [batch_data_with_attribute[group][1] for group in groups]
             for criterion, criterions_attr in criteria.items():
-                if it >= criterions_attr.start and (criterions_attr.stop is None or it <= criterions_attr.stop):
+                if criterions_attr.runs(it):
                     # Criteria live outside the model's module tree, so ``network.to(device)`` never
                     # reaches them: a criterion with its own tensors (``CrossEntropyLoss(weight=...)``)
                     # would stay on CPU while the batch is on the GPU.

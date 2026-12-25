@@ -1409,13 +1409,18 @@ class Network(ModuleArgsDict, ABC):
             step += value
         if _scheduler:
             if _scheduler.__class__.__name__ == "ReduceLROnPlateau":
-                # The minimized values, not the reported ones: a Dice loss reports the coefficient. None while a loss
-                # just started or added has no value yet.
-                ready = self.measure if self.measure and not self.measure.filling(1, self._it) else None
-                losses = ready.get_last_losses(0) if ready else {}
-                if losses:
-                    plateau = cast(torch.optim.lr_scheduler.ReduceLROnPlateau, _scheduler)
-                    loss = torch.tensor(sum(losses.values()), dtype=torch.float64)
+                # The minimized values, not the reported ones: a Dice loss reports the coefficient. Of the criteria the
+                # last step computed: none while one just added has no value yet.
+                last = self._it - 1
+                ready = self.measure if self.measure and not self.measure.filling(1, last) else None
+                summed = sorted(attr.name for _, attr in ready.criteria() if attr.runs(last)) if ready else []
+                if ready and summed:
+                    plateau = cast(Any, _scheduler)
+                    if getattr(plateau, "summed", summed) != summed:  # in the state a checkpoint keeps of it
+                        plateau._reset()
+                    plateau.summed = summed
+                    losses = ready.get_last_losses(0)
+                    loss = torch.tensor(sum(losses[name] for name in summed), dtype=torch.float64)
                     if dist.is_initialized():
                         # The mean of the ranks': on losses of their own, their rates part, then their weights.
                         loss = loss.to(next(self.parameters()).device) / dist.get_world_size()

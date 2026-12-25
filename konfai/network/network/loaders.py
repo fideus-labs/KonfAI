@@ -144,6 +144,10 @@ class CriterionsAttr:
         applied = inspect.signature(cls).parameters.keys() - {"is_loss"}
         return {name: value for name, value in (block or {}).items() if name not in applied}
 
+    def runs(self, it: int) -> bool:
+        """Whether the criterion is computed at iteration ``it``: from ``start``, to ``stop`` included."""
+        return self.start <= it and (self.stop is None or it <= self.stop)
+
     def settle_role(self, criterion: torch.nn.Module, key: str) -> None:
         """Take the criterion's own role when the config at ``key`` wrote no ``is_loss``, and write it back;
         refuse ``is_loss: true`` on a criterion that has no loss form."""

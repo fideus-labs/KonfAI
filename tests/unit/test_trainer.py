@@ -137,7 +137,7 @@ def test_best_checkpoint_keeps_highest_score_when_mode_is_max(tmp_path: Path, mo
         tmp_path,
         monkeypatch,
         ["ckpt_a", "ckpt_b", "ckpt_c"],
-        early_stopping=EarlyStopping(monitor=["Dice"], mode="max"),
+        early_stopping=EarlyStopping(mode="max"),
     )
 
     _save(trainer, 0.60)
@@ -455,19 +455,6 @@ def test_early_stopping_triggers_after_patience_without_improvement() -> None:
     assert stopper(1.0) is False  # no improvement (counter = 1)
     assert stopper(1.0) is True  # no improvement (counter = 2 >= patience)
     assert stopper.is_stopped() is True
-
-
-def test_get_score_reports_missing_metric_and_available_keys() -> None:
-    stopper = EarlyStopping(monitor=["val_loss"], patience=3)
-
-    with pytest.raises(TrainerError) as exc_info:
-        stopper.get_score({"train_loss": 1.0, "dice": 0.5})
-
-    message = str(exc_info.value)
-    assert "val_loss" in message  # the missing monitored metric is named
-    assert "train_loss" in message  # the keys actually available are listed
-    assert "dice" in message
-    assert "{}" not in message  # the placeholder is interpolated, not left raw
 
 
 # ---- EMA ----
@@ -1516,12 +1503,20 @@ def test_default_selection_scores_what_the_losses_minimized(tmp_path: Path, monk
     # a Dice of 0.9 as worse than 0.7 plus 0.3.
     from types import SimpleNamespace
 
+    from konfai.network.network import CriterionsAttr
     from konfai.utils.runtime import DistributedObject
+
+    criteria = {"CE": CriterionsAttr(), "Dice": CriterionsAttr(), "MAE": CriterionsAttr(is_loss=False)}
+    for name, attr in criteria.items():
+        attr.name = name
+    measure = SimpleNamespace(
+        set_window=lambda n: None, criteria=lambda: enumerate(criteria.values()), filling=lambda n, it: set()
+    )
 
     class _Module(_DummyModelModule):
         @staticmethod
         def get_networks() -> dict[str, object]:
-            return {"Net": SimpleNamespace(measure=SimpleNamespace(set_window=lambda n: None), optimizer=None)}
+            return {"Net": SimpleNamespace(measure=measure, optimizer=None, _it=1)}
 
     model = _DummyModel()
     model.module = _Module()
@@ -1541,7 +1536,7 @@ def test_default_selection_scores_what_the_losses_minimized(tmp_path: Path, monk
 
     assert reported == {"CE": 0.2, "Dice": 0.9, "MAE": 5.0}  # what the boards and the description show
     assert trainer._loss_score == {"CE": 0.2, "Dice": pytest.approx(0.1)}  # what selects the checkpoint
-    assert trainer.early_stopping.get_score(trainer._loss_score) == pytest.approx(0.3)
+    assert trainer._score(reported) == pytest.approx(0.3)
 
 
 def test_the_data_log_draws_the_groups_once_and_the_layers_of_every_model(tmp_path: Path, monkeypatch) -> None:
