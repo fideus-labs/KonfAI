@@ -185,7 +185,8 @@ class Attribute(dict[str, Any]):
             return key
         raise DatasetManagerError(
             f"'{key}' is not in the case's attributes.",
-            "A stage reads a statistic an earlier one records: check the chain's order.",
+            "A stage reads what an earlier one records: check the chain's order, and that a Save between the two writes"
+            " a format that keeps attributes (mha, h5 or omezarr).",
         )
 
     def __getitem__(self, key: str) -> Any:

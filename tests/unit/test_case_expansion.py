@@ -49,6 +49,7 @@ from konfai.data.transform import (
     Clip,
     Expand,
     Mask,
+    Normalize,
     Reduce,
     Resample,
     Save,
@@ -151,6 +152,26 @@ def test_split_expand_is_the_chain_around_its_marker() -> None:
 
 
 # ------------------------------------------------------- the declared position
+
+
+@pytest.mark.parametrize("streamed_writes", ["1", "0"])
+def test_a_copy_takes_what_a_stage_left_before_a_cache_that_keeps_no_attribute(
+    tmp_path: Path, monkeypatch, streamed_writes
+) -> None:
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", streamed_writes)
+    source, out = _source(tmp_path), Dataset(tmp_path / "out", "h5")
+    for name in ("fresh", "resumed"):  # the second run reads the cache the first one wrote
+        chain = [
+            Clip(-100.0, 300.0, save_clip_min=True, save_clip_max=True),
+            Save(f"{tmp_path / 'cache'}:nii"),
+            Expand(nb=1, pattern=name + "_{name}_{a}"),
+            _draw(Flip(f_prob=[0.0, 0.0, 1.0])),
+            Normalize(min_value=0, max_value=1),
+            Write(f"{tmp_path / 'out'}:h5"),
+        ]
+        CaseMaterializer(_manager(source, chain)).materialize_copies([1])
+        expected = (source.read_data("CT", "CASE_000")[0][..., ::-1] + 100.0) / 400.0
+        np.testing.assert_allclose(out.read_data("CT", f"{name}_CASE_000_1")[0], expected, rtol=0, atol=1e-6)
 
 
 def test_copies_are_written_under_their_own_names_and_carry_their_draw(tmp_path: Path) -> None:

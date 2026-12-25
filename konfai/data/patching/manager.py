@@ -22,6 +22,7 @@ import contextlib
 import copy
 import itertools
 import queue
+import re
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
@@ -118,10 +119,17 @@ def _covers(region: tuple[slice, ...], target: tuple[slice, ...]) -> bool:
 FOLDS_KEPT = 256
 #: What a stage's shape fold records of the case for its later folds: a ``Crop``'s box, and the mark of an empty one.
 _CASE_FACTS = ("box", "boxempty")
+#: What a stage records for its inverse alone, beside the geometry.
+_INVERSE_RECORDS = ("Size", "dtype", "squeezed")
+
+
+def _name(key: str) -> str:
+    """What a stored ``key`` is recorded under, whatever its place in the stack."""
+    return re.sub(r"_\d+$", "", key)
 
 
 def _is_case_fact(key: str) -> bool:
-    return any(Attribute._is_stack_member(key, fact) for fact in _CASE_FACTS)
+    return _name(key) in _CASE_FACTS
 
 
 def _as_stored(header: Attribute, crops: int = 0) -> Attribute:
@@ -476,29 +484,32 @@ class DatasetManager:
         self, stages: Sequence[Stage], entry: str, scope: Attribute
     ) -> tuple[int, torch.Tensor, Attribute] | None:
         """Where a whole-volume pass over ``stages`` resumes: past the last ``Save`` whose ``entry`` exists and holds
-        what the stages after it take, with that cache and the case's ``scope`` behind it, unless the run rewrites;
-        ``None`` when it starts from the source."""
+        what the stages after it in the chain take, with that cache and the case's ``scope`` behind it, unless the run
+        rewrites; ``None`` when it starts from the source."""
         for i in reversed(range(len(stages))):
             stage = stages[i]
             if isinstance(stage, Save):
                 dataset, group_dest = save_destination(stage, self.dataset, self.group_dest)
                 if not self._rewrite_saves and dataset.is_dataset_exist(group_dest, entry):
                     behind = self.behind_cache(stage, dataset.get_infos(group_dest, entry)[1], scope)
-                    if self._lost(stages[i + 1 :], behind) is None:
+                    after = self.transforms[self.transforms.index(stage) + 1 :]  # past an Expand too
+                    if self._lost([s for s in after if isinstance(s, Transform)], behind) is None:
                         data, _header = dataset.read_data(group_dest, entry)
                         return i + 1, self._on_chain_device(torch.from_numpy(data)), behind
         return None
 
     def behind_cache(self, save: Save, header: Attribute, scope: Attribute) -> Attribute:
-        """The case's ``scope`` for the stages reading the cache ``save`` wrote: that cache's ``header`` over it, less
-        the boxes of the crops after it, which the run finds. A statistic the stages before the save leave is the
+        """The case's ``scope`` for the stages reading the cache ``save`` wrote: that cache's ``header`` in its place,
+        less the boxes of the crops after it, which the run finds. What the stages before the save record is the
         header's alone: under its name, the file of the case holds another run's."""
         before = list(itertools.takewhile(lambda stage: stage is not save, self.transforms))
-        left = [key for s in before if isinstance(s, Transform) for key in s.patch_locality(Attribute(scope)).leaves]
-        behind = Attribute(
-            {k: v for k, v in dict.items(scope) if not any(Attribute._is_stack_member(k, key) for key in left)}
-        )
-        behind.update(_as_stored(header, sum(isinstance(stage, Crop) for stage in before)))
+        held = _as_stored(header, sum(isinstance(stage, Crop) for stage in before))
+        recorded = {_name(key) for key in dict.keys(held) if not _is_case_fact(key)}.union(_INVERSE_RECORDS)
+        for stage in before:
+            if isinstance(stage, Transform):
+                recorded |= stage.patch_locality(Attribute(scope)).leaves
+        behind = Attribute({key: value for key, value in dict.items(scope) if _name(key) not in recorded})
+        behind.update(held)
         return behind
 
     @staticmethod

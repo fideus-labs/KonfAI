@@ -361,8 +361,15 @@ def _handed(stage: "Normalize | Standardize", cache_attribute: Attribute) -> fro
 
 
 def _unknown(stage: "Normalize | Standardize", cache_attribute: Attribute, seeded: bool) -> list[str]:
-    """The statistics ``stage`` measures as it runs: those neither handed to it nor ``seeded`` on a streamed region."""
-    known = stage._keys if seeded else _handed(stage, cache_attribute)
+    """The statistics ``stage`` measures as it runs: those neither handed to it nor ``seeded`` on a streamed region.
+    One a stage before it left and the scope lost is refused: measured here, it would be another tensor's."""
+    handed = stage.patch_locality(cache_attribute).takes
+    if lost := sorted(key for key in handed if key not in cache_attribute):
+        raise TransformError(
+            f"'{type(stage).__name__}' takes {lost} from a stage before it, and the cache it is read from keeps none.",
+            "Write the Save before it in a format that keeps attributes: mha, h5 or omezarr.",
+        )
+    known = stage._keys if seeded else handed
     return [key for key in stage._keys if key not in known or key not in cache_attribute]
 
 

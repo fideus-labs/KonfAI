@@ -50,6 +50,7 @@ from konfai.data.transform import (
 )
 from konfai.data.transform.base import LocalityKind, PatchLocality
 from konfai.utils.dataset import Attribute, Dataset
+from konfai.utils.errors import TransformError
 from oracle_support import CASE_NAME, bound, ct_store, geometry, manager
 
 
@@ -951,6 +952,34 @@ def test_behind_a_cache_a_statistic_is_of_the_volume_it_holds(
             case.load(chain, [], load_augmentations=False)
         read = torch.cat(_patches(case, 0, False), 1).numpy()
         np.testing.assert_allclose(read, expected(volume.astype(np.float64), mask > 0), rtol=0, atol=2e-5)
+
+
+def test_behind_a_cache_the_geometry_is_the_caches(tmp_path):
+    """A source KonfAI wrote stacks its geometries (Origin_0, Origin_1); a .nii header holds one, which the source's
+    last one hid."""
+    header = geometry(spacing=(2.0, 2.0, 2.0))
+    header["Origin"], header["Spacing"] = np.array([5.0, 6.0, 7.0]), np.array([1.0, 1.0, 1.0])
+    source = Dataset(tmp_path / "src", "mha")
+    source.write("CT", CASE_NAME, np.random.default_rng(3).normal(size=(1, 12, 16, 16)).astype(np.float32), header)
+    left = []
+    for _resumed in (False, True):
+        case = manager(source, [Resample(spacing=[2.0, 2.0, 2.0]), Save(f"{tmp_path / 'cache'}:nii")])
+        case.load(case.transforms, [], load_augmentations=False)
+        left.append(np.concatenate([case.cache_attributes[0].get_np_array(key) for key in ("Origin", "Spacing")]))
+    np.testing.assert_allclose(left[1], left[0])
+    np.testing.assert_allclose(left[1][3:], 2.0)
+
+
+def test_a_patch_stage_does_not_measure_what_a_cache_without_attributes_lost(tmp_path):
+    """Measured on the patch, the statistic Standardize(lazy) left on the whole case would be each patch's own."""
+    ct_store(tmp_path)
+    chain = [Standardize(lazy=True), Save(f"{tmp_path / 'cache'}:nii")]
+    measuring, given = Standardize(), Standardize(mean=[2.0], std=[3.0])
+    measuring.preceding = given.preceding = chain
+    case = manager(Dataset(tmp_path / "src", "omezarr"), chain, patch=DatasetPatch([4, 8, 8]))
+    with pytest.raises(TransformError, match=r"(?s)keeps none.*mha, h5 or omezarr"):
+        case.get_data(0, 0, [measuring], True, False)
+    assert float(case.get_data(0, 0, [given], True, False).min()) == pytest.approx((-200.0 - 2.0) / 3.0)
 
 
 def test_a_second_cache_keeps_what_the_stages_before_the_first_recorded(tmp_path):
