@@ -26,7 +26,7 @@ import os
 import sys
 from typing import Any
 
-from konfai.utils import State, _refuse_underscored_options
+from konfai.utils import State, _command_imports, _refuse_underscored_options
 from konfai.utils.catalog import COMPONENT_KINDS, list_components
 
 _cwd = os.getcwd()
@@ -374,7 +374,8 @@ def _dispatch(parser: argparse.ArgumentParser, args: dict[str, Any]) -> None:
     from konfai.utils.runtime.logging import konfai_warnings
     from konfai.utils.utils import env_flag
 
-    entrypoint = getattr(importlib.import_module(module_name), function_name)
+    with _command_imports():
+        entrypoint = getattr(importlib.import_module(module_name), function_name)
     # The build warns of the keys it did not read before the run's Log sets this format.
     with konfai_warnings():
         try:

@@ -18,8 +18,11 @@
 """Utility modules supporting configuration, datasets, ITK, DICOM, OME-Zarr, and runtime helpers."""
 
 import argparse
+import gc
 import importlib
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import Enum
 
 
@@ -45,6 +48,22 @@ def _refuse_underscored_options(parser: argparse.ArgumentParser) -> None:
             return
         if option.startswith("--") and "_" in option:
             parser.error(f"unrecognized option '{option}': it is written '{option.replace('_', '-')}'")
+
+
+@contextmanager
+def _command_imports() -> Iterator[None]:
+    """Leave what a command imports here out of every garbage collection: over torch's 250 000 objects one takes 0.1 s,
+    and Python runs several as it exits. For a command only, before it loads the user's code: in a script, what is
+    frozen is not flushed at exit, an open file included."""
+    if "konfai.utils.runtime" in sys.modules:  # a script's process, or a second run in the command's
+        yield
+        return
+    gc.disable()
+    try:
+        yield
+    finally:
+        gc.freeze()
+        gc.enable()
 
 
 # ``dicom`` and ``ome_zarr`` import pydicom and zarr at module level; resolved on first attribute

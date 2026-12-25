@@ -18,6 +18,7 @@
 """Tests for the ``konfai`` CLI (``konfai.main``): subcommand dispatch and the
 CLI-facing parameter contract of the backend entry points."""
 
+import gc
 import inspect
 import subprocess
 import sys
@@ -32,6 +33,7 @@ import konfai.trainer as trainer_module
 import konfai.transformer as transformer_module
 import konfai.utils.runtime.distributed as rt_dist
 import pytest
+from konfai.utils import _command_imports
 
 
 def test_konfai_help_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -41,6 +43,20 @@ def test_konfai_help_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
         main_module.main()
 
     assert exc_info.value.code == 0
+
+
+def test_a_command_collects_garbage_among_its_own_objects_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    frozen = gc.get_freeze_count()
+    with _command_imports():  # a script that has loaded KonfAI calls the command: its objects are left alone
+        assert gc.isenabled()
+    assert gc.get_freeze_count() == frozen
+    monkeypatch.delitem(sys.modules, "konfai.utils.runtime")
+    try:
+        with _command_imports():
+            assert not gc.isenabled()
+        assert gc.isenabled() and gc.get_freeze_count() > frozen
+    finally:
+        gc.unfreeze()
 
 
 def test_the_version_is_looked_up_only_when_asked_for(monkeypatch: pytest.MonkeyPatch, capsys) -> None:

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from konfai import RemoteServer
-from konfai.utils import _refuse_underscored_options, uri
+from konfai.utils import _command_imports, _refuse_underscored_options, uri
 from konfai.utils.config import _load_tree
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV
 from konfai.utils.errors import EXIT_OUT_OF_MEMORY, KonfAIError
@@ -753,7 +753,8 @@ def build_app_cli(
         gpu = _gpus(args.cpu, args.gpu)
         # Imported where an app is built: `app` loads torch and SimpleITK, which the parser, `list`
         # and `show` answer without.
-        from . import app as app_module
+        with _command_imports():
+            from . import app as app_module
 
         if args.command == infer_command and args.session:
             _serve_session(resolve_app(args), gpu, None, {**vars(args), **infer_kwargs(args)})
@@ -1290,7 +1291,8 @@ def main_apps() -> None:
 
     remote = remote_server(kwargs)
 
-    from . import app as app_module
+    with _command_imports():
+        from . import app as app_module
 
     output_format, seed = kwargs.pop("output_format", None), kwargs.pop("seed", None)
     if kwargs.pop("dense_transforms", False):

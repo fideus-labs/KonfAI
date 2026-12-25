@@ -36,7 +36,7 @@ import sys
 from pathlib import Path
 
 # argparse and what KonfAI imports without torch: --help and --version stay free of it.
-from konfai.utils import _refuse_underscored_options
+from konfai.utils import _command_imports, _refuse_underscored_options
 from konfai_apps.options import (
     add_device,
     add_remote_arguments,
@@ -402,7 +402,8 @@ inverse is computed for the other direction.""",
 
 def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
     # Imported once the command line is parsed: it brings torch and KonfAI, seconds that --help and --version skip.
-    from impact_reg_konfai import impact_reg
+    with _command_imports():
+        from impact_reg_konfai import impact_reg
 
     if args.command in ("list", "show"):
         from konfai_apps.cli import describe_app, list_apps, print_app, print_apps
