@@ -317,7 +317,7 @@ class _Predictor:
         if patches not in self._sizes_run:
             # The first forward of a size picks its cuDNN kernels among those whose workspace it can
             # allocate then: give it the whole device. Under the leftovers of the measurement it picked
-            # slow ones for the whole run (5.0 s a step instead of 2.6 on MRSegmentator).
+            # slow ones for the whole run (5.0 s a step instead of 2.6).
             self._sizes_run.add(patches)
             if self._on_cuda:
                 torch.cuda.empty_cache()

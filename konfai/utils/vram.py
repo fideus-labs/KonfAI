@@ -155,8 +155,8 @@ def max_voxels(
 
 
 #: The share of the usable VRAM a measured batch's forward may claim. The rest stays free for the convolution
-#: workspace and the allocator: at the edge of memory a batch runs slower per patch (ImpactSynth, 64 slices
-#: against 32: 5 % slower), and past the half the throughput has nothing left to gain.
+#: workspace and the allocator: at the edge of memory a batch runs slower per patch (64 slices against 32:
+#: 5 % slower), and past the half the throughput has nothing left to gain.
 BATCH_SHARE = 0.5
 
 
@@ -228,7 +228,8 @@ def replan_after_oom(replan: Callable[[], None], out_of_memory: BaseException, r
         raise out_of_memory from refused
 
 
-#: What a network holds on the processor per byte it needs on the card, rounded up: SynthSeg's 20.5 GiB for 9.7.
+#: What a network holds on the processor per byte it needs on the card, rounded up: 20.5 GiB for 9.7, measured on
+#: a 3D U-Net that takes the whole image.
 _HOST_BYTES_PER_CARD_BYTE = 2.2
 
 
