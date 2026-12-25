@@ -225,6 +225,8 @@ A bundle that holds a `Config.yml`, and whose model is one graph, also gets `mod
 fine-tunes the app from: every module a loss may name is one of its outputs, and it runs the dropouts. `model.valid.onnx` comes beside it when the
 network answers otherwise in validation. The manifest names both under `trained`, and they read the same `.safetensors`.
 Where a network does not export as it trains, a warning says why, and the bundle is the one prediction reads.
+Exported without a checkpoint, the graphs hold the weights a training starts from (`initial` in the manifest): those of
+`Model.pretrained_from`, else a draw of the network's `init_type`. KonfAI Edge starts a `TRAIN` of a Python class there.
 A buffer out of the model's `state_dict` (`persistent=False`) is a constant of the graph, named `const.<path>`: no
 checkpoint holds it. The window, the input groups and the outputs the graph ends on come from the inference config
 (`konfai.export.export_prediction`). The graph takes any number of patches at once. A model whose answer for a patch

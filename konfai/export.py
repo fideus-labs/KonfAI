@@ -1528,14 +1528,15 @@ def export_prediction(
     whose graph holds another part's weight, the checkpoint's own. ``data`` is the folder the relative
     ``dataset_filenames`` are read from, KonfAI's own where the config leaves them out, the working one for ``None``.
     ``training_file`` is the config the model trains from, whose window the graphs of a training take: none is written
-    for ``None``. The caller's file is never written."""
+    for ``None``. Without a checkpoint, the graphs then hold the weights its TRAIN starts from, those of its
+    ``pretrained_from`` or a draw, and the manifest says so (``initial``). The caller's file is never written."""
     import os
 
     from konfai.data.data_manager import DataPrediction
     from konfai.data.patching.blend import blend_overlap
     from konfai.network.network import ModelLoader
     from konfai.network.network.model import graph_module
-    from konfai.utils.config import _inline, _load_tree
+    from konfai.utils.config import _inline, _load_tree, apply_config
     from konfai.utils.runtime import safe_torch_load
     from konfai.utils.uri import is_uri
     from konfai.utils.utils import resolve_overlap
@@ -1604,6 +1605,10 @@ def export_prediction(
         _routed(model)
         if checkpoint is not None:
             model.load(safe_torch_load(checkpoint, "cpu"), init=False)
+        elif training_file is not None:
+            with _config_environment(Path(training_file).resolve(), "Trainer"):
+                model.pretrained_source = apply_config("Trainer")(ModelLoader)().pretrained_from
+                model.load({}, init=True)
         if not size:  # a patch_size of 0 on every axis of the model's
             if not getattr(model, "dim", None):
                 raise ConfigError(
@@ -1633,6 +1638,8 @@ def export_prediction(
         classes: dict[str, Any] = _declared_classes(model_section["classpath"], section | {"Model": bound})
         if getattr(model, "full_precision_outputs", False):  # else a run keeps its outputs in float16
             classes["full_precision_outputs"] = True
+        if checkpoint is None and training_file is not None:
+            classes["initial"] = True
         rank = len(size)
         out_dir = Path(output_dir)
         heads = [output_module] if output_module else list(section.get("outputs_dataset") or {})
