@@ -628,6 +628,11 @@ on a busy laptop. A run on the demo pair peaks at 2.0 GB of host memory instead 
 - **transform**: `Crop(handed: true)` with `nonzero` or `labels` finds its box region by region where the stages before
 it do not fit the memory budget whole. A CT of 1,598 slices was refused on a machine of 8 GB; its box is now found there
 in 2 to 7 s, with a peak of 1.7 GB.
+- **apps**: a graph `konfai-apps bundle --onnx` exports reads its weights in the `.safetensors` beside it instead of
+holding them a second time: the 87 graphs of 67 published apps go from 15.4 GB to 0.04 GB. Keep the two files in one
+folder, under their names. ONNX Runtime refuses to read weights behind a symbolic link, as in the Hugging Face cache:
+open the graph from a plain copy (`hf download <repository> --local-dir <folder>`). An app whose checkpoint is a `.pt`
+keeps the weights in its graph.
 - **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
 223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
 
