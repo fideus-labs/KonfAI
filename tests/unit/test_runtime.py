@@ -182,6 +182,8 @@ def test_execute_distributed_object_sets_shared_master_port_without_forcing_laun
     monkeypatch.setattr("konfai.utils.runtime.distributed.mp.spawn", fake_spawn)
     # A GPU run needs a CUDA build of torch, which the CI's CPU wheel is not.
     monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
+    # NVML counts the machine's cards once an earlier test of this process has used CUDA.
+    monkeypatch.setattr(rt_dist.torch.cuda, "is_initialized", lambda: False)
     monkeypatch.setattr(rt_dist.torch.cuda, "device_count", lambda: 1)
     with pytest.raises(ConfigError, match="CUDA finds 1 of them"):
         execute_distributed_object(DummyDistributed(), gpu=[0, 7], cpu=1, quiet=True)
