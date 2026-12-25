@@ -434,7 +434,8 @@ def test_a_graph_reads_its_weights_in_the_checkpoint_beside_it(tmp_path):
     torch.manual_seed(0)
     shared, tuned = torch.rand(64, 64), torch.rand(64, 64)
     save_weights({"Model": {"Net": {"other.b": shared, "a": shared, "b": tuned}}}, tmp_path / "fold.safetensors")
-    held = {"net.a": shared, "net.b": 2 * tuned, "const.c": tuned}  # the checkpoint's `b` is of other values
+    # the checkpoint's `b` is of other values, and a graph names a weight its module does not own as it likes
+    held = {"net.a": shared, "net.b": 2 * tuned, "const.lifted_tensor_0": tuned}
     graph = onnx.helper.make_graph(
         [onnx.helper.make_node("Sum", ["x", *held], ["y"])],
         "net",
@@ -453,9 +454,8 @@ def test_a_graph_reads_its_weights_in_the_checkpoint_beside_it(tmp_path):
     expected = answer()
     _read_weights_beside(path, tmp_path / "fold.safetensors")
     stated = onnx.load(str(path), load_external_data=False).graph.initializer
-    # a weight of other values stays in the graph, and so does a constant of its own
-    assert [weight.name for weight in stated if weight.external_data] == ["net.a"]
-    assert path.stat().st_size < len(whole) - 64 * 64 * 4 + 200
+    assert [weight.name for weight in stated if weight.external_data] == ["net.a", "const.lifted_tensor_0"]
+    assert path.stat().st_size < len(whole) - 2 * 64 * 64 * 4 + 400
     assert (answer() == expected).all()
 
 

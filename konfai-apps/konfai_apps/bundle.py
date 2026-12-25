@@ -24,6 +24,7 @@ optional ``Model.py`` / ``requirements.txt``) and validates the metadata. With `
 from __future__ import annotations
 
 import filecmp
+import hashlib
 import json
 import os
 import shutil
@@ -678,27 +679,28 @@ def export_graph_into_bundle(
 
 def _read_weights_beside(graph: Path, checkpoint: Path) -> None:
     """Have ``graph`` read each weight in ``checkpoint``, the ``.safetensors`` published beside it, where that file holds
-    it (ONNX's external data: a file, an offset, a length): an app holds its weights once. What the checkpoint does not
-    hold to the bit stays in the graph."""
+    it (ONNX's external data: a file, an offset, a length): an app holds its weights once. A weight is found by what it
+    holds, not by its name: a graph of an app's own ``Model.graphs`` may name none as the checkpoint does. What the
+    checkpoint does not hold to the bit stays in the graph."""
     import onnx
 
     model = onnx.load(str(graph))
+    held: dict[bytes, int] = {}
     with checkpoint.open("rb") as file:
         start = 8 + int.from_bytes(file.read(8), "little")
-        held = json.loads(file.read(start - 8))
-        for weight in model.graph.initializer:
-            parameter, length = weight.name.partition(".")[2], len(weight.raw_data)
-            if length < 1024:  # what onnx.save_model keeps in the graph
-                continue
-            for name, tensor in held.items():
-                if not name.replace("/", ".").endswith(f".{parameter}"):
-                    continue
-                offset = start + tensor["data_offsets"][0]
-                file.seek(offset)
-                if tensor["data_offsets"][1] == offset - start + length and file.read(length) == weight.raw_data:
-                    onnx.external_data_helper.set_external_data(weight, checkpoint.name, offset, length)
-                    weight.ClearField("raw_data")
-                    break
+        tensors = json.loads(file.read(start - 8))
+        tensors.pop("__metadata__", None)
+        for begin, end in (tensor["data_offsets"] for tensor in tensors.values()):
+            file.seek(start + begin)
+            held.setdefault(hashlib.sha256(file.read(end - begin)).digest(), start + begin)
+    for weight in model.graph.initializer:
+        length = len(weight.raw_data)
+        if length < 1024:  # what onnx.save_model keeps in the graph
+            continue
+        offset = held.get(hashlib.sha256(weight.raw_data).digest())
+        if offset is not None:
+            onnx.external_data_helper.set_external_data(weight, checkpoint.name, offset, length)
+            weight.ClearField("raw_data")
     onnx.save(model, str(graph))
 
 
