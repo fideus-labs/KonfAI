@@ -316,8 +316,9 @@ body.landing:not(.inner) { --max: clamp(var(--k-max), 78vw, 1440px); }
 .board thead th { font: 500 12px/1.3 var(--sans); color: var(--ink); vertical-align: bottom; }
 .board thead small { display: block; font: 11px var(--mono); color: var(--muted); }
 .board td.top { color: var(--k-hue-ink); font-weight: 600; background: color-mix(in srgb, var(--k-hue) 16%, transparent); border-radius: 4px; }
+.board tbody th:first-child { padding-left: 24px; } .board tbody small { display: inline-block; width: 24px; margin-left: -24px; font: 11px var(--mono); color: var(--dim); } /* its rank by overlap, in the margin of its name */
 .board tr.none > * { color: var(--dim); border-bottom: 0; }
-@media (max-width: 620px) { .show > .viz.board { padding: 16px 14px; } .board table { font-size: 12.5px; } .board th, .board td { padding: 4px 4px; } .board th:first-child { white-space: normal; } }
+@media (max-width: 620px) { .show > .viz.board { padding: 16px 14px; } .board table { font-size: 12.5px; } .board th, .board td { padding: 4px 4px; } .board th:first-child { white-space: normal; } .board tbody th:first-child { padding-left: 17px; } .board tbody small { width: 17px; margin-left: -17px; } }
 .board p { margin: 0; } .board p:not(.all) { color: var(--ink); }
 .board .all { padding-top: 10px; border-top: 1px solid var(--line); } .board .all b { color: var(--ink); font-weight: 600; }
 .board .all b[data-count] { margin-right: 2px; font: var(--k-display-weight) 26px/1 var(--display); color: var(--k-hue-ink); }

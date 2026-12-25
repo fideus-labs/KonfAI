@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>KonfAI</title>
-<meta name="description" content="KonfAI: a declarative medical-imaging execution engine and its family: published apps for the command line, 3D Slicer and Hugging Face, KonfAI Edge in the browser, Studio and MCP for conversations and agents, Scout to inspect results and FidOpt to score them on 415 datasets.">
+<meta name="description" content="KonfAI: a declarative medical-imaging execution engine and its family: published apps for the command line, 3D Slicer and Hugging Face, KonfAI Edge in the browser, Studio and MCP for conversations and agents, Scout to inspect results and FidOpt to score them on 355 datasets.">
 <meta name="theme-color" content="#080b12">
 <link rel="stylesheet" href="design/fonts.css">
 <link rel="stylesheet" href="design/tokens.css">
@@ -122,10 +122,10 @@
     <div class="tell k-reveal"><span class="k-kicker">Score</span><h2 id="score-t">Is it better than the others?</h2><p>FidOpt gives every method the same test cases and the same scoring. One score can be gamed, so it reads several, on many datasets, and <a href="scout.html">Scout</a> looks at what none of them says. Not better yet? <a href="#build">Build it again</a>, or soon let FidLab's agent do it.</p><p class="links"><a class="go" href="https://fidopt.io/">FidOpt ↗</a><a class="go" href="fidlab.html">FidLab →</a></p></div>
     <div class="show k-reveal">
       <figure class="viz board">
-        <figcaption><b>ThoraxCBCT</b> · a CBCT registered to a CT · the same 6 test pairs for every method</figcaption>
-        <div><table><thead><tr><th scope="col">Method</th><th scope="col">Overlap<small>Dice ↑</small></th><th scope="col">Landmarks<small>error mm ↓</small></th><th scope="col">Smoothness<small>SD log J ↓</small></th></tr></thead><tbody><tr><th scope="row">Deeds</th><td class="top">0.672</td><td>6.58</td><td>0.149</td></tr><tr><th scope="row">UniGradICON</th><td>0.642</td><td>9.50</td><td>0.170</td></tr><tr><th scope="row">ANTs SyN</th><td>0.611</td><td>5.78</td><td>0.071</td></tr><tr><th scope="row">NiftyReg</th><td>0.595</td><td>4.70</td><td>0.164</td></tr><tr><th scope="row">ConvexAdam, MIND</th><td>0.594</td><td class="top">4.62</td><td>0.117</td></tr><tr><th scope="row">CorrField</th><td>0.589</td><td>6.70</td><td>0.801</td></tr><tr><th scope="row">Greedy</th><td>0.588</td><td>5.02</td><td>0.042</td></tr><tr><th scope="row">elastix B-spline</th><td>0.587</td><td>5.18</td><td>0.053</td></tr><tr><th scope="row">Warpfield</th><td>0.535</td><td>4.82</td><td class="top">0.025</td></tr><tr><th scope="row">Anatomix, ConvexAdam</th><td>0.511</td><td>6.46</td><td>0.096</td></tr><tr class="none"><th scope="row">No registration</th><td>0.345</td><td>10.75</td><td>0</td></tr></tbody></table></div>
-        <p>Three measures, three winners: the best overlap is eighth on landmarks.</p>
-        <p class="all"><b data-count="415">415</b> datasets, a board each: segmentation <b>211</b>, registration <b>144</b>, synthesis <b>60</b></p>
+        <figcaption><a href="https://fidopt.io/dataset/IXI_TransMorph/"><b>IXI</b></a> · 102 brain MRs, each registered to the same atlas · the first five of 12 methods by overlap, then the smoothest</figcaption>
+        <div><table><thead><tr><th scope="col">Method</th><th scope="col">Overlap<small>Dice ↑</small></th><th scope="col">Contours<small>HD95 mm ↓</small></th><th scope="col">Smoothness<small>SD log J ↓</small></th></tr></thead><tbody><tr><th scope="row"><small>1</small>Greedy</th><td class="top">0.763</td><td class="top">2.96</td><td>0.068</td></tr><tr><th scope="row"><small>2</small>ANTs SyN</th><td>0.758</td><td>3.20</td><td>0.074</td></tr><tr><th scope="row"><small>3</small>MultiGradICON</th><td>0.755</td><td>3.21</td><td>0.067</td></tr><tr><th scope="row"><small>4</small>FireANTs greedy</th><td>0.749</td><td>3.18</td><td>0.067</td></tr><tr><th scope="row"><small>5</small>UniGradICON</th><td>0.747</td><td>3.35</td><td>0.073</td></tr><tr><th scope="row"><small>10</small>Warpfield</th><td>0.683</td><td>3.68</td><td class="top">0.025</td></tr><tr class="none"><th scope="row"><small></small>No registration</th><td>0.406</td><td>6.73</td><td>0</td></tr></tbody></table></div>
+        <p>Greedy leads on overlap and on contours. The smoothest deformation, Warpfield's, comes tenth on overlap.</p>
+        <p class="all"><b data-count="355">355</b> datasets, a board each: segmentation <b>185</b>, registration <b>112</b>, synthesis <b>58</b></p>
       </figure>
     </div>
   </section>
@@ -144,7 +144,7 @@
       </div>
     </div>
   </section>
-  <p class="credit">Model, loss and changes: one run on the public demo dataset. Inspection: a recorded Scout report on that dataset. Scores: the ThoraxCBCT board of fidopt.io on 2026-12-22, the mean of its 6 test pairs. Datasets: fidopt.io on 2026-12-01. Deployment: the app's output on one CT of the demo dataset.</p>
+  <p class="credit">Model, loss and changes: one run on the public demo dataset. Inspection: a recorded Scout report on that dataset. Scores and datasets: fidopt.io on 2026-12-25, a score being the mean of IXI's 102 test subjects. Deployment: the app's output on one CT of the demo dataset.</p>
 </div>
 
 <section class="sec hue-apps" id="see" aria-labelledby="see-t">

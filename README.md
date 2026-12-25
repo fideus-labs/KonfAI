@@ -263,7 +263,7 @@ that one dataset. The tools around KonfAI take each of the three to scale:
 
 | By hand | At scale |
 | --- | --- |
-| A benchmark of your own | [**FidOpt**](https://fidopt.io/): 415 public datasets, the same for every method |
+| A benchmark of your own | [**FidOpt**](https://fidopt.io/): 355 public datasets, the same for every method |
 | Metrics of your own | One scoring per task, the same for every method and every case (TRE, Dice, HD95 and folding for a registration) |
 | Settings tuned to one dataset | [**FidLab**](https://fideus-labs.github.io/KonfAI/fidlab.html) (coming): an agent searches across datasets, and a gain counts only if it beats a rerun |
 
