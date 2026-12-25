@@ -142,7 +142,7 @@ def _start_workspace_janitor(workspace_dir: Path) -> subprocess.Popen[bytes] | N
 def _workspace(workspace: Path) -> Iterator[None]:
     """An app's run in ``workspace``: its working directory and its imports there, and the app's modules gone with it
     (the next app in this process has a ``model.py`` too), the caller's directory back."""
-    caller = os.getcwd()
+    caller, loaded = os.getcwd(), set(sys.modules)
     os.makedirs(workspace, exist_ok=True)
     os.chdir(workspace)
     added = str(workspace) not in sys.path
@@ -153,8 +153,8 @@ def _workspace(workspace: Path) -> Iterator[None]:
     finally:
         if added and str(workspace) in sys.path:
             sys.path.remove(str(workspace))
-        for module_name, module in list(sys.modules.items()):
-            source = getattr(module, "__file__", None)
+        for module_name in set(sys.modules) - loaded:
+            source = getattr(sys.modules.get(module_name), "__file__", None)
             # realpath, not resolve: a symlink loop must not raise here and hide the error being cleaned up.
             if source and Path(os.path.realpath(source)).is_relative_to(workspace):
                 del sys.modules[module_name]
