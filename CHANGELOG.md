@@ -254,6 +254,10 @@ started late gave a score of 0 until then, which no later checkpoint could beat,
 values in the sum. When a loss starts or ends, the best checkpoint so far is kept, and the search for the best, early
 stopping and a plateau schedule start again: they took the jump of the sum for a training that no longer improved. A
 checkpoint saved before a loss has filled its first window carries no score.
+- `Interventions`, the changes made to a running training, names the config path of each one
+(`Trainer.Model.UNet.optimizer.lr`) where it named `lr` and `it_validation`. A checkpoint now keeps the list too. One of
+1.9.1 does not: resume it with the config of its run folder, not the first one, to keep the list. A validation interval
+of 0 asked of a running training is refused, where it was read as 1.
 - a name of `EarlyStopping.monitor` that no loss and no metric of the training has is refused before the training, where
 it stopped the run at its first validation.
 - `KONFAI_DEBUG` no longer records the last layer reached in `KONFAI_DEBUG_LAST_LAYER`.
@@ -296,6 +300,14 @@ ensemble (`combine: Concat`) fold side by side when they have as many classes ea
 A model YAML declares several networks under `networks`, and a module holds one by its name (`network: Generator`): a
 GAN trains without a Python class. Each network reads its optimizer, schedulers, criteria and patch in the block of its
 name.
+
+The losses of a running training can be changed, beside its learning rate and its validation interval: add a loss, remove
+one, change its weight or any of its arguments, and the training goes on from the same weights at its next iteration
+(within 20 on several GPUs). A request that cannot be met changes nothing, and the log says why. The run's copy of its
+config follows each change and lists it, and `RESUME` brings the run to the changes its checkpoint was trained under. In
+KonfAI Studio, the training's page weighs, adds and removes them. With konfai-mcp, `control_training` takes
+`set_parameters`, a config path and its new value each, and lists in `settings` what a request may set. A script writes
+`control.json` in the run's folder.
 
 Models: `PlainConvUNet(deep_supervision: false)` builds the finest head alone, which is what a published inference
 checkpoint holds, and `ResidualEncoderUNet(norm_mode=...)` takes weights trained with batch normalization. The defaults do
