@@ -34,6 +34,7 @@ from konfai.data.patching import (
     DatasetManager,
     DatasetPatch,
     Gaussian,
+    GaussianFloat16,
     Mean,
     ModelPatch,
     StreamingAccumulator,
@@ -459,7 +460,7 @@ def _padded_patches(full: torch.Tensor, patch_slices, patch_size: list[int]) -> 
     return patches
 
 
-@pytest.mark.parametrize("combine_cls", [None, Mean, Cosinus, Gaussian])
+@pytest.mark.parametrize("combine_cls", [None, Mean, Cosinus, Gaussian, GaussianFloat16])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize(
     ("shape", "patch_size", "overlap"),
@@ -468,9 +469,12 @@ def _padded_patches(full: torch.Tensor, patch_slices, patch_size: list[int]) -> 
         ((1, 7, 8), [3, 8], 1),
         ((3, 16, 8, 8), [4, 8, 8], 0),
         ((1, 5, 6, 7), [5, 6, 7], 0),
+        ((2, 75, 14), [40, 14], 12),  # several slabs a release, of several rows
+        ((1, 75, 31), [40, 31], 30),  # more rows kept than released
     ],
 )
-def test_streaming_accumulator_slabs_match_assemble(combine_cls, dtype, shape, patch_size, overlap):
+def test_streaming_accumulator_slabs_match_assemble(combine_cls, dtype, shape, patch_size, overlap, monkeypatch):
+    monkeypatch.setattr("konfai.data.patching.accumulate.SLAB_VALUES", 112)
     torch.manual_seed(0)
     full = torch.randn(shape, dtype=dtype)
     patch_slices = get_patch_slices_from_shape(patch_size, list(shape[1:]), overlap)

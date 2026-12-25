@@ -50,6 +50,7 @@ from konfai.data.patching import (
     blend_axes,
     blend_overlap,
 )
+from konfai.data.patching.accumulate import SLAB_VALUES
 from konfai.data.patching.budget import _STREAM_STATS
 from konfai.data.patching.stage import _halo_radii, _HaloPull, _RemapPull
 from konfai.data.reduction import Concat, Reduction
@@ -713,13 +714,17 @@ class OutputDataset(Dataset, NeedDevice):
             if fold is not None:
                 layer = fold.enter(layer)
             accumulator = self.output_layer_accumulator[index_dataset][index_augmentation]
-            slabs = self._blend_patch(index_dataset, index_patch, layer, accumulator)
-        if not self._stream_plans.get(index_dataset):
-            return
-        with PREDICTION_CLOCK.phase("finalize(stream)"):
-            self._advance_stream(
-                index_dataset, index_augmentation, accumulator, slabs, number_of_channels_per_model, dataset
-            )
+        streams = bool(self._stream_plans.get(index_dataset))
+        if streams:  # the rows the patch finalizes leave before it is blended
+            with PREDICTION_CLOCK.phase("finalize(stream)"):
+                self._advance_stream(
+                    index_dataset, index_augmentation, index_patch, number_of_channels_per_model, dataset
+                )
+        with PREDICTION_CLOCK.phase("blend"):
+            self._blend_patch(index_dataset, index_patch, layer, accumulator)
+        if streams and accumulator.is_full():
+            with PREDICTION_CLOCK.phase("finalize(stream)"):
+                self._advance_stream(index_dataset, index_augmentation, None, number_of_channels_per_model, dataset)
 
     def _declare_attributes(self, header: Attribute) -> None:
         """Apply the declared attributes over the inherited ones; an empty value drops a key."""
@@ -855,10 +860,8 @@ class OutputDataset(Dataset, NeedDevice):
             ),
         ]
 
-    def _blend_patch(
-        self, index_dataset: int, index_patch: int, layer: torch.Tensor, accumulator: Accumulator
-    ) -> list[tuple[slice, torch.Tensor]]:
-        """Blend one patch on the case's accumulate device and return the slabs it released."""
+    def _blend_patch(self, index_dataset: int, index_patch: int, layer: torch.Tensor, accumulator: Accumulator) -> None:
+        """Blend one patch on the case's accumulate device."""
         if index_dataset not in self._accum_device:
             self._accum_device[index_dataset] = self._accumulate_device(layer, accumulator)
             if layer.device.type != "cpu" and self._accum_device[index_dataset].type == "cpu":
@@ -873,11 +876,12 @@ class OutputDataset(Dataset, NeedDevice):
             accumulator.device = target
             if layer.device.type != "cpu" and len(accumulator.patch_slices) > 1:
                 with self._borrow_cpu_patch(layer) as cpu_patch:
-                    return accumulator.add_layer(index_patch, cpu_patch) or []
+                    accumulator.add_layer(index_patch, cpu_patch)
+                return
         elif str(layer.device) != str(target):
             layer = layer.to(target)
         try:
-            return accumulator.add_layer(index_patch, layer) or []
+            accumulator.add_layer(index_patch, layer)
         except torch.cuda.OutOfMemoryError:
             # Nothing is blended yet, so the rest of the case blends on the CPU; a mid-blend OOM is fatal.
             if layer.device.type == "cpu" or not accumulator.is_empty():
@@ -885,27 +889,33 @@ class OutputDataset(Dataset, NeedDevice):
             self._accum_device[index_dataset] = torch.device("cpu")
             torch.cuda.empty_cache()
             with self._borrow_cpu_patch(layer) as cpu_patch:
-                return accumulator.add_layer(index_patch, cpu_patch) or []
+                accumulator.add_layer(index_patch, cpu_patch)
 
     def _advance_stream(
         self,
         index_dataset: int,
         index_augmentation: int,
-        accumulator: Accumulator,
-        slabs: list[tuple[slice, torch.Tensor]],
+        index_patch: int | None,
         number_of_channels_per_model: list[int] | None,
         dataset: DatasetIter,
     ) -> None:
-        """Push the released slabs through the aligner and the finalize chain; on any error, abort
-        the sink and every slab stage before re-raising."""
-        copy_finished = accumulator.is_full()
-        if copy_finished:
-            slabs = slabs + cast(StreamingAccumulator, accumulator).finalize()
+        """Push the slabs ``index_patch`` releases, or every one left when None (the copy is whole), through the
+        aligner and the finalize chain, one at a time; on any error, abort the sink and every slab stage before
+        re-raising."""
+        accumulator = cast(StreamingAccumulator, self.output_layer_accumulator[index_dataset][index_augmentation])
         try:
             axis = cast(_StreamPlan, self._stream_plans[index_dataset]).axis
             aligner = self._aligners.setdefault(index_dataset, SlabAligner(self.nb_data_augmentation, axis=axis))
-            joint = aligner.push(index_augmentation, slabs, copy_finished)
-            self._consume_slabs(index_dataset, joint, number_of_channels_per_model, dataset)
+
+            def joint() -> Iterator[tuple[slice, dict[int, torch.Tensor]]]:
+                for slab in accumulator.release(index_patch):
+                    yield from aligner.push(index_augmentation, [slab])
+                    del slab  # before the next one is cut
+
+            self._consume_slabs(index_dataset, joint(), number_of_channels_per_model, dataset)
+            if index_patch is None:
+                accumulator.finalize()
+                aligner.push(index_augmentation, [], finished=True)
             finished = aligner.complete
             if finished:
                 self._finish_stream(index_dataset)
@@ -1113,31 +1123,48 @@ class OutputDataset(Dataset, NeedDevice):
     def _consume_slabs(
         self,
         index: int,
-        slabs: list[tuple[slice, dict[int, torch.Tensor]]],
+        slabs: Iterator[tuple[slice, dict[int, torch.Tensor]]],
         number_of_channels_per_model: list[int] | None,
         dataset: DatasetIter,
     ) -> None:
-        """Run each jointly finalized slab through the plan: prefix per slab, then sink, region
-        stream, or buffer. The first slab fixes the case's state (see ``_init_stream_state``)."""
-        plan = cast(_StreamPlan, self._stream_plans[index])
+        """Run each jointly finalized slab through the plan's prefix, and hand on what it leaves in blocks of a slab's
+        bytes at most: an Argmax leaves one channel of many, and the store takes its chunks from the first block."""
+        held: list[tuple[slice, torch.Tensor]] = []
         for region, copies in slabs:
+            plan = cast(_StreamPlan, self._stream_plans[index])
             block, attribute, stacked = self._finalize_slab(
                 index, copies, number_of_channels_per_model, plan, dataset, region
             )
-            if index not in self._post_prefix_attributes:
-                plan = self._init_stream_state(index, replace(plan, stacked=stacked), block, attribute)
-            state = self._region_states.get(index)
-            if state is not None:
-                for target, emitted in cast(SlabRegionStream, state.stream).push(region, block):
-                    self._write_stream_block(index, target, emitted, cast(Attribute, state.attribute))
-            elif plan.to_sink:
-                target = _slab(region, self.output_layer_accumulator[index][0].shape, plan.axis)
-                self._write_stream_block(index, target, block, attribute)
-            else:
-                buffer = self._stream_buffers[index]
-                spatial = self.output_layer_accumulator[index][0].shape
-                lead = (slice(None),) * (block.dim() - len(spatial))
-                buffer[(*lead, *_slab(region, spatial, plan.axis))] = block.to(buffer.device)
+            held.append((region, block))
+            full = (len(held) + 1) * block.nbytes > 2 * SLAB_VALUES
+            del copies, block  # before the next slab is cut
+            if full:
+                self._land_slabs(index, held, attribute, stacked)
+        if held:
+            self._land_slabs(index, held, attribute, stacked)
+
+    def _land_slabs(
+        self, index: int, held: list[tuple[slice, torch.Tensor]], attribute: Attribute, stacked: bool
+    ) -> None:
+        """Hand the prefix's blocks on as one, to the region stream, the sink or the buffer, and empty ``held``. The
+        first fixes the case's state (see ``_init_stream_state``)."""
+        plan = cast(_StreamPlan, self._stream_plans[index])
+        spatial = self.output_layer_accumulator[index][0].shape
+        region = slice(held[0][0].start, held[-1][0].stop)
+        lead = held[0][1].dim() - len(spatial)
+        block = held[0][1] if len(held) == 1 else torch.cat([block for _, block in held], dim=lead + plan.axis)
+        held.clear()
+        if index not in self._post_prefix_attributes:
+            plan = self._init_stream_state(index, replace(plan, stacked=stacked), block, attribute)
+        state = self._region_states.get(index)
+        if state is not None:
+            for target, emitted in cast(SlabRegionStream, state.stream).push(region, block):
+                self._write_stream_block(index, target, emitted, cast(Attribute, state.attribute))
+        elif plan.to_sink:
+            self._write_stream_block(index, _slab(region, spatial, plan.axis), block, attribute)
+        else:
+            buffer = self._stream_buffers[index]
+            buffer[(*(slice(None),) * lead, *_slab(region, spatial, plan.axis))] = block.to(buffer.device)
 
     def _init_stream_state(
         self, index: int, plan: _StreamPlan, block: torch.Tensor, attribute: Attribute
@@ -1809,6 +1836,27 @@ class OutputDataset(Dataset, NeedDevice):
         self._host_only = self._host_only or changed
         return changed
 
+    def _accumulation_bytes(self, layer: torch.Tensor, accumulator: Accumulator) -> float:
+        """What blending a case's patches takes on their device, a forward aside."""
+        voxels = int(np.prod(accumulator.footprint_shape))
+        # result [C, volume] + weight_sum [volume] at the patch dtype, for EVERY augmentation: all of
+        # a case's accumulators are resident simultaneously.
+        needed = (layer.shape[0] + 1) * voxels * layer.element_size() * max(1, self.nb_data_augmentation)
+        # The channel reduction's working volume is budgeted separately by ``_reduction_device``.
+        if not isinstance(accumulator, StreamingAccumulator):
+            return needed
+        # Beside the window: the weighted patch, the slab in hand, three of its size while the finalize chain turns
+        # it, and up to ``_AsyncWriter._CAPACITY`` emitted ones awaiting their copy. Two windows bound the slabs of a
+        # window of few rows.
+        needed += layer.numel() * layer.element_size()
+        rows = accumulator.footprint_shape[accumulator.sweep_axis]
+        windows = min(2.0, (4 + _AsyncWriter._CAPACITY) * accumulator.slab_rows(layer.shape[0]) / rows)
+        if self.nb_data_augmentation > 1:
+            # Slab-aligned TTA holds pending slabs per copy and reduces through a float32
+            # accumulate: one window per copy plus one more for the reduction's transients.
+            windows = self.nb_data_augmentation + 4
+        return needed + windows * layer.shape[0] * voxels * layer.element_size()
+
     def _accumulate_device(self, layer: torch.Tensor, accumulator: Accumulator) -> torch.device:
         """Device on which to blend a case's patches: the GPU when the accumulator fits alongside the
         memory a forward needs, decided once per case at the first patch; else the CPU."""
@@ -1819,24 +1867,7 @@ class OutputDataset(Dataset, NeedDevice):
             # A forward's transient footprint above the resident set, from the batch that just ran;
             # ``max_memory_allocated`` is a high-water mark, so the gate errs toward the CPU.
             transient = torch.cuda.max_memory_allocated(device) - torch.cuda.memory_allocated(device)
-        except Exception:  # nosec B110 - any CUDA query failure keeps the blend on CPU
-            return torch.device("cpu")
-        voxels = int(np.prod(accumulator.footprint_shape))
-        # result [C, volume] + weight_sum [volume] at the patch dtype, for EVERY augmentation: all of
-        # a case's accumulators are resident simultaneously.
-        accumulator_bytes = (layer.shape[0] + 1) * voxels * layer.element_size() * max(1, self.nb_data_augmentation)
-        # The channel reduction's working volume is budgeted separately by ``_reduction_device``.
-        needed = accumulator_bytes + transient
-        if isinstance(accumulator, StreamingAccumulator):
-            # Transients on top of the resident window: the advance clone, the emission slab and its
-            # weight clamp, and up to ``_AsyncWriter._CAPACITY`` emitted blocks awaiting their copy.
-            # Two window footprints bound the sum.
-            needed += 2 * layer.shape[0] * voxels * layer.element_size()
-            if self.nb_data_augmentation > 1:
-                # Slab-aligned TTA holds pending slabs per copy and reduces through a float32
-                # accumulate: one window per copy plus one more for the reduction's transients.
-                needed += (self.nb_data_augmentation + 2) * layer.shape[0] * voxels * layer.element_size()
-        try:
+            needed = self._accumulation_bytes(layer, accumulator) + transient
             free = _free_vram(device, needed / self._ACCUMULATE_MARGIN)
         except Exception:  # nosec B110 - any CUDA query failure keeps the blend on CPU
             return torch.device("cpu")

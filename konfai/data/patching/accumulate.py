@@ -30,6 +30,10 @@ from konfai.data.patching.blend import Fold, GaussianFloat16, PathCombine, outer
 from konfai.utils.errors import PatchError
 from konfai.utils.utils import Placement
 
+# Values a released slab holds: 128 MiB in half precision. A quarter of it made the finalize chain, run once a slab,
+# four times as long on 122 channels.
+SLAB_VALUES = 1 << 26
+
 
 class Accumulator:
     """Accumulate patch predictions and reassemble them into a full tensor."""
@@ -375,7 +379,7 @@ class StreamingAccumulator(Accumulator):
     Patches must arrive with non-decreasing starts along the sweep axis (the order
     ``get_patch_slices_from_shape`` emits): a patch starting at ``z`` finalizes every row before
     ``z``. ``add_layer`` returns those slabs (``assemble()``'s values, slab by slab) and
-    ``finalize()`` flushes the tail.
+    ``finalize()`` flushes the tail. ``release`` hands them out one at a time, ahead of either.
     """
 
     def __init__(
@@ -403,6 +407,19 @@ class StreamingAccumulator(Accumulator):
             )
         self._flushed = 0
 
+    def slab_rows(self, channels: int) -> int:
+        """The rows of a released slab, of ``SLAB_VALUES`` values at most, one row at least."""
+        plane = math.prod(self.footprint_shape) // self._window
+        return min(self._window, max(1, SLAB_VALUES // (channels * plane)))
+
+    def release(self, index: int | None = None) -> Iterator[tuple[slice, torch.Tensor]]:
+        """The slabs patch ``index`` finalizes, or every one left when None, each cut as it is asked for: a caller
+        that drops one before the next holds one beside the window. To exhaust before the patch is added."""
+        if index is None:
+            yield from self._advance_to(self.shape[self.sweep_axis])
+        elif not self._done[index]:
+            yield from self._advance_to(self.patch_slices[index][self.sweep_axis].start)
+
     def add_layer(self, index: int, layer: torch.Tensor) -> list[tuple[slice, torch.Tensor]]:
         if self._done[index]:
             return []
@@ -415,7 +432,7 @@ class StreamingAccumulator(Accumulator):
                 f"{self._flushed}: patches must arrive in non-decreasing first-spatial-axis order.",
                 "Add patches in the order get_patch_slices_from_shape generates them (no shuffling).",
             )
-        slabs = self._advance_to(patch_slice[self.sweep_axis].start)
+        slabs = list(self.release(index))
         if self._result is None:
             self._allocate(layer, self._sweep_shape(self._window))
         self._blend(layer, patch_slice, row_offset=self._flushed)
@@ -425,7 +442,7 @@ class StreamingAccumulator(Accumulator):
 
     def finalize(self) -> list[tuple[slice, torch.Tensor]]:
         """Flush the remaining window and reset for reuse; call once ``is_full()``."""
-        slabs = self._advance_to(self.shape[self.sweep_axis])
+        slabs = list(self.release())
         self._reset()
         self._flushed = 0
         return slabs
@@ -441,11 +458,11 @@ class StreamingAccumulator(Accumulator):
             "Consume the slabs returned by add_layer() and finalize() instead.",
         )
 
-    def _advance_to(self, z: int) -> list[tuple[slice, torch.Tensor]]:
-        """Finalize the window up to ``z`` (absolute) and shift the window origin there."""
+    def _advance_to(self, z: int) -> Iterator[tuple[slice, torch.Tensor]]:
+        """Finalize the window up to ``z`` (absolute), slab by slab, and shift the window origin there."""
         z = min(z, self.shape[self.sweep_axis])
         if self._result is None or z <= self._flushed:
-            return []
+            return
         n = self._n
         length = z - self._flushed
         if length > self._window:
@@ -453,22 +470,25 @@ class StreamingAccumulator(Accumulator):
                 f"StreamingAccumulator asked to finalize {length} rows at once with a {self._window}-row window.",
                 "Patch starts may advance by at most one patch extent per step (checked at construction).",
             )
-        # Cloned: the window slides over these rows right after, so the slab handed out must not be a view.
-        slab = self._finished(self._result[self._along_sweep(slice(0, length), n)]).clone()
-        keep = self._window - length
-        # .clone(): source and destination views overlap when length < window.
-        self._result[self._along_sweep(slice(0, keep), n)] = self._result[
-            self._along_sweep(slice(length, self._window), n)
-        ].clone()
-        self._result[self._along_sweep(slice(keep, self._window), n)] = 0
-        if self._float16_sums:
-            sums = cast(torch.Tensor, self._window_sums)
-            slab = torch.div(slab, sums[self._along_sweep(slice(0, length), 0)])
-            sums[self._along_sweep(slice(0, keep), 0)] = sums[self._along_sweep(slice(length, self._window), 0)].clone()
-            sums[self._along_sweep(slice(keep, self._window), 0)] = 0
-        region = slice(self._flushed, z)
+        step = self.slab_rows(self._result.shape[0])
+        for start in range(0, length, step):
+            rows = slice(start, min(start + step, length))
+            # Cloned: the window slides over these rows right after, so the slab handed out must not be a view.
+            slab = self._finished(self._result[self._along_sweep(rows, n)]).clone()
+            if self._window_sums is not None:
+                slab.div_(self._window_sums[self._along_sweep(rows, 0)])
+            yield slice(self._flushed + rows.start, self._flushed + rows.stop), slab
+            del slab  # before the next one is cut
+        for buffer, lead in ((self._result, n), (self._window_sums, 0)):
+            if buffer is None:
+                continue
+            # ``length`` rows at a time: a block never lands on rows still to move.
+            for start in range(0, self._window - length, length):
+                rows = slice(start, min(start + length, self._window - length))
+                source = slice(rows.start + length, rows.stop + length)
+                buffer[self._along_sweep(rows, lead)] = buffer[self._along_sweep(source, lead)]
+            buffer[self._along_sweep(slice(self._window - length, self._window), lead)] = 0
         self._flushed = z
-        return [(region, slab)]
 
 
 class SlabRegionStream:

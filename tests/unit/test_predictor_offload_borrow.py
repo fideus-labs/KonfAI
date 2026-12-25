@@ -45,7 +45,9 @@ def test_offload_storage_reuse_cannot_change_accumulated_voxels(device, combine_
         expected_patch = torch.arange(source.numel(), dtype=torch.float16).reshape(source.shape) + index
         reference.add_layer(index, expected_patch)
         source.copy_(expected_patch)
-        slabs.extend(owner._blend_patch(0, index, source, actual))
+        if streaming:
+            slabs.extend(actual.release(index))
+        owner._blend_patch(0, index, source, actual)
         source.fill_(float("nan"))
         if device == "cuda":
             assert owner._pin_buffer is not None and owner._pin_buffer.is_pinned()
