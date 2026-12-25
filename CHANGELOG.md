@@ -483,6 +483,11 @@ error of torch
 on an error of torch at the first batch
 - **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own
 stages add
+- **transform**: behind a `Save`, a statistic is of the volume the stage reads. A masked or `nonzero` one was measured on
+the file of the case when the case was read by regions, and what a stage before the `Save` left was taken from that
+file's header when the cache keeps none (`.nii`)
+- **predictor**: a case read by regions through two `Save` is written: the second cache lost what an invertible stage
+before the first had recorded, and the prediction stopped on it
 - **transform**: a copy resumes past the `Save` it already wrote, and a `Save` after an existing one is planned at that
 one's grid
 - **transform**: a chain no region of which fits the memory budget takes the whole-volume route or is refused as the

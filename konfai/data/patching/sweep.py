@@ -124,7 +124,8 @@ class _PendingSweep:
     ``destination``. ``entry``/``source_entry`` are the destination and source entry names (the
     copy's own behind an :class:`Expand`); ``copy_stage_start`` is where the per-copy part of the
     segment begins (``len(stages)`` when it is entirely shared); ``stage_plans`` are the probe-time
-    plans, kept for the shared-pass classification only."""
+    plans, kept for the shared-pass classification only; ``swept`` is the Save whose cache the segment reads, where
+    that one was pending too."""
 
     destination: Dataset
     group: str
@@ -139,6 +140,7 @@ class _PendingSweep:
     base_attributes: Attribute = field(repr=False)
     copy_stage_start: int = 0
     stage_plans: tuple[_ReadStagePlan, ...] = ()
+    swept: Save | None = None
 
     @property
     def tail_stages(self) -> tuple[Stage, ...]:

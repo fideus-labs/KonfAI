@@ -179,15 +179,14 @@ class CaseMaterializer:
             return
         tail, entry = manager._expand_tail(a), manager.copy_entry(a)
         # The copy resumes past its last cache on disk, as the case does; the shared prefix only when it has none.
-        resumed = manager._last_written(tail, entry)
+        header = manager.header_of_copy(a, manager.cache_attributes_bak[0])
+        resumed = manager._last_written(tail, entry, header)
         if resumed is None:
             manager.load(manager._expand_pre, [], load_augmentations=False)
             start, tensor = 0, manager.data[0].clone()
             attribute = manager.header_of_copy(a, manager.cache_attributes[0])
         else:
-            start, tensor, header = resumed
-            attribute = manager.header_of_copy(a, manager.cache_attributes_bak[0])
-            attribute.update(header)
+            start, tensor, attribute = resumed
         manager._apply_chain(tensor, tail[start:], attribute, entry)
 
     def materialize_copies(
@@ -369,8 +368,7 @@ class CaseMaterializer:
                 # the run resumes from the cache: the stages after it fold its extent and header, as the sweep
                 shape, cached = destination.get_infos(group, entry)
                 spatial = [int(extent) for extent in shape[1:]]
-                for key, value in manager.cached_header(stage, cached).items():
-                    attributes[key] = value
+                attributes = manager.behind_cache(stage, cached, attributes)
         return targets
 
     def sub_cap_sweep(self) -> bool:

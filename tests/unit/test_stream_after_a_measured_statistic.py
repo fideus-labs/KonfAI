@@ -903,20 +903,64 @@ def test_a_patch_statistic_nothing_leaves_is_each_patchs_own_on_both_routes(tmp_
     assert _same(streamed, [case.get_data(index, 0, [patch_stage], True, False) for index in range(len(streamed))])
 
 
-def test_a_bound_a_cache_does_not_keep_takes_the_whole_volume(tmp_path):
-    # A .nii keeps no attribute: behind such a cache nothing holds the Clip's bounds, and a region measuring its own
-    # would scale each patch apart.
+@pytest.mark.parametrize("streamed_writes", ["1", "0"])
+@pytest.mark.parametrize(
+    ("stages", "expected", "streams"),
+    [
+        # A .nii keeps no attribute: nothing holds the Clip's bounds behind such a cache, the source's header least of all.
+        pytest.param(
+            lambda save: [Clip(-50, 50, True, True), save("a", "nii"), Normalize()],
+            lambda v, _mask: _scaled(v.clip(-50, 50), -50, 50),
+            False,
+            id="a-cache-without-attributes",
+        ),
+        pytest.param(
+            lambda save: [Clip(-50, 50, True, True), save("a", "mha"), Clip(-20, 20), save("b", "mha"), Normalize()],
+            lambda v, _mask: _scaled(v.clip(-20, 20), -50, 50),
+            True,
+            id="two-caches",
+        ),
+        pytest.param(
+            lambda save: [Clip(-50, 50), save("a", "mha"), Standardize(mask="MASK")],
+            lambda v, mask: (v.clip(-50, 50) - v.clip(-50, 50)[mask].mean()) / v.clip(-50, 50)[mask].std(ddof=1),
+            False,
+            id="a-mask",
+        ),
+    ],
+)
+def test_behind_a_cache_a_statistic_is_of_the_volume_it_holds(
+    tmp_path, monkeypatch, stages, expected, streams, streamed_writes
+):
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", streamed_writes)
+    volume = np.random.default_rng(3).normal(20.0, 60.0, size=(1, 12, 16, 16)).astype(np.float32)
+    mask = np.zeros_like(volume, dtype=np.uint8)
+    mask[:, 2:9, 3:12, 4:13] = 1
+    header = geometry()
+    header["Mean"], header["Std"], header["Min"], header["Max"] = [500.0], [7.0], -3000.0, 9000.0
+    source = Dataset(tmp_path / "src", "mha")
+    source.write("CT", CASE_NAME, volume, header)
+    source.write("MASK", CASE_NAME, mask, geometry())
+    for resumed in (False, True):
+        chain = stages(lambda name, extension: Save(f"{tmp_path / name}:{extension}"))
+        for stage in chain:
+            stage.set_datasets([source])
+        case = manager(source, chain, patch=DatasetPatch([4, 16, 16]))
+        ready = case._stream_ready(0, False)
+        assert ready == (streams and (resumed or streamed_writes == "1"))
+        if not ready:
+            case.load(chain, [], load_augmentations=False)
+        read = torch.cat(_patches(case, 0, False), 1).numpy()
+        np.testing.assert_allclose(read, expected(volume.astype(np.float64), mask > 0), rtol=0, atol=2e-5)
+
+
+def test_a_second_cache_keeps_what_the_stages_before_the_first_recorded(tmp_path):
+    """The header of the second one was the plan's, without what the first stages record as they run: a prediction
+    streamed through both could not undo its TensorCast."""
     ct_store(tmp_path)
-
-    def case() -> DatasetManager:
-        chain = [Clip(-400, 400, True, True), Save(f"{tmp_path / 'cache'}:nii"), Normalize()]
-        return manager(Dataset(tmp_path / "src", "omezarr"), chain, patch=DatasetPatch([4, 16, 16]))
-
-    written = case()
-    written.load(written.transforms, [], load_augmentations=False)
-    resumed = case()
-    assert not resumed.can_stream_patch(0, apply_augmentations=False)
-    assert "['Max', 'Min']" in (resumed.stream_refusal(0, False) or "")
+    a, b = (Save(f"{tmp_path / name}:mha") for name in "ab")
+    case = manager(Dataset(tmp_path / "src", "omezarr"), [TensorCast("float64"), a, Clip(-50, 50), b])
+    assert case._stream_ready(0, False)
+    assert case.cache_attributes[0]["dtype"] == "float32"
 
 
 @pytest.mark.parametrize(

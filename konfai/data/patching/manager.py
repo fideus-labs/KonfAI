@@ -24,6 +24,7 @@ import itertools
 import queue
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import replace
 from itertools import pairwise
 from typing import Any, cast
 
@@ -471,33 +472,59 @@ class DatasetManager:
             self._invalidate_stream_plans()
         self.loaded = True
 
-    def _last_written(self, stages: Sequence[Stage], entry: str) -> tuple[int, torch.Tensor, Attribute] | None:
-        """Where a whole-volume pass over ``stages`` resumes: past the last ``Save`` whose ``entry`` exists, with
-        that cache and its header, unless the run rewrites; ``None`` when it starts from the source."""
+    def _last_written(
+        self, stages: Sequence[Stage], entry: str, scope: Attribute
+    ) -> tuple[int, torch.Tensor, Attribute] | None:
+        """Where a whole-volume pass over ``stages`` resumes: past the last ``Save`` whose ``entry`` exists and holds
+        what the stages after it take, with that cache and the case's ``scope`` behind it, unless the run rewrites;
+        ``None`` when it starts from the source."""
         for i in reversed(range(len(stages))):
             stage = stages[i]
             if isinstance(stage, Save):
                 dataset, group_dest = save_destination(stage, self.dataset, self.group_dest)
                 if not self._rewrite_saves and dataset.is_dataset_exist(group_dest, entry):
-                    data, attrib = dataset.read_data(group_dest, entry)
-                    return i + 1, self._on_chain_device(torch.from_numpy(data)), self.cached_header(stage, attrib)
+                    behind = self.behind_cache(stage, dataset.get_infos(group_dest, entry)[1], scope)
+                    if self._lost(stages[i + 1 :], behind) is None:
+                        data, _header = dataset.read_data(group_dest, entry)
+                        return i + 1, self._on_chain_device(torch.from_numpy(data)), behind
         return None
 
-    def cached_header(self, save: Save, header: Attribute) -> Attribute:
-        """The ``header`` of the cache ``save`` wrote, less the boxes of the crops after it: the run finds its own."""
-        before = itertools.takewhile(lambda stage: stage is not save, self.transforms)
-        return _as_stored(header, sum(isinstance(stage, Crop) for stage in before))
+    def behind_cache(self, save: Save, header: Attribute, scope: Attribute) -> Attribute:
+        """The case's ``scope`` for the stages reading the cache ``save`` wrote: that cache's ``header`` over it, less
+        the boxes of the crops after it, which the run finds. A statistic the stages before the save leave is the
+        header's alone: under its name, the file of the case holds another run's."""
+        before = list(itertools.takewhile(lambda stage: stage is not save, self.transforms))
+        left = [key for s in before if isinstance(s, Transform) for key in s.patch_locality(Attribute(scope)).leaves]
+        behind = Attribute(
+            {k: v for k, v in dict.items(scope) if not any(Attribute._is_stack_member(k, key) for key in left)}
+        )
+        behind.update(_as_stored(header, sum(isinstance(stage, Crop) for stage in before)))
+        return behind
+
+    @staticmethod
+    def _lost(stages: Iterable[Stage], scope: Attribute) -> str | None:
+        """The refusal of the first of ``stages`` that takes a statistic neither ``scope`` nor a stage before it
+        holds: a cache of a format that keeps no attribute lost it."""
+        left: frozenset[str] = frozenset()
+        for index, stage in enumerate(stages):
+            locality = stage.patch_locality(Attribute(scope))
+            if lost := sorted(key for key in locality.takes - left if key not in scope):
+                return (
+                    f"stage {index} '{_stage_name(stage)}' takes {lost} from a stage before it, and the cache it is"
+                    " read from keeps none."
+                )
+            left |= locality.leaves
+        return None
 
     def _on_chain_device(self, tensor: torch.Tensor) -> torch.Tensor:
         return tensor if self._chain_device is None else tensor.to(self._chain_device)
 
     def _load_whole(self, pre_transform: list[Transform]) -> torch.Tensor:
-        resumed = self._last_written(pre_transform, self.name)
+        resumed = self._last_written(pre_transform, self.name, self.cache_attributes[0])
         if resumed is None:
             i, tensor = 0, self._on_chain_device(torch.from_numpy(self.dataset.read_data(self.group_src, self.name)[0]))
         else:
-            i, tensor, attrib = resumed
-            self.cache_attributes[0].update(attrib)
+            i, tensor, self.cache_attributes[0] = resumed
 
         if len(pre_transform):
             tensor = self._apply_chain(tensor, pre_transform[i:], self.cache_attributes[0], self.name, record=True)
@@ -910,6 +937,9 @@ class DatasetManager:
             the chain reached before the stage that stopped it."""
             return False, (), evolved, reason
 
+        # Behind a cache still to write, its header is not known: asked once it is.
+        if seed_statistics and (lost := self._lost(stages, cache_attribute)):
+            return refuse(lost)
         waiting: list[str] = []
         for stage_index, stage in enumerate(stages):
             loc = stage.patch_locality(Attribute(evolved))
@@ -922,16 +952,17 @@ class DatasetManager:
                 # OUTPUT, which a patch read has no notion of. A stage that is whole-volume only
                 # because something was left undeclared says so itself (PatchLocality.reason).
                 return refuse(f"{label} declares {loc.kind.name}: {loc.reason or 'it needs the whole volume'}.")
-            left = frozenset[str]().union(*(earlier.leaves for earlier in localities[:-1]))
-            if lost := sorted(key for key in loc.takes - left if key not in evolved):
-                return refuse(f"{label} takes {lost} from a stage before it, and the cache it is read from keeps none.")
             if loc.kind is LocalityKind.GLOBAL_STAT or loc.stat_keys:
                 # A region stage may want a statistic of its input too (a B-spline clipped to its range).
                 # The seed is the STORED volume's statistic; otherwise ([Clip(-200, 400), Standardize()])
                 # every patch would be standardized by the pre-Clip statistic: fall back to the whole volume.
                 identity = (a, _stage_identity(stage))
                 measured = self._measured_statistics.get(identity)
-                store_seeds = stat_seed_valid(localities[:-1], loc.stat_keys)
+                # A stage with no key of its own scans the case as stored (a masked bound), not the cache it reads.
+                store_seeds = stat_seed_valid(localities[:-1], loc.stat_keys) and (
+                    bool(loc.stat_keys)
+                    or (source_dataset, source_group, source_entry) == (self.dataset, self.group_src, self.name)
+                )
                 if not store_seeds:
                     # The stored volume's statistic describes the wrong tensor, but a whole-volume
                     # pass over this case may already have measured the right one on this stage's own
@@ -1148,6 +1179,7 @@ class DatasetManager:
         entry = self.name
         splice_at: int | None = None
         past_expand = False
+        swept: Save | None = None  # the Save whose cache, still to write, the current segment reads
 
         walked: list[Stage] = (
             list(self.transforms) if self._expand is None else [*self._expand_pre, self._expand, *self._expand_tail(a)]
@@ -1167,11 +1199,11 @@ class DatasetManager:
                     source_shape, boundary_attributes = dataset.get_infos(group, entry)
                     source_shape = list(source_shape)
                     # Streaming from a Save cache: the stored volume is the cache, so the stages after
-                    # the boundary read its geometry: stacked over the source keys exactly as the
-                    # whole-volume cache-hit merges the cached header.
-                    stream_cache_attribute = self.header_of_copy(a, self.cache_attributes_bak[0])
-                    for attribute_key, attribute_value in self.cached_header(transform, boundary_attributes).items():
-                        stream_cache_attribute[attribute_key] = attribute_value
+                    # the boundary read its geometry and what its stages recorded, as a whole-volume resume does.
+                    stream_cache_attribute = self.behind_cache(
+                        transform, boundary_attributes, self.header_of_copy(a, self.cache_attributes_bak[0])
+                    )
+                    swept = None
                     pending.clear()
                     trailing_transforms = []
                     # A satisfied per-copy cache already holds the draw: the new segment is entirely
@@ -1190,10 +1222,12 @@ class DatasetManager:
                     source_entry,
                     source_shape,
                     stream_cache_attribute,
+                    swept,
                     seed_statistics=not pending,
                 )
                 if planned is not None and planned_attribute is not None:
                     stream_cache_attribute = planned_attribute
+                    swept = transform
                     source_dataset, source_group, source_entry = dataset, group, entry
                     source_shape = [source_shape[0], *planned.out_spatial]
                     pending.append(planned)
@@ -1264,6 +1298,7 @@ class DatasetManager:
         source_entry: str,
         source_shape: list[int],
         base_attributes: Attribute,
+        swept: Save | None,
         seed_statistics: bool,
     ) -> tuple[_PendingSweep | None, Attribute | None, str | None]:
         """Plan the materialization of one unsatisfied :class:`Save`, or refuse with the reason and
@@ -1317,6 +1352,7 @@ class DatasetManager:
             planning,
             min(copy_stage_start, len(segment)),
             stage_plans,
+            swept,
         )
         return sweep, evolved, None
 
@@ -1536,6 +1572,9 @@ class DatasetManager:
             return True
         if not self._rewrite_saves and sweep.destination.is_dataset_exist(sweep.group, sweep.entry):
             return True
+        if sweep.swept is not None:  # written since the plan: its header holds what its stages recorded as they ran
+            _shape, header = sweep.source_dataset.get_infos(sweep.source_group, sweep.source_entry)
+            sweep = replace(sweep, base_attributes=self.behind_cache(sweep.swept, header, sweep.base_attributes))
         source, evolved, refusal = self._replan_sweep(sweep)
         if source is None:
             # The plan probe said yes and the re-plan against the materialized source says no: that
