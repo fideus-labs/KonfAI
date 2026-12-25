@@ -490,6 +490,8 @@ the model itself does not have
 discriminator went backward through weights the discriminator had just moved
 - **network**: under autocast, a network whose criteria all `start` later waits for them; the first step stopped on an
 error of torch
+- **network**: a training loss declared on a network without weights, a `MIND` inside a model, is refused with where to
+declare it: that network has no step to take
 - **network**: a model that trains refuses a `ModelPatch` blended by `GaussianFloat16`, whose gradient overflows; it stopped
 on an error of torch at the first batch
 - **transform**: the memory plan counts every copy of an `Expand`, not the first two, and the channels a copy's own

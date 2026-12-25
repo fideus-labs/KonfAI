@@ -1171,6 +1171,12 @@ class Network(ModuleArgsDict, ABC):
                     f"Declare one under '{root}.Model.{self.get_name()}.outputs_criterions.<output>"
                     ".targets_criterions.<target>.criterions_loader.<Criterion>' with 'is_loss: true'.",
                 )
+            for network in losses:
+                if next(network.graph_parameters(), None) is None:
+                    raise ConfigError(
+                        f"'{network.get_name()}' has a training loss and no weight to train.",
+                        "Declare the criterion on the network it trains, naming the output by its path in the model.",
+                    )
             # A network steps on its own losses with its own optimizer (_backward).
             if all(network.optimizer is None for network in losses):
                 raise ConfigError(

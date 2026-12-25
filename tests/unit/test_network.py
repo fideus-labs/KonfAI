@@ -1482,6 +1482,10 @@ def test_a_network_without_weights_trains_no_optimizer_in_a_model_that_has_one(w
     _attach_criterion(root, is_loss=True)
     root.bind(False, State.TRAIN, [])
     assert root.optimizer is not None and cast(Network, root["MIND"]).optimizer is None
+    # A loss of MIND's own would train nothing: its network steps on it with an optimizer it has not.
+    _attach_criterion(cast(Network, root["MIND"]), is_loss=True)
+    with pytest.raises(ConfigError, match=r"(?s)'MIND' has a training loss and no weight.*network it trains"):
+        root.bind(False, State.TRAIN, [])
 
 
 # ---- a TRAIN whose networks attach no loss ----
