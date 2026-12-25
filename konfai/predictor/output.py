@@ -1585,11 +1585,12 @@ class OutputDataset(Dataset, NeedDevice):
         context = _slab_context(region, spatial, axis)
         results = []
         for chunk in chunks:
+            scope = Attribute(attribute)  # the chunk's own: what a stage leaves reaches the next one
             for transform in self.before_reduction_transforms:
-                if transform.patch_locality(Attribute(attribute)).kind is LocalityKind.SLAB:
-                    chunk = transform.stream_slab(self.names[index], chunk, region, spatial, Attribute(attribute))
+                if transform.patch_locality(Attribute(scope)).kind is LocalityKind.SLAB:
+                    chunk = transform.stream_slab(self.names[index], chunk, region, spatial, scope)
                 else:
-                    chunk = transform.stream_region(self.names[index], chunk, context, Attribute(attribute))
+                    chunk = transform.stream_region(self.names[index], chunk, context, scope)
             results.append(chunk)
         # Chunks no transform touched stack as a view of the slab: torch.stack would copy it once per slab of the case.
         if len(results) == 1:
@@ -1752,11 +1753,11 @@ class OutputDataset(Dataset, NeedDevice):
             )
         reduce_device = self._reduce_device[index]
         results = []
-        for i, layer in enumerate(chunks):
-            attr = base_attr if (i == len(chunks) - 1) else Attribute(base_attr)
+        for layer in chunks:
+            scope = Attribute(base_attr)  # the chunk's own, as on a slab
             layer = layer.to(reduce_device)
             for transform in self.before_reduction_transforms:
-                layer = transform(self.names[index], layer, Attribute(attr))
+                layer = transform(self.names[index], layer, scope)
             # The chunk stays on its current device; ``get_output`` runs the finalize where the volume is.
             results.append(layer)
 

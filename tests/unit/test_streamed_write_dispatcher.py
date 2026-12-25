@@ -38,6 +38,7 @@ from konfai.data.patching.stage import _halo_radii
 from konfai.data.reduction import Mean, Reduction
 from konfai.data.transform import (
     Canonical,
+    Clip,
     Crop,
     Dilate,
     Flip,
@@ -667,6 +668,14 @@ def test_add_layer_streams_a_flip_inverse_through_the_region_stage(tmp_path, mon
     reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
     assert torch.equal(streamed, reference)
     assert torch.equal(streamed, volume)
+
+
+def test_a_statistic_left_before_the_reduction_reaches_the_next_stage_on_both_routes(tmp_path, monkeypatch) -> None:
+    volume = torch.from_numpy(np.random.default_rng(1).uniform(-500, 500, (1, 6, 4, 3)).astype(np.float32))
+    for streamed in (True, False):
+        before = [Clip(-1000, 1000, save_clip_min=True, save_clip_max=True), Normalize(min_value=0, max_value=1)]
+        written = _drive_prediction(tmp_path / str(streamed), [], volume, monkeypatch, streamed=streamed, before=before)
+        np.testing.assert_allclose(written.numpy(), (volume.numpy() + 1000) / 2000, rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("sweep_axis", [0, 2])

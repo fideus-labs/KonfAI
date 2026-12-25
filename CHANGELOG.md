@@ -500,6 +500,8 @@ file's header when the cache keeps none (`.nii`). It is now taken again from the
 `patch_transforms` cannot, and is refused with the formats that keep it
 - **data**: a run that resumes from a `.nii` cache places the volume by that cache's header. Where the source was itself
 written by KonfAI, the output took the source's origin and spacing with the resampled pixels
+- **predictor**: in `before_reduction_transforms`, a `Normalize` after a `Clip` that saves its bounds scales on them;
+they were lost between the two
 - **predictor**: a case read by regions through two `Save` is written: the second cache lost what an invertible stage
 before the first had recorded, and the prediction stopped on it
 - **transform**: a copy resumes past the `Save` it already wrote, and a `Save` after an existing one is planned at that
