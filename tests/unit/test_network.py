@@ -1536,11 +1536,10 @@ def test_a_weight_only_another_rank_has_a_gradient_for_is_averaged_here_too(monk
     waiting, or pair its reduction with the next weight's."""
     both, theirs, neither = (torch.nn.Parameter(torch.zeros(1)) for _ in range(3))
     both.grad = torch.tensor([4.0])
-    sent = [torch.tensor([1, 1, 0]), torch.tensor([1.0]), torch.tensor([3.0])]  # what the other rank adds, in order
+    sent = [torch.tensor([1, 1, 0]), torch.tensor([1.0, 3.0])]  # the other rank adds: what it holds, then its buffer
 
-    def all_reduce(tensor: torch.Tensor, async_op: bool = False) -> SimpleNamespace:
+    def all_reduce(tensor: torch.Tensor) -> None:
         tensor += sent.pop(0)
-        return SimpleNamespace(wait=lambda: None)
 
     monkeypatch.setattr(torch.distributed, "all_reduce", all_reduce)
     monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)

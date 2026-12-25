@@ -1400,16 +1400,17 @@ def _average_gradients(parameters: list[torch.nn.Parameter]) -> None:
     no criterion and a criterion may start later."""
     holding = torch.tensor([parameter.grad is not None for parameter in parameters], device=parameters[0].device).int()
     dist.all_reduce(holding)
-    works = []
+    alike: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
     for parameter, ranks in zip(parameters, holding.tolist(), strict=True):
-        if not ranks:
-            continue
-        if parameter.grad is None:  # this rank's batch gave the weight no gradient, another's did
-            parameter.grad = torch.zeros_like(parameter)
-        parameter.grad /= dist.get_world_size()
-        works.append(dist.all_reduce(parameter.grad, async_op=True))
-    for work in works:
-        work.wait()
+        if ranks:
+            if parameter.grad is None:  # this rank's batch gave the weight no gradient, another's did
+                parameter.grad = torch.zeros_like(parameter)
+            alike.setdefault((parameter.device, parameter.dtype), []).append(parameter.grad)
+    for gradients in alike.values():  # in one exchange: one per weight takes 1.2 to 1.3 times as long on two cards
+        flat = torch.cat([gradient.flatten() for gradient in gradients]).div_(dist.get_world_size())
+        dist.all_reduce(flat)
+        for gradient, mean in zip(gradients, flat.split([gradient.numel() for gradient in gradients]), strict=True):
+            gradient.copy_(mean.view_as(gradient))
 
 
 def place_graph(module: ModuleArgsDict, device: int, _counter: list[int] | None = None):
