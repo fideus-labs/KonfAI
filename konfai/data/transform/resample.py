@@ -1867,7 +1867,7 @@ class Resample(TransformInverse):
         # A map that factorizes is read one axis at a time, without a coordinate per pixel, and it is
         # most maps: any target that keeps its source's direction. The general form is what a rotation
         # or a displacement needs.
-        axes = separable_source_index(target, source, stages, sub_tensor.device, target_slices)
+        axes = self._separable_index(target, source, stages, mode, sub_tensor.device, target_slices)
         if axes is not None:
             order = blend_order(target, source)
             return gather_separable(sub_tensor, axes, region_starts, shape, mode, self.fill_value, order)
@@ -1899,6 +1899,26 @@ class Resample(TransformInverse):
             with coordinate_precision(torch.float64):
                 return self._walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, True)
         return self._walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, as_itk)
+
+    def _separable_index(
+        self,
+        target: Grid,
+        source: Grid,
+        stages: SpatialStages,
+        mode: str,
+        device: torch.device,
+        target_slices: tuple[slice, ...],
+    ) -> list[torch.Tensor] | None:
+        """:func:`~konfai.data.sampling.separable_source_index`; a nearest pick on the zoom grid takes scipy's index
+        instead, ``o * ((n_in - 1) / (n_out - 1))``, whose rounding settles the half-pixel ties (an axis going from an
+        even to an odd extent has one, at its center)."""
+        if self.grid != "zoom" or mode != "nearest" or stages:
+            return separable_source_index(target, source, stages, device, target_slices)
+        return [
+            torch.arange(int(rows.start), int(rows.stop), dtype=torch.float64, device=device)
+            * ((held - 1) / max(wanted - 1, 1))
+            for rows, held, wanted in zip(target_slices, source.size_zyx, target.size_zyx, strict=True)
+        ]
 
     def _walk(
         self,
@@ -2392,7 +2412,7 @@ class Resample(TransformInverse):
         if target.same_as(source):
             return _own_voxels(tensor, target_slices, region_starts)
         shape, mode = list(source.size_zyx), self._mode(tensor, inverse=True)
-        axes = separable_source_index(target, source, (), tensor.device, target_slices)
+        axes = self._separable_index(target, source, (), mode, tensor.device, target_slices)
         if axes is not None:
             order = blend_order(target, source)
             return gather_separable(tensor, axes, region_starts, shape, mode, self.inverse_fill, order)

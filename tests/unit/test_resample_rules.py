@@ -28,6 +28,7 @@ import torch
 from konfai.data import spline
 from konfai.data.geometry import Grid
 from konfai.data.transform import Canonical, LocalityKind, Resample
+from konfai.data.transform.base import RegionContext
 from konfai.data.transform.resample import _RuleGrid
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import TransformError
@@ -175,6 +176,25 @@ def test_zoom_counts_and_samples_as_scipy_and_records_the_zoomed_spacing() -> No
     back = linear.inverse("case", out.clone(), case)
     want_back = ndi.zoom(want, np.divide(data.shape[1:], want.shape), order=1, mode="nearest")
     np.testing.assert_allclose(back[0].numpy(), want_back, rtol=0, atol=1e-3)
+
+
+@pytest.mark.parametrize("spacing", [1.302083333, 0.9765625, 0.75, 3.0])
+def test_labels_back_from_the_zoom_grid_take_scipys_side_of_a_tie(spacing: float) -> None:
+    """An axis that goes back from an even to an odd extent reads its center halfway between two pixels: scipy's own
+    rounding picks the side, whole and by regions, whatever the origin."""
+    ndi = _ndi()
+    for extent in range(41, 260, 2):
+        case = Attribute(geometry([-131.7, 12.3, 7.1], [spacing, 1.0, 1.0], None))
+        stage = Resample(spacing=[1.0, 1.0, 1.0], grid="zoom")
+        shape = stage("case", torch.zeros((1, 2, 3, extent)), case).shape
+        labels = torch.arange(shape[-1]).expand(shape).clone()
+        want = ndi.zoom(labels[0].numpy().astype(np.float64), (1, 1, extent / shape[-1]), order=0, mode="nearest")
+        region = (slice(0, 2), slice(1, 3), slice(extent // 2 - 1, extent // 2 + 2))
+        read = tuple(stage.stream_region_target("case", region, list(shape[1:]), case))
+        context = RegionContext(read, region, tuple(shape[1:]))
+        part = stage.stream_region_inverse("case", labels[(slice(None), *read)], context, Attribute(case))
+        np.testing.assert_array_equal(part[0].numpy(), want[region])
+        np.testing.assert_array_equal(stage.inverse("case", labels, case)[0].numpy(), want)
 
 
 def _lab2im(**settings) -> Resample:
