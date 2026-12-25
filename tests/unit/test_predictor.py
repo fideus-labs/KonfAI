@@ -173,6 +173,25 @@ def test_an_output_stage_leaves_the_input_squeeze_its_record(write_config, monke
     assert squeeze.inverse("case", stage("case", squeezed, attribute), attribute).shape == (1, 1, 5, 6)
 
 
+def test_an_output_stage_measures_the_output_not_the_input_s_header(write_config, monkeypatch) -> None:
+    """A final Normalize mapped the output with the extrema the header of the input file held."""
+    from konfai.data.transform import TransformLoader
+
+    write_config("Predictor:\n  outputs_dataset:\n    L:\n      OutputDataset: {}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    output = OutputDataset(
+        same_as_group="a:b",
+        dataset_filename="./Out:mha",
+        before_reduction_transforms={},
+        after_reduction_transforms={},
+        final_transforms={"Normalize": TransformLoader()},
+    )
+    output.prepare("L")
+    (stage,) = output.final_transforms
+    normalized = stage("case", torch.tensor([[[0.0, 5.0, 10.0]]]), Attribute({"Min_0": "-7", "Max_0": "9000"}))
+    assert normalized.flatten().tolist() == [-1.0, 0.0, 1.0]
+
+
 def _output_dataset(write_config, monkeypatch) -> OutputDataset:
     """An output dataset with its declared blend window built, as ``prepare`` leaves it."""
     write_config("Predictor:\n  outputs_dataset:\n    L:\n      OutputDataset: {}\n")

@@ -216,8 +216,9 @@ and `Standardize` were the only stages of KonfAI that set it.
 `Std`, that another run left in the header of the file, or that an earlier stage of the chain had already applied: a
 second `Normalize` landed outside its range, and `Standardize(mean, std)` left its own numbers for the header's. They
 still take what a stage before them in the chain leaves for them: the bounds a `Clip` saves, or what the same stage
-measured with `lazy`. A volume clipped by one run and normalized by another is now mapped from its own extrema: put the
-`Clip` in the chain that normalizes to keep its bounds.
+measured with `lazy`. In an output's `before_reduction_transforms` and `final_transforms`, they measure the output, not
+the input's range or its header's. A volume clipped by one run and normalized by another is now mapped from its own
+extrema: put the `Clip` in the chain that normalizes to keep its bounds.
 - a `Resample` that changes the spacing or the size of a sagittal, coronal or oblique volume no longer gives
 `sitk.Resample`'s values to the bit. It reads as an axial volume always did: a blend agrees with ITK's to float
 rounding, a nearest pick exactly half-way between two pixels can take the other one, and a float32 infinity stays an

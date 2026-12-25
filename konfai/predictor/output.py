@@ -523,14 +523,18 @@ class OutputDataset(Dataset, NeedDevice):
     def prepare(self, name_layer: str) -> None:
         konfai_args = f"{konfai_root()}.outputs_dataset.{name_layer}.OutputDataset"
 
-        def build(name: str, loaders: dict[str, TransformLoader] | None) -> list[Transform]:
+        def build(
+            name: str, loaders: dict[str, TransformLoader] | None, before: list[Transform] | None = None
+        ) -> list[Transform]:
             transforms = [
                 loader.get_transform(classpath, konfai_args=f"{konfai_args}.{name}")
                 for classpath, loader in (loaders or {}).items()
             ]
             # Nothing inverts an output's stages (`_inverses` reads the input group's), so none may record an inverse
             # the input's own inverse would pop from the case's stack.
-            for transform in transforms:
+            for position, transform in enumerate(transforms):
+                if before is not None:  # a statistic is the output's, none the input or its file left in the scope
+                    transform.preceding = [*before, *transforms[:position]]
                 if isinstance(transform, Crop):
                     raise PredictorError(
                         f"{konfai_args}.{name}: 'Crop' finds its box as an input is planned, and crops no output.",
@@ -541,9 +545,10 @@ class OutputDataset(Dataset, NeedDevice):
                     transform.apply_inverse = False
             return transforms
 
-        self.before_reduction_transforms = build("before_reduction_transforms", self._before_reduction_transforms)
+        self.before_reduction_transforms = build("before_reduction_transforms", self._before_reduction_transforms, [])
+        # Ahead of the input's inverses, which pop the scope: a statistic it holds is taken, no other recorded over it.
         self.after_reduction_transforms = build("after_reduction_transforms", self._after_reduction_transforms)
-        self.final_transforms = build("final_transforms", self._final_transforms)
+        self.final_transforms = build("final_transforms", self._final_transforms, self.after_reduction_transforms)
 
         # The overlap needs an owner whether or not a combine is declared: Trim keeps each patch's
         # central band and never averages.
