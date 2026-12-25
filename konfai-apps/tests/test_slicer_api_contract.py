@@ -86,9 +86,11 @@ def test_slicer_consumed_symbol_is_stable(module_path: str, name: str, kind: str
     )
 
 
-def test_the_repository_module_loads_without_torch_or_simpleitk() -> None:
-    """Slicer imports ``konfai_apps.app_repository`` in its own interpreter to list and resolve apps."""
-    code = "import sys, konfai_apps.app_repository; print(sorted({'torch', 'SimpleITK'} & set(sys.modules)))"
+@pytest.mark.parametrize("module", ["app_repository", "cli"])
+def test_the_modules_that_list_apps_load_without_torch_or_simpleitk(module: str) -> None:
+    """Slicer imports ``konfai_apps.app_repository`` in its own interpreter to list and resolve apps; the command
+    answers ``--help``, ``list`` and ``show`` at once."""
+    code = f"import sys, konfai_apps.{module}; print(sorted({{'torch', 'SimpleITK'}} & set(sys.modules)))"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # nosec B603
     assert result.stdout.strip() == "[]"
 

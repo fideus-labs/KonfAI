@@ -37,7 +37,6 @@ from typing import Any
 from konfai import RemoteServer
 from konfai.utils import _command_imports, _refuse_underscored_options, uri
 from konfai.utils.config import _load_tree
-from konfai.utils.dataset import DENSE_TRANSFORMS_ENV
 from konfai.utils.errors import EXIT_OUT_OF_MEMORY, KonfAIError
 from konfai.utils.utils import env_flag
 
@@ -1296,7 +1295,7 @@ def main_apps() -> None:
 
     output_format, seed = kwargs.pop("output_format", None), kwargs.pop("seed", None)
     if kwargs.pop("dense_transforms", False):
-        os.environ[DENSE_TRANSFORMS_ENV] = "1"
+        os.environ[app_module.DENSE_TRANSFORMS_ENV] = "1"
     references = kwargs["app"] if isinstance(kwargs["app"], list) else [kwargs["app"]]
     download, force_update = kwargs.pop("download", False), kwargs.pop("force_update", False)
 
