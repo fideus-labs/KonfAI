@@ -84,7 +84,7 @@
   text-wrap: balance;
 }
 @media (min-width: 1440px) { .hero h1 { max-width: 26ch; } }
-.hero .lead { margin: 0 auto; max-width: 42rem; font-size: 18px; line-height: 1.55; color: var(--k-ink-2); }
+.hero .lead { margin: 0 auto; max-width: 42rem; font-size: 18px; line-height: 1.55; color: var(--k-ink-2); text-wrap: balance; }
 .hero .ctas { display: flex; gap: 10px; justify-content: center; margin: 30px 0 22px; flex-wrap: wrap; }
 /* ---- the doors into the applications: each opens the tool itself when it can, its page when it cannot ---- */
 .tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; max-width: calc(var(--max) - 48px); margin: 8px auto 0; text-align: left; } /* as wide as the bar above */
@@ -118,11 +118,12 @@
 
 /* ---- footer ---- */
 .foot { margin-top: 64px; border-top: 1px solid var(--line); }
-.foot .term { font: 12.5px/1.6 var(--mono); color: var(--muted); padding: 14px 24px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.foot > div { padding-inline: max(24px, (100% - var(--max)) / 2 + 24px); }
+.foot .term { font: 12.5px/1.6 var(--mono); color: var(--muted); padding-block: 14px; border-bottom: 1px solid var(--line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .foot .term i { width: 9px; height: 9px; border-radius: 50%; background: var(--card-2); display: inline-block; margin-right: 2px; }
 .foot .term i:nth-child(1) { background: var(--k-coral); } .foot .term i:nth-child(2) { background: var(--k-amber); } .foot .term i:nth-child(3) { background: var(--k-sage); }
 .foot .term a { color: #aab2c0; }
-.foot .cols { display: grid; grid-template-columns: 1.3fr repeat(4, 1fr); gap: 24px; padding: 36px 24px 48px; }
+.foot .cols { display: grid; grid-template-columns: 1.3fr repeat(4, 1fr); gap: 24px; padding-block: 36px 48px; }
 .foot .cols h2 { margin: 0 0 12px; font: 500 11px var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
 .foot .cols a { display: block; color: #c9d0db; font-size: 14px; margin: 0 0 10px; }
 .foot .cols a:hover { color: var(--ink); }
@@ -149,9 +150,9 @@
   .hero.home { padding-inline: 16px; padding-bottom: 70px; }
   .hero .lead { font-size: 16px; }
 
-  .foot .cols { grid-template-columns: 1fr 1fr; padding: 28px 16px 40px; }
+  .foot .cols { grid-template-columns: 1fr 1fr; padding-block: 28px 40px; }
   .foot .cols > div:first-child { grid-column: 1 / -1; }
-  .foot .term { padding: 12px 16px; }
+  .foot > div { padding-inline: 16px; }
 }
 /* ---- the touches every page shares: a reading line in the bar, a light that follows the pointer, copy buttons ---- */
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
@@ -265,17 +266,19 @@
 .show figure { margin: 0; min-width: 0; }
 .show figcaption { font-size: 14px; line-height: 1.5; color: var(--muted); }
 .show figcaption b { color: var(--ink); font-weight: 600; }
-.also { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 22px; }
+.show.two { display: grid; gap: 20px; }
+@media (min-width: 1301px) { .show.two { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); } .two .viz { height: 320px; } }
 .show .steps { margin-top: 22px; }
 .ch.full { grid-template-columns: minmax(0, 1fr); }
-.ch.alone { padding-left: 0; } .ch.alone::before { content: none; } /* outside the tale: no thread to sit on */
+.ch.alone { padding: 68px 0 0; } .ch.alone::before { content: none; } /* outside the tale: no thread to sit on */
 .ch.full .tell { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 56px; }
 .ch.full .tell > h2 { grid-row: 2 / 4; margin-bottom: 0; }
 .ch.full .tell > p { grid-column: 2; grid-row: 2; align-self: start; margin-top: 16px; }
 .ch.full .tell > .links { grid-row: 3; margin: 0; }
 .ch.full .show > .viz.ship { height: auto; }
-.show > .viz.yaml { padding: 14px 26px; column-gap: 26px; font-size: clamp(11px, 1vw, 13.5px); line-height: 1.7; }
-.show > .viz.steer { height: 350px; } .show .steer text { font-size: 9px; } @media (max-width: 760px) { .show .steer text { font-size: 11.5px; } }
+.show > .viz.yaml { padding: 14px 20px; column-gap: 16px; font-size: clamp(11px, 0.84vw, 13.5px); line-height: 1.75; }
+.show > .viz.steer { height: auto; aspect-ratio: 600 / 158; } .show .steer text { font-size: 9.5px; }
+@media (max-width: 760px) { .show > .viz.steer { aspect-ratio: 340 / 158; } .show .steer text { font-size: 11.5px; } } /* a phone shows the curve alone: its marks already say what changed */
 .tale .credit { padding-left: 64px; }
 @media (max-width: 1080px) {
   .ch { grid-template-columns: minmax(0, 1fr); padding-block: 56px; }
@@ -290,17 +293,8 @@
   .tale .credit { padding-left: 26px; }
   .show > .viz { height: 260px; }
 }
-@media (max-width: 620px) { .also { grid-template-columns: minmax(0, 1fr); } }
-/* a wide screen: the home takes the width, and the telling and its figures grow with the measure */
-body.landing:not(.inner) { --max: clamp(var(--k-max), 78vw, 1960px); }
-@media (min-width: 1600px) {
-  .ch:not(.full) { grid-template-columns: minmax(0, 27rem) minmax(0, 1fr); column-gap: 72px; }
-  .ch h2 { font-size: 3rem; }
-  .tell p { font-size: 18px; }
-  .show > .viz:is(.yaml, .steer, .ooc) { height: clamp(380px, 21vw, 480px); }
-  .show > .viz.yaml { grid-template-columns: max-content max-content; justify-content: center; font-size: 16px; }
-  .also .viz { height: 290px; }
-}
+/* a wide screen: the home takes a little more width, then stops, and its figures stop with it */
+body.landing:not(.inner) { --max: clamp(var(--k-max), 78vw, 1440px); }
 /* what Scout says of one slice: its two boxes drawn on it, each with the line it wrote, then its verdict */
 .show > .viz.look { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); height: auto; padding: 0; }
 .look > div { position: relative; background: #000; }
@@ -350,16 +344,6 @@ svg.viz { display: block; width: 100%; }
 .steer .lr, .steer .mark path { stroke: var(--k-hue); }
 .steer .mark path { stroke-dasharray: 3 3; }
 .steer .mark circle { fill: var(--k-hue-ink); }
-/* the engine's stages in a column, and in the middle the model you bring */
-.viz.slot { position: relative; display: grid; grid-template-rows: auto 1fr auto; justify-items: center; gap: 18px; padding-block: 16px; }
-.slot::before { content: ""; position: absolute; inset: 16px auto 16px 50%; width: 2px; background: repeating-linear-gradient(var(--k-hue) 0 4px, transparent 4px 10px); opacity: 0.55; }
-.slot div { display: flex; gap: 6px; }
-.slot span, .slot b { position: relative; border: 1px solid var(--line-2); background: var(--k-night); }
-.slot span { padding: 6px 10px; border-radius: var(--k-r-pill); font: 500 11px/1 var(--mono); color: var(--muted); }
-.slot b { display: grid; place-items: center; align-self: stretch; padding: 8px 10px; width: min(100%, 250px); border-color: var(--k-hue); border-radius: 12px; background: color-mix(in srgb, var(--k-hue) 12%, var(--k-night)); }
-.slot small { position: absolute; top: 8px; left: 10px; }
-.slot i { grid-area: 1 / 1; font: 500 14px/1 var(--mono); color: var(--ink); opacity: 0; }
-.slot i:first-of-type { opacity: 1; }
 @media (prefers-reduced-motion: no-preference) {
   .graph rect { animation: node 9s linear calc(var(--i) * 0.55s) infinite; }
   .graph .cap { animation: cap 9s steps(1) calc(var(--i) * 0.55s) infinite; }
@@ -367,8 +351,6 @@ svg.viz { display: block; width: 100%; }
   .steer .plot { animation: drawn 10s linear infinite; }
   .steer .rec { animation: said 10s steps(1) infinite; }
   .steer .r2 { animation-name: said-2; }
-  .slot::before { animation: flow 0.9s linear infinite; }
-  .slot i { animation: slot 10s var(--k-ease) calc(var(--i) * 2s - 10s) infinite; }
 }
 @keyframes node { 0%, 5% { fill: var(--k-hue-ink); } 13% { fill: color-mix(in srgb, var(--k-hue) 24%, transparent); } }
 @keyframes cap { 0% { opacity: 1; } 6.1% { opacity: 0; } } /* one slot of 0.55s in the 9s */
@@ -376,8 +358,6 @@ svg.viz { display: block; width: 100%; }
 @keyframes drawn { 0% { clip-path: inset(0 100% 0 0); } 70%, 100% { clip-path: inset(0); } } /* 156 iterations in 7s */
 @keyframes said { 0% { opacity: 0; } 27% { opacity: 1; } } /* iteration 60 */
 @keyframes said-2 { 0% { opacity: 0; } 54% { opacity: 1; } } /* iteration 120 */
-@keyframes flow { to { background-position-y: 10px; } }
-@keyframes slot { 0% { opacity: 0; transform: translateY(8px); } 3%, 17% { opacity: 1; transform: none; } 20%, 100% { opacity: 0; transform: translateY(-8px); } }
 
 .yaml { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 10px; align-content: center; font: 11px/1.55 var(--mono); color: var(--muted); }
 .yaml span { position: relative; justify-self: start; white-space: pre; } /* as wide as its text: the typing steps across it */
@@ -467,27 +447,43 @@ svg.viz { display: block; width: 100%; }
   .yaml span { word-spacing: -0.4em; } /* a narrower indent, not smaller type */
   .yaml i:not(:empty)::before { content: none; }
 }
-/* ---- IMPACT: the layers of a segmentation network to walk through, then two results to uncover ---- */
-.idea { max-width: 46rem; margin: -6px 0 22px; color: var(--k-ink-2); font-size: 17px; line-height: 1.55; }
-.impact .viz { height: auto; margin: 0; padding: 0; aspect-ratio: 422 / 350; }
-/* the first row: what a layer holds, then what its features are for. Every picture of a card follows one custom property of it */
-.inside { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 14px; }
-.inside .k-card { display: grid; grid-row: span 5; grid-template-rows: subgrid; row-gap: 8px; } /* the two cards share their rows: pictures, readout and text start level */
-@media (max-width: 760px) { .inside { grid-template-columns: minmax(0, 1fr); } }
-.inside .viz { display: grid; gap: 12px; height: auto; margin: 0; padding: 12px; }
-.inside [role="img"] { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
-.inside [role="img"] b { font: 500 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
-.inside .says, .inside .keys { min-height: 2lh; font: 12.5px/1.5 var(--mono); color: var(--k-hue-ink); }
-@media (max-width: 520px) { .inside .says { min-height: 3lh; } } /* the longest readout, so the page below holds still while the layers go by */
+/* ---- IMPACT: one part at a time under its tab, what it says on the left, what the reader handles on the right ---- */
+.facets { padding: 6px 28px 28px; gap: 0; }
+.pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; margin-bottom: 26px; border-bottom: 1px solid var(--line-2); }
+.pick [role="tablist"] { display: flex; gap: 26px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.pick [role="tab"] { position: relative; flex: none; padding: 16px 0; border: 0; background: none; color: var(--muted); font: 500 15px/1 var(--sans); cursor: pointer; transition: color var(--k-dur); }
+.pick [role="tab"]:hover, .pick [aria-selected="true"] { color: var(--ink); }
+.pick [aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; border-bottom: 2px solid var(--k-hue-ink); }
+.pick:has(:is(#t-synthesis, #t-segmentation)[aria-selected="true"]) .case { visibility: hidden; } /* these two have a scan of their own */
+.facet { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 34rem); align-items: center; gap: 24px 64px; animation: k-rise var(--k-dur-2) var(--k-ease); }
+.facet.three { grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); column-gap: 48px; }
+.facet .tell { position: static; max-width: 36rem; }
+.facet .tell h3 { margin: 0 0 14px; font: var(--k-display-weight) clamp(1.4rem, 2vw, 1.75rem)/1.15 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
+.facet .tell p { margin: 0 0 14px; font-size: 16px; }
+.facet .tell .cite { font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.facet .tell .credit { margin: 0; font-size: 12.5px; color: var(--muted); }
+.facet .viz { height: auto; margin: 0; box-shadow: none; }
+.facet .scan { padding: 0; aspect-ratio: 4 / 3; }
+.facet .scan.wide { aspect-ratio: 8 / 5; }
+.facet .scan + .chips { margin: 12px 0 0; }
+@media (min-width: 981px) { [role="tabpanel"]:not([hidden]) { display: grid; align-items: center; min-height: 520px; } } /* the tallest part: the page below holds still from one tab to the next */
+@media (max-width: 980px) { .facet, .facet.three { grid-template-columns: minmax(0, 1fr); } .facet:not(.three) .show { max-width: 34rem; } }
+@media (max-width: 620px) { .facets { padding: 2px 16px 18px; } .pick { padding-bottom: 12px; border-bottom: 0; } .pick [role="tablist"] { gap: 20px; } }
+@media (scripting: none) { .pick { display: none; } [role="tabpanel"][hidden] { display: block; content-visibility: visible; } } /* no script to change tabs: every part, one under the other */
+.facet :is(.maps, .pair) { display: grid; gap: 12px; padding: 12px; }
+.facet :is(.maps, .pair) [role="img"] { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.facet :is(.maps, .pair) [role="img"] b { font: 500 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.facet .says, .facet .keys { min-height: 2lh; margin-top: 10px; font: 12.5px/1.5 var(--mono); color: var(--k-hue-ink); }
+@media (max-width: 520px) { .facet .says { min-height: 3lh; } } /* the longest readout, so the page below holds still while the layers go by */
 /* the scan the pictures are drawn from: its sheets, and how many millimetres a picture spans */
 main { --features: url(assets/impact/features.webp); --channels: url(assets/impact/channels.webp); --fuse: url(assets/impact/fuse.webp); --disagree: url(assets/impact/disagree.webp); --span: 208; }
 main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); --channels: url(assets/impact/pelvis/channels.webp); --fuse: url(assets/impact/pelvis/fuse.webp); --disagree: url(assets/impact/pelvis/disagree.webp); --span: 416; }
-.case { margin: 0 0 14px; }
+.case { margin: 0; }
 .case small { font: 12px/1 var(--mono); color: var(--muted); }
 .maps { grid-template-rows: auto 1fr; }
 .maps [role="img"] > i { aspect-ratio: 1; border-radius: 6px; background: var(--features) calc(var(--i) / 7 * 100%) 0 / 800% 200%; } /* 8 stops across, the CT above the MR */
 .maps [role="img"] > i + i, .maps p + p > i { background-position-y: 100%; }
-.inside .maps p { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; opacity: min(1, var(--i)); } /* the scans themselves have no features */
+.maps [role="img"] p { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; opacity: min(1, var(--i)); } /* the scans themselves have no features */
 .maps p > i { aspect-ratio: 1; border-radius: 3px; background: var(--channels) calc(((var(--i) - 1) * 4 + var(--c)) / 27 * 100%) 0 / 2800% 200%; } /* 4 features for each of 7 layers */
 .walk { position: relative; align-self: start; display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); container-type: inline-size; }
 .walk span { display: grid; justify-items: center; gap: 5px; padding: 4px 4px 6px; font: 500 11px/1 var(--mono); color: var(--muted); }
@@ -522,38 +518,24 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 .valley input { position: absolute; inset: 0; height: 100%; }
 .valley input::-webkit-slider-thumb { -webkit-appearance: none; width: 1px; height: 100%; } /* no width: the value under the pointer is the one drawn there */
 .valley input::-moz-range-thumb { width: 1px; border: 0; }
-.inside .axis { display: flex; justify-content: space-between; font: 11px/1 var(--mono); color: var(--muted); }
-.inside .keys { display: flex; flex-wrap: wrap; align-content: start; gap: 0 18px; color: var(--muted); }
+.pair .axis { display: flex; justify-content: space-between; font: 11px/1 var(--mono); color: var(--muted); }
+.facet .keys { display: flex; flex-wrap: wrap; align-content: start; gap: 0 18px; color: var(--muted); }
 .keys span::before { content: ""; display: inline-block; width: 18px; margin-right: 7px; vertical-align: middle; border-top: 2.5px solid var(--k-hue-ink); }
 .keys span + span::before { border-top: 2px dashed var(--k-hue); }
 .keys span + span + span::before { border-top: 1.5px solid var(--muted); }
 .keys b, .routes p b { font-weight: 500; color: var(--ink); }
-/* a result: a picture to uncover, its text beside a tall one where there is room, under a wide one */
-.impact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.impact .viz + * { margin: 0 0 8px; }
-.impact .wide { aspect-ratio: 8 / 5; }
-@media (max-width: 860px) { .impact { grid-template-columns: minmax(0, 1fr); } }
-@media (min-width: 621px) {
-  .impact :has(> .viz:not(.wide)) { display: grid; grid-template: auto auto 1fr auto auto / minmax(0, 1.3fr) minmax(0, 1fr); column-gap: 20px; }
-  .impact :has(> .viz:not(.wide)) > * { grid-column: 2; }
-  .impact :has(> .viz:not(.wide)) > .viz { grid-area: 1 / 1 / 6 / 2; height: 100%; aspect-ratio: auto; min-height: 244px; }
-  .impact :has(> .viz:not(.wide)) > .chips { grid-row: 4; margin: 0; }
-}
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chips button { font: 500 12px/1 var(--mono); padding: 7px 10px; border-radius: 999px; cursor: pointer; color: var(--muted); border: 1px solid var(--line-2); background: transparent; transition: color var(--k-dur), border-color var(--k-dur), background var(--k-dur); }
 .chips button:hover { color: var(--ink); }
 .chips button[aria-pressed="true"] { color: var(--ink); border-color: color-mix(in srgb, var(--k-hue) 60%, var(--line)); background: color-mix(in srgb, var(--k-hue) 14%, transparent); }
 .credit { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
-.papers ul { display: grid; align-content: space-between; gap: 10px; height: 100%; margin: 0; padding: 0; list-style: none; }
-.papers li + li { padding-top: 12px; border-top: 1px solid var(--line-2); }
-.papers h3 { margin: 4px 0; font-size: var(--k-fs-3); line-height: 1.3; letter-spacing: -0.01em; }
-.papers p { margin: 0; font-size: 13px; }
-.papers .k-kicker { text-transform: none; letter-spacing: 0.02em; }
-.impact .papers { grid-column: 1 / -1; } /* the three papers under the three tasks, side by side where there is room */
-@media (min-width: 861px) { .papers ul { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; } .papers li + li { padding: 0 0 0 24px; border-top: 0; border-left: 1px solid var(--line-2); } }
 /* ---- out-of-core registration: one pair, three routes side by side. Each scene follows --mm, where the MR sits; under it, what the route has done ---- */
 @property --mm { syntax: "<number>"; inherits: true; initial-value: 0; } /* a number, so that a pass can move the MR */
-.routes .viz { display: grid; gap: 10px; height: auto; padding: 12px; }
+.routes { gap: 24px; }
+.routes article { display: grid; align-content: start; gap: 6px; }
+.routes h3 { margin: 0; font: 600 17px/1.2 var(--display); letter-spacing: -0.015em; }
+.routes article > p { margin: 0; font-size: 13.5px; color: var(--muted); }
+.routes .viz { display: grid; gap: 10px; margin-bottom: 6px; padding: 12px; }
 .routes .viz > div { position: relative; overflow: hidden; border-radius: 8px; background: var(--pit); --pit: color-mix(in srgb, var(--k-hue) 9%, #03060b); }
 .routes .viz > svg:first-child { position: absolute; }
 .routes .fuse + .fuse { position: absolute; inset: 0; background: var(--pit); } /* the pair once a tile has refined it, over what the coarse pass left */
@@ -596,8 +578,8 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 
 
 /* ---- the screens: a reel to swipe, the one in the middle lit, a strip to pick from, a click to read one full size ---- */
-.reel { display: flex; gap: 28px; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; padding: 26px calc(50% - min(520px, 43vw)) 84px; } /* room under the windows for their glow */
-.reel > figure { flex: none; width: min(1040px, 86vw); scroll-snap-align: center; display: flex; flex-direction: column; }
+.reel { --w: min(760px, 86vw); position: relative; max-width: var(--max); margin-inline: auto; mask-image: linear-gradient(90deg, transparent, #000 10% 90%, transparent); display: flex; gap: 28px; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; padding: 26px calc((min(100%, var(--max)) - var(--w)) / 2) 84px; } /* room under the windows for their glow */
+.reel > figure { flex: none; width: var(--w); scroll-snap-align: center; display: flex; flex-direction: column; }
 .reel figure > button { display: block; padding: 0; border: 0; background: none; cursor: pointer; }
 .reel .on > button { cursor: zoom-in; } /* the one in the middle opens; the others come to the middle */
 .reel img { aspect-ratio: 16 / 9; object-fit: contain; } /* one size for every window, whatever its screen's */
