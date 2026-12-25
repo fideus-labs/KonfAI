@@ -384,6 +384,7 @@ def _stub_export(monkeypatch):
         return path, manifest
 
     monkeypatch.setattr(exporter, "export_to_onnx", export_stub)
+    monkeypatch.setattr("konfai_apps.bundle._read_weights_beside", lambda graph, checkpoint: None)
 
 
 @pytest.mark.parametrize("checkpoints", [None, ["fold0.safetensors", "fold1.safetensors"]])
@@ -421,6 +422,40 @@ def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, a
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert {key: manifest[key] for key in DECLARED} == DECLARED
     assert (tmp_path / "native_auxiliary.onnx").read_bytes() == b"required by native custom code"
+
+
+def test_a_graph_reads_its_weights_in_the_checkpoint_beside_it(tmp_path):
+    # an app holds its weights once, and its graph still opens in ONNX Runtime from the app's folder
+    onnx = pytest.importorskip("onnx")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai_apps.bundle import _read_weights_beside
+
+    torch.manual_seed(0)
+    shared, tuned = torch.rand(64, 64), torch.rand(64, 64)
+    save_weights({"Model": {"Net": {"other.b": shared, "a": shared, "b": tuned}}}, tmp_path / "fold.safetensors")
+    held = {"net.a": shared, "net.b": 2 * tuned, "const.c": tuned}  # the checkpoint's `b` is of other values
+    graph = onnx.helper.make_graph(
+        [onnx.helper.make_node("Sum", ["x", *held], ["y"])],
+        "net",
+        [onnx.helper.make_tensor_value_info("x", onnx.TensorProto.FLOAT, [64, 64])],
+        [onnx.helper.make_tensor_value_info("y", onnx.TensorProto.FLOAT, [64, 64])],
+        [onnx.numpy_helper.from_array(value.numpy(), name) for name, value in held.items()],
+    )
+    path = tmp_path / "model.onnx"
+    onnx.save(onnx.helper.make_model(graph, opset_imports=[onnx.helper.make_opsetid("", 18)], ir_version=10), str(path))
+    whole = path.read_bytes()
+
+    def answer():
+        session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        return session.run(None, {"x": tuned.numpy()})[0]
+
+    expected = answer()
+    _read_weights_beside(path, tmp_path / "fold.safetensors")
+    stated = onnx.load(str(path), load_external_data=False).graph.initializer
+    # a weight of other values stays in the graph, and so does a constant of its own
+    assert [weight.name for weight in stated if weight.external_data] == ["net.a"]
+    assert path.stat().st_size < len(whole) - 64 * 64 * 4 + 200
+    assert (answer() == expected).all()
 
 
 def test_a_member_of_other_shapes_is_a_graph_of_its_own_one_per_architecture(tmp_path, monkeypatch):
@@ -512,6 +547,7 @@ def test_graphs_that_name_no_weight_take_one_checkpoint(tmp_path, monkeypatch, u
         return directory / "manifest.json", {"parameters": True, "forward": forward, "unnamed": unnamed}
 
     monkeypatch.setattr(exporter, "export_prediction", export_stub)
+    monkeypatch.setattr("konfai_apps.bundle._read_weights_beside", lambda graph, checkpoint: None)
     with pytest.raises(AppMetadataError, match="Net:step hold weights of the model"):
         export_graph_into_bundle(tmp_path, checkpoints=["a.safetensors", "b.safetensors"])
     assert not list(tmp_path.glob("*.onnx")) and not (tmp_path / "manifest.json").exists()

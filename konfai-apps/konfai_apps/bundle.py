@@ -557,12 +557,12 @@ def export_graph_into_bundle(
     data: str | Path | None = None,
 ) -> Path:
     """Export the model of the bundle's prediction config as ``model.onnx`` + ``manifest.json`` beside it
-    (:func:`konfai.export.export_prediction`), holding the weights of the first of ``checkpoints`` (the config's own
-    for none): a checkpoint of the same shapes is the same graph, which KonfAI Edge loads its weights into. One of
-    other shapes (a model whose ``load`` builds a layer to the checkpoint's) is a graph of its own, ``model_<n>.onnx``,
-    one per architecture, which the manifest's ``members`` names by the checkpoint's file. A model naming
-    sub-networks (``Model.graphs``) is a graph per sub-network instead, which the manifest names, as its forward calls
-    them on the cases of the config's dataset, a relative one read from the folder ``data`` (the working one for
+    (:func:`konfai.export.export_prediction`), reading the weights of the first of ``checkpoints`` in its file (holding
+    the config's own for none): a checkpoint of the same shapes is the same graph, which KonfAI Edge loads its weights
+    into. One of other shapes (a model whose ``load`` builds a layer to the checkpoint's) is a graph of its own,
+    ``model_<n>.onnx``, one per architecture, which the manifest's ``members`` names by the checkpoint's file. A model
+    naming sub-networks (``Model.graphs``) is a graph per sub-network instead, which the manifest names, as its forward
+    calls them on the cases of the config's dataset, a relative one read from the folder ``data`` (the working one for
     ``None``). Records the files under app.json's ``portable_assets``. Returns the graph's path, the manifest's for sub-networks."""
     from konfai.export import export_prediction, staged_files
 
@@ -652,11 +652,42 @@ def export_graph_into_bundle(
             written = json.loads((staging / "manifest.json").read_text())
             written |= {"members": members, "conditions": manifest["conditions"]}
             (staging / "manifest.json").write_text(json.dumps(written, indent=2))
+        exported = dict(zip(reversed(stems), reversed(sources), strict=True))  # each architecture's first
+        for path in staging.glob("*.onnx"):
+            checkpoint = exported.get(path.stem, next(iter(sources), None))
+            if checkpoint and checkpoint.parent == bundle and checkpoint.suffix == ".safetensors":
+                _read_weights_beside(path, checkpoint)
         produced = {path.name for path in staging.iterdir() if path.is_file()}
     stale = (portable & earlier) - produced
     for name in stale:
         (bundle / name).unlink(missing_ok=True)
     return _declare_portable_assets(bundle, bundle / onnx_path.name, {bundle / name for name in produced}, stale)
+
+
+def _read_weights_beside(graph: Path, checkpoint: Path) -> None:
+    """Have ``graph`` read each weight in ``checkpoint``, the ``.safetensors`` published beside it, where that file holds
+    it (ONNX's external data: a file, an offset, a length): an app holds its weights once. What the checkpoint does not
+    hold to the bit stays in the graph."""
+    import onnx
+
+    model = onnx.load(str(graph))
+    with checkpoint.open("rb") as file:
+        start = 8 + int.from_bytes(file.read(8), "little")
+        held = json.loads(file.read(start - 8))
+        for weight in model.graph.initializer:
+            parameter, length = weight.name.partition(".")[2], len(weight.raw_data)
+            if length < 1024:  # what onnx.save_model keeps in the graph
+                continue
+            for name, tensor in held.items():
+                if not name.replace("/", ".").endswith(f".{parameter}"):
+                    continue
+                offset = start + tensor["data_offsets"][0]
+                file.seek(offset)
+                if tensor["data_offsets"][1] == offset - start + length and file.read(length) == weight.raw_data:
+                    onnx.external_data_helper.set_external_data(weight, checkpoint.name, offset, length)
+                    weight.ClearField("raw_data")
+                    break
+    onnx.save(model, str(graph))
 
 
 def _graphs_named(node: Any, under: str = "") -> Iterator[str]:

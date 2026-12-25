@@ -217,9 +217,10 @@ export_graph_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # model.o
 ```
 
 `konfai-apps bundle <name> --onnx` does the same from the command line. It writes `model.onnx` and `manifest.json`, the
-graph holding the first checkpoint's weights: every checkpoint of the same shapes shares it. A checkpoint of other
-shapes (a model whose `load` builds a layer to the checkpoint's, as TotalSegmentator's parts differ in classes) gets a
-graph of its own, `model_<n>.onnx`, one per architecture, which the manifest's `members` names by the checkpoint's file.
+graph reading the first checkpoint's weights in its `.safetensors`, which stays beside it: every checkpoint of the same
+shapes shares it. A checkpoint of other shapes (a model whose `load` builds a layer to the checkpoint's, as
+TotalSegmentator's parts differ in classes) gets a graph of its own, `model_<n>.onnx`, one per architecture, which the
+manifest's `members` names by the checkpoint's file.
 A buffer out of the model's `state_dict` (`persistent=False`) is a constant of the graph, named `const.<path>`: no
 checkpoint holds it. The window, the input groups and the outputs the graph ends on come from the inference config
 (`konfai.export.export_prediction`). The graph takes any number of patches at once. A model whose answer for a patch
