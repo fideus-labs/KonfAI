@@ -25,7 +25,7 @@ import os
 import warnings
 from abc import ABC
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
@@ -45,9 +45,16 @@ from konfai.network.network.base import (
     mark_accumulated,
     strip_accumulated,
 )
-from konfai.network.network.loaders import LRSchedulersLoader, OptimizerLoader, TargetCriterionsLoader
+from konfai.network.network.loaders import (
+    CriterionsAttr,
+    LRSchedulersLoader,
+    OptimizerLoader,
+    TargetCriterionsLoader,
+    outputs_criterions_of,
+)
 from konfai.network.network.measure import Measure
 from konfai.utils.clock import SweepClock
+from konfai.utils.config import value_at
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError, KonfAIWarning, NamedKonfAIError
 from konfai.utils.on_demand import held
@@ -630,6 +637,8 @@ class Network(ModuleArgsDict, ABC):
         self.outputsGroup: list[OutputsGroup] = []
         #: Set on the root by ModelLoader: the key of its block in the config's ``Model``, its own name when empty.
         self._config_block = ""
+        #: The dataset's destination groups the root was bound to, which a criterion added live may read.
+        self._group_dest: list[str] = []
 
     def config_block(self, key: str) -> str:
         """The key, in the config's ``Model``, of the network the root's walk names ``key``: a YAML model is configured
@@ -837,7 +846,7 @@ class Network(ModuleArgsDict, ABC):
 
         restored = self._load_schedule_states(state_dict, state_key)
         if override_lr is not None:
-            self._rebase_lr_local(override_lr)
+            self.rebase_lr(override_lr)
         else:
             for scheduler in self.schedulers:
                 if scheduler not in restored:
@@ -1161,49 +1170,95 @@ class Network(ModuleArgsDict, ABC):
         criteria and patch, the output groups the measures address, and the channel trace the
         checkpoints are placed on."""
         self.init(autocast, state, group_dest)
+        self._group_dest = group_dest
         if state != State.PREDICTION:
-            # A graph with no optimizer or no loss would run every epoch without a step: name the key.
-            block = f"{os.environ.get('KONFAI_ROOT', 'Trainer')}.Model.{self.config_block(self.get_name())}"
-            networks = self.get_networks().values()
-            if all(network.optimizer is None for network in networks):
-                raise ConfigError(
-                    f"No optimizer resolved for '{self.get_name()}': nothing would train.",
-                    f"Give '{block}.optimizer' (for instance "
-                    "'optimizer: {name: AdamW}'), or remove the key to take the default.",
-                )
-            losses = [
-                network
-                for network in networks
-                if network.measure is not None
-                and any(
-                    attr.is_loss
-                    for targets in network.measure.outputs_criterions.values()
-                    for criteria in targets.values()
-                    for attr in criteria.values()
-                )
-            ]
-            if not losses:
-                raise ConfigError(
-                    f"'{self.get_name()}' attaches no training loss: no criterion has 'is_loss: true', "
-                    "so no weight would change.",
-                    f"Declare one under '{block}.outputs_criterions.<output>"
-                    ".targets_criterions.<target>.criterions_loader.<Criterion>' with 'is_loss: true'.",
-                )
-            for network in losses:
-                if next(network.graph_parameters(), None) is None:
-                    raise ConfigError(
-                        f"'{network.get_name()}' has a training loss and no weight to train.",
-                        "Declare the criterion on the network it trains, naming the output by its path in the model.",
-                    )
-            # A network steps on its own losses with its own optimizer (_backward).
-            if all(network.optimizer is None for network in losses):
-                raise ConfigError(
-                    f"No network of '{self.get_name()}' holds both an optimizer and a training loss: nothing would"
-                    " train.",
-                    "Give the optimizer and the 'is_loss: true' criterion to the same network.",
-                )
+            self._refuse_idle({name: network.measure for name, network in self.get_networks().items()})
         self.init_outputs_group()
         self._compute_channels_trace(self, self.in_channels, gradient_checkpoints, gpu_checkpoints)
+
+    def _refuse_idle(self, measures: dict[str, Measure | None]) -> None:
+        """Refuse the ``measures`` of the networks under which no weight would change: a graph with no optimizer or no
+        loss would run every epoch without a step. The error names the key."""
+        block = f"{os.environ.get('KONFAI_ROOT', 'Trainer')}.Model.{self.config_block(self.get_name())}"
+        networks = self.get_networks()
+        if all(network.optimizer is None for network in networks.values()):
+            raise ConfigError(
+                f"No optimizer resolved for '{self.get_name()}': nothing would train.",
+                f"Give '{block}.optimizer' (for instance "
+                "'optimizer: {name: AdamW}'), or remove the key to take the default.",
+            )
+        losses = [
+            networks[name]
+            for name, measure in measures.items()
+            if measure is not None and any(attr.is_loss for _, attr in measure.criteria())
+        ]
+        if not losses:
+            raise ConfigError(
+                f"'{self.get_name()}' attaches no training loss: no criterion has 'is_loss: true', "
+                "so no weight would change.",
+                f"Declare one under '{block}.outputs_criterions.<output>"
+                ".targets_criterions.<target>.criterions_loader.<Criterion>' with 'is_loss: true'.",
+            )
+        for network in losses:
+            if next(network.graph_parameters(), None) is None:
+                raise ConfigError(
+                    f"'{network.get_name()}' has a training loss and no weight to train.",
+                    "Declare the criterion on the network it trains, naming the output by its path in the model.",
+                )
+        # A network steps on its own losses with its own optimizer (_backward).
+        if all(network.optimizer is None for network in losses):
+            raise ConfigError(
+                f"No network of '{self.get_name()}' holds both an optimizer and a training loss: nothing would train.",
+                "Give the optimizer and the 'is_loss: true' criterion to the same network.",
+            )
+
+    @_function_network
+    def _measure_of(self, config: dict, amended: dict, group_dest: list[str], key: str, root: "Network"):
+        """The measure the ``amended`` config, the one bound from, gives this network. A criterion whose own arguments
+        are those of ``config``, the one it was built from, is kept: a loss network is not loaded again for a weight."""
+        key = root.config_block(key)
+        current = [] if self.measure is None else list(self.measure.criteria())
+        kept = {
+            attr.key: criterion
+            for criterion, attr in current
+            if CriterionsAttr.own_arguments(value_at(config, attr.key))
+            == CriterionsAttr.own_arguments(value_at(amended, attr.key))
+        }
+        measure = None
+        # "None", as the binder writes it for a network without criteria
+        if isinstance(value_at(amended, f"{konfai_root()}.Model.{key}.outputs_criterions"), Mapping):
+            measure = Measure(key, outputs_criterions_of(key), kept)
+        before, after = (
+            {criterion for criterion, _ in held if getattr(criterion, "accepts_init", False)}
+            for held in (current, measure.criteria() if measure is not None else ())
+        )
+        for criterion in before ^ after:
+            raise ConfigError(
+                f"{type(criterion).__name__} adds a module to the network: a run keeps the one it started with."
+            )
+        if measure is not None:
+            measure.init(root, group_dest)
+        return measure
+
+    def measures_of(self, config: dict, amended: dict) -> dict[str, Measure | None]:
+        """The measure the ``amended`` config of a run gives each network, for :meth:`take_measures`. An amendment that
+        leaves nothing to train, or that no criterion can be built from, raises and changes no network."""
+        measures = cast(dict[str, Measure | None], self._measure_of(config, amended, self._group_dest))
+        self._refuse_idle(measures)
+        return measures
+
+    def take_measures(self, measures: dict[str, Measure | None]) -> None:
+        """Train on ``measures`` from now on, each continuing the history of the criteria it keeps. A plateau schedule
+        whose sum gains or loses one looks for its best again."""
+        for name, network in self.get_networks().items():
+            previous, network.measure = network.measure, measures[name]
+            if network.measure is not None:
+                network.measure.scaler = network.scaler
+                if previous is None or not network.measure.inherit(previous):
+                    for scheduler in network.schedulers:
+                        if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                            scheduler._reset()
+        self.init_outputs_group()
 
     def init_outputs_group(self):
         self.outputsGroup = []  # built afresh: a model kept across predictions is bound again
@@ -1354,10 +1409,13 @@ class Network(ModuleArgsDict, ABC):
             step += value
         if _scheduler:
             if _scheduler.__class__.__name__ == "ReduceLROnPlateau":
-                if self.measure:
+                # The minimized values, not the reported ones: a Dice loss reports the coefficient. None while a loss
+                # just started or added has no value yet.
+                ready = self.measure if self.measure and not self.measure.filling(1, self._it) else None
+                losses = ready.get_last_losses(0) if ready else {}
+                if losses:
                     plateau = cast(torch.optim.lr_scheduler.ReduceLROnPlateau, _scheduler)
-                    # The minimized values, not the reported ones: a Dice loss reports the coefficient.
-                    loss = torch.tensor(sum(self.measure.get_last_losses(0).values()), dtype=torch.float64)
+                    loss = torch.tensor(sum(losses.values()), dtype=torch.float64)
                     if dist.is_initialized():
                         # The mean of the ranks': on losses of their own, their rates part, then their weights.
                         loss = loss.to(next(self.parameters()).device) / dist.get_world_size()
@@ -1366,9 +1424,9 @@ class Network(ModuleArgsDict, ABC):
             else:
                 _scheduler.step()
 
-    def _rebase_lr_local(self, new_lr: float) -> None:
+    def rebase_lr(self, new_lr: float) -> None:
         """Set this one network's optimizer LR to ``new_lr`` and rebase its schedulers onto it (base_lrs /
-        initial_lr / _last_lr) with last_epoch reset. Plain (no fan-out): the callers own the recursion."""
+        initial_lr / _last_lr) with last_epoch reset: what a live change and a RESUME with ``--lr`` do."""
         if self.optimizer is not None:
             for param_group in self.optimizer.param_groups:
                 param_group["lr"] = new_lr
@@ -1382,12 +1440,6 @@ class Network(ModuleArgsDict, ABC):
             sched.last_epoch = 0
             if hasattr(sched, "_last_lr"):
                 sched._last_lr = [new_lr for _ in sched._last_lr]
-
-    @_function_network
-    def rebase_lr(self, new_lr: float) -> None:
-        """Rebase the learning rate of this network and every nested one onto ``new_lr``, the same restart
-        a RESUME with ``--lr`` applies."""
-        self._rebase_lr_local(new_lr)
 
     @_function_network
     def get_networks(self) -> Self:

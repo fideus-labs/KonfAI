@@ -1717,6 +1717,7 @@ def test_checkpoint_preserves_bounded_measure_history_and_plateau_decisions(tmp_
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(network.optimizer, patience=1, factor=0.1)
         network.schedulers = {scheduler: 0}
         network.measure = object.__new__(Measure)
+        network.measure.outputs_criterions = {}
         record = Measure.Loss("MAE", "out", "target", 0, True, False)
         network.measure._loss = {0: {"out:target:MAE": record}}
         network.measure.set_window(2)

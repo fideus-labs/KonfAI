@@ -447,6 +447,38 @@ def _normalize_chain_lists(tree: object, keys: Sequence[str]) -> None:
         node = child
 
 
+def value_at(tree: object, path: str) -> Any:
+    """The value at the dotted ``path`` of a config tree, ``None`` where it holds none."""
+    for key in path.split("."):
+        tree = tree.get(_unescape_key_component(key)) if isinstance(tree, collections.abc.Mapping) else None
+    return tree
+
+
+@contextmanager
+def amended(filename: Path, tree: dict, changes: Iterable[tuple[str, object]]) -> Iterator[dict]:
+    """Bind from ``tree``, the config read from ``filename``, with ``changes`` made to a copy of it: a dotted path and
+    its new value each, ``None`` to remove the key. Yields the copy, which receives the defaults bound inside the
+    block; no file is written."""
+    tree = deepcopy(tree)
+    for path, value in changes:
+        block, _, name = path.rpartition(".")
+        _normalize_chain_lists(tree, [_unescape_key_component(key) for key in path.split(".")])
+        parent = value_at(tree, block)
+        if not isinstance(parent, collections.abc.MutableMapping):
+            raise ConfigError(f"Cannot set '{path}': the run's config has no block '{block}'.")
+        if value is None:
+            parent.pop(_unescape_key_component(name), None)
+        else:
+            parent[_unescape_key_component(name)] = deepcopy(value)
+    shared = _SharedTree(filename, tree)
+    _shared_trees.append(shared)
+    try:
+        with environment_variable("KONFAI_config_file", str(filename)):
+            yield tree
+    finally:
+        _shared_trees.remove(shared)
+
+
 def _shared_tree(filename: Path) -> _SharedTree | None:
     for shared in reversed(_shared_trees):
         if shared.filename == filename:

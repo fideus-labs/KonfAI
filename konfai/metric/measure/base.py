@@ -130,6 +130,8 @@ class Criterion(torch.nn.Module, ABC):
 
 class CriterionWithInit(Criterion):
     accepts_init = True
+    #: The output ``init`` gave the criterion, once it rewired the graph.
+    rewired: str | None = None
 
     def __init__(self) -> None:
         super().__init__()

@@ -47,6 +47,34 @@ konfai RESUME -y --config Config.yml --model Checkpoints/SEG_BASELINE/resume_lat
 The resumed run is bit for bit the same on the CPU with `num_workers: 0` and no augmentation; otherwise it
 continues at the next epoch and says the replay is not exact.
 
+### Changing a run while it trains
+
+The learning rate, the validation interval and the losses can change without a restart. Add a loss, remove one, or
+change its weight or any of its arguments: training continues from the same weights, with the new setting, at the next
+iteration (within 20 iterations on several GPUs). KonfAI Studio does it from the training's page, an agent with the
+`control_training` tool of the [MCP server](../usage/mcp.md). A script writes the request itself, in
+`Statistics/<train_name>/control.json`:
+
+```json
+{
+  "revision": 1,
+  "set_parameters": {
+    "Trainer.Model.UNet.optimizer.lr": 0.0005,
+    "Trainer.Model.UNet.outputs_criterions.UNetBlock_0:Head:Conv.targets_criterions.SEG.criterions_loader.CrossEntropyLoss.schedulers.Constant.value": 0.5,
+    "Trainer.Model.UNet.outputs_criterions.UNetBlock_0:Head:Softmax.targets_criterions.SEG.criterions_loader.FocalLoss": {}
+  }
+}
+```
+
+- Each entry is a path of the config and its new value; `null` removes the key. A `.` inside a name is written `%2E`.
+- Raise `revision` with each request. The run's log answers it, with what changed or why nothing did.
+- A request that cannot be met changes nothing: an unknown argument, no loss left, a metric early stopping monitors.
+- The config kept in `Statistics/<train_name>/` follows the run, and lists every change under `Interventions`: when, by
+  whom, from what to what. A checkpoint keeps the same list: `RESUME` brings the run to the changes its checkpoint was
+  trained under, whether you give it the first config or the one kept there.
+- Adding a loss, removing one or changing its arguments changes what the score sums: the best checkpoint so far is kept,
+  and the search for the best, early stopping and a plateau schedule start again. A change of weight does not.
+
 ### Seeds and the validation split
 
 Without `manual_seed`, training draws a seed and records it in `Statistics/<train_name>/Seed.txt`. `RESUME`

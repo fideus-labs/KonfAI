@@ -695,10 +695,11 @@ def test_a_mean_over_batches_weighs_each_by_its_patches() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def _criterion_attr(start: int = 0, accumulation: bool = False) -> CriterionsAttr:
+def _criterion_attr(start: int = 0, accumulation: bool = False, name: str = "") -> CriterionsAttr:
     """A criterion's wiring metadata with its schedulers resolved, as ``CriterionsLoader`` leaves it."""
     attributes = CriterionsAttr(start=start, accumulation=accumulation)
     attributes.schedulers = {Constant(): None}
+    attributes.name = name
     return attributes
 
 
@@ -707,7 +708,7 @@ def _make_accumulating_measure(scaler) -> tuple[Measure, torch.Tensor]:
     measure = Measure.__new__(Measure)
     criterion = torch.nn.MSELoss()
     key = f"out:tgt:{criterion.__class__.__name__}"
-    measure.outputs_criterions = {"out": {"tgt": {criterion: _criterion_attr(accumulation=True)}}}
+    measure.outputs_criterions = {"out": {"tgt": {criterion: _criterion_attr(accumulation=True, name=key)}}}
     measure._loss = {0: {key: Measure.Loss(criterion.__class__.__name__, "out", "tgt", 0, True, True)}}
     measure._targets = {}
     measure.scaler = scaler
@@ -753,12 +754,17 @@ def test_accumulation_backward_not_refired_by_plain_loss_in_same_group() -> None
     plain_crit = torch.nn.L1Loss()
     # The plain loss is a normal, non-accumulation loss in the SAME numeric group.
     measure.outputs_criterions = {
-        "out": {"tgt": {acc_crit: _criterion_attr(accumulation=True), plain_crit: _criterion_attr()}}
+        "out": {
+            "tgt": {
+                acc_crit: _criterion_attr(accumulation=True, name="out:tgt:MSELoss"),
+                plain_crit: _criterion_attr(name="out:tgt:L1Loss"),
+            }
+        }
     }
     measure._loss = {
         0: {
-            f"out:tgt:{acc_crit.__class__.__name__}": Measure.Loss("MSELoss", "out", "tgt", 0, True, True),
-            f"out:tgt:{plain_crit.__class__.__name__}": Measure.Loss("L1Loss", "out", "tgt", 0, True, False),
+            "out:tgt:MSELoss": Measure.Loss("MSELoss", "out", "tgt", 0, True, True),
+            "out:tgt:L1Loss": Measure.Loss("L1Loss", "out", "tgt", 0, True, False),
         }
     }
     measure._targets = {}

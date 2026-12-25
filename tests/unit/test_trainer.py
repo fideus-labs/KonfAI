@@ -75,6 +75,7 @@ def _build_trainer(
     checkpoints_dir = tmp_path / "Checkpoints"
     statistics_dir = tmp_path / "Statistics"
     date_iter = _date_sequence(date_values)
+    (tmp_path / "Config.yml").write_text(f"Trainer:\n  it_validation: {it_validation}\n", encoding="utf-8")
 
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: checkpoints_dir)
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: statistics_dir)
@@ -280,6 +281,7 @@ def test_checkpoint_save_returns_before_the_file_lands_and_the_file_equals_the_l
             "Net_optimizer_state_dict": optimizer.state_dict(),
             "Net_it": 4,
             "Net_nb_lr_update": 2,
+            "Interventions": "[]",
         },
         reference,
     )
@@ -730,7 +732,7 @@ def test_apply_tunables_changes_it_validation_and_audits(tmp_path: Path, monkeyp
     applied = trainer._apply_tunables({"it_validation": 5})
 
     assert trainer.it_validation == 5
-    assert applied == [{"it": 40, "key": "it_validation", "from": 1, "to": 5}]
+    assert applied == [{"it": 40, "key": "Trainer.it_validation", "from": 1, "to": 5, "revision": 0}]
 
 
 def test_trainer_bounds_each_criterions_history_to_the_widest_window_it_reads(tmp_path: Path, monkeypatch) -> None:
@@ -739,7 +741,9 @@ def test_trainer_bounds_each_criterions_history_to_the_widest_window_it_reads(tm
     record = Measure.Loss("l", "out", "tgt", 0, is_loss=True, accumulation=False)
     measure = Measure.__new__(Measure)
     measure._loss = {0: {"l": record}}
-    model = SimpleNamespace(module=SimpleNamespace(get_networks=lambda: {"Net": SimpleNamespace(measure=measure)}))
+    measure.outputs_criterions = {}
+    network = SimpleNamespace(measure=measure, optimizer=None)
+    model = SimpleNamespace(module=SimpleNamespace(get_networks=lambda: {"Net": network}))
 
     trainer = _build_trainer(
         tmp_path, monkeypatch, ["stamp"], model=model, it_validation=7, dataloader_validation=[object()] * 3
@@ -769,14 +773,6 @@ def test_the_zero_learning_rate_stop_waits_for_the_optimizer_of_every_network(tm
     assert not spent(Root=0.0, Nested=0.1)  # the root at zero, a nested network still training
 
 
-def test_apply_tunables_clamps_it_validation_to_at_least_one(tmp_path: Path, monkeypatch) -> None:
-    trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
-
-    trainer._apply_tunables({"it_validation": 0})
-
-    assert trainer.it_validation == 1  # a 0 interval would ZeroDivisionError the loop's modulo check
-
-
 def test_a_live_request_is_answered_in_the_log_applied_refused_or_unchanged(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -786,22 +782,22 @@ def test_a_live_request_is_answered_in_the_log_applied_refused_or_unchanged(
     trainer._live_control.revision = 1
     sent = ["studio-panel", "2026-12-06T16:21:27+01:00"]
     trainer._apply_live_tunables({"it_validation": 5, "source": sent})
-    # A value that cannot be one changes nothing, the other key of its request included.
+    # A value that cannot be one (the loop's modulo check would divide by it) changes nothing.
     trainer._live_control.revision = 2
-    trainer._apply_live_tunables({"lr": 0, "it_validation": 9})
+    trainer._apply_live_tunables({"it_validation": 0})
     trainer._live_control.revision = 3
     trainer._apply_live_tunables({"stop_after_epoch": True})  # the only epoch is already the last
 
     told = [parse_answer(line) for line in capsys.readouterr().out.splitlines()]
     assert [(t["revision"], t["source"], t["sent"], t["changes"], t["refused"]) for t in told] == [
-        (1, *sent, [{"key": "it_validation", "from": 1, "to": 5}], None),
-        (2, None, None, [], "lr must be positive, not 0.0"),
+        (1, *sent, [{"key": "Trainer.it_validation", "from": 1, "to": 5}], None),
+        (2, None, None, [], "[Config] 'Trainer.it_validation' must be positive, not 0."),
         (3, None, None, [], None),  # nothing to change
     ]
     assert trainer.it_validation == 5
     # The record names the request that caused the change and who sent it.
-    assert trainer._interventions == [
-        {"it": 40, "key": "it_validation", "from": 1, "to": 5, "revision": 1, "source": sent}
+    assert trainer._config["Interventions"] == [
+        {"it": 40, "key": "Trainer.it_validation", "from": 1, "to": 5, "revision": 1, "source": sent}
     ]
 
 
@@ -825,7 +821,7 @@ def test_a_live_stop_ends_the_run_at_the_end_of_the_epoch_under_way(tmp_path: Pa
 
     assert epochs == [0, -1, 1, -1]  # the epoch it was asked in ends on its own boundary save
     assert not trainer.early_stopping.is_stopped()  # a RESUME goes on from there
-    assert trainer._interventions == [{"it": 0, "key": "epochs", "from": 5, "to": 2, "revision": 0}]
+    assert trainer._config["Interventions"] == [{"it": 0, "key": "epochs", "from": 5, "to": 2, "revision": 0}]
 
 
 def test_resume_with_override_restarts_polylr_from_value() -> None:
@@ -1319,25 +1315,6 @@ def test_a_resume_without_a_checkpoint_or_with_one_that_is_not_there_is_refused(
         )
     with pytest.raises(TrainerError, match=r"nope\.pt"):
         run(resume=tmp_path / "nope.pt")
-
-
-def test_a_resume_keeps_the_live_changes_its_run_recorded(tmp_path: Path, monkeypatch) -> None:
-    """RESUME copies the config it is given over the run's snapshot, where the live changes of the run
-    are traced under ``Interventions``: the trace outlives the copy."""
-    from ruamel.yaml import YAML
-
-    _add_case, run = _split_cohort(tmp_path, monkeypatch)
-    run()
-    (snapshot,) = (tmp_path / "Statistics" / "EMBEDDING").glob("*.yml")
-    trace = [{"it": 2, "key": "lr", "from": 0.01, "to": 0.005}]
-    recorded = YAML().load(snapshot.read_text(encoding="utf-8"))
-    recorded["Interventions"] = trace
-    with snapshot.open("w", encoding="utf-8") as file:
-        YAML().dump(recorded, file)
-
-    run(resume=tmp_path / "Checkpoints" / "EMBEDDING" / "resume_latest.pt")
-
-    assert YAML().load(snapshot.read_text(encoding="utf-8"))["Interventions"] == trace
 
 
 def _read_for_resume(path: Path) -> Trainer:
