@@ -18,6 +18,7 @@
 interval. Each test trains a small network through the public API and compares the weights it ends on."""
 
 import json
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -311,6 +312,7 @@ def test_a_run_started_from_the_record_of_another_keeps_its_own_values(run: Run,
 
 
 @pytest.mark.slow
+@pytest.mark.skipif(os.name == "nt", reason="several ranks need a process group")
 @pytest.mark.parametrize(
     ("loss", "declared", "refused"),
     [
