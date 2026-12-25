@@ -803,15 +803,14 @@ def apply_cpu_thread_budget(world_size: int | None = None) -> None:
         sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(itk_share)
     except ImportError:
         pass
-    try:
-        import zarr
-
-        # A third of the share: a pipelined sweep runs the decode, the assembly and the encode of three
-        # regions at once. A share of a few cores keeps them all, up to four.
-        if hasattr(zarr, "config"):  # 2.x has no config object, and no async reader to share the cores with
-            zarr.config.set({"async.concurrency": max(min(cores, 4), cores // 3)})
-    except ImportError:
-        pass
+    # A third of the share: a pipelined sweep runs the decode, the assembly and the encode of three
+    # regions at once. A share of a few cores keeps them all, up to four.
+    concurrency = max(min(cores, 4), cores // 3)
+    zarr = sys.modules.get("zarr")
+    if zarr is None:  # read as zarr is imported, which a run that opens no store never pays
+        os.environ["ZARR_ASYNC__CONCURRENCY"] = str(concurrency)
+    elif hasattr(zarr, "config"):  # 2.x has no config object, and no async reader to share the cores with
+        zarr.config.set({"async.concurrency": concurrency})
     # Marked applied only once it is: a raise above leaves the next call free to retry.
     _cpu_budget_applied = True
 

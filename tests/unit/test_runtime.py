@@ -22,6 +22,7 @@ synchronisation."""
 import contextlib
 import os
 import random
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -1292,6 +1293,18 @@ def test_zarr_keeps_a_small_share_whole(monkeypatch, cores: int, expected: int) 
         assert zarr.config.get("async.concurrency") == expected
     finally:
         zarr.config.set({"async.concurrency": previous})
+
+
+def test_the_budget_reaches_a_zarr_imported_after_it() -> None:
+    """A run that opens no store does not pay zarr's import, and one that does reads at the rank's share."""
+    if not hasattr(pytest.importorskip("zarr"), "config"):
+        pytest.skip("zarr 2.x has no async reader to size")
+    script = (
+        "import sys; from konfai.utils.runtime import distributed as d; d.apply_cpu_thread_budget();"
+        "assert 'zarr' not in sys.modules; import zarr; cores = d.rank_cpu_share();"
+        "assert zarr.config.get('async.concurrency') == max(min(cores, 4), cores // 3)"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 @pytest.mark.parametrize("uses_collectives", [True, False])
