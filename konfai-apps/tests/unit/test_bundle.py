@@ -361,7 +361,7 @@ def _stub_export(monkeypatch):
 
     held: dict[str, dict] = {}
     model = SimpleNamespace(
-        eval=lambda: None,
+        train=lambda mode: None,
         named_forward=None,
         load=lambda state, **kwargs: held.update(state),
         patch=None,
@@ -381,6 +381,9 @@ def _stub_export(monkeypatch):
         conditions = {"kept": [], "needed": ["'input'[2] >= 2", path.read_text()]}
         manifest = {"konfai_edge_manifest": 1, "model": path.name, "output": output, "conditions": conditions}
         manifest |= extra_manifest or {}
+        if kwargs["trained"] is not None:
+            path.with_name("model.train.onnx").write_text(str(kwargs["trained"]))
+            manifest["trained"] = ["model.train"]
         (Path(directory) / "manifest.json").write_text(json.dumps(manifest))
         return path, manifest
 
@@ -842,19 +845,22 @@ def test_an_app_json_lists_the_portable_assets_the_bundle_holds(tmp_path):
 
 def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, monkeypatch):
     # The app.json is written anew: the graphs the last export wrote stay known as KonfAI Edge's own, so the next one
-    # replaces them, and drops the graph of an architecture that left.
+    # replaces them, and drops the graph of an architecture that left. The training's stays, as the
+    # Config.yml the bundle keeps does.
     from konfai_apps.bundle import export_graph_into_bundle
 
     root = _support_workspace(tmp_path)
     (root / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
+    training = {"Model": {"classpath": "Probe"}, "Dataset": {"Patch": {"patch_size": [1, 8, 6]}}}
+    (root / "Config.yml").write_text(json.dumps({"Trainer": training}))
     for name, classes in (("a", 1), ("b", 3)):
         save_weights({"Model": {"Net": {"weight": torch.zeros(classes)}}, "epoch": 3}, root / f"{name}.safetensors")
     _stub_export(monkeypatch)
     both = ["a.safetensors", "b.safetensors"]
-    for named, graphs in (
-        (both, ["model.onnx", "model_1.onnx"]),
-        (both, ["model.onnx", "model_1.onnx"]),
-        (both[:1], ["model.onnx"]),
+    for named, configs, graphs in (
+        (both, ["Prediction.yml"], ["model.onnx", "model_1.onnx"]),
+        (both, ["Prediction.yml", "Config.yml"], ["model.onnx", "model.train.onnx", "model_1.onnx"]),
+        (both[:1], ["Prediction.yml"], ["model.onnx", "model.train.onnx"]),
     ):
 
         def finish(update, named=named):
@@ -864,16 +870,17 @@ def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, 
             "Seg",
             tmp_path / "out",
             root / "app.json",
-            configs=[root / "Prediction.yml"],
+            configs=[root / name for name in configs],
             checkpoints=[root / name for name in named],
             finish=finish,
         )
         assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
         assert json.loads((bundle / "app.json").read_text())["portable_assets"] == ["manifest.json", *graphs]
+    assert (bundle / "model.train.onnx").read_text() == "[8, 6]"  # the window of its Config.yml, not the prediction's
     # Without an export, the graph stays with the weights it reads and leaves with them, from the bundle's own app.json,
     # which the next one is packaged from too.
     metadata = shutil.copy(bundle / "app.json", root / "own.json")
-    for weight, graphs in ((0, ["model.onnx"]), (1, []), (2, [])):
+    for weight, graphs in ((0, graphs), (1, []), (2, [])):
         weights = root / "a.safetensors"
         save_weights({"Model": {"Net": {"weight": torch.full((1,), float(weight))}}, "epoch": 3}, weights)
         weights.write_bytes(_reordered(weights.read_bytes()))

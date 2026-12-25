@@ -213,6 +213,41 @@ def test_the_weights_of_a_network_nested_in_another_are_named_after_their_parame
     assert "net.Refine.weight" in names and not [name for name in names if name.startswith("const.net")]
 
 
+@pytest.mark.parametrize("dropped", [0.0, 0.5])
+def test_a_training_reads_every_module_of_the_model_from_a_graph_of_its_own(tmp_path, dropped):
+    # The prediction's graph ends on its head: a loss on the Softmax past it needs the graph of a training, which drops
+    # what the network drops there. A network alike in both states is one graph.
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    ort = pytest.importorskip("onnxruntime")
+    from konfai.export import export_to_onnx
+    from konfai.network.network import NetState, Network
+
+    class Net(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Body", torch.nn.Sequential(torch.nn.Conv2d(1, 4, 3, padding=1), torch.nn.BatchNorm2d(4)))
+            self.add_module("Drop", torch.nn.Dropout(dropped) if dropped else torch.nn.ReLU())
+            self.add_module("Head", torch.nn.Conv2d(4, 3, 1))
+            self.add_module("Softmax", torch.nn.Softmax(1))
+
+    model = Net()
+    _, manifest = export_to_onnx(model, tmp_path, torch.zeros(1, 1, 8, 8), ["Head"], trained=[])
+    assert manifest["trained"] == (["model.train", "model.valid"] if dropped else ["model.train"])
+    graphs = {name: onnx.load(str(tmp_path / f"{name}.onnx")).graph for name in ("model", *manifest["trained"])}
+    assert [output.name for output in graphs["model"].output] == ["output"]
+    drops = {name: [node.op_type for node in graph.node].count("Dropout") for name, graph in graphs.items()}
+    assert drops == {"model": 0, "model.train": int(dropped > 0)} | ({"model.valid": 0} if dropped else {})
+    path = tmp_path / f"{manifest['trained'][-1]}.onnx"
+    session, x = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]), torch.randn(3, 1, 12, 6)
+    assert not model.training and model._training is NetState.PREDICTION
+    with torch.no_grad():
+        want = dict(model.named_forward(x))
+    assert [output.name for output in session.get_outputs()] == list(want) == ["Body", "Drop", "Head", "Softmax"]
+    for value, module in zip(session.run(None, {"input": x.numpy()}), want.values(), strict=True):
+        np.testing.assert_allclose(value, module.numpy(), atol=1e-5)
+
+
 @pytest.mark.parametrize(("dtype", "constant"), [(torch.float64, np.float64(0.95)), (torch.float32, np.float32(0.95))])
 def test_a_python_float_is_a_constant_of_the_graph_s_own_precision(tmp_path, dtype, constant):
     # The exporter's own scalar_tensor makes 0.95 a float32 constant cast to float64: 0.949999988.
@@ -2456,7 +2491,7 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     import konfai.network.network as network
     from konfai.utils.utils import get_patch_slices_from_shape
 
-    model = SimpleNamespace(eval=lambda: None, named_forward=None, patch=None, parameters=list)
+    model = SimpleNamespace(train=lambda mode: None, named_forward=None, patch=None, parameters=list)
     monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **_: model))
     seen: dict[str, Any] = {}
 
@@ -2550,7 +2585,7 @@ def test_a_prediction_exports_the_window_konfai_binds_where_its_config_states_no
     import konfai.network.network as network
 
     model = SimpleNamespace(
-        eval=lambda: None,
+        train=lambda mode: None,
         named_forward=None,
         patch=None,
         dim=3,

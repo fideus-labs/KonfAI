@@ -577,8 +577,9 @@ def export_graph_into_bundle(
     """Export the model of the bundle's prediction config as ``model.onnx`` + ``manifest.json`` beside it
     (:func:`konfai.export.export_prediction`), reading the weights of the first of ``checkpoints`` in its file (holding
     the config's own for none): a checkpoint of the same shapes is the same graph, which KonfAI Edge loads its weights
-    into. One of other shapes (a model whose ``load`` builds a layer to the checkpoint's) is a graph of its own,
-    ``model_<n>.onnx``, one per architecture, which the manifest's ``members`` names by the checkpoint's file. A model
+    into. A bundle with a ``Config.yml`` also gets the graphs KonfAI Edge trains the model from. A checkpoint of other
+    shapes (a model whose ``load`` builds a layer to the checkpoint's) is a graph of its own, ``model_<n>.onnx``, one
+    per architecture, which the manifest's ``members`` names by the checkpoint's file. A model
     naming sub-networks (``Model.graphs``) is a graph per sub-network instead, which the manifest names, as its forward
     calls them on the cases of the config's dataset, a relative one read from the folder ``data`` (the working one for
     ``None``). Records the files under app.json's ``portable_assets``. Returns the graph's path, the manifest's for sub-networks."""
@@ -589,7 +590,7 @@ def export_graph_into_bundle(
     if not config_path.exists():
         raise AppMetadataError(f"prediction config '{prediction_config}' not found in bundle {bundle}")
 
-    def export(weights: Path | None, into: Path) -> tuple[Path, dict[str, Any]]:
+    def export(weights: Path | None, into: Path, training: Path | None = None) -> tuple[Path, dict[str, Any]]:
         return export_prediction(
             config_path,
             into,
@@ -599,6 +600,7 @@ def export_graph_into_bundle(
             output_module=output_module,
             root=root,
             data=data,
+            training_file=training,
         )
 
     sources = [
@@ -634,7 +636,8 @@ def export_graph_into_bundle(
             "their graph."
         )
     with staged_files(bundle) as staging:  # every graph exported before one is installed
-        onnx_path, manifest = export(next(iter(sources), None), staging)
+        training = bundle / "Config.yml"
+        onnx_path, manifest = export(next(iter(sources), None), staging, training if training.is_file() else None)
         forward = manifest.get("forward", {})
         graphs = [*forward.get("graphs", {}).values()]
         # ponytail: a constant computed from a weight before the forward (a buffer the model fills on load) is not seen
@@ -713,7 +716,7 @@ def _graphs_named(node: Any, under: str = "") -> Iterator[str]:
     """The graphs ``node`` names, each the value of a key that names one or an entry of a key that maps several.
     The arguments of a class name none."""
     if isinstance(node, str):
-        if under in ("model", "members", "graphs", "enter"):
+        if under in ("model", "members", "graphs", "enter", "trained"):
             yield f"{node.removesuffix('.onnx')}.onnx"
     elif isinstance(node, list):
         for value in node:

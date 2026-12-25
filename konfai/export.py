@@ -37,6 +37,7 @@ import re
 import shutil
 import tempfile
 import traceback
+import warnings
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -78,16 +79,16 @@ def _require(module: str) -> ModuleType:
         ) from exc
 
 
-def _routed(model: torch.nn.Module) -> ModuleArgsDict:
+def _routed(model: torch.nn.Module, training: bool = False) -> ModuleArgsDict:
     """``model`` as the routed graph the export walks, put to predict: a ``Network`` without the modules that run in
-    training alone (a GAN's discriminator). Refused without ``named_forward``."""
+    training alone (a GAN's discriminator); or put to train. Refused without ``named_forward``."""
     from konfai.network.network import NetState, Network
 
     if not hasattr(model, "named_forward"):
         raise PredictorError("export expects a KonfAI Network exposing `named_forward`.")
-    model.eval()
+    model.train(training)
     if isinstance(model, Network):
-        model.set_state(NetState.PREDICTION)
+        model.set_state(NetState.TRAIN if training else NetState.PREDICTION)
     return cast("ModuleArgsDict", model)
 
 
@@ -336,6 +337,7 @@ def _write_onnx(
     axes: list[dict[int, Any]] | None = None,
     batch: bool = False,
     called: bool = False,
+    checked: bool = True,
 ) -> tuple[list[torch.Tensor], list[str]]:
     """Write ``module``, traced on ``examples``, as one self-contained ONNX file at ``onnx_path``: its weights inline, up
     to :data:`ONE_FILE`, and none of the stacks the exporter records, which hold the paths of the machine that exported.
@@ -346,9 +348,9 @@ def _write_onnx(
     alike where the trace ties two. ``bounded``: a window, one size per axis for every input, which the graph takes no
     larger size of. ``batch``: the first axis of every input is left free too, traced on two copies of the examples
     (torch fixes an axis its example holds at 1); :func:`_check_batch` holds each window to itself. ``called``: the
-    caller holds the graph to torch on calls that move every axis of ``axes`` (:func:`_check_calls`). Returns the
-    tensors the graph holds as constants, none of ``module``'s own, and the conditions it takes for granted of its free
-    sizes."""
+    caller holds the graph to torch on calls that move every axis of ``axes`` (:func:`_check_calls`). ``checked``: False
+    for a forward that may draw at random, which no check runs. Returns the tensors the graph holds as constants, none
+    of ``module``'s own, and the conditions it takes for granted of its free sizes."""
     onnx = _require("onnx")
     _require("onnxscript")  # required by the torch dynamo ONNX exporter
     from onnx_ir import serde  # shipped with the dynamo exporter
@@ -449,9 +451,12 @@ def _write_onnx(
             f"The exported graph holds {proto.ByteSize() / 2**30:.2f} GiB, past the 2 GiB one ONNX file holds.",
             "Export a smaller network, or one part of it per head.",
         )
+    constants = [constant for constant in traced.constants.values() if isinstance(constant, torch.Tensor)]
     with staged_files(onnx_path.parent) as staging:
         staged = staging / onnx_path.name
         onnx.save(proto, staged)
+        if not checked:
+            return constants, []
         needed, alike = _check_free_sizes(module, examples, staged, input_names, free, bounded, called, bool(multiples))
         # torch names anew (u0) a size it cannot reduce, a padded volume cropped back; what it reads of the input's stays
         for at, axis in alike:
@@ -462,8 +467,33 @@ def _write_onnx(
             onnx.save(proto, staged)
         if batch:
             _check_batch(module, windows, staged, input_names)
-    constants = [constant for constant in traced.constants.values() if isinstance(constant, torch.Tensor)]
     return constants, needed
+
+
+def _export_trained(
+    model: torch.nn.Module, examples: Sequence[torch.Tensor], out_dir: Path, write: Callable[..., Any]
+) -> list[str]:
+    """Write in ``out_dir`` the graphs KonfAI Edge trains ``model`` from, ``model.train.onnx`` as its forward runs in
+    training (its dropouts, what it answers in training alone) and ``model.valid.onnx`` as it validates, where that is
+    another graph; return their names. Each gives every module the routed graph names, as the output of that name, for
+    the criteria a config writes on them. A batch normalization stays as it evaluates: KonfAI Edge has it normalize by
+    the batch in training."""
+    paths = [out_dir / "model.train.onnx", out_dir / "model.valid.onnx"]
+    for path in paths:
+        wrapper = _NamedHead(model, [])
+        _routed(model, training=path is paths[0])
+        for module in model.modules():
+            if isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
+                module.eval()
+        with torch.no_grad():
+            wrapper.heads = list(dict.fromkeys(module for module, _ in wrapper.net.named_forward(*examples)))
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", "Exporting a model while it is in training mode")
+            write(wrapper, examples=examples, onnx_path=path, output_names=wrapper.heads, checked=False)
+    _routed(model)
+    if paths[0].read_bytes() == paths[1].read_bytes():
+        paths.pop().unlink()
+    return [path.stem for path in paths]
 
 
 def _smooth(shape: Sequence[int], dtype: torch.dtype, at: int = 0) -> torch.Tensor:
@@ -1225,6 +1255,7 @@ def export_to_onnx(
     dynamic: bool = False,
     padded: bool = True,
     batch: bool = True,
+    trained: Sequence[int] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Export ``model`` to ``output_dir/model.onnx`` (+ ``manifest.json``).
 
@@ -1268,6 +1299,9 @@ def export_to_onnx(
         A run batches windows, and hands the graph any number of them: a forward whose answer for a window hangs on
         its batch is refused. A run of one window at a time (``batch_size: 1``) takes that forward too: its graph keeps
         the batch at 1, as does, with a warning, that of a forward whose answers do not show it.
+    trained:
+        Write the graphs KonfAI Edge trains the model from too (:func:`_export_trained`), the manifest's ``trained``,
+        on windows of this size, the example's for an empty one.
 
     Returns
     -------
@@ -1323,10 +1357,8 @@ def export_to_onnx(
     kept: list[str] = []
     write = functools.partial(
         _write_onnx,
-        wrapper,
-        examples,
+        examples=examples,
         input_names=names,
-        output_names=outputs,
         opset=opset,
         multiples=multiples if padded else (),
     )
@@ -1338,7 +1370,7 @@ def export_to_onnx(
     while True:
         axes, windows = attempts.pop(0)
         try:
-            _, needed = write(onnx_path, **axes, batch=windows)
+            _, needed = write(wrapper, onnx_path=onnx_path, output_names=outputs, **axes, batch=windows)
             break
         except Exception as error:
             told = _told(error)
@@ -1357,6 +1389,10 @@ def export_to_onnx(
                 kept = getattr(error, "conditions", [f"'{names[0]}' is of {list(examples[0].shape[2:])} pixels"])
                 level = logging.WARNING if isinstance(error, _Branched) else logging.INFO
                 _log.log(level, f"{onnx_path.name} keeps the window's size: {told}")
+    states = {}
+    if trained is not None:
+        read = [example.new_empty((*example.shape[:2], *(trained or example.shape[2:]))) for example in examples]
+        states["trained"] = _export_trained(model, read, out_dir, functools.partial(write, **axes, batch=windows))
     written = _require("onnx").load(str(onnx_path), load_external_data=False)
     manifest = model_manifest(
         onnx_path.name,
@@ -1374,7 +1410,7 @@ def export_to_onnx(
         pad_value=pad_value,
         placement=placement,
         patch_stride=patch_stride,
-        extra_manifest=(extra_manifest or {}) | {"conditions": {"kept": kept, "needed": needed}},
+        extra_manifest=(extra_manifest or {}) | states | {"conditions": {"kept": kept, "needed": needed}},
         dynamic=dynamic,
     )
     owned_destination(out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -1417,6 +1453,29 @@ def _clean(value: Any) -> Any:
     return None if value in (None, "None") else value
 
 
+def _window(dataset: dict[str, Any]) -> list[int] | None:
+    """The ``Patch.patch_size`` of a ``Dataset`` section, KonfAI's own where it is left out; ``None``, the whole case."""
+    from konfai.data.patching import DatasetPatch
+
+    patch = _clean(dataset.get("Patch", {}))
+    if patch is None:
+        return None
+    default = inspect.signature(DatasetPatch).parameters["patch_size"].default
+    window = _clean((patch if isinstance(patch, dict) else {}).get("patch_size", default))
+    return None if window is None else [int(side) for side in window]
+
+
+def _training_window(config_path: Path, rank: int) -> list[int]:
+    """The window of ``rank`` axes the training config reads; empty where it reads a case whole along one."""
+    from konfai.utils.config import _inline, _load_tree
+
+    tree = _load_tree(config_path)
+    _inline(tree)
+    window = _window((tree.get("Trainer") or {}).get("Dataset") or {}) or []
+    sides = [side for side in window if side != 1]
+    return sides if len(sides) == rank and min(sides) > 0 else []
+
+
 def _module_path(layer: str) -> str:
     """The module an ``outputs_dataset`` key names, as the routed graph names its outputs (the predictor's own
     reading of the key)."""
@@ -1446,6 +1505,7 @@ def export_prediction(
     output_module: str | None = None,
     root: str = "Predictor",
     data: str | Path | None = None,
+    training_file: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """The model ``prediction_file`` builds, holding ``checkpoint``'s weights (the ones it builds with for ``None``),
     as ``model.onnx`` + ``manifest.json`` in ``output_dir`` (:func:`export_to_onnx`). The window, its overlap,
@@ -1459,11 +1519,11 @@ def export_prediction(
     manifest's, and the manifest returned lists under ``unnamed``, which ``manifest.json`` does not, the sub-networks
     whose graph holds another part's weight, the checkpoint's own. ``data`` is the folder the relative
     ``dataset_filenames`` are read from, KonfAI's own where the config leaves them out, the working one for ``None``.
-    The caller's file is never written."""
+    ``training_file`` is the config the model trains from, whose window the graphs of a training take: none is written
+    for ``None``. The caller's file is never written."""
     import os
 
     from konfai.data.data_manager import DataPrediction
-    from konfai.data.patching import DatasetPatch
     from konfai.data.patching.blend import blend_overlap
     from konfai.network.network import ModelLoader
     from konfai.network.network.model import graph_module
@@ -1492,9 +1552,8 @@ def export_prediction(
         if isinstance(group, dict) and group.get("is_input", True)
     ] or ["Volume_0"]
 
-    default = inspect.signature(DatasetPatch).parameters["patch_size"].default
-    window = None if given is None else _clean(patch.get("patch_size", default))
-    declared = [int(side) for side in window or []]
+    window = _window(dataset)
+    declared = window or []
     asked = list(patch_size or declared)  # none: the model reads the case whole, sized below by its dimension
     whole = all(side <= 0 for side in asked)
     if not whole and any(side <= 0 for side in asked):
@@ -1581,6 +1640,7 @@ def export_prediction(
                     # a run of one window at a time needs no other batch (DataPrediction's 0: as many as fit)
                     batch=dataset.get("batch_size", 0) != 1,
                     padded=padded,
+                    trained=None if training_file is None else _training_window(Path(training_file), len(size)),
                     **windows,
                 )
                 told = {"free": manifest.pop("free")} if "free" in manifest else {}
