@@ -606,6 +606,8 @@ network stayed in memory, on the GPU too, until the end
 Hugging Face repository named `C`
 - **impact-reg**: ConvexAdam refuses `fine` stages given different models under `levels`: the last one's ran in all of
 them, without a word
+- **impact-reg**: `register --out-of-core sampled --gpu N` runs all its steps on GPU `N`. With `N` above 0, a transform
+of the same run could find no such GPU, or run on GPU 0
 - **predictor**: an app that gives its network the whole image (`Patch: None`) and fills the GPU says how much memory the
 image needs, how much was free and what to do; PyTorch's own message is in the run's log, and shown by `KONFAI_DEBUG=1`
 for an app, which keeps no log of a run that failed

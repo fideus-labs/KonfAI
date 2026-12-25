@@ -73,6 +73,7 @@ from konfai.utils.runtime import apply_cpu_thread_budget
 from konfai.utils.utils import (
     SUPPORTED_BACKEND_FORMATS,
     SUPPORTED_FORMATS,
+    environment_variable,
     format_token,
     path_format_token,
     split_format_level,
@@ -1134,8 +1135,8 @@ class _SampledRun:
 
     @property
     def device_index(self) -> int:
-        """The GPU the engine runs on, -1 for the CPU."""
-        return self.gpu[0] if self.gpu else -1
+        """The GPU the engine runs on, among those ``register`` leaves visible: the first, -1 for the CPU."""
+        return 0 if self.gpu else -1
 
     def field(self, case: str) -> Path:
         """Where a case's field is written, its folder made: the engine's work on the case goes there too."""
@@ -1527,20 +1528,22 @@ class ImpactRegKonfAIApp:
                 rest = [index for index in range(len(headers)) if index not in over]
                 if over:
                     sampled_run = self._register_sampled if self._remote is None else self._register_sampled_remote
-                    fields_by_preset[preset] = sampled = sampled_run(
-                        preset,
-                        _some_cases(inputs, over),
-                        [native_headers[index] for index in over],
-                        [f"P{index:03d}" for index in over],
-                        work,
-                        gpu,
-                        cpu,
-                        quiet,
-                        overrides[preset],
-                        region_size,
-                        samples,
-                        copies.get(preset, 0),
-                    )
+                    # As a run on GPUs is given them: CUDA keeps, in this process, those visible at its first use.
+                    with environment_variable("CUDA_VISIBLE_DEVICES", ",".join(map(str, gpu))):
+                        fields_by_preset[preset] = sampled = sampled_run(
+                            preset,
+                            _some_cases(inputs, over),
+                            [native_headers[index] for index in over],
+                            [f"P{index:03d}" for index in over],
+                            work,
+                            gpu,
+                            cpu,
+                            quiet,
+                            overrides[preset],
+                            region_size,
+                            samples,
+                            copies.get(preset, 0),
+                        )
                     if not rest:
                         continue
                 if over and not quiet:

@@ -19,8 +19,10 @@
 import importlib
 import inspect
 import json
+import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1048,7 +1050,7 @@ def test_sampled_mode_runs_the_region_stage_on_a_pair_over_the_budget(presets: P
     seen = {}
 
     def sampled(preset, inputs, headers, cases, work, gpu, cpu, quiet, overrides, region, samples, tta):
-        seen.update(preset=preset, region=region, samples=samples, gpu=gpu)
+        seen.update(preset=preset, region=region, samples=samples, gpu=gpu, visible=os.environ["CUDA_VISIBLE_DEVICES"])
         out = Path(work) / preset / "P000"
         out.mkdir(parents=True)
         reference = sitk.ReadImage(str(fixed))
@@ -1068,9 +1070,12 @@ def test_sampled_mode_runs_the_region_stage_on_a_pair_over_the_budget(presets: P
         max_voxels=100,
         region_size=32,
         samples=3,
+        gpu=[1],
         fields_only=True,
     )
-    assert seen == {"preset": "Convex", "region": 32, "samples": 3, "gpu": []}
+    # The GPU asked is the one visible, as in the run's transforms, whichever opens CUDA first: its index is then 0.
+    assert seen == {"preset": "Convex", "region": 32, "samples": 3, "gpu": [1], "visible": "1"}
+    assert reg._SampledRun.device_index.fget(SimpleNamespace(gpu=[1])) == 0
     assert (tmp_path / "out" / "P000" / "DVF.mha").exists()
 
 
