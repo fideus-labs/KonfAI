@@ -490,7 +490,6 @@ def _export_trained(
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", "Exporting a model while it is in training mode")
             write(wrapper, examples=examples, onnx_path=path, output_names=wrapper.heads, checked=False)
-    _routed(model)
     if paths[0].read_bytes() == paths[1].read_bytes():
         paths.pop().unlink()
     return [path.stem for path in paths]
@@ -1301,7 +1300,8 @@ def export_to_onnx(
         the batch at 1, as does, with a warning, that of a forward whose answers do not show it.
     trained:
         Write the graphs KonfAI Edge trains the model from too (:func:`_export_trained`), the manifest's ``trained``,
-        on windows of this size, the example's for an empty one.
+        on windows of this size, the example's for an empty one. Where they do not export, a warning says why, and the
+        rest is written as without.
 
     Returns
     -------
@@ -1392,7 +1392,15 @@ def export_to_onnx(
     states = {}
     if trained is not None:
         read = [example.new_empty((*example.shape[:2], *(trained or example.shape[2:]))) for example in examples]
-        states["trained"] = _export_trained(model, read, out_dir, functools.partial(write, **axes, batch=windows))
+        try:
+            with staged_files(out_dir) as staging:  # both graphs or none
+                trains = _export_trained(model, read, staging, functools.partial(write, **axes, batch=windows))
+            states["trained"] = trains
+        except Exception as error:  # a prediction reads neither
+            told = next(iter(_told(error).splitlines()), type(error).__name__)
+            _log.warning(f"KonfAI Edge will not fine-tune this model: its training graph does not export: {told}")
+        finally:
+            _routed(model)
     written = _require("onnx").load(str(onnx_path), load_external_data=False)
     manifest = model_manifest(
         onnx_path.name,

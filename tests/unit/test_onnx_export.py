@@ -248,6 +248,34 @@ def test_a_training_reads_every_module_of_the_model_from_a_graph_of_its_own(tmp_
         np.testing.assert_allclose(value, module.numpy(), atol=1e-5)
 
 
+def test_a_network_that_does_not_export_as_it_trains_exports_for_prediction_as_before(tmp_path, caplog):
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    pytest.importorskip("onnxruntime")
+    from konfai.export import export_to_onnx
+    from konfai.network.network import NetState, Network
+
+    class Branches(torch.nn.Module):
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x * 2 if self.training and x.sum() > 0 else x + 1
+
+    model = Network(in_channels=1, dim=2)
+    model.add_module("Head", torch.nn.Conv2d(1, 3, 1))
+    model.add_module("Branches", Branches())
+    example, written = torch.zeros(1, 1, 8, 8), []
+    for name, trained in (("before", None), ("after", [])):
+        assert "fine-tune" not in caplog.text
+        _, manifest = export_to_onnx(model, tmp_path / name, example, ["Branches"], trained=trained)
+        assert "trained" not in manifest
+        assert not model.training and model._training is NetState.PREDICTION
+        written.append({path.name: path.read_bytes() for path in (tmp_path / name).iterdir()})
+    assert written[0] == written[1] and set(written[0]) == {"model.onnx", "manifest.json"}
+    (told,) = [record.getMessage() for record in caplog.records if "fine-tune" in record.getMessage()]
+    assert "\n" not in told and len(told) > len(
+        "KonfAI Edge will not fine-tune this model: its training graph does not export: "
+    )
+
+
 @pytest.mark.parametrize(("dtype", "constant"), [(torch.float64, np.float64(0.95)), (torch.float32, np.float32(0.95))])
 def test_a_python_float_is_a_constant_of_the_graph_s_own_precision(tmp_path, dtype, constant):
     # The exporter's own scalar_tensor makes 0.95 a float32 constant cast to float64: 0.949999988.
