@@ -23,7 +23,6 @@ optional ``Model.py`` / ``requirements.txt``) and validates the metadata. With `
 
 from __future__ import annotations
 
-import filecmp
 import hashlib
 import json
 import os
@@ -330,10 +329,12 @@ def assemble_bundle(
         # weights they were exported from, which they read in the checkpoint's file.
         kept = {name for name in held.get("portable_assets", []) if (bundle / name).is_file()} - files.keys()
         graphs = exported_graphs(bundle)
-        if graphs and not all(_same_file(staging / name, bundle / name) for name in held.get("models", [])):
+        stated = set(metadata.pop("portable_assets", []))
+        if graphs and not all(_same_weights(staging / name, bundle / name) for name in held.get("models", [])):
             kept -= {"manifest.json", *graphs}
-        if kept:
-            metadata["portable_assets"] = sorted(kept.union(metadata.get("portable_assets", [])))
+            stated -= {"manifest.json", *graphs} - files.keys()
+        if kept or stated:
+            metadata["portable_assets"] = sorted(kept | stated)
         (staging / "app.json").write_text(json.dumps(metadata, indent=2))
         if finish is None:
             _replace_bundle(staging, bundle, kept)
@@ -485,9 +486,18 @@ def _carried(bundle: Path, checkpoints: Collection[str], source: str, target: st
     shutil.copy2(source, target)
 
 
-def _same_file(one: Path, other: Path) -> bool:
-    """Whether both are files of the same bytes."""
-    return one.is_file() and other.is_file() and filecmp.cmp(one, other, shallow=False)
+def _same_weights(one: Path, other: Path) -> bool:
+    """Whether both checkpoints are there and hold the same: a ``.safetensors`` lists its metadata in another order at
+    each write."""
+
+    def content(path: Path) -> tuple[Any, bytes]:
+        with path.open("rb") as file:
+            header = (
+                json.loads(file.read(int.from_bytes(file.read(8), "little"))) if path.suffix == ".safetensors" else 0
+            )
+            return header, hashlib.file_digest(file, "sha256").digest()
+
+    return one.is_file() and other.is_file() and content(one) == content(other)
 
 
 def _replace_bundle(staging: Path, bundle: Path, portable: Collection[str]) -> None:

@@ -805,7 +805,7 @@ def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, 
     root = _support_workspace(tmp_path)
     (root / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
     for name, classes in (("a", 1), ("b", 3)):
-        save_weights({"Model": {"Net": {"weight": torch.zeros(classes)}}}, root / f"{name}.safetensors")
+        save_weights({"Model": {"Net": {"weight": torch.zeros(classes)}}, "epoch": 3}, root / f"{name}.safetensors")
     _stub_export(monkeypatch)
     both = ["a.safetensors", "b.safetensors"]
     for named, graphs in (
@@ -827,11 +827,18 @@ def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, 
         )
         assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
         assert json.loads((bundle / "app.json").read_text())["portable_assets"] == ["manifest.json", *graphs]
-    # Without an export, the graph stays with the weights it reads, and leaves with them.
+    # Without an export, the graph stays with the weights it reads and leaves with them, from the bundle's own app.json.
+    metadata = shutil.copy(bundle / "app.json", root / "own.json")
     for weight, graphs in ((0, ["model.onnx"]), (1, [])):
-        save_weights({"Model": {"Net": {"weight": torch.full((1,), float(weight))}}}, root / "a.safetensors")
-        configs, checkpoints = [root / "Prediction.yml"], [root / "a.safetensors"]
-        bundle = assemble_bundle("Seg", tmp_path / "out", root / "app.json", configs=configs, checkpoints=checkpoints)
+        weights = root / "a.safetensors"
+        save_weights({"Model": {"Net": {"weight": torch.full((1,), float(weight))}}, "epoch": 3}, weights)
+        # its header in another order, as safetensors writes it from one time to the next
+        content = weights.read_bytes()
+        end = 8 + int.from_bytes(content[:8], "little")
+        header = json.dumps(dict(reversed(json.loads(content[8:end]).items()))).encode()
+        weights.write_bytes(len(header).to_bytes(8, "little") + header + content[end:])
+        configs = [root / "Prediction.yml"]
+        bundle = assemble_bundle("Seg", tmp_path / "out", metadata, configs=configs, checkpoints=[weights])
         assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
         assert (bundle / "manifest.json").exists() == bool(graphs)
         assert ("portable_assets" in json.loads((bundle / "app.json").read_text())) == bool(graphs)
