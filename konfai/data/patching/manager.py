@@ -2408,6 +2408,8 @@ class DatasetManager:
                 CaseMaterializer(self)._enforce_fallback_budget(per_rank_budget_bytes())
                 self.load(self.transforms, self.data_augmentations_list, load_augmentations=False)
             data = self.patch.get_data(self._get_tensor(a), index, a, is_input)
+            if any(transform.writes_input for transform in patch_transforms):
+                data = data.clone()
         if patch_transforms:
             # Per-patch scope: writing to the shared case attribute would freeze the first patch's
             # derived statistic for every other patch. A case-level statistic (`Standardize(lazy=True)`

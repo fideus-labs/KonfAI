@@ -249,6 +249,10 @@ class Transform(NeedDevice, ABC):
         """
         return float(self.working_multiple)
 
+    #: Whether the stage may write into the tensor it is handed (``Clip``, ``Mask``): as a patch transform it is then
+    #: handed a copy, where the patch of a loaded case is a view later patches read again.
+    writes_input: bool = True
+
     #: Whether the stage must run in the main process. A stage that spawns processes of its own
     #: (``KonfAIInference``) cannot run inside a daemonic DataLoader worker, so a bound stage that
     #: declares True turns the loader's workers off.

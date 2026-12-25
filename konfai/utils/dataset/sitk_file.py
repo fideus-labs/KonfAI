@@ -546,7 +546,7 @@ class SitkFile(AbstractFile):
 
         if path.endswith(".npy"):
             data = np.load(path, mmap_mode="r")[slices]
-            return np.asarray(data), Attribute()
+            return np.asarray(data) if held else np.array(data), Attribute()
 
         if path.endswith((".itk.txt", ".fcsv", ".xml", ".vtk")):
             data, attributes = self.file_to_data(group, name)

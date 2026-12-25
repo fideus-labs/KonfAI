@@ -1203,6 +1203,15 @@ def test_get_infos_reads_only_the_header_for_a_mismatched_extension(tmp_path: Pa
     assert np.allclose(attributes.get_np_array("Spacing"), [1.5, 1.5, 2.0])
 
 
+def test_a_region_of_a_npy_is_the_readers_own(tmp_path: Path) -> None:
+    """It was the file's read-only map: a stage writing into its input (``Clip``) ended the process."""
+    dataset = Dataset(tmp_path / "store", "mha")
+    dataset.write("CT", "P0", np.arange(64, dtype=np.float32).reshape(1, 4, 4, 4))  # no geometry: stored as CT.npy
+    region, _ = dataset.read_data_slice("CT", "P0", (slice(None), slice(0, 2), slice(None), slice(None)))
+    region[:] = -1.0
+    assert dataset.read_data("CT", "P0")[0].min() == 0.0
+
+
 def test_get_infos_reads_a_npy_header_off_the_map(tmp_path: Path, monkeypatch) -> None:
     """A ``.npy`` entry answers its shape from the header: the statistics fold and the plan ask for it
     before any block, and a whole load there is the volume in memory the fold exists to avoid."""

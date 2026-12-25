@@ -383,6 +383,7 @@ class Normalize(TransformInverse):
     working_multiple = 1.0
 
     reads_input_only = True
+    writes_input = False
 
     def __init__(
         self,
@@ -443,9 +444,8 @@ class Normalize(TransformInverse):
             input_min, input_max = (float(cache_attribute[key]) for key in self._keys)
             norm = input_max - input_min
 
-            # Never into the tensor handed over: a patch transform is handed a view of the loaded case,
-            # which later patches read again. Every branch yields the floating dtype the affine map below
-            # does: an integer case filled or written in place would stay integer.
+            # Never into the tensor handed over (``writes_input``). Every branch yields the floating dtype the affine
+            # map below does: an integer case filled or written in place would stay integer.
             dtype = torch.result_type(tensor, 1.0)
             if norm == 0:
                 warnings.warn(
@@ -520,6 +520,7 @@ class Standardize(TransformInverse):
     """
 
     working_multiple = 1.0  # at most the mask a masked statistic reads; the fold's pieces, per case
+    writes_input = False
 
     _keys = ("Mean", "Std")
 

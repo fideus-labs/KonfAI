@@ -37,6 +37,7 @@ from konfai.data.patching import DatasetManager, DatasetPatch
 from konfai.data.transform import (
     CaseStatistic,
     Clip,
+    Mask,
     Normalize,
     Permute,
     Resample,
@@ -980,6 +981,32 @@ def test_a_patch_stage_does_not_measure_what_a_cache_without_attributes_lost(tmp
     with pytest.raises(TransformError, match=r"(?s)keeps none.*mha, h5 or omezarr"):
         case.get_data(0, 0, [measuring], True, False)
     assert float(case.get_data(0, 0, [given], True, False).min()) == pytest.approx((-200.0 - 2.0) / 3.0)
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        Clip(-50, 50),
+        Mask(),
+        Normalize(),
+        Normalize(channels=[0]),
+        Standardize(),
+        Standardize(nonzero=True, inverse=False),
+    ],
+)
+def test_a_patch_stage_leaves_the_loaded_case_as_it_was(tmp_path, stage):
+    """A patch of a loaded case is a view of it: a stage writing there changed what the next patches read."""
+    ct_store(tmp_path)
+    source = Dataset(tmp_path / "src", "omezarr")
+    if isinstance(stage, Mask):
+        sitk = pytest.importorskip("SimpleITK")
+        stage.path = str(tmp_path / "mask.mha")
+        sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)), stage.path)
+    case = manager(source, [], patch=DatasetPatch([8, 8, 8]))
+    case.load([], [], load_augmentations=False)
+    volume = case.data[0].clone()
+    case.get_data(0, 0, [stage], True, False)
+    assert torch.equal(case.data[0], volume)
 
 
 def test_a_second_cache_keeps_what_the_stages_before_the_first_recorded(tmp_path):

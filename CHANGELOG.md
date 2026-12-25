@@ -500,6 +500,10 @@ stages add
 the file of the case when the case was read by regions, and what a stage before the `Save` left was taken from that
 file's header when the cache keeps none (`.nii`). It is now taken again from the stages before the `Save`. A stage of
 `patch_transforms` cannot, and is refused with the formats that keep it
+- **data**: a `Clip` in `patch_transforms` no longer writes into the loaded case, where the patches that overlap it and
+the next epoch read its values again
+- **data**: a stage that writes into its input, a `Clip`, takes a volume stored without geometry (`.npy`) region by
+region: it wrote into the file's read-only map, which ended the process
 - **data**: a run that resumes from a `.nii` cache places the volume by that cache's header. Where the source was itself
 written by KonfAI, the output took the source's origin and spacing with the resampled pixels
 - **predictor**: in `before_reduction_transforms`, a `Normalize` after a `Clip` that saves its bounds scales on them;
