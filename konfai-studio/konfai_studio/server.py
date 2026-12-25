@@ -130,6 +130,7 @@ class SetTunables(BaseModel):
     job: str | None = None  # the training the page showed when the request was made
     lr: float | None = None
     it_validation: int | None = None
+    set_parameters: dict[str, Any] = {}  # config path -> new value, null to remove the key
     stop_after_epoch: bool = False
 
 
@@ -1101,11 +1102,27 @@ async def request_validation(req: CancelJob) -> dict[str, Any]:
     return await _mcp_detail(name, "control_training", {"job_id": job_id, "validate_now": True})
 
 
+@app.get("/api/job/settings")
+async def job_settings(session: str = Query("default"), job: str | None = Query(None)) -> dict[str, Any]:
+    """What a live request may set in the training under way, by config path, and the criteria it may add."""
+    name = _sane_session(session)
+    job_id, error = _require_train_job(name, job)
+    if error is not None:
+        return error
+    ok, _, state = await _mcp_json(name, "control_training", {"job_id": job_id})
+    _, _, known = await _mcp_json(name, "list_components", {"kind": "criterion"})
+    return {
+        "ok": ok,
+        "settings": state.get("settings", {}),
+        "criteria": [component["name"] for component in known.get("components", [])],
+    }
+
+
 @app.post("/api/job/tunables")
 async def set_tunables(req: SetTunables) -> dict[str, Any]:
-    """Change a running training's lr / it_validation mid-run, or end it after the epoch under way: proxies
-    konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request at its
-    next poll boundary with a line of its log, which the live feed carries as a ``control`` event."""
+    """Change a running training's lr, it_validation or losses mid-run, or end it after the epoch under way: proxies
+    konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request with a
+    line of its log, which the live feed carries as a ``control`` event."""
     name = _sane_session(req.session)
     job_id, error = _require_train_job(name, req.job)
     if error is not None:

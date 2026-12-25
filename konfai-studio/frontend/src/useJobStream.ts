@@ -56,7 +56,7 @@ export type Control = {
   revision: number;
   source: string | null;
   it: number;
-  changes: { key: string; from: number | null; to: number | null }[];
+  changes: { key: string; from: unknown; to: unknown }[]; // key: a path of the run's config
   refused: string | null;
   x: number;
   at: number;

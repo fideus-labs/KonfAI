@@ -212,6 +212,29 @@ def test_a_live_request_reaches_only_the_training_the_page_showed(
     assert refused["ok"] is False and "no longer" in refused["detail"] and sent == []
     assert client.post("/api/job/tunables", json={**request, "job": "job-2"}).json()["ok"] is True
     assert sent == [{"job_id": "job-2", "source": "studio-panel", "stop_after_epoch": True}]
+    # A loss is set by its path in the run's config; null, which removes one, reaches the tool.
+    losses = {"Trainer.Model.UNet.outputs_criterions.Out.targets_criterions.SEG.criterions_loader.Dice": None}
+    client.post("/api/job/tunables", json={"session": "exp", "set_parameters": losses})
+    assert sent[1:] == [{"job_id": "job-2", "source": "studio-panel", "set_parameters": losses}]
+
+
+def test_the_page_reads_what_a_running_training_is_set_to(
+    studio: tuple[TestClient, _ScriptedAgent, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, session = studio
+    assert client.get("/api/job/settings", params={"session": "exp"}).json()["ok"] is False
+    record_job(session, job_id="job-1", run_name="B", status="running", created_at=1.0)
+    answers = {
+        "control_training": {"ok": True, "settings": {"Trainer.it_validation": 5}},
+        "list_components": {"components": [{"name": "Dice", "config_reference": "Dice"}]},
+    }
+
+    async def tool(name: str, tool: str, args: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        return True, "", answers[tool]
+
+    monkeypatch.setattr(bff, "_mcp_json", tool)
+    read = client.get("/api/job/settings", params={"session": "exp"}).json()
+    assert read == {"ok": True, "settings": {"Trainer.it_validation": 5}, "criteria": ["Dice"]}
 
 
 def test_a_launched_job_is_reported_as_open_not_as_a_result(

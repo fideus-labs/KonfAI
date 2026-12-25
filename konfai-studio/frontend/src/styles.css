@@ -3789,6 +3789,41 @@ dialog.modal-back::backdrop {
   color: var(--muted);
   white-space: nowrap;
 }
+.tune-losses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  flex-basis: 100%;
+}
+.tune-loss,
+.tune-loss label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+span.tune-loss {
+  padding: 2px 2px 2px 8px;
+  background: var(--inset);
+  border-radius: 5px;
+}
+.tune-loss label .tune-in {
+  width: 48px;
+}
+form.tune-loss .tune-in {
+  width: auto;
+}
+.tune-x {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  min-width: 24px;
+  min-height: 24px;
+}
+.tune-x:hover {
+  color: var(--err);
+}
 .tune-note {
   font-size: 10.5px;
   color: var(--muted);

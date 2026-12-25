@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { Component, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Component, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { lazyWithRetry } from "./lazy";
 
 // The viewer (NiiVue) loads when first shown, not with the shell.
@@ -1452,16 +1452,101 @@ function Leaderboard({ session }: { session: string }) {
   );
 }
 
-// Steer a running training without restarting it: set a new learning rate and/or validation interval, which
-// the trainer applies at its next poll boundary and logs as an intervention in the run's config.
+// Steer a running training without restarting it: its learning rate, its validation interval and its losses are
+// paths of the run's config, which the trainer changes at its next iteration and records there.
 const TUNABLE: Record<string, string> = { lr: "learning rate", it_validation: "validation every", epochs: "epochs" };
-const tuned = (v: number | null) => (v === null ? "?" : String(Number(v.toPrecision(4))));
+const tuned = (v: unknown) => (typeof v === "number" ? String(Number(v.toPrecision(4))) : v === null ? "?" : JSON.stringify(v));
+const WEIGHT = "schedulers.Constant.value";
+
+// The criterion a config path is about: its name, its target, and what of it the path sets ("" for all of it).
+function criterionOf(path: string) {
+  const found = /\.targets_criterions\.(.+?)\.criterions_loader\.([^.]+)\.?(.*)$/.exec(path);
+  return found && { target: found[1], name: decodeURIComponent(found[2]), sets: found[3] };
+}
+
+function changeText({ key, from, to }: Control["changes"][number]): string {
+  const criterion = criterionOf(key);
+  if (!criterion) return `${TUNABLE[key.split(".").pop()!] ?? key} ${tuned(from)} → ${tuned(to)}`;
+  const about = `${criterion.name} on ${criterion.target}`;
+  if (criterion.sets) return `${about}: ${criterion.sets === WEIGHT ? "weight" : criterion.sets} ${tuned(from)} → ${tuned(to)}`;
+  return `${about} ${to === null ? "removed" : from === null ? "added" : "replaced"}`;
+}
 
 // What the trainer did with one live request, in words.
 function controlText(c: Control): string {
   if (c.refused) return `refused: ${c.refused}`;
   if (c.changes.length === 0) return "nothing to change";
-  return c.changes.map((ch) => `${TUNABLE[ch.key] ?? ch.key} ${tuned(ch.from)} → ${tuned(ch.to)}`).join(", ");
+  return c.changes.map(changeText).join(", ");
+}
+
+// The losses of a running training: weigh one, remove one, add one. Read again after each answer of the trainer.
+function LiveLosses({ session, job, answers, onSet }: { session: string; job: string; answers: number; onSet: (set: Record<string, unknown>) => void }) {
+  const url = `/api/job/settings?session=${encodeURIComponent(session)}&job=${encodeURIComponent(job)}`;
+  const [retry, setRetry] = useState(0);
+  const { data, error } = useJson<{ settings?: Record<string, any>; criteria?: string[] }>(url, [url, answers, retry]);
+  const names = useId();
+  const criteria = Object.entries(data?.settings ?? {}).flatMap(([path, block]) => {
+    const criterion = criterionOf(path);
+    return criterion ? [{ path, block, ...criterion }] : [];
+  });
+  if (error) return <LoadError label="the losses" error={error} onRetry={() => setRetry((n) => n + 1)} />;
+  if (criteria.length === 0) return null;
+  const places = [...new Map(criteria.map((c) => [c.path.slice(0, c.path.lastIndexOf(".")), c.target]))];
+  return (
+    <span className="tune-losses" role="group" aria-label="Losses">
+      {criteria.map(({ path, block, name, target }) => {
+        const weight = block?.schedulers?.Constant?.value;
+        return (
+          <span className="tune-loss" key={path}>
+            <label title={path}>
+              {name} <span className="ctl-at">{target}</span>
+              {weight !== undefined && (
+                <input
+                  key={weight}
+                  className="tune-in"
+                  aria-label={`Weight of ${name} on ${target}`}
+                  defaultValue={weight}
+                  inputMode="decimal"
+                  onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+                  onBlur={(e) => {
+                    const asked = e.currentTarget.value.trim();
+                    if (asked && Number.isFinite(Number(asked)) && Number(asked) !== weight) onSet({ [`${path}.${WEIGHT}`]: Number(asked) });
+                    else e.currentTarget.value = String(weight);
+                  }}
+                />
+              )}
+            </label>
+            <button className="tune-x" aria-label={`Remove ${name} on ${target}`} title="Remove this loss" onClick={() => onSet({ [path]: null })}>
+              ×
+            </button>
+          </span>
+        );
+      })}
+      <form
+        className="tune-loss"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const asked = new FormData(e.currentTarget);
+          const name = String(asked.get("name")).trim().replace(/%/g, "%25").replace(/\./g, "%2E");
+          if (name) onSet({ [`${asked.get("place") ?? places[0][0]}.${name}`]: {} });
+          e.currentTarget.reset();
+        }}
+      >
+        <input className="tune-in" name="name" list={names} aria-label="Loss to add" placeholder="add a loss" />
+        <datalist id={names}>{data?.criteria?.map((name) => <option key={name} value={name} />)}</datalist>
+        {places.length > 1 && (
+          <select className="tune-in" name="place" aria-label="Where to add it">
+            {places.map(([path, target]) => (
+              <option key={path} value={path}>
+                {target} · {path.split(".outputs_criterions.")[1].split(".targets_criterions.")[0]}
+              </option>
+            ))}
+          </select>
+        )}
+        <button className="validate-job">Add</button>
+      </form>
+    </span>
+  );
 }
 
 // Steering a training while it runs. A request is sent, then answered by the trainer at its next poll: the
@@ -1474,8 +1559,8 @@ function TuneControls({ session, job, run, running }: { session: string; job: st
   const answer = sent === null ? undefined : run.controls.find((c) => c.revision === sent);
   const lrPoints = Object.entries(run.series).find(([key]) => key.endsWith(":lr"))?.[1].points ?? [];
   const lrNow = lrPoints[lrPoints.length - 1]?.y;
-  const everyNow = run.controls.flatMap((c) => c.changes).filter((ch) => ch.key === "it_validation").pop()?.to;
-  async function send(request: { lr?: number; it_validation?: number; stop_after_epoch?: boolean }) {
+  const everyNow = run.controls.flatMap((c) => c.changes).filter((ch) => ch.key.endsWith("it_validation")).pop()?.to;
+  async function send(request: { lr?: number; it_validation?: number; set_parameters?: Record<string, unknown>; stop_after_epoch?: boolean }) {
     setSent(null);
     setNote("Sending…");
     try {
@@ -1503,7 +1588,7 @@ function TuneControls({ session, job, run, running }: { session: string; job: st
       : answer
         ? `${answer.changes.length ? `Applied at iteration ${answer.it}: ` : ""}${controlText(answer)}`
         : running
-          ? "Sent. The trainer applies it within 20 iterations…"
+          ? "Sent. The trainer applies it at its next iteration…"
           : "Not applied: the run ended first";
   if (!running) return told ? <span className="tune-note" role="status">{told}</span> : null;
   return (
@@ -1526,6 +1611,7 @@ function TuneControls({ session, job, run, running }: { session: string; job: st
       >
         End after this epoch
       </button>
+      <LiveLosses session={session} job={job} answers={run.controls.length} onSet={(set_parameters) => send({ set_parameters })} />
       {told && (
         <span className={answer?.refused ? "tune-note refused" : "tune-note"} role="status">
           {told}
