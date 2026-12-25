@@ -297,7 +297,8 @@ batch and any image size where it gives what torch gives on other sizes, and kee
 on otherwise, with a warning when the model reads each image whole. Each graph is run again on the calls the model's
 forward made, and refused when it differs from torch, as is a sub-network the forward leaves something on between two
 calls. An app of several checkpoints is refused when a sub-network reads
-a weight of another part of the model: its graph would keep the first checkpoint's
+a weight of another part of the model: its graph would keep the first checkpoint's. The manifest names every output of
+`outputs_dataset`
 - **export**: a sub-network that reads the size of its image as a tensor (`torch.tensor([width - 1])`) keeps that size
 free
 - **export**: a sub-network that returns points, as many as it finds, may order equal scores otherwise than torch does,

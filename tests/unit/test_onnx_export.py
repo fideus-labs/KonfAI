@@ -2730,6 +2730,50 @@ def test_a_model_naming_sub_networks_exports_each_as_its_forward_calls_it_on_the
     ]
 
 
+def test_the_manifest_of_a_forward_names_each_of_its_outputs(tmp_path, monkeypatch):
+    pytest.importorskip("onnx")
+    pytest.importorskip("onnxruntime")
+    pytest.importorskip("onnxscript")
+    sitk = pytest.importorskip("SimpleITK")
+    from konfai import api
+    from konfai.export import export_prediction
+    from konfai.network import network
+
+    class Masked(network.Network):
+        def __init__(self):
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Logits", torch.nn.Sequential(torch.nn.Conv2d(1, 2, 1)))
+            self.add_module("Mask", torch.nn.Conv2d(2, 1, 1))
+
+    module = types.ModuleType("masked")
+    module.Masked = Masked
+    monkeypatch.setitem(sys.modules, "masked", module)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "Raw" / "P000").mkdir(parents=True)
+    sitk.WriteImage(sitk.GetImageFromArray(np.zeros((2, 8, 8), np.float32)), str(tmp_path / "Raw" / "P000" / "CT.mha"))
+    output = {"dataset_filename": "./Unused:mha", "same_as_group": "CT:CT", "reduction": "Mean"}
+    config = {
+        "Predictor": {
+            "Model": {"classpath": "masked:Masked", "graphs": ["Logits:0"]},
+            "Dataset": {
+                "groups_src": api._group_tree("CT", None, None),
+                "Patch": api._patch_tree([1, 8, 8], None, 0),
+                "dataset_filenames": ["./Raw:mha"],
+            },
+            "outputs_dataset": {name: {"OutputDataset": output | {"group": name}} for name in ("Logits", "Mask")},
+            "train_name": "OUTPUTS",
+        }
+    }
+    (tmp_path / "Prediction.yml").write_text(yaml.safe_dump(config))
+    torch.save({"Model": {"Masked": Masked().state_dict()}}, tmp_path / "masked.pt")
+    _, manifest = export_prediction("Prediction.yml", tmp_path / "out", tmp_path / "masked.pt")
+    assert manifest["output_module"] == ["Logits", "Mask"] and manifest["output"]["channels"] == 2
+    assert [(o["name"], o["module"], o["channels"]) for o in manifest["outputs"]] == [
+        ("output_0", "Logits", 2),
+        ("output_1", "Mask", 1),
+    ]
+
+
 @pytest.mark.parametrize(("patch", "padded"), [({"size": [0, 0, 0]}, True), ({"size": None}, False), (None, False)])
 def test_an_export_of_the_whole_case_names_the_multiples_a_run_pads_it_to_and_no_others(
     tmp_path, monkeypatch, patch, padded

@@ -1122,19 +1122,23 @@ def _check_free_sizes(
     return needed, set.intersection(*alike) if len(taken) > 1 else set()
 
 
+def _output_names(name: str, count: int) -> list[str]:
+    """What a graph of ``count`` heads names its outputs."""
+    return [f"{name}_{at}" for at in range(count)] if count > 1 else [name]
+
+
 def model_manifest(
     model: str | None,
     shapes: list[tuple[int, ...]],
     groups: list[str],
-    output_channels: int,
-    output_module: str | list[str],
+    output_channels: list[int],
+    output_module: list[str],
     *,
     parameters: bool,
     opset: int = 18,
     input_name: str = "input",
     output_name: str = "output",
     output_group: str = "output",
-    outputs: list[dict[str, Any]] | None = None,
     patch_overlap: list[int] | None = None,
     extend_slice: int = 0,
     pad_value: float | str | None = None,
@@ -1144,20 +1148,25 @@ def model_manifest(
     dynamic: bool = False,
 ) -> dict[str, Any]:
     """The manifest of the graph file ``model`` (``None``: a forward of the app's extension, which the caller names),
-    which reads one input of ``shapes`` per group of ``groups`` and ends on ``output_module``'s ``output_channels``
-    (each head's, ``outputs``, for a graph giving several), and whose model holds ``parameters`` a checkpoint sets;
-    the other keys as :func:`export_to_onnx` takes them."""
+    which reads one input of ``shapes`` per group of ``groups`` and ends on the heads ``output_module``, each of its
+    ``output_channels`` (listed under ``outputs`` where there are several), and whose model holds ``parameters`` a
+    checkpoint sets; the other keys as :func:`export_to_onnx` takes them."""
     input_shape = shapes[0]
     spatial = list(input_shape[2:])
     dim = len(spatial)
+    several = len(output_module) > 1
+    outputs = [
+        {"name": name, "group": output_group, "channels": count, "dtype": "f32"}
+        for name, count in zip(_output_names(output_name, len(output_module)), output_channels, strict=True)
+    ]
     manifest: dict[str, Any] = {
         "konfai_edge_manifest": MANIFEST_VERSION,
         **({} if model is None else {"model": model}),
         "parameters": parameters,
         "opset": opset,
-        "output_module": output_module,
+        "output_module": output_module if several else output_module[0],
         "input": {"name": input_name, "group": groups[0], "channels": input_shape[1], "dtype": "f32"},
-        "output": {"name": output_name, "group": output_group, "channels": output_channels, "dtype": "f32"},
+        "output": outputs[0],
         "patch": {
             # Zeros: one window per case, the whole of it.
             "size": [0] * len(spatial) if dynamic else spatial,
@@ -1174,8 +1183,11 @@ def model_manifest(
         },
         "geometry": {"mode": "preserve_from_input"},
     }
-    if outputs is not None:
-        manifest["outputs"] = outputs
+    if several:
+        manifest["outputs"] = [
+            {"name": output["name"], "module": head} | output
+            for output, head in zip(outputs, output_module, strict=True)
+        ]
     if patch_stride is not None:
         manifest["patch"]["stride"] = patch_stride
     if len(shapes) > 1:
@@ -1300,7 +1312,7 @@ def export_to_onnx(
 
     wrapper = _NamedHead(model, heads).eval()
     names = [input_name] + [f"{input_name}_{at}" for at in range(1, len(examples))]
-    outputs = [f"{output_name}_{at}" for at in range(len(heads))] if several else [output_name]
+    outputs = _output_names(output_name, len(heads))
     padded = padded or not dynamic
     multiples = _multiples(model if padded else None, examples[0].dim() - 2)
     free: list[int] | None = multiples  # a graph of the whole case takes a smaller window too
@@ -1346,19 +1358,13 @@ def export_to_onnx(
         onnx_path.name,
         [tuple(int(size) for size in example.shape) for example in examples],
         groups,
-        int(shapes[0][1]),
-        heads if several else heads[0],
+        [int(shape[1]) for shape in shapes],
+        heads,
         parameters=_holds_weights(model),
         opset=next(held.version for held in written.opset_import if not held.domain),
         input_name=input_name,
-        output_name=outputs[0],
+        output_name=output_name,
         output_group=output_group,
-        outputs=[
-            {"name": name, "module": head, "group": output_group, "channels": int(shape[1]), "dtype": "f32"}
-            for name, head, shape in zip(outputs, heads, shapes, strict=True)
-        ]
-        if several
-        else None,
         patch_overlap=patch_overlap,
         extend_slice=extend_slice,
         pad_value=pad_value,
@@ -1558,16 +1564,14 @@ def export_prediction(
             classes["full_precision_outputs"] = True
         rank = len(size)
         out_dir = Path(output_dir)
-        head = output_module or next(iter(section.get("outputs_dataset") or {}), None)
+        heads = [output_module] if output_module else list(section.get("outputs_dataset") or {})
         with staged_files(out_dir) as staging:
             if not graphs:
                 path, manifest = export_to_onnx(
                     model,
                     staging,
                     examples,
-                    [output_module]
-                    if output_module
-                    else [_module_path(key) for key in section.get("outputs_dataset") or {}],
+                    [output_module] if output_module else [_module_path(key) for key in heads],
                     input_group=groups,
                     extra_manifest=classes | {"parameters": _holds_weights(model, checkpoint is not None)},
                     # a run of one window at a time needs no other batch (DataPrediction's 0: as many as fit)
@@ -1577,7 +1581,7 @@ def export_prediction(
                 )
                 told = {"free": manifest.pop("free")} if "free" in manifest else {}
             else:
-                if head is None:
+                if not heads:
                     raise ConfigError(f"'{config_path}' names no outputs_dataset.", "Pass output_module.")
                 if data is not None:  # what KonfAI reads for a dataset left out is relative too
                     named = (
@@ -1587,7 +1591,7 @@ def export_prediction(
                     dataset["dataset_filenames"] = [
                         name if is_uri(name) else str(Path(data) / name.removeprefix("default|")) for name in named
                     ]
-                loaded, wanted = checkpoint is not None, list(dict.fromkeys([*graphs, head]))
+                loaded, wanted = checkpoint is not None, list(dict.fromkeys([*graphs, *heads]))
                 alone = {path: graph_module(model, path) for path in graphs}
                 cases, calls = _graph_calls(tree, root, [checkpoint] if checkpoint else [], wanted, alone)
                 path = staging / "manifest.json"
@@ -1595,10 +1599,10 @@ def export_prediction(
                     model, {path: calls[path] for path in graphs}, staging, "model", cases, whole=whole
                 )
                 shapes = [tuple(example.shape) for example in examples]
-                channels_out = int(calls[head][0]["answered"][0][1])
+                channels_out = [int(calls[head][0]["answered"][0][1]) for head in heads]
                 held = _holds_weights(model, loaded)
                 manifest = model_manifest(
-                    None, shapes, groups, channels_out, head, parameters=held, extra_manifest=classes, **windows
+                    None, shapes, groups, channels_out, heads, parameters=held, extra_manifest=classes, **windows
                 )
                 manifest["forward"] = {
                     "class": model_section["classpath"],
