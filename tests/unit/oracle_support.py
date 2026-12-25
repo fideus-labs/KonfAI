@@ -421,6 +421,13 @@ def _coarse_field(geometry: Geometry) -> np.ndarray:
     return np.stack([weight * bound * parity for weight in (1.0, -0.7, 0.4)[: geometry.rank]]).astype(np.float32)
 
 
+def bound(transforms: list[Transform]) -> list[Transform]:
+    """The chain as ``GroupTransform.prepare`` binds it: each stage knows the ones before it."""
+    for rank, transform in enumerate(transforms):
+        transform.preceding = transforms[:rank]
+    return transforms
+
+
 def manager(
     dataset: Dataset,
     transforms: list[Transform],
@@ -437,7 +444,7 @@ def manager(
         name=name,
         dataset=dataset,
         patch=patch,
-        transforms=transforms,
+        transforms=bound(transforms),
         data_augmentations_list=[],
     )
 

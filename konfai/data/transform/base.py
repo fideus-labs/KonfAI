@@ -155,9 +155,9 @@ class PatchLocality:
     #: would not have left: ``Statistics`` records under other names, a ``Clip`` bound it does not
     #: save is recorded nowhere.
     records: frozenset[str] | None = None
-    #: Whether the whole-volume call takes a statistic already in the scope over measuring its own
-    #: (``Normalize``, ``Standardize``): behind a stage that records it, the streamed route needs no seed.
-    takes_present: bool = False
+    #: The statistics the stage takes from the scope, where a stage before it left them (``Normalize`` behind a saving
+    #: ``Clip``), in place of measuring them: none of its ``stat_keys``.
+    takes: frozenset[str] = frozenset()
     #: How the stage's own ``Statistic:`` key is measured on the stored volume by bounded passes,
     #: ``(dataset, group, entry) -> value`` (``CaseStatistic``): what the store seeding calls for it.
     measure: Callable[[Dataset, str, str], float] | None = None
@@ -271,9 +271,9 @@ class Transform(NeedDevice, ABC):
     #: cannot say what a region holds from its input alone.
     reads_input_only: bool = False
 
-    #: The stages before this one in the group chain it was bound in (``GroupTransform.prepare``), for a
-    #: stage whose plan-time fact is of the volume as they leave it (``Crop(handed=True)``); ``None`` outside
-    #: a chain.
+    #: The stages before this one in the group chain it was bound in (``GroupTransform.prepare``; the case's then the
+    #: patch's, for a patch transform), for a stage whose plan-time fact is of the volume as they leave it
+    #: (``Crop(handed=True)``) or that takes a statistic they leave it (``Normalize``); ``None`` outside a chain.
     preceding: "list[Transform] | None" = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:

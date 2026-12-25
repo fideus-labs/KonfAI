@@ -330,12 +330,6 @@ def _changed(old: np.ndarray, new: np.ndarray) -> tuple[slice, ...] | None:
 _STREAM_WORTH_MIN_FRACTION = 0.05
 
 
-def _has_its_statistics(locality: PatchLocality, attribute: Attribute) -> bool:
-    """Whether a stage holds the statistics it reads: none, or ones it takes as present (``Normalize`` behind a
-    ``Clip`` that records its bounds). A stage measuring its own input finds no slab that holds it."""
-    return not locality.stat_keys or (locality.takes_present and all(key in attribute for key in locality.stat_keys))
-
-
 def _records_oom(method: Callable[..., Any]) -> Callable[..., Any]:
     """An out-of-memory error raised in an output's own stages (the blend, the reduction, the way back) is recorded
     on the output before it rises: the restart then finishes on the host rather than shrinking the forward."""
@@ -926,15 +920,15 @@ class OutputDataset(Dataset, NeedDevice):
 
     @staticmethod
     def _voxel_local(locality: PatchLocality, attribute: Attribute) -> bool:
-        """POINTWISE, or GLOBAL_STAT whose statistic the case attribute already carries and the stage takes: one
-        taking what is present (``takes_present``), or any once the statistics are seeded (``StatisticsSeeded``); a
-        ``Clip`` bound recorded by an earlier stage is otherwise measured again, on what the stage is handed."""
+        """POINTWISE, or GLOBAL_STAT whose statistic the case attribute carries once the statistics are seeded
+        (``StatisticsSeeded``); a ``Clip`` bound recorded by an earlier stage is otherwise measured again, on what the
+        stage is handed."""
         if locality.kind is LocalityKind.POINTWISE:
             return True
         return (
             locality.kind is LocalityKind.GLOBAL_STAT
             and all(key in attribute for key in locality.stat_keys)
-            and (not locality.stat_keys or locality.takes_present or "StatisticsSeeded" in attribute)
+            and (not locality.stat_keys or "StatisticsSeeded" in attribute)
         )
 
     def _report_once(self, key: str, message: str) -> None:
@@ -1041,7 +1035,7 @@ class OutputDataset(Dataset, NeedDevice):
                 continue
             # A region stage measuring its own input (a B-spline's range) waits in the tail, seeded from the buffer: a
             # statistic present in the case's attribute describes another tensor.
-            if locality.kind.is_region and _has_its_statistics(locality, attribute):
+            if locality.kind.is_region and not locality.stat_keys:
                 if pipe_start is None:
                     pipe_start = position
                 continue
@@ -1228,7 +1222,7 @@ class OutputDataset(Dataset, NeedDevice):
                 for key, value in seed if position == 0 else ():
                     judged[key] = value
                 locality = stage.locality(judged)
-                if locality.kind.is_region and not ((position == 0 and seed) or _has_its_statistics(locality, judged)):
+                if locality.kind.is_region and locality.stat_keys and not (position == 0 and seed):
                     # A statistic of the stage's own input, which no slab holds: only the first stage is seeded.
                     raise PredictorError(f"{type(stage.transform).__name__} needs {sorted(locality.stat_keys)}")
                 kinds.append(locality.kind)

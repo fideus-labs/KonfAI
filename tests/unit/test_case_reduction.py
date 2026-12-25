@@ -67,7 +67,7 @@ from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE
 from konfai.utils.budget import BUDGET_SHARES, budget_share, set_per_rank_budget
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import ReductionError, TransformError
-from oracle_support import geometry
+from oracle_support import bound, geometry
 
 CASES = 4  # even on purpose: an even cases is where a lower-median would show
 
@@ -369,6 +369,23 @@ def test_a_statistic_of_the_result_is_seeded_by_a_first_pass(tmp_path: Path) -> 
     reference = volumes.mean(axis=0)
     expected = (reference - reference.min()) / (reference.max() - reference.min())
     np.testing.assert_allclose(written, expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("after", "bounds"),
+    [([], None), ([Clip(10.0, 40.0, save_clip_min=True, save_clip_max=True)], (10.0, 40.0))],
+    ids=["a-members-bounds", "the-results-bounds"],
+)
+def test_a_normalize_after_the_reduction_takes_no_bound_a_member_was_clipped_to(tmp_path, after, bounds) -> None:
+    before, reduce = Clip(0.0, 50.0, save_clip_min=True, save_clip_max=True), Reduce(operator="Mean", output="avg")
+    chain = bound([before, reduce, *after, Normalize(min_value=0.0, max_value=1.0)])
+    engine, destination, volumes = _run(tmp_path, chain[:1], reduce, chain[2:])
+    engine.materialize()
+
+    reference = volumes.clip(0.0, 50.0).mean(axis=0)
+    low, high = bounds or (reference.min(), reference.max())
+    written, _ = destination.read_data("CT", "avg")
+    np.testing.assert_allclose(written, (reference.clip(low, high) - low) / (high - low), rtol=1e-5, atol=1e-6)
 
 
 def _seeded() -> Attribute:

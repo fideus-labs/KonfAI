@@ -40,15 +40,17 @@ from konfai.data.transform import (
     Normalize,
     Permute,
     Resample,
+    Save,
     Standardize,
     Statistics,
     TensorCast,
     Transform,
+    TransformInverse,
     stat_seed_valid,
 )
 from konfai.data.transform.base import LocalityKind, PatchLocality
 from konfai.utils.dataset import Attribute, Dataset
-from oracle_support import CASE_NAME, ct_store, geometry, manager
+from oracle_support import CASE_NAME, bound, ct_store, geometry, manager
 
 
 def test_a_measured_statistic_lets_the_chain_stream_and_lands_on_the_same_values(tmp_path):
@@ -135,7 +137,7 @@ def _case(stub, transforms, draws=(), nb: int = 1) -> DatasetManager:
         name="CASE_000",
         dataset=cast(Dataset, stub),
         patch=DatasetPatch([4, 16, 16]),
-        transforms=transforms,
+        transforms=bound(transforms),
         data_augmentations_list=augmentations,
     )
 
@@ -476,15 +478,15 @@ def test_a_stage_recording_its_seed_itself_leaves_it_once(streaming_dataset_stub
 
 
 def test_a_stage_taking_one_key_and_measuring_the_other_streams(streaming_dataset_stub):
-    """``Normalize`` behind a ``Clip`` saving its lower bound alone takes the Min it recorded and measures
-    the Max: the pass keeps the Max, the streamed route records the Min there too."""
+    """``Normalize`` behind a ``Clip`` saving its lower bound alone takes the Min it recorded and measures the Max,
+    by slabs of what the ``Clip`` leaves: the case is never read whole."""
     stub = streaming_dataset_stub(_volume(20.0))
     chain = [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True), Normalize()]
     case = _case(stub, chain)
     case.warm_stream_statistics([0], apply_augmentations=False)
 
     assert case.stream_refusal(0, False) is None
-    assert stub.full_reads == 1
+    assert stub.full_reads == 0
     assert _same(_patches(case, 0, False), _whole(case, 0, False))
 
 
@@ -565,7 +567,7 @@ def test_a_store_percentile_is_read_on_the_channels_its_stage_declares(tmp_path)
         locality = PatchLocality(
             LocalityKind.GLOBAL_STAT, stat_keys=frozenset({"Percentile:50.0"}), stat_channels=channels
         )
-        return float(dict(case._store_seed(dataset, "CT", CASE_NAME, Attribute(), locality))["Percentile:50.0"])
+        return float(dict(case._store_seed(dataset, "CT", CASE_NAME, locality))["Percentile:50.0"])
 
     assert [median([0]), median([1]), median(None)] == [0.0, 100.0, 50.0]
 
@@ -802,3 +804,151 @@ def test_a_statistic_of_the_voxels_arrangement_is_measured_behind_a_reorientatio
     turned, cast = (stage.patch_locality(Attribute()) for stage in (Permute("0|2|1"), TensorCast("float32")))
     assert stat_seed_valid([turned], {"Percentile:50"}) and stat_seed_valid([cast], {chain[1].key})
     assert not stat_seed_valid([turned], {chain[1].key})
+
+
+class _Window(Transform):
+    """A stage of an app's own that leaves its bounds to the ``Normalize`` after it, as it declares."""
+
+    def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
+        return PatchLocality(LocalityKind.POINTWISE, records=frozenset({"Min", "Max"}))
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        cache_attribute["Min"], cache_attribute["Max"] = -400.0, 400.0
+        return tensor.clamp(-400.0, 400.0)
+
+
+def _scaled(values: np.ndarray, low: float | None = None, high: float | None = None) -> np.ndarray:
+    low, high = values.min() if low is None else low, values.max() if high is None else high
+    return (values - low) * 2 / (high - low) - 1
+
+
+def _reduced(values: np.ndarray) -> np.ndarray:
+    return (values - values.mean()) / values.std(ddof=1)
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["bare", "stale-header"])
+@pytest.mark.parametrize(
+    ("chain", "patch_chain", "expected"),
+    [
+        pytest.param([Normalize()], [], _scaled, id="normalize"),
+        pytest.param([Standardize()], [], _reduced, id="standardize"),
+        pytest.param([Standardize(mean=[10.0], std=[4.0])], [], lambda v: (v - 10) / 4, id="given"),
+        pytest.param([Normalize(), Clip(-0.5, 0.5), Normalize()], [], lambda v: _scaled(_scaled(v).clip(-0.5, 0.5))),
+        pytest.param([Standardize(), Clip(-1, 1), Standardize()], [], lambda v: _reduced(_reduced(v).clip(-1, 1))),
+        pytest.param(
+            [Normalize(channels=[0]), Normalize(channels=[1])],
+            [],
+            lambda v: np.stack([_scaled(v[0]), _scaled(v[1])]),
+            id="a-channel-each",
+        ),
+        pytest.param([Clip(-400, 400, True, True), Normalize()], [], lambda v: _scaled(v, -400, 400), id="saving-clip"),
+        pytest.param([_Window(), Normalize()], [], lambda v: _scaled(v, -400, 400), id="a-stage-that-records"),
+        pytest.param([Clip(-400, 400, True, True)], [Normalize()], lambda v: _scaled(v, -400, 400), id="clip-patch"),
+        pytest.param([Normalize(lazy=True)], [Normalize()], _scaled, id="lazy-patch"),
+        pytest.param([Standardize(lazy=True)], [Standardize()], _reduced, id="lazy-standardize-patch"),
+        pytest.param(
+            [Normalize(lazy=True), Clip(-50, 50), Normalize()],
+            [],
+            lambda v: _scaled(v.clip(-50, 50), v.min(), v.max()),
+            id="lazy-before-a-clip",
+        ),
+    ],
+)
+def test_a_statistic_is_the_configurations_the_chains_or_measured_never_the_headers(
+    tmp_path, chain, patch_chain, expected, stale
+):
+    # A file another run wrote carries that run's Min, Max, Mean and Std, and a stage applied its own to its input:
+    # neither describes what the stage is handed. Both routes land on the same values, and the inverses undo them.
+    volume = np.random.default_rng(3).normal(20.0, 60.0, size=(2, 12, 16, 16)).astype(np.float32)
+    header = geometry()
+    for key, value in {"Min": -3000.0, "Max": 9000.0, "Mean": [500.0], "Std": [7.0]}.items() if stale else ():
+        header[key] = value
+    Dataset(tmp_path / "src", "mha").write("CT", CASE_NAME, volume, header)
+    case = manager(Dataset(tmp_path / "src", "mha"), chain, patch=DatasetPatch([4, 16, 16]))
+    for rank, stage in enumerate(patch_chain):
+        stage.preceding = [*chain, *patch_chain[:rank]]
+
+    def patches() -> torch.Tensor:
+        return torch.cat(
+            [case.get_data(index, 0, patch_chain, True, False) for index in range(case.patch.get_size(0))], 1
+        )
+
+    case.warm_stream_statistics([0], apply_augmentations=False)
+    assert case.stream_refusal(0, False) is None
+    streamed = patches()
+    assert not case.loaded
+    case.load(chain, [], load_augmentations=False)
+    whole = patches()
+
+    np.testing.assert_allclose(whole.numpy(), expected(volume.astype(np.float64)), rtol=0, atol=2e-5)
+    assert torch.equal(streamed, whole)
+    if not any(isinstance(stage, Clip) and stage.max_value < 400 for stage in chain):  # which nothing undoes
+        scope = Attribute(case.cache_attributes[0])
+        for stage in reversed([*chain, *patch_chain]):
+            if isinstance(stage, TransformInverse):
+                whole = stage.inverse(CASE_NAME, whole, scope)
+        np.testing.assert_allclose(whole.numpy(), volume, rtol=0, atol=2e-3)
+
+
+def test_a_patch_statistic_nothing_leaves_is_each_patchs_own_on_both_routes(tmp_path):
+    # The case-level stage has applied its range: the patch-level one behind it measures each patch.
+    ct_store(tmp_path)
+    chain, patch_stage = [Normalize()], Normalize(min_value=0, max_value=1)
+    patch_stage.preceding = chain
+    case = manager(Dataset(tmp_path / "src", "omezarr"), chain, patch=DatasetPatch([4, 16, 16]))
+    streamed = [case.get_data(index, 0, [patch_stage], True, False) for index in range(case.patch.get_size(0))]
+    assert not case.loaded
+    assert {(float(patch.min()), float(patch.max())) for patch in streamed} == {(0.0, 1.0)}
+    case.load(chain, [], load_augmentations=False)
+    assert _same(streamed, [case.get_data(index, 0, [patch_stage], True, False) for index in range(len(streamed))])
+
+
+def test_a_bound_a_cache_does_not_keep_takes_the_whole_volume(tmp_path):
+    # A .nii keeps no attribute: behind such a cache nothing holds the Clip's bounds, and a region measuring its own
+    # would scale each patch apart.
+    ct_store(tmp_path)
+
+    def case() -> DatasetManager:
+        chain = [Clip(-400, 400, True, True), Save(f"{tmp_path / 'cache'}:nii"), Normalize()]
+        return manager(Dataset(tmp_path / "src", "omezarr"), chain, patch=DatasetPatch([4, 16, 16]))
+
+    written = case()
+    written.load(written.transforms, [], load_augmentations=False)
+    resumed = case()
+    assert not resumed.can_stream_patch(0, apply_augmentations=False)
+    assert "['Max', 'Min']" in (resumed.stream_refusal(0, False) or "")
+
+
+@pytest.mark.parametrize(
+    ("chain", "expected"),
+    [
+        pytest.param([Standardize(mask="MASK")], lambda v, of: (v - of.mean()) / of.std(ddof=1), id="standardize"),
+        pytest.param(
+            [Clip("min", "max", True, True, mask="MASK"), Normalize()],
+            lambda v, of: _scaled(v.clip(of.min(), of.max()), of.min(), of.max()),
+            id="clip",
+        ),
+    ],
+)
+def test_a_statistic_under_a_mask_is_the_masks_on_both_routes(tmp_path, chain, expected):
+    volume = np.random.default_rng(3).normal(20.0, 60.0, size=(1, 12, 16, 16)).astype(np.float32)
+    mask = np.zeros_like(volume, dtype=np.uint8)
+    mask[:, 2:9, 3:12, 4:13] = 1
+    header = geometry()
+    header["Mean"], header["Std"], header["Min"], header["Max"] = [500.0], [7.0], -3000.0, 9000.0
+    source = Dataset(tmp_path / "src", "mha")
+    source.write("CT", CASE_NAME, volume, header)
+    source.write("MASK", CASE_NAME, mask, geometry())
+    for stage in chain:
+        stage.set_datasets([source])
+    case = manager(source, chain, patch=DatasetPatch([4, 16, 16]))
+    streamed = _patches(case, 0, False)
+    assert not case.loaded
+    case.load(chain, [], load_augmentations=False)
+    np.testing.assert_allclose(
+        torch.cat(_patches(case, 0, False), 1).numpy(),
+        expected(volume, volume[mask > 0].astype(np.float64)),
+        rtol=0,
+        atol=2e-5,
+    )
+    assert _same(streamed, _patches(case, 0, False))

@@ -187,8 +187,20 @@ Model:
     Discriminator: {dim: 2}
 ```
 
+#### A stage that takes a statistic says which
+
+`PatchLocality` no longer has `takes_present`. A stage of your own that takes the statistic an earlier one records
+names it in `takes` (`takes=frozenset({"Min", "Max"})`) and leaves in `stat_keys` what it measures itself. `Normalize`
+and `Standardize` were the only stages of KonfAI that set it.
+
 ### 🔀 Behavior changes
 
+- `Normalize` and `Standardize` measure the volume they are handed. They took the `Min` and `Max`, or the `Mean` and
+`Std`, that another run left in the header of the file, or that an earlier stage of the chain had already applied: a
+second `Normalize` landed outside its range, and `Standardize(mean, std)` left its own numbers for the header's. They
+still take what a stage before them in the chain leaves for them: the bounds a `Clip` saves, or what the same stage
+measured with `lazy`. A volume clipped by one run and normalized by another is now mapped from its own extrema: put the
+`Clip` in the chain that normalizes to keep its bounds.
 - a `Resample` that changes the spacing or the size of a sagittal, coronal or oblique volume no longer gives
 `sitk.Resample`'s values to the bit. It reads as an axial volume always did: a blend agrees with ITK's to float
 rounding, a nearest pick exactly half-way between two pixels can take the other one, and a float32 infinity stays an

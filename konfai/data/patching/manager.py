@@ -304,9 +304,6 @@ class DatasetManager:
         self._unmeasurable: set[tuple[int, int]] = set()
         #: What the plans wait on a pass for: stage object, then copy, then the stage's declaration.
         self._wanted_measurements: dict[int, dict[int, PatchLocality]] = {}
-        #: The (copy, stage object) pairs a pass found taking a statistic an earlier stage recorded: the
-        #: streamed route records it there too, so the stage needs no seed.
-        self._scope_served: set[tuple[int, int]] = set()
         #: The copies whose plan refused for want of a statistic no pass had measured yet. A pass may
         #: have measured it since, and the refusal is memoized, so the next load drops the plans.
         self._awaiting_measurement: set[int] = set()
@@ -512,12 +509,7 @@ class DatasetManager:
         measured with rather than the store's."""
         for stage, locality in zip(stages, localities, strict=True):
             key = (a, _stage_identity(stage))
-            if (
-                locality.stat_keys
-                and key not in self._measured_statistics
-                and key not in self._unmeasurable
-                and key not in self._scope_served
-            ):
+            if locality.stat_keys and key not in self._measured_statistics and key not in self._unmeasurable:
                 self._wanted_measurements.setdefault(key[1], {})[a] = locality
         self._awaiting_measurement.add(a)
 
@@ -538,15 +530,10 @@ class DatasetManager:
         wanted = self._wanted_measurements.get(id(stage), {})
         for a, before in depths.items():
             scope = scopes[a]
-            pushed = {key for key, depth in before.items() if scope._count_key(key) > depth}
-            # What an earlier stage recorded and this one took: the streamed route records it there too.
-            taken = {key for key, depth in before.items() if depth > 0 and key not in pushed}
-            if len(pushed) + len(taken) < len(before) or (taken and not wanted[a].takes_present):
-                self._unmeasurable.add((a, id(stage)))
-            elif pushed:
-                self._measured_statistics[(a, id(stage))] = {key: scope[key] for key in sorted(pushed)}
+            if all(scope._count_key(key) > depth for key, depth in before.items()):
+                self._measured_statistics[(a, id(stage))] = {key: scope[key] for key in sorted(before)}
             else:
-                self._scope_served.add((a, id(stage)))
+                self._unmeasurable.add((a, id(stage)))
             del wanted[a]
 
     def _apply_chain(
@@ -812,8 +799,7 @@ class DatasetManager:
                 continue
             for index, stage in enumerate(stages):
                 locality = self._wanted_measurements.get(id(stage), {}).get(a)
-                # A stage taking a statistic an earlier one records (Normalize behind a saving Clip) is the pass's.
-                if locality is None or locality.takes_present or not locality.stat_keys <= extrema:
+                if locality is None or not locality.stat_keys <= extrema:
                     continue
                 regions = self.received_blocks(a, stages[:index], dataset, group, entry, attribute, shape)
                 if regions is None:
@@ -837,20 +823,14 @@ class DatasetManager:
         source_dataset: Dataset,
         source_group: str,
         source_entry: str,
-        cache_attribute: Attribute,
         loc: PatchLocality,
     ) -> tuple[tuple[str, str], ...]:
-        """The store's statistics a stage is seeded with, as the scope spells them. A stage that takes
-        a statistic already in the scope is seeded with the rest only, as the whole-volume route hands
-        it a header's; one that measures its own is seeded with every key, over a header's."""
-        missing = sorted(key for key in loc.stat_keys if not loc.takes_present or key not in cache_attribute)
-        if not missing:
-            return ()
-        seed = Attribute()
+        """The store's statistics a stage is seeded with, as the scope spells them."""
+        wanted, seed = sorted(loc.stat_keys), Attribute()
         # A percentile, numpy's to the value, or the stage's own statistic, by bounded passes over the stored volume:
         # of the channels the stage declares, as the moments below.
         channels = tuple(loc.stat_channels) if loc.stat_channels is not None else None
-        for key in [key for key in missing if key.startswith(("Percentile:", "Statistic:"))]:
+        for key in [key for key in wanted if key.startswith(("Percentile:", "Statistic:"))]:
 
             def scan(key: str = key) -> dict[str, Any]:
                 if key.startswith("Statistic:"):
@@ -860,7 +840,7 @@ class DatasetManager:
 
             memo = (source_dataset, source_group, source_entry, key, channels)
             seed[key] = float(self._scanned(memo, scan, shared=not key.startswith("Statistic:"))[key])
-        moments = [key for key in missing if key not in seed]
+        moments = [key for key in wanted if key not in seed]
         stats = (
             self._read_disk_statistics(
                 source_dataset, source_group, source_entry, loc.stat_channels, [_STREAM_STATS[key] for key in moments]
@@ -878,7 +858,7 @@ class DatasetManager:
                 seed[key] = np.asarray([value], dtype=np.float32)
             else:
                 seed[key] = value
-        return tuple((key, seed[key]) for key in missing if key in seed)
+        return tuple((key, seed[key]) for key in wanted if key in seed)
 
     def _affords_halo(self, a: int, halo: tuple[int, ...]) -> bool:
         """Whether a halo of this radius still buys copy *a* anything over loading the volume.
@@ -942,6 +922,9 @@ class DatasetManager:
                 # OUTPUT, which a patch read has no notion of. A stage that is whole-volume only
                 # because something was left undeclared says so itself (PatchLocality.reason).
                 return refuse(f"{label} declares {loc.kind.name}: {loc.reason or 'it needs the whole volume'}.")
+            left = frozenset[str]().union(*(earlier.leaves for earlier in localities[:-1]))
+            if lost := sorted(key for key in loc.takes - left if key not in evolved):
+                return refuse(f"{label} takes {lost} from a stage before it, and the cache it is read from keeps none.")
             if loc.kind is LocalityKind.GLOBAL_STAT or loc.stat_keys:
                 # A region stage may want a statistic of its input too (a B-spline clipped to its range).
                 # The seed is the STORED volume's statistic; otherwise ([Clip(-200, 400), Standardize()])
@@ -967,12 +950,7 @@ class DatasetManager:
                             " changes: the draw is redrawn every epoch, so no measurement outlives it."
                             " Put the statistic ahead of the draws, or give the stage its numbers."
                         )
-                    left = frozenset().union(*(earlier.leaves for earlier in localities[:-1]))
-                    if measured is None and (
-                        identity in self._scope_served or (loc.takes_present and loc.stat_keys <= left)
-                    ):
-                        pass  # it takes what the stages before it record, on the streamed route too
-                    elif measured is None and (not loc.stat_keys or identity in self._unmeasurable):
+                    if measured is None and (not loc.stat_keys or identity in self._unmeasurable):
                         # A stage seeding itself from the stored volume (a masked bound), or one that records
                         # nothing of its own when it runs whole: only the whole-volume route has its number.
                         return refuse(
@@ -1002,10 +980,10 @@ class DatasetManager:
                     # The store's numbers, on the stage's own plan and nowhere else: the case attribute,
                     # the backup a whole-volume load starts from and a Save header carry what the stage
                     # records, which is the seed only where that route records it under the same name.
-                    seed = self._store_seed(source_dataset, source_group, source_entry, cache_attribute, loc)
+                    seed = self._store_seed(source_dataset, source_group, source_entry, loc)
                     kept = loc.recorded
                     for stat_key, value in seed:
-                        if stat_key in kept and stat_key not in evolved:
+                        if stat_key in kept:
                             evolved[stat_key] = value
                 elif store_seeds and seed_statistics:
                     self._statistics_deferred = True
