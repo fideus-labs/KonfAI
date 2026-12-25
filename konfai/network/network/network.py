@@ -967,10 +967,9 @@ class Network(ModuleArgsDict, ABC):
             self.scaler = torch.amp.GradScaler("cuda", enabled=autocast)
             if self.measure is not None:
                 self.measure.scaler = self.scaler
-            if self.optimizerLoader:
-                self.optimizer = self.optimizerLoader.get_optimizer(
-                    key, (parameter for _, parameter in self.graph_parameters())
-                )
+            weights = [parameter for _, parameter in self.graph_parameters()]
+            if self.optimizerLoader and weights:  # none: a network of constants (MIND) in a model that trains
+                self.optimizer = self.optimizerLoader.get_optimizer(key, iter(weights))
                 self.optimizer.zero_grad()
 
             if self.lr_schedulers_loader and self.optimizer:

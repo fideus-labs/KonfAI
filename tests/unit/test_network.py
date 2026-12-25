@@ -1464,6 +1464,26 @@ def test_bind_accepts_a_composite_whose_nested_network_owns_the_optimizer() -> N
     root.bind(False, State.TRAIN, [])
 
 
+def test_a_network_without_weights_trains_no_optimizer_in_a_model_that_has_one(write_config, monkeypatch) -> None:
+    """MIND's kernels are constants: its default optimizer was handed no weight, which torch refuses."""
+    from konfai.models.python.features.mind import MIND
+    from konfai.network.network import OptimizerLoader
+    from konfai.utils.runtime import State
+
+    class Root(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, optimizer=OptimizerLoader(), dim=2)
+            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+            self.add_module("MIND", MIND(dim=2, outputs_criterions={}))
+
+    write_config("Trainer: {}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    root = Root()
+    _attach_criterion(root, is_loss=True)
+    root.bind(False, State.TRAIN, [])
+    assert root.optimizer is not None and cast(Network, root["MIND"]).optimizer is None
+
+
 # ---- a TRAIN whose networks attach no loss ----
 
 
