@@ -548,9 +548,10 @@ class _ImpactCore(torch.nn.Module):
 
     def layer_shapes(self, shape: tuple[int, ...], device: torch.device | str) -> list[tuple[int, ...]]:
         """Each kept layer's grid for an input of ``shape``: its stride along each axis, and whether it rounds a
-        remainder up, read once off a probe of an odd side."""
+        remainder up, read once off a probe of an odd side (of a whole side where the model takes no remainder)."""
         if self._layer_rules is None:
-            side = 2 * math.lcm(max(1, int(self.model.multiple)), self.model.block_stride(device)) + 1
+            multiple = max(1, self.model.multiple)
+            side = 2 * math.lcm(multiple, self.model.block_stride(device)) + (multiple == 1)
             probe = torch.rand((1, self.model.in_channels, *[side] * len(shape)), device=device)
             with torch.no_grad(), no_texpr_fuser():
                 outputs = self.model.network(probe.device)(*self.model.inputs(probe, _statistics(probe)[0]))

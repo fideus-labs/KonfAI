@@ -371,6 +371,8 @@ left out of the features and of their normalization. Anatomix stopped on a cardi
 TotalSegmentator models ran on less than their registry asks for
 - **impact-reg**: a FireANTs preset in `mode: Jacobian` names the sizes its model takes when a level does not have them
 (Anatomix: 32 pixels at least, in multiples of 16), in place of an operator's error
+- **impact-reg**: a FireANTs preset on Anatomix in `mode: Jacobian` can take a level in pieces: it stopped when it counted the
+cells of a piece
 - **data**: `max_voxels` beside `patch_size: None` is refused: it was ignored
 - **train**: an accumulated loss (`accumulation: true`) trains when another one of its group has not started (`start`) or
 has ended (`stop`): their backward waited for a value of each, and none of them trained outside that loss's iterations

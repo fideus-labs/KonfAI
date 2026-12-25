@@ -305,6 +305,14 @@ class _Halved(torch.nn.Module):
         return [torch.cat([x, doubled], 1)]
 
 
+def test_the_layers_grid_of_a_model_that_takes_no_remainder(tmp_path) -> None:
+    path = tmp_path / "Halved.pt"
+    torch.jit.script(_Halved()).save(str(path))
+    core = fireants._ImpactCore(fireants.ModelSpec(ref=str(path), layers_mask="1"), mixed_precision=False)
+    core.model.multiple = 2
+    assert core.layer_shapes((8, 6, 4), "cpu") == [(8, 6, 4)]
+
+
 @pytest.mark.parametrize("declared", [True, False])
 def test_a_level_the_model_cannot_read_is_named(tmp_path, declared: bool) -> None:
     """Jacobian mode hands the network the level as it is: the error gives the sizes the registry declares, and a
