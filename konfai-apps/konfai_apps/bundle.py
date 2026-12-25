@@ -336,6 +336,7 @@ def assemble_bundle(
         if graphs and not all(_same_weights(staging / name, bundle / name) for name in held.get("models", [])):
             kept -= written
         dropped = portable - kept
+        dropped.update(str(name) for key in ("models", "support_files") for name in held.get(key, []))
         if portable := kept | (stated & files.keys()):
             metadata["portable_assets"] = sorted(portable)
         (staging / "app.json").write_text(json.dumps(metadata, indent=2))
@@ -505,23 +506,15 @@ def _same_weights(one: Path, other: Path) -> bool:
 
 def _replace_bundle(staging: Path, bundle: Path, dropped: Collection[str]) -> None:
     """Move the staged export over ``bundle``: a fresh bundle is the staging directory renamed; an
-    existing one takes every staged file and loses the checkpoints and the support files its previous
-    ``app.json`` declared, and the portable assets ``dropped``, that are not staged."""
+    existing one takes every staged file and loses the ``dropped`` ones, what its previous ``app.json``
+    declared, that are not staged."""
     if not bundle.exists():
         staging.rename(bundle)
         return
-    previous = [*dropped]
-    try:
-        old_metadata = json.loads((bundle / "app.json").read_text(encoding="utf-8"))
-        previous += [str(m) for m in old_metadata.get("models", [])] + [
-            str(path) for path in old_metadata.get("support_files", [])
-        ]
-    except (OSError, ValueError):
-        pass
     staged_files = sorted(path for path in staging.rglob("*") if path.is_file())
     retained = {(bundle / path.relative_to(staging)).resolve() for path in staged_files}
     obsolete: dict[Path, Path] = {}  # by resolved path: two spellings of one file unlink once
-    for name in sorted(set(previous)):
+    for name in sorted(dropped):
         target = bundle / name
         if Path(name).is_absolute() or not target.resolve().is_relative_to(bundle.resolve()):
             raise AppMetadataError(
