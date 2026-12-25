@@ -84,10 +84,12 @@ from konfai_apps import KonfAIApp
 from konfai_apps.app import checked_output
 from konfai_apps.app_repository import (
     AppRepositoryError,
+    AppRepositoryInfo,
     LocalAppRepository,
     apply_overrides,
     check_overrides,
     did_you_mean,
+    get_app_repository_info,
     inputs_taken,
     model_config,
     pass_cost,
@@ -358,12 +360,15 @@ def _check_format(option: str, file_format: str) -> None:
         )
 
 
+def _app(preset: str) -> AppRepositoryInfo:
+    """The app of ``preset``, as its run resolves it."""
+    return get_app_repository_info(app_id(*_located(split_preset(preset)[0])), False)
+
+
 def _engine_module(preset: str, engine: str) -> ModuleType:
     """The module of ``engine``, one of ``_SAMPLED_ENGINES``, imported here with the requirements the preset's app
     installs, which it imports."""
-    from konfai_apps.app_repository import get_app_repository_info
-
-    get_app_repository_info(app_id(*_located(split_preset(preset)[0])), False).install_requirements()
+    _app(preset).install_requirements()
     try:
         return importlib.import_module(f".models.{engine}", __package__)
     except ModuleNotFoundError as error:
@@ -1747,6 +1752,8 @@ class ImpactRegKonfAIApp:
         run = {
             "presets": presets,
             "repository": IMPACT_REG_KONFAI_REPO,
+            # The commit each preset's app was read at; null for a local folder, or on a server, which reads its own.
+            "revisions": {preset: None if self._remote else _app(preset).get_revision() for preset in presets},
             "overrides": list(config_overrides or []),
             # What each preset run took of them: a tile pass, what its engine leaves of the preset (see _tile_pass).
             "applied": self._applied,

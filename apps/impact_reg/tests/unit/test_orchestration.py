@@ -37,15 +37,21 @@ from konfai_apps.ensemble import combine
 from konfai_apps.errors import AppRepositoryError
 
 
+def _app_json(name: str, display_name: str = "") -> None:
+    """The ``app.json`` of the preset ``name``: what resolving its app reads."""
+    manifest = {"display_name": display_name or name, "short_description": "", "description": "", "tta": 0}
+    path = Path(reg.IMPACT_REG_KONFAI_REPO) / name / "app.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({**manifest, "mc_dropout": 0, "task": "registration"}), encoding="utf-8")
+
+
 @pytest.fixture(autouse=True)
 def _local_presets(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """A local preset repository holding the names these tests register with: register checks the names it is
     given before it runs anything, and nothing here may reach Hugging Face."""
-    repo = tmp_path_factory.mktemp("presets")
+    monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", str(tmp_path_factory.mktemp("presets")))
     for name in ("FireANTs", "A", "B", "P"):
-        (repo / name).mkdir()
-        (repo / name / "app.json").write_text(json.dumps({"task": "registration"}), encoding="utf-8")
-    monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", str(repo))
+        _app_json(name)
 
 
 # --------------------------------------------------------------------------- preset id / discovery
@@ -876,11 +882,8 @@ _CONFIG = """Predictor:
 
 
 def _preset(name: str, config: str) -> None:
-    """A registration preset of ``config``, its ``app.json`` what resolving its app reads (its engine is imported)."""
-    folder = Path(reg.IMPACT_REG_KONFAI_REPO) / name
-    manifest = {"display_name": name, "short_description": "", "description": "", "tta": 0, "mc_dropout": 0}
-    (folder / "app.json").write_text(json.dumps({**manifest, "task": "registration"}), encoding="utf-8")
-    (folder / "Prediction.yml").write_text(config, encoding="utf-8")
+    """A registration preset of ``config``."""
+    (Path(reg.IMPACT_REG_KONFAI_REPO) / name / "Prediction.yml").write_text(config, encoding="utf-8")
 
 
 def test_set_is_scoped_per_preset_and_checked_before_any_preset_runs(tmp_path: Path) -> None:
@@ -1121,6 +1124,8 @@ def test_every_preset_s_inputs_and_the_output_are_checked_before_the_first_runs(
     tmp_path: Path, monkeypatch, write_preset_output
 ) -> None:
     taken = {"Masked": ["Fixed", "Moving", "FixedMask", "MovingMask"], "Bare": ["Fixed", "Moving"]}
+    for name in taken:
+        _app_json(name)
     monkeypatch.setattr(
         reg,
         "_manifest",
@@ -1190,7 +1195,7 @@ def test_register_records_which_input_became_which_case_and_sums_up(
             fields[case.name] = _write_dvf(case / "DVF.mha", (0.0, 0.0, 0.0), reference)
         return "DVF", fields
 
-    (Path(reg.IMPACT_REG_KONFAI_REPO) / "A" / "app.json").write_text('{"display_name": "Engine A"}', encoding="utf-8")
+    _app_json("A", "Engine A")
     app = reg.ImpactRegKonfAIApp()
     app._infer_preset = preset  # type: ignore[method-assign]
     app.register(["A"], fixed[:1], moving[:1], output=tmp_path / "Output", config_overrides=None)
@@ -1211,6 +1216,18 @@ def test_register_records_which_input_became_which_case_and_sums_up(
         "transform": str(Path("P001/DVF.mha")),
         "moved": str(Path("P001/Moved.mha")),
     }
+    assert record["revisions"] == {"A": None}, "a local folder has no revision"
+
+    commit, cache = "c" * 40, tmp_path / "hub" / "models--me--Presets"
+    (cache / "refs").mkdir(parents=True)
+    (cache / "refs" / "v2").write_text(commit, encoding="utf-8")
+    shutil.copytree(reg.IMPACT_REG_KONFAI_REPO, cache / "snapshots" / commit)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(cache.parent))
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", "me/Presets@v2")
+    app.register(["A"], fixed[:1], moving[:1], output=tmp_path / "Hub", quiet=True)
+    record = json.loads((tmp_path / "Hub" / "register.json").read_text(encoding="utf-8"))
+    assert record["repository"] == "me/Presets@v2" and record["revisions"] == {"A": commit}
 
 
 # --------------------------------------------------------------------------- native tiles

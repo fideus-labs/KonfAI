@@ -55,7 +55,7 @@ GPU: the run's `CUDA_VISIBLE_DEVICES` becomes the ids given, replacing any mask 
 Run each preset once online (or `register --download`), then set `HF_HUB_OFFLINE=1`: `list`, `show`, `register`, `eval`,
 `uncertainty` and `apply` work from the caches. To pin what a cohort was registered with, set
 `KONFAI_IMPACTREG_REPO=VBoussot/ImpactReg@<revision>`; `register.json`, written beside every run's outputs, records the
-repository, the versions, the overrides and the inputs of each case.
+repository, the commit each preset was read at, the versions, the overrides and the inputs of each case.
 
 ## Common problems
 

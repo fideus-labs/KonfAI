@@ -231,7 +231,8 @@ run on the whole pair.
 - **impact-reg**: ConvexAdam on MIND alone no longer turns a pair along LPS: it registers the images on their own axes,
 as its authors' code does. The field of a pair with a flipped or permuted header changes.
 - **impact-reg**: the presets are read as konfai-apps reads any app, at the tag of its own release (`main` on a development
-build). They were read at a revision written in the package: `impact_reg_konfai.PRESETS_REVISION` is gone.
+build). They were read at a revision written in the package: `impact_reg_konfai.PRESETS_REVISION` is gone, and
+`register.json` records the commit each preset was read at (`revisions`).
 - `Flatten` keeps the channel axis, as its plan says: `[1, 4, 5, 6]` gives `[1, 120]`, where it gave `[120]`.
 - `InferenceStack` writes its stack under the group its `name` gives: it wrote `InferenceStack` whatever the name. A
 config that gives no `name`, or that one, keeps its outputs.
