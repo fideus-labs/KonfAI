@@ -1849,3 +1849,13 @@ def test_dice_refuses_logits_on_its_first_call_and_scores_probabilities() -> Non
         Dice()(logits, target)
     loss, _ = Dice()(torch.softmax(logits, dim=1), target)
     assert 0.0 <= float(loss) <= 1.0
+
+
+def test_a_criterion_named_by_a_dotted_classpath_takes_the_weight_its_block_gives(tmp_path, monkeypatch) -> None:
+    weight = {"schedulers": {"Constant": {"nb_step": 0, "value": 3}}}
+    measure, config = _measure_from_config(tmp_path, monkeypatch, {"regression.MSE": weight})
+
+    _train_step(measure, torch.zeros(1, 1, 2, 2, requires_grad=True), torch.ones(1, 1, 2, 2))
+
+    assert measure.get_last_weights() == {"out:ref:MSE": 3}
+    assert set(_criterion_yaml(config)["criterions_loader"]) == {"regression.MSE"}

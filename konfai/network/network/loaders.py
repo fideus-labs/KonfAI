@@ -155,6 +155,11 @@ class CriterionsLoader:
     def get_criterions(
         self, model_classname: str, output_group: str, target_group: str
     ) -> dict[torch.nn.Module, CriterionsAttr]:
+        key = (
+            f"{konfai_root()}.Model.{model_classname}.outputs_criterions."
+            f"{_escape_key_component(output_group)}.targets_criterions.{_escape_key_component(target_group)}"
+        )
+
         def configure_attr(module_classpath: str, criterions_attr: CriterionsAttr) -> None:
             criterions_attr.schedulers = {}
             for (
@@ -163,17 +168,11 @@ class CriterionsLoader:
             ) in criterions_attr.schedulersLoader.items():
                 criterions_attr.schedulers[
                     schedulers.getschedulers(
-                        f"{konfai_root()}.Model.{model_classname}.outputs_criterions.{output_group}"
-                        f".targets_criterions.{target_group}"
-                        f".criterions_loader.{module_classpath}.schedulers",
+                        f"{key}.criterions_loader.{_escape_key_component(module_classpath)}.schedulers",
                         scheduler_classname,
                     )
                 ] = schedulers.nb_step
 
-        key = (
-            f"{konfai_root()}.Model.{model_classname}.outputs_criterions."
-            f"{output_group}.targets_criterions.{target_group}"
-        )
         criterions = build_configured_criterions(self.criterions_loader, key, configure_attr=configure_attr)
         for (module_classpath, criterions_attr), criterion in zip(
             self.criterions_loader.items(), criterions, strict=True
