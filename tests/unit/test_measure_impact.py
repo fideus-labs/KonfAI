@@ -559,15 +559,16 @@ def test_a_2d_network_samples_a_plane_at_its_voxel_size() -> None:
     assert torch.allclose(sized, native, atol=1e-5)
 
 
-def test_a_padded_image_is_normalised_over_its_own_cells() -> None:
-    # Padded up to its input multiple, the whole image is normalised over its own voxels, as its blocks are: the two
-    # routes give the same features.
+@pytest.mark.parametrize(("multiple", "minimum", "block"), [(4, 0, 8), (0, 16, 32)])
+def test_a_padded_image_is_normalised_over_its_own_cells(multiple: int, minimum: int, block: int) -> None:
+    # Padded up to its input multiple or to the smallest input, the whole image is normalised over its own voxels, as
+    # its blocks are: the two routes give the same features.
     model = _stub_model(_InstanceNormed(), [1.0])
-    model.multiple = 4
+    model.multiple, model.minimum = multiple, minimum
     image = torch.rand(1, 1, 18, 14, 10, generator=torch.Generator().manual_seed(2)) * torch.linspace(1, 3, 10)
     statistics = impact._statistics(image)[0]
     (whole,) = model.volume(image, statistics=statistics)
-    norms = model.norms(lambda: impact._blocks(image, 8, 4, 4), statistics)  # on the multiple, as volume cuts them
+    norms = model.norms(lambda: impact._blocks(image, block, 4, 4), statistics)  # on the multiple, as volume cuts them
     (gathered,) = model.volume(image, statistics=statistics, norms=norms)
     assert torch.allclose(whole, gathered, atol=1e-5)
 
@@ -683,6 +684,15 @@ def test_a_volume_rounds_its_input_up_to_the_models_multiple() -> None:
         model.volume(image)
     model.multiple = 16
     assert model.volume(image)[0].shape == (1, 4, 40, 40, 40)
+
+
+@pytest.mark.parametrize("patch", [0, 32])
+def test_a_volume_pads_an_axis_up_to_the_models_smallest_input(patch: int) -> None:
+    # An image of 10 slices, as a cardiac MR, on a network that takes 16 pixels a side at least.
+    model, image = _stub_model(_NeedsSixteen(), [1.0]), torch.rand(1, 1, 10, 48, 48)
+    model.minimum = 16
+    (features,) = model.volume(image, patch=patch)
+    assert torch.allclose(features, image.expand(1, 4, -1, -1, -1), atol=1e-5)
 
 
 class _TwoResolutions(torch.nn.Module):

@@ -1341,10 +1341,9 @@ class ImpactFeatureModel:
         elif (
             norms is None
             and not 0 < patch < max(image.shape[2:])
-            and self.multiple > 1
-            and any(extent % self.multiple for extent in image.shape[2:])
+            and any(extent < self.minimum or extent % max(self.multiple, 1) for extent in image.shape[2:])
         ):
-            # One pass, padded up to the input multiple: normalized over the image's own cells, as its blocks are.
+            # One pass, padded: normalized over the image's own cells, as its blocks are.
             whole = tuple(slice(0, extent) for extent in image.shape[2:])
             norms = self.norms(lambda: [(image, whole)], statistics)
         accumulators: list[Accumulator] = []
