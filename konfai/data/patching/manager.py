@@ -563,13 +563,16 @@ class DatasetManager:
     def _load_whole(self, pre_transform: list[Transform]) -> torch.Tensor:
         resumed = self._last_written(pre_transform, self.name, self.cache_attributes[0])
         if resumed is None:
-            i, tensor = 0, self._on_chain_device(torch.from_numpy(self.dataset.read_data(self.group_src, self.name)[0]))
-        else:
-            i, tensor, self.cache_attributes[0] = resumed
-
-        if len(pre_transform):
-            tensor = self._apply_chain(tensor, pre_transform[i:], self.cache_attributes[0], self.name, record=True)
-        return tensor
+            # Read in the call: a name here would hold the stored volume while the stages run.
+            return self._apply_chain(
+                self._on_chain_device(torch.from_numpy(self.dataset.read_data(self.group_src, self.name)[0])),
+                pre_transform,
+                self.cache_attributes[0],
+                self.name,
+                record=True,
+            )
+        i, tensor, self.cache_attributes[0] = resumed
+        return self._apply_chain(tensor, pre_transform[i:], self.cache_attributes[0], self.name, record=True)
 
     def _wait_for_a_pass(self, a: int, stages: Sequence[Stage], localities: Sequence[PatchLocality]) -> None:
         """Ask the next pass for the statistic of every stage of copy ``a``'s chain that declares one: the

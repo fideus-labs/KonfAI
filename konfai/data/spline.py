@@ -183,16 +183,24 @@ def zoom_window(
     pixels where it meets the volume's edges (``spline_filter(np.pad(volume, 12, 'edge'), 3, mode='nearest')``)."""
     if order not in (0, 1, 3):
         raise ValueError(f"spline order {order}: 0, 1 or 3")
-    source = np.asarray(window, dtype=np.float64)
-    pads = [(0, 0)] * source.ndim
+    pads = [(0, 0)] * window.ndim
     if order == 3:
         pads = [
             (_NPAD if start == 0 else 0, _NPAD if start + size == extent else 0)
-            for start, size, extent in zip(starts, source.shape, extents, strict=True)
+            for start, size, extent in zip(starts, window.shape, extents, strict=True)
         ]
-        source = np.pad(source, pads, mode="edge")
+        # np.pad, written into the one float64 copy the prefilter runs on.
+        source = np.empty([before + size + after for size, (before, after) in zip(window.shape, pads, strict=True)])
+        inside = tuple(slice(before, before + size) for size, (before, _) in zip(window.shape, pads, strict=True))
+        source[inside] = window
+        for axis, (before, after) in enumerate(pads):
+            along = np.moveaxis(source, axis, 0)
+            along[:before] = along[before]
+            along[len(along) - after :] = along[len(along) - after - 1]
         for axis in range(source.ndim):
             _prefilter_axis(np.moveaxis(source, axis, 0))
+    else:
+        source = np.asarray(window, dtype=np.float64)
     shift = float(_NPAD) if order == 3 else 0.0
     coordinates = [
         _zoom_coordinates(n, m, corners, shift)[part] for n, m, part in zip(extents, shape, region, strict=True)

@@ -21,6 +21,7 @@ measures by slabs through the stages before it. The whole-volume result is the r
 16 float64 ulps of the volume's largest magnitude, a value's float32 rounding aside."""
 
 import gc
+import tracemalloc
 import weakref
 
 import numpy as np
@@ -128,6 +129,30 @@ def test_a_window_forgets_what_lies_past_it_within_its_bound() -> None:
         else:
             assert np.any(whole[region] != 0.0)
             assert np.abs(part - whole[region]).max() <= 16 * np.finfo(np.float64).eps
+
+
+def test_a_cubic_zoom_holds_its_window_once_in_float64() -> None:
+    window = np.zeros((64, 64, 64), dtype=np.float32)
+    tracemalloc.start()
+    try:
+        spline.zoom_window(window, [0, 0, 0], [64] * 3, (64, 64, 64), (slice(0, 1), slice(0, 8), slice(0, 8)), 3)
+        assert tracemalloc.get_traced_memory()[1] < 1.3 * 88**3 * 8  # 12 pixels of edge on each side
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_volume_read_whole_is_released_by_the_stage_that_replaces_it(tmp_path) -> None:
+    inputs: list[weakref.ref] = []
+
+    class Fresh(Transform):
+        def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+            assert all(handed() is None for handed in inputs)
+            inputs.append(weakref.ref(tensor))
+            return tensor + 1
+
+    case = _case(tmp_path, [1.0, 1.0, 1.0], [Fresh(), Fresh(), Fresh()])
+    case.load(case.transforms, [], load_augmentations=False)
+    assert len(inputs) == 3
 
 
 def test_a_window_is_freed_when_its_zoom_returns() -> None:
