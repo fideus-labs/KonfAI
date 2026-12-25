@@ -333,6 +333,8 @@ take it too, and write a field
 launched is compared too
 - **mcp**: `read_scout_report` also returns `created_at`, `duration_s`, `second_reading` and, for each view, `sent` and
 `size_px`
+- **models**: the catalog's `SegResNet.yml` takes `dropout`, MONAI's `dropout_prob`: the probability of dropping a whole
+channel after the first convolution, in training (0 by default)
 
 ### 🐛 Bug Fixes
 

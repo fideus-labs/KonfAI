@@ -61,6 +61,7 @@ _MODULE_REGISTRY: dict[str, ModuleFactory] = {
     "BatchNorm": _dimensional_factory("BatchNorm"),
     "InstanceNorm": _dimensional_factory("InstanceNorm"),
     "ConstantPad": _dimensional_factory("ConstantPad"),
+    "ChannelDropout": _dimensional_factory("Dropout"),
     "ConstantPad1d": torch.nn.ConstantPad1d,
     "ConstantPad2d": torch.nn.ConstantPad2d,
     "ConstantPad3d": torch.nn.ConstantPad3d,
