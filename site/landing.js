@@ -250,10 +250,12 @@ parts.forEach(function (tab, i) {
   tab.addEventListener("click", function () { part(tab); });
   tab.addEventListener("keydown", function (e) {
     var to = { ArrowRight: i + 1, ArrowLeft: i - 1 + parts.length, Home: 0, End: parts.length - 1 }[e.key];
-    if (to === undefined) return;
+    if (to === undefined || e.altKey || e.ctrlKey || e.metaKey) return; // Alt and an arrow is the browser's Back
     e.preventDefault(); to = parts[to % parts.length]; part(to); to.focus();
   });
-  document.getElementById(tab.id.slice(2)).addEventListener("beforematch", function () { part(tab); });
+  var panel = document.getElementById(tab.id.slice(2));
+  panel.addEventListener("beforematch", function () { part(tab); });
+  if (location.hash === "#" + panel.id) { part(tab); panel.scrollIntoView(); } // Firefox opens the part a link names before this script runs
 });
 
 // ---- IMPACT: a slider laid over its picture sets the layer read, or where the MR sits; each is shown at work once, then left to the visitor ----

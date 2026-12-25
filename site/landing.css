@@ -277,7 +277,7 @@
 .ch.full .tell > .links { grid-row: 3; margin: 0; }
 .ch.full .show > .viz.ship { height: auto; }
 .show > .viz.yaml { padding: 14px 20px; column-gap: 16px; font-size: clamp(11px, 0.84vw, 13.5px); line-height: 1.75; }
-.show > .viz.steer { height: auto; aspect-ratio: 600 / 158; } .show .steer text { font-size: 9.5px; }
+.show > .viz.steer { height: auto; aspect-ratio: 626 / 158; } .show .steer text { font-size: 9.5px; }
 @media (max-width: 760px) { .show > .viz.steer { aspect-ratio: 340 / 158; } .show .steer text { font-size: 11.5px; } } /* a phone shows the curve alone: its marks already say what changed */
 .tale .credit { padding-left: 64px; }
 @media (max-width: 1080px) {
@@ -318,7 +318,7 @@ body.landing:not(.inner) { --max: clamp(var(--k-max), 78vw, 1440px); }
 .board td.top { color: var(--k-hue-ink); font-weight: 600; background: color-mix(in srgb, var(--k-hue) 16%, transparent); border-radius: 4px; }
 .board tbody th:first-child { padding-left: 24px; } .board tbody small { display: inline-block; width: 24px; margin-left: -24px; font: 11px var(--mono); color: var(--dim); } /* its rank by overlap, in the margin of its name */
 .board tr.none > * { color: var(--dim); border-bottom: 0; }
-@media (max-width: 620px) { .show > .viz.board { padding: 16px 14px; } .board table { font-size: 12.5px; } .board th, .board td { padding: 4px 4px; } .board th:first-child { white-space: normal; } .board tbody th:first-child { padding-left: 17px; } .board tbody small { width: 17px; margin-left: -17px; } }
+@media (max-width: 620px) { .show > .viz.board { padding: 16px 14px; } .board table { font-size: 12.5px; } .board th, .board td { padding: 4px 2px; } .board th:first-child { white-space: normal; } .board tbody th:first-child { padding-left: 17px; } .board tbody small { width: 17px; margin-left: -17px; } }
 .board p { margin: 0; } .board p:not(.all) { color: var(--ink); }
 .board .all { padding-top: 10px; border-top: 1px solid var(--line); } .board .all b { color: var(--ink); font-weight: 600; }
 .board .all b[data-count] { margin-right: 2px; font: var(--k-display-weight) 26px/1 var(--display); color: var(--k-hue-ink); }
@@ -453,6 +453,8 @@ svg.viz { display: block; width: 100%; }
 .pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; margin-bottom: 26px; border-bottom: 1px solid var(--line-2); }
 .pick [role="tablist"] { display: flex; gap: 26px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .pick [role="tab"] { position: relative; flex: none; padding: 16px 0; border: 0; background: none; color: var(--muted); font: 500 15px/1 var(--sans); cursor: pointer; transition: color var(--k-dur); }
+[role="tabpanel"] { scroll-margin-top: 150px; } /* a link to a part stops with the bar and the tabs above it */
+.landing .pick [role="tab"]:focus-visible { outline-offset: -2px; } /* the row scrolls: a ring outside the tab would be cut */
 .pick [role="tab"]:hover, .pick [aria-selected="true"] { color: var(--ink); }
 .pick [aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; border-bottom: 2px solid var(--k-hue-ink); }
 .pick:has(:is(#t-synthesis, #t-segmentation)[aria-selected="true"]) .case { visibility: hidden; } /* these two have a scan of their own */
@@ -470,7 +472,7 @@ svg.viz { display: block; width: 100%; }
 @media (min-width: 981px) { [role="tabpanel"]:not([hidden]) { display: grid; align-items: center; min-height: 520px; } } /* the tallest part: the page below holds still from one tab to the next */
 @media (max-width: 980px) { .facet, .facet.three { grid-template-columns: minmax(0, 1fr); } .facet:not(.three) .show { max-width: 34rem; } }
 @media (max-width: 620px) { .facets { padding: 2px 16px 18px; } .pick { padding-bottom: 12px; border-bottom: 0; } .pick [role="tablist"] { gap: 20px; } }
-@media (scripting: none) { .pick { display: none; } [role="tabpanel"][hidden] { display: block; content-visibility: visible; } } /* no script to change tabs: every part, one under the other */
+@media (scripting: none) { .pick { display: none; } [role="tabpanel"][hidden] { display: block; content-visibility: visible; margin-top: 32px; } } /* no script to change tabs: every part, one under the other */
 .facet :is(.maps, .pair) { display: grid; gap: 12px; padding: 12px; }
 .facet :is(.maps, .pair) [role="img"] { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
 .facet :is(.maps, .pair) [role="img"] b { font: 500 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
@@ -550,6 +552,7 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 .routes .tiled span + span { display: grid; grid-template-columns: 2fr repeat(6, 1fr); gap: 4px; } /* the coarse pass, then a mark for each tile */
 .routes .sampled p svg { width: 100%; height: 100%; overflow: visible; color: var(--k-hue); }
 .routes polygon, .valley polygon { fill: url(#fall); stroke: none; }
+.routes polygon { fill: url(#fall-sampled); } /* its own: a gradient in a hidden tab paints nothing */
 .routes polyline { stroke-width: 1; opacity: 0.5; } /* what each iteration read, and over it the same, smoothed */
 .routes polyline + polyline { stroke-width: 2; opacity: 1; filter: drop-shadow(0 0 3px var(--k-hue)); }
 @media (prefers-reduced-motion: no-preference) { /* 8 s for a route: at rest, every tile is drawn and the MR is in place */
@@ -579,7 +582,8 @@ main[data-case="pelvis"] { --features: url(assets/impact/pelvis/features.webp); 
 
 
 /* ---- the screens: a reel to swipe, the one in the middle lit, a strip to pick from, a click to read one full size ---- */
-.reel { --w: min(760px, 86vw); position: relative; max-width: var(--max); margin-inline: auto; mask-image: linear-gradient(90deg, transparent, #000 10% 90%, transparent); display: flex; gap: 28px; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; padding: 26px calc((min(100%, var(--max)) - var(--w)) / 2) 84px; } /* room under the windows for their glow */
+.reel { --w: min(760px, 86vw); position: relative; max-width: var(--max); margin-inline: auto; display: flex; gap: 28px; overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; padding: 26px calc((min(100%, var(--max)) - var(--w)) / 2) 84px; } /* room under the windows for their glow */
+@media (min-width: 981px) { .reel { mask-image: linear-gradient(90deg, transparent, #000 10% 90%, transparent); } } /* narrower, the screen in the middle would fade too */
 .reel > figure { flex: none; width: var(--w); scroll-snap-align: center; display: flex; flex-direction: column; }
 .reel figure > button { display: block; padding: 0; border: 0; background: none; cursor: pointer; }
 .reel .on > button { cursor: zoom-in; } /* the one in the middle opens; the others come to the middle */
