@@ -327,17 +327,20 @@ def assemble_bundle(
                     shutil.copy(staged, target)
         # The graphs an earlier export wrote stay KonfAI Edge's own while the bundle holds them, and leave it with the
         # weights they were exported from, which they read in the checkpoint's file.
-        kept = {name for name in held.get("portable_assets", []) if (bundle / name).is_file()} - files.keys()
-        graphs = exported_graphs(bundle)
         stated = set(metadata.pop("portable_assets", []))
+        graphs = exported_graphs(bundle)
+        written = {"manifest.json", *graphs} if graphs else set()
+        portable = written.union(held.get("portable_assets", []))
+        kept = {name for name in portable | stated if (bundle / name).is_file()} - files.keys()
+        kept.difference_update(held.get("support_files", []))
         if graphs and not all(_same_weights(staging / name, bundle / name) for name in held.get("models", [])):
-            kept -= {"manifest.json", *graphs}
-            stated -= {"manifest.json", *graphs} - files.keys()
-        if kept or stated:
-            metadata["portable_assets"] = sorted(kept | stated)
+            kept -= written
+        dropped = portable - kept
+        if portable := kept | (stated & files.keys()):
+            metadata["portable_assets"] = sorted(portable)
         (staging / "app.json").write_text(json.dumps(metadata, indent=2))
         if finish is None:
-            _replace_bundle(staging, bundle, kept)
+            _replace_bundle(staging, bundle, dropped)
             return bundle
         # The update is finished on the bundle it makes, which then takes the bundle's place: the bundle as it was,
         # every file the export reads beside the staged ones, none of those the update drops.
@@ -362,7 +365,7 @@ def assemble_bundle(
                         link.unlink()
                         link.symlink_to(os.path.relpath(update / target.relative_to(spelled), link.parent))
                         break
-        _replace_bundle(staging, update, kept)
+        _replace_bundle(staging, update, dropped)
         finish(update)
         if bundle.exists():
             bundle.rename(previous)
@@ -487,33 +490,32 @@ def _carried(bundle: Path, checkpoints: Collection[str], source: str, target: st
 
 
 def _same_weights(one: Path, other: Path) -> bool:
-    """Whether both checkpoints are there and hold the same: a ``.safetensors`` lists its metadata in another order at
-    each write."""
+    """Whether both checkpoints are there and hold the same weights at the same place, where a graph reads them: a
+    ``.safetensors`` lists its metadata in another order at each write, so its header is compared once read."""
+    if not (one.is_file() and other.is_file()) or one.stat().st_size != other.stat().st_size:
+        return False
+    with one.open("rb") as a, other.open("rb") as b:
+        if one.suffix == ".safetensors":
+            length = a.read(8)
+            size = int.from_bytes(length, "little")
+            if b.read(8) != length or json.loads(a.read(size)) != json.loads(b.read(size)):
+                return False
+        return hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest()
 
-    def content(path: Path) -> tuple[Any, bytes]:
-        with path.open("rb") as file:
-            header = (
-                json.loads(file.read(int.from_bytes(file.read(8), "little"))) if path.suffix == ".safetensors" else 0
-            )
-            return header, hashlib.file_digest(file, "sha256").digest()
 
-    return one.is_file() and other.is_file() and content(one) == content(other)
-
-
-def _replace_bundle(staging: Path, bundle: Path, portable: Collection[str]) -> None:
+def _replace_bundle(staging: Path, bundle: Path, dropped: Collection[str]) -> None:
     """Move the staged export over ``bundle``: a fresh bundle is the staging directory renamed; an
-    existing one takes every staged file and loses the checkpoints, the support files and the graphs its
-    previous ``app.json`` declared that are neither staged nor among the ``portable`` ones it keeps."""
+    existing one takes every staged file and loses the checkpoints and the support files its previous
+    ``app.json`` declared, and the portable assets ``dropped``, that are not staged."""
     if not bundle.exists():
         staging.rename(bundle)
         return
-    previous: list[str] = []
+    previous = [*dropped]
     try:
         old_metadata = json.loads((bundle / "app.json").read_text(encoding="utf-8"))
-        previous = [str(m) for m in old_metadata.get("models", [])] + [
+        previous += [str(m) for m in old_metadata.get("models", [])] + [
             str(path) for path in old_metadata.get("support_files", [])
         ]
-        previous += [str(name) for name in old_metadata.get("portable_assets", []) if name not in portable]
     except (OSError, ValueError):
         pass
     staged_files = sorted(path for path in staging.rglob("*") if path.is_file())
@@ -533,8 +535,8 @@ def _replace_bundle(staging: Path, bundle: Path, portable: Collection[str]) -> N
     removable = set(obsolete)
     # A name telling apart from a kept one by case alone is one file on a file system telling no case apart, and the
     # kept one is the one konfai reads by its name on the others.
-    dropped = {target.relative_to(bundle).as_posix() for target in obsolete.values()}
-    kept = {name for path in bundle.rglob("*") if (name := path.relative_to(bundle).as_posix()) not in dropped}
+    gone = {target.relative_to(bundle).as_posix() for target in obsolete.values()}
+    kept = {name for path in bundle.rglob("*") if (name := path.relative_to(bundle).as_posix()) not in gone}
     folded = {name.lower(): name for name in kept}
     for staged in staged_files:
         brought = PurePosixPath(staged.relative_to(staging).as_posix())

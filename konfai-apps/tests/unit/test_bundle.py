@@ -797,6 +797,49 @@ def _exporting(tmp_path, transforms: dict | None = None) -> tuple:
     return root, config, exporting
 
 
+def _reordered(content: bytes, pad: int = 0) -> bytes:
+    """A ``.safetensors`` with its header in another order, as each write may leave it, and ``pad`` spaces longer."""
+    end = 8 + int.from_bytes(content[:8], "little")
+    header = json.dumps(dict(reversed(json.loads(content[8:end]).items())), separators=(",", ":"))
+    return (end - 8 + pad).to_bytes(8, "little") + header.encode().ljust(end - 8 + pad) + content[end:]
+
+
+def test_a_graph_reads_its_weights_at_their_place_in_the_file(tmp_path):
+    from konfai_apps.bundle import _same_weights
+
+    one, other = tmp_path / "one.safetensors", tmp_path / "other.safetensors"
+    save_weights({"Model": {"Net": {"weight": torch.zeros(4)}}, "epoch": 3}, one)
+    content = one.read_bytes()
+    other.write_bytes(_reordered(content))
+    assert other.read_bytes() != content and _same_weights(one, other)
+    # The same weights eight bytes further, then no checkpoint: a git-lfs pointer, a file cut short, an empty one.
+    for held in (_reordered(content, pad=8), b"version https://git-lfs.github.com/spec/v1\n", content[:20], b""):
+        other.write_bytes(held)
+        assert not _same_weights(one, other)
+
+
+def test_an_app_json_lists_the_portable_assets_the_bundle_holds(tmp_path):
+    # Packaged again from the same app.json, which names a support file it no longer ships and a graph of other weights.
+    app_json = _write(tmp_path / "app.json", VALID_META | {"portable_assets": ["tool.bin", "model.onnx"]})
+    (tmp_path / "Prediction.yml").write_text("Predictor: {}")
+    (tmp_path / "tool.bin").write_bytes(b"tool")
+
+    def package(value, **options):
+        _weights(tmp_path / "a.safetensors", value)
+        configs, checkpoints = [tmp_path / "Prediction.yml"], [tmp_path / "a.safetensors"]
+        return assemble_bundle(
+            "Seg", tmp_path / "out", app_json, configs=configs, checkpoints=checkpoints, **options
+        )
+
+    bundle = package(0.0, support_files={"tool.bin": "tool.bin"}, support_root=tmp_path)
+    assert json.loads((bundle / "app.json").read_text())["portable_assets"] == ["tool.bin"]
+    _write(bundle / "manifest.json", {"konfai_edge_manifest": 1, "model": "model"})
+    (bundle / "model.onnx").write_bytes(b"a graph its app.json does not list")
+    assert json.loads((package(0.0) / "app.json").read_text())["portable_assets"] == ["manifest.json", "model.onnx"]
+    assert "portable_assets" not in json.loads((package(1.0) / "app.json").read_text())
+    assert not {"tool.bin", "model.onnx", "manifest.json"} & {path.name for path in bundle.iterdir()}
+
+
 def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, monkeypatch):
     # The app.json is written anew: the graphs the last export wrote stay known as KonfAI Edge's own, so the next one
     # replaces them, and drops the graph of an architecture that left.
@@ -827,16 +870,13 @@ def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, 
         )
         assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
         assert json.loads((bundle / "app.json").read_text())["portable_assets"] == ["manifest.json", *graphs]
-    # Without an export, the graph stays with the weights it reads and leaves with them, from the bundle's own app.json.
+    # Without an export, the graph stays with the weights it reads and leaves with them, from the bundle's own app.json,
+    # which the next one is packaged from too.
     metadata = shutil.copy(bundle / "app.json", root / "own.json")
-    for weight, graphs in ((0, ["model.onnx"]), (1, [])):
+    for weight, graphs in ((0, ["model.onnx"]), (1, []), (2, [])):
         weights = root / "a.safetensors"
         save_weights({"Model": {"Net": {"weight": torch.full((1,), float(weight))}}, "epoch": 3}, weights)
-        # its header in another order, as safetensors writes it from one time to the next
-        content = weights.read_bytes()
-        end = 8 + int.from_bytes(content[:8], "little")
-        header = json.dumps(dict(reversed(json.loads(content[8:end]).items()))).encode()
-        weights.write_bytes(len(header).to_bytes(8, "little") + header + content[end:])
+        weights.write_bytes(_reordered(weights.read_bytes()))
         configs = [root / "Prediction.yml"]
         bundle = assemble_bundle("Seg", tmp_path / "out", metadata, configs=configs, checkpoints=[weights])
         assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
