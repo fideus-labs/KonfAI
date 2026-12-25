@@ -89,7 +89,7 @@ unfinished is refused by a message that names the key: run it again with `--over
 
 The descriptor reads an image's neighborhoods by position, no longer by convolutions, which a GPU rounded (see Bug
 Fixes). A training checkpoint that holds it is refused on `Descriptor.conv1.weight` and `Descriptor.conv2.weight`. They
-were constants: remove them from the file, and the training resumes.
+were constants: remove them from the file, with the state of the optimizers, which counted them.
 
 ```python
 import torch
@@ -99,8 +99,13 @@ for states in (checkpoint["Model"], checkpoint.get("Model_EMA", {})):
     for state in states.values():
         for key in ("Descriptor.conv1.weight", "Descriptor.conv2.weight"):
             state.pop(key, None)
+for key in [key for key in checkpoint if key.endswith("_optimizer_state_dict")]:
+    del checkpoint[key]
 torch.save(checkpoint, "checkpoint.pt")
 ```
+
+`konfai RESUME --model checkpoint.pt` then continues from its weights and its epoch, with new optimizers at the
+config's learning rate (`--lr` gives another).
 
 #### A command-line option is written with dashes
 
@@ -651,9 +656,9 @@ it do not fit the memory budget whole. A CT of 1,598 slices was refused on a mac
 in 2 to 7 s, with a peak of 1.7 GB.
 - **apps**: a graph `konfai-apps bundle --onnx` exports reads its weights in the `.safetensors` beside it instead of
 holding them a second time: the 87 graphs of 67 published apps go from 15.4 GB to 0.04 GB. Keep the two files in one
-folder, under their names. ONNX Runtime refuses to read weights behind a symbolic link, as in the Hugging Face cache:
-open the graph from a plain copy (`hf download <repository> --local-dir <folder>`). An app whose checkpoint is a `.pt`
-keeps the weights in its graph.
+folder, under their names. Where the two are symbolic links, as in the Hugging Face cache, ONNX Runtime opens the graph
+(1.24.1 refuses it), and the `onnx` package does not: give it a plain copy
+(`hf download <repository> --local-dir <folder>`). An app whose checkpoint is a `.pt` keeps the weights in its graph.
 - **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
 223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
 
