@@ -369,6 +369,8 @@ when a case holds more than `max_voxels`
 - **impact**: an image thinner than the smallest input of an IMPACT feature model is padded up to it, and the padding is
 left out of the features and of their normalization. Anatomix stopped on a cardiac MR of 10 slices, and the ImpactSeg and
 TotalSegmentator models ran on less than their registry asks for
+- **impact-reg**: a FireANTs preset in `mode: Jacobian` names the sizes its model takes when a level does not have them
+(Anatomix: 32 pixels at least, in multiples of 16), in place of an operator's error
 - **data**: `max_voxels` beside `patch_size: None` is refused: it was ignored
 - **train**: an accumulated loss (`accumulation: true`) trains when another one of its group has not started (`start`) or
 has ended (`stop`): their backward waited for a value of each, and none of them trained outside that loss's iterations

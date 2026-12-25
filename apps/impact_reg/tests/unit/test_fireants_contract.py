@@ -29,6 +29,7 @@ import torch
 from impact_reg_konfai.models import fireants
 from konfai.metric.measure import ImpactFeatureModel
 from konfai.metric.measure.impact import DISTANCES
+from konfai.utils.errors import MeasureError
 
 pytest.importorskip("fireants")
 
@@ -288,6 +289,35 @@ class _OneLayer(torch.nn.Module):
         direction: torch.Tensor | None = None,
     ) -> list[torch.Tensor]:
         return [x]
+
+
+class _Halved(torch.nn.Module):
+    """A feature model that halves an image, doubles it and joins the two, as a U-Net does: it stops on an odd size."""
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        nb_layer: torch.Tensor,
+        stats: torch.Tensor | None = None,
+        direction: torch.Tensor | None = None,
+    ) -> list[torch.Tensor]:
+        doubled = torch.nn.functional.interpolate(torch.nn.functional.avg_pool3d(x, 2), scale_factor=2.0)
+        return [torch.cat([x, doubled], 1)]
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_level_the_model_cannot_read_is_named(tmp_path, declared: bool) -> None:
+    """Jacobian mode hands the network the level as it is: the error gives the sizes the registry declares, and a
+    failure they do not explain stays the network's own."""
+    path = tmp_path / "Halved.pt"
+    torch.jit.script(_Halved()).save(str(path))
+    core = fireants._ImpactCore(fireants.ModelSpec(ref=str(path), layers_mask="1"), mixed_precision=False)
+    core.model.minimum, core.model.multiple = (8, 2) if declared else (0, 0)
+    even, odd = torch.rand(1, 1, 8, 8, 8), torch.rand(1, 1, 7, 8, 8)
+    assert core.distances(even, even, None, [("L1", 0)], 0, 0).tolist() == [0.0]
+    refusal = r"'Halved.pt' cannot read a level of 7x8x8 pixels: it takes at least 8 along each axis, in multiples of 2"
+    with pytest.raises(MeasureError if declared else RuntimeError, match=refusal if declared else "Sizes of tensors"):
+        core.distances(odd, odd, None, [("L1", 0)], 0, 0)
 
 
 def test_a_layers_mask_longer_than_the_model_s_outputs_fails_at_build(tmp_path) -> None:

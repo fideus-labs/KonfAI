@@ -64,6 +64,7 @@ NOTE: do NOT add ``from __future__ import annotations``: KonfAI's config engine 
 runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations break binding.
 """
 
+import contextlib
 import functools
 import gc
 import importlib
@@ -72,7 +73,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import reduce
 from pathlib import Path
 from typing import Annotated, Literal, cast
@@ -380,6 +381,23 @@ class _ImpactCore(torch.nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         return pca_project(output_feature, target_feature, self.pca, self.dimension)
 
+    @contextlib.contextmanager
+    def _reading(self, image: torch.Tensor) -> Iterator[None]:
+        """The network run on ``image``. Where it fails on a size its registry entry rules out, the error says so."""
+        try:
+            with no_texpr_fuser():
+                yield
+        except RuntimeError as error:
+            shape, minimum, multiple = image.shape[2:], self.model.minimum, max(self.model.multiple, 1)
+            fits = all(extent >= minimum and extent % multiple == 0 for extent in shape)
+            if fits or isinstance(error, torch.cuda.OutOfMemoryError):
+                raise
+            raise MeasureError(
+                f"'{Path(self.model.model_path).name}' cannot read a level of {'x'.join(map(str, shape))} pixels: it "
+                f"takes at least {max(minimum, multiple)} along each axis, in multiples of {multiple}.",
+                "Use mode: Static, which pads the level, or another model.",
+            ) from error
+
     def _scored(
         self,
         moved: torch.Tensor,
@@ -461,7 +479,7 @@ class _ImpactCore(torch.nn.Module):
             self.model.shape, self.model.checkpoint = tile, tile is not None
             return self._scored(moved, fixed, mask, statistics, terms, seed, kernel, pooled, bases)
 
-        with no_texpr_fuser():
+        with self._reading(moved):
             return halve_on_oom(run, self._narrow_tile, moved.is_cuda)
 
     def ncc_sums(
@@ -481,7 +499,7 @@ class _ImpactCore(torch.nn.Module):
         moved, fixed, weight = self._prepared(moved, fixed, weight, seed, place)
         network = self.model.network(moved.device)
         moved_inputs, fixed_inputs = self.model.inputs(moved, statistics[0]), self.model.inputs(fixed, statistics[1])
-        with torch.no_grad(), no_texpr_fuser():
+        with torch.no_grad(), self._reading(moved):
             moved_layers, fixed_layers = network(*moved_inputs), network(*fixed_inputs)
         sums = {}
         for index, (layer, (name, subset)) in enumerate(zip(self.kept, terms, strict=True)):
@@ -510,7 +528,7 @@ class _ImpactCore(torch.nn.Module):
         their channels' sums and cross-products, in double. Over the pieces of a level they add up to what ``pca_project``
         fits its basis on, every cell of the whole map (``_level_basis``)."""
         fixed, _, region = self._prepared(fixed, fixed, region, seed, place)
-        with torch.no_grad(), no_texpr_fuser():
+        with torch.no_grad(), self._reading(fixed):
             layers = self.model.network(fixed.device)(*self.model.inputs(fixed, statistics))
         sums = []
         for layer in self.kept:
