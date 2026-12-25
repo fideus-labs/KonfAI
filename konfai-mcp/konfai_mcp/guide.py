@@ -175,11 +175,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "summaries) instead of raw log lines. Does not block."
     ),
     "control_training": (
-        "Steer a RUNNING training without restarting it: lr, it_validation and stop_after_epoch are requests the "
-        "trainer answers at its next poll (every 20 iterations), each change recorded in the run's config snapshot "
-        "(Interventions) with its request, who sent it and when; validate_now=True runs a validation pass at the "
-        "next iteration. With nothing to change, reads the answers: who sent each request, what it changed and at "
-        "which iteration, a refusal, or the request still waiting. "
+        "Steer a RUNNING training without restarting it. lr, it_validation, stop_after_epoch and set_parameters "
+        "(add, remove, weigh or retune a loss by its config path) are requests the trainer answers at its next "
+        "iteration (within 20 on several GPUs). Each change is written in the run's config with who sent it and when "
+        "(Interventions), and a resume makes it again; validate_now=True runs a validation pass at the next "
+        "iteration. With nothing to change, reads what the run is set to now (settings: config path -> value) and the "
+        "answers: who sent each request, what it changed and at which iteration, a refusal, or the request still "
+        "waiting. "
         "POSIX, local jobs."
     ),
     "get_run_metrics": (

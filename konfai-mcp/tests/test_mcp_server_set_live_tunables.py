@@ -57,6 +57,7 @@ def test_set_live_tunables_writes_a_revisioned_control_file(
 
             run_dir = session_dir / "Statistics" / "RUN"
             run_dir.mkdir(parents=True)
+            (run_dir / "Config.yml").write_text("Trainer: {epochs: 3, it_validation: 100}\n", encoding="utf-8")
             job = job_cls(
                 job_id="job1",
                 session="default",
@@ -83,6 +84,7 @@ def test_set_live_tunables_writes_a_revisioned_control_file(
             assert payload["revision"] == 1
             assert payload["requested"] == {"lr": 1e-4, "it_validation": 5}
             assert (payload["waiting"], payload["answers"]) == (1, [])  # sent, not applied yet
+            assert payload["settings"] == {"Trainer.it_validation": 100}
             sent = json.loads((run_dir / "control.json").read_text(encoding="utf-8"))
             who, when = sent.pop("source")  # the sender and the time, as an app session's events say them
             assert who == "assistant" and datetime.fromisoformat(when).tzinfo is not None
@@ -253,7 +255,19 @@ def test_a_real_training_answers_its_live_requests_and_ends_after_the_epoch_it_i
             sent = (await client.call_tool("control_training", {"job_id": job_id, "lr": 1e-5})).structured_content
             assert sent["waiting"] == sent["revision"]  # sent is not applied
             told = await answered(client, job_id, sent["revision"])
-            assert [(change["key"], change["to"]) for change in told["changes"]] == [("lr", 1e-5)]
+            rate = "Trainer.Model.UNet.optimizer.lr"
+            assert [(change["key"], change["to"]) for change in told["changes"]] == [(rate, 1e-5)]
+
+            # A loss is weighed and another added by the paths the tool lists, without a restart.
+            state = (await client.call_tool("control_training", {"job_id": job_id})).structured_content
+            assert state["settings"][rate] == 1e-5
+            (loss,) = [path for path in state["settings"] if path.endswith("CrossEntropyLoss")]
+            losses = {f"{loss}.schedulers.Constant.value": 0.5, f"{loss.rpartition('.')[0]}.FocalLoss": {}}
+            sent = (
+                await client.call_tool("control_training", {"job_id": job_id, "set_parameters": losses})
+            ).structured_content
+            told = await answered(client, job_id, sent["revision"])
+            assert told["refused"] is None and {change["key"] for change in told["changes"]} == set(losses)
 
             panel = {"job_id": job_id, "stop_after_epoch": True, "source": "studio-panel"}
             stop = (await client.call_tool("control_training", panel)).structured_content
@@ -269,7 +283,8 @@ def test_a_real_training_answers_its_live_requests_and_ends_after_the_epoch_it_i
             assert (told["source"], ended["source"]) == ("assistant", "studio-panel")
             snapshot = YAML().load((session_dir / "Statistics" / "STEERED" / "Config.yml").read_text(encoding="utf-8"))
             assert [(entry["key"], entry["revision"], entry["source"][0]) for entry in snapshot["Interventions"]] == [
-                ("lr", sent["revision"], "assistant"),
+                (rate, 1, "assistant"),
+                *((path, 2, "assistant") for path in losses),
                 ("epochs", stop["revision"], "studio-panel"),
             ]
             assert all(datetime.fromisoformat(entry["source"][1]) for entry in snapshot["Interventions"])

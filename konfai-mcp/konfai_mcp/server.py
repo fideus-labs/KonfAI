@@ -57,15 +57,17 @@ except ImportError as exc:  # pragma: no cover - depends on optional install
     ) from exc
 
 from konfai.utils.live_control import answered as control_answered
+from konfai.utils.live_control import merged as merged_request
 from konfai.utils.live_control import parse_answer
 from konfai.utils.live_control import request as control_request
+from konfai.utils.live_control import settings as live_settings
 
 from . import LOOPBACK_HOSTS, _env_flag
 from .capabilities import describe_config_schema as _describe_config_schema
 from .capabilities import describe_konfai_capabilities as _describe_konfai_capabilities
 from .catalog import COMPONENT_KINDS
 from .catalog import list_components as _catalog_list_components
-from .config_io import validate_yaml_content, write_config
+from .config_io import load_yaml, validate_yaml_content, write_config
 from .experiment_state import ACTIVE_STATUS
 from .extensions import check_external_dependency as _check_external_dependency
 from .extensions import describe_extension_points as _describe_extension_points
@@ -3304,9 +3306,12 @@ def _tool_request_validation(job_id: str | None = None) -> dict[str, Any]:
     }
 
 
+_LIVE_POLL = "the next iteration, or within 20 on several GPUs"
+
+
 def _live_control_state(job: Job, runtime_log: Path) -> dict[str, Any]:
-    """What the trainers of this run answered to its live requests, one entry per answer line of its log, and the
-    request no trainer has answered yet."""
+    """What the trainers of this run answered to its live requests, one entry per answer line of its log, the
+    request no trainer has answered yet, and what a request may set, as the run's config holds it now."""
     answers: list[dict[str, Any]] = []
     try:
         with open(runtime_log, encoding="utf-8", errors="replace") as log:
@@ -3320,15 +3325,24 @@ def _live_control_state(job: Job, runtime_log: Path) -> dict[str, Any]:
     if waiting is None:
         detail = "Every request was answered." if answers else "No request was sent to this run."
     elif running:
-        detail = f"Request #{waiting} waits for the trainer's next poll (every 20 iterations): read again."
+        detail = f"Request #{waiting} waits for the trainer, which reads it at {_LIVE_POLL}: read again."
     else:
         detail = f"Request #{waiting} was not applied: the run ended before its next poll."
-    return {"job_id": job.job_id, "running": running, "answers": answers, "waiting": waiting, "detail": detail}
+    record = next(runtime_log.parent.glob("*.yml"), None)
+    return {
+        "job_id": job.job_id,
+        "running": running,
+        "answers": answers,
+        "waiting": waiting,
+        "settings": dict(live_settings(load_yaml(record.read_text(encoding="utf-8")))) if record else {},
+        "detail": detail,
+    }
 
 
 def _tool_set_live_tunables(
     lr: float | None = None,
     it_validation: int | None = None,
+    set_parameters: dict[str, Any] | None = None,
     job_id: str | None = None,
     stop_after_epoch: bool = False,
     source: str = "assistant",
@@ -3337,9 +3351,8 @@ def _tool_set_live_tunables(
     nothing to change read what its trainer answered to the requests so far."""
     job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job("train")
     runtime_log = SESSION.job_runtime_log_path(job) if job is not None and job.kind == "train" else None
-    request: dict[str, Any] = {
-        key: value for key, value in (("lr", lr), ("it_validation", it_validation)) if value is not None
-    }
+    asked = {"lr": lr, "it_validation": it_validation, "set_parameters": set_parameters or None}
+    request: dict[str, Any] = {key: value for key, value in asked.items() if value is not None}
     if stop_after_epoch:
         request["stop_after_epoch"] = True
     next_actions = ["control_training", "read_live_metrics", "get_job_status"]
@@ -3354,16 +3367,15 @@ def _tool_set_live_tunables(
     pending = control_request(control_path)
     revision = pending.get("revision", 0) + 1
     if revision - 1 > control_answered(control_path):
-        # the trainer reads the last request only: one it has not answered yet travels on in this one
-        request = {key: value for key, value in pending.items() if key not in ("revision", "source")} | request
+        request = merged_request(pending, request)
     write_json_atomic(control_path, {"revision": revision, "source": [source, isoformat(time.time())], **request})
     return {
         "ok": True,
         **_live_control_state(job, runtime_log),
         "revision": revision,
         "requested": request,
-        "detail": f"Sent as request #{revision}. The trainer answers at its next poll (every 20 iterations): call "
-        "control_training with nothing to change to read what it did.",
+        "detail": f"Sent as request #{revision}. The trainer answers at {_LIVE_POLL}: call control_training with "
+        "nothing to change to read what it did.",
         "next_actions": next_actions,
     }
 
@@ -3706,6 +3718,14 @@ def control_training(
         float | None, Field(gt=0, description="New learning rate, applied now and kept by a running scheduler.")
     ] = None,
     it_validation: Annotated[int | None, Field(gt=0, description="New validation interval, in iterations.")] = None,
+    set_parameters: Annotated[
+        dict[str, Any] | None,
+        Field(
+            description="Config path -> new value, on the paths `settings` lists: a loss's weight "
+            "('<criterion>.schedulers.Constant.value': 0.5), any argument of a loss, a loss to add "
+            "('<criterions_loader>.NCC': {}), one to remove (null)."
+        ),
+    ] = None,
     validate_now: Annotated[bool, Field(description="Run a validation pass at the next iteration.")] = False,
     stop_after_epoch: Annotated[
         bool,
@@ -3716,9 +3736,14 @@ def control_training(
     ] = "assistant",
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {}
-    if lr is not None or it_validation is not None or stop_after_epoch:
+    if lr is not None or it_validation is not None or set_parameters or stop_after_epoch:
         payload = _tool_set_live_tunables(
-            lr=lr, it_validation=it_validation, job_id=job_id, stop_after_epoch=stop_after_epoch, source=source
+            lr=lr,
+            it_validation=it_validation,
+            set_parameters=set_parameters,
+            job_id=job_id,
+            stop_after_epoch=stop_after_epoch,
+            source=source,
         )
     if validate_now:
         validation = _tool_request_validation(job_id)
