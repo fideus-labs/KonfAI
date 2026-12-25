@@ -29,6 +29,8 @@ Everything is plain float64 numpy: no torch, no SimpleITK, so a value built here
 from __future__ import annotations
 
 import itertools
+import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -134,15 +136,17 @@ class WorldBox:
         return WorldBox(mapped - reach, mapped + reach)
 
 
-#: How close to a whole number a pixel count must be before it is taken to BE that number. A spacing
-#: of 0.7 mm is not representable in binary, so 90 pixels of it re-cut at 1.5 mm come to
-#: 41.999999999999997 and would truncate to 41. The band is narrower than any density a header states.
+#: How far from a whole number a pixel count is taken to BE that number, as a share of the count: a header in float32
+#: holds a spacing to 6e-8 of it, which turns 198 pixels of 1.5 mm into 197.99998 and 320 of 0.8 into 256.0000038. Past
+#: 500 000 pixels that is half a pixel, and the count is the nearest integer.
 _COUNT_TOLERANCE = 1e-6
 
 
-def _voxel_count(extent: int, spacing: float, wanted: float) -> int:
-    """How many pixels of ``wanted`` size cover ``extent`` pixels of ``spacing``: truncated."""
-    return int(np.floor(extent * spacing / wanted + _COUNT_TOLERANCE))
+def pixel_count(product: float, rule: Callable[[float], int]) -> int:
+    """``rule`` (``math.ceil`` or ``math.floor``) of ``product``, which is the integer it is within the tolerance
+    of: an exact count stays itself whatever its size."""
+    nearest = round(product)
+    return nearest if abs(product - nearest) <= _COUNT_TOLERANCE * product else rule(product)
 
 
 @dataclass(frozen=True)
@@ -333,7 +337,7 @@ class Grid:
             wanted_xyz = np.asarray(spacing_xyz, dtype=np.float64)
             requested_xyz = np.where(wanted_xyz > 0.0, wanted_xyz, self.spacing_xyz)
             counts = [
-                _voxel_count(have, source, wanted)
+                pixel_count(have * source / wanted, math.floor)
                 for have, source, wanted in zip(self.size_zyx, self.spacing_xyz[::-1], requested_xyz[::-1], strict=True)
             ]
         size = tuple(max(1, count) for count in counts)

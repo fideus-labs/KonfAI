@@ -312,6 +312,14 @@ def test_a_spacing_stored_in_float32_counts_as_its_decimal(rule: str, stored: fl
     ]
 
 
+def test_a_volume_at_the_spacing_asked_for_but_for_float32_is_kept() -> None:
+    """198 pixels of 1.49999988 mm are 197.99998 of 1.5: all are kept, and none is interpolated."""
+    header = geometry([0.0, 0.0], [float(np.float32(1.49999988)), 1.5], None)
+    stage, volume = Resample(spacing=[1.5, 1.5], interpolation="linear"), torch.rand(1, 4, 198)
+    assert stage.transform_shape("CT", "P", [4, 198], Attribute(header)) == [4, 198]
+    assert torch.equal(stage("P", volume.clone(), Attribute(header)), volume)
+
+
 @pytest.mark.parametrize("scale", [0.46, 0.5, 1.3])
 def test_a_scale_on_the_floor_grid_is_torchs_interpolate_by_a_scale_factor(scale: float) -> None:
     import torch.nn.functional as F

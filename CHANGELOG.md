@@ -348,6 +348,8 @@ channel after the first convolution, in training (0 by default)
 - **resample**: a label map brought back from `grid: zoom` takes the pixel scipy's `zoom` takes where a position falls
 exactly between two, as at the center of an axis going from an even to an odd size: on about one CT in five, one plane of
 a TotalSegmentator app's labels was a pixel off the authors' tool
+- **resample**: a volume already at the spacing asked for keeps its size where its header holds the spacing in float32:
+198 pixels of 1.49999988 mm gave 197 of 1.5 mm
 - **resample**: a volume holding NaN or infinities reads the same region by region as whole when the resample leaves an
 axis alone
 - **apps**: an app's configs are read from its complete listing, not from what the cache holds (#405)
