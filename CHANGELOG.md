@@ -587,6 +587,14 @@ itself scored -39062504. `IMPACTReg(distance="LNCC")` and the FireANTs engine of
 - **vram**: when a card runs out of memory and the groups of a case cannot be cut into smaller patches together (an
 image and a prompt of shape `[3]`), a prediction or a training ends on the memory error, after a line that says the
 patch axes cannot be planned again: it ended on a refusal about the patch grid
+- **train**: a loss named by a dotted classpath (`regression.MSE`) takes the weight its `schedulers` give: it trained at
+weight 1. An output, a target or a group whose name holds a dot reads its own block too, in an evaluation as well
+- **train**: a YAML model whose `name` is not its file's reads its optimizer, its schedulers, its losses and its patch
+under the file's name, where its other keys are: they were read under `name`, so the block written was ignored
+- **train**: a RESUME or a fine-tuning on a checkpoint that does not fit the model names it and the tensors missing or
+in excess, as a prediction does: it ended on a Python traceback
+- **train**: a RESUME on a file without a `Model` entry is refused, as in a prediction: it trained from new weights. On a
+checkpoint of a training that holds no optimizer state, it says that a new optimizer starts
 - **network**: on a RESUME of a model split over two GPUs (`gpu_checkpoints`), the optimizer state of a parameter goes
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's
@@ -706,13 +714,17 @@ and the index stays int32, the integer WebGPU has. A model no longer has to move
 ANTs_Denoise more than half of its time on the CPU.
 - **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
 223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
-- **data**: a percentile of a stored volume is found by counting its values 16 bits at a time. On one thread, 52 million
-pixels take 0.15 s instead of 1.2 s in int16 and 0.55 s instead of 3.4 s in float32, with the same answers.
+- **data**: the percentiles of a stored volume are found by counting its values 16 bits at a time, all in the same
+passes. On one thread, 52 million pixels take 0.15 s instead of 1.2 s in int16 and 0.55 s instead of 3.4 s in float32,
+with the same answers.
 - **data**: a percentile, a mean, a deviation or a `Standardize(nonzero=True)` that follows a stage changing the values
 is measured region by region where the case does not fit the memory budget, and the case then streams. The whole volume
-was loaded. PEAKS
+was loaded, whatever the budget. On a scan of 512 × 512 × 799 pixels with a budget of 2 GB, a CBCT to CT synthesis holds
+1.1 GiB instead of 1.6, and writes the same pixels.
 - **predictor**: a case that fits the memory budget and whose chain measures a statistic is read once: it was measured in
-a pass of its own, then read again. NNSYN
+a pass of its own, then read again.
+- **data**: `Crop(handed: true)` finds the box above the 5th percentile region by region too, where the volume does not
+fit the memory budget. A stage of your own measures its input the same way with `Transform.measure_handed`.
 
 ## v1.9.1 (2026-12-17)
 
