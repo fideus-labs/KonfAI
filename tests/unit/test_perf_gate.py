@@ -95,7 +95,9 @@ def perf_check(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "machine_gate", lambda force: SimpleNamespace(warnings=[]))
     monkeypatch.setattr(module, "write_result", lambda bench, result: tmp_path / "against.json")
-    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda *args, **kwargs: tmp_path)
+    # the core's CI has no huggingface_hub
+    hub = SimpleNamespace(snapshot_download=lambda *args, **kwargs: tmp_path)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
     for side in ("old", "new"):
         (tmp_path / side).mkdir()
         (tmp_path / side / "konfai-apps").touch()
