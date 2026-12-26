@@ -1489,4 +1489,5 @@ def main_apps_server() -> None:
         reload=False,
         ssl_certfile=args.ssl_certfile,
         ssl_keyfile=args.ssl_keyfile,
+        timeout_graceful_shutdown=5,  # a log stream lasts as long as its job, and the jobs stop after the streams
     )

@@ -113,6 +113,8 @@ async def lifespan(_app: FastAPI):
         reaper.cancel()
         for session_id in list(SERVER_STATE.sessions):
             _stop_session(SERVER_STATE.sessions.pop(session_id))
+        for job in list(SERVER_STATE.jobs.values()):
+            drop_job(job)
         SERVER_STATE.loop = None
         SERVER_STATE.gpu_semaphores.clear()
         reset_sse_state()
@@ -462,8 +464,10 @@ def get_job_or_404(job_id: str) -> Job:
     return job
 
 
-def cleanup_pending_job(job: Job) -> None:
-    """Remove a job registry entry and its workspace before background execution starts."""
+def drop_job(job: Job) -> None:
+    """Remove a job and its workspace, stopped first where it still runs."""
+    with suppress(HTTPException):  # dropped already
+        kill_job(job.job_id)
     SERVER_STATE.jobs.pop(job.job_id, None)
     shutil.rmtree(job.run_dir, ignore_errors=True)
 
@@ -827,25 +831,26 @@ async def start_job(job: Job, cmd: list[str], requested_gpus: list[int] | None):
     download renews, before the workspace and the registry entry are removed."""
     gpus = []
     try:
-        cmd2 = list(cmd)
-        if requested_gpus is not None:
-            gpus = await acquire_gpus(job, requested_gpus)
-            job.assigned_gpus = gpus
+        try:
+            cmd2 = list(cmd)
+            if requested_gpus is not None:
+                gpus = await acquire_gpus(job, requested_gpus)
+                job.assigned_gpus = gpus
 
-            q_put_drop_oldest(job.log_q, f"[KonfAI-Apps] Assigned GPUs: {gpus}")
+                q_put_drop_oldest(job.log_q, f"[KonfAI-Apps] Assigned GPUs: {gpus}")
 
+                if gpus:
+                    cmd2 += ["--gpu"] + [str(i) for i in gpus]
+
+            if job.cancelled:
+                raise JobCancelled()
+            await asyncio.to_thread(_run_job_sync, job, cmd2)
+
+        except JobCancelled:
+            pass  # kill_job already marked it and told the log stream
+        finally:
             if gpus:
-                cmd2 += ["--gpu"] + [str(i) for i in gpus]
-
-        if job.cancelled:
-            raise JobCancelled()
-        await asyncio.to_thread(_run_job_sync, job, cmd2)
-
-    except JobCancelled:
-        pass  # kill_job already marked it and told the log stream
-    finally:
-        if gpus:
-            release_gpus(gpus)
+                release_gpus(gpus)
 
         job.finished_at = time.time()
         # The lease: a download that starts renews it, so a slow or late client is not cut off.
@@ -857,10 +862,8 @@ async def start_job(job: Job, cmd: list[str], requested_gpus: list[int] | None):
                     job.expired = True
                     break
             await asyncio.sleep(min(max(remaining, 0.1), 5.0))
-
-        shutil.rmtree(job.run_dir, ignore_errors=True)
-
-        SERVER_STATE.jobs.pop(job.job_id, None)
+    finally:  # cancelled too: the server stops
+        drop_job(job)
 
 
 def submit_job():
@@ -967,7 +970,7 @@ def submit_job():
                 if quiet:
                     cmd += ["--quiet"]
             except Exception:
-                cleanup_pending_job(job)
+                drop_job(job)
                 raise
 
             asyncio.create_task(start_job(job, cmd, gpu_list))  # noqa: RUF006

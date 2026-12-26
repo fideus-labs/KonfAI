@@ -148,6 +148,9 @@ start with `-`. Either mistake is rejected with **422** naming the field.
 sent every 15 s of silence. Terminal markers are `__DONE__` and `__ERROR__ <msg>`.
 The server allows one stream per job (else 429) and 200 streams in all.
 
+Stopping the server (SIGTERM, or Ctrl-C) cuts the requests still open after 5 s, stops the jobs and the sessions, and
+removes their files.
+
 ### Interactive sessions
 
 A session keeps one app's model loaded between predictions, for a front end that predicts after each prompt
