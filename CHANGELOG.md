@@ -866,6 +866,8 @@ system stopped the inspection, without a report
 ignored
 - **scout**: a `firm` threshold set for one task keeps those of the others: they fell to 0.5
 - **scout**: `render` and `export` refuse a JSON that is not a report of Scout: they wrote an empty one
+- **studio**: a local model whose tool call cannot be read is asked to make it again: the tool ran without its arguments,
+  and every later message could be refused.
 
 ### ⚡ Performance
 

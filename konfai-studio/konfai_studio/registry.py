@@ -221,7 +221,7 @@ class _Registry:
         """Mark an agent for rebuild on its next use. A stream error can leave the SDK client unusable, so
         reusing it hangs the next turn; the rebuild resumes the transcript, so the conversation continues."""
         state = self._sessions.get(name)
-        if state is not None and state.agent is not None:
+        if state is not None:  # an agent still being built is marked too: it captured what was set before
             state.stale = True
 
     @staticmethod

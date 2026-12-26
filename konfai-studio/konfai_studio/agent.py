@@ -504,6 +504,15 @@ class OpenAIBackend:
                 return
 
             ordered = [calls[i] for i in sorted(calls)]
+            inputs: list[dict[str, Any] | None] = []
+            for c in ordered:
+                try:
+                    args = json.loads(c["args"] or "{}") or {}
+                except ValueError:
+                    args = None
+                inputs.append(args if isinstance(args, dict) else None)
+                if inputs[-1] is None:  # kept as written, the server would refuse every later turn
+                    c["args"] = "{}"
             self._history.append(
                 {
                     "role": "assistant",
@@ -518,13 +527,11 @@ class OpenAIBackend:
                     ],
                 }
             )
-            for i, c in enumerate(ordered):
-                try:
-                    args = json.loads(c["args"] or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                yield {"type": "tool_call", "name": c["name"], "input": args}
-                ok, preview = await self._call(c["name"], args)
+            for i, (c, args) in enumerate(zip(ordered, inputs, strict=True)):
+                yield {"type": "tool_call", "name": c["name"], "input": args or {}}
+                ok, preview = False, "the arguments are not a JSON object: make the call again"
+                if args is not None:
+                    ok, preview = await self._call(c["name"], args)
                 yield {"type": "tool_result", "name": c["name"], "ok": ok, "preview": preview}
                 self._history.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}", "content": preview})
         yield {"type": "error", "message": f"stopped after {MAX_TURNS} turns"}
@@ -749,8 +756,8 @@ class ClaudeCodeAgent:
 
         await self._client.query(user_message)
         async for message in self._client.receive_response():
-            if self._on_session_id and getattr(message, "session_id", None):
-                self._on_session_id(message.session_id)  # from the first message: a turn cut short is resumed too
+            if self._on_session_id and (conversation := getattr(message, "session_id", None)):
+                self._on_session_id(conversation)  # from the first message: a turn cut short is resumed too
             if isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, TextBlock):

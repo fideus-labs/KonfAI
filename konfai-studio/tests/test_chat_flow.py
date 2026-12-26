@@ -245,6 +245,38 @@ def test_a_tool_call_cut_at_the_token_limit_is_not_kept_without_its_result(monke
     assert backend._history == [{"role": "user", "content": "train it"}, {"role": "assistant", "content": [text]}]
 
 
+@pytest.mark.parametrize("written", ['{"config": "Conf', '["Config.yml"]'])
+def test_a_tool_call_whose_arguments_cannot_be_read_is_asked_again_and_not_run(
+    monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    from konfai_studio.agent import OpenAIBackend
+
+    call = SimpleNamespace(index=0, id="c1", function=SimpleNamespace(name="run_train", arguments=written))
+    answers = [SimpleNamespace(content="", tool_calls=[call]), SimpleNamespace(content="I ask again.", tool_calls=None)]
+    ran: list[Any] = []
+
+    async def create(**_: Any) -> AsyncIterator[SimpleNamespace]:
+        async def chunks() -> AsyncIterator[SimpleNamespace]:
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=answers.pop(0))])
+
+        return chunks()
+
+    async def run(name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        ran.append((name, args))
+        return True, "launched"
+
+    async def answer() -> list[dict[str, Any]]:
+        return [event async for event in backend.send("train it")]
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(AsyncOpenAI=lambda **_: client))
+    backend = OpenAIBackend([], run, "model")
+    assert asyncio.run(answer())[-1] == {"type": "done"}
+    _, _, asked, result, _ = backend._history
+    assert ran == [] and asked["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert result["tool_call_id"] == "c1" and "make the call again" in result["content"]
+
+
 def test_deleting_an_experiment_stops_its_job_first_and_leaves_every_other_file(
     studio: tuple[TestClient, _ScriptedAgent, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -345,6 +377,26 @@ def test_a_changed_backend_or_key_is_taken_at_the_next_turn_and_cuts_none(monkey
             client.post("/api/llm", json=change)
             assert answering not in closed
             assert asyncio.run(registry.agent("exp")) is not answering and answering in closed
+
+
+def test_a_backend_changed_while_an_agent_is_built_is_taken_at_the_next_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KONFAI_STUDIO_LLM", "anthropic")
+    registry = _Registry()
+    built: list[str] = []
+
+    class _Agent(_ScriptedAgent):
+        async def __aenter__(self) -> _Agent:
+            registry.set_brain("openai")
+            return self
+
+    def make(*_: Any, brain: str, **__: Any) -> _Agent:
+        built.append(brain)
+        return _Agent()
+
+    monkeypatch.setattr("konfai_studio.registry.make_agent", make)
+    for _ in range(3):
+        asyncio.run(registry.agent("exp"))
+    assert built == ["anthropic", "openai"]
 
 
 def test_reading_and_copying_an_experiment_leaves_the_server_free(

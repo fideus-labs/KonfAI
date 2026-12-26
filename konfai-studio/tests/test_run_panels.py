@@ -309,7 +309,6 @@ def test_a_volume_whose_pixels_are_apart_is_sent_as_one_file(tmp_path: Path, com
         "../other.raw",
         "../../other",
         "{root}/other.raw",
-        "link.raw",
         "in/CT.raw",
         "LIST",
         "CT_%d.raw",
@@ -322,11 +321,18 @@ def test_a_volume_header_opens_no_file_but_the_pixels_beside_it(tmp_path: Path, 
     (case / "in").mkdir(parents=True)
     for file in ("other.raw", "case/in/CT.raw", "case/LIST", "case/CT_%d.raw", "case/Config.yml"):
         (tmp_path / file).write_text("not for the viewer", encoding="utf-8")
-    (case / "link.raw").symlink_to(tmp_path / "other.raw")
     pixels = pixels.format(root=tmp_path)
     (case / "CT.mhd").write_text(f"NDims = 1\nDimSize = 2\nElementDataFile = {pixels}\n", encoding="utf-8")
     answer = _sent_volume(case / "CT.mhd")
     assert (answer.status_code, pixels in answer.json()["detail"]) == (415, True)
+
+
+def test_a_volume_linked_file_by_file_is_sent_with_its_pixels(tmp_path: Path) -> None:
+    (tmp_path / "links").mkdir()
+    for name, content in (("CT.mhd", b"DimSize = 2\nElementDataFile = CT.raw\n"), ("CT.raw", b"\1\2")):
+        (tmp_path / name).write_bytes(content)
+        (tmp_path / "links" / name).symlink_to(tmp_path / name)
+    assert _sent_volume(tmp_path / "links" / "CT.mhd").content == b"DimSize = 2\nElementDataFile = LOCAL\n\1\2"
 
 
 def test_a_volume_that_skips_the_start_of_its_pixels_is_refused(tmp_path: Path) -> None:

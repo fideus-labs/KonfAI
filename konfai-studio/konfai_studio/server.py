@@ -1206,7 +1206,7 @@ async def volume(path: str = Query(..., description="Absolute host path of the v
         return FileResponse(str(found), media_type="application/octet-stream", filename=found.name)
     # The viewer reads one file: the header, then the pixels it names. A header may name any file of the host,
     # so only a pixel file beside it is read.
-    pixels = _jail(found.parent, name) if re.fullmatch(r"[^/\\%]+\.z?raw", name, re.IGNORECASE) else None
+    pixels = found.with_name(name) if re.fullmatch(r"[^/\\%]+\.z?raw", name, re.IGNORECASE) else None
     if pixels is None or not pixels.is_file():
         raise HTTPException(415, f"{found.name} must name one .raw or .zraw file of its own folder, not {name}")
     if re.search(rb"HeaderSize\s*=\s*-?[1-9]", header):
