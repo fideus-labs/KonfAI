@@ -579,7 +579,7 @@ def _paths_fetched(repo_id: str, commit: str, held: dict[str, list[str]]) -> lis
     return [f"{app}/{name}" for app in held for name in _fetched_with_the_app(held[app], snapshot / app)]
 
 
-def hub_file(model: Mapping[str, str]) -> dict[str, str | None]:
+def hub_file(model: Mapping[str, str]) -> dict[str, Any]:
     """An entry of ``model_files``, for the Hub's client: at its own ``revision``, else at the one a config that names
     the file reads it at (``split_model_ref``), so that a download serves the run offline."""
     repo_id, revision, filename = split_model_ref(f"{model['repo_id']}:{model['filename']}")
