@@ -1011,6 +1011,9 @@ each patch: 500 cases of 3 groups and 100 slices, cut into slices, are prepared 
 OME-Zarr folder: one case among 1,000 is planned in 0.7 s instead of 3.8 s.
 - **omezarr**: a displacement field in millimeters is written as it is held, with no copy in float64: 512 × 512 × 300
 pixels take 0.9 s instead of 1.4 s, and 1.5 GiB less.
+- **predictor**: a patch is blended into its case with no buffer of its size: 27 windows of 96 × 128 × 128 pixels and 25
+classes take 18 ms instead of 37 ms on an RTX 3080, in 220 MiB less, and 0.45 s instead of 0.96 s on 8 threads. The
+values move by their rounding alone.
 - **predictor**: a prediction that runs out of GPU memory starts again on the cases it had not written; it ran them all
 again. Where the restart cuts the patches otherwise, it still does, so that every case is cut alike.
 

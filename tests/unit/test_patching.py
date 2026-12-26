@@ -581,8 +581,8 @@ def test_blend_recovers_the_source_in_low_precision(combine_cls):
 )
 def test_an_axis_the_grid_does_not_tile_carries_no_share(combine_cls, patch, weighted_axes):
     """One grid position on an axis makes the patch the whole of the blend weight there, so its share
-    is exactly one and the blend skips it: same values, one pass over the patch fewer. A grid that
-    tiles a single voxel at a time, or nothing at all, leaves nothing to weight and no staging buffer.
+    is exactly one and the blend skips it: same values, one factor fewer. A grid that tiles a single
+    pixel at a time, or nothing at all, leaves nothing to weight.
     """
     shape, overlap = [10, 12, 14], 2
     full = torch.rand(2, *shape)
@@ -601,7 +601,7 @@ def test_an_axis_the_grid_does_not_tile_carries_no_share(combine_cls, patch, wei
     probe = torch.zeros(2, *[min(size, extent) for size, extent in zip(patch, shape, strict=True)])
     weighted = [dim for dim in range(3) if accumulator._share(dim, 0, probe) is not None]
     assert weighted == weighted_axes
-    assert (accumulator._weighted is not None) == bool(weighted_axes)
+    assert (accumulator._weight(probe, slices[0]) is not None) == bool(weighted_axes)
     torch.testing.assert_close(accumulator.assemble(), full, rtol=0, atol=1e-6)
 
 

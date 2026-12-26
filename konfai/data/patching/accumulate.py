@@ -73,7 +73,6 @@ class Accumulator:
         #: Where the running buffers are allocated, the first patch's device when None. A patch on another device is
         #: copied into them as it is written, and moved there first when the blend weighs it.
         self.device: torch.device | None = None
-        self._weighted: torch.Tensor | None = None
         #: Under a ``float16_sums`` blend: ``_result`` is the float16 sum, this the float16 sum of the windows.
         self._float16_sums = getattr(patch_combine, "float16_sums", False)
         self._window_sums: torch.Tensor | None = None
@@ -157,7 +156,13 @@ class Accumulator:
             kept = [slice(d.start + b.start, d.start + b.stop) for d, b in zip(dest, box, strict=True)]
             result[(*lead, *kept)] = data[(*lead, *box)]
         else:
-            result[slices_dest] += self._weighted_patch(data, patch_slice)
+            weight = self._weight(data, patch_slice)
+            if weight is None:
+                result[slices_dest] += data
+            elif data.is_floating_point():
+                result[slices_dest].addcmul_(data, weight)
+            else:  # whole weights alone (``_castable``); a bool layer blends as a union, which addcmul does not take
+                result[slices_dest] += data * weight
 
     def _inside(self, length: int, extent: int) -> slice:
         """Where the ``extent`` in-volume pixels of a patch of ``length`` sit in it (``Patch.get_read_plan``): first
@@ -248,35 +253,17 @@ class Accumulator:
             )
         return share
 
-    def _weighted_patch(self, data: torch.Tensor, patch_slice: tuple[slice, ...]) -> torch.Tensor:
-        """``data`` scaled by its SHARE of the blend weight at each pixel, one axis at a time.
-
-        The shares sum to one per pixel, and each factor lives in [0, 1]. Only the axes whose share
-        is not identically one are applied (``_share``). Out of place, into a staging buffer the
-        patches share: the caller's tensor is never touched, so the OOM retry never re-weights it.
-        """
+    def _weight(self, data: torch.Tensor, patch_slice: tuple[slice, ...]) -> torch.Tensor | None:
+        """This patch's SHARE of the blend weight at each pixel, broadcast over the channels: the shares sum to one
+        per pixel. ``None`` where it is one everywhere (``_share``)."""
         if self.placement == "end" and cast(PathCombine, self.patch_combine).min_weight is not None:
-            return data * self._castable(self._floored_share(data, patch_slice), data).to(data.dtype)
+            return self._castable(self._floored_share(data, patch_slice), data).to(data.dtype)
         shares = []
         for dim, s in enumerate(patch_slice):
             share = self._share(dim, s.start, data)
             if share is not None:
-                view = [1] * data.ndim
-                view[self._n + dim] = -1
-                shares.append(share.view(view))
-        if data.requires_grad or not shares:  # autograd takes no ``out=``, and each patch keeps its own product
-            return reduce(torch.mul, shares, data)
-        if (
-            self._weighted is None
-            or self._weighted.shape != data.shape
-            or self._weighted.dtype != data.dtype
-            or self._weighted.device != data.device
-        ):
-            self._weighted = torch.empty_like(data)
-        torch.mul(data, shares[0], out=self._weighted)
-        for share in shares[1:]:
-            self._weighted.mul_(share)
-        return self._weighted
+                shares.append(share.view([-1] + [1] * (len(patch_slice) - 1 - dim)))
+        return reduce(torch.mul, shares) if shares else None
 
     def _placed(self, patch: tuple[slice, ...]) -> tuple[list[slice], list[slice]]:
         """Where the in-volume pixels of ``patch`` go in the volume, and where they sit in it."""
@@ -354,7 +341,6 @@ class Accumulator:
 
     def _reset(self) -> None:
         self._result = None
-        self._weighted = None
         self._window_sums = None
         self._floored = None
         self._filled = 0
