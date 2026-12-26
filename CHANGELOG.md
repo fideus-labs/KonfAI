@@ -850,6 +850,8 @@ slice scored with SSIM stopped on an `IndexError`; the error map of a 96 Ã— 96 Ã
   KonfAI itself requires.
 - **mcp**: `read_file` answers a volume of the session with its header, as it does one outside: it returned its bytes as
   text. A transform that holds a NaN is read too.
+- **mcp**: the config review and the template summaries read the name and the dimension of a model declared in YAML: the
+  name was `yml`, the dimension empty, and no warning about a 2D or 3D patch could show.
 - **scout**: `side_by_side` keeps the synthetic image on the left when the grid is flipped, as that of a RAS NIfTI is: the
 two images were swapped under the same legend, and `px_to_mm` was off by the width of one of them
 - **scout**: an inspection run again in the same folder reads nothing of the one before: the field, its Jacobian and

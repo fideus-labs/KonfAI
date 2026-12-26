@@ -37,6 +37,7 @@ from .server_support import (
     default_group_map,
     input_source_groups,
     load_template_configs,
+    model_block,
     summarize_classpath_signature,
     template_dir,
     template_groups,
@@ -569,8 +570,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         dataset = root.get("Dataset", {})
 
         classpath = model.get("classpath") if isinstance(model, dict) else None
-        model_name = classpath.split(":")[-1].split(".")[-1] if isinstance(classpath, str) else None
-        model_payload = model.get(model_name, {}) if model_name and isinstance(model.get(model_name), dict) else {}
+        model_name, model_arguments = model_block(model)
         dataset_patch = dataset.get("Patch", {}) if isinstance(dataset, dict) else {}
         patch_size = dataset_patch.get("patch_size") if isinstance(dataset_patch, dict) else None
         extend_slice = dataset_patch.get("extend_slice") if isinstance(dataset_patch, dict) else None
@@ -581,7 +581,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         groups_src = dataset.get("groups_src", {}) if isinstance(dataset, dict) else {}
         input_groups, non_input_groups = input_source_groups(groups_src)
 
-        model_dim = model_payload.get("dim") if isinstance(model_payload, dict) else None
+        model_dim = model_arguments.get("dim")
         if not isinstance(model_dim, int):
             model_dim = None
         if not isinstance(extend_slice, int):

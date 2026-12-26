@@ -79,6 +79,9 @@ def test_train_step_validation_catches_runtime_only_config_error(
             )
             setup = await client.call_tool("check_config", {"workflow": "train", "level": "setup"})
             assert setup.structured_content["ok"] is True  # setup does not run the model
+            review = setup.structured_content["semantic_review"]
+            model = review["summary"]["model"]
+            assert (model["model_name"], model["dim"], review["strategy_hint"]) == ("UNet", 2, "2d")
 
             step = await client.call_tool("check_config", {"workflow": "train", "level": "train_step"})
             assert step.structured_content["ok"] is False  # the forward catches the channel mismatch

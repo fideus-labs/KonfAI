@@ -577,7 +577,7 @@ def summarize_yaml_model_signature(reference: str, path: Path) -> dict[str, Any]
         "yaml_content": text,
         "how_to_adapt": (
             f"Reference it with 'classpath: {reference}'. The 'parameters' block is the hyperparameter "
-            f"surface: override any of them from the run config under 'Model.{name}.parameters' "
+            f"surface: override any of them from the run config under 'Model.{path.stem}.parameters' "
             "(e.g. channels/dim/nb_class) instead of editing the file. Attach losses/metrics via "
             "'outputs_criterions' keyed on a terminal_leaves path (or any dotted node path inside a "
             "terminal head, visible in yaml_content). For STRUCTURAL changes (add a head, swap a "
@@ -760,6 +760,24 @@ def input_source_groups(groups_src: Any) -> tuple[list[str], list[str]]:
     return inputs, others
 
 
+def model_block(model: Any) -> tuple[str | None, dict[str, Any]]:
+    """The name of the block a config's ``Model`` section holds its model's arguments under, and those arguments."""
+    classpath = model.get("classpath") if isinstance(model, dict) else None
+    if not isinstance(classpath, str):
+        return None, {}
+    if _yaml_model_path(classpath, None) is None:
+        # Never ModelLoader.block_name() here: it imports the class, which may be the session's code.
+        name = classpath.split(":")[-1].split(".")[-1]
+        arguments = model.get(name)
+    else:
+        from konfai.network.network import ModelLoader
+
+        name = ModelLoader(classpath).block_name()
+        block = model.get(name)
+        arguments = block.get("parameters") if isinstance(block, dict) else None
+    return name, arguments if isinstance(arguments, dict) else {}
+
+
 def _config_semantics_summary(workflow: str, payload: dict[str, Any]) -> dict[str, Any]:
     root = payload.get(workflow_root_name(workflow), {})
     if not isinstance(root, dict):
@@ -767,19 +785,15 @@ def _config_semantics_summary(workflow: str, payload: dict[str, Any]) -> dict[st
 
     model = root.get("Model", {})
     dataset = root.get("Dataset", {})
-    classpath = model.get("classpath") if isinstance(model, dict) else None
-    model_name = None
-    if isinstance(classpath, str):
-        model_name = classpath.split(":")[-1].split(".")[-1]
-    model_payload = model.get(model_name, {}) if model_name and isinstance(model, dict) else {}
+    model_name, model_arguments = model_block(model)
     groups_src = dataset.get("groups_src", {}) if isinstance(dataset, dict) else {}
     input_groups, non_input_groups = input_source_groups(groups_src)
     patch = dataset.get("Patch", {}) if isinstance(dataset, dict) else {}
     return {
         "root_key": workflow_root_name(workflow),
-        "model_classpath": classpath,
+        "model_classpath": model.get("classpath") if isinstance(model, dict) else None,
         "model_name": model_name,
-        "model_dim": model_payload.get("dim") if isinstance(model_payload, dict) else None,
+        "model_dim": model_arguments.get("dim"),
         "dataset_groups": sorted(groups_src.keys()) if isinstance(groups_src, dict) else [],
         "input_groups": sorted(input_groups),
         "non_input_groups": sorted(non_input_groups),

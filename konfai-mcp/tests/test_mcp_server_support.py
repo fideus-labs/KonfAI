@@ -129,6 +129,17 @@ def test_copy_template_subset_keeps_python_models_opt_in(tmp_path: Path) -> None
     assert "Model.py" in skipped_python
 
 
+def test_a_yaml_models_name_and_dimension_are_read_from_its_block() -> None:
+    examples_root = Path(__file__).resolve().parents[2] / "examples"
+    summary = server_support.template_guidance_summary(examples_root, "Segmentation")["config_summaries"]["train"]
+    assert (summary["model_classpath"], summary["model_name"], summary["model_dim"]) == ("UNet.yml", "UNet", 2)
+
+    # A Python model's name is the end of its classpath: the session's module is not imported for it.
+    python_model = {"classpath": "Model:Net", "Net": {"dim": 3}}
+    assert server_support.model_block(python_model) == ("Net", {"dim": 3})
+    assert server_support.model_block({"classpath": "default|UNet.yml"}) == ("UNet", {})
+
+
 def test_the_konfai_mcp_command_runs_the_package_main() -> None:
     commands = entry_points(group="console_scripts", name="konfai-mcp")
     assert {command.value for command in commands} == {"konfai_mcp:main"}
