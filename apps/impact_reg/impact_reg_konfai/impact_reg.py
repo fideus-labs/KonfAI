@@ -2145,8 +2145,8 @@ class ImpactRegKonfAIApp:
             dataset = Dataset(staged, backend)
             clip = None
             if clipped and not mask:
-                # KonfAI's own quantile: the value numpy gives on the whole image, read by bounded passes.
-                clip = tuple(float(dataset.read_data_quantile(group, case, q)) for q in (0.0001, 0.9999))
+                # KonfAI's own quantiles: the values numpy gives on the whole image, read by bounded passes.
+                clip = tuple(float(value) for value in dataset.read_data_quantiles(group, case, (0.0001, 0.9999)))
                 clip = clip if clip[1] > clip[0] else None  # as intensity.winsorized leaves such an image
             return write_twin(
                 dataset,
