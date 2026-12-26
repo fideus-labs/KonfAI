@@ -891,12 +891,14 @@ def default_group_map(template_groups: list[str], dataset_groups: list[str]) -> 
 
 
 def _referenced_classpaths(node: Any) -> Iterator[str]:
-    """Yield every ``classpath`` string found anywhere in a parsed config tree."""
+    """Yield every ``classpath`` string found anywhere in a parsed config tree, and every key that may be one."""
     if isinstance(node, dict):
         for key, value in node.items():
             if key == "classpath" and isinstance(value, str):
                 yield value
             else:
+                if isinstance(key, str) and ":" in key:
+                    yield key
                 yield from _referenced_classpaths(value)
     elif isinstance(node, (list, tuple)):
         for item in node:

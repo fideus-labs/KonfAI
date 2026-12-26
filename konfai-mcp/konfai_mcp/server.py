@@ -2081,6 +2081,8 @@ def _tool_import_experiment(
                     continue
             shutil.copytree(path, target)
             copied.append(path.name)
+        else:
+            skipped.append(path.name)
     return {
         "session": WORKSPACE_LAYOUT.current_session,
         "source": str(source),

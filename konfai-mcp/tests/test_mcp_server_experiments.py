@@ -172,6 +172,18 @@ def test_label_statistics_cover_many_class_segmentations_and_flag_intensity_grou
     assert "high_cardinality_integer_group" in hu_stats  # but not silently omitted either
 
 
+def test_statistics_of_a_landmark_group_leave_out_the_spacing_it_has_not(tmp_path: Path) -> None:
+    from konfai.utils.dataset.landmarks import write_landmarks
+
+    case_dir = tmp_path / "Dataset" / "CASE_000"
+    case_dir.mkdir(parents=True)
+    write_landmarks(np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]), case_dir / "POINTS.fcsv")
+
+    statistics = _service(tmp_path).compute_dataset_group_statistics(tmp_path / "Dataset", "POINTS")["statistics"]
+
+    assert statistics["max"]["max"] == 6.0 and "spacing" not in statistics
+
+
 def test_dataset_statistics_read_a_case_by_regions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sitk = pytest.importorskip("SimpleITK")
     from konfai.utils.dataset import Dataset
@@ -572,6 +584,7 @@ def test_import_experiment_links_only_the_dataset(
             payload = imported.structured_content
             assert sorted(payload["copied"]) == ["Checkpoints", "Config.yml", "Model.py"]
             assert payload["linked"] == ["Dataset"]
+            assert payload["skipped"] == ["notes.md"]
 
             # A training that overwrites OLD_RUN removes it from the session, never from the source.
             workspace = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir())

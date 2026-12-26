@@ -1495,6 +1495,15 @@ def test_a_legacy_app_the_catalogue_names_is_not_listed(monkeypatch: pytest.Monk
     assert listing["count"] == 2 and "summary_error" in listing["apps"][1]
 
 
+def test_an_app_named_with_a_preset_gets_its_apps_summary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _release(monkeypatch, "1.9.0")
+    _FakeHub(monkeypatch, tmp_path, _HF_CATALOGUE)
+
+    listing = _service(tmp_path).list_apps(repos=["org/seg:CT#fast"], include_summary=True)
+
+    assert _summaries(listing) == {"org/seg:CT#fast": ("CT app", ["preview"], None)}
+
+
 def test_studios_catalogue_reads_each_hf_repository_once_and_no_checkpoint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

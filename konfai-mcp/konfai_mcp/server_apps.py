@@ -323,16 +323,17 @@ class AppService:
             cards = {repo: app_repository.get_card_of_hf_repo(repo) for repo in downloaded}
             for app in list(apps):
                 listed = hf_listings.get(app["repo"]) if app["source"] == "hf" else None
+                name = app.get("app_name", "").partition("#")[0]  # the files of a preset are its app's
                 if isinstance(listed, Exception):
                     app["summary_error"] = f"{type(listed).__name__}: {listed}"
                     continue
-                if listed is not None and app["app_name"] not in listed:
-                    if app["app_name"] in downloaded[app["repo"]]:  # there, and off the list: a legacy app
+                if listed is not None and name not in listed:
+                    if name in downloaded[app["repo"]]:  # there, and off the list: a legacy app
                         apps.remove(app)
                         continue
                     app["summary_error"] = f"'{app['app_name']}' is not among the apps listed in '{app['repo']}'"
                     continue
-                ref = downloaded[app["repo"]].get(app["app_name"]) if listed is not None else app["ref"]
+                ref = downloaded[app["repo"]].get(name) if listed is not None else app["ref"]
                 if ref is None:
                     app["summary_error"] = f"the files of '{app['app_name']}' are still being downloaded; list again"
                     continue

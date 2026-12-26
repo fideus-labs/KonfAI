@@ -505,7 +505,7 @@ class DatasetInspectionMixin:
                 "50pc": p50,
                 "75pc": p75,
                 "shape": list(shape),
-                "spacing": attr.get_np_array("Spacing").tolist(),
+                **({"spacing": attr.get_np_array("Spacing").tolist()} if "Spacing" in attr else {}),
             }
             # Segmentation-style groups: expose label ids and per-label pixel fractions so
             # nb_class and class weights stop being guesses.

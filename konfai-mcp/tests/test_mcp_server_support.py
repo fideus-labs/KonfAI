@@ -128,6 +128,12 @@ def test_copy_template_subset_keeps_python_models_opt_in(tmp_path: Path) -> None
     assert not (tmp_path / "Model.py").exists()
     assert "Model.py" in skipped_python
 
+    # A stage's file is named by the stage's key.
+    _, skipped_python = server_support.copy_template_subset(
+        tmp_path, template, overwrite=True, workflows=["prediction"]
+    )
+    assert "UnNormalize.py" in skipped_python
+
 
 def test_a_yaml_models_name_and_dimension_are_read_from_its_block() -> None:
     examples_root = Path(__file__).resolve().parents[2] / "examples"
