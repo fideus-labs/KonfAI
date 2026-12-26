@@ -141,6 +141,7 @@ def test_a_job_that_ended_while_the_server_was_down_is_done(tmp_path: Path) -> N
         log_path=tmp_path / "log.txt",
         config_path=tmp_path / "cfg.ref",
         target="os:getpid",
+        kwargs={},
     )
     cast(Any, job.proc).join(60)  # this registry is never asked again: its record still says "running"
 
@@ -320,19 +321,16 @@ def test_error_excerpt_keeps_the_message_body_after_the_header(tmp_path: Path) -
 
 
 class _ProcDone:
-    def __init__(self, returncode: int) -> None:
-        self._returncode = returncode
-        self.pid = 123
+    def __init__(self, exitcode: int) -> None:
+        self.exitcode = exitcode
 
-    def poll(self) -> int:
-        return self._returncode
+    def is_alive(self) -> bool:
+        return False
 
 
 class _ProcRunning:
-    pid = 124
-
-    def poll(self) -> None:
-        return None
+    def is_alive(self) -> bool:
+        return True
 
 
 def test_job_registry_refresh_and_payload(tmp_path: Path) -> None:
@@ -635,6 +633,7 @@ def test_a_job_snapshots_the_config_it_is_launched_with(tmp_path: Path) -> None:
         log_path=tmp_path / "log.txt",
         config_path=workspace / "Config_GAN.yml",
         target="os:getpid",
+        kwargs={},
     )
     cast(Any, job.proc).join(60)
 
@@ -1030,13 +1029,6 @@ def test_a_job_stopped_on_purpose_is_killed_not_broken(tmp_path: Path) -> None:
 
     from konfai_mcp.server_jobs import Job, JobRegistry
 
-    class _Exited:
-        def __init__(self, code: int) -> None:
-            self._code = code
-
-        def poll(self) -> int:
-            return self._code
-
     registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     for code, expected in ((-_signal.SIGTERM, "killed"), (-_signal.SIGINT, "killed"), (-_signal.SIGSEGV, "error")):
         job = Job(
@@ -1049,7 +1041,7 @@ def test_a_job_stopped_on_purpose_is_killed_not_broken(tmp_path: Path) -> None:
             config_path=None,
             status="running",
         )
-        job.proc = _Exited(code)
+        job.proc = cast(Any, _ProcDone(code))
         registry.jobs[job.job_id] = job
         registry.refresh(job)
         assert job.status == expected, f"returncode {code}"

@@ -209,6 +209,7 @@ def test_device_scoped_job_concurrency(tmp_path: Path) -> None:
             config_path=Path("/tmp/Config.yml"),
             devices=["0"],
             target="mcp_test_helpers:_fake_job_runtime",
+            kwargs={},
         )
 
 

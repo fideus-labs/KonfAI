@@ -33,10 +33,10 @@ from ruamel.yaml import YAML
 
 
 class _Running:
-    """A process handle that reads as still running (poll() -> None)."""
+    """A process handle that reads as still running."""
 
-    def poll(self) -> None:
-        return None
+    def is_alive(self) -> bool:
+        return True
 
 
 @pytest.mark.usefixtures("workspace_root")

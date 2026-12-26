@@ -30,7 +30,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from queue import Empty
-from typing import Any
+from typing import IO, Any
 from uuid import uuid4
 
 from konfai.utils.errors import KonfAIError
@@ -40,38 +40,37 @@ from .workflows import WORKFLOW_SPECS
 from .workspace import WORKFLOW_CONFIG_FILES
 
 
-def _subprocess_entry(queue: Any, target: str, kwargs: dict[str, Any], output_path: str = "") -> None:
-    """Run one runner API and post its result back, with the child's stdio off the server's.
+def detach_stdio(sink: IO[Any]) -> None:
+    """Move the file descriptors this child inherited from the server: 1 and 2 onto ``sink``, 0 onto devnull.
 
-    The server speaks JSON-RPC over its own stdio, and this child inherits those descriptors. Anything it
-    or its descendants write to fd 1 (KonfAI's own progress bars, a pip install during app resolution, a
-    library banner at import) lands inside a protocol frame and desynchronises the stream: the response
-    to THIS call is delivered and then destroyed, and the caller waits forever for an answer that already
-    arrived. Redirecting at fd level covers the whole process tree; ``sys.stdout`` alone would not, since a
-    grandchild inherits descriptors rather than Python objects.
-
-    The output is not discarded: it is the child's only diagnostic, and ``run_api_in_subprocess`` attaches
-    its tail to a failure. fd 0 goes to devnull so a stray read gets EOF instead of eating a request.
+    The server speaks JSON-RPC over its own stdio. Anything the child or its descendants write to fd 1 (KonfAI's
+    progress bars, a pip install during app resolution, a library banner at import) would land inside a protocol
+    frame and desynchronise the stream: the answer under way is delivered and then destroyed, and the caller waits
+    forever. Rebinding ``sys.stdout`` would not cover it, since a native library writes on the descriptor and a
+    grandchild inherits descriptors rather than Python objects. On devnull, a stray read gets EOF instead of eating
+    a request.
     """
-    if output_path:
-        try:
-            with open(output_path, "ab") as sink:
-                try:
-                    with open(os.devnull, "rb") as devnull:
-                        os.dup2(devnull.fileno(), 0)
-                except OSError:
-                    # A closed fd 0 makes a stray read fail instantly; left inherited, it could eat
-                    # the client's protocol bytes. And it must not cost fds 1/2 their detach.
-                    with contextlib.suppress(OSError):
-                        os.close(0)
-                os.dup2(sink.fileno(), 1)
-                os.dup2(sink.fileno(), 2)
-        except OSError as exc:
-            # The call goes on: refusing every validation over an exotic fd state would be worse --
-            # with fd 1 possibly still on the protocol. Said in the sink, by path: open() does not need
-            # the fds that just failed, and a wedged or failing call then carries its explanation.
-            with contextlib.suppress(OSError), open(output_path, "ab") as sink:
-                sink.write(f"[konfai-mcp] could not detach the child stdio from the server's: {exc}\n".encode())
+    try:
+        with open(os.devnull, "rb") as devnull:
+            os.dup2(devnull.fileno(), 0)
+    except OSError:
+        # A closed fd 0 makes a stray read fail at once. And it must not cost fds 1 and 2 their detach.
+        with contextlib.suppress(OSError):
+            os.close(0)
+    try:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+    except OSError as exc:
+        # The run goes on: refusing it over an exotic fd state would be worse. Said in the sink, which the reader
+        # of a wedged or failing run opens.
+        os.write(sink.fileno(), f"[konfai-mcp] could not detach the child stdio from the server's: {exc}\n".encode())
+
+
+def _subprocess_entry(queue: Any, target: str, kwargs: dict[str, Any], output_path: str) -> None:
+    """Run one runner API and post its result back, with the child's stdio on ``output_path``: its only diagnostic,
+    whose tail ``run_api_in_subprocess`` attaches to a failure."""
+    with contextlib.suppress(OSError), open(output_path, "ab") as sink:
+        detach_stdio(sink)
     try:
         module_name, function_name = target.split(":", 1)
         result = getattr(importlib.import_module(module_name), function_name)(**kwargs)
@@ -311,38 +310,21 @@ def run_workflow_api(
     """Child entrypoint that runs one KonfAI workflow (TRAIN/RESUME/PREDICTION/EVALUATION/TRANSFORM)."""
     from konfai.utils.runtime import execute_distributed_object
 
-    with _runtime_context():
-        _ensure_local_imports()
-        # Build-time sizing (the evaluation auto-patch) divides the auto memory budget by the per-node
-        # rank count it finds in the environment. KonfAI's own launcher exports it, but this child
-        # entrypoint builds the workflow itself: export it here too (the spawn child owns its env).
-        os.environ["KONFAI_LOCAL_RANKS"] = str(max(1, len(gpu or []) or int(cpu or 1)))
-        workflow = _build_workflow(command, config, models, model=model, lr=lr)
-        execute_distributed_object(
-            workflow,
-            gpu=gpu,
-            cpu=cpu,
-            overwrite=overwrite,
-            quiet=quiet,
-            tensorboard=tensorboard,
-            cluster_kwargs=cluster_kwargs,  # type: ignore[arg-type]
-        )
-
-
-def run_app_api(
-    *,
-    ref: str,
-    inputs: list[list[str]],
-    output: str,
-    force_update: bool = False,
-    **options: Any,
-) -> None:
-    """Child entrypoint that runs a KonfAI app's inference with the ``options`` the parent set.
-
-    Local and HuggingFace apps only: a remote app server is not driven from the MCP.
-    """
-    given = {name: value for name, value in options.items() if value is not None}
-    run_app_action_api(ref=ref, action="infer", output=output, inputs=inputs, extra=given, force_update=force_update)
+    _ensure_local_imports()
+    # Build-time sizing (the evaluation auto-patch) divides the auto memory budget by the per-node
+    # rank count it finds in the environment. KonfAI's own launcher exports it, but this child
+    # entrypoint builds the workflow itself: export it here too (the spawn child owns its env).
+    os.environ["KONFAI_LOCAL_RANKS"] = str(max(1, len(gpu or []) or int(cpu or 1)))
+    workflow = _build_workflow(command, config, models, model=model, lr=lr)
+    execute_distributed_object(
+        workflow,
+        gpu=gpu,
+        cpu=cpu,
+        overwrite=overwrite,
+        quiet=quiet,
+        tensorboard=tensorboard,
+        cluster_kwargs=cluster_kwargs,  # type: ignore[arg-type]
+    )
 
 
 def run_app_action_api(
@@ -353,29 +335,27 @@ def run_app_action_api(
     inputs: list[list[str]],
     gt: list[list[str]] | None = None,
     mask: list[list[str]] | None = None,
-    extra: dict[str, Any] | None = None,
     force_update: bool = False,
+    **options: Any,
 ) -> None:
-    """Child entrypoint for an app action: infer / evaluate / uncertainty / pipeline.
+    """Child entrypoint for an app action, infer / evaluate / uncertainty / pipeline, with the ``options`` the parent
+    (``AppService.prepare_action``) hands the ``KonfAIApp`` method of that name.
 
-    The parent (``AppService.prepare_action``) supplies the exact scalar kwargs for ``action`` in
-    ``extra``; this converts the path groups and dispatches to the matching ``KonfAIApp`` method.
-    Resolving the app imports its code and pip-installs (gated in the parent).
+    Local and HuggingFace apps only: a remote app server is not driven from the MCP. Resolving the app imports its
+    code and pip-installs (gated in the parent).
     """
 
     def _groups(value: list[list[str]]) -> list[list[Path]]:
         return [[Path(path) for path in group] for group in value]
 
-    with _runtime_context():
-        _ensure_local_imports()
-        from konfai_apps.app import KonfAIApp
+    _ensure_local_imports()
+    from konfai_apps.app import KonfAIApp
 
-        call: dict[str, Any] = {"inputs": _groups(inputs), "output": Path(output).resolve(), **(extra or {})}
-        if action in ("evaluate", "pipeline"):
-            call["gt"] = _groups(gt) if gt else None
-            if mask is not None:
-                call["mask"] = _groups(mask)
-        getattr(KonfAIApp(ref, download=True, force_update=force_update), action)(**call)
+    if action in ("evaluate", "pipeline"):
+        options["gt"] = _groups(gt) if gt else None
+        options["mask"] = _groups(mask) if mask else None
+    app = KonfAIApp(ref, download=True, force_update=force_update)
+    getattr(app, action)(inputs=_groups(inputs), output=Path(output).resolve(), **options)
 
 
 def _impact_reg_app(repo: str | None = None) -> Any:
@@ -416,23 +396,22 @@ def run_registration_api(
     """
     from konfai.utils.runtime import default_gpus
 
-    with _runtime_context():
-        _ensure_local_imports()
-        app = _impact_reg_app(repo)(download=True, force_update=force_update)
-        app.register(
-            presets=[preset],
-            fixed_images=[Path(path) for path in fixed],
-            moving_images=[Path(path) for path in moving],
-            fixed_masks=[Path(path) for path in fixed_masks],
-            moving_masks=[Path(path) for path in moving_masks],
-            output=Path(output).resolve(),
-            # an app job holds every visible GPU when none is named (see _app_job_devices)
-            gpu=default_gpus() if gpu is None else gpu,
-            cpu=cpu,
-            tta=tta,
-            config_overrides=config_overrides,
-            max_voxels=max_voxels,
-        )
+    _ensure_local_imports()
+    app = _impact_reg_app(repo)(download=True, force_update=force_update)
+    app.register(
+        presets=[preset],
+        fixed_images=[Path(path) for path in fixed],
+        moving_images=[Path(path) for path in moving],
+        fixed_masks=[Path(path) for path in fixed_masks],
+        moving_masks=[Path(path) for path in moving_masks],
+        output=Path(output).resolve(),
+        # an app job holds every visible GPU when none is named (see _app_job_devices)
+        gpu=default_gpus() if gpu is None else gpu,
+        cpu=cpu,
+        tta=tta,
+        config_overrides=config_overrides,
+        max_voxels=max_voxels,
+    )
 
 
 def run_registration_evaluate_api(
@@ -453,21 +432,20 @@ def run_registration_evaluate_api(
     field's Jacobian, the moving side warped through the transform (none: the pair as it is)."""
     from konfai.utils.runtime import default_gpus
 
-    with _runtime_context():
-        _ensure_local_imports()
-        _impact_reg_app()().evaluate(
-            fixed_images=[Path(path) for path in fixed_images],
-            moving_images=[Path(path) for path in moving_images],
-            transforms=[Path(path) for path in transforms],
-            gt_fixed_seg=[Path(path) for path in fixed_seg],
-            gt_moving_seg=[Path(path) for path in moving_seg],
-            gt_fixed_fid=[Path(path) for path in fixed_landmarks],
-            gt_moving_fid=[Path(path) for path in moving_landmarks],
-            mask=[Path(path) for path in mask] or None,
-            output=Path(output).resolve(),
-            gpu=default_gpus() if gpu is None else gpu,
-            cpu=cpu,
-        )
+    _ensure_local_imports()
+    _impact_reg_app()().evaluate(
+        fixed_images=[Path(path) for path in fixed_images],
+        moving_images=[Path(path) for path in moving_images],
+        transforms=[Path(path) for path in transforms],
+        gt_fixed_seg=[Path(path) for path in fixed_seg],
+        gt_moving_seg=[Path(path) for path in moving_seg],
+        gt_fixed_fid=[Path(path) for path in fixed_landmarks],
+        gt_moving_fid=[Path(path) for path in moving_landmarks],
+        mask=[Path(path) for path in mask] or None,
+        output=Path(output).resolve(),
+        gpu=default_gpus() if gpu is None else gpu,
+        cpu=cpu,
+    )
 
 
 def run_scout_inspection_api(*, case: str, config: str, output: str, gpu: list[int] | None = None) -> None:
@@ -498,56 +476,25 @@ def run_fidopt_api(*, executable: str, args: list[str]) -> None:
 
 
 def run_finetune_api(
-    *,
-    ref: str,
-    dataset: str,
-    output: str,
-    name: str = "Finetune",
-    epochs: int = 10,
-    it_validation: int = 1000,
-    models: list[str] | None = None,
-    lr: float | None = None,
-    batch_size: int | None = None,
-    config_overrides: list[str] | None = None,
-    gpu: list[int] | None = None,
-    cpu: int | None = None,
-    config_file: str = "Config.yml",
-    force_update: bool = False,
-    quiet: bool = False,
-    catalog: str | None = None,
+    *, ref: str, dataset: str, output: str, force_update: bool = False, catalog: str | None = None, **options: Any
 ) -> None:
-    """Child entrypoint that fine-tunes a KonfAI app on the user's dataset, producing a bundle.
+    """Child entrypoint that fine-tunes a KonfAI app on the user's dataset, producing a bundle, with the ``options``
+    the parent (``AppService.prepare_finetune``) hands ``KonfAIApp.fine_tune``.
 
     Resolving the app imports its Python code and pip-installs its requirements (gated in the parent
     tool). Local and HuggingFace apps only. The bundle joins the catalogue file ``catalog``: it is the
     accepted app trained further, so running it asks nothing more.
     """
-    with _runtime_context():
-        _ensure_local_imports()
-        from konfai_apps.app import KonfAIApp
+    _ensure_local_imports()
+    from konfai_apps.app import KonfAIApp
 
-        app = KonfAIApp(ref, download=True, force_update=force_update)
-        common: dict[str, Any] = {
-            "dataset": Path(dataset).resolve(),
-            "output": Path(output).resolve(),
-            "name": name,
-            "epochs": epochs,
-            "it_validation": it_validation,
-            "models": models or [],
-            "lr": lr,
-            "batch_size": batch_size,
-            "config_file": config_file,
-            "quiet": quiet,
-        }
-        if gpu is not None:
-            common["gpu"] = gpu
-        if cpu is not None:
-            common["cpu"] = cpu
-        app.fine_tune(**common, config_overrides=config_overrides)
-        if catalog is not None:
-            from .server_apps import AppService
+    bundle = Path(output).resolve()
+    app = KonfAIApp(ref, download=True, force_update=force_update)
+    app.fine_tune(dataset=Path(dataset).resolve(), output=bundle, **options)
+    if catalog is not None:
+        from .server_apps import AppService
 
-            AppService.add_source(Path(catalog), str(common["output"]))
+        AppService.add_source(Path(catalog), str(bundle))
 
 
 def app_parameters_api(*, ref: str, force_update: bool = False) -> dict[str, Any]:
@@ -638,14 +585,6 @@ def smoke_test_component(
     whether backward() works. Runs in the caller's spawn subprocess (never the server process);
     imports workspace code, so still only run it on trusted code.
     """
-    kind_defaults = {
-        "transform": "konfai.data.transform",
-        "criterion": "konfai.metric.measure",
-        "loss": "konfai.metric.measure",
-        "metric": "konfai.metric.measure",
-    }
-    if kind not in kind_defaults:
-        raise ValueError(f"Unsupported kind '{kind}'. Expected one of {sorted(kind_defaults)}.")
     env_updates = {"KONFAI_CONFIG_MODE": "Import", "CUDA_VISIBLE_DEVICES": ""}
     with _runtime_context(cwd=Path(workspace_dir).resolve(), env_updates=env_updates):
         _ensure_local_imports()
@@ -655,7 +594,9 @@ def smoke_test_component(
         dims = [int(value) for value in (shape or [1, 8, 8, 8])]
         payload: dict[str, Any] = {"classpath": classpath, "kind": kind, "shape": dims}
         try:
-            module, name = get_module(classpath, kind_defaults[kind])
+            module, name = get_module(
+                classpath, "konfai.data.transform" if kind == "transform" else "konfai.metric.measure"
+            )
             instance = getattr(module, name)(**(init_kwargs or {}))
         except Exception as exc:
             return {

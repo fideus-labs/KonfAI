@@ -29,13 +29,15 @@ import uuid
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime
+from multiprocessing.process import BaseProcess
 from pathlib import Path
-from typing import Any, Literal, TextIO, cast
+from typing import Any, Literal
 
 import psutil
 
 from .experiment_state import ACTIVE_STATUS, job_diagnosis
 from .file_io import read_text_tail, write_json_atomic
+from .runner import detach_stdio
 from .workflows import APP_JOB_KINDS, JOB_RETRY_TOOLS, WORKFLOW_DONE_NEXT, JobKind
 from .workspace import WorkspaceLayout, is_model_checkpoint
 
@@ -45,35 +47,6 @@ def isoformat(timestamp: float | None) -> str | None:
     if timestamp is None:
         return None
     return datetime.fromtimestamp(timestamp, tz=UTC).isoformat()
-
-
-def _detach_inherited_stdio(handle: TextIO) -> None:
-    """Move the job's file descriptors 0/1/2 off the ones it inherited, onto devnull and its own log.
-
-    ``redirect_stdout``/``redirect_stderr`` are Python-level only: they rebind ``sys.stdout``/``sys.stderr``
-    but leave fds 1 and 2 pointing at whatever the process inherited, for a stdio MCP server, the JSON-RPC
-    channel itself. Anything writing natively (a CUDA/PyTorch banner, a C extension, a DDP grandchild that
-    inherits these fds in turn) then lands in the middle of the protocol stream and wedges the client.
-    ``dup2`` closes that hole for the whole process tree. The Python-level redirect is still worth keeping:
-    ``handle`` is line-buffered whereas ``sys.stdout`` over a file is block-buffered, so a traceback printed
-    just before a SIGTERM/SIGKILL still reaches the log. fd 0 becomes devnull rather than staying on the
-    inherited request pipe: a job that reads stdin would otherwise consume the client's bytes, or block
-    forever on a pipe nobody feeds it; devnull gives it an immediate EOF instead.
-    """
-    # Two independent blocks: fds 1/2 are what keep native writes off the protocol stream, and they
-    # must be redirected even when devnull or fd 0 is the part that fails.
-    try:
-        with open(os.devnull, "rb") as devnull:
-            os.dup2(devnull.fileno(), 0)
-    except OSError as exc:  # pragma: no cover - needs an fd state a test cannot force
-        handle.write(f"[konfai-mcp] could not detach the job stdin from the server's: {exc}\n")
-        handle.flush()
-    try:
-        os.dup2(handle.fileno(), 1)
-        os.dup2(handle.fileno(), 2)
-    except OSError as exc:  # pragma: no cover - needs an fd state a test cannot force
-        handle.write(f"[konfai-mcp] could not detach the job stdio from the server's: {exc}\n")
-        handle.flush()
 
 
 def _run_job(
@@ -99,7 +72,7 @@ def _run_job(
         redirect_stdout(handle),
         redirect_stderr(handle),
     ):
-        _detach_inherited_stdio(handle)
+        detach_stdio(handle)
         if os.name != "nt":
             # A SIGTERM before any exception (e.g. cancel during a setup hang) would leave only the header.
             # Record + flush, then re-raise the default handler so the exit code and cancel_job's reaper are unchanged.
@@ -133,13 +106,6 @@ def _run_job(
             except OSError:
                 pass
             raise
-
-
-def _proc_returncode(proc: object) -> int | None:
-    if hasattr(proc, "is_alive"):
-        return None if proc.is_alive() else getattr(proc, "exitcode", None)
-    poll = getattr(proc, "poll", None)
-    return None if poll is None else poll()
 
 
 #: The end the job wrapper writes in its log: all a server restarted meanwhile can read of it.
@@ -279,10 +245,9 @@ class Job:
     # the run was not tuned. Carried so payload() can echo the trial's parameters and gate refine hints.
     set_parameters: list[str] | None = None
     proc_create_time: float | None = None  # process create-time at launch, to detect pid reuse on recovery
-    job_dir: Path | None = None
     manifest_path: Path | None = None
     recovered: bool = False
-    proc: object | None = field(default=None, repr=False)
+    proc: BaseProcess | None = field(default=None, repr=False)
 
 
 class JobRegistry:
@@ -306,10 +271,9 @@ class JobRegistry:
                 values[spec.name] = Path(value) if "Path" in kind and not unset else value
         return Job(**values)
 
-    def _persist_job(self, job: Job, *, record_snapshot: bool = True) -> None:
-        job_dir = self.workspace_layout.job_dir(job.job_id)
-        job_dir.mkdir(parents=True, exist_ok=True)
-        if record_snapshot and job.status in ("done", "error", "killed"):
+    def _persist_job(self, job: Job) -> None:
+        self.workspace_layout.job_dir(job.job_id).mkdir(parents=True, exist_ok=True)
+        if job.status in ("done", "error", "killed"):
             self._record_resolved_config(job)
         state_path = self.workspace_layout.job_state_path(job.job_id)
         # A crash mid-write must not leave a truncated job.json: the recovery loop json.loads every record at
@@ -368,12 +332,7 @@ class JobRegistry:
         return {job.config_path.name: str(target)}
 
     def _load_persisted_jobs(self) -> None:
-        if not self.workspace_layout.root.exists():
-            return
-        jobs_root = self.workspace_layout.jobs_dir()
-        if not jobs_root.exists():
-            return
-        for state_path in sorted(jobs_root.glob("*/job.json")):
+        for state_path in sorted(self.workspace_layout.jobs_dir().glob("*/job.json")):
             try:
                 payload = json.loads(state_path.read_text(encoding="utf-8"))
                 job = self._job_from_dict(payload)
@@ -382,8 +341,6 @@ class JobRegistry:
                 # fatal: this loop reads every job.json at server start, so one bad file would otherwise
                 # block startup entirely. Skip it and keep recovering the rest.
                 continue
-            if job.job_dir is None:
-                job.job_dir = self.workspace_layout.job_dir(job.job_id)
             if job.manifest_path is None:
                 manifest_path = self.workspace_layout.job_manifest_path(job.job_id)
                 if manifest_path.exists():
@@ -393,27 +350,26 @@ class JobRegistry:
                 # A child that outlived the server stays "running": visible, and cancellable by its pid
                 # (signal() and refresh() fall back to it). One that is gone left its end in its log.
                 job.recovered = True
-                job.proc = None
                 job.status = "running"
             self.jobs[job.job_id] = job
             self.refresh(job)
             # A job already over before this server started keeps the snapshot it has, or none:
             # its config file may have been edited since the run.
-            self._persist_job(job, record_snapshot=was_active)
+            if was_active:
+                self._persist_job(job)
+
+    @staticmethod
+    def _alive(job: Job) -> bool:
+        """Whether the job's process runs: by its handle, or by the pid of one recovered from an earlier server."""
+        return job.proc.is_alive() if job.proc is not None else job_process_alive(job.pid, job.proc_create_time)
 
     def refresh(self, job: Job) -> None:
         with self.lock:
-            if job.status not in ACTIVE_STATUS:
+            starting = job.proc is None and not job.recovered
+            if job.status not in ACTIVE_STATUS or starting or self._alive(job):
                 return
-            if job.proc is not None:
-                returncode = _proc_returncode(job.proc)
-                if returncode is None:
-                    return
-            elif job.recovered and not job_process_alive(job.pid, job.proc_create_time):
-                # No process handle survives a restart: the return code is the one the job left in its log.
-                returncode = _recorded_returncode(job.log_path)
-            else:
-                return
+            # No process handle survives a restart: the return code is the one the job left in its log.
+            returncode = job.proc.exitcode if job.proc is not None else _recorded_returncode(job.log_path)
             job.returncode = returncode
             job.finished_at = time.time()
             # A negative returncode is the signal that ended the process. SIGTERM/SIGINT are what cancel
@@ -638,12 +594,10 @@ class JobRegistry:
         devices: list[str] | None = None,
         runtime_log_path: Path | None = None,
         extra_manifest: dict[str, object] | None = None,
-        target: str | None = None,
-        kwargs: dict[str, object] | None = None,
+        target: str,
+        kwargs: dict[str, object],
         set_parameters: list[str] | None = None,
     ) -> Job:
-        if target is None:
-            raise ValueError("Job launch requires a Python target.")
         session = self.workspace_layout.workspace_dir().name
         job = Job(
             job_id=uuid.uuid4().hex[:12],
@@ -660,10 +614,8 @@ class JobRegistry:
         )
         # Generic: any job that declares an explicit output location (its runner kwargs carry "output")
         # gets it recorded, so refresh() can verify the output actually materialised. No per-kind logic.
-        if kwargs is not None and kwargs.get("output"):
+        if kwargs.get("output"):
             job.output_path = Path(str(kwargs["output"]))
-        job.job_dir = self.workspace_layout.job_dir(job.job_id)
-        job.job_dir.mkdir(parents=True, exist_ok=True)
         with self.lock:
             # Concurrency is bounded per device: jobs on disjoint devices may run in parallel;
             # overlapping (or unknown) device sets are refused.
@@ -704,7 +656,7 @@ class JobRegistry:
                     target=_run_job,
                     kwargs={
                         "target": target,
-                        "kwargs": dict(kwargs or {}),
+                        "kwargs": kwargs,
                         "cwd": str(cwd),
                         "log_path": str(job.log_path),
                     },
@@ -731,11 +683,7 @@ class JobRegistry:
         return job
 
     def signal(self, job: Job, sig: int) -> None:
-        proc = job.proc
-        proc_alive = proc is not None and hasattr(proc, "is_alive") and proc.is_alive()
-        # A recovered orphan has no proc handle but its OS process may still be alive and killable by pid.
-        orphan_alive = proc is None and job_process_alive(job.pid, job.proc_create_time)
-        if not proc_alive and not orphan_alive:
+        if not self._alive(job):
             self.refresh(job)
             return
         pid = job.pid
@@ -749,17 +697,17 @@ class JobRegistry:
                 return
             except (ProcessLookupError, PermissionError, OSError):
                 pass
-        if proc is not None:
+        if job.proc is not None:
             try:
                 if sig == signal.SIGTERM:
-                    cast(multiprocessing.Process, proc).terminate()
+                    job.proc.terminate()
                 else:
-                    cast(multiprocessing.Process, proc).kill()
+                    job.proc.kill()
             except ProcessLookupError:
                 self.refresh(job)
         elif pid is not None:
             # Recovered orphan with no proc handle and no process group (e.g. a pre-setsid job): signal the
-            # pid directly. The identity was already checked by job_process_alive above.
+            # pid directly. The identity was already checked by _alive above.
             try:
                 os.kill(pid, sig)
             except OSError:
@@ -772,10 +720,7 @@ class JobRegistry:
         alive (its own proc handle, or a recovered orphan's identity) before signalling, so a reused pid
         can never receive it (SIGUSR1's default action is Terminate). POSIX only; returns whether it landed.
         """
-        proc = job.proc
-        proc_alive = proc is not None and hasattr(proc, "is_alive") and proc.is_alive()
-        orphan_alive = proc is None and job_process_alive(job.pid, job.proc_create_time)
-        if os.name == "nt" or job.pid is None or not (proc_alive or orphan_alive):
+        if os.name == "nt" or job.pid is None or not self._alive(job):
             return False
         with suppress(ProcessLookupError, PermissionError, OSError):
             os.killpg(job.pid, sig)

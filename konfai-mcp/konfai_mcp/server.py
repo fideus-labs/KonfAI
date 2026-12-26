@@ -630,7 +630,7 @@ def _config_overrides(set_parameters: dict[str, Any] | None) -> list[str] | None
 def _case_names(kwargs: dict[str, Any]) -> dict[str, list[str | None]] | None:
     """``P000`` -> the idx-th file of every input group: konfai_apps stages cases positionally, the names of
     the source files would otherwise survive only in the log."""
-    groups = kwargs.get("inputs") or (kwargs.get("extra") or {}).get("inputs")
+    groups = kwargs.get("inputs")
     if groups is None and "fixed" in kwargs and "moving" in kwargs:  # a registration app: one pair per case
         groups = [kwargs["fixed"], kwargs["moving"]]
     if not isinstance(groups, list) or not groups or not all(isinstance(group, list) for group in groups):
@@ -646,13 +646,12 @@ def _launch_app_job(spec: dict[str, Any]) -> dict[str, Any]:
     Unlike workflow jobs, an app job has no session YAML: it auto-creates the session workspace,
     tracks the run under the spec's kind, and carries its own runner target and kwargs.
     """
-    kind = cast(JobKind, spec.get("kind", "infer"))  # an app kind: infer / evaluate / uncertainty / pipeline / finetune
+    kind = cast(JobKind, spec["kind"])
     workspace = WORKSPACE_LAYOUT.ensure_session_workspace()
     WORKSPACE_LAYOUT.jobs_dir().mkdir(parents=True, exist_ok=True)
     kwargs = dict(spec["kwargs"])
-    # config_overrides live directly in kwargs (infer / finetune) or nested under extra (pipeline). Recording
-    # them links this trial's tuned parameters to the score it produces and gates the refine next_actions.
-    set_parameters = kwargs.get("config_overrides") or (kwargs.get("extra") or {}).get("config_overrides")
+    # Recorded: they link this trial's tuned parameters to the score it produces and gate the refine next_actions.
+    set_parameters = kwargs.get("config_overrides")
     job = JOB_REGISTRY.launch(
         kind=kind,
         command=spec["command"],
@@ -660,14 +659,8 @@ def _launch_app_job(spec: dict[str, Any]) -> dict[str, Any]:
         log_path=WORKSPACE_LAYOUT.jobs_dir() / f"{kind}_{uuid.uuid4().hex[:12]}.log",
         config_path=workspace / f"app_{kind}.ref",
         run_name=spec["run_name"],
-        devices=spec.get("devices")
-        or _app_job_devices(
-            spec["gpu"]
-            if "gpu" in spec  # the spec says (a FidOpt job): its runner takes no gpu argument
-            else kwargs.get("gpu")
-            if kwargs.get("gpu") is not None
-            else (kwargs.get("extra") or {}).get("gpu")
-        ),
+        # the spec says (a FidOpt job) when its runner takes no gpu argument
+        devices=_app_job_devices(spec.get("gpu", kwargs.get("gpu"))),
         runtime_log_path=None,
         extra_manifest={
             "app_ref": kwargs.get("ref"),
@@ -1456,7 +1449,7 @@ def run_app(
     timeout_s: Annotated[float | None, Field(description=_WAIT_TIMEOUT_DESC)] = None,
 ) -> dict[str, Any]:
     """Run a published KonfAI app on the user's data, as published, as a tracked job (local / HuggingFace)."""
-    given = {
+    values = {
         "gt": gt,
         "mask": mask,
         "tta": tta,
@@ -1467,44 +1460,29 @@ def run_app(
         "batch_size": batch_size,
         "set_parameters": set_parameters,
         "uncertainty": uncertainty,
-        "evaluation_file": evaluation_file,
-        "uncertainty_file": uncertainty_file,
+        "evaluation_file": evaluation_file or None,
+        "uncertainty_file": uncertainty_file or None,
     }
-    stray = {name for name, value in given.items() if value is not None} - _APP_ACTION_PARAMETERS[action]
+    given: dict[str, Any] = {name: value for name, value in values.items() if value is not None}
+    stray = given.keys() - _APP_ACTION_PARAMETERS[action]
     if stray:
         raise ValueError(
             f"run_app action '{action}' does not read {', '.join(sorted(stray))}; it reads "
             f"{', '.join(sorted(_APP_ACTION_PARAMETERS[action]))}."
         )
-    common: dict[str, Any] = {
-        "ref": ref,
-        "inputs": inputs,
-        "output": output,
-        "gpu": gpu,
-        "cpu": cpu,
-        "allow_untrusted_code": allow_untrusted_code,
-        "force_update": force_update,
-    }
-    if action == "evaluate":
-        extra: dict[str, Any] = {"evaluation_file": evaluation_file or "Evaluation.yml"}
-        spec = APP_SERVICE.prepare_action(action, **common, gt=gt or [], mask=mask, extra=extra)
-    elif action == "uncertainty":
-        extra = {"uncertainty_file": uncertainty_file or "Uncertainty.yml"}
-        spec = APP_SERVICE.prepare_action(action, **common, extra=extra)
-    else:
-        model: dict[str, Any] = {
-            "tta": tta or 0,
-            "ensemble": ensemble or 0,
-            "ensemble_models": ensemble_models or [],
-            "patch_size": patch_size,
-            "batch_size": batch_size,
-            "config_overrides": _config_overrides(set_parameters),
-        }
-        if action == "infer":
-            spec = APP_SERVICE.prepare_infer(**common, **model, max_voxels=max_voxels, uncertainty=bool(uncertainty))
-        else:
-            extra = {**model, "uncertainty": uncertainty is not False}
-            spec = APP_SERVICE.prepare_action(action, **common, gt=gt, mask=mask, extra=extra)
+    if "set_parameters" in given:
+        given["config_overrides"] = _config_overrides(given.pop("set_parameters"))
+    spec = APP_SERVICE.prepare_action(
+        action,
+        ref=ref,
+        inputs=inputs,
+        output=output,
+        gpu=gpu,
+        cpu=cpu,
+        allow_untrusted_code=allow_untrusted_code,
+        force_update=force_update,
+        **given,
+    )
     return _launched(_launch_app_job(spec), wait, timeout_s)
 
 

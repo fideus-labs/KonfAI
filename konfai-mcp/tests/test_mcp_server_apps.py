@@ -262,9 +262,9 @@ def test_a_source_is_accepted_once_and_its_apps_then_run_without_the_flag(tmp_pa
     with pytest.raises(ValueError, match="allow_untrusted_code=True"):
         service.register_app_source(str(app_dir))
     with pytest.raises(ValueError, match="no source of the catalogue"):
-        service.prepare_infer(ref=str(app_dir), inputs=inputs)
+        service.prepare_action("infer", ref=str(app_dir), inputs=inputs)
     service.register_app_source(str(app_dir), allow_untrusted_code=True)
-    assert service.prepare_infer(ref=str(app_dir), inputs=inputs)["kind"] == "infer"
+    assert service.prepare_action("infer", ref=str(app_dir), inputs=inputs)["kind"] == "infer"
     assert service._trusted(f"{app_dir}#Fast")
     # A remote server keeps its code on its own machine.
     assert service.register_app_source("localhost:8000")["added"] is True
@@ -712,11 +712,11 @@ def test_prepare_infer_gates_local_app(tmp_path: Path) -> None:
     inputs = _dummy_inputs(tmp_path)
 
     with pytest.raises(ValueError, match="allow_untrusted_code=True"):
-        service.prepare_infer(ref=str(app_dir), inputs=inputs)
+        service.prepare_action("infer", ref=str(app_dir), inputs=inputs)
 
-    spec = service.prepare_infer(ref=str(app_dir), inputs=inputs, allow_untrusted_code=True, tta=2)
+    spec = service.prepare_action("infer", ref=str(app_dir), inputs=inputs, allow_untrusted_code=True, tta=2)
     assert spec["kind"] == "infer"
-    assert spec["target"] == "konfai_mcp.runner:run_app_api"
+    assert spec["target"] == "konfai_mcp.runner:run_app_action_api"
     assert spec["kwargs"]["ref"] == str(app_dir)
     assert spec["kwargs"]["tta"] == 2
     assert spec["kwargs"]["inputs"] == [[str(Path(inputs[0][0]).resolve())]]
@@ -730,7 +730,7 @@ def test_prepare_infer_rejects_a_remote_server_ref(tmp_path: Path) -> None:
 
     for ref in ("localhost:8000:MyApp", "localhost:8000"):
         with pytest.raises(ValueError, match="remote app server"):
-            service.prepare_infer(ref=ref, inputs=inputs, allow_untrusted_code=True)
+            service.prepare_action("infer", ref=ref, inputs=inputs, allow_untrusted_code=True)
 
 
 def test_prepare_infer_rejects_bare_repo_and_bad_inputs(tmp_path: Path) -> None:
@@ -739,20 +739,23 @@ def test_prepare_infer_rejects_bare_repo_and_bad_inputs(tmp_path: Path) -> None:
     inputs = _dummy_inputs(tmp_path)
 
     with pytest.raises(ValueError, match="not a single app"):
-        service.prepare_infer(ref="org/SomeRepo", inputs=inputs, allow_untrusted_code=True)
+        service.prepare_action("infer", ref="org/SomeRepo", inputs=inputs, allow_untrusted_code=True)
 
     with pytest.raises(ValueError, match="inputs cannot be empty"):
-        service.prepare_infer(ref=str(app_dir), inputs=[], allow_untrusted_code=True)
+        service.prepare_action("infer", ref=str(app_dir), inputs=[], allow_untrusted_code=True)
 
     with pytest.raises(ValueError, match="path not found"):
-        service.prepare_infer(ref=str(app_dir), inputs=[[str(tmp_path / "missing.mha")]], allow_untrusted_code=True)
+        service.prepare_action(
+            "infer", ref=str(app_dir), inputs=[[str(tmp_path / "missing.mha")]], allow_untrusted_code=True
+        )
 
 
 def test_prepare_infer_labels_the_tuned_trial(tmp_path: Path) -> None:
     """A tuned run's default output dir names its parameters, so the leaderboard metrics_path says which
     trial produced the score."""
     app_dir = _write_local_app(tmp_path)
-    spec = _service(tmp_path).prepare_infer(
+    spec = _service(tmp_path).prepare_action(
+        "infer",
         ref=str(app_dir),
         inputs=_dummy_inputs(tmp_path),
         allow_untrusted_code=True,
@@ -765,8 +768,8 @@ def test_prepare_infer_labels_the_tuned_trial(tmp_path: Path) -> None:
 def test_prepare_infer_cpu_without_gpu_forces_cpu(tmp_path: Path) -> None:
     """Selecting CPU must not leave the app on its default (every visible GPU): gpu becomes an empty list."""
     app_dir = _write_local_app(tmp_path)
-    spec = _service(tmp_path).prepare_infer(
-        ref=str(app_dir), inputs=_dummy_inputs(tmp_path), allow_untrusted_code=True, cpu=4
+    spec = _service(tmp_path).prepare_action(
+        "infer", ref=str(app_dir), inputs=_dummy_inputs(tmp_path), allow_untrusted_code=True, cpu=4
     )
     assert spec["kwargs"]["gpu"] == []
     assert spec["kwargs"]["cpu"] == 4
@@ -784,7 +787,7 @@ def test_prepare_evaluate_requires_gt_and_gates(tmp_path: Path) -> None:
         "evaluate",
         ref=str(app_dir),
         inputs=inputs,
-        extra={"evaluation_file": "Evaluation.yml"},
+        evaluation_file="Evaluation.yml",
     )
 
     with pytest.raises(ValueError, match="allow_untrusted_code=True"):
@@ -798,7 +801,7 @@ def test_prepare_evaluate_requires_gt_and_gates(tmp_path: Path) -> None:
     assert spec["target"] == "konfai_mcp.runner:run_app_action_api"
     assert spec["kwargs"]["action"] == "evaluate"
     assert spec["kwargs"]["gt"] == [[str(gt_file.resolve())]]
-    assert spec["kwargs"]["extra"]["evaluation_file"] == "Evaluation.yml"
+    assert spec["kwargs"]["evaluation_file"] == "Evaluation.yml"
 
 
 def test_prepare_uncertainty_spec(tmp_path: Path) -> None:
@@ -807,13 +810,13 @@ def test_prepare_uncertainty_spec(tmp_path: Path) -> None:
         "uncertainty",
         ref=str(app_dir),
         inputs=_dummy_inputs(tmp_path),
-        extra={"uncertainty_file": "Uncertainty.yml"},
+        uncertainty_file="Uncertainty.yml",
         allow_untrusted_code=True,
     )
     assert spec["kind"] == "uncertainty"
     assert spec["kwargs"]["action"] == "uncertainty"
-    assert spec["kwargs"]["gt"] is None
-    assert spec["kwargs"]["extra"]["uncertainty_file"] == "Uncertainty.yml"
+    assert "gt" not in spec["kwargs"]
+    assert spec["kwargs"]["uncertainty_file"] == "Uncertainty.yml"
 
 
 def test_prepare_pipeline_spec_and_overrides(tmp_path: Path) -> None:
@@ -826,15 +829,15 @@ def test_prepare_pipeline_spec_and_overrides(tmp_path: Path) -> None:
         allow_untrusted_code=True,
     )
 
-    spec = pipeline(extra={"uncertainty": False})
+    spec = pipeline(uncertainty=False)
     assert spec["kind"] == "pipeline"
     assert spec["kwargs"]["action"] == "pipeline"
-    assert spec["kwargs"]["extra"]["uncertainty"] is False
+    assert spec["kwargs"]["uncertainty"] is False
     assert "pipeline_TinyLocalApp__iterations_300" not in spec["output"]
 
-    tuned = pipeline(extra={"config_overrides": ["iterations=300"]})
-    # Overrides nested under extra still label the trial's output dir (the leaderboard reads that path).
-    assert tuned["kwargs"]["extra"]["config_overrides"] == ["iterations=300"]
+    tuned = pipeline(config_overrides=["iterations=300"])
+    # The overrides label the trial's output dir (the leaderboard reads that path).
+    assert tuned["kwargs"]["config_overrides"] == ["iterations=300"]
     assert "pipeline_TinyLocalApp__iterations_300" in tuned["output"]
 
 
@@ -945,7 +948,7 @@ def test_app_tools_launch_tracked_app_jobs(tmp_path: Path, monkeypatch: pytest.M
             set_parameters={"iterations": 300},
         )
         assert captured["kind"] == "infer"
-        assert captured["target"] == "konfai_mcp.runner:run_app_api"
+        assert captured["target"] == "konfai_mcp.runner:run_app_action_api"
         # json.dumps keeps the value's type through the YAML re-parse; the trial's parameters are recorded
         # on the job so the payload can echo them and gate the refine next_actions.
         assert captured["set_parameters"] == ["iterations=300"]
@@ -1116,7 +1119,7 @@ def test_prepare_infer_rejects_unequal_channel_counts(tmp_path: Path) -> None:
     c = _touch(tmp_path / "c" / "c.mha")
     with pytest.raises(ValueError, match="mismatched case counts"):
         # The pairing check runs before the trust gate, so an un-gated call still reports it.
-        _app_service(tmp_path).prepare_infer(ref=_local_app(tmp_path), inputs=[[a, b], [c]])
+        _app_service(tmp_path).prepare_action("infer", ref=_local_app(tmp_path), inputs=[[a, b], [c]])
 
 
 def _run_checkpoint(path: Path) -> None:
@@ -1578,7 +1581,9 @@ def test_describe_app_lists_the_presets_and_a_registration_preset_reaches_impact
     assert "presets" not in service.describe_app(str(_write_local_app(tmp_path)))
 
     fixed, moving = (_touch(tmp_path / "data" / f"{name}.mha") for name in ("fixed", "moving"))
-    spec = service.prepare_infer(ref=f"{app_dir}#rigid", inputs=[[fixed], [moving]], allow_untrusted_code=True)
+    spec = service.prepare_action(
+        "infer", ref=f"{app_dir}#rigid", inputs=[[fixed], [moving]], allow_untrusted_code=True
+    )
     assert (spec["kwargs"]["repo"], spec["kwargs"]["preset"]) == (str(app_dir.parent), "TinyRigid#rigid")
 
 
@@ -1589,7 +1594,9 @@ def test_a_registration_app_runs_through_impact_reg(tmp_path: Path, monkeypatch:
     fixed, moving, mask = (_touch(tmp_path / "data" / f"{name}.mha") for name in ("fixed", "moving", "mask"))
     service = _service(tmp_path)
 
-    spec = service.prepare_infer(ref=str(app_dir), inputs=[[fixed], [moving], [mask]], allow_untrusted_code=True)
+    spec = service.prepare_action(
+        "infer", ref=str(app_dir), inputs=[[fixed], [moving], [mask]], allow_untrusted_code=True
+    )
     assert spec["target"] == "konfai_mcp.runner:run_registration_api"
     kwargs = spec["kwargs"]
     assert (kwargs["repo"], kwargs["preset"]) == (str(app_dir.parent), "TinyRigid")
@@ -1597,7 +1604,6 @@ def test_a_registration_app_runs_through_impact_reg(tmp_path: Path, monkeypatch:
     assert (kwargs["fixed_masks"], kwargs["moving_masks"]) == ([mask], [])
 
     # The runner against the real register(): a stand-in taking **kwargs let through an argument it does not have.
-    from contextlib import nullcontext
     from unittest.mock import patch
 
     from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp
@@ -1605,7 +1611,6 @@ def test_a_registration_app_runs_through_impact_reg(tmp_path: Path, monkeypatch:
 
     monkeypatch.setenv("KONFAI_IMPACTREG_REPO", "unused")  # the runner points it at the repository
     with (
-        patch.object(runner, "_runtime_context", side_effect=lambda **_: nullcontext()),
         patch.object(runner, "_ensure_local_imports"),
         patch.object(ImpactRegKonfAIApp, "__init__", return_value=None),
         patch.object(ImpactRegKonfAIApp, "register", autospec=True) as register,
@@ -1614,12 +1619,14 @@ def test_a_registration_app_runs_through_impact_reg(tmp_path: Path, monkeypatch:
     register.assert_called_once()
 
     with pytest.raises(ValueError, match="2 to 4 input groups"):
-        service.prepare_infer(ref=str(app_dir), inputs=[[fixed]], allow_untrusted_code=True)
+        service.prepare_action("infer", ref=str(app_dir), inputs=[[fixed]], allow_untrusted_code=True)
     with pytest.raises(ValueError, match="no checkpoints to ensemble"):
-        service.prepare_infer(ref=str(app_dir), inputs=[[fixed], [moving]], allow_untrusted_code=True, ensemble=2)
+        service.prepare_action(
+            "infer", ref=str(app_dir), inputs=[[fixed], [moving]], allow_untrusted_code=True, ensemble=2
+        )
     # An app that is not a registration keeps the plain konfai-apps path.
-    plain = service.prepare_infer(ref=_local_app(tmp_path), inputs=[[fixed]], allow_untrusted_code=True)
-    assert plain["target"] == "konfai_mcp.runner:run_app_api"
+    plain = service.prepare_action("infer", ref=_local_app(tmp_path), inputs=[[fixed]], allow_untrusted_code=True)
+    assert plain["target"] == "konfai_mcp.runner:run_app_action_api"
 
 
 def test_a_registration_app_is_scored_through_its_transform(tmp_path: Path) -> None:
@@ -1635,7 +1642,7 @@ def test_a_registration_app_is_scored_through_its_transform(tmp_path: Path) -> N
             ref=str(app_dir),
             inputs=seg,
             gt=seg,
-            extra={"evaluation_file": "Evaluation_with_seg.yml"},
+            evaluation_file="Evaluation_with_seg.yml",
             allow_untrusted_code=True,
         )
     actions = service.describe_app(str(app_dir))["next_actions"]
@@ -1653,10 +1660,10 @@ def test_a_registration_app_of_2d_images_only_runs_as_any_app(tmp_path: Path, di
     service = _service(tmp_path)
     plain = dimensions == [2]
 
-    spec = service.prepare_infer(ref=str(app_dir), inputs=[[fixed], [moving]], allow_untrusted_code=True)
-    assert spec["target"] == f"konfai_mcp.runner:{'run_app_api' if plain else 'run_registration_api'}"
+    spec = service.prepare_action("infer", ref=str(app_dir), inputs=[[fixed], [moving]], allow_untrusted_code=True)
+    assert spec["target"] == f"konfai_mcp.runner:{'run_app_action_api' if plain else 'run_registration_api'}"
     assert ("run_registration_evaluate" not in service.describe_app(str(app_dir))["next_actions"]) is plain
-    evaluate = {"ref": str(app_dir), "inputs": [[fixed]], "gt": [[fixed]], "extra": {}, "allow_untrusted_code": True}
+    evaluate = {"ref": str(app_dir), "inputs": [[fixed]], "gt": [[fixed]], "allow_untrusted_code": True}
     if plain:
         assert service.prepare_action("evaluate", **evaluate)["target"] == "konfai_mcp.runner:run_app_action_api"
     else:

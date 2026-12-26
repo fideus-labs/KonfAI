@@ -78,7 +78,6 @@ def test_case_names_follow_the_staging_order(load_mcp_server: Callable[[], Modul
     mcp_server = load_mcp_server()
     names = mcp_server._case_names({"inputs": [["a.mha", "b.mha"], ["m1.mha"]]})
     assert names == {"P000": ["a.mha", "m1.mha"], "P001": ["b.mha", None]}
-    assert mcp_server._case_names({"extra": {"inputs": [["x.nii.gz"]]}}) == {"P000": ["x.nii.gz"]}
     assert mcp_server._case_names({"ref": "r"}) is None
 
 

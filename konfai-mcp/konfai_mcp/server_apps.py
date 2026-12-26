@@ -478,8 +478,6 @@ class AppService:
         in an isolated spawn subprocess, never in the server process. Returns the same ``{values, constraints}``
         shape the ``--set`` / ``set_parameters`` overrides write into. Local/HuggingFace apps only.
         """
-        if self._is_remote(ref):
-            raise ValueError("Reading tunable parameters is only supported for local or HuggingFace apps.")
         ref = self._require_local_app(ref, "Reading the parameters of", allow_untrusted_code)
         from . import runner as mcp_runner
 
@@ -513,10 +511,7 @@ class AppService:
         """
         if self._is_remote(ref):
             raise ValueError("Exporting is only supported for local or HuggingFace apps (a remote server cannot).")
-        app_repository = _import_app_repository()
         info = _manifest_info(ref, force_update)
-        if not isinstance(info, app_repository.LocalAppRepository):
-            raise ValueError("Exporting is only supported for local or HuggingFace apps (a remote server cannot).")
         target = Path(path).expanduser().resolve()
         if not overwrite:
             self._refuse_overwrite(info, target, "Choose another folder")
@@ -683,15 +678,28 @@ class AppService:
                 "paired by position, so they must list the same number of cases."
             )
 
-    def _default_output(self, subdir: str, label: str) -> str:
-        # Unique suffix so re-running the same app does not silently overwrite a previous run.
-        return str(self.workspace_layout.workspace_dir() / subdir / f"{label}-{uuid.uuid4().hex[:8]}")
-
-    def _output_in_session(self, output: str) -> str:
-        """An app job writes inside the session workspace, like every other tool: the jail refuses the rest.
-        The job creates that workspace at launch anyway, so it exists before the output is resolved in it."""
-        self.workspace_layout.ensure_session_workspace()
-        return str(self.workspace_layout.resolve_workspace_relative_path(output))
+    def _job_spec(
+        self, kind: str, runner: str, label: str, output: str | None, subdir: str, kwargs: dict[str, Any], *named: str
+    ) -> dict[str, Any]:
+        """The job of ``konfai_mcp.runner:<runner>``, its output inside the session: ``output``, or a folder of its own
+        under ``subdir``. ``named`` is what its command shows before the output."""
+        run_name = self.workspace_layout.sanitize_name(label)
+        if output:
+            # The job creates that workspace at launch anyway, so it exists before the output is resolved in it.
+            self.workspace_layout.ensure_session_workspace()
+            output = str(self.workspace_layout.resolve_workspace_relative_path(output))
+        else:
+            # Unique suffix so re-running the same app does not silently overwrite a previous run.
+            output = str(self.workspace_layout.workspace_dir() / subdir / f"{run_name}-{uuid.uuid4().hex[:8]}")
+        target = f"konfai_mcp.runner:{runner}"
+        return {
+            "kind": kind,
+            "run_name": run_name,
+            "target": target,
+            "command": [target, *named, "->", output],
+            "kwargs": {**kwargs, "output": output},
+            "output": output,
+        }
 
     @staticmethod
     def _param_label_suffix(config_overrides: list[str] | None) -> str:
@@ -744,113 +752,12 @@ class AppService:
 
     #: run planning (the job specs the app tools launch) ---------------------------------------
 
-    def prepare_infer(
-        self,
-        ref: str,
-        inputs: list[list[str]],
-        output: str | None = None,
-        gpu: list[int] | None = None,
-        cpu: int | None = None,
-        tta: int = 0,
-        ensemble: int = 0,
-        ensemble_models: list[str] | None = None,
-        patch_size: list[int] | None = None,
-        max_voxels: int | None = None,
-        batch_size: int | None = None,
-        config_overrides: list[str] | None = None,
-        uncertainty: bool = False,
-        allow_untrusted_code: bool = False,
-        force_update: bool = False,
-    ) -> dict[str, Any]:
-        """Validate an inference request and build the job spec for ``runner.run_app_api``.
-
-        This is where the trust gate lives: resolving an app imports its Python code and pip-installs
-        its requirements, behind the trust gate (``_require_trust``). Raising here (in the tool body,
-        before launch) keeps the confirmation synchronous.
-        """
-        normalized = self._normalize_input_groups(inputs)
-        self._check_case_pairing([("inputs", normalized)])
-        ref = self._require_local_app(ref, "Running", allow_untrusted_code)
-
-        # Make the device choice explicit: selecting CPU must not leave the app on its default
-        # (all visible GPUs). An empty gpu list forces CPU downstream.
-        if cpu is not None and gpu is None:
-            gpu = []
-
-        label = self.workspace_layout.sanitize_name(
-            f"app_{self._app_label(ref)}{self._param_label_suffix(config_overrides)}"
-        )
-        resolved_output = self._output_in_session(output) if output else self._default_output("AppOutputs", label)
-
-        registration = self._registration_preset(ref)
-        if registration is not None:
-            if ensemble or ensemble_models or batch_size or uncertainty or patch_size:
-                raise ValueError(
-                    f"{ref!r} is a registration app: it has no checkpoints to ensemble, no batch and no stack to keep,"
-                    " and sizes its passes from max_voxels, so ensemble, ensemble_models, batch_size, uncertainty and"
-                    " patch_size do not apply."
-                )
-            if not 2 <= len(normalized) <= 4:
-                raise ValueError(
-                    f"{ref!r} is a registration app: pass 2 to 4 input groups, in this order: the fixed images, the"
-                    " moving images, then optionally the fixed masks and the moving masks."
-                )
-            fixed, moving, *masks = normalized
-            return {
-                "kind": "infer",
-                "run_name": label,
-                "target": "konfai_mcp.runner:run_registration_api",
-                "command": ["konfai_mcp.runner:run_registration_api", ref, "->", resolved_output],
-                "kwargs": {
-                    "repo": registration[0],
-                    "preset": registration[1],
-                    "fixed": fixed,
-                    "moving": moving,
-                    "fixed_masks": masks[0] if masks else [],
-                    "moving_masks": masks[1] if len(masks) > 1 else [],
-                    "output": resolved_output,
-                    "gpu": gpu,
-                    "cpu": cpu,
-                    "tta": tta,
-                    "max_voxels": max_voxels,
-                    "config_overrides": config_overrides,
-                    "force_update": force_update,
-                },
-                "output": resolved_output,
-            }
-
-        kwargs: dict[str, Any] = {
-            "ref": ref,
-            "inputs": normalized,
-            "output": resolved_output,
-            "gpu": gpu,
-            "cpu": cpu,
-            "tta": tta,
-            "ensemble": ensemble,
-            "ensemble_models": ensemble_models or [],
-            "patch_size": patch_size,
-            "max_voxels": max_voxels,
-            "batch_size": batch_size,
-            "config_overrides": config_overrides,
-            "uncertainty": uncertainty,
-            "force_update": force_update,
-        }
-        return {
-            "kind": "infer",
-            "run_name": label,
-            "target": "konfai_mcp.runner:run_app_api",
-            "command": ["konfai_mcp.runner:run_app_api", ref, "->", resolved_output],
-            "kwargs": kwargs,
-            "output": resolved_output,
-        }
-
     def prepare_action(
         self,
         action: str,
         *,
         ref: str,
         inputs: list[list[str]],
-        extra: dict[str, Any],
         output: str | None = None,
         allow_untrusted_code: bool = False,
         force_update: bool = False,
@@ -858,69 +765,75 @@ class AppService:
         mask: list[list[str]] | None = None,
         gpu: list[int] | None = None,
         cpu: int | None = None,
+        **options: Any,
     ) -> dict[str, Any]:
-        """Build the job spec of an app action run through ``runner.run_app_action_api``.
+        """Validate the request and build the job spec of an app action run through ``runner.run_app_action_api``.
 
-        ``evaluate`` scores predictions against a ground truth, ``uncertainty`` reads multi-channel inference
-        stacks, ``pipeline`` runs infer, then evaluate when gt is given, then uncertainty. ``extra`` holds the
-        arguments of that action alone.
+        ``infer`` predicts, ``evaluate`` scores predictions against a ground truth, ``uncertainty`` reads
+        multi-channel inference stacks, ``pipeline`` runs infer, then evaluate when gt is given, then uncertainty.
+        ``options`` holds the arguments of that action alone, those the caller gave.
+
+        This is where the trust gate lives: resolving an app imports its Python code and pip-installs its
+        requirements. Raising here (in the tool body, before launch) keeps the confirmation synchronous.
         """
         label_prefix, output_subdir = {
+            "infer": ("app", "AppOutputs"),
             "evaluate": ("eval", "AppEvaluations"),
             "uncertainty": ("uncertainty", "AppUncertainties"),
             "pipeline": ("pipeline", "AppPipelines"),
         }[action]
-        normalized_inputs = self._normalize_input_groups(inputs)
+        groups = {
+            name: self._normalize_input_groups(value, name)
+            for name, value in (("inputs", inputs), ("gt", gt), ("mask", mask))
+            if value is not None
+        }
+        self._check_case_pairing(list(groups.items()))
         ref = self._require_local_app(ref, "Running", allow_untrusted_code)
-        if self._registration_preset(ref) is not None:
+
+        # Make the device choice explicit: selecting CPU must not leave the app on its default
+        # (all visible GPUs). An empty gpu list forces CPU downstream.
+        if cpu is not None and gpu is None:
+            gpu = []
+        run = {"gpu": gpu, "cpu": cpu, "force_update": force_update}
+        label = f"{label_prefix}_{self._app_label(ref)}{self._param_label_suffix(options.get('config_overrides'))}"
+
+        registration = self._registration_preset(ref)
+        if registration is None:
+            if action == "evaluate" and gt is None:
+                raise ValueError(f"{action} requires ground-truth volumes: pass gt as a list of groups.")
+            kwargs = {"ref": ref, "action": action, **groups, **options, **run}
+            return self._job_spec(action, "run_app_action_api", label, output, output_subdir, kwargs, action, ref)
+        if action != "infer":
             raise ValueError(
                 f"{ref!r} is a registration app: its own {action} configs read the images as they are, never through"
                 " the transform, so they would score the pair before registration. Register with run_app (action"
                 " 'infer'), then score the result with run_registration_evaluate, which applies the transform."
             )
-
-        normalized_gt = self._normalize_input_groups(gt, "gt") if gt is not None else None
-        if action == "evaluate" and not normalized_gt:
-            raise ValueError(f"{action} requires ground-truth volumes: pass gt as a list of groups.")
-        normalized_mask = self._normalize_input_groups(mask, "mask") if mask is not None else None
-
-        pairing: list[tuple[str, list[list[str]]]] = [("inputs", normalized_inputs)]
-        if normalized_gt is not None:
-            pairing.append(("gt", normalized_gt))
-        if normalized_mask is not None:
-            pairing.append(("mask", normalized_mask))
-        self._check_case_pairing(pairing)
-
-        if cpu is not None and gpu is None:
-            gpu = []
-        merged_extra: dict[str, Any] = dict(extra)
-        if gpu is not None:
-            merged_extra["gpu"] = gpu
-        if cpu is not None:
-            merged_extra["cpu"] = cpu
-
-        label = self.workspace_layout.sanitize_name(
-            f"{label_prefix}_{self._app_label(ref)}{self._param_label_suffix(merged_extra.get('config_overrides'))}"
-        )
-        resolved_output = self._output_in_session(output) if output else self._default_output(output_subdir, label)
-        kwargs: dict[str, Any] = {
-            "ref": ref,
-            "action": action,
-            "output": resolved_output,
-            "inputs": normalized_inputs,
-            "gt": normalized_gt,
-            "mask": normalized_mask,
-            "extra": merged_extra,
-            "force_update": force_update,
+        read = {name: options.pop(name) for name in ("tta", "max_voxels", "config_overrides") if name in options}
+        if any(options.values()):
+            raise ValueError(
+                f"{ref!r} is a registration app: it has no checkpoints to ensemble, no batch and no stack to keep,"
+                " and sizes its passes from max_voxels, so ensemble, ensemble_models, batch_size, uncertainty and"
+                " patch_size do not apply."
+            )
+        if not 2 <= len(groups["inputs"]) <= 4:
+            raise ValueError(
+                f"{ref!r} is a registration app: pass 2 to 4 input groups, in this order: the fixed images, the"
+                " moving images, then optionally the fixed masks and the moving masks."
+            )
+        fixed, moving, *masks = groups["inputs"]
+        fixed_masks, moving_masks = (*masks, [], [])[:2]
+        kwargs = {
+            "repo": registration[0],
+            "preset": registration[1],
+            "fixed": fixed,
+            "moving": moving,
+            "fixed_masks": fixed_masks,
+            "moving_masks": moving_masks,
+            **read,
+            **run,
         }
-        return {
-            "kind": action,
-            "run_name": label,
-            "target": "konfai_mcp.runner:run_app_action_api",
-            "command": ["konfai_mcp.runner:run_app_action_api", action, ref, "->", resolved_output],
-            "kwargs": kwargs,
-            "output": resolved_output,
-        }
+        return self._job_spec(action, "run_registration_api", label, output, output_subdir, kwargs, ref)
 
     def prepare_registration_evaluate(
         self,
@@ -966,17 +879,10 @@ class AppService:
         }
         if gpu is None and (cpu is not None or not (fixed_images or moving_images)):
             gpu = []  # Dice on label maps and TRE on landmarks need no GPU: do not reserve one
-        label = self.workspace_layout.sanitize_name("eval_registration")
-        resolved_output = self._output_in_session(output) if output else self._default_output("AppEvaluations", label)
-        kwargs.update({"output": resolved_output, "gpu": gpu, "cpu": cpu})
-        return {
-            "kind": "evaluate",
-            "run_name": label,
-            "target": "konfai_mcp.runner:run_registration_evaluate_api",
-            "command": ["konfai_mcp.runner:run_registration_evaluate_api", "->", resolved_output],
-            "kwargs": kwargs,
-            "output": resolved_output,
-        }
+        kwargs.update({"gpu": gpu, "cpu": cpu})
+        return self._job_spec(
+            "evaluate", "run_registration_evaluate_api", "eval_registration", output, "AppEvaluations", kwargs
+        )
 
     def prepare_finetune(
         self,
@@ -1017,15 +923,10 @@ class AppService:
         # First-class knobs join the label the same way --set overrides do, so two fine-tunes differing
         # only by batch size still read apart on the leaderboard.
         labelled_params = ([f"batch_size={batch_size}"] if batch_size is not None else []) + (config_overrides or [])
-        label = self.workspace_layout.sanitize_name(
-            f"finetune_{self._app_label(ref)}{self._param_label_suffix(labelled_params)}"
-        )
-        resolved_output = self._output_in_session(output) if output else self._default_output("AppBundles", label)
-
+        label = f"finetune_{self._app_label(ref)}{self._param_label_suffix(labelled_params)}"
         kwargs: dict[str, Any] = {
             "ref": ref,
             "dataset": str(dataset_path),
-            "output": resolved_output,
             "name": name,
             "epochs": epochs,
             "it_validation": it_validation,
@@ -1039,14 +940,7 @@ class AppService:
             "force_update": force_update,
             "catalog": str(self._workspace_catalog_path()),
         }
-        return {
-            "kind": "finetune",
-            "run_name": label,
-            "target": "konfai_mcp.runner:run_finetune_api",
-            "command": ["konfai_mcp.runner:run_finetune_api", ref, "->", resolved_output],
-            "kwargs": kwargs,
-            "output": resolved_output,
-        }
+        return self._job_spec("finetune", "run_finetune_api", label, output, "AppBundles", kwargs, ref)
 
     #: packaging ------------------------------------------------------------------------------
 
