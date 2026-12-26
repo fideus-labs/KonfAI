@@ -370,6 +370,13 @@ def test_a_gan_reloads_from_the_safetensors_it_was_saved_to(tmp_path: Path) -> N
     assert all(torch.equal(parameter, expected[name]) for name, parameter in loaded.named_parameters())
 
 
+def test_nested_unet_refuses_an_activation_it_does_not_have(write_config, monkeypatch) -> None:
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    write_config("Trainer: {Model: {NestedUNet: {dim: 2, channels: [1, 4, 8, 16], activation: Sigmoid}}}\n")
+    with pytest.raises(ConfigError, match="Sigmoid"):
+        ModelLoader("segmentation.NestedUNet.NestedUNet").get_model(train=False)
+
+
 def test_nested_unet_refuses_attention_it_does_not_have() -> None:
     # attention reaches every nested block and no block reads it, so asking for gates must raise
     # instead of silently building the plain model.

@@ -613,6 +613,7 @@ validations included.
 every case of the batch.
 - **models**: `ResNet` and `ResNet.yml` run the shortcut of a basic block where torchvision does, so `pretrained_from`
 takes torchvision's ResNet-18 and 34, which it refused. A checkpoint of an earlier version loads as before.
+- **models**: `NestedUNet` refuses an `activation` it does not have; it gave raw values without a word.
 - **network**: a model made of networks alone, a GAN, reloads from a `.safetensors` file; it was refused for the weights
 the model itself does not have
 - **network**: the networks of a model step after the last backward: a generator declared after its

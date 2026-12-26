@@ -111,7 +111,7 @@ class NestedUNet(network.Network):
                     )
 
     class NestedUNetHead(network.ModuleArgsDict):
-        def __init__(self, in_channels: int, nb_class: int, activation: str, dim: int) -> None:
+        def __init__(self, in_channels: int, nb_class: int, activation: str | None, dim: int) -> None:
             super().__init__()
             self.add_module(
                 "Conv",
@@ -146,7 +146,7 @@ class NestedUNet(network.Network):
         upsample_mode: str = "CONV_TRANSPOSE",
         attention: bool = False,
         block_type: Literal["Conv", "Res"] = "Conv",
-        activation: str = "Softmax",
+        activation: Literal["Softmax", "Tanh"] | None = "Softmax",
     ) -> None:
         if attention:
             # The flag reaches every nested block and no block reads it: asking for attention gates
