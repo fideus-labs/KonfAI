@@ -231,25 +231,6 @@ def _ensure_local_imports() -> None:
         sys.path.insert(0, cwd)
 
 
-def _apply_single_process_patches() -> None:
-    """Force the KonfAI workflow to run inline in this process, without DDP or CUDA init.
-
-    Validation/smoke children need a single deterministic process: no GPU setup (may be CUDA-less),
-    no ``mp.spawn`` (the fn runs inline as rank 0), no ``dist.barrier`` (no process group exists).
-    Only safe in a throwaway child; never call in a real training run.
-    """
-    import konfai.trainer as konfai_trainer
-    import konfai.utils.runtime.distributed as konfai_runtime
-
-    konfai_runtime.setup_gpu = lambda world_size, rank=None, process_group=True: (0, 0)  # type: ignore[assignment,misc]
-
-    def spawn_inline(fn, args=(), nprocs=1, join=True, daemon=False, start_method="spawn"):
-        return fn(0, *args)
-
-    konfai_runtime.mp.spawn = spawn_inline
-    konfai_trainer.dist.barrier = lambda: None  # type: ignore[assignment,misc]
-
-
 def _build_workflow(
     command: str,
     config: str,
@@ -325,7 +306,6 @@ def run_workflow_api(
     overwrite: bool = False,
     quiet: bool = False,
     tensorboard: bool = False,
-    single_process: bool = False,
     cluster_kwargs: dict[str, Any] | None = None,
 ) -> None:
     """Child entrypoint that runs one KonfAI workflow (TRAIN/RESUME/PREDICTION/EVALUATION/TRANSFORM)."""
@@ -333,8 +313,6 @@ def run_workflow_api(
 
     with _runtime_context():
         _ensure_local_imports()
-        if single_process:
-            _apply_single_process_patches()
         # Build-time sizing (the evaluation auto-patch) divides the auto memory budget by the per-node
         # rank count it finds in the environment. KonfAI's own launcher exports it, but this child
         # entrypoint builds the workflow itself: export it here too (the spawn child owns its env).
@@ -742,46 +720,6 @@ def smoke_test_component(
         return payload
 
 
-def _force_single_process_in_config(config_path: Path) -> int:
-    """Set every ``num_workers`` of a (scratch) config to 0 and drop the worker-only loader knobs, in place.
-
-    Returns the largest ``num_workers`` the config asked for: the worker-spawn check still needs the request."""
-    from ruamel.yaml import YAML
-
-    yaml = YAML()
-    try:
-        data = yaml.load(config_path.read_text(encoding="utf-8"))
-    except Exception:  # not our YAML to judge here: the build reports it
-        return 0
-
-    changed = False
-    requested = 0
-
-    def walk(node: Any) -> None:
-        nonlocal changed, requested
-        if isinstance(node, dict):
-            if node.get("num_workers") not in (None, 0):
-                if isinstance(node["num_workers"], int):
-                    requested = max(requested, node["num_workers"])
-                node["num_workers"] = 0
-                changed = True
-            for key in ("prefetch_factor", "persistent_workers"):
-                if key in node:
-                    node.pop(key)
-                    changed = True
-            for value in node.values():
-                walk(value)
-        elif isinstance(node, list):
-            for value in node:
-                walk(value)
-
-    walk(data)
-    if changed:  # a config asking for no worker is read as written, byte for byte
-        with config_path.open("w", encoding="utf-8") as handle:
-            yaml.dump(data, handle)
-    return requested
-
-
 def _force_single_process_loading(workflow_object: Any) -> int:
     """Force num_workers=0 on the dataset before setup builds the dataloader; return the requested value.
 
@@ -797,10 +735,9 @@ def _force_single_process_loading(workflow_object: Any) -> int:
     # the source resolves its loader arguments again at setup from _num_workers: force the request itself, not
     # only the dictionary it was last written to
     for name in ("resolved_num_workers", "_num_workers"):
-        value = getattr(dataset, name, None)
-        if isinstance(value, int):
-            requested = max(requested, value)
-            setattr(dataset, name, 0)
+        if hasattr(dataset, name):
+            requested = max(requested, getattr(dataset, name) or 0)
+            setattr(dataset, name, 0)  # an unset count too: setup would choose one
     for name, off in (("_prefetch_factor", None), ("_persistent_workers", None)):
         if hasattr(dataset, name):
             setattr(dataset, name, off)
@@ -954,7 +891,6 @@ def validate_workflow_api(
     workspace_dir: str,
     config: str,
     models: list[str] | None = None,
-    single_process: bool = False,
     validate_root: str,
     collect_model_outputs: bool = False,
     scratch_path: str | None = None,
@@ -986,13 +922,7 @@ def validate_workflow_api(
         scratch_config(config_path, scratch_path) as scratch,
     ):
         _ensure_local_imports()
-        # This daemonic child cannot spawn loader workers: the scratch copy asks for none, whatever the
-        # config says (the real run keeps its num_workers; worker_spawn_check pre-flights that path).
-        requested_in_config = _force_single_process_in_config(scratch)
         try:
-            if single_process:
-                _apply_single_process_patches()
-
             workflow_object = _build_workflow(
                 WORKFLOW_SPECS[workflow].command, str(scratch), models, root=resolved_validate_root
             )
@@ -1013,7 +943,7 @@ def validate_workflow_api(
                     "run_transform(dry_run=True) plans it"
                 }
             elif level in ("setup", "train_step"):
-                requested_num_workers = max(requested_in_config, _force_single_process_loading(workflow_object))
+                requested_num_workers = _force_single_process_loading(workflow_object)
                 workflow_object.setup(1)
                 loaders = getattr(workflow_object, "dataloader", []) or []
                 payload["setup"] = {

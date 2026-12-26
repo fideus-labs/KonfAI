@@ -546,7 +546,6 @@ def _runtime_job_spec(
     cpu: int | None,
     overwrite: bool,
     quiet: bool,
-    single_process: bool,
     tensorboard: bool = False,
     models: list[Path] | None = None,
     resume_model: Path | str | None = None,
@@ -571,7 +570,6 @@ def _runtime_job_spec(
         *(["--overwrite"] if overwrite else []),
         *(["--quiet"] if quiet else []),
         *(["--tensorboard"] if tensorboard else []),
-        *(["--single-process"] if single_process else []),
         *(["--cluster", str(cluster["name"])] if cluster else []),
     ]
     return {
@@ -588,7 +586,6 @@ def _runtime_job_spec(
             "overwrite": overwrite,
             "quiet": quiet,
             "tensorboard": tensorboard,
-            "single_process": single_process,
             "cluster_kwargs": cluster,
         },
     }
@@ -1930,7 +1927,10 @@ def prepare_dataset_aliases(
         ),
     ] = "copy",
     overwrite: Annotated[
-        bool, Field(description="Replace an existing target file instead of skipping it (default False).")
+        bool,
+        Field(
+            description="Replace an existing target file instead of skipping it (default False); a target that is the source stays."
+        ),
     ] = False,
     allow_destructive: Annotated[
         bool, Field(description="Must be True to confirm mode='move' (the source filename disappears).")
@@ -1975,9 +1975,13 @@ def prepare_dataset_aliases(
                 )
 
             source = matches[0]
-            target = case_dir / f"{target_group}{''.join(source.suffixes)}"
+            # what follows the group: 'CT.v2.mha' is group 'CT.v2' and extension '.mha'
+            target = case_dir / f"{target_group}{source.name[len(source_group) :]}"
             if target.exists():
-                if not overwrite:
+                # Never remove the source with the target: both names may be one file (a group mapped to itself, a
+                # disk that ignores case), or the source a link to the target.
+                removes_source = target.samefile(source) and (source.is_symlink() or not target.is_symlink())
+                if not overwrite or removes_source:
                     skipped_existing.append(str(target))
                     continue
                 if target.is_symlink() or target.is_file():
@@ -2391,7 +2395,11 @@ def export_run_record(
             "path": resolved_snapshot,
         }
     else:
-        resolved_config, resolved_source, resolved_meta = None, "not recorded: a job keeps it when it ends", {}
+        resolved_config, resolved_source, resolved_meta = (
+            None,
+            "not recorded: the job has not ended, or ended before its run began",
+            {},
+        )
     resolved_run = job.run_name or run_name
     metrics: dict[str, Any] = {}
     if resolved_run:
@@ -2803,7 +2811,6 @@ def run_train(
     overwrite: _Overwrite = False,
     quiet: Annotated[bool, Field(description="Quiet console output (KonfAI --quiet).")] = False,
     tensorboard: _Tensorboard = False,
-    single_process: Annotated[bool, Field(description="Inline, one process (no DDP spawn, no GPU setup).")] = False,
     config_file: _TrainConfigFile = None,
     cluster: Annotated[
         dict[str, Any] | None,
@@ -2828,7 +2835,6 @@ def run_train(
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
-        single_process=single_process,
         tensorboard=tensorboard,
         cluster=cluster,
         manifest={"cluster": cluster},
@@ -2876,7 +2882,6 @@ def run_resume(
     overwrite: _Overwrite = False,
     quiet: Annotated[bool, Field(description="Quiet console output (KonfAI --quiet).")] = False,
     tensorboard: _Tensorboard = False,
-    single_process: Annotated[bool, Field(description="Inline, one process (no DDP spawn, no GPU setup).")] = False,
     config_file: _TrainConfigFile = None,
     wait: Annotated[bool, Field(description=_WAIT_DESC)] = False,
     timeout_s: Annotated[float | None, Field(description=_WAIT_TIMEOUT_DESC)] = None,
@@ -2884,7 +2889,7 @@ def run_resume(
     """Resume training from a checkpoint (optimizer/scheduler/epoch restored) via KonfAI's RESUME command."""
     normalized_gpu = _normalize_int_list(gpu, field_name="gpu")
     config_path = _resolve_config("train", config_file)
-    resolved_model: Path | str | None
+    resolved_model: Path | str
     if model is not None and model.startswith(("http://", "https://")):
         # KonfAI's RESUME accepts remote checkpoint URLs; pass them through untouched.
         resolved_model = model
@@ -2892,18 +2897,14 @@ def run_resume(
         candidate = Path(model).expanduser()
         resolved_model = (candidate if candidate.is_absolute() else SESSION.workspace_dir() / candidate).resolve()
     else:
-        # Prefer the configured run's own checkpoints over the globally newest one, so a sweep
-        # does not silently resume run A from run B's checkpoint.
+        # the configured run's own: another run's checkpoint is resumed from only when ``model`` names it
         run_name = SESSION.configured_run_name("train", config_path)
-        run_checkpoints = (
-            SESSION.discover_model_paths(limit=1, run_name=run_name, for_resume=not weights_only)
-            if run_name is not None
-            else []
-        )
-        discovered = run_checkpoints or SESSION.discover_model_paths(limit=1, for_resume=not weights_only)
-        resolved_model = discovered[0] if discovered else None
-    if resolved_model is None:
-        raise ValueError("No checkpoint found to resume from. Provide model explicitly or run run_train first.")
+        discovered = SESSION.discover_model_paths(limit=1, run_name=run_name, for_resume=not weights_only)
+        if not discovered:
+            raise ValueError(
+                f"No checkpoint found to resume from in run '{run_name}'. Provide model explicitly or run run_train first."
+            )
+        resolved_model = discovered[0]
     if isinstance(resolved_model, Path) and not resolved_model.exists():
         raise ValueError(f"Checkpoint not found: {resolved_model}")
     if weights_only:
@@ -2920,7 +2921,6 @@ def run_resume(
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
-        single_process=single_process,
         tensorboard=tensorboard,
         resume_model=resolved_model,
         lr=lr,
@@ -2943,9 +2943,6 @@ def run_batch(
     quiet: Annotated[
         bool, Field(description="Suppress console output for a quieter execution (KonfAI --quiet; default True).")
     ] = True,
-    single_process: Annotated[
-        bool, Field(description="Run each workflow inline in one process (no DDP spawn, no GPU setup).")
-    ] = False,
     stop_on_error: Annotated[
         bool, Field(description="Stop the batch at the first failed or blocked run (default True).")
     ] = True,
@@ -2964,7 +2961,6 @@ def run_batch(
                 cpu=cpu,
                 overwrite=overwrite,
                 quiet=quiet,
-                single_process=single_process,
                 config_file=config_file,
             )
         except Exception as exc:
@@ -3070,7 +3066,8 @@ def preview_volume(
         int, Field(description="Maximum output edge in pixels; larger planes are strided down (default 512).")
     ] = 512,
 ) -> ToolResult:
-    """Render one slice of a volume as a PNG for visual QC, with the plane's own figures beside it."""
+    """Render one slice of a volume as a PNG for visual QC, with the plane's own figures beside it: the first
+    component of a multi-component one."""
     try:
         import SimpleITK as sitk
     except ImportError as exc:
@@ -3081,12 +3078,16 @@ def preview_volume(
     if not volume_path.is_file():
         raise ValueError(f"Volume file not found: {volume_path}")
 
+    def first_component(image: Any) -> Any:
+        array = sitk.GetArrayFromImage(image)  # the components are its last axis
+        return array[..., 0] if image.GetNumberOfComponentsPerPixel() > 1 else array
+
     reader = sitk.ImageFileReader()
     reader.SetFileName(str(volume_path))
     reader.ReadImageInformation()
     size_xyz = list(reader.GetSize())  # SimpleITK order (x, y, [z], ...)
-    if len(size_xyz) == 3 and reader.GetNumberOfComponents() == 1:
-        # 3-D scalar volume (the QC case): stream only the requested plane so the whole volume is never
+    if len(size_xyz) == 3:
+        # 3-D volume (the QC case): stream only the requested plane so the whole volume is never
         # materialised in RAM (mandatory lazy invariant). Array order is [Z, Y, X], i.e. reversed size_xyz.
         axis = int(min(max(axis, 0), 2))
         depth = list(reversed(size_xyz))[axis]
@@ -3098,10 +3099,10 @@ def preview_volume(
         extract_size[sitk_axis] = 1
         reader.SetExtractIndex(extract_index)
         reader.SetExtractSize(extract_size)
-        plane = np.squeeze(sitk.GetArrayFromImage(reader.Execute()), axis=axis)
+        plane = np.squeeze(first_component(reader.Execute()), axis=axis)
     else:
-        # Uncommon layout (2-D, 4-D, or multi-component): read the whole image, then slice in memory.
-        array = sitk.GetArrayFromImage(reader.Execute())
+        # Uncommon layout (2-D or 4-D): read the whole image, then slice in memory.
+        array = first_component(reader.Execute())
         while array.ndim > 3:
             array = array[0]
         if array.ndim == 3:
@@ -3157,7 +3158,6 @@ def run_prediction(
         bool, Field(description="Overwrite existing prediction outputs without prompting (KonfAI --overwrite).")
     ] = False,
     quiet: Annotated[bool, Field(description="Quiet console output (KonfAI --quiet).")] = False,
-    single_process: Annotated[bool, Field(description="Inline, one process (no DDP spawn, no GPU setup).")] = False,
     wait: Annotated[bool, Field(description=_WAIT_DESC)] = False,
     timeout_s: Annotated[float | None, Field(description=_WAIT_TIMEOUT_DESC)] = None,
 ) -> dict[str, Any]:
@@ -3186,7 +3186,6 @@ def run_prediction(
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
-        single_process=single_process,
         manifest={"models": [str(path) for path in resolved_models]},
     )
     return _launched(launched, wait, timeout_s)
@@ -3200,7 +3199,6 @@ def run_evaluation(
         bool, Field(description="Overwrite existing evaluation outputs without prompting (KonfAI --overwrite).")
     ] = False,
     quiet: Annotated[bool, Field(description="Quiet console output (KonfAI --quiet).")] = False,
-    single_process: Annotated[bool, Field(description="Inline, one process (no DDP spawn, no GPU setup).")] = False,
     wait: Annotated[bool, Field(description=_WAIT_DESC)] = False,
     timeout_s: Annotated[float | None, Field(description=_WAIT_TIMEOUT_DESC)] = None,
 ) -> dict[str, Any]:
@@ -3219,7 +3217,6 @@ def run_evaluation(
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
-        single_process=single_process,
     )
     return _launched(launched, wait, timeout_s)
 
@@ -3229,7 +3226,6 @@ def _tool_run_transform(
     cpu: int | None = None,
     overwrite: bool = False,
     quiet: bool = False,
-    single_process: bool = False,
     config_file: str | None = None,
 ) -> dict[str, Any]:
     """Launch a dataset transform job from the current session `Transform.yml`."""
@@ -3245,7 +3241,6 @@ def _tool_run_transform(
         cpu=cpu,
         overwrite=overwrite,
         quiet=quiet,
-        single_process=single_process,
     )
 
 
@@ -3628,7 +3623,6 @@ def run_transform(
     cpu: Annotated[int | None, Field(description=_RUN_CPU_DESC)] = None,
     overwrite: Annotated[bool, Field(description="Recompute outputs that already exist.")] = False,
     quiet: Annotated[bool, Field(description="Suppress the console output.")] = False,
-    single_process: Annotated[bool, Field(description="Run inline in one process (no DDP spawn).")] = False,
     config_file: Annotated[
         str | None,
         Field(
@@ -3641,9 +3635,7 @@ def run_transform(
     if dry_run:
         return _tool_plan_transform(gpu=gpu, cpu=cpu, overwrite=overwrite, config_file=config_file)
     return _launched(
-        _tool_run_transform(
-            gpu=gpu, cpu=cpu, overwrite=overwrite, quiet=quiet, single_process=single_process, config_file=config_file
-        ),
+        _tool_run_transform(gpu=gpu, cpu=cpu, overwrite=overwrite, quiet=quiet, config_file=config_file),
         wait,
         timeout_s,
     )

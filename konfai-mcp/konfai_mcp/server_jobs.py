@@ -338,21 +338,23 @@ class JobRegistry:
         job.manifest_path = manifest_path
 
     def _record_resolved_config(self, job: Job) -> None:
-        """Once, when the job ends: the config as the run left it (KonfAI writes every default back
-        into the file it reads), kept under the job so an edit made afterwards does not pass for the
-        configuration that produced the run. The manifest names the copy under
-        ``resolved_config_snapshot``."""
-        if job.manifest_path is None or not job.manifest_path.exists():
+        """Once, when the job ends: the config KonfAI recorded in the run's folder, every default written, kept
+        under the job so a later run of that name does not replace it. The session's own file is not read: it may
+        have been edited since the launch. The manifest names the copy under ``resolved_config_snapshot``."""
+        if job.runtime_log_path is None or job.manifest_path is None or not job.manifest_path.exists():
             return
+        record = job.runtime_log_path.parent / job.config_path.name
         try:
             manifest = json.loads(job.manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return
-        if "resolved_config_snapshot" in manifest or not job.config_path.exists():
+        if "resolved_config_snapshot" in manifest or not record.exists():
+            return
+        if record.stat().st_mtime < job.created_at:  # an earlier run's: this one ended before it wrote its own
             return
         target = self.workspace_layout.job_configs_dir(job.job_id) / "resolved" / job.config_path.name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(job.config_path.read_bytes())
+        target.write_bytes(record.read_bytes())
         manifest["resolved_config_snapshot"] = str(target)
         write_json_atomic(job.manifest_path, manifest, sort_keys=True)
 

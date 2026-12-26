@@ -3,6 +3,7 @@
 volume previews (preview_volume PNG rendering and its streamed single-plane read)."""
 
 import asyncio
+import itertools
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -105,7 +106,7 @@ def test_preview_volume_streams_a_single_plane_without_full_read(
     monkeypatch: pytest.MonkeyPatch,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
-    """A 3-D scalar volume must be previewed by streaming one plane, never a full sitk.ReadImage.
+    """A 3-D volume must be previewed by streaming one plane, never a full sitk.ReadImage.
 
     Guards the mandatory lazy invariant (AGENTS.md §7): the whole volume is never materialised in RAM.
     Also pins pixel identity: the streamed plane must equal the decoded full-read np.take plane on every axis.
@@ -122,6 +123,8 @@ def test_preview_volume_streams_a_single_plane_without_full_read(
     array = (zz * 100 + yy * 10 + xx).astype(np.float32)  # [Z, Y, X]
     volume = tmp_path / "ramp.mha"
     sitk.WriteImage(sitk.GetImageFromArray(array), str(volume))
+    field = tmp_path / "field.mha"  # a displacement field shows its first component
+    sitk.WriteImage(sitk.GetImageFromArray(np.stack([array, -array, 0 * array], axis=-1), isVector=True), str(field))
 
     def window(plane: "np.ndarray") -> "np.ndarray":
         plane = plane.astype(np.float32)
@@ -153,12 +156,10 @@ def test_preview_volume_streams_a_single_plane_without_full_read(
 
     async def scenario() -> None:
         async with fastmcp.Client(mcp_server.mcp) as client:
-            for axis in (0, 1, 2):
-                preview = await client.call_tool(
-                    "preview_volume", {"path": str(volume), "axis": axis, "slice_index": 1}
-                )
+            for path, axis in itertools.product((volume, field), (0, 1, 2)):
+                preview = await client.call_tool("preview_volume", {"path": str(path), "axis": axis, "slice_index": 1})
                 block = next(b for b in preview.content if getattr(b, "type", "") == "image")
-                assert np.array_equal(decode(block), expected[axis]), f"axis {axis} plane differs from full read"
+                assert np.array_equal(decode(block), expected[axis]), f"{path.name}: axis {axis} differs from full read"
 
     asyncio.run(scenario())
 

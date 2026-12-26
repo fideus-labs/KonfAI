@@ -181,7 +181,6 @@ def _fake_job_runtime(
     overwrite: bool = False,
     quiet: bool = False,
     tensorboard: bool = False,
-    single_process: bool = False,
     cluster_kwargs: dict[str, Any] | None = None,
     cwd: str | None = None,
     sleep_s: float = 0.3,
@@ -201,6 +200,7 @@ def _fake_job_runtime(
         "EVALUATION": workspace_dir / "Evaluations" / run_name / "log_0.txt",
     }[command]
     runtime_log.parent.mkdir(parents=True, exist_ok=True)
+    (runtime_log.parent / Path(config).name).write_bytes(Path(config).read_bytes())  # the run's own record
 
     steps = max(steps, 1)
 

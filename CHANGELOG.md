@@ -161,6 +161,12 @@ the Docs; `guide://tool-index` stays.
 
 Without `job_id`, a request goes to the latest training job: drop `kind` from the call.
 
+#### konfai-mcp: no `single_process`
+
+`run_train`, `run_resume`, `run_batch`, `run_prediction`, `run_evaluation` and `run_transform` no longer take it. With
+several ranks it processed the cases of the first one only and the job ended `done`; with one rank it changed nothing.
+Drop it from the call: a run on one device or with `cpu=1` already stays in one process.
+
 #### konfai-mcp: the FidOpt tools follow FidOpt's commands
 
 `fidopt_catalog` relays `fidopt catalog` and needs FidOpt 0.1.1 or later: an earlier one is refused by a message that
@@ -748,6 +754,15 @@ every case's grid: a pair whose images differ in shape was coarsened although ea
 copy took more than a quarter of the disk's free space, KonfAI answered yes before writing it and no after.
 - **evaluator**: an image with a one-pixel axis is evaluated on its own grid. Larger than the `memory_budget`, a single
 slice scored with SSIM stopped on an `IndexError`; the error map of a 96 × 96 × 1 image was written 1 × 96 × 96.
+- **mcp**: `prepare_dataset_aliases(overwrite=True)` no longer deletes the source image when both names give one file: a
+  group mapped to itself, a link made by an earlier call, a disk that ignores case.
+- **mcp**: `run_resume` without `model` resumes the configured run only, as its description says: with no checkpoint of
+  that run it took the newest one of another.
+- **mcp**: `check_config(level='train_step')` no longer refuses a dataset read by patches whose `num_workers` is unset.
+- **mcp**: the config a run's record holds is the one KonfAI wrote in the run's folder. It was read from the session's
+  file when the job was next looked at, and could be the config of the following run.
+- **mcp**: `preview_volume` shows the first component of a multi-component image, such as a displacement field: it
+  showed a strip as wide as the number of components.
 
 ### ⚡ Performance
 

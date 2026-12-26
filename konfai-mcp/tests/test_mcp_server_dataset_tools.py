@@ -266,6 +266,31 @@ def test_mcp_server_dataset_inspection_and_aliasing(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("mode", ["copy", "symlink", "move"])
+@pytest.mark.parametrize(
+    "rename_map", [{"CT": "CT"}, {"LINK": "CT"}, {"LINK": "LINK"}, {"CT": "LINK"}, {"CT.v2": "CT2"}]
+)
+def test_overwriting_an_alias_never_removes_the_image_it_names(
+    tmp_path: Path, load_mcp_server: Callable[[], ModuleType], rename_map: dict[str, str], mode: str
+) -> None:
+    case = tmp_path / "dataset" / "CASE_000"
+    case.mkdir(parents=True)
+    (case / "CT.mha").write_text("the patient", encoding="utf-8")
+    if "CT.v2" in rename_map:
+        (case / "CT.mha").rename(case / "CT.v2.mha")
+    else:
+        (case / "LINK.mha").symlink_to("CT.mha")
+
+    load_mcp_server().prepare_dataset_aliases(
+        str(case.parent), rename_map, mode=mode, overwrite=True, allow_destructive=True
+    )
+
+    target = case / f"{next(iter(rename_map.values()))}.mha"
+    assert target.read_text(encoding="utf-8") == "the patient"
+    if rename_map == {"CT": "LINK"}:  # a link to the source is replaced as asked
+        assert target.is_symlink() == (mode == "symlink")
+
+
 @pytest.mark.usefixtures("workspace_root")
 def test_mcp_server_prepare_dataset_aliases_rejects_path_traversal(
     tmp_path: Path,

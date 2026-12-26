@@ -596,7 +596,7 @@ def test_job_registry_recovers_persisted_active_jobs(tmp_path: Path, monkeypatch
     assert "restart" in (payload["error"] or "")
 
 
-def _persisted_job_record(job_id: str, status: str, config_path: Path) -> str:
+def _persisted_job_record(job_id: str, status: str, config_path: Path, run_dir: str = "/tmp/Statistics/RUN_01") -> str:
     return json.dumps(
         {
             "job_id": job_id,
@@ -615,7 +615,7 @@ def _persisted_job_record(job_id: str, status: str, config_path: Path) -> str:
             "cancel_requested": False,
             "error": None,
             "run_name": "RUN_01",
-            "runtime_log_path": "/tmp/Statistics/RUN_01/log_0.txt",
+            "runtime_log_path": f"{run_dir}/log_0.txt",
             "job_dir": None,
             "manifest_path": None,
             "recovered": False,
@@ -650,14 +650,22 @@ def test_a_job_snapshots_the_config_it_is_launched_with(tmp_path: Path) -> None:
 def test_the_resolved_config_snapshot_is_taken_when_the_job_ends_not_at_every_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A job that was over before this server started keeps the config edited since out of its record."""
+    """The record is the config the run wrote in its own folder: never the session's file, which may have been
+    edited since, nor what an earlier run of that name left there."""
     layout = WorkspaceLayout(tmp_path)
     layout.ensure_session_workspace()
     config_path = tmp_path / "Config.yml"
-    config_path.write_text("Trainer: {}\n", encoding="utf-8")
-    for job_id, status in (("finished_before", "done"), ("died_with_server", "running")):
+    config_path.write_text("Trainer: {epochs: 2}\n", encoding="utf-8")
+    for job_id, status in (("finished_before", "done"), ("died_with_server", "running"), ("died_at_once", "running")):
+        run_dir = tmp_path / "Statistics" / job_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "Config.yml").write_text("Trainer: {epochs: 1}\n", encoding="utf-8")
+        if job_id == "died_at_once":
+            os.utime(run_dir / "Config.yml", (0, 0))  # before the job's created_at
         layout.job_dir(job_id).mkdir(parents=True)
-        layout.job_state_path(job_id).write_text(_persisted_job_record(job_id, status, config_path), encoding="utf-8")
+        layout.job_state_path(job_id).write_text(
+            _persisted_job_record(job_id, status, config_path, str(run_dir)), encoding="utf-8"
+        )
         layout.job_manifest_path(job_id).write_text("{}", encoding="utf-8")
     jobs = importlib.import_module("konfai_mcp.server_jobs")
     monkeypatch.setattr(jobs, "job_process_alive", lambda *_: False)  # the recorded pid may be alive on the machine
@@ -668,7 +676,9 @@ def test_the_resolved_config_snapshot_is_taken_when_the_job_ends_not_at_every_st
     assert json.loads(layout.job_manifest_path("finished_before").read_text(encoding="utf-8")) == {}
     assert registry.get("died_with_server").status == "error"
     manifest = json.loads(layout.job_manifest_path("died_with_server").read_text(encoding="utf-8"))
-    assert Path(manifest["resolved_config_snapshot"]).read_text(encoding="utf-8") == "Trainer: {}\n"
+    assert Path(manifest["resolved_config_snapshot"]).read_text(encoding="utf-8") == "Trainer: {epochs: 1}\n"
+    assert registry.get("died_at_once").status == "error"
+    assert json.loads(layout.job_manifest_path("died_at_once").read_text(encoding="utf-8")) == {}
 
 
 def test_corrupt_job_record_does_not_block_server_start(tmp_path: Path) -> None:
@@ -805,6 +815,12 @@ def test_run_resume_and_failed_job_payload(
                 await client.call_tool("run_resume", {})
 
             workspace = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir())
+            other = workspace / "Checkpoints" / "OTHER_RUN" / "epoch_0000.pt"
+            other.parent.mkdir(parents=True)
+            other.write_text("another run's", encoding="utf-8")
+            with pytest.raises(Exception, match="No checkpoint found to resume from in run 'FAKE_RUN'"):
+                await client.call_tool("run_resume", {})
+
             checkpoint = workspace / "Checkpoints" / "FAKE_RUN" / "epoch_0000.pt"
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
             checkpoint.write_text("checkpoint", encoding="utf-8")

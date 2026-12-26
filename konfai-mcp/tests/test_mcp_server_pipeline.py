@@ -195,17 +195,11 @@ def test_mcp_server_session_pipeline_with_local_support_files(
                 {"workflow": "evaluation", "content": _evaluation_config(dataset_dir, "baseline")},
             )
 
-            train = await run_job(
-                client, "run_train", {"cpu": 1, "overwrite": True, "quiet": True, "single_process": True}
-            )
+            train = await run_job(client, "run_train", {"cpu": 1, "overwrite": True, "quiet": True})
             assert train["status"] == "done"
-            prediction = await run_job(
-                client, "run_prediction", {"cpu": 1, "overwrite": True, "quiet": True, "single_process": True}
-            )
+            prediction = await run_job(client, "run_prediction", {"cpu": 1, "overwrite": True, "quiet": True})
             assert prediction["status"] == "done"
-            evaluation = await run_job(
-                client, "run_evaluation", {"cpu": 1, "overwrite": True, "quiet": True, "single_process": True}
-            )
+            evaluation = await run_job(client, "run_evaluation", {"cpu": 1, "overwrite": True, "quiet": True})
             assert evaluation["status"] == "done"
 
             summary = await client.call_tool("summarize_session", {"leaderboard_metric": "MAE"})

@@ -174,7 +174,7 @@ def test_mcp_server_segmentation_template_pipeline(
 
             train_job = await client.call_tool(
                 "run_train",
-                {"cpu": 1, "overwrite": True, "quiet": True, "single_process": True},
+                {"cpu": 1, "overwrite": True, "quiet": True},
             )
             await wait_for_live_metric(
                 client,
@@ -200,18 +200,14 @@ def test_mcp_server_segmentation_template_pipeline(
                 {"workflow": "prediction", "level": "instantiate"},
             )
             assert prediction_validation.structured_content["ok"] is True
-            await run_job(
-                client, "run_prediction", {"cpu": 1, "overwrite": True, "quiet": True, "single_process": True}
-            )
+            await run_job(client, "run_prediction", {"cpu": 1, "overwrite": True, "quiet": True})
 
             evaluation_validation = await client.call_tool(
                 "check_config",
                 {"workflow": "evaluation", "level": "instantiate"},
             )
             assert evaluation_validation.structured_content["ok"] is True
-            await run_job(
-                client, "run_evaluation", {"cpu": 1, "overwrite": True, "quiet": True, "single_process": True}
-            )
+            await run_job(client, "run_evaluation", {"cpu": 1, "overwrite": True, "quiet": True})
 
             predicted = sorted((session_dir / "Predictions" / "SEG_SMOKE" / "Dataset").rglob("PRED.mha"))
             assert predicted

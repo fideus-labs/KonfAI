@@ -246,9 +246,7 @@ def test_a_real_training_answers_its_live_requests_and_ends_after_the_epoch_it_i
             trainer["Model"]["UNet"]["parameters"]["channels"] = [1, 4, 8, 16, 32]
             await client.call_tool("write_workflow_config", {"workflow": "train", "content": yaml_dump(config)})
 
-            launched = await client.call_tool(
-                "run_train", {"cpu": 1, "overwrite": True, "quiet": True, "single_process": True}
-            )
+            launched = await client.call_tool("run_train", {"cpu": 1, "overwrite": True, "quiet": True})
             job_id = launched.structured_content["job_id"]
             await wait_for_live_metric(client, job_id, lambda stage: bool(stage.get("flat_metrics")), timeout_s=120.0)
 
