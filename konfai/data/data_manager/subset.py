@@ -27,8 +27,6 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from konfai.utils.dataset import Attribute
-
 
 def case_list_encoding() -> str:
     """The encoding of a case-list file: the one case names, which are folder and file names, are
@@ -61,10 +59,6 @@ class Subset:
         except UnicodeDecodeError:
             text = data.decode(locale.getpreferredencoding(False))
         return [name.strip() for name in io.StringIO(text, newline=None) if name.strip()]
-
-    def requires_infos(self) -> bool:
-        """Return whether this subset implementation needs per-sample metadata."""
-        return self.__class__.__call__ is not Subset.__call__
 
     @staticmethod
     def _is_slice_selector(subset: str) -> bool:
@@ -139,13 +133,11 @@ class Subset:
         they only remove from what the inclusions brought, and a subset that ONLY excludes is
         defined against the full list, so it asks for it.
         """
-        if self.requires_infos():
-            return None  # a subclass selecting on geometry: it is handed every case, and picks
         selectors = self.subset if isinstance(self.subset, list) else [self.subset]
         included = [self._included_names(s) for s in selectors if s is not None and not self._excludes(s)]
         return None if not included or None in included else set().union(*included)  # type: ignore[arg-type]
 
-    def __call__(self, names: list[str], infos: dict[str, tuple[list[int], Attribute]]) -> set[str]:
+    def __call__(self, names: list[str]) -> set[str]:
         names = sorted(names)
 
         if self.subset is None:

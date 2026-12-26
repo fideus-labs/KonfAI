@@ -23,10 +23,6 @@ from pathlib import Path
 
 import torch
 
-try:
-    import SimpleITK as sitk
-except ImportError:
-    sitk = None  # type: ignore[assignment]
 from konfai.data.augmentation.base import DataAugmentation, _hashed_normal_field
 from konfai.data.sampling import _where
 from konfai.data.transform import LocalityKind, PatchLocality, RegionContext
@@ -198,6 +194,8 @@ class PlacedMask(DataAugmentation):
         self.mask_path = Path(mask)
         if not self.mask_path.is_file():
             raise AugmentationError(f"Mask file '{self.mask_path}' does not exist.")
+        import SimpleITK as sitk
+
         reader = sitk.ImageFileReader()
         reader.SetFileName(str(self.mask_path))
         reader.ReadImageInformation()
@@ -208,6 +206,8 @@ class PlacedMask(DataAugmentation):
 
     def _load_mask(self) -> torch.Tensor:
         if self._mask is None:
+            import SimpleITK as sitk
+
             self._mask = torch.from_numpy(sitk.GetArrayFromImage(sitk.ReadImage(str(self.mask_path))))
         return self._mask
 

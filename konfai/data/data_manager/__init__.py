@@ -58,6 +58,7 @@ __all__ = [
     "Group",
     "GroupMetric",
     "GroupOut",
+    "GroupPrediction",
     "GroupTransform",
     "GroupTransformMetric",
     "GroupTransformOut",

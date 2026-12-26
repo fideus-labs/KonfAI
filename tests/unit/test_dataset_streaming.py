@@ -287,7 +287,6 @@ def test_dataset_iter_streams_patch_reads_when_cache_disabled(streaming_dataset_
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 1)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -355,7 +354,6 @@ def test_dataset_iter_streams_base_patch_when_augmentations_are_disabled(streami
         data_augmentations_list=[augmentations],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 1)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -391,7 +389,6 @@ def test_dataset_iter_streams_patch_reads_with_global_normalize_stats(streaming_
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 1)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -427,7 +424,6 @@ def test_dataset_iter_streams_patch_reads_with_computed_standardize_stats(stream
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 3)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -475,9 +471,8 @@ def test_transform_mask_caches_mha_read_and_reads_file_only_once(
     assert read_count == 1, f"Expected mask to be read once, got {read_count} reads"
 
 
-def test_dataset_iter_keeps_cache_lookup_in_sync_with_load_and_unload() -> None:
+def test_dataset_iter_lists_the_cases_it_holds() -> None:
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [cast(DatasetManager, object())]},
         mapping=[],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -492,18 +487,15 @@ def test_dataset_iter_keeps_cache_lookup_in_sync_with_load_and_unload() -> None:
     dataset_iter.load_data = lambda *args, **kwargs: True  # type: ignore[method-assign]
     dataset_iter.unload_data = lambda *args, **kwargs: None  # type: ignore[method-assign]
 
-    assert dataset_iter._index_cache == []
-    assert dataset_iter._index_cache_lookup == set()
+    assert not dataset_iter._index_cache
 
     dataset_iter._load_data(0)
 
-    assert dataset_iter._index_cache == [0]
-    assert dataset_iter._index_cache_lookup == {0}
+    assert list(dataset_iter._index_cache) == [0]
 
     dataset_iter._unload_data(0)
 
-    assert dataset_iter._index_cache == []
-    assert dataset_iter._index_cache_lookup == set()
+    assert not dataset_iter._index_cache
 
 
 def test_dataset_get_names_caches_result_and_avoids_repeated_listdir(tmp_path: Path) -> None:

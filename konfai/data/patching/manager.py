@@ -989,7 +989,6 @@ class DatasetManager:
             loc = stage.patch_locality(Attribute(evolved))
             localities.append(loc)
             seed: tuple[tuple[str, str], ...] = ()
-            kept: frozenset[str] = loc.stat_keys
             label = f"stage {stage_index} '{_stage_name(stage)}'"
             if loc.kind in (LocalityKind.WHOLE_VOLUME, LocalityKind.SLAB):
                 # SLAB is a write-side contract: its side effect needs the slab's place in the
@@ -1047,27 +1046,22 @@ class DatasetManager:
                     # sweep writes as its header where the whole-volume route records it. Taken over the store's
                     # statistic too: the stages after it were measured by a pass that ran with this number.
                     seed = tuple(measured.items())
-                    kept = loc.recorded
-                    for stat_key, value in seed:
-                        if stat_key in kept:
-                            evolved[stat_key] = value
                 elif store_seeds and seed_statistics and self._statistics_seeded:
                     # The store's numbers, on the stage's own plan and nowhere else: the case attribute,
                     # the backup a whole-volume load starts from and a Save header carry what the stage
                     # records, which is the seed only where that route records it under the same name.
                     seed = self._store_seed(source_dataset, source_group, source_entry, loc)
-                    kept = loc.recorded
-                    for stat_key, value in seed:
-                        if stat_key in kept:
-                            evolved[stat_key] = value
                 elif store_seeds and seed_statistics:
                     self._statistics_deferred = True
+                for stat_key, value in seed:
+                    if stat_key in loc.recorded:
+                        evolved[stat_key] = value
             if loc.kind is LocalityKind.HALO and not self._affords_halo(a, loc.halo):
                 return refuse(
                     f"{label} declares a halo of {loc.halo} that is too wide for this grid to be worth"
                     " reading (over half the patch extent per axis)."
                 )
-            plan = self._plan_read_stage(stage, loc, shape, evolved, seed, kept)
+            plan = self._plan_read_stage(stage, loc, shape, evolved, seed)
             plans.append(plan)
             shape = list(plan.out_shape)
         expected = landing_shape if landing_shape is not None else self.shapes[a]
@@ -1099,16 +1093,15 @@ class DatasetManager:
         shape: list[int],
         evolved: Attribute,
         seed: tuple[tuple[str, str], ...] = (),
-        kept: frozenset[str] = frozenset(),
     ) -> "_ReadStagePlan":
         """One stage's slot in the composed plan: its shapes, its pull map, and the case state it
         leaves for the stages after it and for the header the sweep ships
         (``write_stream_cache_attribute``, stated by every stage, region or not)."""
         if not loc.kind.is_region:
-            plan = _ReadStagePlan(loc.kind, tuple(shape), tuple(shape), None, measured=seed, kept=kept)
+            plan = _ReadStagePlan(loc.kind, tuple(shape), tuple(shape), None, measured=seed, kept=loc.recorded)
         elif loc.kind is LocalityKind.HALO:
             halo = _HaloPull(_halo_radii(loc.halo, len(shape)), list(shape))
-            plan = _ReadStagePlan(loc.kind, tuple(shape), tuple(shape), halo, measured=seed, kept=kept)
+            plan = _ReadStagePlan(loc.kind, tuple(shape), tuple(shape), halo, measured=seed, kept=loc.recorded)
         else:
             # ORIENTATION / CROP / REGRID: the stage's own remap, on the state the stages before it left.
             pull = _RemapPull(stage.stream_region_source, list(shape), Attribute(evolved), self.name)
@@ -1120,7 +1113,7 @@ class DatasetManager:
             )
             out = self._stage_out_shape(stage, shape, Attribute(evolved))
             folds_ahead = run_pull is None or not getattr(stage, "measures_from_data", True)
-            plan = _ReadStagePlan(loc.kind, tuple(shape), tuple(out), pull, run_pull, folds_ahead, seed, kept)
+            plan = _ReadStagePlan(loc.kind, tuple(shape), tuple(out), pull, run_pull, folds_ahead, seed, loc.recorded)
         stage.write_stream_cache_attribute(evolved, list(shape), self.name)
         return plan
 
@@ -1969,25 +1962,19 @@ class DatasetManager:
                 # otherwise streamed on the host while its whole-volume twin ran on the GPU, and the
                 # two disagreed wherever a kernel's arithmetic differs by device (Softmax, a std).
                 tensor = self._on_chain_device(torch.from_numpy(data))
-            cache_attribute = Attribute(self.cache_attributes_bak[a])
-            cache_attribute.update(_as_stored(attributes))
-            # Says the Min/Max/Mean/Std here are the planner's DISK seeds, not a mid-chain stage's
-            # own bookkeeping (a Normalize pushes 'Min' for its inverse). Set before keys_before,
-            # so it never persists past this read.
-            cache_attribute["StatisticsSeeded"] = 1.0
             persist = a not in self._stream_attributes_persisted
             if persist:
                 self._refill_case_attribute(a)
-            keys_before = set(cache_attribute.keys()) if persist else set()
-            # Told where the patch sits, like every region: a per-pixel stage reading a companion
-            # volume (a mask) reads the part that lines up with it.
-            spatial = tuple(int(extent) for extent in stream_source.shape[1:])
-            region = tuple(plan.data_slices[len(plan.data_slices) - len(spatial) :])
-            context = RegionContext(region, region, spatial)
-            for stage, stage_plan in zip(stream_source.stages, stream_source.stage_plans, strict=True):
-                pushed = stage_plan.seed(cache_attribute)
-                tensor = stage.stream_region(self.name, tensor, context, cache_attribute)
-                stage_plan.unseed(cache_attribute, pushed)
+            # Every stage is handed the patch itself.
+            region = list(plan.data_slices[len(plan.data_slices) - len(stream_source.shape) + 1 :])
+            tensor, cache_attribute, keys_before = self._apply_streamed_region(
+                stream_source,
+                [region] * (len(stream_source.stages) + 1),
+                tensor,
+                attributes,
+                Attribute(self.cache_attributes_bak[a]),
+                None,
+            )
             # The read plan is applied AFTER the chain, as the whole-volume path transforms before
             # Patch.get_data cuts: padding first would feed f(pad) to the model on every border patch.
             tensor = self.patch.apply_read_plan(tensor, plan)
@@ -2292,7 +2279,9 @@ class DatasetManager:
         state holds those, so none is something the chain added.
         """
         cache_attribute.update(_as_stored(attributes))
-        cache_attribute["StatisticsSeeded"] = 1.0  # same contract as the pointwise route above
+        # Says the Min/Max/Mean/Std here are the planner's DISK seeds, not a mid-chain stage's own bookkeeping (a
+        # Normalize pushes 'Min' for its inverse). Set before keys_before, so it never persists past this read.
+        cache_attribute["StatisticsSeeded"] = 1.0
         keys_before = set(cache_attribute.keys())
         tensor = self._run_streamed_stages(
             stream_source.stages,

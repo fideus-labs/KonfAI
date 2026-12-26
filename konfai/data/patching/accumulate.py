@@ -68,9 +68,7 @@ class Accumulator:
                 self.patch_slices.append(tuple(slices))
         else:
             self.patch_slices = patch_slices
-        self.patch_size = patch_size
         self.patch_combine = patch_combine
-        self.batch = batch
         self._n = 2 if batch else 1
         self._count = len(patch_slices)
         self._filled = 0
@@ -173,8 +171,7 @@ class Accumulator:
         return slice(start, start + extent)
 
     def _kept_box(self, patch_slice: tuple[slice, ...]) -> tuple[slice, ...]:
-        """The sub-box a selection keeps of this patch: the run of ones in its window, per axis, read
-        from the host-side windows and cached per grid position."""
+        """The sub-box a selection keeps of this patch."""
         return tuple(self._kept_span(dim, s.start) for dim, s in enumerate(patch_slice))
 
     def _kept_span(self, dim: int, start: int) -> slice:
@@ -488,6 +485,15 @@ class StreamingAccumulator(Accumulator):
         self._flushed = z
 
 
+def _rows(slabs: list[tuple[int, torch.Tensor]], dim: int, rows: slice) -> list[torch.Tensor]:
+    """The part of each of ``slabs``, ``(first row, tensor)`` in order, that lies in ``rows`` of dimension ``dim``."""
+    return [
+        slab.narrow(dim, low - start, high - low)
+        for start, slab in slabs
+        if (low := max(start, rows.start)) < (high := min(start + slab.shape[dim], rows.stop))
+    ]
+
+
 class SlabRegionStream:
     """Slab in, slab out through one region stage, with bounded lookahead.
 
@@ -621,13 +627,7 @@ class SlabRegionStream:
         other axes sliced in place."""
         wanted = source[self._in_axis]
         dim = self._slabs[0][1].dim() - len(self._in_shape) + self._in_axis
-        lead = (slice(None),) * dim
-        pieces = []
-        for start, slab in self._slabs:
-            stop = start + slab.shape[dim]
-            lo, hi = max(start, wanted.start), min(stop, wanted.stop)
-            if lo < hi:
-                pieces.append(slab[(*lead, slice(lo - start, hi - start))])
+        pieces = _rows(self._slabs, dim, wanted)
         window = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=dim)
         if window.shape[dim] != wanted.stop - wanted.start:
             raise PatchError(
@@ -677,19 +677,10 @@ class SlabAligner:
         joint = min(self._frontiers.values())
         if joint <= self._consumed:
             return []
-        lead = (slice(None),) * self._dim
+        interval = slice(self._consumed, joint)
         rows: dict[int, torch.Tensor] = {}
         for key in sorted(self._pending):
-            pieces = [
-                slab[
-                    (
-                        *lead,
-                        slice(max(start, self._consumed) - start, min(start + slab.shape[self._dim], joint) - start),
-                    )
-                ]
-                for start, slab in self._pending[key]
-                if start < joint and start + slab.shape[self._dim] > self._consumed
-            ]
+            pieces = _rows(self._pending[key], self._dim, interval)
             if not pieces:
                 raise PatchError(
                     f"SlabAligner stream {key} holds no rows for [{self._consumed}, {joint}).",
@@ -699,6 +690,5 @@ class SlabAligner:
             self._pending[key] = [
                 (start, slab) for start, slab in self._pending[key] if start + slab.shape[self._dim] > joint
             ]
-        interval = slice(self._consumed, joint)
         self._consumed = joint
         return [(interval, rows)]

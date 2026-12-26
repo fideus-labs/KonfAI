@@ -770,16 +770,6 @@ def test_trim_kept_boxes_are_cached_per_axis_position_not_per_patch(placement, l
     assert [list(positions) for positions in accumulator._positions()] == starts
 
 
-def test_trim_keeps_the_patch_whole_when_there_is_nothing_to_trim():
-    """An overlap at least as wide as the patch leaves no central band; keep the patch instead.
-
-    Trimming both sides would give an empty window, and a patch that keeps nothing has no box to
-    write: the box derivation would fail on an empty ``nonzero()``.
-    """
-    for size, overlap in ((4, 4), (3, 4), (1, 2), (2, 3)):
-        assert torch.equal(Trim()._window_1d(size, overlap), torch.ones(size)), (size, overlap)
-
-
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.int16, torch.uint8, torch.uint16, torch.uint32])
 def test_border_patches_pad_with_the_patch_minimum_kept_on_the_device(dtype):
     """Under ``pad_value=None`` a border patch pads with its own minimum (a uint8 map with zero).

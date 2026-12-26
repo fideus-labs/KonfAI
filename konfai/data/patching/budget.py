@@ -106,14 +106,6 @@ class RegionGrowth:
         self.settle = max(1, int(self.settle))
         self.first = self.rows
 
-    def halve_below_first(self) -> int:
-        """Half the height, the first region's included: the answer to an OutOfMemoryError. The new
-        height is the floor and the cap from here on: doubled again, it would fail again."""
-        self.rows = max(1, self.rows // 2)
-        self.first = self.cap = self.rows
-        self._at_height = 0
-        return self.rows
-
     def halve_after_device_oom(self, device: "torch.device | None", who: str, failed_rows: int) -> bool:
         """Answer an OutOfMemoryError on a ``failed_rows``-row region: half the height, the device's
         cache released, the reader told. ``False`` when nothing is left to halve: the device raises no
@@ -121,9 +113,13 @@ class RegionGrowth:
         (a volume's last, short region can be, while the height still stands higher)."""
         if not device_signals_oom(device) or failed_rows <= 1:
             return False
-        rows = self.halve_below_first()
+        # The floor and the cap from here on, the first region's included: doubled again, it would fail again.
+        self.first = self.cap = self.rows = max(1, self.rows // 2)
+        self._at_height = 0
         torch.cuda.empty_cache()
-        print(f"{who}: out of memory on a {failed_rows}-row region; the rest are cut to {rows} row(s).", flush=True)
+        print(
+            f"{who}: out of memory on a {failed_rows}-row region; the rest are cut to {self.rows} row(s).", flush=True
+        )
         return True
 
     def after(self, held: int | None, rows: int | None = None) -> int:

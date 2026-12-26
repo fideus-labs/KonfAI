@@ -174,17 +174,14 @@ class DataAugmentation(NeedDevice, ABC):
     def set_datasets(self, datasets: list[Dataset]):
         self.datasets = datasets
 
-    def reset_state(self, index: int | None = None) -> None:
+    def reset_state(self, index: int) -> None:
         """Drop the cached sampling for *index* so the next ``state_init`` re-samples.
 
         Augmentation parameters are drawn once per case index and cached, so every patch of that
         case shares one transform within an epoch, and re-drawn at each epoch reset, which
-        ``DatasetManager.reset_augmentation`` calls this from. ``None`` clears every cached index.
+        ``DatasetManager.reset_augmentation`` calls this from.
         """
-        if index is None:
-            self.who_index.clear()
-        else:
-            self.who_index.pop(index, None)
+        self.who_index.pop(index, None)
 
     def state_init(
         self,

@@ -184,7 +184,6 @@ def _loader(
     ]
     mapping = [(case, 0, patch) for case, manager in enumerate(managers) for patch in range(manager.get_size(0))]
     return DatasetIter(
-        rank=0,
         data={"CT": managers},
         mapping=mapping,
         groups_src=groups,

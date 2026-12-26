@@ -36,7 +36,7 @@ def outer_product(vectors: Sequence[torch.Tensor]) -> torch.Tensor:
     return reduce(lambda acc, vector: acc.unsqueeze(-1) * vector, vectors)
 
 
-class PathCombine(ABC):
+class PathCombine:
     """Base class for overlap-aware weighting schemes applied during patch assembly."""
 
     #: A floor under the patch's whole weight, the product of its per-axis windows (``Gaussian``: 1e-3), applied on a
@@ -58,16 +58,16 @@ class PathCombine(ABC):
 
     @property
     def selects(self) -> bool:
-        """Whether the window picks ONE patch per pixel (values 0 or 1) rather than weighting several.
+        """Whether the combine picks ONE patch per pixel rather than weighting several.
 
         A selection is a partition of the volume: assembly writes each region instead of accumulating
         a weighted sum (``Accumulator._blend``).
         """
         return False
 
-    @abstractmethod
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         """Return the 1-D blend weight along one axis (length ``size``, ``overlap`` pixels tapered per side)."""
+        return torch.ones(size)
 
 
 def blend_axes(patch_size: list[int]) -> list[int]:
@@ -98,9 +98,6 @@ def blend_overlap(overlap: "int | float | str | list[int | float | str]", patch_
 class Mean(PathCombine):
     """Uniform weighting: overlapping patches are plain-averaged by the assembly normalization."""
 
-    def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
-        return torch.ones(size)
-
 
 class Cosinus(PathCombine):
     """Raised-cosine (sin**2) taper: a smooth partition of unity across the patch overlap."""
@@ -120,26 +117,17 @@ class Trim(PathCombine):
 
     The accumulator keeps each patch up to halfway between its center and each neighbor's
     (``Accumulator._kept_span``), so the kept bands tile the axis exactly however the patches sit: an
-    interior patch of an even grid keeps its central ``patch - overlap`` band (the window below), the
-    first and last patch of an axis open to the volume edge. The values are 0 or 1, so the patch is
-    selected rather than averaged: a discrete output (a label map, an argmax) survives reassembly.
+    interior patch of an even grid keeps its central ``patch - overlap`` band, the first and last patch of an
+    axis open to the volume edge. The patch is selected rather than averaged: a discrete output (a label map, an
+    argmax) survives reassembly.
     """
 
     @property
     def selects(self) -> bool:
         return True
 
-    def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
-        if overlap >= size:
-            # Nothing central left to keep: the patch stays whole and the axis falls back to last-write-wins.
-            return torch.ones(size)
-        window = torch.zeros(size)
-        # Split an odd overlap so consecutive kept bands abut: k*stride + hi == (k+1)*stride + lo.
-        window[overlap // 2 : size - (overlap - overlap // 2)] = 1.0
-        return window
 
-
-class Fold(PathCombine):
+class Fold(PathCombine, ABC):
     """A ``patch_combine`` that is no weighted sum: each pixel holds what :meth:`fold` returns, patch after patch.
 
     A patch enters as :meth:`enter` returns it, ``[S, ...]``. The accumulator holds as much for each pixel, zeros
@@ -170,9 +158,6 @@ class Fold(PathCombine):
     def leave(self, held: torch.Tensor) -> torch.Tensor:
         """What is written of ``held``."""
         return held
-
-    def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
-        return torch.ones(size)
 
 
 class MostConfident(Fold):

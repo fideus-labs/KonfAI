@@ -36,7 +36,6 @@ from konfai.data.augmentation.placed import CutOUT as CutOUT
 from konfai.data.augmentation.placed import Noise as Noise
 from konfai.data.augmentation.placed import PlacedDraw as PlacedDraw
 from konfai.data.augmentation.placed import PlacedMask as PlacedMask
-from konfai.data.augmentation.placed import sitk as sitk
 from konfai.data.augmentation.spatial import Elastix as Elastix
 from konfai.data.augmentation.spatial import EulerTransform as EulerTransform
 from konfai.data.augmentation.spatial import Flip as Flip
@@ -50,6 +49,7 @@ __all__ = [
     "Brightness",
     "ColorTransform",
     "Contrast",
+    "ContrastAroundMean",
     "CutOUT",
     "DataAugmentation",
     "DataAugmentationsList",
@@ -57,6 +57,9 @@ __all__ = [
     "EulerTransform",
     "Flip",
     "Foreign",
+    "Gamma",
+    "GaussianBlur",
+    "GaussianNoise",
     "LumaFlip",
     "Noise",
     "Permute",
@@ -66,5 +69,6 @@ __all__ = [
     "Rotate",
     "Saturation",
     "Scale",
+    "SimulateLowResolution",
     "Translate",
 ]

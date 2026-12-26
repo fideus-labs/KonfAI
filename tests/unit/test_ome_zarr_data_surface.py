@@ -670,7 +670,6 @@ def _patch_epoch_with_a_mask_companion(
     )
     mapping = [(0, 0, index) for index in range(manager.get_size(0))]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=mapping,
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},

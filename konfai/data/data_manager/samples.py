@@ -201,7 +201,6 @@ class DatasetIter(data.Dataset):
 
     def __init__(
         self,
-        rank: int,
         data: dict[str, list[DatasetManager]],
         mapping: list[tuple[int, int, int]],
         groups_src: Mapping[str, Group | GroupMetric | GroupOut],
@@ -215,7 +214,6 @@ class DatasetIter(data.Dataset):
         batch_size: int = 1,
         single_pass: bool = False,
     ) -> None:
-        self.rank = rank
         self.data = data
         #: A copy drawn again (``inline_augmentations``) may turn onto a grid of fewer patches than the draw this was
         #: counted on: a patch index is read modulo what the copy holds now.
@@ -235,9 +233,9 @@ class DatasetIter(data.Dataset):
         self.use_cache = use_cache
         self.nb_dataset = len(data[next(iter(data.keys()))])
         self.buffer_size = buffer_size
-        self._index_cache: list[int] = []
+        #: The cases loaded, in the order they were.
+        self._index_cache: dict[int, None] = {}
         self._statistics_warmed = False
-        self._index_cache_lookup: set[int] = set()
         self._whole_bytes: dict[int, float] = {}
         self._priced_reads: set[tuple[str, int, int]] = set()
         self.inline_augmentations = inline_augmentations
@@ -408,9 +406,8 @@ class DatasetIter(data.Dataset):
         loaded = False
         for group_src, group_dest, _chain in _chains(self.groups_src):
             loaded |= self.load_data(group_src, group_dest, index, augmentation_index)
-        if loaded and index not in self._index_cache_lookup:
-            self._index_cache.append(index)
-            self._index_cache_lookup.add(index)
+        if loaded:
+            self._index_cache.setdefault(index)
         return loaded
 
     def load_data(self, group_src: str, group_dest: str, index: int, augmentation_index: int | None = None) -> bool:
@@ -461,9 +458,7 @@ class DatasetIter(data.Dataset):
         return (self.buffer_size if self.single_pass else 1) * self._whole_bytes[index] <= budget
 
     def _unload_data(self, index: int) -> None:
-        if index in self._index_cache_lookup:
-            self._index_cache_lookup.remove(index)
-            self._index_cache.remove(index)
+        self._index_cache.pop(index, None)
         for _group_src, group_dest, _chain in _chains(self.groups_src):
             self.unload_data(group_dest, index)
 
@@ -606,9 +601,9 @@ class DatasetIter(data.Dataset):
             self._say_why_a_case_is_materialized(x, a)
         elif not (needs_full_load or self.single_pass or _said_what_streaming_reads) and self.read_order.first_epoch():
             self._say_what_streaming_reads(x, a)
-        if x not in self._index_cache_lookup and needs_full_load:
+        if x not in self._index_cache and needs_full_load:
             if len(self._index_cache) >= self.buffer_size and not self.use_cache:
-                self._unload_data(self._index_cache[0])
+                self._unload_data(next(iter(self._index_cache)))
             self._load_data(x, a)
 
         self._declare_case_reads(index)

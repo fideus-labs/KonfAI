@@ -204,11 +204,15 @@ def concretize_patch_size(
     def resolve(d: int, p: int) -> int:
         if p != 0:
             return min(int(p), int(shape[d]))
-        extent = int(shape[d])
-        m = free_axis_rounding(multiple, d, len(patch_size))
-        return ((extent + m - 1) // m) * m if m > 1 else extent
+        return free_axis_extent(int(shape[d]), multiple, d, len(patch_size))
 
     return [resolve(d, p) for d, p in enumerate(patch_size)]
+
+
+def free_axis_extent(extent: int, multiple: list[int] | None, axis: int, rank: int) -> int:
+    """The window of a free axis: ``extent`` rounded up to its :func:`free_axis_rounding`."""
+    m = free_axis_rounding(multiple, axis, rank)
+    return (extent + m - 1) // m * m
 
 
 def free_axis_rounding(multiple: list[int] | None, axis: int, rank: int) -> int:

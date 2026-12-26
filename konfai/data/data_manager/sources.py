@@ -62,7 +62,7 @@ from konfai.utils.budget import (
 )
 from konfai.utils.clock import startup_clock
 from konfai.utils.config import config, is_initializing
-from konfai.utils.dataset import Attribute, Dataset
+from konfai.utils.dataset import Dataset
 from konfai.utils.dataset.attribute import is_an_image, region_geometry
 from konfai.utils.errors import CaseReadError, DatasetManagerError, KonfAIWarning, TransformerError
 from konfai.utils.runtime import State
@@ -360,16 +360,8 @@ class DataSources(ABC):
                 stacklevel=2,
             )
 
-        # One selection over the cases every group holds, so a position is the same case for all of them. A subclass
-        # that picks from the headers answers for each group's, read from the first root that holds the case.
-        headers: list[dict[str, tuple[list[int], Attribute]]] = [{}]
-        if self.subset.requires_infos():
-            headers = []
-            for group, by_root in dataset_name.items():
-                root = {name: filename for filename in reversed(by_root) for name in by_root[filename]}
-                headers.append({name: self.datasets[root[name]].get_infos(group, name) for name in sorted(names)})
-        subset_names = set.intersection(*(self.subset(sorted(names), infos) for infos in headers))
-
+        # One selection over the cases every group holds, so a position is the same case for all of them.
+        subset_names = set(self.subset(sorted(names)))
         if not subset_names:
             raise self._subset_refusal(f"Dataset entries found: {', '.join(sorted(names))}")
         return dataset_name, subset_names
@@ -522,8 +514,6 @@ class Data(DataSources):
         # ``memory_budget`` may later override ``use_cache`` in ``get_data``; one builder for both. The
         # chains are not bound yet, so nothing is said of the workers here: ``prepare`` decides them.
         self._configure_data_loading(use_cache, bound=False)
-        self.data: list[list[dict[str, list[DatasetManager]]]] = []
-        self.mapping: list[list[list[tuple[int, int, int]]]] = []
         self._validation_managers: dict[str, list[DatasetManager]] = {}
         self._prepared_mapping: list[tuple[int, int, int]] = []
         self._prepared_validation_mapping: list[tuple[int, int, int]] = []
@@ -730,7 +720,7 @@ class Data(DataSources):
 
     @staticmethod
     def _get_nb_augmentation(data_augmentations_list: list[DataAugmentationsList]) -> int:
-        return max(int(np.sum([data_augmentation.nb for data_augmentation in data_augmentations_list]) + 1), 1)
+        return 1 + sum(data_augmentations.nb for data_augmentations in data_augmentations_list)
 
     def leave_out(self, training: Collection[str], validation: Collection[str]) -> None:
         """Drop the named cases of each partition from its mapping before :meth:`get_data` shards it:
@@ -758,10 +748,8 @@ class Data(DataSources):
         return datasets
 
     def _prepare_datasets(self) -> None:
-        """Bind the patch and the augmentations, then split the selected cases and build both
+        """Bind the augmentations, then split the selected cases and build both
         partitions: a manager copies the patch and counts the draws at construction."""
-        if self.patch is not None:
-            self.patch.init()
         for key, data_augmentations in self.data_augmentations_list.items():
             data_augmentations.prepare(key)
         names, dataset_name = self._select_cases()
@@ -1072,9 +1060,6 @@ class Data(DataSources):
 
     @staticmethod
     def _split(mapping: list[tuple[int, int, int]], world_size: int) -> list[list[tuple[int, int, int]]]:
-        if len(mapping) == 0:
-            return [[] for _ in range(world_size)]
-
         mappings: list[list[tuple[int, int, int]]] = []
         # One-pass workflows shard by CASE; the TRAIN branch below pads duplicates, which
         # would hand the same case to two ranks, two concurrent writers of one per-case output.
@@ -1131,36 +1116,24 @@ class Data(DataSources):
             raise DatasetManagerError("Dataset configuration was not prepared before runtime data loading.")
 
         self._resolve_cache_regime(world_size)
-        self.data = []
-        self.mapping = []
-        train_mappings = Data._split(self._prepared_mapping, world_size)
-        validate_shards = Data._split_validation(self._get_validation_mapping(), world_size, self.batch_size)
+        partitions = [(self._managers, [(shard, 0) for shard in Data._split(self._prepared_mapping, world_size)])]
         # Every rank walks the validation split, an empty shard included: its gather is collective. A
         # split whose every case was set aside at selection, or left out, is walked too, so it is reported.
-        has_validation = bool(self._validation_names) or bool(self.unreadable[1])
-        for i, (train_mapping, (validate_mapping, _)) in enumerate(zip(train_mappings, validate_shards, strict=False)):
-            self.data.append([])
-            self.mapping.append([])
-            train_indices, train_remapped_mapping = self._remap_dataset_indices(train_mapping)
-            self.data[i].append({k: [v[it] for it in train_indices] for k, v in self._managers.items()})
-            self.mapping[i].append(train_remapped_mapping)
-            if has_validation:
-                validation_indices, validation_remapped_mapping = self._remap_dataset_indices(validate_mapping)
-                self.data[i].append(
-                    {k: [v[it] for it in validation_indices] for k, v in self._validation_managers.items()}
-                )
-                self.mapping[i].append(validation_remapped_mapping)
+        if self._validation_names or self.unreadable[1]:
+            shards = Data._split_validation(self._get_validation_mapping(), world_size, self.batch_size)
+            partitions.append((self._validation_managers, shards))
 
         data_loaders: list[list[DataLoader]] = []
-        for i, (datas, mappings) in enumerate(zip(self.data, self.mapping, strict=False)):
+        for i in range(world_size):
             data_loaders.append([])
-            for loader_index, (dataset_items, mapping) in enumerate(zip(datas, mappings, strict=False)):
+            for loader_index, (managers, shards) in enumerate(partitions):
+                shard, padding = shards[i]
+                indices, mapping = self._remap_dataset_indices(shard)
                 # Windowing is a training-order knob, so it reaches the shuffled training loader only
                 # (loader_index == 0). Validation is scored over the whole subset whatever the order.
                 window = self.subset.shuffle_window if loader_index == 0 else None
                 dataset_iter = self.datasetIter(
-                    rank=i,
-                    data=dataset_items,
+                    data={group: [items[index] for index in indices] for group, items in managers.items()},
                     mapping=mapping,
                     data_augmentations_list=self._get_data_augmentations(
                         loader_index == 0 or self.validation_augmentations
@@ -1176,7 +1149,7 @@ class Data(DataSources):
                     self.batch_size,
                     self.resolved_num_workers,
                     dataset_iter.read_order,
-                    padding=validate_shards[i][1] if loader_index else 0,
+                    padding=padding,
                 )
                 # A loader draws its workers' base seed at each fresh iterator: once for a persistent
                 # pool, once per epoch otherwise.

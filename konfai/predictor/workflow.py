@@ -158,7 +158,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self._declared_levels: dict[str, int] = {}
         #: Cases whose every configured output already existed when the run started: frozen at
         #: ``setup`` on the launcher, so every rank (restarts included) shards the same work list.
-        self._done_case_indices: set[int] = set()
+        self._done_cases: set[str] = set()
         #: One flag per case, set by the rank that predicted it, while the launcher waits for the ranks.
         self._predicted_flags: SynchronizedArray[int] | None = None
         module, name = get_module(combine, "konfai.data.reduction")
@@ -296,14 +296,14 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         # already on disk is skipped, and --overwrite recomputes everything. The set is frozen here, on
         # the launcher, so every rank (and every OOM-restart re-plan) shards the same work list.
         if os.environ.get("KONFAI_OVERWRITE") != "True" and self.outputs_dataset:
-            self._done_case_indices = {
-                index
-                for index, name in enumerate(self.dataset.case_names)
+            self._done_cases = {
+                name
+                for name in self.dataset.case_names
                 if all(output.is_dataset_exist(output.group, name) for output in self.outputs_dataset.values())
             }
-            if self._done_case_indices:
+            if self._done_cases:
                 print(
-                    f"[KonfAI] prediction: {len(self._done_case_indices)}/{len(self.dataset.case_names)}"
+                    f"[KonfAI] prediction: {len(self._done_cases)}/{len(self.dataset.case_names)}"
                     " case(s) already written -> skipped (--overwrite recomputes)."
                 )
 
@@ -311,7 +311,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         # over it, and the new cases are not computed with it.
         archived, weights = self.predict_path / "Prediction.yml", self.predict_path / "Weights.json"
         identity = [weights_identity(source) for source in checkpoint_sources(self.path_to_models)]
-        if self._done_case_indices:
+        if self._done_cases:
             if archived.exists() and weights.exists():
                 recipe = config_file()
                 changes = list(_recipe_changes(_record_tree(archived, recipe)[0], _record_tree(recipe, recipe)[0]))
@@ -322,7 +322,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 changes = [f"the run that wrote them left no {missing} to compare with"]
             if changes:
                 raise PredictorError(
-                    f"{len(self._done_case_indices)} case(s) in '{self.predict_path}' were written by another "
+                    f"{len(self._done_cases)} case(s) in '{self.predict_path}' were written by another "
                     "Prediction.yml, model or checkpoints, which this run would no longer describe.",
                     f"What differs: {'; '.join(changes[:5])}{f'; and {len(changes) - 5} more' * (len(changes) > 5)}.",
                     "Run with --overwrite to recompute them with this one, or give this run another train_name.",
@@ -351,7 +351,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 self.model_composite.load(self._load())
             self._composite_sources = sources
 
-        self._drop_done_cases()
+        self.dataset.leave_out(self._done_cases, ())
         self.dataloader, _, _ = self.dataset.get_data(world_size // self.size)
 
     def _bind_model(self) -> None:
@@ -374,18 +374,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 if (store := self.dataset.datasets.get(filename)) is not None:
                     store.level = level
         self.dataset.renew()
-
-    def _drop_done_cases(self) -> None:
-        """Drop the already-written cases' entries from the prepared patch mapping.
-
-        Applied to the mapping rather than the case list so the surviving cases keep their indices, and
-        re-applied after every ``replan_patch``, which rebuilds the mapping from scratch.
-        """
-        if not self._done_case_indices:
-            return
-        self.dataset._prepared_mapping = [
-            entry for entry in self.dataset._prepared_mapping if entry[0] not in self._done_case_indices
-        ]
 
     def set_models(self, path_to_models: list[Path | str]) -> None:
         self.path_to_models = path_to_models
@@ -534,8 +522,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             self._predicted_flags = None
         run = [
             (name, flag)
-            for x, (name, flag) in enumerate(zip(self.dataset.case_names, flags, strict=True))
-            if x not in self._done_case_indices
+            for name, flag in zip(self.dataset.case_names, flags, strict=True)
+            if name not in self._done_cases
         ] + [(name, 0) for name in self.dataset.unreadable[0]]
         set_aside = [name for name, flag in run if not flag]
         if set_aside:
@@ -567,7 +555,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
     def _rank_dataloader(self, world_size: int, global_rank: int) -> DataLoader:
         """This rank's loader over the re-planned grids, the already-written cases dropped again
         (a re-plan rebuilds the mapping from scratch)."""
-        self._drop_done_cases()
+        self.dataset.leave_out(self._done_cases, ())
         return self.dataset.get_data(world_size)[0][global_rank][0]
 
     def _presize_patch(self, gpu: int | None) -> bool:

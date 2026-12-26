@@ -215,6 +215,11 @@ Model:
 names it in `takes` (`takes=frozenset({"Min", "Max"})`) and leaves in `stat_keys` what it measures itself. `Normalize`
 and `Standardize` were the only stages of KonfAI that set it.
 
+#### A `Subset` of your own selects on the case names alone
+
+`Subset.__call__` takes `names` and no longer `infos`, each case's shape and header, which no `subset` of a config read:
+an override drops the argument.
+
 ### 🔀 Behavior changes
 
 - a position or a slice of `subset` counts on the cases every group holds, as one of `validation` does. It counted on

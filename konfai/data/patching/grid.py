@@ -35,7 +35,7 @@ from konfai.utils.utils import (
     Placement,
     best_sweep_axis,
     concretize_patch_size,
-    free_axis_rounding,
+    free_axis_extent,
     get_module,
     get_patch_slices_from_shape,
     module_attribute,
@@ -140,10 +140,6 @@ class Patch(ABC):
         """The axis this grid is ordered by, and so the one reassembly must slide along."""
         return self._grid(a).sweep_axis
 
-    @abstractmethod
-    def init(self, key: str):
-        pass
-
     def get_patch_slices(self, a: int = 0) -> list[tuple[slice, ...]]:
         return self._grid(a).slices
 
@@ -197,8 +193,7 @@ class Patch(ABC):
                     target = declared
                 else:
                     # A FREE axis pads up to THIS case's extent rounded to the model's downsampling multiple.
-                    m = free_axis_rounding(self.free_axis_multiple, axis, nspatial)
-                    target = ((extent + m - 1) // m) * m if m > 1 else extent
+                    target = free_axis_extent(extent, self.free_axis_multiple, axis, nspatial)
                 p = 0 if _slice.start + target <= extent else target - (extent - _slice.start)
                 # Placed ``end`` or ``spread``, the volume sits in the middle of its patch: half the padding before
                 # it (the floor). Placed on the stride, all of it comes after.
@@ -331,9 +326,6 @@ class DatasetPatch(Patch):
         from konfai.utils.vram import max_voxels
 
         return max_voxels(self.vram_bytes_per_voxel, self.ram_bytes_per_voxel, gpu)
-
-    def init(self, key: str = ""):
-        pass
 
 
 @config()

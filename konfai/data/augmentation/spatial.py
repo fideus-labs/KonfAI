@@ -381,7 +381,7 @@ class Rotate(EulerTransform):
             if remap is not None:
                 _carry_spacing(attribute, remap)
         # A quarter turn transposes the extents it swaps; a sampled draw keeps its grid.
-        return [Rotate._draw_shape(remap, shape) for remap, shape in zip(self._remaps[index], shapes, strict=True)]
+        return [self._stream_shape(index, slot, shape) for slot, shape in enumerate(shapes)]
 
     @staticmethod
     def _world_half_extents(shape: list[int], attribute: Attribute) -> torch.Tensor:
@@ -420,14 +420,6 @@ class Rotate(EulerTransform):
         """The exact index remap this draw is, or ``None`` if it must be sampled: ``matrix`` is a
         signed permutation exactly for a quarter turn."""
         return signed_permutation(matrix[0, :-1, :-1], SIGNED_PERMUTATION_ATOL_FLOAT32)
-
-    @classmethod
-    def _draw_shape(cls, remap: AxisRemap | None, shape: list[int]) -> list[int]:
-        """The spatial extents a draw lands on: a quarter turn carries each extent with the axis it
-        reads, a sampled draw spans the extent it is given."""
-        if remap is None:
-            return list(shape)
-        return remap_shape(shape, remap)
 
     def _reorient(self, index: int, a: int, matrix: torch.Tensor, tensor: torch.Tensor) -> torch.Tensor:
         # A sampled draw stays sampled: its conjugated matrix is no quarter turn, even where rounding says so.
@@ -649,13 +641,6 @@ class Elastix(DataAugmentation):
         self.max_displacement = max_displacement
         #: Per case index, per selected copy: the drawn lattice and the case grid it warps.
         self.draws: dict[int, list[tuple[DisplacementStage, Grid]]] = {}
-
-    def reset_state(self, index: int | None = None) -> None:
-        super().reset_state(index)
-        if index is None:
-            self.draws.clear()
-        else:
-            self.draws.pop(index, None)
 
     def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
         self.draws[index] = []

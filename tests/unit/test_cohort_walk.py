@@ -99,16 +99,6 @@ def test_a_names_file_spelled_like_a_slice_is_the_file(tmp_path: Path, monkeypat
     assert Subset("0:4").required_names() == {"CASE_001"}
 
 
-def test_a_subset_selecting_on_geometry_still_gets_the_cohort() -> None:
-    """``requires_infos`` marks a subclass that picks from the headers: it is handed every case."""
-
-    class _Biggest(Subset):
-        def __call__(self, names, infos):
-            return {max(names)}
-
-    assert _Biggest("CASE_003").required_names() is None
-
-
 # ---------------------------------------------------------------- what the root is then asked
 
 

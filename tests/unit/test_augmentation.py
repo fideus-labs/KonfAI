@@ -788,8 +788,7 @@ def test_cutout_refuses_a_size_outside_the_unit_interval() -> None:
 
 
 def test_elastix_resident_state_is_the_control_lattice_not_the_volume() -> None:
-    """A draw's only state is its control-point lattice: O(control points), never O(volume), and
-    reset_state drops the copies' lattices with the draw they belonged to."""
+    """A draw's only state is its control-point lattice: O(control points), never O(volume)."""
     draw = Elastix(grid_spacing=8, max_displacement=4)
     shapes = [[48, 48, 48] for _ in range(3)]
     draw._state_init(0, shapes, [Attribute() for _ in shapes])
@@ -798,11 +797,6 @@ def test_elastix_resident_state_is_the_control_lattice_not_the_volume() -> None:
     # components. The volume itself is 48**3 voxels: the lattice must not scale with it.
     assert kept == 3 * (6 + 3) ** 3 * 3 * 8
     assert kept < 48**3
-    draw.reset_state(0)
-    assert 0 not in draw.draws
-    draw._state_init(1, shapes[:1], [Attribute()])
-    draw.reset_state()
-    assert not draw.draws
 
 
 def test_elastix_displacement_matches_simpleitk_to_double_rounding() -> None:

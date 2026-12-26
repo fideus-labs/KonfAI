@@ -392,7 +392,7 @@ def test_subset_and_validation_accept_the_same_selector_spellings(tmp_path: Path
 
     selector = [resolve(s) for s in selector] if isinstance(selector, list) else resolve(selector)
 
-    kept_by_subset = Subset(selector)(list(names), {})
+    kept_by_subset = Subset(selector)(list(names))
     dataset = DataTrain(augmentations=None, validation=selector)
     train_names, validation_names = dataset._split_train_validation_names(list(names))
 
@@ -403,8 +403,8 @@ def test_subset_and_validation_accept_the_same_selector_spellings(tmp_path: Path
 def test_a_negative_slice_end_counts_from_the_end_python_style() -> None:
     # '0:-2' is every case but the last two, not an empty range.
     names = [f"CASE_{index:03d}" for index in range(5)]
-    assert Subset("0:-2")(names, {}) == {"CASE_000", "CASE_001", "CASE_002"}
-    assert Subset("-2:5")(names, {}) == {"CASE_003", "CASE_004"}
+    assert Subset("0:-2")(names) == {"CASE_000", "CASE_001", "CASE_002"}
+    assert Subset("-2:5")(names) == {"CASE_003", "CASE_004"}
 
 
 def _split_by_list(tmp_path: Path, names: list[str], content: str, encoding: str) -> tuple[list[str], list[str]]:
@@ -630,7 +630,6 @@ def test_a_statistic_only_a_pass_can_give_is_measured_once_for_the_run(streaming
     )
     mapping = [(0, copy, patch) for copy in (0, 1) for patch in range(manager.patch.get_size(1))]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=mapping,
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -673,7 +672,6 @@ def test_a_streamed_case_is_scanned_once_for_the_run_not_once_per_worker(streami
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -709,7 +707,6 @@ def test_streaming_tensorcast_persists_source_dtype_for_inverse(streaming_datase
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 1)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -822,7 +819,6 @@ def test_inline_augmentations_are_loaded_on_demand() -> None:
 
     manager = _make_manager(dataset, augmentations)
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": [manager]},
         mapping=[(0, 0, 0), (0, 1, 0), (0, 2, 0)],
         groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -862,7 +858,6 @@ def test_dataset_iter_can_skip_augmentation_loading_when_validation_disables_the
 
     manager = _make_manager(dataset, augmentations)
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": [manager]},
         mapping=[(0, 0, 0)],
         groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -939,7 +934,6 @@ def test_reset_augmentation_shares_one_draw_across_destination_groups() -> None:
         data_augmentations_list=[augmentations],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"destA": [manager_a], "destB": [manager_b]},
         mapping=[(0, 0, 0), (0, 1, 0)],
         groups_src={
@@ -1004,7 +998,6 @@ def test_every_patch_of_a_copy_drawn_again_onto_fewer_patches_is_read(use_cache:
     )
     count = manager.get_size(1)
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": [manager]},
         mapping=[(0, 1, patch) for patch in range(count)],
         groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -1373,7 +1366,6 @@ def test_the_windows_declared_are_the_windows_the_patch_route_then_reads(
     )
     mapping = [(0, 0, index) for index in range(manager.get_size(0))]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=mapping,
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -1426,7 +1418,6 @@ def _reload_count(order: list[int], mapping: list[tuple[int, int, int]], n_cases
         for i in range(n_cases)
     ]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": managers},
         mapping=mapping,
         groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -1973,7 +1964,6 @@ def test_dataset_iter_marks_items_from_its_single_pass_flag() -> None:
             data_augmentations_list=[],
         )
         return DatasetIter(
-            rank=0,
             data={"dest": [manager]},
             mapping=[(0, 0, 0)],
             groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -2017,7 +2007,6 @@ def test_a_training_loader_says_what_streaming_reads_of_the_first_case_it_is_hig
     ]
     mapping = [(case, 0, patch) for case, manager in enumerate(managers) for patch in range(manager.patch.get_size(0))]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": managers},
         mapping=[mapping[0], *mapping],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -2068,7 +2057,6 @@ def test_a_stage_refusal_on_a_loaded_case_arrives_as_its_own_error(use_cache: bo
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": [manager]},
         mapping=[(0, 0, 0)],
         groups_src={"src": Group(groups_dest={"dest": chain})},
@@ -2096,7 +2084,7 @@ def test_a_stage_refusal_on_a_loaded_case_arrives_as_its_own_error(use_cache: bo
 def test_prediction_subset_none_selects_full_dataset() -> None:
     subset = PredictionSubset(None)
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002"])
 
     assert selected == {"CASE_000", "CASE_001", "CASE_002"}
 
@@ -2104,7 +2092,7 @@ def test_prediction_subset_none_selects_full_dataset() -> None:
 def test_prediction_subset_accepts_explicit_index_lists() -> None:
     subset = PredictionSubset([0, 2])
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002"])
 
     assert selected == {"CASE_000", "CASE_002"}
 
@@ -2116,7 +2104,7 @@ def test_prediction_subset_accepts_lists_of_case_files(tmp_path: Path) -> None:
     file_b.write_text("CASE_001\n", encoding="utf-8")
     subset = PredictionSubset([str(file_a), str(file_b)])
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"])
 
     assert selected == {"CASE_000", "CASE_001", "CASE_002"}
 
@@ -2128,7 +2116,7 @@ def test_prediction_subset_keeps_tilde_file_exclusion_with_file_lists(tmp_path: 
     exclude_file.write_text("CASE_001\n", encoding="utf-8")
     subset = PredictionSubset([str(include_file), f"~{exclude_file}"])
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"])
 
     assert selected == {"CASE_000", "CASE_002"}
 
@@ -2147,7 +2135,7 @@ def test_prediction_subset_accepts_windows_style_case_list_paths(monkeypatch: py
         staticmethod(lambda filename: ["CASE_000", "CASE_002"] if filename == windows_file else []),
     )
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"])
 
     assert selected == {"CASE_000", "CASE_002"}
 
@@ -2226,32 +2214,6 @@ def test_builtin_subset_does_not_read_infos_during_common_name_resolution() -> N
     assert dataset_name["CT"]["fake"] == ["CASE_000", "CASE_001"]
     assert subset_names == {"CASE_000", "CASE_001"}
     assert cast(InfoCountingDataset, dataset.datasets["fake"]).info_calls == 0
-
-
-def test_custom_subset_can_still_request_infos_during_common_name_resolution() -> None:
-    class InfoAwareSubset(PredictionSubset):
-        def __init__(self) -> None:
-            super().__init__(None)
-            self.last_infos: dict[str, tuple[list[int], Attribute]] | None = None
-
-        def __call__(self, names: list[str], infos: dict[str, tuple[list[int], Attribute]]) -> set[str]:
-            self.last_infos = infos
-            return set(names)
-
-    subset = InfoAwareSubset()
-    dataset = DataPrediction(
-        augmentations=None,
-        subset=subset,
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
-    )
-    dataset.datasets = {"fake": cast(Dataset, InfoCountingDataset())}
-
-    _dataset_name, subset_names = dataset._resolve_common_names({"CT": [("fake", True)]}, None)
-
-    assert subset_names == {"CASE_000", "CASE_001"}
-    assert subset.last_infos is not None
-    assert set(subset.last_infos) == {"CASE_000", "CASE_001"}
-    assert cast(InfoCountingDataset, dataset.datasets["fake"]).info_calls == 2
 
 
 # --------------------------------------------------------------------------------------
