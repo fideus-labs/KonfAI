@@ -859,6 +859,10 @@ system stopped the inspection, without a report
   name: the page says that only volumes open from the dataset.
 - **studio**: the axis of a training curve counts points of the log and says so: it called them iterations.
 - **studio**: closing Compare frees the second volume.
+- **scout**: `--case` given with `--task`, `--name`, `--input`, `--labels` or `--evaluation` is refused: they were
+ignored
+- **scout**: a `firm` threshold set for one task keeps those of the others: they fell to 0.5
+- **scout**: `render` and `export` refuse a JSON that is not a report of Scout: they wrote an empty one
 
 ### ⚡ Performance
 

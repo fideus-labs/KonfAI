@@ -62,7 +62,9 @@ def test_inspect_render_export(fixtures, tmp_path, capsys, monkeypatch):
     capsys.readouterr()
     assert main(["render", str(tmp_path / "nope")]) == 2
     assert main(["export", str(out), "--level", "counts", "--out", str(tmp_path / "no" / "c.json")]) == 2
-    assert capsys.readouterr().err.count("konfai-scout: ") == 2
+    (tmp_path / "other.json").write_text("{}")
+    assert main(["render", str(tmp_path / "other.json")]) == 2
+    assert capsys.readouterr().err.count("konfai-scout: ") == 3
 
 
 def test_refusals_before_any_request(fixtures, tmp_path, capsys, monkeypatch):
@@ -80,6 +82,8 @@ def test_refusals_before_any_request(fixtures, tmp_path, capsys, monkeypatch):
         ["inspect", "--case", str(tmp_path / "case.json"), "--out", str(tmp_path / "r"), "--provider", "anthropic"]
     )
     assert code == 2 and "allow-cloud-images" in capsys.readouterr().err
+    code = main(["inspect", "--case", str(tmp_path / "case.json"), "--labels", "1=liver", "--out", str(tmp_path / "r")])
+    assert code == 2 and "--case holds" in capsys.readouterr().err
     assert not (tmp_path / "r" / "report.json").exists()
 
 
@@ -97,6 +101,7 @@ def test_a_depth_sets_the_defaults_and_an_explicit_flag_wins():
     assert (deep.effort, deep.budget.max_tool_calls, deep.second_reading) == ("medium", 40, True)
     assert config().budget.max_tool_calls == 25 and config().effort == "high"
     assert ScoutConfig.from_dict(quick.to_dict()).budget.max_tool_calls == 20  # a saved config reads back as it was
+    assert ScoutConfig(firm={"registration": 0.5}).firm == {"segmentation": 0.8, "registration": 0.5, "synthesis": 0.65}
     with pytest.raises(ValueError, match="unknown setting 'coverage_slice'; a Scout config holds: provider, model"):
         ScoutConfig.from_dict({"coverage_slice": 5})
 

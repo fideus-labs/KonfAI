@@ -97,6 +97,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def _case_from_args(args: argparse.Namespace) -> InspectionCase:
     if args.case:
+        if args.task or args.name or args.input or args.labels or args.evaluation:
+            raise CaseError("--case holds the task, name, inputs, labels and evaluation: change them in the file")
         case = InspectionCase.load(args.case)
         if args.notes:
             case.notes = args.notes

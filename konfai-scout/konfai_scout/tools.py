@@ -339,7 +339,7 @@ class Toolbox:
         there the severity sorts, and an error is firm from moderate."""
         if self.case.task == "segmentation" and self.case.truth_available:
             return severity != "minor" and confidence >= 0.5
-        return confidence >= self.config.firm.get(self.case.task, 0.5)
+        return confidence >= self.config.firm[self.case.task]
 
     def _tool_note(
         self,

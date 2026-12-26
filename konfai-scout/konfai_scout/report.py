@@ -176,29 +176,13 @@ class Report:
 
     @staticmethod
     def from_dict(data: dict[str, Any]) -> Report:
-        return Report(
-            schema_version=str(data.get("schema_version", "")),
-            scout_version=str(data.get("scout_version", "")),
-            versions=dict(data.get("versions") or {}),
-            created_at=str(data.get("created_at", "")),
-            duration_s=float(data.get("duration_s", 0.0)),
-            case=dict(data.get("case") or {}),
-            config=dict(data.get("config") or {}),
-            provider=dict(data.get("provider") or {}),
-            prompts=dict(data.get("prompts") or {}),
-            prior_evaluation=dict(data.get("prior_evaluation") or {}),
-            tool_calls=[ToolCall(**c) for c in data.get("tool_calls") or []],
-            views=[View(**v) for v in data.get("views") or []],
-            measurements=[Measurement(**m) for m in data.get("measurements") or []],
-            observations=[Observation(**o) for o in data.get("observations") or []],
-            conclusion=Conclusion(**data["conclusion"]) if data.get("conclusion") else None,
-            usage=Usage(**(data.get("usage") or {})),
-            budget=dict(data.get("budget") or {}),
-            error=data.get("error"),
-            transcript_path=data.get("transcript_path"),
-            second_reading=data.get("second_reading"),
-            leads=list(data.get("leads") or []),
-        )
+        try:
+            lists = {"tool_calls": ToolCall, "views": View, "measurements": Measurement, "observations": Observation}
+            made: dict[str, Any] = {key: [kind(**item) for item in data[key]] for key, kind in lists.items()}
+            made["conclusion"] = Conclusion(**data["conclusion"]) if data["conclusion"] else None
+            return Report(**{**data, **made, "usage": Usage(**data["usage"])})
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"this is not a report of Scout: {error}") from error
 
     def save(self, out: Path) -> Path:
         out = Path(out)

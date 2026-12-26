@@ -119,6 +119,7 @@ class ScoutConfig:
                 raise ValueError("Scout's own model (provider scout) was measured at the standard depth only")
             self.max_output_tokens, self.budget.max_context_tokens = 4096, 26000
         standard = ScoutConfig.__dataclass_fields__
+        self.firm = standard["firm"].default_factory() | self.firm  # type: ignore[misc]
         for key, value in DEPTHS[self.depth].items():
             if key == "budget":
                 for limit, amount in value.items():  # type: ignore[attr-defined]
