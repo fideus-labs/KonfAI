@@ -34,8 +34,7 @@ import torch
 import torch.nn.functional as F
 import torch.utils.checkpoint
 
-from konfai.data.patching import Accumulator, Cosinus, ModelPatch, blend_axes, blend_overlap
-from konfai.data.patching.sweep import _sweep_targets
+from konfai.data.patching import ModelPatch
 from konfai.data.sampling import lerp
 from konfai.metric.measure.adversarial import Gram
 from konfai.metric.measure.base import CriterionWithAttribute, _require_optional
@@ -43,15 +42,8 @@ from konfai.utils.config import apply_config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import MeasureError
 from konfai.utils.hub import MODELS_REPO, split_model_ref
-from konfai.utils.hub import MODELS_REVISION as MODELS_REVISION
 from konfai.utils.utils import get_module, module_attribute, published_checkpoint
 from konfai.utils.vram import halve_on_oom
-
-
-def _hf_hub_download(criterion: str):
-    """The ``hf_hub_download`` callable, imported at the call site: huggingface_hub is only needed
-    by the IMPACT criteria, never by the rest of the metric package."""
-    return _require_optional("huggingface_hub", criterion=criterion, extra="all").hf_hub_download
 
 
 @contextlib.contextmanager
@@ -156,7 +148,7 @@ def fetch_model(ref: str) -> Path:
             raise MeasureError(f"The local model ref '{ref}' does not exist (resolved to '{local}').")
         return local
     repo, revision, filename = split_model_ref(ref)
-    download = _hf_hub_download("IMPACT")
+    download = _require_optional("huggingface_hub", criterion="IMPACT", extra="all").hf_hub_download
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
     try:
@@ -373,12 +365,10 @@ def _patch_feature_loss(
             continue
         if project is not None:
             output_feature, target_feature = project(output_feature, target_feature)
-        if isinstance(loss_function, Distance):  # the mask weighs the pixels of each layer
-            layer_loss = weight * loss_function(output_feature.float(), target_feature.float(), mask_patch)
-            if not layer_loss.isnan():
-                loss = loss + layer_loss
-            continue
-        if mask_patch is not None:
+        weighed: tuple[torch.Tensor | None, ...] = ()
+        if isinstance(loss_function, Distance):
+            weighed = (mask_patch,)  # the mask weighs the pixels of each layer
+        elif mask_patch is not None:
             selection = _feature_mask(mask_patch, output_feature)
             if not torch.any(selection):
                 continue
@@ -386,7 +376,7 @@ def _patch_feature_loss(
             # over the channel axis (cosine, Dice, per-channel NCC) still finds it.
             output_feature = output_feature.flatten(2)[..., selection]
             target_feature = target_feature.flatten(2)[..., selection]
-        layer_loss = weight * loss_function(output_feature.float(), target_feature.float())
+        layer_loss = weight * loss_function(output_feature.float(), target_feature.float(), *weighed)
         if not layer_loss.isnan():
             loss = loss + layer_loss
     return loss
@@ -485,16 +475,6 @@ def swept_order(seed: int) -> list[int]:
 PCA_SLICES = 32
 
 
-def _pca_transform(feature: torch.Tensor, basis: torch.Tensor) -> torch.Tensor:
-    """Project a feature map ``[B, C, spatial...]`` onto a PCA basis ``[C, K]`` -> ``[B, K, spatial...]``, centering the
-    input by its own per-channel mean first (itk-impact ``pca_transform``)."""
-    shape = feature.shape
-    flat = feature.reshape(shape[0], shape[1], -1)
-    flat = flat - flat.mean(dim=2, keepdim=True)
-    projected = torch.einsum("bcn,ck->bkn", flat, basis)
-    return projected.reshape(shape[0], basis.shape[1], *shape[2:])
-
-
 def pca_project(
     output_feature: torch.Tensor, target_feature: torch.Tensor, components: int, dimension: int = 3
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -504,35 +484,27 @@ def pca_project(
     the first spatial axis of the target, and each image is centered by its own mean over as many slices of its own."""
     channels = target_feature.shape[1]
     k = min(components, channels)
-    if dimension == 3 or target_feature.dim() < 5:  # sampled points: every point, as itk-impact
-        flat = target_feature.detach().reshape(target_feature.shape[0], channels, -1).float()
-        projected_output: list[torch.Tensor] = []
-        projected_target: list[torch.Tensor] = []
-        for b in range(flat.shape[0]):
-            centered = flat[b] - flat[b].mean(dim=1, keepdim=True)
-            covariance = centered @ centered.t() / max(flat.shape[2] - 1, 1)
-            del centered  # a full copy of the target's features, not needed past the covariance
-            _, eigenvectors = torch.linalg.eigh(covariance)
-            basis = eigenvectors[:, channels - k :].to(target_feature.dtype)  # {C, K}, largest-eigenvalue
-            projected_output.append(_pca_transform(output_feature[b : b + 1], basis))
-            projected_target.append(_pca_transform(target_feature[b : b + 1], basis))
-        return torch.cat(projected_output), torch.cat(projected_target)
 
-    def spread(feature: torch.Tensor) -> torch.Tensor:  # its PCA_SLICES slices, read along its own depth
-        depth = feature.shape[1]
-        index = torch.linspace(0, depth - 1, min(depth, PCA_SLICES)).round().long().to(feature.device)
-        return feature.detach().index_select(1, index).reshape(channels, -1).float()
+    def sampled(feature: torch.Tensor) -> torch.Tensor:
+        """The pixels ``[C, N]`` of a map its basis and its mean are taken over."""
+        if dimension != 3 and feature.dim() == 4:  # sampled points: every point, as itk-impact
+            depth = feature.shape[1]
+            index = torch.linspace(0, depth - 1, min(depth, PCA_SLICES)).round().long().to(feature.device)
+            feature = feature.detach().index_select(1, index)
+        return feature.reshape(channels, -1)
 
     projected: tuple[list[torch.Tensor], list[torch.Tensor]] = ([], [])
-    for b in range(target_feature.shape[0]):
-        fixed_sample, moving_sample = spread(target_feature[b]), spread(output_feature[b])
-        centred = fixed_sample - fixed_sample.mean(dim=1, keepdim=True)
-        covariance = centred @ centred.t() / max(centred.shape[1] - 1, 1)
-        del centred
-        basis = torch.linalg.eigh(covariance)[1][:, channels - k :].to(target_feature.dtype)  # largest components
-        for side, feature, sample in ((0, output_feature[b], moving_sample), (1, target_feature[b], fixed_sample)):
-            flat = feature.reshape(channels, -1) - sample.mean(dim=1, keepdim=True).to(feature.dtype)
-            projected[side].append(torch.einsum("cn,ck->kn", flat, basis).reshape(k, *feature.shape[1:]))
+    for output, target in zip(output_feature, target_feature, strict=True):
+        samples = sampled(output), sampled(target)
+        centered = samples[1].detach().float()
+        centered = centered - centered.mean(dim=1, keepdim=True)
+        covariance = centered @ centered.t() / max(centered.shape[1] - 1, 1)
+        del centered  # a full copy of the target's features, not needed past the covariance
+        basis = torch.linalg.eigh(covariance)[1][:, channels - k :].to(target.dtype)  # {C, K}, the largest components
+        for side, feature, sample in zip(projected, (output, target), samples, strict=True):
+            mean = sample.mean(dim=1, keepdim=True, dtype=torch.float32).to(feature.dtype)
+            flat = feature.reshape(channels, -1) - mean
+            side.append(torch.einsum("cn,ck->kn", flat, basis).reshape(k, *feature.shape[1:]))
     return torch.stack(projected[0]), torch.stack(projected[1])
 
 
@@ -883,18 +855,6 @@ def block_region(
     return low, high, tuple(slice(a - lo, b - lo) for a, b, lo in zip(start, stop, low, strict=True))
 
 
-def _blocks(
-    image: torch.Tensor, block: int, halo: int, stride: int = 1
-) -> Iterator[tuple[torch.Tensor, tuple[slice, ...]]]:
-    """``image``'s blocks of ``block`` pixels a side, each read with ``halo`` around it (``block_region``), and the
-    slices of its own pixels in it: the partition ``ImpactFeatureModel.norms`` sums over."""
-    shape = list(image.shape[2:])
-    for target in _sweep_targets(shape, [block] * len(shape)):
-        start, stop = [axis.start for axis in target], [axis.stop for axis in target]
-        low, high, own = block_region(start, stop, [halo] * len(shape), shape, stride)
-        yield image[(slice(None), slice(None), *(slice(lo, hi) for lo, hi in zip(low, high, strict=True)))], own
-
-
 def own_cells(own: Sequence[slice], strides: Sequence[int]) -> tuple[slice, ...]:
     """The cells of a layer ``[B, C, *cells]`` of ``strides`` pixels along each axis (``ImpactFeatureModel.layer_strides``)
     a network computed on a block that cover the block's own pixels ``own``: a cell counted in the block that holds its
@@ -904,73 +864,6 @@ def own_cells(own: Sequence[slice], strides: Sequence[int]) -> tuple[slice, ...]
         slice(None),
         *(slice(-(-o.start // k), -(-o.stop // k)) for o, k in zip(own, strides, strict=True)),
     )
-
-
-def _feature_grid(
-    shape: tuple[int, ...],
-    patch: int,
-    overlap: float,
-    multiple: int,
-    pad_value: float | None = None,
-    minimum: int = 0,
-) -> ModelPatch:
-    """The grid one extraction runs on, cut as the predictor cuts a network's input: ``patch`` 0, or an axis no longer
-    than it, is one tile spanning that axis (a cube wider than the axis would pad it up to the tile); the tiles share
-    ``overlap`` of their width under a raised-cosine window that sums to one; a free axis rounds up to ``multiple``
-    (an encoder-decoder's skip connections), cropped back off at blend time, padded with ``pad_value`` (a tile's own
-    minimum when None); an axis shorter than the network's smallest input ``minimum`` is one tile padded up to it."""
-    size = [int(patch) if 0 < patch < extent else (minimum if extent < minimum else 0) for extent in shape]
-    share: float | int = float(overlap) if patch > 0 else 0
-    grid = ModelPatch(size, share, pad_value=pad_value)
-    if multiple > 1:
-        grid.free_axis_multiple = [int(multiple)] * len(shape)
-    grid.patch_combine = Cosinus()
-    kept = blend_axes(grid.patch_size)
-    grid.patch_combine.set_patch_config(kept, blend_overlap(share, kept))
-    grid.load(list(shape))
-    return grid
-
-
-def _rounded(value: float) -> int:
-    """``value`` rounded half away from zero, as itk-impact's ``llround``."""
-    return math.floor(value + 0.5)
-
-
-def _layer_accumulator(
-    grid: ModelPatch, shape: tuple[int, ...], tile: tuple[int, ...], layer: tuple[int, ...]
-) -> Accumulator:
-    """``grid``'s tiles over an image of ``shape``, at the resolution of a layer that answers ``layer`` for a ``tile``,
-    as itk-impact's tiler scales them (``ScalePatchGrid``): each axis by its own ratio, the starts and the overlap
-    rounded, the extent the image's scaled and held to what the tiles cover. Two cuts of the image that round to one
-    start each weigh in the blend."""
-    scales = [out / into for out, into in zip(layer, tile, strict=True)]
-    starts = [
-        [_rounded(axis.start * scale) for axis, scale in zip(patch, scales, strict=True)]
-        for patch in grid.get_patch_slices()
-    ]
-    cuts = [
-        [_rounded(cut * scale) for cut in sorted({patch[dim].start for patch in grid.get_patch_slices()})]
-        for dim, scale in enumerate(scales)
-    ]
-    last = [max(column) for column in zip(*starts, strict=True)]
-    extent = [
-        min(max(_rounded(side * scale), stop + 1), stop + size)
-        for side, scale, stop, size in zip(shape, scales, last, layer, strict=True)
-    ]
-    size = [out if free else 0 for free, out in zip(grid.patch_size, layer, strict=True)]
-    combine = Cosinus()
-    combine.set_patch_config(
-        blend_axes(size),
-        [
-            _rounded(voxels * scale)
-            for voxels, scale in zip(cast(Cosinus, grid.patch_combine).overlaps, scales, strict=True)
-        ],
-    )
-    patches = [
-        tuple(slice(at, min(at + length, bound)) for at, length, bound in zip(start, layer, extent, strict=True))
-        for start in starts
-    ]
-    return Accumulator(patches, size, combine, cuts=cuts)
 
 
 def _cells_read(start: int, stop: int, size: int, extent: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -1250,6 +1143,15 @@ class ImpactFeatureModel:
             rest = [*(rest or [torch.tensor([])]), list(norms)]
         return [tensor, torch.tensor([len(self.weights)]), torch.tensor(stats), *rest]
 
+    def _padded(self, image: torch.Tensor, statistics: Attribute) -> torch.Tensor:
+        """``image`` as the network takes it: padded past its last pixels with the whole image's minimum, up to the
+        smallest input and to the input multiple (an encoder-decoder's skip connections)."""
+        multiple = max(1, self.multiple)
+        sides = [max(self.minimum, -(-extent // multiple) * multiple) for extent in image.shape[2:]]
+        padding = [pad for extent, side in zip(image.shape[2:], sides, strict=True) for pad in (side - extent, 0)]
+        # Reversed: ``F.pad`` reads (before, after) from the last axis.
+        return F.pad(image, padding[::-1], value=float(statistics["ImageMin"])) if any(padding) else image
+
     @torch.no_grad()
     def norms(
         self, boxes: Callable[[], Iterable[tuple[torch.Tensor, tuple[slice, ...]]]], statistics: Attribute
@@ -1272,12 +1174,7 @@ class ImpactFeatureModel:
             total: torch.Tensor | None = None
             count = 0
             for box, own in boxes():
-                # Padded as ``volume`` pads a tile, up to the input multiple after the block's own pixels.
-                grid = _feature_grid(
-                    tuple(box.shape[2:]), 0, 0.0, self.multiple, float(statistics["ImageMin"]), self.minimum
-                )
-                (box,) = next(iter(grid.disassemble(box)))
-                tensor, _, stats, *direction = self.inputs(box, statistics)
+                tensor, _, stats, *direction = self.inputs(self._padded(box, statistics), statistics)
                 layer = norm_input(tensor, stats, direction[0] if direction else torch.tensor([]), gathered)
                 part = layer[own_cells(own, strides)].double()
                 axes = (0, *range(2, part.dim()))
@@ -1299,52 +1196,32 @@ class ImpactFeatureModel:
         self,
         image: torch.Tensor,
         normalization: str = "none",
-        patch: int = 0,
-        overlap: float = 0.25,
         statistics: Attribute | None = None,
         norms: Sequence[torch.Tensor] | None = None,
     ) -> list[torch.Tensor]:
         """Each weighted layer's features over ``image`` ``[1, C, *spatial]``, normalized (``normalized_features``) on the
-        layer's own grid (``onto_image_grid`` brings it onto the image's), in one pass: tiles of ``patch`` a side (0:
-        the whole image) sharing ``overlap`` of their width, blended by a cosine window. ``statistics``: the
+        layer's own grid (``onto_image_grid`` brings it onto the image's), in one pass. ``statistics``: the
         ``ImageMin``/``ImageMax``/``ImageMean``/``ImageStd`` the network normalizes its input by, when ``image`` is a
-        block of a larger image (``image``'s own otherwise); ``norms``, its normalizations' (``norms``, gathered over
-        the image when not given), so every tile is normalized as the whole image. Each layer is blended on its own
-        grid, a segmentation network's deeper ones coarser, and normalized there, as itk-impact's ImageToFeaturesMap
-        does."""
+        block of a larger image (``image``'s own otherwise); ``norms``, its normalizations' over that image
+        (``norms``)."""
         network = self.network(image.device)
         statistics = statistics if statistics is not None else _statistics(image)[0]
-        # Padded with the image's minimum: a block of a larger image as the whole image is.
-        grid = _feature_grid(
-            tuple(image.shape[2:]), patch, overlap, self.multiple, float(statistics["ImageMin"]), self.minimum
-        )
-        if norms is None and 0 < patch < max(image.shape[2:]) and self.fov is not None:
-            # Blocks and halos (half the receptive field) on the normalizations' stride and the input multiple, so
-            # that each meets their cells, and is padded at the image's end, as the whole image is.
-            stride = math.lcm(self.norm_stride(image.device), max(self.multiple, 1))
-            block = -(-patch // stride) * stride
-            halo = -(-(self.receptive_field // 2) // stride) * stride
-            norms = self.norms(lambda: _blocks(image, block, halo, stride), statistics)
-        elif (
-            norms is None
-            and not 0 < patch < max(image.shape[2:])
-            and any(extent < self.minimum or extent % max(self.multiple, 1) for extent in image.shape[2:])
-        ):
-            # One pass, padded: normalized over the image's own cells, as its blocks are.
-            whole = tuple(slice(0, extent) for extent in image.shape[2:])
-            norms = self.norms(lambda: [(image, whole)], statistics)
-        accumulators: list[Accumulator] = []
-        for index, (tile,) in enumerate(grid.disassemble(image)):
-            outputs = network(*self.inputs(tile, statistics, norms or ()))
-            for rank, kept in enumerate(self.kept):
-                layer = outputs[kept].float()
-                if index == 0:
-                    accumulators.append(
-                        _layer_accumulator(grid, tuple(image.shape[2:]), tuple(tile.shape[2:]), tuple(layer.shape[2:]))
-                    )
-                accumulators[rank].add_layer(index, layer)
-            del outputs
-        return [normalized_features(accumulator.assemble(), normalization) for accumulator in accumulators]
+        tile = self._padded(image, statistics)
+        if norms is None and tile is not image:
+            # Normalized over the image's own cells, as its blocks are.
+            own = tuple(slice(0, extent) for extent in image.shape[2:])
+            norms = self.norms(lambda: [(image, own)], statistics)
+        outputs = network(*self.inputs(tile, statistics, norms or ()))
+        layers = []
+        for index in self.kept:
+            layer = outputs[index].float()
+            # The padding's cells left out, the image's rounded as itk-impact's ``llround``.
+            cells = [
+                slice(max(1, math.floor(extent * (size / side) + 0.5)))
+                for extent, side, size in zip(image.shape[2:], tile.shape[2:], layer.shape[2:], strict=True)
+            ]
+            layers.append(normalized_features(layer[(slice(None), slice(None), *cells)], normalization))
+        return layers
 
     def sampled(
         self,
@@ -1479,9 +1356,6 @@ class IMPACTReg(CriterionWithAttribute):
         self.pca = int(pca)
         self.model_name = model_name
         self.model = ImpactFeatureModel.download(model_name, in_channels, weights, shape)
-
-    def get_name(self):
-        return self.name
 
     def _pca_project(
         self, output_feature: torch.Tensor, target_feature: torch.Tensor

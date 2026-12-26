@@ -862,24 +862,14 @@ class TestImpactRegPCA:
         core.pca = pca
         return core
 
-    def test_transform_reduces_channels(self):
-        from konfai.metric.measure.impact import _pca_transform
-
-        basis = torch.linalg.qr(torch.randn(8, 3))[0]  # orthonormal [8, 3]
-        out = _pca_transform(torch.randn(2, 8, 4, 5, 6), basis)
-        assert out.shape == (2, 3, 4, 5, 6)
-
-    def test_transform_centres_by_own_channel_mean(self):
-        from konfai.metric.measure.impact import _pca_transform
-
+    def test_project_centres_each_map_by_its_own_channel_means(self):
         torch.manual_seed(0)
-        basis = torch.linalg.qr(torch.randn(6, 2))[0]
         # Distinct per-channel constants: each channel is spatially flat, so per-CHANNEL mean-centring zeros
         # it -> projects to 0. A global/cross-channel mean would leave the per-channel offsets and project to
-        # a non-zero value (~0.79 here), so this input discriminates the correct centring from that bug.
+        # a non-zero value, so this input discriminates the correct centring from that bug.
         const = torch.arange(1.0, 7.0).reshape(1, 6, 1, 1, 1).expand(1, 6, 3, 3, 3).contiguous()
-        out = _pca_transform(const, basis)
-        assert torch.allclose(out, torch.zeros_like(out), atol=1e-5)
+        projected, _ = self._core(2)._pca_project(const, torch.randn(1, 6, 3, 3, 3))
+        assert torch.allclose(projected, torch.zeros_like(projected), atol=1e-5)
 
     def test_project_reduces_both_maps_to_top_k(self):
         core = self._core(2)

@@ -60,11 +60,6 @@ class Dice(Criterion):
         return F.interpolate(target.float(), output.shape[2:], mode="nearest")
 
     @staticmethod
-    def _may_hold_a_negative(tensor: torch.Tensor) -> bool:
-        """Whether a map's dtype can hold a label below zero: an unsigned map is read as it is."""
-        return tensor.dtype is not torch.uint8
-
-    @staticmethod
     def _typed(tensor: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
         """A bool, uint16, uint32 or uint64 map in the type that holds its labels (``_COMPARED_AS``: uint8, int32,
         int64, int64), any other as it is, with every pixel outside ``mask`` sent to the background when one is given.
@@ -100,7 +95,7 @@ class Dice(Criterion):
             if nan_mask is not None:
                 index = index.masked_fill_(nan_mask, 0)  # a whole number, so the minimum below is a label's
             indices.append(index)
-        signed = [index for index, tensor in zip(indices, maps, strict=True) if Dice._may_hold_a_negative(tensor)]
+        signed = [index for index, tensor in zip(indices, maps, strict=True) if tensor.dtype is not torch.uint8]
         # One reduction per map and nothing more: stacking the minima to reduce them again adds a
         # kernel and a device copy, 0.0967 -> 0.1040 ms for the counts of a [8, 1, 256, 256] int64
         # map (CUDA events).

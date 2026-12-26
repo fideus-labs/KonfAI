@@ -929,7 +929,7 @@ def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPa
     """`konfai-apps download` takes the app, the apps it needs and the model files its app.json lists, and installs
     each app's requirements: an inference then runs with the Hub offline."""
     from huggingface_hub import try_to_load_from_cache
-    from konfai.metric.measure.impact import MODELS_REPO, MODELS_REVISION
+    from konfai.utils.hub import MODELS_REPO, MODELS_REVISION
     from konfai_apps.app_repository import LocalAppRepository
     from konfai_apps.cli import run_download_cli
 

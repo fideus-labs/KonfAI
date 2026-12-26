@@ -580,9 +580,6 @@ class Quantile(Criterion):
         self.q = float(q)
         self.name = name or f"Quantile{round(self.q * 100)}"
 
-    def get_name(self) -> str:
-        return self.name
-
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, float]:
         del targets
         values = output.detach().float().cpu().numpy().ravel()
@@ -768,9 +765,6 @@ class PointDistance(Criterion):
         self.statistic = statistic
         self.name = _statistic_name("PointDistance", statistic, name)
 
-    def get_name(self) -> str:
-        return self.name
-
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, float]:
         self._require_target(targets)
         distance = torch.linalg.norm(output.double() - targets[0].to(output.device).double(), dim=1)
@@ -917,9 +911,6 @@ class Displacement(_RegularityStatistic):
         super().__init__()
         self.name = _statistic_name("Displacement", statistic, name)
         self.statistic = f"displacement_{statistic}"
-
-    def get_name(self) -> str:
-        return self.name
 
 
 class JacobianFolding(_JacobianStatistic):
@@ -1102,9 +1093,6 @@ class Variance(Criterion):
         super().__init__()
         self.name = name
 
-    def get_name(self):
-        return self.name
-
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         output = output.float()
         if output.shape[1] > 1:
@@ -1121,9 +1109,6 @@ class Mean(Criterion):
     def __init__(self, name: str = "Mean") -> None:
         super().__init__()
         self.name = name
-
-    def get_name(self):
-        return self.name
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         loss = output.float().mean()

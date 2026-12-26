@@ -142,7 +142,7 @@ def _fitting_tile(core, images: dict[str, torch.Tensor]) -> int:
     if not larger.is_cuda:
         return 0
     probe = larger[(slice(None), slice(None), *[slice(0, max(64, core.model.multiple))] * (larger.dim() - 2))]
-    layers, taken = peak_bytes(lambda: core.model.volume(probe, core.normalization, 0, 0.0), larger.device)
+    layers, taken = peak_bytes(lambda: core.model.volume(probe, core.normalization), larger.device)
     voxels = probe[0, 0].numel()
     left = sum(layer.numel() * layer.element_size() for layer in layers) / voxels
     room = free_bytes(larger.device) / 2 - left * sum(image[0, 0].numel() for image in images.values())
@@ -870,7 +870,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         fixed_sides, moving_sides, self._channels = [], [], []
         for core, images in zip(self.cores, resampled_images, strict=True):
             fixed_layers, moving_layers = (
-                core.model.volume(images[side], core.normalization, 0, 0.0) for side in ("fixed", "moving")
+                core.model.volume(images[side], core.normalization) for side in ("fixed", "moving")
             )
             if core.pca > 0:  # onto the fixed image's basis, as the other engines fit it on the reference side
                 for index, (fixed_layer, moving_layer) in enumerate(zip(fixed_layers, moving_layers, strict=True)):

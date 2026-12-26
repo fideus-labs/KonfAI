@@ -103,8 +103,9 @@ class Criterion(torch.nn.Module, ABC):
     def __init__(self) -> None:
         super().__init__()
 
-    def get_name(self):
-        return self.__class__.__name__
+    def get_name(self) -> str:
+        """The name its column takes: its ``name`` where it has one, its class's without."""
+        return getattr(self, "name", type(self).__name__)
 
     def _require_target(self, targets: tuple[torch.Tensor, ...]) -> None:
         if not targets:
@@ -133,9 +134,6 @@ class CriterionWithInit(Criterion):
     #: The output ``init`` gave the criterion, once it rewired the graph.
     rewired: str | None = None
 
-    def __init__(self) -> None:
-        super().__init__()
-
     @abstractmethod
     def init(self, model: torch.nn.Module, output_group: str, target_group: str) -> str:
         raise NotImplementedError()
@@ -150,9 +148,6 @@ class CriterionWithAttribute(Criterion):
 
     accepts_attributes = True
     accepts_output_attributes = False
-
-    def __init__(self) -> None:
-        super().__init__()
 
     @abstractmethod
     def forward(  # type: ignore[override]  # the added keyword is this subclass's contract

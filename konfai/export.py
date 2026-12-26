@@ -1444,7 +1444,6 @@ def _config_environment(config_file: Path, root: str) -> Iterator[None]:
     """Read ``config_file`` as a PREDICTION under ``root`` would: a private copy beside it (reading rewrites a config,
     and a relative model YAML resolves against its directory) named by ``KONFAI_config_file``, the config's directory
     on ``sys.path`` so a classpath beside it imports. The copy and every ``KONFAI_*`` variable are restored after."""
-    import os
     import sys
 
     previous = {key: value for key, value in os.environ.items() if key.startswith("KONFAI_")}
@@ -1499,7 +1498,9 @@ def _training_window(config_path: Path, rank: int) -> list[int]:
 def _module_path(layer: str) -> str:
     """The module an ``outputs_dataset`` key names, as the routed graph names its outputs (the predictor's own
     reading of the key)."""
-    return layer.replace(";accu;", "").replace(":", ".")
+    from konfai.network.network.base import strip_accumulated
+
+    return strip_accumulated(layer).replace(":", ".")
 
 
 def _in_channels(model_section: dict[str, Any]) -> int | None:
@@ -1542,8 +1543,6 @@ def export_prediction(
     ``training_file`` is the config the model trains from, whose window the graphs of a training take: none is written
     for ``None``. Without a checkpoint, the graphs then hold the weights its TRAIN starts from, those of its
     ``pretrained_from`` or a draw, and the manifest says so (``initial``). The caller's file is never written."""
-    import os
-
     from konfai.data.data_manager import DataPrediction
     from konfai.data.patching.blend import blend_overlap
     from konfai.network.network import ModelLoader
