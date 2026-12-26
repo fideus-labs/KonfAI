@@ -314,7 +314,7 @@ def _field_value_factors(image: Any) -> np.ndarray | None:
     when nothing is to be converted."""
     units = _axis_units(image)
     dims = [str(axis).lower() for axis in image.dims]
-    factors = np.asarray([millimetres_per_unit(units.get(axis)) or 1.0 for axis in ("x", "y", "z") if axis in dims])
+    factors = _unit_factors(units, [axis for axis in ("x", "y", "z") if axis in dims])
     return None if np.all(factors == 1.0) else factors
 
 
@@ -1058,7 +1058,8 @@ class _ComponentFlippedWriter:
         self._array = array
         self._channels = int(array.shape[0])
         # Millimeters per stored unit of each stored component, (dz, dy, dx): KonfAI hands millimeters.
-        self._factors = np.asarray(factors, dtype=np.float64)
+        # None where a stored unit is one everywhere: a field is then written, and read, as it is held.
+        self._factors = None if all(factor == 1.0 for factor in factors) else np.asarray(factors, dtype=np.float64)
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -1084,9 +1085,11 @@ class _ComponentFlippedWriter:
             raise DatasetManagerError("A displacement store's component axis takes unit-step selections.")
         return (slice(self._channels - stop, self._channels - start), *rest), True
 
-    def _stored_factors(self, target: Any) -> np.ndarray:
+    def _stored_factors(self, target: Any) -> np.ndarray | None:
         """The factors of the stored components ``target`` selects, in store order, shaped to
         broadcast over the spatial axes (a scalar for one component)."""
+        if self._factors is None:
+            return None
         first = target[0] if isinstance(target, tuple) else slice(None)
         factors = self._factors[first]
         return factors if factors.ndim == 0 else factors.reshape(-1, *[1] * (self._array.ndim - 1))
@@ -1095,12 +1098,15 @@ class _ComponentFlippedWriter:
         target, flip = self._remap(key)
         data = np.asarray(value)
         data = np.flip(data, axis=0) if flip and data.ndim == self._array.ndim else data
-        self._array[target] = data / self._stored_factors(target)
+        factors = self._stored_factors(target)
+        self._array[target] = data if factors is None else data / factors
 
     def __getitem__(self, key: Any) -> np.ndarray:
         source, flip = self._remap(key)
         data = np.asarray(self._array[source])
-        data = (data * self._stored_factors(source)).astype(data.dtype, copy=False)
+        factors = self._stored_factors(source)
+        if factors is not None:
+            data = (data * factors).astype(data.dtype, copy=False)
         return np.ascontiguousarray(np.flip(data, axis=0)) if flip else data
 
 
@@ -1146,7 +1152,7 @@ def create_ome_zarr_store(
     # Out of KonfAI's millimeters and into the unit the store will declare, so the numbers and the
     # unit beside them describe the same grid.
     units = _declared_units(attributes, spatial_axes)
-    per_axis = [millimetres_per_unit(units.get(axis)) or 1.0 for axis in spatial_axes]
+    per_axis = _unit_factors(units, spatial_axes).tolist()
     scale: dict[Hashable, float] = {
         "c": 1.0,
         **{axis: value / factor for axis, value, factor in zip(spatial_axes, scale_values, per_axis, strict=True)},

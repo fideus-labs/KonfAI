@@ -976,6 +976,8 @@ OME-Zarr folder: one case among 1,000 is planned in 0.7 s instead of 3.8 s.
 - **data**: the percentiles a stage asks for are found in the same passes: two of 512 × 512 × 300 pixels take 0.16 s
 instead of 0.34 s in int16 and 0.40 s instead of 0.77 s in float32, with the same answers. konfai-mcp and konfai-scout
 read theirs so too.
+- **omezarr**: a displacement field in millimeters is written as it is held, with no copy in float64: 512 × 512 × 300
+pixels take 0.9 s instead of 1.4 s, and 1.5 GiB less.
 
 ## v1.9.1 (2026-12-17)
 
