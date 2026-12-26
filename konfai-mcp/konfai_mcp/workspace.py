@@ -55,6 +55,11 @@ def run_config_path(session_dir: Path, run_name: str) -> Path | None:
     )
 
 
+def is_model_checkpoint(path: Path) -> bool:
+    """Whether ``path`` is a model to use: neither the rolling copy a resume reads, nor what a crash saved."""
+    return path.name != "resume_latest.pt" and not path.name.startswith("crash_")
+
+
 @dataclass(frozen=True)
 class WorkspaceLayout:
     """Filesystem layout helper for KonfAI MCP datasets, sessions, and one mutable session workspace."""

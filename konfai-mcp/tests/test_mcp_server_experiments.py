@@ -112,8 +112,9 @@ def test_continuation_is_reserved_for_resume_within_its_run(tmp_path: Path) -> N
     run_b.mkdir()
     best = run_a / "best.pt"
     continuation = run_a / "resume_latest.pt"
+    crash = run_a / "crash_2026_12_26.pt"
     latest = run_b / "legacy.pt"
-    for path, timestamp in [(continuation, 1000), (best, 2000), (latest, 3000)]:
+    for path, timestamp in [(continuation, 1000), (best, 2000), (crash, 2500), (latest, 3000)]:
         path.write_bytes(b"checkpoint")
         os.utime(path, (timestamp, timestamp))
 

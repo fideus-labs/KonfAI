@@ -68,7 +68,7 @@ The reproducibility record of one run in one payload: the job manifest (command,
 
 ### `fetch_app`
 
-Bring a published app into the session. Without path: import it as a normal experiment (configs, code and checkpoints copied, requirements installed) for config surgery, custom losses or run_resume(weights_only=True); an app outside the catalogue needs allow_untrusted_code=True. With path: export it as a local editable bundle there, set_parameters baked in, no code import; refuses to replace a file unless overwrite=True. Local and HuggingFace apps only.
+Bring a published app into the session. Without path: import it as a normal experiment (configs, code and checkpoints copied, requirements installed) for config surgery, custom losses or run_resume(weights_only=True); an app outside the catalogue needs allow_untrusted_code=True. With path: export it as a local editable bundle there, set_parameters baked in, no code import. Refuses to replace a file, of the session or of the folder, unless overwrite=True. Local and HuggingFace apps only.
 
 ### `fidopt_catalog`
 

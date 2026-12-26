@@ -2,6 +2,7 @@
 """Run records: export_run_record, diff_run_configs, compare_runs, and read_training_curves."""
 
 import asyncio
+import json
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -90,6 +91,16 @@ def test_run_records_diffs_comparison_and_curves(
             assert comparison["cases"] == 2
             assert comparison["cases_better_b"] == 1 and comparison["cases_better_a"] == 1
             assert comparison["winner"] == "tie"
+
+            # A score that is not finite is written null: its case is no measure of either run.
+            path = workspace / "Evaluations" / "RUN_B" / "Metric_TRAIN.json"
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["case"]["PRED:SEG:Dice"]["CASE_001"] = None
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            compared = (await client.call_tool("compare_runs", {"run_a": "RUN_A", "run_b": "RUN_B"})).structured_content
+            comparison = compared["metrics"]["PRED:SEG:Dice"]
+            assert (comparison["cases"], comparison["mean_a"], comparison["winner"]) == (1, 0.5, "RUN_B")
+            assert "1 of 2 cases are left out" in compared["warnings"][0]
 
     asyncio.run(scenario())
 

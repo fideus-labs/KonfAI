@@ -500,6 +500,18 @@ class MetricsServiceMixin:
                     )
                 common_cases = sorted(case_b_of)
                 alignment = "by recorded input"
+            paired = len(common_cases)  # a score that is not finite is written null: no measure of that case
+            common_cases = [
+                case
+                for case in common_cases
+                if cases_a[name][case] is not None and cases_b[name_b][case_b_of[case]] is not None
+            ]
+            if len(common_cases) < paired:
+                warnings.append(
+                    f"{paired - len(common_cases)} of {paired} cases are left out of '{name}': no score in one of the runs."
+                )
+            if not common_cases:
+                continue
             deltas = {
                 case: float(cases_b[name_b][case_b_of[case]]) - float(cases_a[name][case]) for case in common_cases
             }

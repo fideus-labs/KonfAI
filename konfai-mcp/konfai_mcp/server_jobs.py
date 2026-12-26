@@ -37,7 +37,7 @@ import psutil
 from .experiment_state import ACTIVE_STATUS, job_diagnosis
 from .file_io import read_text_tail, write_json_atomic
 from .workflows import APP_JOB_KINDS, JOB_RETRY_TOOLS, WORKFLOW_DONE_NEXT, JobKind
-from .workspace import WorkspaceLayout
+from .workspace import WorkspaceLayout, is_model_checkpoint
 
 
 def isoformat(timestamp: float | None) -> str | None:
@@ -537,9 +537,8 @@ class JobRegistry:
                 # ponytail: a full walk per status call; cache it if a big run makes this slow
                 files = sorted(str(path.relative_to(out_dir)) for path in out_dir.rglob("*") if path.is_file())
                 payload["outputs"] = {"dir": str(out_dir), "file_count": len(files), "files": files[:20]}
-                checkpoints = [p for p in out_dir.glob("*.pt") if p.name != "resume_latest.pt"]
-                if checkpoints:
-                    # the one run_resume takes by default; resume_latest.pt is KonfAI's rolling copy
+                checkpoints = [p for p in out_dir.glob("*.pt") if is_model_checkpoint(p)]
+                if checkpoints:  # the one run_prediction takes by default
                     newest = max(checkpoints, key=lambda p: p.stat().st_mtime)
                     payload["outputs"]["newest_checkpoint"] = str(newest)
         if job.status == "done" and app_kind and job.output_path is not None and job.output_path.is_dir():

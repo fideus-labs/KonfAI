@@ -43,12 +43,11 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from konfai_mcp.config_io import load_yaml, schema_mistakes, validate_yaml_content, yaml_dump_content
 
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .workspace import WorkspaceLayout
+from .workspace import WorkspaceLayout, is_model_checkpoint
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent / "apps_catalog.json"
 
@@ -520,18 +519,23 @@ class AppService:
             raise ValueError("Exporting is only supported for local or HuggingFace apps (a remote server cannot).")
         target = Path(path).expanduser().resolve()
         if not overwrite:
-            existing = [name for name in info._all_repo_filenames() if (target / name).exists()]
-            if existing:
-                raise ValueError(
-                    f"Exporting into {target} would overwrite {', '.join(existing)}. Choose another folder, "
-                    "or pass overwrite=True to replace them."
-                )
+            self._refuse_overwrite(info, target, "Choose another folder")
         info.export_app(target, display_name=display_name, config_overrides=config_overrides, read_model=False)
         return {
             "ref": ref,
             "exported_to": str(target),
             "next_actions": ["describe_app", "run_app", "fetch_app", "app_sources"],
         }
+
+    @staticmethod
+    def _refuse_overwrite(info: Any, target: Path, otherwise: str) -> None:
+        """Refuse a copy of the app into ``target`` that would replace a file there; ``otherwise`` is the way out."""
+        existing = [name for name in info._all_repo_filenames() if (target / name).exists()]
+        if existing:
+            raise ValueError(
+                f"Copying the app into {target} would overwrite {', '.join(existing)}. {otherwise}, "
+                "or pass overwrite=True to replace them."
+            )
 
     def import_app(
         self,
@@ -540,14 +544,18 @@ class AppService:
         display_name: str | None = None,
         config_overrides: list[str] | None = None,
         force_update: bool = False,
+        overwrite: bool = False,
     ) -> dict[str, Any]:
         """Copy an app (config, code, checkpoints) into the session root and install its requirements, then
         run it via run_prediction / run_resume / run_evaluation. Local/HuggingFace apps only. Behind the trust
-        gate (``_require_trust``) and run in a spawn subprocess."""
+        gate (``_require_trust``) and run in a spawn subprocess. A file of the session is only replaced with
+        ``overwrite=True``."""
         ref = self._require_local_app(ref, "Importing", allow_untrusted_code)
         target = (
             self.workspace_layout.ensure_session_workspace()
         )  # session root (auto-created); in-jail by construction
+        if not overwrite:
+            self._refuse_overwrite(_manifest_info(ref, force_update), target, "Work in another session")
         from . import runner as mcp_runner
 
         payload = mcp_runner.run_api_in_subprocess(
@@ -1188,7 +1196,7 @@ class AppService:
             # Default to the NEWEST run only: a session often holds several runs, and sweeping
             # them all silently ships foreign experiments' checkpoints in one bundle.
             source = run_dirs[-1] if run_dirs else checkpoints_dir
-            checkpoints = sorted(str(path) for path in source.rglob("*.pt") if path.name != "resume_latest.pt")
+            checkpoints = sorted(str(path) for path in source.rglob("*.pt") if is_model_checkpoint(path))
         resolved = [str(Path(path).expanduser()) for path in checkpoints]
         if not resolved:
             raise ValueError(

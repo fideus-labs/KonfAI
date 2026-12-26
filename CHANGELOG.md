@@ -761,6 +761,11 @@ slice scored with SSIM stopped on an `IndexError`; the error map of a 96 Ã— 96 Ã
 - **mcp**: `check_config(level='train_step')` no longer refuses a dataset read by patches whose `num_workers` is unset.
 - **mcp**: the config a run's record holds is the one KonfAI wrote in the run's folder. It was read from the session's
   file when the job was next looked at, and could be the config of the following run.
+- **mcp**: `fetch_app` without `path` refuses to replace a file of the session unless `overwrite=True`, as it does with
+  `path`: it replaced a `Model.py` or a `Config.yml` of the user without a word.
+- **mcp**: `run_prediction` without `models` and `package_app_from_session` no longer take a `crash_*.pt`, which a
+  training stopped by an error leaves beside its checkpoints.
+- **mcp**: `compare_runs` leaves out the cases without a score in one of the runs, and says how many: it stopped on them.
 - **mcp**: `preview_volume` shows the first component of a multi-component image, such as a displacement field: it
   showed a strip as wide as the number of components.
 

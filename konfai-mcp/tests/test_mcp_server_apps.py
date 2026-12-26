@@ -38,7 +38,6 @@ if str(MODULE_ROOT) not in sys.path:
 from konfai_mcp.server_apps import AppService  # noqa: E402
 from konfai_mcp.workspace import WorkspaceLayout  # noqa: E402
 
-
 #: A Prediction.yml writing the group ``sCT``, the output :func:`_write_local_app` declares.
 _WRITES_SCT = "Predictor:\n  outputs_dataset:\n    Head:\n      OutputDataset:\n        group: sCT\n"
 
@@ -332,6 +331,14 @@ def test_import_app_gates_local_and_rejects_remote(tmp_path: Path, monkeypatch: 
     assert result["checkpoints"] == ["tiny.safetensors"]
     assert result["next_actions"] == ["run_resume", "run_prediction", "run_evaluation", "check_config"]
 
+    # A file of the session is replaced only when asked.
+    (service.workspace_layout.workspace_dir() / "app.json").write_text("the user's", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"would overwrite app\.json\. Work in another session"):
+        service.import_app(str(app_dir), allow_untrusted_code=True)
+    assert len(calls) == 1
+    service.import_app(str(app_dir), allow_untrusted_code=True, overwrite=True)
+    assert len(calls) == 2
+
 
 def test_import_app_api_copies_weightless_registration_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A weightless registration app (engine-based, no .pt: e.g. ConvexAdam / FireANTs) imports cleanly:
@@ -446,6 +453,7 @@ def test_package_from_session_builds_bundle(tmp_path: Path, nested_run: bool) ->
     checkpoint_dir.mkdir(parents=True)
     _run_checkpoint(checkpoint_dir / "model.pt")
     (checkpoint_dir / "resume_latest.pt").write_bytes(b"continuation-only")
+    (checkpoint_dir / "crash_2026_12_26.pt").write_bytes(b"a stopped run's")
     (workspace / "Prediction.yml").write_text("Predictor: {}\n", encoding="utf-8")
 
     service = AppService(workspace_layout=layout)
@@ -458,6 +466,7 @@ def test_package_from_session_builds_bundle(tmp_path: Path, nested_run: bool) ->
     assert (bundle / "Prediction.yml").exists()
     assert (bundle / "model.safetensors").exists()
     assert not (bundle / "resume_latest.pt").exists()
+    assert not (bundle / "crash_2026_12_26.pt").exists()
     assert result["checkpoints"] == ["model.safetensors"]
     assert result["next_actions"] == ["describe_app", "run_app", "fetch_app"]
     meta = json.loads((bundle / "app.json").read_text(encoding="utf-8"))

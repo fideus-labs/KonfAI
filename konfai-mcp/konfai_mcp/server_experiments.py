@@ -43,7 +43,7 @@ from .server_support import (
     workflow_root_name,
 )
 from .workflows import WORKFLOW_SPECS, WorkflowKind
-from .workspace import WorkspaceLayout
+from .workspace import WorkspaceLayout, is_model_checkpoint
 
 
 @dataclass
@@ -998,7 +998,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             # crash checkpoint stopped with pending gradients. Across runs keep newest first.
             paths = list(continuations.values()) + [path for path in paths if path.parent not in continuations]
         else:
-            paths = [path for path in paths if path.name != "resume_latest.pt"]
+            paths = [path for path in paths if is_model_checkpoint(path)]
         candidates = sorted(
             paths,
             key=lambda path: path.stat().st_mtime,

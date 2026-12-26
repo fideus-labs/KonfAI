@@ -1392,6 +1392,7 @@ def _tool_import_app(
     display_name: str | None = None,
     set_parameters: dict[str, Any] | None = None,
     force_update: bool = False,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Import a resolved app into the session as a normal KonfAI experiment (config + code + checkpoints)."""
     return APP_SERVICE.import_app(
@@ -1400,6 +1401,7 @@ def _tool_import_app(
         display_name=display_name,
         config_overrides=_config_overrides(set_parameters),
         force_update=force_update,
+        overwrite=overwrite,
     )
 
 
@@ -3783,7 +3785,7 @@ def fetch_app(
             "requirements installed."
         ),
     ] = False,
-    overwrite: Annotated[bool, Field(description="export: replace files already in the destination.")] = False,
+    overwrite: Annotated[bool, Field(description="Replace files already in the destination or the session.")] = False,
     force_update: Annotated[bool, Field(description="Re-download a cached HuggingFace app.")] = False,
 ) -> dict[str, Any]:
     if path is not None:
@@ -3801,6 +3803,7 @@ def fetch_app(
         display_name=display_name,
         set_parameters=set_parameters,
         force_update=force_update,
+        overwrite=overwrite,
     )
 
 
