@@ -25,6 +25,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import zipfile
 from collections.abc import Callable, Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
@@ -778,8 +779,9 @@ def checkpoint_sources(path_to_models: Sequence[Path | str]) -> list[Path | str]
 def weights_identity(source: Path | str) -> str:
     """What a checkpoint holds, read cheaply. A URL is its address. A torch checkpoint is a zip whose
     directory lists each tensor's CRC-32 and size, read without the weights; its top folder is named
-    after the file, so a copy under another name holds the same weights. Another file is its SHA-256, computed
-    once in a process while the file keeps its device, inode, size and times."""
+    after the file, so a copy under another name holds the same weights. Another file is its SHA-256: the name the
+    Hugging Face cache gives it, or computed once in a process while the file keeps its device, inode, size and
+    times."""
     if isinstance(source, str):
         return source
     return _file_identity(os.path.realpath(source), ModelComposite._source_stamp(source))
@@ -792,6 +794,8 @@ def _file_identity(source: str, stamp: tuple[int, int, int, int, int] | None) ->
             members = sorted((info.filename.split("/", 1)[-1], info.CRC, info.file_size) for info in archive.infolist())
         return hashlib.sha256(repr(members).encode()).hexdigest()
     except zipfile.BadZipFile:
+        if blob := re.search(r"[/\\]blobs[/\\]([0-9a-f]{64})$", source):
+            return blob[1]
         with open(source, "rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
 

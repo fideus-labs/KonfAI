@@ -712,6 +712,8 @@ nnsyn_MR_AB runs in 14 s instead of 31 s.
 half precision, and moves the rows it keeps in place. A case is counted one window of its patches' rows on the card
 instead of three, so one that was blended on the host is blended on the card: TotalSegmentator's `total` on windows of
 128 × 128 × 128 pixels, 122 classes, runs in 21 to 25 s instead of 44 s on an RTX 3080.
+- **predictor**: a prediction reads the SHA-256 of `.safetensors` weights from their name in the Hugging Face cache
+instead of hashing them: 0.5 s less on SAM2's 898 MB.
 - **network**: a branch of the graph is freed once no later module reads it. A 96 × 96 × 96 window on the CPU peaks at
 540 MiB instead of 875 MiB for a `PlainConvUNet` of 6 stages, and at 911 MiB instead of 1381 MiB with a final softmax
 over 118 classes.

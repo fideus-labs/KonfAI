@@ -23,6 +23,7 @@ re-raised), but only when the destination serves disjoint files per entry
 ever written from two threads. Pure ``threading``/``queue``, no fork and no signals, so the behaviour
 is the same on Linux, macOS and Windows."""
 
+import hashlib
 import math
 import time
 from pathlib import Path
@@ -39,7 +40,7 @@ from konfai.network.network import ModuleArgsDict, Network
 from konfai.predictor import PREDICTION_CLOCK, OutputDataset
 from konfai.predictor.loop import _Predictor
 from konfai.predictor.output import _AsyncWriter
-from konfai.predictor.workflow import Predictor, build_predict
+from konfai.predictor.workflow import Predictor, build_predict, weights_identity
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import PredictorError
 from konfai.utils.utils import get_patch_slices_from_shape
@@ -423,6 +424,18 @@ def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, s
     (run / "Prediction.yml").write_text("".join(line for line in archived if "exact_format" not in line))
     with pytest.raises(PredictorError, match=r"another(?s:.*)exact_format' is new"):
         predict({"Clip": clip, "Percentage": percentage}, exact_format=False)
+
+
+def test_weights_of_the_hub_cache_are_known_by_their_blob_name(tmp_path: Path, monkeypatch) -> None:
+    content = b"weights"
+    name = hashlib.sha256(content).hexdigest()
+    (tmp_path / "blobs").mkdir()
+    blob, local = tmp_path / "blobs" / name, tmp_path / "local.safetensors"
+    for path in (blob, local):
+        path.write_bytes(content)
+    assert weights_identity(local) == name
+    monkeypatch.setattr("konfai.predictor.workflow.hashlib", None)  # nothing is hashed
+    assert weights_identity(blob) == name
 
 
 @pytest.mark.parametrize(
