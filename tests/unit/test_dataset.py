@@ -480,6 +480,18 @@ def _named(refusal: BaseException) -> list[Path]:
     return [Path(name) for name in re.findall(r"'([^']+)'", str(refusal))]
 
 
+def test_a_group_never_reads_the_file_of_another_whose_name_starts_with_its_own(tmp_path: Path) -> None:
+    """``CT.mask.nii.gz`` is the group ``CT.mask``: whatever order the disk lists them in, ``CT`` reads its own file."""
+    case = tmp_path / "Dataset" / "CASE_000"
+    case.mkdir(parents=True)
+    root = case.as_posix()
+    backend = Dataset.SitkFile(f"{root}/", True, "mha")
+    (case / "CT.mask.nii.gz").touch()
+    assert backend._probe_data_path(f"{root}/CT") is None
+    (case / "CT.nii.gz").touch()
+    assert backend._probe_data_path(f"{root}/CT") == f"{root}/CT.nii.gz"
+
+
 @pytest.mark.parametrize(
     ("extension", "is_directory"),
     [

@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import glob
 import gzip
 import json
 import os
@@ -67,7 +66,6 @@ from konfai.utils.dataset.staging import (
     _REPLACED_MARKER,
     _recover_orphaned_backup,
     _retire_dead_debris,
-    is_staging_entry,
     read_by_another_header,
 )
 from konfai.utils.dataset.stream import (
@@ -392,20 +390,10 @@ class SitkFile(AbstractFile):
             if os.path.exists(candidate):
                 return candidate
 
-        direct = f"{base}.{self.file_format}"
-        if os.path.exists(direct):
-            return direct
-
-        # Skip a crashed writer's leftover temporary (``.tmp``): it is a header plus a reserved,
-        # zero-filled pixel block that would read back as a plausible partial volume. Deprioritize
-        # sidecar halves of paired formats: .raw/.zraw (detached MetaImage/NRRD data, unreadable
-        # standalone) and .img (readable via its paired .hdr, but prefer the header half). glob order
-        # is unsorted, so a bare matches[0] could hand the .raw half of a .mhd+.raw pair to the reader.
-        matches = sorted(
-            (candidate for candidate in glob.glob(f"{base}.*") if not is_staging_entry(candidate)),
-            key=lambda candidate: candidate.lower().endswith((".raw", ".zraw", ".img")),
-        )
-        return matches[0] if matches else None
+        # What ``is_exist`` knows of an entry: ``CT.mask.nii.gz`` is the entry ``CT.mask``, never ``CT``, a crashed
+        # writer's ``.tmp`` none, and the header of a paired format (``.hdr``) comes before its data (``.img``).
+        candidates = (f"{base}.{extension}" for extension in (self.file_format, *SUPPORTED_EXTENSIONS))
+        return next((candidate for candidate in candidates if os.path.exists(candidate)), None)
 
     @staticmethod
     def _spans(normalized: tuple[slice, ...], shape: Sequence[int]) -> bool:
