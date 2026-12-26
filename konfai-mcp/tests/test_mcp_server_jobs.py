@@ -876,7 +876,7 @@ def test_run_resume_weights_only_strips_to_model(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     """weights_only=True warm-starts a fine-tune: it loads ONLY the Model weights into a jailed
-    <stem>_init.pt, so RESUME leaves epoch/iteration at 0 (fresh schedule)."""
+    <stem>_init.safetensors, so RESUME leaves epoch/iteration at 0 (fresh schedule)."""
     torch = pytest.importorskip("torch")
     monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path / "workspaces"))
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.05")
@@ -894,8 +894,9 @@ def test_run_resume_weights_only_strips_to_model(
             checkpoint = workspace / "Checkpoints" / "FAKE_RUN" / "epoch_0009.pt"
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
             # A full training checkpoint: Model weights beside the counters/optimizer a plain RESUME restores.
-            torch.save({"Model": {"w": torch.zeros(2)}, "epoch": 9, "it": 900, "optimizer": {"state": {}}}, checkpoint)
-            torch.save({"Model": {"w": torch.ones(2)}, "epoch": 10}, checkpoint.parent / "resume_latest.pt")
+            weights = {"Net": {"w": torch.zeros(2)}}
+            torch.save({"Model": weights, "epoch": 9, "it": 900, "optimizer": {"state": {}}}, checkpoint)
+            torch.save({"Model": {"Net": {"w": torch.ones(2)}}, "epoch": 10}, checkpoint.parent / "resume_latest.pt")
 
             # A URL cannot be stripped to weights: weights_only demands a local checkpoint.
             with pytest.raises(Exception, match="local checkpoint"):
@@ -906,13 +907,13 @@ def test_run_resume_weights_only_strips_to_model(
             resume_from = Path(json.loads(manifest[0].text)["manifest"]["resume_from"])
 
             # The resume points at the stripped copy, jailed in the session root, not the raw checkpoint.
-            assert resume_from.name == "epoch_0009_init.pt"
+            assert resume_from.name == "epoch_0009_init.safetensors"
             assert resume_from.parent == workspace
             from konfai.utils.runtime import safe_torch_load
 
             warm_start = safe_torch_load(resume_from, "cpu")
             assert set(warm_start) == {"Model"}
-            assert torch.equal(warm_start["Model"]["w"], torch.zeros(2))
+            assert torch.equal(warm_start["Model"]["Net"]["w"], torch.zeros(2))
 
     asyncio.run(scenario())
 

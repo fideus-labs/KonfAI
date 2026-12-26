@@ -2742,17 +2742,15 @@ def run_train(
 
 
 def _strip_to_weights_only(checkpoint: Path) -> Path:
-    """Copy ``checkpoint`` keeping only the ``Model`` weights, to a jailed ``<stem>_init.pt`` in the
+    """Copy ``checkpoint`` keeping only the ``Model`` weights, to a jailed ``<stem>_init.safetensors`` in the
     workspace. RESUME then starts at epoch/it 0 (a fresh fine-tune). The name carries no path separators."""
-    from konfai.utils.runtime import safe_torch_load
+    from konfai.utils.runtime import safe_torch_load, save_weights
 
     state_dict = safe_torch_load(checkpoint, "cpu")
     if "Model" not in state_dict:
         raise ValueError(f"Checkpoint '{checkpoint}' has no 'Model' weights to warm-start from.")
-    destination = SESSION.workspace_dir() / f"{checkpoint.stem}_init.pt"
-    import torch
-
-    torch.save({"Model": state_dict["Model"]}, destination)  # nosec B614
+    destination = SESSION.workspace_dir() / f"{checkpoint.stem}_init.safetensors"
+    save_weights(state_dict, destination)
     return destination
 
 
