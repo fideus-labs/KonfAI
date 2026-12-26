@@ -28,6 +28,7 @@ import sys
 import time
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -479,3 +480,36 @@ def test_release_removes_every_twin_read_for_the_case_from_any_root(tmp_path: Pa
             Path(decompressed._target(str(root / "P1" / f"{group}.nii.gz"), "P1")[0]).name
             for root, group in ((tmp_path / "Dataset", "CT"), (tmp_path / "Masks" / "A", "MASK"))
         )
+
+
+def test_a_twin_a_plan_read_is_kept_for_the_read_within_the_memory_budget(tmp_path: Path, cache: Path) -> None:
+    _cohort(tmp_path / "Dataset", cases=2)
+    dataset = Dataset(tmp_path / "Dataset", "nii.gz")
+    with decompressed.run_scope():
+        for name in ("P0", "P1"):
+            dataset.read_data_slice("CT", name, (slice(None), slice(0, 2), slice(0, 2), slice(0, 2)))
+        held = sum(path.stat().st_size for path in _twins(cache))
+        decompressed.release("P0", held)
+        assert len(_twins(cache)) == 2
+        decompressed.release("P0", held - 1)
+        assert len(_twins(cache)) == 1
+
+
+def test_twins_kept_for_their_read_leave_the_disk_s_room_to_the_next_case(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a disk whose share holds three twins, every case planned one after the other is read by region."""
+    _cohort(tmp_path / "Dataset", cases=5)
+    dataset = Dataset(tmp_path / "Dataset", "nii.gz")
+    with decompressed.run_scope():
+        _, layout = decompressed._target(str(tmp_path / "Dataset" / "P0" / "CT.nii.gz"), "P0")
+        total = 3 * layout.nbytes / decompressed.FREE_SPACE_SHARE
+
+        def room(_disk: Path) -> SimpleNamespace:
+            return SimpleNamespace(free=total - sum(path.stat().st_size for path in _twins(cache)))
+
+        monkeypatch.setattr(shutil, "disk_usage", room)
+        for name in ("P0", "P1", "P2", "P3", "P4"):
+            assert dataset.bounded_region_reads("CT", name), name
+            dataset.read_data_slice("CT", name, (slice(None), slice(0, 2), slice(0, 2), slice(0, 2)))
+            decompressed.release(name, float("inf"))

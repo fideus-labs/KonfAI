@@ -26,7 +26,8 @@ The contract of a stage, a draw, a reduction or a backend is the docstring of it
 - A copy's draws are keyed by the case's **name**, never its index, so an `Expand` or a TTA copy is the same whatever
   the subset. Training copies redraw each epoch.
 - A one-pass reader calls `DatasetManager.release_case()` as it leaves a case, or the uncompressed twins pile up on
-  disk.
+  disk. What only plans it (a handed crop's box, the statistic pass) passes the memory budget, and the read that
+  follows finds the twin made.
 - A format token that is not a file suffix (`:itktransform` writes `<group>.h5`) goes in `SUPPORTED_BACKEND_FORMATS`,
   not in `SUPPORTED_EXTENSIONS`, which is what the disk is probed for.
 - `read_errors` lists what the library raises on a bad entry: PREDICTION and EVALUATION set that case aside, and

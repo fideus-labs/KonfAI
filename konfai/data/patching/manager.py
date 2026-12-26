@@ -2378,13 +2378,14 @@ class DatasetManager:
             " shape, where a patch's extent cannot say it.",
         )
 
-    def release_case(self) -> None:
+    def release_case(self, keep: float = 0) -> None:
         """Drop what a one-pass reader holds of this case once it has left it: the slabs its patches
         were cut from, and the uncompressed twins read for it and for its ``Expand`` copies, from any
-        root (a mask, a field, a Save cache of the copies)."""
+        root (a mask, a field, a Save cache of the copies); those last stay while the run's hold ``keep`` bytes at
+        most."""
         self._landed_slabs.clear()
         for a in range(1 + (self._expand.nb if self._expand is not None else 0)):
-            decompressed.release(self.copy_entry(a))
+            decompressed.release(self.copy_entry(a), keep)
 
     def unload(self) -> None:
         self._landed_slabs.clear()

@@ -444,11 +444,12 @@ def test_a_handed_box_over_the_memory_budget_is_found_region_by_region(
     assert held < volume.nbytes / 3 + (0 if rule else 1 << 21)
 
 
-def test_a_box_read_by_regions_leaves_no_twin_and_the_cases_after_it_are_judged(
+def test_a_box_read_by_regions_leaves_its_twin_within_the_budget_and_the_cases_after_it_are_judged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A box is read while its case is planned: the uncompressed twin of the case goes with it, and the next case, moved
-    by a stack of two fields, serves no region, so the price of its whole replay refuses it."""
+    """A box is read while its case is planned: the uncompressed twin of the case waits for the read under the memory
+    budget, and goes past it. The next case, moved by a stack of two fields, serves no region, so the price of its whole
+    replay refuses it."""
     import konfai.utils.budget as budget
 
     monkeypatch.setenv("KONFAI_DECOMPRESSED_DIRECTORY", str(tmp_path / "twins"))
@@ -471,7 +472,7 @@ def test_a_box_read_by_regions_leaves_no_twin_and_the_cases_after_it_are_judged(
     monkeypatch.setattr(budget, "_per_rank_bytes", 2e6)
     dataset.case_facts.clear()
     assert DatasetManager(0, "CT", "CT", "A", dataset, None, chain, []).spatial_shape == whole.spatial_shape
-    assert not list(tmp_path.glob("twins/**/*.mha"))
+    assert len(list(tmp_path.glob("twins/**/*.mha"))) == 1
     with pytest.raises(TransformError, match="memory budget"):
         DatasetManager(1, "CT", "CT", "B", dataset, None, chain, [])
 

@@ -371,7 +371,7 @@ class Transform(NeedDevice, ABC):
             passes = case.received_blocks(0, stages, holder, group, name, attribute, stored, in_order)
             if passes is not None:
                 measured = measure(passes)
-                case.release_case()
+                case.release_case(budget)
                 return measured
             if needed > budget:
                 raise TransformError(

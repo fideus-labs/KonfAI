@@ -522,13 +522,14 @@ class SitkFile(AbstractFile):
             data = np.load(path)
         else:
             _require_sitk(path)
-            block = _pixel_block(path)
+            # A compressed file is read off the twin the run has already made of it, if any.
+            block = _pixel_block(raw := decompressed.twin(path, self.case, make=False) or path)
             if block is not None:
                 # The volume off the file's raw block, as a region read takes its window: the pixels and
                 # the record ITK's reader gives, without its buffer and the copy out of it.
                 with contextlib.suppress(OSError, ValueError):  # replaced under the stat: ITK answers for it
                     whole = tuple(slice(0, extent, 1) for extent in block.shape)
-                    return _pixel_block_region(block, path, whole), _pixel_block_attributes(block, None)
+                    return _pixel_block_region(block, raw, whole), _pixel_block_attributes(block, None)
             image = sitk.ReadImage(path)
             data, attributes_tmp = image_to_data(image)
             attributes.update(attributes_tmp)

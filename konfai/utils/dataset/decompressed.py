@@ -333,15 +333,20 @@ def twin(path: str, case: str, make: bool = True) -> str | None:
     return str(twin_path)
 
 
-def release(case: str) -> None:
-    """Remove the twins read for ``case``: a one-pass reader leaving it, whichever root and stage read them.
+def release(case: str, keep: float = 0) -> None:
+    """Remove the twins read for ``case``: a one-pass reader leaving it, whichever root and stage read them. None goes
+    while the run's twins hold ``keep`` bytes at most and the disk has room for as much again: a plan leaves them to
+    the read that follows it, not in the way of the next case's.
 
     A reader still mapping one keeps its pages (POSIX) and a reader asking again decompresses it again;
     a twin the system refuses to remove is left to the end of the run. A lock and a staging file stay
     for the writer that may hold them.
     """
+    run = _run_directory()
+    if (held := _held(run)) <= keep and _fits(run, held):
+        return
     prefix, suffixes = _case_prefix(case), tuple(twin for _, twin in _TWIN_SUFFIXES)
-    with contextlib.suppress(OSError), os.scandir(_run_directory()) as listing:
+    with contextlib.suppress(OSError), os.scandir(run) as listing:
         for entry in listing:
             if entry.name.startswith(prefix) and entry.name.endswith(suffixes):
                 with contextlib.suppress(OSError):
@@ -361,15 +366,21 @@ def exclusive(lock: Path) -> Iterator[None]:
         yield
 
 
-def _fits(run: Path, needed: int) -> bool:
-    """Whether ``needed`` more bytes keep the run's twins within their share of the disk: the share is of
-    what is free, counting what the twins already hold as free."""
+def _held(run: Path) -> int:
+    """The bytes the twins of ``run`` hold."""
     held = 0
     if run.is_dir():
         with os.scandir(run) as listing:
             for entry in listing:
                 with contextlib.suppress(OSError):
                     held += entry.stat().st_size
+    return held
+
+
+def _fits(run: Path, needed: int) -> bool:
+    """Whether ``needed`` more bytes keep the run's twins within their share of the disk: the share is of
+    what is free, counting what the twins already hold as free."""
+    held = _held(run)
     disk = next(directory for directory in (run, *run.parents) if directory.exists())
     return held + needed <= FREE_SPACE_SHARE * (shutil.disk_usage(disk).free + held)
 

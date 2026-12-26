@@ -35,7 +35,7 @@ from konfai.data.data_manager.order import PatchReadOrder
 from konfai.data.materialize import CaseMaterializer
 from konfai.data.patching import DatasetManager
 from konfai.data.patching.manager import STATISTIC_AFTER_A_VALUE_CHANGE
-from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes
+from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes, rank_budget_bytes
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import CaseReadError, KonfAIError
 from konfai.utils.runtime import (
@@ -354,7 +354,7 @@ class DatasetIter(data.Dataset):
                 if self.set_aside(case, error) is None:
                     raise
             if self.single_pass:
-                manager.release_case()  # the cohort's twins are never on disk at once
+                manager.release_case(rank_budget_bytes())  # past it, the cohort's twins are never on disk at once
 
         self._on_fill_threads(f"scanning {label}", work, scan, lambda _done: f"Scanning {label}: {get_cpu_info()}")
         self._whole_bytes.clear()  # a chain that streams since its measurement may land less than its whole volume

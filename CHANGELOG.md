@@ -751,6 +751,8 @@ was loaded, whatever the budget. On a scan of 512 × 512 × 799 pixels with a bu
 1.1 GiB instead of 1.6, and writes the same pixels.
 - **predictor**: a case that fits the memory budget and whose chain measures a statistic is read once: it was measured in
 a pass of its own, then read again.
+- **data**: a compressed input is decompressed once, for the plan of its case and for its read, while the uncompressed
+copies fit the memory budget and the disk has room for as much again. The read of a CT of 512 × 512 × 325 pixels takes 0.1 s instead of 0.8 s after the plan.
 - **data**: `Crop(handed: true)` finds the box above the 5th percentile region by region too, where the volume does not
 fit the memory budget. A stage of your own measures its input the same way with `Transform.measure_handed`.
 - **resample**: a B-spline transform (elastix's, FireANTs' B-spline) and a displacement field are read by torch's linear
