@@ -55,7 +55,7 @@ def _require_optional(module: str, *, criterion: str, extra: str) -> ModuleType:
         ) from exc
 
 
-class LastRead:
+class _LastRead:
     """What several criteria read off the same tensors, computed for the first one: the last value, kept while those
     tensors live and answered under the same ``key``."""
 

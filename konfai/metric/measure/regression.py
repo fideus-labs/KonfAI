@@ -34,8 +34,8 @@ from konfai.metric.measure.base import (
     CriterionWithAttribute,
     CriterionWithInit,
     LabelledValues,
-    LastRead,
     MaskedLoss,
+    _LastRead,
     _require_optional,
 )
 from konfai.metric.measure.segmentation import Dice
@@ -764,7 +764,7 @@ def _statistic_name(criterion: str, statistic: str, name: str | None) -> str:
     return name or f"{criterion}{statistic.capitalize()}"
 
 
-_DISTANCES = LastRead()
+_DISTANCES = _LastRead()
 
 
 class PointDistance(Criterion):
@@ -830,8 +830,8 @@ class _FieldStatistic(CriterionWithAttribute):
             yield _field_of(field, attribute, self.get_name())
 
 
-_DETERMINANTS = LastRead()
-_REGULARITIES = LastRead()
+_DETERMINANTS = _LastRead()
+_REGULARITIES = _LastRead()
 
 
 class _JacobianStatistic(_FieldStatistic):

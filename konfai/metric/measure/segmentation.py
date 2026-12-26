@@ -31,8 +31,8 @@ from konfai.metric.measure.base import (
     CriterionOutput,
     CriterionWithAttribute,
     LabelledValues,
-    LastRead,
     MaskedLoss,
+    _LastRead,
     _require_optional,
 )
 from konfai.utils.dataset.memory_file import bounding
@@ -451,7 +451,7 @@ class VolumeDifference(_LabelRatio):
 
 
 #: HD95, ASSD and SurfaceDice of one case share its surface distances.
-_SURFACES = LastRead()
+_SURFACES = _LastRead()
 
 
 def _surface_distances(
