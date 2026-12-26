@@ -83,9 +83,10 @@ def _patch_misplacement(reference: DatasetManager, manager: DatasetManager, a: i
 
     Patch k is read at the same index from every group, each cut from pixel 0 of its own grid, and handed on with its
     case's geometry. It covers one place only when it starts at the same pixel in both groups (their sweep axes may
-    order the patches differently) and both grids put every corner of it at the same physical point, within a tenth
+    order the patches differently) and both grids put every pixel of it at the same physical point, within a tenth
     of a pixel: header noise passes, a resampling or a swap of axes does not. Two affine grids drift apart most at a
-    corner, so the corners cover the patch. A group without a geometry is taken at its pixels.
+    corner, so the corners of the box the patches fill cover them all. A group without a geometry is taken at its
+    pixels.
     """
     slots = [group.patch.get_patch_slices(a) for group in (reference, manager)]
     for index, (first, second) in enumerate(zip(*slots, strict=True)):
@@ -100,18 +101,17 @@ def _patch_misplacement(reference: DatasetManager, manager: DatasetManager, a: i
     grids = [[geometry.get_np_array(key) for key in ("Origin", "Spacing", "Direction")] for geometry in geometries]
     if len(grids[0][1]) != len(grids[1][1]) or len(grids[0][1]) != len(slots[0][0]):
         return None
-    for index, slot in enumerate(slots[0]):
-        for corner in itertools.product(*((int(axis.start), int(axis.stop) - 1) for axis in slot)):
-            voxel = tuple(slice(at, at + 1, 1) for at in corner)
-            here, there = (
-                region_geometry(origin, spacing, direction, voxel)[0] for origin, spacing, direction in grids
+    axes = zip(*slots[0], strict=True)
+    ends = ((int(min(cut.start for cut in cuts)), int(max(cut.stop for cut in cuts)) - 1) for cuts in axes)
+    for corner in itertools.product(*ends):
+        pixel = tuple(slice(at, at + 1, 1) for at in corner)
+        here, there = (region_geometry(origin, spacing, direction, pixel)[0] for origin, spacing, direction in grids)
+        if np.linalg.norm(here - there) > 0.1 * float(grids[0][1].min()):
+            return (
+                f"pixel {list(corner)} lies at {np.round(here, 3).tolist()} in one and"
+                f" {np.round(there, 3).tolist()} in the other (origin {grids[0][0].tolist()} vs"
+                f" {grids[1][0].tolist()}, spacing {grids[0][1].tolist()} vs {grids[1][1].tolist()})"
             )
-            if np.linalg.norm(here - there) > 0.1 * float(grids[0][1].min()):
-                return (
-                    f"pixel {list(corner)} of patch {index} lies at {np.round(here, 3).tolist()} in one and"
-                    f" {np.round(there, 3).tolist()} in the other (origin {grids[0][0].tolist()} vs"
-                    f" {grids[1][0].tolist()}, spacing {grids[0][1].tolist()} vs {grids[1][1].tolist()})"
-                )
     return None
 
 

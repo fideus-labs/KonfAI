@@ -968,6 +968,8 @@ labels of 300 × 512 × 512 pixels, one thread, the comparison takes 0.8 s inste
 instead of 46 s: together they took most of the 900 s an inspection has.
 - **studio**: Studio answers while it exports, reads or deletes an experiment. During an export of 2 GB another request
 waited up to 0.58 s; it now waits 0.004 s at most.
+- **train**: the check that a patch covers one place in every group of a case reads the corners of the case, not those of
+each patch: 500 cases of 3 groups and 100 slices, cut into slices, are prepared in 0.8 s instead of 6.6 s.
 
 ## v1.9.1 (2026-12-17)
 
