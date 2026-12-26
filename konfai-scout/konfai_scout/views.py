@@ -512,7 +512,7 @@ class Renderer:
                 extra["legend"] = (
                     "alternating tiles of the fixed and the warped moving image: edges continue when aligned"
                 )
-            elif mode == "difference":
+            else:  # difference
                 resolved = self.resolve_window(window, "fixed")
                 rgb, scale = heat(
                     np.abs(
@@ -522,8 +522,6 @@ class Renderer:
                     "hot",
                 )
                 extra["scale"] = {"difference_max": scale, "legend": "black 0 to white at the 99th percentile"}
-            else:
-                raise ViewError(f"unknown mode {mode}")
             if mode == "field_magnitude":
                 field = self._plane("field", frame, index, crop).astype(np.float32)
                 colours, scale = heat(np.linalg.norm(field, axis=0), "viridis")
@@ -558,14 +556,12 @@ class Renderer:
             elif mode == "source_checkerboard":  # each in its own window: the comparison is of anatomy
                 rgb = np.repeat(checkerboard(unit("source"), unit("synthetic"))[..., None], 3, axis=-1)
                 extra["legend"] = "alternating tiles of the source and the synthetic image: an edge that breaks moved"
-            elif mode == "side_by_side":
+            else:  # side_by_side
                 left, right = gray("synthetic", "target"), gray("target")
                 if frame.flip_cols:  # the display mirrors the pair as one image
                     left, right = right, left
                 rgb = np.concatenate([left, np.ones((left.shape[0], 2, 3)), right], axis=1)
                 extra["legend"] = "synthetic on the left, real target on the right"
-            else:
-                raise ViewError(f"unknown mode {mode}")
         return rgb, extra, (list(resolved) if resolved is not None else None)
 
     def _jacobian_overlay(

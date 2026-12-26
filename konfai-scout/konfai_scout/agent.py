@@ -91,7 +91,6 @@ class BudgetState:
     started: float
     calls: int = 0
     images: int = 0
-    tokens: int = 0
     #: The most tokens a request held, its question and its answer: a conversation's context only grows, and a limit
     #: once reached stays reached (a final turn's smaller tool list must not reopen the exploration).
     context: int = 0
@@ -191,7 +190,7 @@ class Inspector:
             except Exception as error:  # the report must still be written
                 self.error = f"second reading: {type(error).__name__}: {error}"
             self.budget.context = context
-        return self._finish()
+        return self._finish(system, prior)
 
     def _start(self, card: str, images: list[ImageContent]) -> Turn:
         turn = self._request(lambda: self.provider.user(card, images))
@@ -275,7 +274,6 @@ class Inspector:
         self.usage.output_tokens += turn.usage.output_tokens
         self.usage.cache_read_tokens += turn.usage.cache_read_tokens
         self.usage.cache_write_tokens += turn.usage.cache_write_tokens
-        self.budget.tokens = self.usage.input_tokens + self.usage.output_tokens
         self.budget.context = max(self.budget.context, context_of(turn.usage))
         cost = cost_usd(turn.usage, self.price)
         if cost is not None:
@@ -474,7 +472,7 @@ class Inspector:
 
     # ------------------------------------------------------------------ the report
 
-    def _finish(self) -> Report:
+    def _finish(self, system: str, prior: dict[str, Any]) -> Report:
         conclusion = self.toolbox.conclusion
         exhausted = self.budget.exhausted()
         if conclusion is None:
@@ -520,8 +518,8 @@ class Inspector:
                 "remote": self.provider.remote,
                 "sdk_version": self.provider.sdk_version(),
             },
-            prompts={"system": system_prompt(self.case, self.config), "version": PROMPT_VERSION},
-            prior_evaluation=load_prior(self.case.evaluation, self.case.name),
+            prompts={"system": system, "version": PROMPT_VERSION},
+            prior_evaluation=prior,
             tool_calls=self.toolbox.calls,
             views=self.renderer.views,
             measurements=self.toolbox.measurements,
@@ -535,7 +533,7 @@ class Inspector:
                 "spent": {
                     "tool_calls": self.budget.calls,
                     "images": self.budget.images,
-                    "tokens": self.budget.tokens,
+                    "tokens": self.usage.input_tokens + self.usage.output_tokens,
                     "usd": round(self.budget.usd, 6),
                     "seconds": round(time.time() - self.budget.started, 1),
                 },

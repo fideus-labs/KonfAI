@@ -53,11 +53,8 @@ class ClaudeCodeProvider(ToolDriver):
         self.model = model
         self.effort = effort
         self.max_turns = max_turns
-        self.system = ""
-        self.tools: list[ToolSpec] = []
         self.sdk_tools: dict[str, Any] = {}
-        self.messages: list[dict[str, Any]] = []
-        self.session_id: str | None = None
+        self.start("", [])
 
     def sdk_version(self) -> str:
         return package_version("claude-agent-sdk")
@@ -69,7 +66,7 @@ class ClaudeCodeProvider(ToolDriver):
         )
         self.tools = tools
         self.messages = []
-        self.session_id = None
+        self.session_id: str | None = None
         self._calls = 0
 
     def user(self, text: str, images: list[ImageContent] | None = None) -> Turn:
@@ -210,7 +207,7 @@ class ClaudeCodeProvider(ToolDriver):
         return Turn(
             text="\n".join(texts).strip(),
             tool_calls=[],  # the calls ran already, through `execute`
-            stop={"end_turn": "end_turn", "max_tokens": "max_tokens", "refusal": "refusal"}.get(stop, "other"),
+            stop=stop if stop in ("end_turn", "max_tokens", "refusal") else "other",
             usage=usage_of(usage),
             model=model or self.model,
         )

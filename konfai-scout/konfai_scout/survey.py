@@ -104,7 +104,7 @@ def _inner(lo: tuple, hi: tuple, olo: tuple) -> tuple[slice, ...]:
 
 
 def _edges(image: np.ndarray, spacing_zyx: np.ndarray) -> np.ndarray:
-    """Edge strength: the gradient magnitude, per millimetre, of the image smoothed over one voxel."""
+    """Edge strength: the gradient magnitude, per millimetre, of the image smoothed over one pixel."""
     smooth = ndimage.gaussian_filter(image.astype(np.float32), 1.0)
     return np.sqrt(sum(np.gradient(smooth, s, axis=a) ** 2 for a, s in enumerate(spacing_zyx) if smooth.shape[a] > 1))
 
@@ -132,7 +132,7 @@ def _shift(a: np.ndarray, b: np.ndarray, spacing_zyx: np.ndarray) -> tuple[float
 
 
 def _clusters(mask: np.ndarray, minimum: int) -> list[tuple[int, tuple[slice, ...]]]:
-    """Connected clusters of at least ``minimum`` voxels, largest first, with their array windows."""
+    """Connected clusters of at least ``minimum`` pixels, largest first, with their array windows."""
     if not mask.any():
         return []
     labelled, count = ndimage.label(mask, structure=_FULL)
@@ -429,8 +429,8 @@ def _disagreement(
     prediction: np.ndarray, truth: np.ndarray, names: dict[int, str], spacing_zyx: np.ndarray
 ) -> list[Found]:
     """Where the result and its reference disagree, deepest first. Two right contours of one structure differ by a
-    voxel or so along its border: a sheet with no depth, which an opening removes. What is left, a region several
-    voxels deep, is where one of the two is wrong; the sheets come after, largest first."""
+    pixel or so along its border: a sheet with no depth, which an opening removes. What is left, a region several
+    pixels deep, is where one of the two is wrong; the sheets come after, largest first."""
     out: list[tuple[int, int, Found]] = []
     least = max(10, int(20.0 / float(np.prod(spacing_zyx))))  # 20 mm^3: a hole in a large organ counts
     differs, opening = prediction != truth, _within(_FULL, truth)
@@ -445,12 +445,12 @@ def _disagreement(
             name, mask, lo = names.get(label, f"label {label}"), alone[extent] == label, _zyx(s.start for s in extent)
             deep = _clusters(ndimage.binary_opening(mask, structure=opening), least)[:3]
             for size, window in deep:
-                why = f"{size} voxels of {name} {what}, several voxels deep: one of the two is wrong there"
+                why = f"{size} pixels of {name} {what}, several pixels deep: one of the two is wrong there"
                 out.append((1, size, (kind, _offset(window, lo), why, label)))
             if not deep:
                 for size, window in _clusters(mask, least)[:2]:
                     why = (
-                        f"{size} voxels of {name} {what}, a thin sheet along the border: one of the two is wrong there"
+                        f"{size} pixels of {name} {what}, a thin sheet along the border: one of the two is wrong there"
                     )
                     out.append((0, size, (kind, _offset(window, lo), why, label)))
     return [f for _, _, f in sorted(out, key=lambda c: (-c[0], -c[1], c[2][3]))]
@@ -576,7 +576,7 @@ def _synthesis(r: Renderer) -> list[Found]:
         beyond = np.abs(e) > SLIP * float(spacing[1:].mean()) * edge  # a bone erased lies on the strongest edges
         hot[window] = ((np.abs(e) > threshold) & ((edge < strong) | beyond) & inside)[inner]
         signed[window] = e[inner]
-    hot = ndimage.binary_opening(hot, structure=_within(_FULL, hot))  # a seam one voxel thick is not a cluster
+    hot = ndimage.binary_opening(hot, structure=_within(_FULL, hot))  # a seam one pixel thick is not a cluster
     out = _displacements(r, spacing, size)
     for count, window in _clusters(hot, 30)[:5]:
         mean = float(signed[window][hot[window]].astype(np.float32).mean())

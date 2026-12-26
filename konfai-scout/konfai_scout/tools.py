@@ -273,7 +273,7 @@ class Toolbox:
         grid = self.case.grid
         window = window_of(grid, box)
         if window is None:
-            raise ValueError("the box holds no voxel of the case")
+            raise ValueError("the box holds no pixel of the case")
         lo = tuple(int(part.start) for part in window)
         hi = tuple(int(part.stop) for part in window)
         if not fits(np.subtract(hi, lo), 30):
@@ -330,7 +330,7 @@ class Toolbox:
         )
         self.measurements.append(measurement)
         record.measurements.append(measurement.id)
-        record.summary = f"{measurement.id}: stats of {out['voxels']} voxels"
+        record.summary = f"{measurement.id}: stats of {out['voxels']} pixels"
         return {"region": out, "measurement": {"id": measurement.id}, "summary": record.summary}, []
 
     def _firm(self, severity: str, confidence: float) -> bool:
@@ -412,7 +412,7 @@ class Toolbox:
                     "an error says where it is: a box (or a lead's id) over less than a quarter of the image; only a "
                     f"defect that can be everywhere ({', '.join(GLOBAL_DEFECTS)}) may span it"
                 )
-            if box is not None and not any(_shows(v, box, self.renderer.grid) for v in cited_views):
+            if not any(_shows(v, box, self.renderer.grid) for v in cited_views):
                 raise ValueError(
                     f"none of the cited views shows the box {box_to_dict(box)}: cite a view that covers it, or "
                     "render one first (view with zoom)"
@@ -449,7 +449,7 @@ class Toolbox:
             notes.append("measurement(s) taken outside this box, cited as context: " + ", ".join(outside))
         observation_id = f"o{len(self.observations) + 1:03d}"
         support = _support(inside, self.thresholds)
-        if kind != "measured_property" and box is not None and self.config.measure:
+        if kind != "measured_property" and self.config.measure:
             # Scout's own check of the box: every criterion this case allows, recorded on the observation
             try:
                 check = self.evaluator.measure(box, None, measurement_id=f"m{len(self.measurements) + 1:03d}")
@@ -518,17 +518,13 @@ class Toolbox:
                 f"lead(s) {', '.join(unseen)} not looked at: render a slice through each box (a view zoomed on it), "
                 "judge what it shows, then conclude"
             )
-        reason = None
-        if unseen:
-            reason = f"lead(s) {', '.join(unseen)} not looked at"
+        reasons = [f"lead(s) {', '.join(unseen)} not looked at"] if unseen else []
         if verdict == "defective" and not any(o.kind == "confirmed_error" for o in self.observations):
-            reason = "; ".join(
-                [
-                    *([reason] if reason else []),
-                    "the verdict is 'defective' with no confirmed error recorded: it "
-                    "rests on suspected errors; read it as 'likely defective'",
-                ]
+            reasons.append(
+                "the verdict is 'defective' with no confirmed error recorded: it rests on suspected errors; read it as "
+                "'likely defective'"
             )
+        reason = "; ".join(reasons) or None
         self.conclusion = Conclusion(
             verdict=verdict,
             summary=summary,
@@ -636,7 +632,7 @@ GLOBAL_DEFECTS = ("blur", "intensity_bias", "over_smoothing")
 
 _NUMBER = r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
 _UNIT_FIGURE = re.compile(
-    rf"(?<![\w.\-])({_NUMBER})(?:\s*(?:-|to)\s*({_NUMBER}))?\s*(mm³|mm3|mm²|mm2|mm|cm|%|HU|voxels?)(?![\w])"
+    rf"(?<![\w.\-])({_NUMBER})(?:\s*(?:-|to)\s*({_NUMBER}))?\s*(mm³|mm3|mm²|mm2|mm|cm|%|HU|(?:vox|pix)els?)(?![\w])"
 )
 _NOT_A_FIGURE = r"(?<!label )(?<!labels )(?<!slice )(?<!slices )(?<!index )(?<!tile )(?<!tiles )(?<!box )"
 _METRIC_FIGURE = re.compile(

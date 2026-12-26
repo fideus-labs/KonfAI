@@ -157,7 +157,7 @@ def test_errors_are_reported_to_the_model_and_logged(fixtures, tmp_path):
     box = toolbox(fixtures, "segmentation", tmp_path)
     assert "unknown tool" in run(box, "fly")["error"]
     assert "bad arguments" in run(box, "view", nowhere=1)["error"]
-    assert "no voxel" in run(box, "region_stats", box_mm={"min": [900, 900, 900], "max": [901, 901, 901]})["error"]
+    assert "no pixel" in run(box, "region_stats", box_mm={"min": [900, 900, 900], "max": [901, 901, 901]})["error"]
     nan = float("nan")  # what json.loads makes of an OpenAI-compatible server's NaN
     assert "confidence" in run(box, "conclude", verdict="acceptable", summary="s", confidence=nan)["error"]
     note = run(box, "note", kind="suspected_error", defect="leak", severity="minor", confidence=nan, description="x")
@@ -221,8 +221,8 @@ def test_the_hard_rules_of_note(fixtures, tmp_path):
         "views": [zoom["id"]],
     }
     assert "cites the measurement" in run(box, "note", **measured, description="x", measurements=[])["error"]
-    wrong = run(box, "note", **measured, description="label 2 has 999 voxels", measurements=[mid])
-    assert "999 voxels" in wrong["error"] and "no cited measurement" in wrong["error"]
+    wrong = run(box, "note", **measured, description="label 2 has 999 pixels", measurements=[mid])
+    assert "999 pixels" in wrong["error"] and "no cited measurement" in wrong["error"]
     right = run(
         box, "note", **measured, description=f"truth label 2: {voxels} voxels, none predicted", measurements=[mid]
     )

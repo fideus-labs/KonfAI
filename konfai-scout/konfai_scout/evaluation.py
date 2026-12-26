@@ -116,16 +116,16 @@ class RegionEvaluator:
         grid = self.case.grid
         window = window_of(grid, box)
         if window is None:
-            raise EvaluationError("the box holds no voxel of the case")
+            raise EvaluationError("the box holds no pixel of the case")
         per_pixel = 120 if self.case.task == "registration" else 20  # a registration measures its field too
         if not fits((part.stop - part.start for part in window), per_pixel):
             raise EvaluationError("the box holds more pixels than the memory takes: give a smaller one")
         measured = grid.world_box(window)
         root = self.work / identifier
         dataset = Dataset(root / "Dataset", "mha")
-        # SSIM needs 7 voxels along every axis: on a thinner box it is left out rather than refusing the whole call
+        # SSIM needs 7 pixels along every axis: on a thinner box it is left out rather than refusing the whole call
         self._dropped = (
-            ["SSIM: the box is thinner than its 7-voxel window"]
+            ["SSIM: the box is thinner than its 7-pixel window"]
             if min(int(part.stop - part.start) for part in window) < 7
             else []
         )

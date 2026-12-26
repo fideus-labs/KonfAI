@@ -109,6 +109,12 @@ def is_loopback(base_url: str | None) -> bool:
     return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".localhost")
 
 
+def sends_away(base_url: str | None, local: bool) -> bool:
+    """Whether an image sent there leaves this machine: the official API however the flags read; a server named by
+    ``base_url`` unless it is on a loopback address or the caller says it is local."""
+    return not (base_url and (local or is_loopback(base_url)))
+
+
 def b64(png: bytes) -> str:
     return base64.standard_b64encode(png).decode("ascii")
 
