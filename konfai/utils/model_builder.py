@@ -455,6 +455,11 @@ def build_model_from_yaml(
     if parameters is not None:
         if not isinstance(parameters, dict):
             raise ConfigError("Model parameter overrides must be a mapping.")
+        if unknown := sorted(set(parameters) - set(resolved_parameters)):
+            raise ConfigError(
+                f"The model YAML has no parameter {', '.join(map(repr, unknown))}.",
+                f"Its 'parameters' are {sorted(resolved_parameters)}.",
+            )
         resolved_parameters.update(copy.deepcopy(parameters))
 
     name = definition.get("name", Path(yaml_path).stem if yaml_path is not None else "YamlNetwork")

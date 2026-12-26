@@ -532,6 +532,13 @@ Trainer:
             build_model_from_yaml(_GAN.replace(*edit))
 
 
+def test_a_parameter_the_model_does_not_have_is_refused() -> None:
+    """The network was built on the default the misspelled one meant to replace, and trained."""
+    model = f"parameters: {{channels: [1, 2]}}\n{THREE_MODULE_YAML}"
+    with pytest.raises(ConfigError, match=r"no parameter 'chanels'(.|\n)*\['channels'\]"):
+        build_model_from_yaml(model, parameters={"chanels": [1, 4]})
+
+
 def test_a_yaml_model_reads_its_settings_under_its_files_name(tmp_path, monkeypatch) -> None:
     """Its ``name`` keys its weights in a checkpoint; the config names its file."""
     model = (
