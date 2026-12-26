@@ -703,6 +703,8 @@ checkpoint of a training that holds no optimizer state, it says that a new optim
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's
 predictions, or an app that writes two groups a case, was refused on a count of volumes
+- **apps**: `torchvision` or `torchaudio`, named by an app and not installed, is installed: the line was skipped, and the
+app stopped on `No module named 'torchvision'` on a new installation. One already there is left as it is
 - **apps**: `inspect` leaves the files of yours in `<output>/<case>/work`: it emptied that folder once Scout had read
 the case
 - **apps**: `pipeline` refuses two inference stacks of one case: the stack an earlier run left was measured as a second

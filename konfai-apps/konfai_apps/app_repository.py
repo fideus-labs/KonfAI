@@ -2026,7 +2026,7 @@ class LocalAppRepository(AppRepositoryInfo):
         its custom code needs (the documented trust model: only resolve apps you trust). Set
         ``KONFAI_APPS_INSTALL_REQUIREMENTS=0`` to opt out (offline / CI / reproducible
         environments). Only missing or version-mismatched packages are installed, so repeat runs
-        are a no-op. Core packages (torch, konfai, …) are never installed or altered: a line naming
+        are a no-op. The core packages this environment holds (torch, konfai, …) are never altered: a line naming
         one is skipped (one naming konfai or konfai-apps is refused when the installed version does
         not meet it), and pip is given a constraints file pinning each installed one at its
         version, so a requirement whose own dependencies would move it (itk-impact pins
@@ -2067,7 +2067,7 @@ class LocalAppRepository(AppRepositoryInfo):
                             "Install a konfai and a konfai-apps the app accepts: the two ship at the same version.",
                         )
                     continue
-                if name in protected:
+                if name in protected and version:
                     print(f"[KonfAI-Apps] Skipping protected requirement '{line}'.")
                     continue
                 if not version or (req.specifier and not req.specifier.contains(version, prereleases=True)):

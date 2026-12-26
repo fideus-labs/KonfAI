@@ -1562,6 +1562,23 @@ def test_install_requirements_skips_protected_and_non_pep508_lines(
     assert "konfai>=0.0" not in cmd
 
 
+def test_install_requirements_installs_a_core_package_the_environment_lacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither konfai nor konfai-apps brings torchvision: an app that names it gets it, beside the torch in place."""
+    _write_app_with_requirements(tmp_path / "repo" / "demo_app", "torch>=99\ntorchvision>=0.17\n")
+    repo = app_repository_module.LocalAppRepositoryFromDirectory(tmp_path / "repo", "demo_app")
+    held = {"torch": "2.9.1", "konfai": "1.9.2"}
+    installs: list[tuple] = []
+    monkeypatch.delenv("KONFAI_APPS_INSTALL_REQUIREMENTS", raising=False)
+    monkeypatch.setattr(app_repository_module, "installed_version", lambda name, absent: held.get(name, absent))
+    monkeypatch.setattr(repo, "_pip_install", lambda *given: installs.append(given))
+
+    repo._install_requirements(repo._get_filenames())
+
+    assert installs == [(["torchvision>=0.17"], [], ["konfai==1.9.2", "torch==2.9.1"])]
+
+
 def test_install_requirements_protects_against_non_canonical_spellings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
