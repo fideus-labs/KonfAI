@@ -83,7 +83,6 @@ def _spawned_tree(tmp_path: Path) -> Iterator[tuple[JobRegistry, str, int, int]]
     pid_file = tmp_path / "pids.txt"
 
     job = registry.launch(
-        session=layout.current_session or "default",
         kind="train",
         command=["x"],
         cwd=tmp_path,
@@ -136,7 +135,6 @@ def test_a_job_that_ended_while_the_server_was_down_is_done(tmp_path: Path) -> N
     layout.ensure_session_workspace()
     registry = job_registry_cls(workspace_layout=layout)
     job = registry.launch(
-        session=layout.current_session or "default",
         kind="train",
         command=["x"],
         cwd=tmp_path,
@@ -631,7 +629,6 @@ def test_a_job_snapshots_the_config_it_is_launched_with(tmp_path: Path) -> None:
     (workspace / "Config_GAN.yml").write_text("Trainer: {train_name: GAN}\n", encoding="utf-8")
 
     job = job_registry_cls(workspace_layout=layout).launch(
-        session="default",
         kind="train",
         command=["x"],
         cwd=workspace,
@@ -776,7 +773,6 @@ def test_manifest_failure_marks_job_terminal_not_stuck_queued(tmp_path: Path) ->
 
     with pytest.raises(RuntimeError, match="Failed to launch"):
         registry.launch(
-            session="default",
             kind="train",
             command=["x"],
             cwd=tmp_path,
@@ -959,7 +955,6 @@ def test_job_native_writes_never_reach_the_inherited_stdio(tmp_path: Path) -> No
             os.dup2(stderr_sink.fileno(), 2)
             try:
                 job = registry.launch(
-                    session=layout.current_session or "default",
                     kind="train",
                     command=["x"],
                     cwd=tmp_path,

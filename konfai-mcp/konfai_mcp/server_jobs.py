@@ -629,7 +629,6 @@ class JobRegistry:
     def launch(
         self,
         *,
-        session: str,
         kind: JobKind,
         command: list[str],
         cwd: Path,
@@ -645,6 +644,7 @@ class JobRegistry:
     ) -> Job:
         if target is None:
             raise ValueError("Job launch requires a Python target.")
+        session = self.workspace_layout.workspace_dir().name
         job = Job(
             job_id=uuid.uuid4().hex[:12],
             session=session,

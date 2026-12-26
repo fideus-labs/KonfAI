@@ -202,7 +202,6 @@ def test_device_scoped_job_concurrency(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="conflicting device"):
         registry.launch(
-            session="default",
             kind="train",
             command=["fake"],
             cwd=Path("/tmp"),

@@ -147,8 +147,6 @@ class MetricsServiceMixin:
 
         def job_payload(self, job: Job) -> dict[str, Any]: ...
 
-        def session_name(self) -> str: ...
-
     def _resolve_session_layout(self, session: str | None) -> WorkspaceLayout:
         """Resolve a metrics-lookup layout: the current session, or another named one."""
         if session is None or session == self.workspace_layout.current_session:
@@ -366,7 +364,7 @@ class MetricsServiceMixin:
         metrics_path = self.discover_metrics_path()
         if metrics_path is None:
             return {
-                "session": self.session_name(),
+                "session": self.workspace_layout.current_session,
                 "path": None,
                 "metrics": None,
                 "summary": None,
@@ -374,7 +372,7 @@ class MetricsServiceMixin:
         payload = json.loads(metrics_path.read_text(encoding="utf-8"))
         summary = self._extract_metric_scoreboards(metrics_path)
         return {
-            "session": self.session_name(),
+            "session": self.workspace_layout.current_session,
             "path": str(metrics_path),
             "metrics": payload,
             "summary": summary,

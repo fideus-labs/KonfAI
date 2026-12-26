@@ -117,18 +117,6 @@ def aggregate_case_statistics(stats: dict[str, dict[str, Any]]) -> dict[str, dic
     return result
 
 
-CONFIG_AUTHORING_QUESTIONS = [
-    "Ask only if uncertain: which dataset groups are inputs, targets, or support-only groups for this task?",
-    "Ask only if uncertain: which workflows are intended now: train, prediction, and/or evaluation?",
-    "Ask only if uncertain: what modeling intent is being tried first: 2D, 2.5D, or 3D?",
-    ("Ask only if uncertain: should the agent reuse template model code, or write/adapt its own model and config?"),
-    (
-        "Ask only if uncertain: should multiple dataset roots be merged, "
-        "or should one split/root be used for train, test, or evaluation?"
-    ),
-]
-
-
 def available_templates(examples_root: Path) -> list[str]:
     """List example directories that can seed MCP experiments.
 
@@ -152,24 +140,19 @@ def template_dir(examples_root: Path, name: str) -> Path:
             " checkout."
         )
     template = examples_root / name
-    if not template.exists() or not template.is_dir():
-        raise ValueError(
-            f"Unknown template '{name}'. "
-            f"Available templates: {available_templates(examples_root) if examples_root.exists() else []}"
-        )
+    if not template.is_dir():
+        raise ValueError(f"Unknown template '{name}'. Available templates: {available_templates(examples_root)}")
     return template
 
 
-def template_summary(examples_root: Path, name: str, workflows: set[str]) -> dict[str, Any]:
+def template_summary(examples_root: Path, name: str) -> dict[str, Any]:
     """Describe one template directory and the workflow configs it contains."""
     template = template_dir(examples_root, name)
     files = sorted(path.name for path in template.iterdir() if path.is_file())
     yaml_files = [filename for filename in files if filename.endswith(".yml")]
     python_files = [filename for filename in files if filename.endswith(".py")]
     config_files = {
-        workflow: filename
-        for workflow, filename in WORKFLOW_CONFIG_FILES.items()
-        if workflow in workflows and (template / filename).exists()
+        workflow: filename for workflow, filename in WORKFLOW_CONFIG_FILES.items() if (template / filename).exists()
     }
     return {
         "name": template.name,
@@ -812,64 +795,17 @@ def _config_semantics_summary(workflow: str, payload: dict[str, Any]) -> dict[st
     }
 
 
-def template_example_configs(examples_root: Path, name: str, workflows: set[str]) -> dict[str, Any]:
-    """Return structured summaries of the example configs for one template."""
-    configs = load_template_configs(examples_root, name)
-    selected = {workflow: payload for workflow, payload in configs.items() if workflow in workflows}
-    return {
-        "template": name,
-        "available_workflows": sorted(selected),
-        "configs": {workflow: _config_semantics_summary(workflow, payload) for workflow, payload in selected.items()},
-    }
-
-
-def template_model_summaries(examples_root: Path, name: str, workflows: set[str]) -> dict[str, Any]:
-    """Summarize the model references used by one template, with local metadata when available."""
-    template = template_dir(examples_root, name)
-    configs = load_template_configs(examples_root, name)
-    summaries: dict[str, Any] = {}
-    for workflow, payload in configs.items():
-        if workflow not in workflows:
-            continue
-        root = payload.get(workflow_root_name(workflow), {})
-        if not isinstance(root, dict):
-            continue
-        model = root.get("Model", {})
-        if not isinstance(model, dict):
-            continue
-        classpath = model.get("classpath")
-        if not isinstance(classpath, str):
-            continue
-        model_name = classpath.split(":")[-1].split(".")[-1]
-        model_payload = model.get(model_name, {}) if isinstance(model.get(model_name), dict) else {}
-        summary: dict[str, Any] = {
-            "classpath": classpath,
-            "model_name": model_name,
-            "workflow": workflow,
-            "dim": model_payload.get("dim") if isinstance(model_payload, dict) else None,
-            "source": "imported",
-            "local_source_path": None,
-            "local_summary": None,
-        }
-        if ":" in classpath and "." not in classpath.split(":", 1)[0]:
-            source_path = template / f"{classpath.split(':', 1)[0]}.py"
-            summary["source"] = "local"
-            summary["local_source_path"] = str(source_path)
-            summary["local_summary"] = summarize_local_python_object(source_path, model_name)
-        summaries[workflow] = summary
-    return {
-        "template": name,
-        "models": summaries,
-    }
-
-
-def template_guidance_summary(examples_root: Path, name: str, workflows: set[str]) -> dict[str, Any]:
+def template_guidance_summary(examples_root: Path, name: str) -> dict[str, Any]:
     """Return one compact template summary with the information an agent actually needs."""
-    summary = template_summary(examples_root, name, workflows)
-    config_summaries = template_example_configs(examples_root, name, workflows)
-    model_summaries = template_model_summaries(examples_root, name, workflows)
+    template = template_dir(examples_root, name)
+    config_summaries: dict[str, Any] = {}
+    for workflow, payload in load_template_configs(examples_root, name).items():
+        config_summaries[workflow] = summary = _config_semantics_summary(workflow, payload)
+        module, separator, _ = (summary.get("model_classpath") or "").partition(":")
+        if separator and "." not in module:  # a local model: the template's own file
+            summary["local_summary"] = summarize_local_python_object(template / f"{module}.py", summary["model_name"])
     return {
-        **summary,
+        **template_summary(examples_root, name),
         "authoring_model": (
             "Templates are optional starting points. Prefer understanding the example before copying it, "
             "and feel free to write KonfAI YAML and local Model.py, Loss.py, or Transform.py files directly "
@@ -890,10 +826,8 @@ def template_guidance_summary(examples_root: Path, name: str, workflows: set[str
             "Local custom components can live directly in the session workspace and be referenced "
             "with Module:Object classpaths.",
         ],
-        "config_summaries": config_summaries["configs"],
-        "model_summaries": model_summaries["models"],
+        "config_summaries": config_summaries,
         "related_docs": {"overview": "guide://config-design"},
-        "authoring_questions": list(CONFIG_AUTHORING_QUESTIONS),
     }
 
 

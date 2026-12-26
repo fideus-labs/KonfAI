@@ -55,9 +55,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
     job_registry: JobRegistry
     max_log_tail_lines: int
 
-    def session_name(self) -> str:
-        return self.workspace_layout.current_session or "default"
-
     def workspace_dir(self) -> Path:
         return self.workspace_layout.workspace_dir()
 
@@ -770,7 +767,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         if not config_path.exists():
             raise ValueError(f"Missing config file for workflow '{normalized_workflow}': {config_path.name}")
         payload = self._static_semantic_review(config_path, normalized_workflow)
-        payload["session"] = self.session_name()
+        payload["session"] = self.workspace_layout.current_session
         payload["ok"] = not payload["blocking_issues"]
         payload["next_actions"] = (
             ["write_session_file", "write_workflow_config", "inspect_object_signature", "summarize_session"]
@@ -1042,9 +1039,9 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             key=lambda payload: str(payload.get("created_at") or ""),
             reverse=True,
         )
-        state = experiment_state(collect_facts(workspace, session=self.session_name(), jobs=jobs))
+        state = experiment_state(collect_facts(workspace, jobs=jobs))
         return {
-            "session": self.session_name(),
+            "session": self.workspace_layout.current_session,
             "path": str(workspace),
             "stage": state["stage"],
             "focus": state["focus"],
@@ -1075,7 +1072,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         readiness = self._session_readiness()
         configs, semantic_reviews = self._config_validation_payloads(config_paths)
         validation: dict[str, Any] = {
-            "session": self.session_name(),
+            "session": self.workspace_layout.current_session,
             "path": str(workspace),
             "configs": configs,
             "latest_metrics": str(metrics_path) if metrics_path is not None else None,

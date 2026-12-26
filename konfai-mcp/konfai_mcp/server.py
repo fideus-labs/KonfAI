@@ -259,7 +259,6 @@ WORKSPACES_ROOT = (
 WORKSPACES_ROOT.mkdir(parents=True, exist_ok=True)
 WORKSPACE_LAYOUT = WorkspaceLayout(WORKSPACES_ROOT)
 MAX_LOG_TAIL_LINES = int(os.environ.get("KONFAI_MCP_LOG_TAIL_LINES", "200"))
-WORKFLOWS = set(WORKFLOW_SPECS)
 JOB_REGISTRY = JobRegistry(workspace_layout=WORKSPACE_LAYOUT)
 _JOBS_LOCK = JOB_REGISTRY.lock
 _JOBS = JOB_REGISTRY.jobs
@@ -291,31 +290,26 @@ def _activate_session(name: str) -> None:
     active first, otherwise the live subprocess handle would be dropped. The lock serialises
     concurrent switches (relevant for SSE/HTTP transports; stdio has a single client).
     """
-    global WORKSPACE_LAYOUT, SESSION, APP_SERVICE, JOB_REGISTRY, _JOBS_LOCK, _JOBS
-    with _SESSION_SWITCH_LOCK:
-        _activate_session_locked(name)
-
-
-def _activate_session_locked(name: str) -> None:
     global WORKSPACE_LAYOUT, SESSION, APP_SERVICE, SCOUT_SERVICE, FIDOPT, JOB_REGISTRY, _JOBS_LOCK, _JOBS
-    # Build the full replacement state locally, then swap every global in one consecutive block:
-    # a concurrent tool (SSE/HTTP transports) must never observe a half-built mix (new layout
-    # with the old session) during construction, which includes disk IO for persisted jobs. Readers
-    # that grab two globals back-to-back keep a nanosecond-scale window; stdio is single-client.
-    workspace_layout = WorkspaceLayout(WORKSPACES_ROOT, name)
-    job_registry = JobRegistry(workspace_layout=workspace_layout)
-    session = _session_service(workspace_layout, job_registry)
-    app_service = AppService(workspace_layout=workspace_layout)
-    scout_service = ScoutService(workspace_layout)
-    fidopt = FidoptAdapter(workspace_layout)
-    WORKSPACE_LAYOUT = workspace_layout
-    JOB_REGISTRY = job_registry
-    _JOBS_LOCK = job_registry.lock
-    _JOBS = job_registry.jobs
-    SESSION = session
-    APP_SERVICE = app_service
-    SCOUT_SERVICE = scout_service
-    FIDOPT = fidopt
+    with _SESSION_SWITCH_LOCK:
+        # Build the full replacement state locally, then swap every global in one consecutive block:
+        # a concurrent tool (SSE/HTTP transports) must never observe a half-built mix (new layout
+        # with the old session) during construction, which includes disk IO for persisted jobs. Readers
+        # that grab two globals back-to-back keep a nanosecond-scale window; stdio is single-client.
+        workspace_layout = WorkspaceLayout(WORKSPACES_ROOT, name)
+        job_registry = JobRegistry(workspace_layout=workspace_layout)
+        session = _session_service(workspace_layout, job_registry)
+        app_service = AppService(workspace_layout=workspace_layout)
+        scout_service = ScoutService(workspace_layout)
+        fidopt = FidoptAdapter(workspace_layout)
+        WORKSPACE_LAYOUT = workspace_layout
+        JOB_REGISTRY = job_registry
+        _JOBS_LOCK = job_registry.lock
+        _JOBS = job_registry.jobs
+        SESSION = session
+        APP_SERVICE = app_service
+        SCOUT_SERVICE = scout_service
+        FIDOPT = fidopt
 
 
 def _read_text_tail(path: Path, max_lines: int = MAX_LOG_TAIL_LINES) -> str:
@@ -324,32 +318,6 @@ def _read_text_tail(path: Path, max_lines: int = MAX_LOG_TAIL_LINES) -> str:
 
 def _job_payload(job: Job) -> dict[str, Any]:
     return JOB_REGISTRY.payload(job)
-
-
-def _write_workflow_config(
-    workflow: WorkflowKind,
-    content: str,
-    overwrite: bool,
-) -> dict[str, Any]:
-    WORKSPACE_LAYOUT.ensure_session_workspace_exists()
-    result = write_config(
-        SESSION.config_path(workflow),
-        content,
-        overwrite,
-        expected_root=workflow_root_name(workflow),
-    )
-    filename = WORKFLOW_CONFIG_FILES[workflow]
-    return {
-        "written": filename,
-        **result,
-        "schema_errors": result.get("schema_errors", []),
-        # Written either way; a config with schema_errors is fixed and rewritten before anything runs it.
-        "next_actions": (
-            ["write_workflow_config", "describe_config_schema"]
-            if "schema_errors" in result
-            else ["check_config", f"run_{workflow}"]
-        ),
-    }
 
 
 def _normalize_int_list(value: int | list[int] | None, *, field_name: str) -> list[int] | None:
@@ -595,17 +563,16 @@ def _launch_job(
     kind: WorkflowKind,  # workflow jobs only: an app job has no session YAML and goes through _launch_app_job
     command: list[str],
     config_path: Path,
-    extra_manifest: dict[str, Any] | None = None,
-    target: str | None = None,
-    kwargs: dict[str, object] | None = None,
-    devices: list[str] | None = None,
+    extra_manifest: dict[str, Any],
+    target: str,
+    kwargs: dict[str, object],
+    devices: list[str] | None,
 ) -> dict[str, Any]:
     workspace = WORKSPACE_LAYOUT.ensure_session_workspace_exists()
     WORKSPACE_LAYOUT.jobs_dir().mkdir(parents=True, exist_ok=True)
     run_name = SESSION.configured_run_name(kind, config_path)
     runtime_log_path = SESSION.runtime_log_path_for(kind, config_path)
     job = JOB_REGISTRY.launch(
-        session=WORKSPACE_LAYOUT.current_session or "default",
         kind=kind,
         command=command,
         cwd=workspace,
@@ -614,7 +581,7 @@ def _launch_job(
         run_name=run_name,
         devices=devices,
         runtime_log_path=runtime_log_path,
-        extra_manifest={**(extra_manifest or {}), "environment": _environment_snapshot()},
+        extra_manifest={**extra_manifest, "environment": _environment_snapshot()},
         target=target,
         kwargs=kwargs,
     )
@@ -687,7 +654,6 @@ def _launch_app_job(spec: dict[str, Any]) -> dict[str, Any]:
     # them links this trial's tuned parameters to the score it produces and gates the refine next_actions.
     set_parameters = kwargs.get("config_overrides") or (kwargs.get("extra") or {}).get("config_overrides")
     job = JOB_REGISTRY.launch(
-        session=WORKSPACE_LAYOUT.current_session or "default",
         kind=kind,
         command=spec["command"],
         cwd=workspace,
@@ -720,10 +686,6 @@ def _launch_app_job(spec: dict[str, Any]) -> dict[str, Any]:
     if preflight is not None:
         payload["vram_preflight"] = preflight
     return payload
-
-
-def _cancel_job_payload(job_id: str, wait_s: float = 5.0) -> dict[str, Any]:
-    return JOB_REGISTRY.cancel(job_id, wait_s=wait_s)
 
 
 def _round_gb(value: float | None) -> float | None:
@@ -944,7 +906,7 @@ def list_templates() -> list[str]:
 @mcp.resource("template://{name}/summary")
 def read_template_summary(name: str) -> dict[str, Any]:
     """Read the compact template summary, including config/model hints."""
-    return template_guidance_summary(EXAMPLES_ROOT, name, WORKFLOWS)
+    return template_guidance_summary(EXAMPLES_ROOT, name)
 
 
 @mcp.prompt(
@@ -1362,44 +1324,6 @@ def list_apps(
 ) -> dict[str, Any]:
     """List published KonfAI apps from the referenced catalogue so the agent can pick one before training."""
     return {**APP_SERVICE.list_apps(repos=repos, include_summary=include_summary, force_update=force_update)}
-
-
-def _tool_export_app(
-    ref: str,
-    path: str,
-    display_name: str | None = None,
-    set_parameters: dict[str, Any] | None = None,
-    force_update: bool = False,
-    overwrite: bool = False,
-) -> dict[str, Any]:
-    """Save a resolved app (optionally with tuned parameters) as a local, editable bundle."""
-    return APP_SERVICE.export_app(
-        ref,
-        path,
-        display_name=display_name,
-        config_overrides=_config_overrides(set_parameters),
-        force_update=force_update,
-        overwrite=overwrite,
-    )
-
-
-def _tool_import_app(
-    ref: str,
-    allow_untrusted_code: bool = False,
-    display_name: str | None = None,
-    set_parameters: dict[str, Any] | None = None,
-    force_update: bool = False,
-    overwrite: bool = False,
-) -> dict[str, Any]:
-    """Import a resolved app into the session as a normal KonfAI experiment (config + code + checkpoints)."""
-    return APP_SERVICE.import_app(
-        ref,
-        allow_untrusted_code=allow_untrusted_code,
-        display_name=display_name,
-        config_overrides=_config_overrides(set_parameters),
-        force_update=force_update,
-        overwrite=overwrite,
-    )
 
 
 # Parameter descriptions shared by the app-execution tools below (one wording, two tools).
@@ -2046,17 +1970,6 @@ def initialize_session(
         ),
     ] = False,
 ) -> dict[str, Any]:
-    return _tool_initialize_session(
-        overwrite=overwrite, from_example=from_example, workflows=workflows, include_support_files=include_support_files
-    )
-
-
-def _tool_initialize_session(
-    overwrite: bool = False,
-    from_example: str | None = None,
-    workflows: str | list[str] | None = None,
-    include_support_files: bool = False,
-) -> dict[str, Any]:
     """Create or reset the current session workspace, optionally seeded from one example template."""
     template = template_dir(EXAMPLES_ROOT, from_example) if from_example is not None else None
     selected_workflows = SESSION.seeded_workflows(template, workflows) if template is not None else []
@@ -2564,12 +2477,12 @@ def _tool_delete_session(
             f"Session '{WORKSPACE_LAYOUT.current_session}' has active job(s): {running}. Use force=True to cancel them."
         )
     for job in active_jobs:
-        _cancel_job_payload(job.job_id)
+        JOB_REGISTRY.cancel(job.job_id)
     shutil.rmtree(workspace)
     with _JOBS_LOCK:
         # Only forget this session's jobs; other sessions' records must survive a delete.
         for job_id, job in list(_JOBS.items()):
-            if job.session == (WORKSPACE_LAYOUT.current_session or "default"):
+            if job.session == WORKSPACE_LAYOUT.current_session:
                 _JOBS.pop(job_id, None)
     return {"deleted": WORKSPACE_LAYOUT.current_session, "path": str(workspace)}
 
@@ -2770,7 +2683,24 @@ def write_workflow_config(
     ] = True,
 ) -> dict[str, Any]:
     """Write one KonfAI workflow config chosen by workflow."""
-    return _write_workflow_config(workflow, content, overwrite)
+    WORKSPACE_LAYOUT.ensure_session_workspace_exists()
+    result = write_config(
+        SESSION.config_path(workflow),
+        content,
+        overwrite,
+        expected_root=workflow_root_name(workflow),
+    )
+    return {
+        "written": WORKFLOW_CONFIG_FILES[workflow],
+        **result,
+        "schema_errors": result.get("schema_errors", []),
+        # Written either way; a config with schema_errors is fixed and rewritten before anything runs it.
+        "next_actions": (
+            ["write_workflow_config", "describe_config_schema"]
+            if "schema_errors" in result
+            else ["check_config", f"run_{workflow}"]
+        ),
+    }
 
 
 def _tool_list_jobs() -> list[dict[str, Any]]:
@@ -2987,9 +2917,7 @@ def run_batch(
             if stop_on_error:
                 break
             continue
-        while payload["status"] in ACTIVE_STATUS:
-            time.sleep(max(poll_interval_s, 0.05))
-            payload = _job_payload(JOB_REGISTRY.get(payload["job_id"]))
+        payload = _tool_wait_for_job(payload["job_id"], poll_interval_s=poll_interval_s)
         results.append(
             {
                 "config_file": config_file,
@@ -3284,7 +3212,7 @@ def cancel_job(
     ] = 5.0,
 ) -> dict[str, Any]:
     """Request job termination and wait briefly for a clean shutdown before killing it."""
-    return _cancel_job_payload(job_id, wait_s=wait_s)
+    return JOB_REGISTRY.cancel(job_id, wait_s=wait_s)
 
 
 def _tool_request_validation(job_id: str | None = None) -> dict[str, Any]:
@@ -3681,7 +3609,7 @@ def session(
         created = _tool_create_session(_required(name, "name", action), switch=switch)
         if from_example is not None:
             # one intention, one call: created to be seeded
-            created["initialized"] = _tool_initialize_session(from_example=from_example, workflows=workflows)
+            created["initialized"] = initialize_session(from_example=from_example, workflows=workflows)
         return created
     if action == "switch":
         return _tool_switch_session(_required(name, "name", action))
@@ -3791,23 +3719,15 @@ def fetch_app(
     overwrite: Annotated[bool, Field(description="Replace files already in the destination or the session.")] = False,
     force_update: Annotated[bool, Field(description="Re-download a cached HuggingFace app.")] = False,
 ) -> dict[str, Any]:
+    shared: dict[str, Any] = {
+        "display_name": display_name,
+        "config_overrides": _config_overrides(set_parameters),
+        "force_update": force_update,
+        "overwrite": overwrite,
+    }
     if path is not None:
-        return _tool_export_app(
-            ref,
-            path,
-            display_name=display_name,
-            set_parameters=set_parameters,
-            force_update=force_update,
-            overwrite=overwrite,
-        )
-    return _tool_import_app(
-        ref,
-        allow_untrusted_code=allow_untrusted_code,
-        display_name=display_name,
-        set_parameters=set_parameters,
-        force_update=force_update,
-        overwrite=overwrite,
-    )
+        return APP_SERVICE.export_app(ref, path, **shared)
+    return APP_SERVICE.import_app(ref, allow_untrusted_code=allow_untrusted_code, **shared)
 
 
 @_tool(description=(TOOL_DESCRIPTIONS["app_sources"]))

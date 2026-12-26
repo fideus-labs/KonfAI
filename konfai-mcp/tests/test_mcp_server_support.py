@@ -73,7 +73,7 @@ def test_template_helpers_load_existing_example() -> None:
     examples_root = Path(__file__).resolve().parents[2] / "examples"
 
     assert "Synthesis" in server_support.available_templates(examples_root)
-    summary = server_support.template_summary(examples_root, "Synthesis", {"train", "prediction", "evaluation"})
+    summary = server_support.template_summary(examples_root, "Synthesis")
     assert "Config.yml" in summary["yaml_files"]
 
     configs = server_support.load_template_configs(examples_root, "Synthesis")
