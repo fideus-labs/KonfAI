@@ -673,6 +673,8 @@ over the others'
 - **augmentation**: `GaussianBlur(in_plane: true)` blurs both axes of a 2D image: the first one stayed sharp
 - **memory**: the budget reads a cgroup's use on Linux before 5.18, whose `memory.stat` has no `kernel` line
 - **studio**: the scores table lists the metric files the leaderboard ranks: a region Scout measured was shown as a run
+- **studio**: a text begun before the experiments were listed was lost when Studio opened the latest one: it stays on
+the new experiment being written
 - **studio**: FastAPI 0.132 or later is required: an older one read a JSON body of no stated type, so a web page open in
 the same browser could call a Studio running without a token
 - **network**: on the CPU, an app's external tool, and elastix in impact-reg, may take the memory the machine has free:

@@ -392,7 +392,8 @@ function Studio({ remote }: { remote: boolean }) {
       .then((d) => {
         if (d.sessions?.length) {
           setSessions(d.sessions);
-          if (!asked) setActive(d.sessions[0]); // land on the most recent experiment (its Live), not an empty draft
+          // land on the most recent experiment (its Live), not an empty draft; one being written stays
+          if (!document.querySelector("textarea")?.value) setActive(d.sessions[0]);
         }
         setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
         setUi((u) => replaceSessionField(u, "dataset", d.datasets ?? {}));
