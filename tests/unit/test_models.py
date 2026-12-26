@@ -88,9 +88,9 @@ def test_unet_attention_forwards_without_branch_collision() -> None:
 def test_linear_vae_is_parameterized_and_variational():
     """LinearVAE must be parameterized (no hardcoded dims) and sample a latent."""
     model = LinearVAE(in_features=32, hidden_features=16, latent_dim=4)
-    x = torch.randn(2, 32)
+    x = torch.randn(2, 1, 32)
     outputs = dict(model.named_forward(x))
-    assert outputs["Head.Tanh"].shape == (2, 32)  # reconstruction matches input size
+    assert outputs["Head.Tanh"].shape == x.shape  # the reconstruction keeps the channel axis
     assert "Latent.mu" in outputs and "Latent.log_std" in outputs  # KL-ready outputs
     # The latent is sampled: the reconstruction differs across RNG draws.
     torch.manual_seed(0)
@@ -414,7 +414,7 @@ DOCUMENTED_MODEL_SPECS: dict = {
         [(1, 1, 32, 32)],
     ),
     "VAE": (lambda: VAE(dim=2, channels=[1, 4, 8]), [(1, 1, 16, 16)]),
-    "LinearVAE": (lambda: LinearVAE(in_features=32, hidden_features=16, latent_dim=4), [(2, 32)]),
+    "LinearVAE": (lambda: LinearVAE(in_features=32, hidden_features=16, latent_dim=4), [(2, 1, 32)]),
     "gan.Generator": (lambda: gan.Generator(dim=2, patch=None), [(1, 1, 16, 16)]),
     "gan.Discriminator": (lambda: gan.Discriminator(dim=2), [(1, 1, 32, 32)]),
     "gan.Gan": (

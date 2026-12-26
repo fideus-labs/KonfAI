@@ -195,5 +195,5 @@ class LinearVAE(network.Network):
             nb_batch_per_step=1,
         )
         self.add_module("Encoder", LinearVAE.LinearVAEDenseLayer(in_features, hidden_features))
-        self.add_module("Latent", blocks.LatentDistribution(shape=[hidden_features], latent_dim=latent_dim))
+        self.add_module("Latent", blocks.LatentDistribution(shape=[1, hidden_features], latent_dim=latent_dim))
         self.add_module("Head", LinearVAE.LinearVAEHead(hidden_features, in_features))

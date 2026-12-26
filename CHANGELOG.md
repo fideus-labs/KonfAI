@@ -604,6 +604,8 @@ kept the discriminator it started with. Train it again. One read patch by patch,
 - **models**: the adaptive augmentation of `DiffusionGan`'s discriminator follows its `PatchGanLoss` on the real images. The
 loss was looked for under a name no config gives it, so the augmentation only grew, to its maximum in 1,333 iterations,
 validations included.
+- **models**: `LinearVAE` keeps the channel axis, `[B, 1, N]`. It gave `[B, N]`, which a loss compared with the targets of
+every case of the batch.
 - **network**: a model made of networks alone, a GAN, reloads from a `.safetensors` file; it was refused for the weights
 the model itself does not have
 - **network**: the networks of a model step after the last backward: a generator declared after its
