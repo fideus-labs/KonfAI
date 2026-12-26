@@ -114,7 +114,8 @@ def main() -> None:
     run_prediction([member_a, member_b], root / "PredictionSqueezeSum.yml", root / "Predictions_squeeze_sum")
 
     # The same ensembles with their members resident, the rank run IN-PROCESS so the stubs stay visible:
-    # the room is stubbed (a CPU run), the loads counted, and the last run's first attempt runs out of memory.
+    # the room is stubbed (a CPU run), the loads counted, and the last run's first attempt runs out of memory at its
+    # second batch.
     os.environ["KONFAI_OVERWRITE"] = "True"
     os.environ["KONFAI_VERBOSE"] = "False"
     vram_module.resident_room = lambda device: float("inf")
@@ -130,9 +131,10 @@ def main() -> None:
 
 
 def run_resident(models, prediction_file: Path, predictions_dir: Path, oom_first: bool) -> dict:
-    """One in-process prediction: the member loads it made and, per attempt, whether its members were resident."""
-    loads, attempts = [], []
-    load, run = Network.load, predictor_loop._Predictor.run
+    """One in-process prediction: the member loads it made and, per attempt, whether its members were resident and
+    the cases it ran."""
+    loads, attempts, cases = [], [], []
+    load, run, step = Network.load, predictor_loop._Predictor.run, predictor_loop._Predictor._step
 
     def counted_load(self, *args, **kwargs):
         loads.append(self.get_name())
@@ -140,19 +142,25 @@ def run_resident(models, prediction_file: Path, predictions_dir: Path, oom_first
 
     def recorded_run(self):
         attempts.append(getattr(self.model_composite.module, "_resident", None) is not None)
-        if oom_first and len(attempts) == 1:
-            raise torch.cuda.OutOfMemoryError("forced OOM: pretend the resident members leave no room")
+        cases.append([])
         return run(self)
 
+    def recorded_step(self, batch_sample):
+        if oom_first and len(attempts) == 1 and cases[0]:
+            raise torch.cuda.OutOfMemoryError("forced OOM: pretend the resident members leave no room")
+        cases[-1] = list(dict.fromkeys([*cases[-1], *next(iter(batch_sample.values())).name]))
+        return step(self, batch_sample)
+
     Network.load, predictor_loop._Predictor.run = counted_load, recorded_run
+    predictor_loop._Predictor._step = recorded_step
     try:
         predictor = build_predict(models=models, prediction_file=prediction_file, predictions_dir=predictions_dir)
         with predictor as configured:
             configured.setup(1)
             configured(0)
     finally:
-        Network.load, predictor_loop._Predictor.run = load, run
-    return {"loads": len(loads), "attempts": attempts}
+        Network.load, predictor_loop._Predictor.run, predictor_loop._Predictor._step = load, run, step
+    return {"loads": len(loads), "attempts": attempts, "cases": cases}
 
 
 if __name__ == "__main__":
@@ -299,9 +307,10 @@ def test_resident_members_load_once_and_predict_the_reloading_bits(ensemble_expe
     """Kept resident, each member loads once per run instead of once per batch, and the Mean and the
     Concat-summed predictions are the reloading runs' to the bit."""
     record = json.loads((ensemble_experiment["experiment_dir"] / "resident.json").read_text(encoding="utf-8"))
-    assert record["mean"] == {"loads": 2, "attempts": [True]}
-    assert record["sum"] == {"loads": 2, "attempts": [True]}
-    for case in case_names(ensemble_experiment["dataset_dir"]):
+    names = case_names(ensemble_experiment["dataset_dir"])
+    assert record["mean"] == {"loads": 2, "attempts": [True], "cases": [names]}
+    assert record["sum"] == {"loads": 2, "attempts": [True], "cases": [names]}
+    for case in names:
         for resident, reference in (("resident", "ensemble"), ("resident_sum", "ensemble_sum")):
             np.testing.assert_array_equal(
                 _read_prediction(ensemble_experiment[resident], case),
@@ -311,10 +320,14 @@ def test_resident_members_load_once_and_predict_the_reloading_bits(ensemble_expe
 
 
 def test_an_ensemble_out_of_memory_restarts_with_its_members_reloaded(ensemble_experiment: dict[str, Path]) -> None:
-    """Out of memory with its members resident, a rank restarts as a reloading ensemble does, to the same bits."""
+    """Out of memory with its members resident, a rank restarts as a reloading ensemble does, on the cases it had not
+    written, to the same bits."""
     record = json.loads((ensemble_experiment["experiment_dir"] / "resident.json").read_text(encoding="utf-8"))
     assert record["oom"]["attempts"] == [True, False]
-    for case in case_names(ensemble_experiment["dataset_dir"]):
+    names = case_names(ensemble_experiment["dataset_dir"])
+    began, again = record["oom"]["cases"]
+    assert again and began[0] not in again and sorted({*began, *again}) == names
+    for case in names:
         np.testing.assert_array_equal(
             _read_prediction(ensemble_experiment["resident_oom"], case),
             _read_prediction(ensemble_experiment["ensemble"], case),

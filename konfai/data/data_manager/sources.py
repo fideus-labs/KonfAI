@@ -1103,12 +1103,18 @@ class Data(DataSources):
         index_map = {dataset_index: local_index for local_index, dataset_index in enumerate(local_indices)}
         return local_indices, [(index_map[index], augmentation, patch) for index, augmentation, patch in mapping_tmp]
 
-    def get_data(self, world_size: int) -> tuple[list[list[DataLoader]], list[str], list[str]]:
+    def get_data(
+        self, world_size: int, written: Collection[str] = ()
+    ) -> tuple[list[list[DataLoader]], list[str], list[str]]:
+        """The loaders of each rank, with the names of the two partitions. ``written``: the cases a restarted rank
+        already wrote, dropped from its shard once the cases are shared out, so no other shard moves."""
         if self._managers is None:
             raise DatasetManagerError("Dataset configuration was not prepared before runtime data loading.")
 
         self._resolve_cache_regime(world_size)
-        partitions = [(self._managers, [(shard, 0) for shard in Data._split(self._prepared_mapping, world_size)])]
+        cases = Data._split(self._prepared_mapping, world_size)
+        left = [[entry for entry in shard if self.case_names[entry[0]] not in written] for shard in cases]
+        partitions = [(self._managers, [(shard, 0) for shard in left])]
         # Every rank walks the validation split, an empty shard included: its gather is collective. A
         # split whose every case was set aside at selection, or left out, is walked too, so it is reported.
         if self._validation_names or self.unreadable[1]:

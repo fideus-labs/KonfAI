@@ -438,6 +438,8 @@ class OutputDataset(Dataset, NeedDevice):
         else:
             self._async_writes = None  # decided at the first write, once the device is placed
         self._writer: _AsyncWriter | None = None
+        #: The cases this attempt of the run put on disk: a restart after an out-of-memory error does not redo them.
+        self.written: set[str] = set()
         if same_as_group.count(":") != 1:
             raise PredictorError(
                 f"same_as_group '{same_as_group}' names no input group: it is '<group_src>:<group_dest>'.",
@@ -581,6 +583,7 @@ class OutputDataset(Dataset, NeedDevice):
             # It stays on any grid: the output is what it leaves.
             self.patch_combine = self._window
         self.nb_data_augmentation = nb_data_augmentation
+        self.written.clear()  # each attempt of a run sets its grid once, before its first case
 
     def to(self, device: int):
         super().to(device)
@@ -608,6 +611,7 @@ class OutputDataset(Dataset, NeedDevice):
             whole = tuple(slice(0, extent) for extent in tensor.shape[1:])
             if self.revisions is None or not self._deliver(name, whole, tensor, attribute, list(tensor.shape[1:])):
                 write(self.group, name, tensor.detach().cpu().numpy(), attribute)
+                self.written.add(name)
 
         self._submit_write(operation)
 
@@ -1610,7 +1614,7 @@ class OutputDataset(Dataset, NeedDevice):
         )
 
     def reset(self) -> None:
-        """Drop every in-flight accumulation (the OOM-restart path re-runs the rank's cases from scratch)."""
+        """Drop every in-flight accumulation (an OOM restart runs the cases left to write from their start)."""
         # A forward that ran out of memory beside this output's blend or reduction on the device (a whole case's
         # accumulator, one window per class) fits once they move to the host.
         held = (*self._accum_device.values(), *self._reduce_device.values())
@@ -1648,11 +1652,13 @@ class OutputDataset(Dataset, NeedDevice):
     def _close_stream(self, index: int, error: BaseException | None = None) -> None:
         """Finalize the case's sink, or abort it with ``error``, and drop its bookkeeping (``is_done``
         then reports nothing left)."""
+        name = self.names[index]
 
         def operation() -> None:
             sink = self._stream_sinks.pop(index, None)
             if sink is not None and error is None:
                 sink.close()
+                self.written.add(name)
             elif sink is not None:
                 sink.abort(error)
 

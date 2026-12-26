@@ -27,7 +27,7 @@ import multiprocessing
 import os
 import re
 import zipfile
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
 from pathlib import Path
 from typing import Any
@@ -421,6 +421,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         measure_batch_on = device if isinstance(dataloader.batch_sampler, GrowingBatchSampler) else None
         batch_cap: int | None = None
         restarts = 0
+        #: The cases on disk in every output, which a restart that cuts the cases as before leaves as they are.
+        written: set[str] = set()
         while True:
             predictor = _Predictor(
                 world_size,
@@ -448,13 +450,16 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     managers = next(iter(predictor.dataset.data.values()))
                     for x in cases - predictor.set_aside.keys():
                         self._predicted_flags[managers[x].index] = 1
+                    for name in written:
+                        self._predicted_flags[self.dataset.case_names.index(name)] = 1
                     return
                 # A rank no launcher waits for (a cluster job) refuses what it set aside itself; rank 0, the cases
                 # whose header no rank could read.
                 set_aside = [name for name, _ in predictor.set_aside.values()]
                 unread = list(self.dataset.unreadable[0]) if global_rank == 0 else []
                 if set_aside or unread:
-                    raise CaseReadError.of_prediction(set_aside + unread, len(cases) + len(unread), self.records)
+                    total = len(cases) + len(written) + len(unread)
+                    raise CaseReadError.of_prediction(set_aside + unread, total, self.records)
                 return
             except torch.cuda.OutOfMemoryError as out_of_memory:
                 restarts += 1
@@ -462,6 +467,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 # step's transient. Read it BEFORE the reset, free the in-flight state (open streamed sinks
                 # abort and remove their partial entries), then read the honest free VRAM.
                 measured = vram.transient_at_oom(device)
+                if self.outputs_dataset:
+                    written |= set.intersection(*(output.written for output in self.outputs_dataset.values()))
                 for output_dataset in self.outputs_dataset.values():
                     output_dataset.reset()
                 moved = [output_dataset.finish_on_host() for output_dataset in self.outputs_dataset.values()]
@@ -499,8 +506,9 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 vram.reset_peak(device)
                 if replan is not None:
                     vram.replan_after_oom(replan, out_of_memory, global_rank)
+                    written.clear()
                 print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> {change}")
-                dataloader = self._rank_dataloader(world_size, global_rank)
+                dataloader = self._rank_dataloader(world_size, global_rank, written)
             except BaseException:
                 # Any other failure ends the run: each sink still open aborts here, its partial entry removed, as a
                 # restart's does; not through the writer, which skips what is queued behind a failed write.
@@ -549,11 +557,11 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         name = "Plan.json" if rank == 0 else f"Plan_{rank}.json"
         (self.predict_path / name).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
 
-    def _rank_dataloader(self, world_size: int, global_rank: int) -> DataLoader:
-        """This rank's loader over the re-planned grids, the already-written cases dropped again
-        (a re-plan rebuilds the mapping from scratch)."""
+    def _rank_dataloader(self, world_size: int, global_rank: int, written: Collection[str] = ()) -> DataLoader:
+        """This rank's loader again, over the grids as they are now cut, without the cases an earlier run finished (a
+        re-plan rebuilds the mapping from scratch) nor those this rank has ``written``."""
         self.dataset.leave_out(self._done_cases, ())
-        return self.dataset.get_data(world_size)[0][global_rank][0]
+        return self.dataset.get_data(world_size, written)[0][global_rank][0]
 
     def _presize_patch(self, gpu: int | None) -> bool:
         """Size the free patch axes before the first step: to the patch's pixel budget on ``gpu`` (None: the CPU)
@@ -631,9 +639,10 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
 
     def _read_coarse_levels(self, voxels: int) -> dict[tuple[str, str], Grid]:
         """Point every OME-Zarr root read at level 0 to its coarsest pyramid level still at least as fine as the
-        coarse grid of each case of the run it holds, so that ``mode: resample`` reads a fraction of the pixels (a whole-brain
-        light-sheet store is hundreds of gigabytes at level 0). Returns the level-0 grid of each ``(group, case)``
-        read from a coarser level: the grid its outputs go back onto. A root whose config names a level keeps it.
+        coarse grid of each case of the run it holds, so that ``mode: resample`` reads a fraction of the pixels (a
+        whole-brain light-sheet store is hundreds of gigabytes at level 0). Returns the level-0 grid of each
+        ``(group, case)`` read from a coarser level: the grid its outputs go back onto. A root whose config names a
+        level keeps it.
         """
         natives: dict[tuple[str, str], Grid] = {}
         for filename, dataset in self.dataset.datasets.items():
