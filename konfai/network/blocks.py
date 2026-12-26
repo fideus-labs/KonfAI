@@ -358,6 +358,31 @@ def same_padding(kernel_size: int | list[int]) -> int | list[int]:
     return (kernel_size - 1) // 2
 
 
+def conv_block_config(
+    stride: int | list[int],
+    kernel_size: int | list[int],
+    bias: bool = True,
+    activation: str = "LeakyReLU;0.01",
+    norm_mode: str | NormMode = "INSTANCE_AFFINE",
+) -> BlockConfig:
+    """One conv block, nnU-Net's by default: Conv -> InstanceNorm(affine) -> LeakyReLU, padded as nnU-Net pads.
+
+    ``stride`` and ``kernel_size`` are each an int (isotropic) or a per-axis list (anisotropic); nnU-Net
+    picks them independently, so both pass straight through to the convolution.
+    """
+    stride_value: Any = stride
+    kernel_value: Any = kernel_size
+    padding_value: Any = same_padding(kernel_size)
+    return BlockConfig(
+        kernel_size=kernel_value,
+        stride=stride_value,
+        padding=padding_value,
+        bias=bias,
+        activation=activation,
+        norm_mode=norm_mode,
+    )
+
+
 class ResidualStage(network.ModuleArgsDict):
     """One encoder resolution stage: a stack of ``n_blocks`` :class:`ResidualBlockD` as a single node.
 
@@ -438,18 +463,8 @@ class DecoderStage(network.ModuleArgsDict):
         )
         # Concatenate the encoder skip (branch 1); transpose output FIRST, then skip: nnU-Net order.
         self.add_module("Skip", Concat(), in_branch=[0, 1], out_branch=[0])
-        # Conv block: 2 * skip_channels -> skip_channels, then skip_channels -> skip_channels; the
-        # ``kernel_size``/``padding`` pass through as Any so a per-axis list is accepted.
-        kernel_value: Any = kernel_size
-        padding_value: Any = same_padding(kernel_size)
-        conv_config = BlockConfig(
-            kernel_size=kernel_value,
-            stride=1,
-            padding=padding_value,
-            bias=conv_bias,
-            activation=f"LeakyReLU;{negative_slope}",
-            norm_mode=norm_mode,
-        )
+        # Conv block: 2 * skip_channels -> skip_channels, then skip_channels -> skip_channels.
+        conv_config = conv_block_config(1, kernel_size, conv_bias, f"LeakyReLU;{negative_slope}", norm_mode)
         self.add_module(
             "Conv",
             ConvBlock(
@@ -545,16 +560,7 @@ class UNetPlusPlusNode(network.ModuleArgsDict):
                 out_branch=[0],
             )
             conv_in = up_channels + sum(skip_channels)
-        kernel_value: Any = kernel_size
-        padding_value: Any = same_padding(kernel_size)
-        conv_config = BlockConfig(
-            kernel_size=kernel_value,
-            stride=1,
-            padding=padding_value,
-            bias=conv_bias,
-            activation="ReLU",
-            norm_mode=norm_mode,
-        )
+        conv_config = conv_block_config(1, kernel_size, conv_bias, "ReLU", norm_mode)
         self.add_module(
             "Conv",
             ConvBlock(

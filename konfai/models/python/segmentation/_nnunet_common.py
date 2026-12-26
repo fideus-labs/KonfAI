@@ -87,31 +87,6 @@ def as_kernel_list(kernel_sizes: int | list[Any], n_stages: int) -> list[Any]:
     return list(kernel_sizes)
 
 
-def conv_block_config(
-    stride: int | list[int],
-    kernel_size: int | list[int],
-    bias: bool = True,
-    negative_slope: float = 1e-2,
-    norm_mode: str = "INSTANCE_AFFINE",
-) -> blocks.BlockConfig:
-    """One nnU-Net conv block: Conv -> norm (InstanceNorm(affine) by default) -> LeakyReLU, padded as nnU-Net pads.
-
-    ``stride`` and ``kernel_size`` are each an int (isotropic) or a per-axis list (anisotropic); nnU-Net
-    picks them independently, so both pass straight through to the convolution.
-    """
-    stride_value: Any = stride
-    kernel_value: Any = kernel_size
-    padding_value: Any = blocks.same_padding(kernel_size)
-    return blocks.BlockConfig(
-        kernel_size=kernel_value,
-        stride=stride_value,
-        padding=padding_value,
-        bias=bias,
-        activation=f"LeakyReLU;{negative_slope}",
-        norm_mode=norm_mode,
-    )
-
-
 def build_unet_decoder(
     net: network.Network,
     *,
