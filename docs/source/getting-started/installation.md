@@ -60,7 +60,7 @@ every extra but `monai`, `[dev]` adds the test, lint and docs tooling.
 | `tensorboard` | `tensorboard` | TensorBoard logging |
 | `monitoring` | `nvidia-ml-py` | GPU monitoring |
 | `smp` | `segmentation-models-pytorch` | the SMP model bridge, **required by `examples/Synthesis`** |
-| `monai` | `monai` | MONAI networks and losses named by classpath (`monai.networks.nets:UNet`) and MONAI Bundles, see {doc}`../usage/adopting-konfai` |
+| `monai` | `monai` below 1.6 | MONAI networks and losses named by classpath (`monai.networks.nets:UNet`) and MONAI Bundles, see {doc}`../usage/adopting-konfai` |
 | `lpips` | `lpips` | the `LPIPS` metric |
 | `vtk` | `vtk` | VTK rendering and mesh features |
 | `export` | `onnx`, `onnxruntime`, `onnxscript` 0.6.1+, `onnx-ir` 0.1.15+, `torch>=2.7,!=2.9.*` | ONNX export, see {doc}`../usage/python-api`. KonfAI turns off the usage data ONNX Runtime sends to Microsoft; `ORT_DISABLE_TELEMETRY=0` leaves it on |
