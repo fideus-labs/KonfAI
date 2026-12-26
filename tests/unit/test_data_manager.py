@@ -53,7 +53,16 @@ from konfai.data.data_manager import (
 from konfai.data.data_manager import samples as samples_module
 from konfai.data.data_manager.samples import _cache_worker_count
 from konfai.data.patching import DatasetManager, DatasetPatch
-from konfai.data.transform import Clip, Gradient, Resample, Standardize, TensorCast, Transform, TransformLoader
+from konfai.data.transform import (
+    Clip,
+    Gradient,
+    LocalityKind,
+    Resample,
+    Standardize,
+    TensorCast,
+    Transform,
+    TransformLoader,
+)
 from konfai.utils.clock import restart_startup_clock
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import DatasetManagerError, TransformError
@@ -889,8 +898,10 @@ class _DrawCountingAugmentation(DataAugmentation):
 
     def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
         self.draws += 1
-        new_shape = [2, 4] if self.draws == 1 else [4, 4]
-        return [list(new_shape) for _ in shapes]
+        return [self._stream_shape(index, slot, shape) for slot, shape in enumerate(shapes)]
+
+    def _stream_shape(self, index: int, a: int, shape: list[int]) -> list[int]:
+        return [2, 4] if self.draws == 1 else [4, 4]
 
     def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
         return tensor
@@ -954,6 +965,62 @@ def test_reset_augmentation_shares_one_draw_across_destination_groups() -> None:
     assert augmentation.draws == 1
     # Both groups therefore rebuild their augmented patch grid from the same shape.
     assert manager_a.patch.get_size(1) == manager_b.patch.get_size(1)
+
+
+@pytest.mark.parametrize("use_cache", [True, False])
+def test_every_patch_of_a_copy_drawn_again_onto_fewer_patches_is_read(use_cache: bool, streaming_dataset_stub) -> None:
+    """The mapping counts the first draw's patches, and a turned volume may hold fewer: an IndexError."""
+
+    class Turn(DataAugmentation):
+        turned = False
+        locality = LocalityKind.ORIENTATION
+
+        def _state_init(self, index, shapes, caches_attribute):
+            return [self._stream_shape(index, slot, shape) for slot, shape in enumerate(shapes)]
+
+        def _axis_remap(self, index, a):
+            return [(1, False), (0, False)] if self.turned else [(0, False), (1, False)]
+
+        def _compute(self, name, index, a, tensor):
+            return tensor.transpose(1, 2) if self.turned else tensor
+
+        def _inverse(self, index, a, tensor):
+            return tensor
+
+    turn = Turn()
+    turn.load(1.0)
+    augmentations = DataAugmentationsList(nb=1, data_augmentations={})
+    augmentations.data_augmentations = [turn]
+    image = np.arange(24, dtype=np.float32).reshape(1, 4, 6)
+    manager = DatasetManager(
+        index=0,
+        group_src="src",
+        group_dest="dest",
+        name="case_000",
+        dataset=cast(Dataset, streaming_dataset_stub(image)),
+        patch=DatasetPatch([2, 5]),
+        transforms=[],
+        data_augmentations_list=[augmentations],
+    )
+    count = manager.get_size(1)
+    dataset_iter = DatasetIter(
+        rank=0,
+        data={"dest": [manager]},
+        mapping=[(0, 1, patch) for patch in range(count)],
+        groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
+        inline_augmentations=True,
+        data_augmentations_list=[augmentations],
+        patch_size=[2, 5],
+        overlap=None,
+        buffer_size=1,
+        use_cache=use_cache,
+    )
+    turn.turned = True
+    dataset_iter.reset_augmentation("Train")
+    assert manager.get_size(1) < count
+    dataset_iter.read_order.publish(torch.arange(count))
+    read = torch.cat([dataset_iter[index]["dest"].tensor.flatten() for index in range(count)])
+    assert set(image.flatten().tolist()) <= set(read.tolist())
 
 
 # --------------------------------------------------------------------------------------

@@ -217,6 +217,8 @@ class DatasetIter(data.Dataset):
     ) -> None:
         self.rank = rank
         self.data = data
+        #: A copy drawn again (``inline_augmentations``) may turn onto a grid of fewer patches than the draw this was
+        #: counted on: a patch index is read modulo what the copy holds now.
         self.mapping = mapping
         # A one-pass workflow never re-reads what a sample's tensor could alias, so its items may
         # batch as views; a training loader's items may alias the epoch-spanning cache and may not.
@@ -542,7 +544,9 @@ class DatasetIter(data.Dataset):
             return
         case = self.mapping[index][0]
         for _group_src, group_dest, chain in _chains(self.groups_src):
-            self.data[group_dest][case].plan_patch_reads(entries, chain.is_input, self.apply_augmentations)
+            dataset = self.data[group_dest][case]
+            entries = [(a, p % dataset.get_size(a)) for a, p in entries]
+            dataset.plan_patch_reads(entries, chain.is_input, self.apply_augmentations)
 
     def __len__(self) -> int:
         return len(self.mapping)
@@ -611,7 +615,9 @@ class DatasetIter(data.Dataset):
 
         for _group_src, group_dest, chain in _chains(self.groups_src):
             dataset = self.data[group_dest][x]
-            tensor = dataset.get_data(p, a, chain.patch_transforms, chain.is_input, self.apply_augmentations)
+            tensor = dataset.get_data(
+                p % dataset.get_size(a), a, chain.patch_transforms, chain.is_input, self.apply_augmentations
+            )
             # A copy's values, or a patch's, are not the session's image's: what a network keeps of it is not theirs.
             if "ImageToken" in dataset.cache_attributes[a] and (a or dataset.get_size(a) > 1):
                 dataset.cache_attributes[a].pop("ImageToken")

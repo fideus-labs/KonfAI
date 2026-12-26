@@ -211,7 +211,8 @@ images and labels through its groups.
 ## An augmentation
 
 `_state_init` draws the random parameters once per case, `_compute` applies them to one tensor, `_inverse`
-undoes them (implement it, even as a no-op).
+undoes them (implement it, even as a no-op). A draw that changes the shape also gives it in `_stream_shape`,
+which each group of the case is asked for.
 
 ```python
 import torch

@@ -23,6 +23,8 @@ own reached through ``set_random_state``, which MONAI's Randomizable holds. A st
 global route alone would pass while the other route silently drew twice.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import pytest
 import torch
@@ -130,6 +132,18 @@ def test_foreign_refuses_a_class_that_draws_onto_another_grid() -> None:
     with pytest.raises(AugmentationError) as error:
         augmentation.compute("case", 0, 0, _volume())
     assert "_state_init" in str(error.value)
+
+
+def test_foreign_draws_the_same_from_one_thread_or_several() -> None:
+    # The cache is filled by threads, and a class draws from the process's own random state.
+    augmentation = _foreign(GlobalNoise, std=5.0)
+    volume = torch.zeros(1, 64, 64, 16)
+    for case in range(16):
+        augmentation.state_init(case, [[64, 64, 16]], [Attribute()])
+    alone = [augmentation.compute("case", case, 0, volume) for case in range(16)]
+    with ThreadPoolExecutor(8) as pool:
+        together = list(pool.map(lambda case: augmentation.compute("case", case, 0, volume), range(16)))
+    assert all(map(torch.equal, alone, together))
 
 
 def test_foreign_cannot_be_undone() -> None:

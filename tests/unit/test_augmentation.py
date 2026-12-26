@@ -28,6 +28,7 @@ import torch
 from konfai.data.augmentation import (
     Brightness,
     CutOUT,
+    DataAugmentation,
     Elastix,
     Flip,
     Noise,
@@ -991,6 +992,32 @@ def test_a_copy_the_draw_did_not_select_keeps_its_shape_and_reads_its_own_region
     target = (slice(0, 2), slice(1, 3), slice(2, 4))
     assert rotate.stream_shape(0, 1, [4, 6, 6]) == [4, 6, 6]
     assert rotate.stream_region_source(0, 1, target, [4, 6, 6]) == list(target)
+
+
+def test_a_second_group_of_a_case_takes_the_draw_on_its_own_grid() -> None:
+    """An image at 2 mm beside its label at 1 mm: the label's copy was cut to the image's shape."""
+    permute = Permute()
+    permute.load(1.0)
+    image = permute.state_init(0, [[2, 3, 4], [2, 3, 4]], [Attribute(), Attribute()])
+    label = permute.state_init(0, [[4, 6, 8], [4, 6, 8]], [Attribute(), Attribute()])
+    assert label == [[2 * extent for extent in shape] for shape in image]
+
+
+def test_a_draw_that_hides_its_shape_is_refused() -> None:
+    class Halve(DataAugmentation):
+        def _state_init(self, index, shapes, caches_attribute):
+            return [[extent // 2 for extent in shape] for shape in shapes]
+
+        def _compute(self, name, index, a, tensor):
+            return tensor[..., ::2, ::2]
+
+        def _inverse(self, index, a, tensor):
+            return tensor
+
+    halve = Halve()
+    halve.load(1.0)
+    with pytest.raises(AugmentationError, match="_stream_shape"):
+        halve.state_init(0, [[4, 4]], [Attribute()])
 
 
 def test_a_draw_reading_the_header_reads_the_grid_the_chain_lands_on(streaming_dataset_stub) -> None:

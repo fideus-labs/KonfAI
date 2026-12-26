@@ -18,6 +18,7 @@
 
 """The draw contract, the copies list, the affine matrix builders, a foreign framework's draw."""
 
+import threading
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from functools import partial
@@ -163,7 +164,6 @@ class DataAugmentation(NeedDevice, ABC):
 
     def __init__(self, groups: list[str] | None = None) -> None:
         self.who_index: dict[int, list[int]] = {}
-        self.shape_index: dict[int, list[list[int]]] = {}
         self._prob: float = 0
         self.groups = groups
         self.datasets: list[Dataset] = []
@@ -183,10 +183,8 @@ class DataAugmentation(NeedDevice, ABC):
         """
         if index is None:
             self.who_index.clear()
-            self.shape_index.clear()
         else:
             self.who_index.pop(index, None)
-            self.shape_index.pop(index, None)
 
     def state_init(
         self,
@@ -197,20 +195,28 @@ class DataAugmentation(NeedDevice, ABC):
         if index is None:
             index = 0
         elif index in self.who_index:
-            return self.shape_index[index]
+            # Another group of the case: the same draw, on this group's own grid.
+            return [self.stream_shape(index, a, shape) for a, shape in enumerate(shapes)]
         self.who_index[index] = torch.where(torch.rand(len(shapes)) < self._prob)[0].tolist()
 
         if len(self.who_index[index]) > 0:
-            for i, shape in enumerate(
+            for slot, shape in enumerate(
                 self._state_init(
                     index,
-                    [shapes[i] for i in self.who_index[index]],
+                    [list(shapes[i]) for i in self.who_index[index]],
                     [caches_attribute[i] for i in self.who_index[index]],
                 )
             ):
-                shapes[self.who_index[index][i]] = shape
-        self.shape_index[index] = shapes
-        return self.shape_index[index]
+                a = self.who_index[index][slot]
+                expected = self._stream_shape(index, slot, shapes[a])
+                if list(shape) != list(expected):
+                    raise AugmentationError(
+                        f"{type(self).__name__}._state_init() makes {list(shape)} of a copy of {list(shapes[a])}, and its"
+                        f" _stream_shape() {list(expected)}.",
+                        "Implement _stream_shape(): it gives the shape the draw makes of any group of the case.",
+                    )
+                shapes[a] = shape
+        return shapes
 
     @abstractmethod
     def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
@@ -457,6 +463,10 @@ def _reflect_interval(low: float, high: float, span: float) -> tuple[float, floa
     return max(0.0, min(points)), min(span, max(points))
 
 
+#: One foreign draw at a time: it takes the process's random state, and threads fill the cache.
+_FOREIGN_DRAW = threading.Lock()
+
+
 class Foreign(DataAugmentation):
     """Draw an augmentation from another framework.
 
@@ -501,7 +511,7 @@ class Foreign(DataAugmentation):
     def _seeded(self, seed: int):
         """Put the class's random state where the seed says, and give the process back what it had.
         Both the interpreter's global state and the class's own ``set_random_state`` are set."""
-        with preserved_rng():
+        with _FOREIGN_DRAW, preserved_rng():
             seed_all(seed)
             set_random_state = getattr(self.transform, "set_random_state", None)
             if callable(set_random_state):
@@ -510,14 +520,15 @@ class Foreign(DataAugmentation):
 
     def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
         # A class from another framework may write into what it is handed, and the tensor is shared.
+        copy = tensor.clone()
         with self._seeded(self.seeds[index][a]):
-            result = self.transform(tensor.clone())
+            result = self.transform(copy)
         if not isinstance(result, torch.Tensor):
             result = torch.as_tensor(np.asarray(result))
         if list(result.shape) != list(tensor.shape):
             raise AugmentationError(
                 f"'{self.classpath}' returned the shape {list(result.shape)} for an input of {list(tensor.shape)}.",
-                "Subclass DataAugmentation and return the shape from _state_init to draw onto another grid.",
+                "Subclass DataAugmentation and return the shape from _state_init and _stream_shape to draw onto another grid.",
             )
         return result
 

@@ -396,6 +396,12 @@ to read a member again stops if its file changed
 - **apps**: two apps run in one process each import their own modules: a file beside the first one's `model.py` was used
 for the second one's file of the same name, once a preset or `--set` had read the first model
 - **metric**: the `PSNR` of a case equal to its target is infinite by patches too, where the evaluation stopped
+- **augmentations**: a second group of a case, on a grid of its own, is drawn at its own size: its copies were cut or
+padded to the first group's. An augmentation of yours that changes the shape has to give it in `_stream_shape` too
+- **augmentations**: with `inline_augmentations: true` and patches, a `Permute` or a quarter turn on a volume that is not a
+cube no longer stops the second epoch with an `IndexError`
+- **augmentations**: a class of another framework (MONAI, torchvision) draws the same whatever the threads that fill the
+cache: two threads shared one random state, so an image and its label could differ
 - **memory**: after a region the card could not hold, the next ones stay at half its height, as the message says: the height
 doubled again, and the card ran out again
 - **model**: a parameter that a model's YAML does not have is refused, with those it has: `chanels` for `channels` was
