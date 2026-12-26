@@ -453,27 +453,17 @@ class H5File(AbstractFile):
                     return False
         return False
 
-    def get_names(self, groups: str, h5_group: h5py.Group = None) -> list[str]:
-        names = []
-        if h5_group is None:
-            h5_group = self.h5
-        group = groups.split("/")[0]
-        if group == "":
-            names = [
-                dataset.name.split("/")[-1]
-                for dataset in h5_group.values()
-                if isinstance(dataset, h5py.Dataset) and not is_staging_entry(dataset.name)
-            ]
-            # A backup a dead writer orphaned is its entry (_recover_orphaned_backup).
-            names.extend(self._orphaned_entries(h5_group, names))
-        elif group == "*":
-            for k in h5_group.keys():
-                if isinstance(h5_group[k], h5py.Group):
-                    names.extend(self.get_names("/".join(groups.split("/")[1:]), h5_group[k]))
-        else:
-            if group in h5_group:
-                names.extend(self.get_names("/".join(groups.split("/")[1:]), h5_group[group]))
-        return names
+    def get_names(self, groups: str) -> list[str]:
+        h5_group = self._group(groups)
+        if not isinstance(h5_group, h5py.Group):
+            return []
+        names = [
+            dataset.name.split("/")[-1]
+            for dataset in h5_group.values()
+            if isinstance(dataset, h5py.Dataset) and not is_staging_entry(dataset.name)
+        ]
+        # A backup a dead writer orphaned is its entry (_recover_orphaned_backup).
+        return names + self._orphaned_entries(h5_group, names)
 
     @staticmethod
     def _orphaned_entries(h5_group: h5py.Group, present: list[str]) -> list[str]:
@@ -496,21 +486,16 @@ class H5File(AbstractFile):
             )
         return dataset
 
-    def _get_dataset(self, groups: str, name: str, h5_group: h5py.Group = None) -> h5py.Dataset | None:
+    def _group(self, groups: str) -> h5py.Group | None:
+        assert self.h5 is not None  # nosec B101
+        return self.h5.get(groups) if groups else self.h5
+
+    def _get_dataset(self, groups: str, name: str) -> h5py.Dataset | None:
+        h5_group = self._group(groups)
         if h5_group is None:
-            h5_group = self.h5
-        group, _, rest = groups.partition("/")
-        if group == "":
-            key = self._recovered_key(h5_group, name)
-            return None if key is None else self._open_entry(h5_group, key)
-        if group != "*":
-            return self._get_dataset(rest, name, h5_group[group]) if group in h5_group else None
-        result = None
-        for key in h5_group.keys():
-            if isinstance(h5_group[key], h5py.Group):
-                found = self._get_dataset(rest, name, h5_group[key])
-                result = result if found is None else found
-        return result
+            return None
+        key = self._recovered_key(h5_group, name)
+        return None if key is None else self._open_entry(h5_group, key)
 
     def _open_entry(self, h5_group: h5py.Group, key: str) -> Any:
         """``h5_group[key]``; a dataset this handle reads stays open with the handle.

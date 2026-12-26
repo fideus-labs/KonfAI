@@ -259,8 +259,7 @@ def test_a_memory_store_reads_as_its_files_would_and_hands_copies(tmp_path: "Pat
     put(store, "Volume_1", "P000", *points_entry(points, kinds))
     dataset = Dataset(store, "memory")
     assert dataset.get_names("Volume_0") == ["P000"] and dataset.is_dataset_exist("Volume_1", "P000")
-    assert not dataset.is_dataset_exist("Volume_1", "P001") and dataset.is_dataset_exist("*", "P000")
-    np.testing.assert_array_equal(dataset.read_data("Volume_*", "P000")[0], volume)  # the first group it matches
+    assert not dataset.is_dataset_exist("Volume_1", "P001")
 
     write_landmarks(points, tmp_path / "points.fcsv", kinds)
     read, labels = read_landmarks(tmp_path / "points.fcsv")

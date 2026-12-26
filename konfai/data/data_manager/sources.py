@@ -175,10 +175,16 @@ class DataSources(ABC):
     def get_groups_dest(self):
         return [group_dest for groups_dest in self.groups_src.values() for group_dest in groups_dest]
 
-    def _check_destination_groups_are_unique(self) -> None:
-        """A destination group names ONE chain, whatever source group it reads. It is the key
-        everything downstream indexes by: the prepared managers, the sample handed to a model, the
+    def _check_group_names(self) -> None:
+        """A source group is one name, never a pattern. A destination group names ONE chain, whatever source group it
+        reads. It is the key everything downstream indexes by: the prepared managers, the sample handed to a model, the
         plan's lines. What a chain WRITES is the ``Write``'s own ``group``, a separate word."""
+        for group_src in self.groups_src:
+            if "*" in group_src:
+                raise DatasetManagerError(
+                    f"'groups_src.{group_src}' names its group with a '*': a group is read under its own name.",
+                    "Declare one entry of 'groups_src' for each group to read.",
+                )
         owner: dict[str, str] = {}
         for group_src, group_dest, _chain in _chains(self.groups_src):
             if group_dest in owner:
@@ -196,7 +202,7 @@ class DataSources(ABC):
         if self._managers is not None:
             return
 
-        self._check_destination_groups_are_unique()
+        self._check_group_names()
         model_have_input = False
         for group_src, group_dest, chain in _chains(self.groups_src):
             chain.prepare(group_src, group_dest)

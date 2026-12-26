@@ -488,7 +488,7 @@ class Dataset:
         is not probed again; an absent case stays a fresh question.
         """
         if self.manifest is not None:
-            return self._manifest_case(name) if name in self.manifest else None
+            return self._manifest_case(name) if name in self.manifest and not sub_directory else None
         memo_key = (sub_directory, name)
         memoised = self._case_paths.get(memo_key)
         if memoised is not None:
@@ -504,11 +504,12 @@ class Dataset:
         _recover_orphaned_backup(Path(on_disk))
         return path if os.path.exists(on_disk) else None
 
-    def _holds(self, sub_directory: str, group: str, name: str) -> bool:
-        """Whether the case file ``name`` under ``sub_directory`` holds ``group``."""
+    def _holds(self, groups: str, name: str) -> bool:
+        """Whether case ``name`` of a directory dataset holds ``groups``."""
         if self.manifest is not None:
-            return name in self.manifest and group in self.manifest[name]
-        path = self._case_path(sub_directory, name)
+            return name in self.manifest and groups in self.manifest[name]
+        folder, slash, group = groups.rpartition("/")
+        path = self._case_path(folder + slash, name)
         if path is None:
             return False
         with self._file(path, True) as file:
@@ -551,24 +552,21 @@ class Dataset:
             )
         self._root_seen = True
         if self.is_directory:
-            for sub_directory in self._get_sub_directories(groups):
-                path = self._case_path(sub_directory, name)
-                if path is not None:
-                    entry = groups.split("/")[-1]
-                    # A manifest's case has no directory: an unreadable entry is named by where it points.
-                    where = self._entry_paths.get(f"{path}{entry}", path) if self.manifest is not None else path
-                    with self._unreadable_named(where, groups, name), self._file(path, True) as file:
-                        file.case = name
-                        file.resolved_paths = self._entry_paths
-                        return action(file, "", entry)
+            folder, slash, entry = groups.rpartition("/")
+            path = self._case_path(folder + slash, name)
+            if path is not None:
+                # A manifest's case has no directory: an unreadable entry is named by where it points.
+                where = self._entry_paths.get(f"{path}{entry}", path) if self.manifest is not None else path
+                with self._unreadable_named(where, groups, name), self._file(path, True) as file:
+                    file.case = name
+                    file.resolved_paths = self._entry_paths
+                    return action(file, "", entry)
             raise DatasetManagerError(
                 f"The entry '{groups}/{name}' is not in '{self.filename}'.",
                 "Check the groups_src spelling and that the case carries every group it names.",
             )
         with self._unreadable_named(self.filename, groups, name), self._file(self.filename, True) as file:
-            # is_exist would take a wildcard group's '*' literally.
-            exists = name in file.get_names(groups) if "*" in groups else file.is_exist(groups, name)
-            if not exists:
+            if not file.is_exist(groups, name):
                 raise DatasetManagerError(
                     f"The entry '{groups}/{name}' is not in '{self.filename}'.",
                     "Check the groups_src spelling and that the case carries every group it names.",
@@ -737,34 +735,9 @@ class Dataset:
             return False
         if self.is_directory:
             # Not _resolve_entry: answers False instead of raising.
-            entry_group = group.split("/")[-1]
-            return any(
-                self._holds(sub_directory, entry_group, name) for sub_directory in self._get_sub_directories(group)
-            )
+            return self._holds(group, name)
         with self._file(self.filename, True) as file:
-            # Only the store's own listing expands a wildcard group.
-            return name in file.get_names(group) if "*" in group else file.is_exist(group, name)
-
-    def _get_sub_directories(self, groups: str, sub_directory: str = ""):
-        group = groups.split("/")[0]
-        sub_directories = []
-        if len(groups.split("/")) == 1:
-            sub_directories.append(sub_directory)
-        elif group == "*":
-            root = f"{self.filename}{sub_directory}"
-            for k in uri.list_names(root):
-                if uri.is_dir(f"{root}{k}"):
-                    sub_directories.extend(
-                        self._get_sub_directories(
-                            "/".join(groups.split("/")[1:]),
-                            f"{sub_directory}{k}/",
-                        )
-                    )
-        else:
-            sub_directory = f"{sub_directory}{group}/"
-            if uri.exists(f"{self.filename}{sub_directory}"):
-                sub_directories.extend(self._get_sub_directories("/".join(groups.split("/")[1:]), sub_directory))
-        return sub_directories
+            return file.is_exist(group, name)
 
     def _iter_names(self, groups: str) -> Generator[str, None, None]:
         """Every case of ``groups`` this root holds, one entry open at a time and in no order."""
@@ -775,16 +748,15 @@ class Dataset:
         if self.manifest is not None:
             yield from (name for name, entries in self.manifest.items() if groups in entries)
             return
-        group = groups.split("/")[-1]
+        folder, slash, group = groups.rpartition("/")
+        root = f"{self.filename}{folder}{slash}"
         suffix = self._backend.case_file_suffix
-        for sub_directory in self._get_sub_directories(groups):
-            root = f"{self.filename}{sub_directory}"
-            for name in uri.list_names(root):
-                if suffix and uri.is_dir(f"{root}{name}"):
-                    continue
-                with self._file(f"{root}{name}", True) as file:
-                    if file.is_exist(group):
-                        yield name.removesuffix(suffix) if suffix else name
+        for name in uri.list_names(root):
+            if suffix and uri.is_dir(f"{root}{name}"):
+                continue
+            with self._file(f"{root}{name}", True) as file:
+                if file.is_exist(group):
+                    yield name.removesuffix(suffix) if suffix else name
 
     def get_names(self, groups: str, index: list[int] | None = None) -> list[str]:
         if index is None and groups in self._names_cache:
@@ -806,15 +778,7 @@ class Dataset:
         if requested is None or not self.is_directory:
             names = self.get_names(groups)
             return names if requested is None else sorted(requested.intersection(names))
-        group = groups.split("/")[-1]
-        return sorted(
-            {
-                name
-                for sub_directory in self._get_sub_directories(groups)
-                for name in requested
-                if _is_listed_name(name) and self._holds(sub_directory, group, name)
-            }
-        )
+        return sorted(name for name in requested if _is_listed_name(name) and self._holds(groups, name))
 
     def get_group(self) -> list[str]:
         if self.manifest is not None:

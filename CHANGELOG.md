@@ -234,6 +234,10 @@ and `Standardize` were the only stages of KonfAI that set it.
 `Subset.__call__` takes `names` and no longer `infos`, each case's shape and header, which no `subset` of a config read:
 an override drops the argument.
 
+#### A group is read under its own name
+
+A name of `groups_src` that holds a `*` is refused by a message that gives it: declare one entry for each group to read.
+
 #### The storage backends are named on `Dataset`
 
 `konfai.utils.dataset` no longer exports `SitkFile`, `H5File`, `OmeZarrFile`, `DicomFile` and `ItkTransformFile`: write

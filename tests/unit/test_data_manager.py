@@ -1053,6 +1053,18 @@ def test_cross_group_patch_count_check_names_the_case_the_groups_and_their_shape
     assert "[8, 8]" in message and "[8, 4]" in message
 
 
+def test_a_group_named_with_a_wildcard_is_refused() -> None:
+    dataset = DataPrediction(
+        augmentations=None,
+        dataset_filenames=["./Dataset:mha"],
+        groups_src={"*/CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
+        patch=None,
+        subset=PredictionSubset(),
+    )
+    with pytest.raises(DatasetManagerError, match=r"'groups_src\.\*/CT' names its group with a '\*'"):
+        dataset.prepare()
+
+
 def test_destination_groups_with_disagreeing_grids_are_refused_at_prepare(tmp_path: Path) -> None:
     """Two chains folding a case to different grids are a config error, refused before a single patch
     is read: let through, they surface as an IndexError deep in a loader worker (last group counted

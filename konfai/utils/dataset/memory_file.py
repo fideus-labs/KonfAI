@@ -33,7 +33,6 @@ their kinds as the ``Labels`` attribute (JSON), the form :class:`~konfai.utils.d
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import mmap
 from collections.abc import Sequence
@@ -262,15 +261,6 @@ class MemoryFile(AbstractFile):
         return uri.normalize(root) in _STORES
 
     def _entry(self, group: str, name: str) -> tuple[np.ndarray, Attribute]:
-        if "*" in group:  # a wildcard group: the case in the first group it matches, as get_names lists it
-            group = next(
-                (
-                    key.rpartition("/")[0]
-                    for key in self.entries
-                    if key.rpartition("/")[2] == name and fnmatch.fnmatchcase(key.rpartition("/")[0], group)
-                ),
-                group,
-            )
         return self.entries[f"{group}/{name}" if group else name]
 
     def file_to_data(self, group: str, name: str) -> tuple[np.ndarray, Attribute]:
@@ -306,8 +296,7 @@ class MemoryFile(AbstractFile):
         return f"{group}/{name}" in self.entries
 
     def get_names(self, group: str) -> list[str]:
-        # a wildcard group (``*``) lists the cases of every group it matches, as an HDF5 store does
-        return [key.rpartition("/")[2] for key in self.entries if fnmatch.fnmatchcase(key.rpartition("/")[0], group)]
+        return [key.rpartition("/")[2] for key in self.entries if key.rpartition("/")[0] == group]
 
     def get_group(self) -> list[str]:
         return sorted({key.rpartition("/")[0] for key in self.entries})
