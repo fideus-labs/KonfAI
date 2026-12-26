@@ -185,6 +185,8 @@ class _Predictor:
         self.set_aside: dict[int, tuple[str, str]] = {}
 
         self.dataset = cast(DatasetIter, self.dataloader_prediction.dataset)
+        if device is not None and not dataloader_prediction.num_workers:
+            self.dataset.to(device)  # a loader's worker has no card
         by_parts = any(getattr(module, "reads_on_host", False) for module in self.model_composite.module.modules())
         # One case a batch, from this process: batches are stacked, pinned and sent as tensors that hold their values.
         by_parts = by_parts and self.measure_batch_on is None and self.batch == 1

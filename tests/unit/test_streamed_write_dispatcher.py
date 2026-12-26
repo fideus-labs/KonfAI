@@ -982,25 +982,6 @@ def test_a_b_spline_inverse_clips_to_its_own_input_whatever_range_the_case_holds
     assert torch.equal(streamed, reference)
 
 
-def test_a_streamed_tail_measures_its_buffer_by_slabs(tmp_path, monkeypatch) -> None:
-    # The buffer's range is taken a slab at a time: no copy of the whole buffer reaches the host or a wider dtype.
-    import konfai.predictor.output as output_module
-
-    slab = 1280
-    monkeypatch.setattr(output_module, "SLAB_VOXELS", slab)
-    copied: list[int] = []
-    host_array = output_module._host_array
-    monkeypatch.setattr(
-        output_module, "_host_array", lambda tensor: copied.append(tensor.numel()) or host_array(tensor)
-    )
-    volume = torch.from_numpy((np.random.default_rng(11).standard_normal((1, 300, 8, 8)) * 3).astype(np.float32))
-    transforms = [Resample([2.0, 2.0, 2.0], grid="faces", interpolation="bspline", inverse=True)]
-    streamed = _drive_prediction(tmp_path / "streamed", transforms, volume, monkeypatch, streamed=True)
-    assert len(copied) > 1 and max(copied) <= slab
-    reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
-    assert torch.allclose(streamed, reference, rtol=float(np.finfo(np.float32).eps), atol=1e-9)
-
-
 def test_a_buffered_case_with_no_tail_is_written_whole(tmp_path, monkeypatch) -> None:
     # A destination that serves no region write buffers the case; with no stage left, the buffer is written as is.
     volume = torch.from_numpy(np.random.default_rng(7).standard_normal((1, 6, 4, 3)).astype(np.float32))

@@ -675,6 +675,9 @@ class _Patches(torch.utils.data.Dataset):
     def load(self, label: str) -> None:
         pass
 
+    def to(self, device: int) -> None:
+        pass
+
 
 def _collate_patches(indices: list[int]) -> dict[str, BatchDataItem]:
     size = len(indices)

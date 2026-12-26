@@ -23,7 +23,7 @@ import itertools
 import math
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
@@ -90,6 +90,7 @@ from konfai.utils.dataset import (
 from konfai.utils.errors import CaseReadError, DatasetManagerError, TransformError
 from konfai.utils.ITK import _require_simpleitk
 from konfai.utils.utils import split_path_spec
+from konfai.utils.vram import halve_on_oom
 
 # ---------------------------------------------------------------------------------------------
 # One resample. Two questions: which grid to write on, and what map to write it through.
@@ -1851,11 +1852,9 @@ class Resample(TransformInverse):
         shape, mode = list(source.size_zyx), self._mode(sub_tensor)
         if self.grid == "zoom" and mode == "linear" and not stages and target.size_zyx != source.size_zyx:
             # scipy's sum to the bit, on float64: its rounding is what a cast to integers then truncates.
-            array = _host_array(sub_tensor)
-            read = [zoom_region(c, region_starts, shape, target.size_zyx, target_slices) for c in array]
-            out = read[0][None] if len(read) == 1 else np.stack(read)  # a stack copies the region
-            out = out.astype(array.dtype, copy=False)
-            return torch.from_numpy(out).to(device=sub_tensor.device, dtype=sub_tensor.dtype)
+            return self._through_spline(
+                sub_tensor, lambda c, _: zoom_region(c, region_starts, shape, target.size_zyx, target_slices)
+            )
         # A map that factorizes is read one axis at a time, without a coordinate per pixel, and it is
         # most maps: any target that keeps its source's direction. The general form is what a rotation
         # or a displacement needs.
@@ -2045,18 +2044,41 @@ class Resample(TransformInverse):
         """One region of the resample through :mod:`konfai.data.spline`, read off the window ``context.source``
         holds, cast back to the input's dtype; clipped to the range the plan measured where the faces grid clips."""
         order, corners, axis = route
-        array = _host_array(tensor)
-        bounds: list[tuple[np.ndarray, np.ndarray] | None] = [None] * len(array)
+        bounds: list[tuple[float, float] | None] = [None] * len(tensor)
         if self._clips(route):
-            low, high = (cache_attribute.get_np_array(key) for key in RANGE_KEYS)
-            bounds = list(zip(low, high, strict=True))
-        starts = [part.start for part in context.source]
-        out = [
-            resample_region(channel, starts, extents, shape, tuple(context.target), order, corners, axis, bound)
-            for channel, bound in zip(array, bounds, strict=True)
-        ]
-        out_array = np.ascontiguousarray(np.stack(out).astype(array.dtype, copy=False))
-        return torch.from_numpy(out_array).to(device=tensor.device, dtype=tensor.dtype)
+            bounds = list(zip(*(cache_attribute.get_np_array(key).tolist() for key in RANGE_KEYS), strict=True))
+        starts, target = [part.start for part in context.source], tuple(context.target)
+        return self._through_spline(
+            tensor,
+            lambda channel, index: resample_region(
+                channel, starts, extents, shape, target, order, corners, axis, bounds[index]
+            ),
+        )
+
+    def _through_spline(
+        self, tensor: torch.Tensor, zoomed: Callable[[torch.Tensor, int], torch.Tensor]
+    ) -> torch.Tensor:
+        """``zoomed`` of each channel, by its index, cast back to the input's dtype. It runs where the tensor is or, for
+        one on the host, on the card this stage is placed on; on the processor where that card has no room."""
+        host, card = torch.device("cpu"), tensor.device if tensor.is_cuda else self.device
+        devices = [host, card]
+
+        def run() -> torch.Tensor:
+            out = []
+            for index, channel in enumerate(tensor.detach()):
+                read = zoomed(channel.to(devices[-1]), index)
+                if not (tensor.is_floating_point() or tensor.dtype == torch.bool):
+                    read = read.long()  # past its range, a small integer type wraps on the processor, not on a card
+                out.append(read.to(tensor.dtype).to(tensor.device))
+            return torch.stack(out)
+
+        if card == host:
+            return run()
+        mark = torch.cuda.max_memory_allocated(card)
+        written = halve_on_oom(run, lambda: len(devices) > 1 and devices.pop() is not None, on_cuda=True)
+        if not tensor.is_cuda and torch.cuda.max_memory_allocated(card) > mark:
+            torch.cuda.reset_peak_memory_stats(card)  # a prediction reads its forward's memory off this mark
+        return written
 
     def _spline_resample(
         self,
@@ -2072,9 +2094,8 @@ class Resample(TransformInverse):
         extents, shape = list(tensor.shape[1:]), tuple(int(extent) for extent in shape)
         scope = Attribute(cache_attribute)
         if self._clips(route):
-            ranges = [value_range(channel) for channel in _host_array(tensor)]
-            for key, values in zip(RANGE_KEYS, zip(*ranges, strict=True), strict=True):
-                scope[key] = np.asarray(values, dtype=np.float64)
+            for key, values in zip(RANGE_KEYS, value_range(tensor), strict=True):
+                scope[key] = values.double().cpu().numpy()
                 if MEASURING_STATISTICS in cache_attribute:
                     cache_attribute[key] = scope[key]
         sweep = 0 if route[2] is None else route[2]

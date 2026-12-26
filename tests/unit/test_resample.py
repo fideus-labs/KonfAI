@@ -618,9 +618,10 @@ def test_a_zoom_grid_reads_as_scipys_zoom_to_the_bit_whole_and_by_regions() -> N
     factors = [m / n for m, n in zip(shape, volume.shape, strict=True)][::-1]
     expected = ndimage.zoom(volume.transpose(2, 1, 0), factors, order=1, mode="nearest").transpose(2, 1, 0)
     assert expected.shape == shape
-    whole = zoom_region(volume, [0, 0, 0], list(volume.shape), shape, tuple(slice(0, m) for m in shape))
+    held, extents = torch.from_numpy(volume), list(volume.shape)
+    whole = zoom_region(held, [0, 0, 0], extents, shape, tuple(slice(0, m) for m in shape))
     np.testing.assert_array_equal(whole, expected)
     # A region off a window that starts inside the volume.
-    window, starts = volume[2:, 3:, :], [2, 3, 0]
+    window, starts = held[2:, 3:, :], [2, 3, 0]
     part = (slice(2, 5), slice(7, 14), slice(0, 6))
-    np.testing.assert_array_equal(zoom_region(window, starts, list(volume.shape), shape, part), expected[part])
+    np.testing.assert_array_equal(zoom_region(window, starts, extents, shape, part), expected[part])

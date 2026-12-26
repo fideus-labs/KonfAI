@@ -153,7 +153,8 @@ def zoom(array: np.ndarray, shape: tuple[int, ...], order: int, corners: bool = 
     """``scipy.ndimage.zoom(array, ..., order=order, mode='nearest', grid_mode=not corners)`` onto ``shape``, in
     float64: :func:`konfai.data.spline.zoom_window` on the whole volume."""
     whole = tuple(slice(0, int(extent)) for extent in shape)
-    return spline.zoom_window(array, [0] * array.ndim, list(array.shape), shape, whole, order, corners)
+    window = torch.from_numpy(array)
+    return spline.zoom_window(window, [0] * array.ndim, list(array.shape), shape, whole, order, corners).numpy()
 
 
 def resize(array: np.ndarray, shape: tuple[int, ...], order: int) -> np.ndarray:
@@ -161,7 +162,7 @@ def resize(array: np.ndarray, shape: tuple[int, ...], order: int) -> np.ndarray:
     extents aligned, then clipped to the input's range."""
     out = zoom(array, shape, order)
     if order > 0:
-        np.clip(out, *spline.value_range(array), out=out)
+        np.clip(out, array.min(), array.max(), out=out)
     return out
 
 
@@ -170,14 +171,12 @@ def resample_faces(data: np.ndarray, shape: tuple[int, ...], order: int, axis: i
     :func:`konfai.data.spline.resample_region` on the whole region, clipped to its range; with ``axis``, every slice
     across it resized alone, then that axis picked by nearest neighbour."""
     whole = tuple(slice(0, int(extent)) for extent in shape)
-    channels = data.astype(np.float64)
+    channels = torch.from_numpy(data.astype(np.float64))
     origin, extents = [0] * (data.ndim - 1), list(data.shape[1:])
     return np.stack(
         [
-            spline.resample_region(
-                channel, origin, extents, shape, whole, order, axis=axis, bounds=spline.value_range(channel)
-            )
-            for channel in channels
+            spline.resample_region(channel, origin, extents, shape, whole, order, axis=axis, bounds=bounds).numpy()
+            for channel, *bounds in zip(channels, *map(torch.Tensor.tolist, spline.value_range(channels)), strict=True)
         ]
     )
 

@@ -703,6 +703,11 @@ in 11.2 s instead of 12.8 s, SynthSeg_v1 in 8.0 s instead of 9.3 s and SynthSR i
 - **resample**: `grid: zoom` and `grid: faces` share the products of their taps and give the same values bit for bit. A
 slab of 112 × 1094 × 1094 pixels at order 1, 8 threads, takes 2.5 s instead of 5.6 s, a cubic of 240 × 240 × 240
 pixels 1.3 s instead of 2.3 s.
+- **resample**: `interpolation: bspline` and the `faces` and `zoom` grids are computed by torch, on the card in a
+prediction whose loader has no worker, on the processor where that card has no room. The values are the same bit for
+bit. A float16 output kept in a B-spline's inverse can differ by its last bit in 0.006 % of its pixels. A CT of
+300 × 512 × 512 pixels brought to 1.5 mm takes 0.4 s on an RTX 3080 and 3.0 s on 8 threads, instead of 9.9 s, and
+nnsyn_MR_AB runs in 14 s instead of 31 s.
 - **predictor**: a streamed case releases the rows a patch finishes before it blends the patch, in slabs of 128 MiB in
 half precision, and moves the rows it keeps in place. A case is counted one window of its patches' rows on the card
 instead of three, so one that was blended on the host is blended on the card: TotalSegmentator's `total` on windows of

@@ -51,10 +51,9 @@ from konfai.data.patching import (
     blend_overlap,
 )
 from konfai.data.patching.accumulate import SLAB_VALUES
-from konfai.data.patching.budget import _STREAM_STATS
 from konfai.data.patching.stage import _halo_radii, _HaloPull, _RemapPull
 from konfai.data.reduction import Concat, Reduction
-from konfai.data.spline import SLAB_VOXELS
+from konfai.data.spline import SLAB_VOXELS, value_range
 from konfai.data.transform import (
     Crop,
     InferenceStack,
@@ -66,14 +65,13 @@ from konfai.data.transform import (
     TransformLoader,
 )
 from konfai.data.transform.base import STACKED
-from konfai.data.transform.resample import RANGE_KEYS, _host_array
+from konfai.data.transform.resample import RANGE_KEYS
 from konfai.data.transform.shape import foreground_spans
 from konfai.utils.budget import format_bytes, node_local_ranks, resolve_memory_budget
 from konfai.utils.clock import SweepClock
 from konfai.utils.config import _escape_key_component, apply_config, config
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset, DataStream, drop_native_form
 from konfai.utils.dataset.memory_file import bounding
-from konfai.utils.dataset.statistics import data_statistics
 from konfai.utils.errors import KonfAIWarning, PredictorError
 from konfai.utils.runtime import (
     NeedDevice,
@@ -1525,16 +1523,8 @@ class OutputDataset(Dataset, NeedDevice):
             return False
         seed: tuple[tuple[str, np.ndarray], ...] = ()
         if localities[0].stat_keys:
-            # Each channel's range, NaN left out, folded slab by slab as the store's statistics are: only the slab in
-            # hand is moved to the host or widened.
-            extent = spatial[plan.axis]
-            rows = max(1, SLAB_VOXELS // max(1, buffer.numel() // extent))
-            slabs = (
-                _host_array(buffer.narrow(plan.axis + 1, first, min(rows, extent - first)))
-                for first in range(0, extent, rows)
-            )
-            stats = data_statistics(slabs, keys=[_STREAM_STATS[key] for key in RANGE_KEYS])
-            seed = tuple((key, np.asarray(stats[_STREAM_STATS[key]], np.float64)) for key in RANGE_KEYS)
+            ranges = zip(RANGE_KEYS, value_range(buffer), strict=True)
+            seed = tuple((key, bound.double().cpu().numpy()) for key, bound in ranges)
         tail = replace(plan, pipe_start=plan.tail_start, tail_start=len(plan.stages), to_sink=True)
         for axis in sorted(range(len(spatial)), key=lambda axis: axis != plan.axis):
             state = self._make_pipe_state(index, replace(tail, axis=axis), spatial, buffer, seed)

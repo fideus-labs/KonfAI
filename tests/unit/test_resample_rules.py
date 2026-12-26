@@ -28,6 +28,7 @@ import torch
 from konfai.data import spline
 from konfai.data.geometry import Grid
 from konfai.data.transform import Canonical, LocalityKind, Resample
+from konfai.data.transform import resample as resample_module
 from konfai.data.transform.base import RegionContext
 from konfai.data.transform.resample import _RuleGrid
 from konfai.utils.dataset import Attribute
@@ -130,6 +131,44 @@ def test_a_resample_on_the_faces_grid_counts_its_voxels_and_comes_back(
         np.testing.assert_array_equal(out.numpy(), resample_faces(data, counted, order, axis).astype(np.float32))
     restored = stage.inverse("case", out.clone(), attribute)
     assert tuple(restored.shape[1:]) == shape
+
+
+def _zoomed(volume: np.ndarray, spacing: list[float], card: bool = False, **kwargs) -> torch.Tensor:
+    stage = Resample(spacing=spacing, **kwargs)
+    if card:
+        stage.to(0)
+    return stage("case", torch.from_numpy(volume), Attribute(geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], None)))
+
+
+def test_a_mask_zoomed_linearly_holds_every_pixel_its_blend_reaches() -> None:
+    mask = np.zeros((1, 1, 1, 2), dtype=bool)
+    mask[..., 1] = True
+    out = _zoomed(mask, [2 / 3, 1.0, 1.0], grid="zoom", interpolation="linear")
+    assert out.dtype == torch.bool and out.flatten().tolist() == [False, True, True]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA device")
+@pytest.mark.parametrize("dtype", ["float32", "int16", "uint16", "uint8"])
+@pytest.mark.parametrize("grid", ["faces", "zoom"])
+@pytest.mark.parametrize("spacing", [[0.7, 1.6, 1.2], [1.0, 0.8, 4.0]])
+def test_a_spline_gives_the_card_the_processor_s_values_and_leaves_a_full_one(
+    spacing, grid: str, dtype: str, monkeypatch
+) -> None:
+    volume = np.abs(_RNG.normal(size=(2, 30, 41, 37)) * 80).astype(dtype)
+    want = _zoomed(volume, spacing, grid=grid, interpolation="bspline")
+    seen: list[str] = []
+    real = resample_module.resample_region
+
+    def run(window: torch.Tensor, *args) -> torch.Tensor:
+        seen.append(window.device.type)
+        if window.is_cuda and len(seen) > 1:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return real(window, *args)
+
+    assert torch.equal(_zoomed(volume, spacing, True, grid=grid, interpolation="bspline"), want)
+    monkeypatch.setattr(resample_module, "resample_region", run)
+    assert torch.equal(_zoomed(volume, spacing, True, grid=grid, interpolation="bspline"), want)
+    assert seen == ["cuda", "cuda", "cpu", "cpu"]
 
 
 def test_a_spline_resample_streams_and_a_faces_b_spline_asks_for_its_input_s_range() -> None:
