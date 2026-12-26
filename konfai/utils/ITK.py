@@ -322,8 +322,9 @@ def physical_point_to_index(grid: Grid) -> np.ndarray:
     if sitk is None:
         return grid.world_to_index.matrix
     image = sitk.Image([1] * grid.rank, sitk.sitkUInt8)
-    image.SetSpacing(np.asarray(grid.spacing_xyz, dtype=np.float64).tolist())
-    image.SetDirection(np.asarray(grid.direction_xyz, dtype=np.float64).ravel().tolist())
+    _, spacing, direction = grid.itk_geometry()
+    image.SetSpacing(spacing)
+    image.SetDirection(direction)
     return np.array([image.TransformPhysicalPointToContinuousIndex(tuple(axis)) for axis in np.eye(grid.rank)]).T
 
 
@@ -476,13 +477,13 @@ def encode_transform_stages(stages: SpatialStages) -> sitk.Transform:
             members.append(affine)
             continue
         grid = stage.grid
-        rank = grid.rank
+        origin, spacing, direction = grid.itk_geometry()
         images = []
-        for component in range(rank):
+        for component in range(grid.rank):
             image = sitk.GetImageFromArray(np.ascontiguousarray(stage.values[component], dtype=np.float64))
-            image.SetOrigin(np.asarray(grid.origin_xyz, dtype=np.float64).tolist())
-            image.SetSpacing(np.asarray(grid.spacing_xyz, dtype=np.float64).tolist())
-            image.SetDirection(np.asarray(grid.direction_xyz, dtype=np.float64).ravel().tolist())
+            image.SetOrigin(origin)
+            image.SetSpacing(spacing)
+            image.SetDirection(direction)
             images.append(image)
         if stage.order == 1:
             field = sitk.Compose(images)

@@ -141,7 +141,7 @@ class ReductionPlan:
     def resident_regions(self) -> float:
         """Regions held at the peak, in member regions: the buffer, ``working_multiple`` buffers-worth
         over it, ``chain_multiple`` for the replaying chain, and the output's own. A count for
-        ``describe``; ``peak_bytes`` is the figure the plan sizes by."""
+        ``body_lines``; ``peak_bytes`` is the figure the plan sizes by."""
         return self.buffered_regions * (1 + self.working_multiple) + self.chain_multiple + 1
 
     def _region_bytes(self, channels: int) -> int:
@@ -167,15 +167,6 @@ class ReductionPlan:
             + self.pull_bytes
             + self.region_bytes
             + self.read_bytes
-        )
-
-    def describe(self) -> str:
-        verdict = "STREAM" if self.streams else "REFUSED"
-        header = f"REDUCE {len(self.cases)} case(s) -> 1 output '{self.output}': {verdict}"
-        if not self.streams:
-            return "\n".join([header, f"    refused: {self.refusal}"])
-        return "\n".join(
-            [header, *(f"    {line}" for line in self.body_lines()), f"    cases: {', '.join(self.cases)}"]
         )
 
     def body_lines(self) -> list[str]:

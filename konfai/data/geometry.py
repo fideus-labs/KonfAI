@@ -167,6 +167,14 @@ class Grid:
             and np.array_equal(self.direction_xyz, other.direction_xyz)
         )
 
+    def itk_geometry(self) -> tuple[list[float], list[float], list[float]]:
+        """The origin, the spacing and the direction as SimpleITK takes them."""
+        origin, spacing, direction = (
+            np.asarray(value, dtype=np.float64).ravel().tolist()
+            for value in (self.origin_xyz, self.spacing_xyz, self.direction_xyz)
+        )
+        return origin, spacing, direction
+
     @classmethod
     def identity(cls, spatial_shape: list[int]) -> Grid:
         """The grid of a volume with no geometry: unit spacing, origin zero, axes as stored, which is
@@ -454,9 +462,9 @@ def invert_remap(remap: AxisRemap) -> AxisRemap:
 def flip(tensor: torch.Tensor, dims: list[int] | tuple[int, ...]) -> torch.Tensor:
     """``tensor.flip(dims)`` for every dtype: a uint16, uint32 or uint64 volume (an MR stored unsigned), which torch
     does not flip, is flipped through the signed view of its width, bit for bit."""
-    import torch  # here, so that importing this module imports no torch
+    from konfai.data.sampling import _SIGNED_VIEW  # here, so that importing this module imports no torch
 
-    signed = {torch.uint16: torch.int16, torch.uint32: torch.int32, torch.uint64: torch.int64}.get(tensor.dtype)
+    signed = _SIGNED_VIEW.get(tensor.dtype)
     return tensor.flip(dims) if signed is None else tensor.view(signed).flip(dims).view(tensor.dtype)
 
 

@@ -31,7 +31,6 @@ import numpy as np
 import SimpleITK as sitk
 import torch
 import torch.nn.functional as F
-from konfai.data.sampling import _kernel_weights
 
 from ..ooc import fireants_gaussians, fireants_level_sizes, tiles, to_array
 from .fireants import FireANTsEngine
@@ -40,13 +39,14 @@ from .fireants_sampled import _box_coordinates, sampled_deformable_class
 
 def _cubic(t: torch.Tensor, order: int) -> torch.Tensor:
     """The centered cubic B-spline at ``t``, or its first or second derivative (``order``)."""
-    if order == 0:
-        return _kernel_weights(t, 3)
     a = t.abs()
-    inner, outer = (
-        (t * (1.5 * a - 2), -t.sign() * (2 - a) ** 2 / 2),
-        (3 * a - 2, 2 - a),
-    )[order - 1]
+    if order == 0:
+        inner, outer = (4 - 6 * a**2 + 3 * a**3) / 6, (2 - a) ** 3 / 6
+    else:
+        inner, outer = (
+            (t * (1.5 * a - 2), -t.sign() * (2 - a) ** 2 / 2),
+            (3 * a - 2, 2 - a),
+        )[order - 1]
     return torch.where(a < 1, inner, torch.where(a < 2, outer, torch.zeros_like(a)))
 
 

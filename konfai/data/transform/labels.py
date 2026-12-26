@@ -161,6 +161,17 @@ class Mask(Transform):
         return self._apply(tensor, self._mask(name, self._window(context)))
 
 
+def max_pooled(data: torch.Tensor, radii: Sequence[int]) -> torch.Tensor:
+    """``data`` ``[C, *axes]``, each pixel the highest of the box of ``radii`` around it. A box is separable: one 1-D
+    max-pool an axis."""
+    pool = F.max_pool3d if len(radii) == 3 else F.max_pool2d
+    for axis, radius in enumerate(radii):
+        if radius:
+            around = [radius if other == axis else 0 for other in range(len(radii))]
+            data = pool(data, kernel_size=[2 * r + 1 for r in around], stride=1, padding=around)
+    return data
+
+
 class Dilate(Transform):
     working_multiple = 15.0
     reads_input_only = True
@@ -181,25 +192,11 @@ class Dilate(Transform):
         if self.dilate == 0:
             return tensor
 
-        data = (tensor > 0).to(torch.float32)
-        spatial_dims = data.dim() - 1
-        d = self.dilate
-        k = 2 * d + 1
-
-        # A box structuring element is separable: a k**n box equals n successive 1-D max-pools.
-        if spatial_dims == 2:
-            data = F.max_pool2d(data, kernel_size=(k, 1), stride=1, padding=(d, 0))
-            data = F.max_pool2d(data, kernel_size=(1, k), stride=1, padding=(0, d))
-        elif spatial_dims == 3:
-            data = F.max_pool3d(data, kernel_size=(k, 1, 1), stride=1, padding=(d, 0, 0))
-            data = F.max_pool3d(data, kernel_size=(1, k, 1), stride=1, padding=(0, d, 0))
-            data = F.max_pool3d(data, kernel_size=(1, 1, k), stride=1, padding=(0, 0, d))
-        else:
+        if tensor.dim() not in (3, 4):
             raise TransformError(
                 f"'Dilate' takes a [C, Y, X] or [C, Z, Y, X] tensor; case '{name}' is {list(tensor.shape)}."
             )
-
-        return data.to(tensor.dtype)
+        return max_pooled((tensor > 0).to(torch.float32), [self.dilate] * (tensor.dim() - 1)).to(tensor.dtype)
 
 
 def _forget_model_channel_counts(cache_attribute: Attribute) -> None:

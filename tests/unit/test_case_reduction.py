@@ -250,7 +250,7 @@ def test_a_non_incremental_operator_holds_the_whole_cohort_per_region(tmp_path: 
     plan = engine.plan()
     assert plan.incremental is False
     assert plan.resident_regions == CASES + 1 + Median().working_multiple_for(CASES) * CASES
-    assert "resident region" in plan.describe() and "CASE_000" in plan.describe()
+    assert "resident region" in plan.body_lines()[0]
 
 
 def test_an_operator_that_folds_in_place_is_budgeted_for_what_it_holds(tmp_path: Path) -> None:
@@ -273,7 +273,7 @@ def test_members_on_an_unbounded_store_are_priced_once_per_region(tmp_path: Path
     assert plan.regions == 3  # 8 rows in slabs of 3
     assert plan.unbounded == {f"CASE_{index:03d}": "gipl" for index in range(CASES)}
     assert plan.read_factor == 3
-    described = plan.describe()
+    described = "\n".join(plan.body_lines())
     assert "sit on gipl" in described and "3 decodes per member (one per region), 12 in all" in described
     assert "put a Save ...:h5 before the Reduce" in described
 
@@ -283,7 +283,7 @@ def test_members_on_an_unbounded_store_are_priced_once_per_region(tmp_path: Path
     engine.post = [Normalize(min_value=0.0, max_value=1.0)]
     seeded = engine.plan()
     assert seeded.stat_pass and seeded.read_factor == 16
-    assert "16 decodes per member (one per region and per pass), 64 in all" in seeded.describe()
+    assert "16 decodes per member (one per region and per pass), 64 in all" in "\n".join(seeded.body_lines())
 
     engine.post = []
     engine.materialize()
@@ -295,7 +295,7 @@ def test_members_on_a_bounded_store_are_read_once(tmp_path: Path) -> None:
     engine, _destination, _volumes = _run(tmp_path, [], Reduce(operator="Mean", output="avg"), [], slab_rows=3)
     plan = engine.plan()
     assert plan.regions == 3 and plan.unbounded == {} and plan.read_factor == 1
-    assert "decodes" not in plan.describe()
+    assert "decodes" not in "\n".join(plan.body_lines())
 
 
 def test_a_save_before_the_reduce_moves_the_members_onto_a_bounded_store(tmp_path: Path) -> None:

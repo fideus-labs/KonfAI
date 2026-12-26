@@ -80,6 +80,7 @@ from konfai.data.transform.base import (
     sitk,
 )
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE, as_member, stacked_groups
+from konfai.data.transform.labels import max_pooled
 from konfai.utils.dataset import (
     DISPLACEMENT_FIELD_ATTRIBUTE,
     Attribute,
@@ -394,16 +395,7 @@ class CoarseLabelDilate(Transform):
         radius = self._radius.get(name) or self._widest()
         if tensor.dtype not in LABEL_DTYPES or not any(radius):
             return tensor
-        data = tensor.to(torch.float32).unsqueeze(0)
-        for axis, r in enumerate(radius):
-            if r:
-                kernel = [1] * len(radius)
-                kernel[axis] = 2 * r + 1
-                padding = [0] * len(radius)
-                padding[axis] = r
-                pool = torch.nn.functional.max_pool3d if len(radius) == 3 else torch.nn.functional.max_pool2d
-                data = pool(data, kernel_size=kernel, stride=1, padding=padding)
-        return data.squeeze(0).to(tensor.dtype)
+        return max_pooled(tensor.to(torch.float32), radius).to(tensor.dtype)
 
 
 class _ReferenceGrid(_TargetGrid):
@@ -580,9 +572,10 @@ def _warp_field_float32(stages: SpatialStages, region: Grid) -> "Any | None":
         sitk.GetImageFromArray(np.ascontiguousarray(stage.values[component])) for component in range(grid.rank)
     ]
     field = sitk.Compose(components)
-    field.SetOrigin(np.asarray(grid.origin_xyz, dtype=np.float64).tolist())
-    field.SetSpacing(np.asarray(grid.spacing_xyz, dtype=np.float64).tolist())
-    field.SetDirection(np.asarray(grid.direction_xyz, dtype=np.float64).ravel().tolist())
+    origin, spacing, direction = grid.itk_geometry()
+    field.SetOrigin(origin)
+    field.SetSpacing(spacing)
+    field.SetDirection(direction)
     return field
 
 
@@ -652,11 +645,12 @@ def _resample_with_sitk(
     window_origin = source.index_to_world.apply(start_index)
     # The target grid is given to the filter, not carried by an image standing in for it: a
     # reference image is read for its geometry and never for its pixels.
+    size, geometry = [int(e) for e in reversed(region.size_zyx)], region.itk_geometry()
     resampler = sitk.ResampleImageFilter()
-    resampler.SetSize([int(e) for e in reversed(region.size_zyx)])
-    resampler.SetOutputOrigin(np.asarray(region.origin_xyz, dtype=np.float64).tolist())
-    resampler.SetOutputSpacing(np.asarray(region.spacing_xyz, dtype=np.float64).tolist())
-    resampler.SetOutputDirection(np.asarray(region.direction_xyz, dtype=np.float64).ravel().tolist())
+    resampler.SetSize(size)
+    resampler.SetOutputOrigin(geometry[0])
+    resampler.SetOutputSpacing(geometry[1])
+    resampler.SetOutputDirection(geometry[2])
     if transform is not None:
         resampler.SetTransform(transform)
     resampler.SetInterpolator(interpolator[mode])
@@ -673,12 +667,13 @@ def _resample_with_sitk(
     # time, so only one is ever held in the wider dtype, and the cast that lands it is the copy out.
     result = torch.empty((int(payload.shape[0]), *(int(e) for e in region.size_zyx)), dtype=payload.dtype)
     landing = result.numpy()
+    _, source_spacing, source_direction = source.itk_geometry()
     for channel in range(int(payload.shape[0])):
         array = np.ascontiguousarray(payload[channel].numpy())
         image = sitk.GetImageFromArray(array) if sitk_input is None else sitk_input.filled(array)
         image.SetOrigin(np.asarray(window_origin, dtype=np.float64).tolist())
-        image.SetSpacing(np.asarray(source.spacing_xyz, dtype=np.float64).tolist())
-        image.SetDirection(np.asarray(source.direction_xyz, dtype=np.float64).ravel().tolist())
+        image.SetSpacing(source_spacing)
+        image.SetDirection(source_direction)
         pixel_id = image.GetPixelID() if mode == "nearest" else blend_pixel_id
         # Held: a view borrows the image's buffer, and a temporary's is freed under it.
         if warp_field is not None:
@@ -689,10 +684,8 @@ def _resample_with_sitk(
                 image if image.GetPixelID() == pixel_id else sitk.Cast(image, pixel_id),
                 warp_field,
                 interpolator[mode],
-                [int(e) for e in reversed(region.size_zyx)],
-                np.asarray(region.origin_xyz, dtype=np.float64).tolist(),
-                np.asarray(region.spacing_xyz, dtype=np.float64).tolist(),
-                np.asarray(region.direction_xyz, dtype=np.float64).ravel().tolist(),
+                size,
+                *geometry,
                 float(fill),
             )
         else:
@@ -814,17 +807,13 @@ class _DisplacementSource:
     def group_for(self, name: str | None) -> str:
         if self.group is not None:
             return self.group
-        if self.dataset is None:  # unreachable: a source with no path was given a group to use
-            raise TransformError(
-                "'Resample' has no field store of its own and no group to look for one in.",
-                "Name the group the fields are in: Resample: {field_group: DVF}.",
-            )
-        groups = [str(group) for group in self.dataset.get_group()]
+        dataset = cast(Dataset, self.dataset)  # a source with no path was given a group to use
+        groups = [str(group) for group in dataset.get_group()]
         if len(groups) == 1:
             return groups[0]
         where = f"the field for case '{name}'" if name is not None else "the fields"
         raise TransformError(
-            f"'Resample' cannot tell which group of '{self.dataset.filename}' holds {where}: it has {len(groups)}.",
+            f"'Resample' cannot tell which group of '{dataset.filename}' holds {where}: it has {len(groups)}.",
             "Name it: Resample: {field: ./DVF:omezarr, field_group: DVF}.",
         )
 
@@ -866,15 +855,8 @@ class _DisplacementSource:
             ) from error
         self._probed.add(name)
 
-    def read(
-        self, name: str, region: tuple[slice, ...] | None, channels: int, dtype: type = np.float64
-    ) -> torch.Tensor:
-        group = self.group_for(name)
-        root = self._root_for(name)
-        if region is None:
-            data, _attributes = root.read_data(group, name)
-        else:
-            data, _attributes = root.read_data_slice(group, name, (slice(None), *region))
+    def read(self, name: str, region: tuple[slice, ...], channels: int, dtype: type = np.float64) -> torch.Tensor:
+        data, _attributes = self._root_for(name).read_data_slice(self.group_for(name), name, (slice(None), *region))
         # ``dtype`` is a CEILING, as for a stored field (konfai.utils.ITK._displacement_stage): a
         # float32 field stays float32 under float64, which widens nothing and lets the region take
         # sitk.Warp; a float64 field narrows only under `precision: fast`.
@@ -897,6 +879,55 @@ def _reached(region: Grid, stages: SpatialStages) -> WorldBox:
     if any(isinstance(stage, DisplacementStage) for stage in stages):
         return walked_box(region, stages)
     return bound_of(stages, region.rank).map_box(region.centres_box())
+
+
+def _walk(
+    sub_tensor: torch.Tensor,
+    target: Grid,
+    source: Grid,
+    stages: SpatialStages,
+    target_slices: tuple[slice, ...],
+    region_starts: list[int],
+    mode: str,
+    fill: float | str,
+    as_itk: bool = False,
+) -> torch.Tensor:
+    """One region through the torch walk: the device's route, and the host's where ITK's filter
+    cannot answer as it answers for the whole grid. ``as_itk`` walks ITK's own index and blend
+    (:func:`~konfai.data.sampling.scanline_index`), ``fill`` outside the source."""
+    region = target.sub_grid(target_slices)
+    shape = list(source.size_zyx)
+    # The walk's coordinate tensor is float64 x rank: on a large region it dwarfs the gathered
+    # payload (9 GB beside a 1 GB slab). Walking and gathering slab by slab bounds both under one
+    # budget and changes no value: the row indices stay global to the region and the gather's
+    # window and starts are the region's own.
+    rows_total = int(region.size_zyx[0])
+    rows = walk_rows(region, stages, sub_tensor.device)
+
+    def walk(start: int, stop: int) -> torch.Tensor:
+        if not as_itk:
+            return source_index_rows(region, source, stages, sub_tensor.device, start, stop)
+        first = int(target_slices[0].start)
+        return scanline_index(
+            target, source, (slice(first + start, first + stop), *target_slices[1:]), sub_tensor.device
+        )
+
+    if rows >= rows_total:
+        coordinates = walk(0, rows_total) if as_itk else source_index(region, source, stages, sub_tensor.device)
+        return gather(sub_tensor, coordinates, region_starts, shape, mode, fill, as_itk)
+    # Each slab lands in the one output as it is gathered. Slabs held for a cat were a second
+    # output resident at the join, on exactly the regions that are large against the budget.
+    out = torch.empty(
+        (int(sub_tensor.shape[0]), *(int(extent) for extent in region.size_zyx)),
+        dtype=sub_tensor.dtype,
+        device=sub_tensor.device,
+    )
+    for start in range(0, rows_total, rows):
+        stop = min(rows_total, start + rows)
+        coordinates = walk(start, stop)
+        out[:, start:stop] = gather(sub_tensor, coordinates, region_starts, shape, mode, fill, as_itk)
+        del coordinates
+    return out
 
 
 class Resample(TransformInverse):
@@ -1275,16 +1306,20 @@ class Resample(TransformInverse):
         Split from :meth:`_grids_of`: the output SHAPE of a warp on the case's own grid is the case's
         own shape, knowable with no geometry, while SAMPLING it is not.
         """
+        return self._placed(name, self._target.needs)
+
+    def _placed(self, name: str, needs: frozenset[str]) -> tuple[Grid, Grid]:
+        """``(source, target)``, refused when the case's header lacks one of ``needs``."""
         source = self._source_grid(name)
         absent = self._assumed.get(name, frozenset())
-        lacking = [key for key in _GEOMETRY_KEYS if key in absent and key in self._target.needs]
+        lacking = [key for key in _GEOMETRY_KEYS if key in absent and key in needs]
         if lacking:
             raise TransformError(
-                f"'Resample' cannot place {self._target.describe()} for case '{name}': its header"
-                f" carries no {', '.join(lacking)}.",
-                "A density is meaningless without the density it starts from, and another grid"
-                " cannot be adopted without a physical space to adopt it in. Use a source whose"
-                " geometry is readable (mha, nii, h5, or an OME-Zarr written by KonfAI).",
+                f"'Resample' needs the geometry of case '{name}' to resample it onto"
+                f" {self._target.describe()}, and its header carries no {', '.join(lacking)}.",
+                "A density is meaningless without the density it starts from, and another grid or a stored map"
+                " happens in physical space: without an origin, a spacing and a direction there is no space to do it"
+                " in. Use a source whose geometry is readable (mha, nii, h5, or an OME-Zarr written by KonfAI).",
             )
         return source, self._target.of(source, name)
 
@@ -1316,17 +1351,7 @@ class Resample(TransformInverse):
         held = self._targets.get(name)
         if held is not None and held[0] is source:
             return held
-        absent = self._assumed.get(name, frozenset())
-        lacking = [key for key in _GEOMETRY_KEYS if key in absent and key in self._needs]
-        if lacking:
-            raise TransformError(
-                f"'Resample' needs the geometry of case '{name}' to resample it onto"
-                f" {self._target.describe()}, and its header carries no {', '.join(lacking)}.",
-                "Resampling onto another grid, or through a stored map, happens in physical space:"
-                " without an origin, a spacing and a direction there is no space to do it in. Use a"
-                " source whose geometry is readable (mha, nii, h5, or an OME-Zarr written by KonfAI).",
-            )
-        grids = self._targets[name] = (source, self._target.of(source, name))
+        grids = self._targets[name] = self._placed(name, self._needs)
         return grids
 
     # ------------------------------------------------------------------ the map
@@ -1888,8 +1913,10 @@ class Resample(TransformInverse):
             # On the host this walk stands in for ITK's filter, so it keeps ITK's float64 whatever
             # the precision: 'fast' is a trade the device walk makes.
             with coordinate_precision(torch.float64):
-                return self._walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, True)
-        return self._walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, as_itk)
+                return _walk(
+                    sub_tensor, target, source, stages, target_slices, region_starts, mode, self.fill_value, True
+                )
+        return _walk(sub_tensor, target, source, stages, target_slices, region_starts, mode, self.fill_value, as_itk)
 
     def _separable_index(
         self,
@@ -1910,56 +1937,6 @@ class Resample(TransformInverse):
             * ((held - 1) / max(wanted - 1, 1))
             for rows, held, wanted in zip(target_slices, source.size_zyx, target.size_zyx, strict=True)
         ]
-
-    def _walk(
-        self,
-        sub_tensor: torch.Tensor,
-        target: Grid,
-        source: Grid,
-        stages: SpatialStages,
-        target_slices: tuple[slice, ...],
-        region_starts: list[int],
-        mode: str,
-        as_itk: bool,
-        fill: float | str | None = None,
-    ) -> torch.Tensor:
-        """One region through the torch walk: the device's route, and the host's where ITK's filter
-        cannot answer as it answers for the whole grid. ``as_itk`` walks ITK's own index and blend
-        (:func:`~konfai.data.sampling.scanline_index`), ``fill`` outside the source (the forward's without)."""
-        fill = self.fill_value if fill is None else fill
-        region = target.sub_grid(target_slices)
-        shape = list(source.size_zyx)
-        # The walk's coordinate tensor is float64 x rank: on a large region it dwarfs the gathered
-        # payload (9 GB beside a 1 GB slab). Walking and gathering slab by slab bounds both under one
-        # budget and changes no value: the row indices stay global to the region and the gather's
-        # window and starts are the region's own.
-        rows_total = int(region.size_zyx[0])
-        rows = walk_rows(region, stages, sub_tensor.device)
-
-        def walk(start: int, stop: int) -> torch.Tensor:
-            if not as_itk:
-                return source_index_rows(region, source, stages, sub_tensor.device, start, stop)
-            first = int(target_slices[0].start)
-            return scanline_index(
-                target, source, (slice(first + start, first + stop), *target_slices[1:]), sub_tensor.device
-            )
-
-        if rows >= rows_total:
-            coordinates = walk(0, rows_total) if as_itk else source_index(region, source, stages, sub_tensor.device)
-            return gather(sub_tensor, coordinates, region_starts, shape, mode, fill, as_itk)
-        # Each slab lands in the one output as it is gathered. Slabs held for a cat were a second
-        # output resident at the join, on exactly the regions that are large against the budget.
-        out = torch.empty(
-            (int(sub_tensor.shape[0]), *(int(extent) for extent in region.size_zyx)),
-            dtype=sub_tensor.dtype,
-            device=sub_tensor.device,
-        )
-        for start in range(0, rows_total, rows):
-            stop = min(rows_total, start + rows)
-            coordinates = walk(start, stop)
-            out[:, start:stop] = gather(sub_tensor, coordinates, region_starts, shape, mode, fill, as_itk)
-            del coordinates
-        return out
 
     def _separate_axis(self, case: Grid | np.ndarray, name: str, forward: bool) -> int | None:
         """The axis the faces grid resamples apart (``grid: faces``), from the case's grid (or its spacing
@@ -2428,7 +2405,7 @@ class Resample(TransformInverse):
         # the budget.
         own_walk = mode in ("cubic", "nearest_even")
         as_itk = not own_walk and tensor.device.type == "cpu" and scanline_map(target, source, ())
-        return self._walk(tensor, target, source, (), target_slices, region_starts, mode, as_itk, self.inverse_fill)
+        return _walk(tensor, target, source, (), target_slices, region_starts, mode, self.inverse_fill, as_itk)
 
     @property
     def _target_is_own(self) -> bool:
@@ -2574,9 +2551,7 @@ class TransformToField(Transform):
             transform,
             sitk.sitkVectorFloat32,
             list(grid.size_zyx[::-1]),
-            grid.origin_xyz.tolist(),
-            grid.spacing_xyz.tolist(),
-            grid.direction_xyz.ravel().tolist(),
+            *grid.itk_geometry(),
         )
         data, geometry = image_to_data(field)
         for key in ("Origin", "Spacing", "Direction"):

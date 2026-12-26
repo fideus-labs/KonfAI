@@ -38,7 +38,7 @@ from konfai.data.geometry import (
     remap_shape,
     signed_permutation,
 )
-from konfai.data.sampling import default_interpolation, gather, source_index_rows, walk_rows
+from konfai.data.sampling import default_interpolation
 from konfai.data.transform.base import (
     _RANK_CHANGE,
     LocalityKind,
@@ -50,7 +50,7 @@ from konfai.data.transform.base import (
     sitk,
 )
 from konfai.data.transform.prompts import centre, interactions, offset_of, on_grid, read_prompts
-from konfai.data.transform.resample import _resample_with_sitk
+from konfai.data.transform.resample import _resample_with_sitk, _walk
 from konfai.utils.config import Range
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.dataset.statistics import data_quantiles
@@ -1096,19 +1096,13 @@ class Canonical(TransformInverse):
         the dtype's interpolation, ``fill`` outside ``source``. Resample's samplers: ITK's filter on the
         host, the torch walk slab by slab elsewhere."""
         mode = default_interpolation(tensor)
-        starts, extent = [0] * source.rank, list(source.size_zyx)
+        starts = [0] * source.rank
         if tensor.device.type == "cpu" and sitk is not None:
             resampled = _resample_with_sitk(tensor, target, source, (), starts, mode, fill)
             if resampled is not None:
                 return resampled
-        out = torch.empty((int(tensor.shape[0]), *target.size_zyx), dtype=tensor.dtype, device=tensor.device)
-        rows_total = int(target.size_zyx[0])
-        rows = walk_rows(target, (), tensor.device)
-        for start in range(0, rows_total, rows):
-            stop = min(rows_total, start + rows)
-            coordinates = source_index_rows(target, source, (), tensor.device, start, stop)
-            out[:, start:stop] = gather(tensor, coordinates, starts, extent, mode, fill)
-        return out
+        whole = tuple(slice(0, int(extent)) for extent in target.size_zyx)
+        return _walk(tensor, target, source, (), whole, starts, mode, fill)
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         # The patch grid is folded from what this returns.

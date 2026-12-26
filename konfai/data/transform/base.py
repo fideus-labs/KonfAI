@@ -319,17 +319,15 @@ class Transform(NeedDevice, ABC):
         group: str,
         name: str,
         shape: Sequence[int],
-        in_order: bool = False,
         in_part: bool = False,
     ) -> _Measured:
         """What ``measure`` finds in the volume the stages before this one leave of ``holder``'s entry, handed at
         spatial ``shape``: for a stage that needs a fact of its input as its case is planned (``Crop(handed=True)``'s
         box), from its :meth:`transform_shape`. ``measure`` is given a factory of passes over the volume, or over the
         region one is given, each block with its place: one block where the memory budget holds its whole replay, else
-        the regions those stages serve, one held at a time, whole planes along the first axis if ``in_order``. A measure
-        that asks for the volume ``in_part`` gets the regions wherever they are served, so nothing else is run. The
-        answer is kept on ``holder`` for the case, under ``what`` it is, so the folds of a plan replay the stages once;
-        it is shared, and not to be written into."""
+        the regions those stages serve, one held at a time. A measure that asks for the volume ``in_part`` gets the
+        regions wherever they are served, so nothing else is run. The answer is kept on ``holder`` for the case, under
+        ``what`` it is, so the folds of a plan replay the stages once; it is shared, and not to be written into."""
         if self.preceding is None:
             raise TransformError(
                 f"'{type(self).__name__}' measures the volume it is handed, and this stage was not bound in a group's"
@@ -343,7 +341,7 @@ class Transform(NeedDevice, ABC):
         stages = tuple(self.preceding)
         key = (what, tuple(id(stage) for stage in stages), tuple(shape))
         if key not in memo:
-            memo[key] = (stages, self._measured(measure, holder, group, name, shape, in_order, in_part))
+            memo[key] = (stages, self._measured(measure, holder, group, name, shape, in_part))
         return memo[key][1]
 
     def _measured(
@@ -353,7 +351,6 @@ class Transform(NeedDevice, ABC):
         group: str,
         name: str,
         shape: Sequence[int],
-        in_order: bool,
         in_part: bool,
     ) -> _Measured:
         from konfai.data.patching import DatasetManager  # it imports this module
@@ -368,7 +365,7 @@ class Transform(NeedDevice, ABC):
         in_part = in_part and holder.bounded_region_reads(group, name)
         in_part = in_part and not any(stage.patch_locality(attribute).stat_keys for stage in stages)
         if in_part or needed > budget:
-            passes = case.received_blocks(0, stages, holder, group, name, attribute, stored, in_order)
+            passes = case.received_blocks(0, stages, holder, group, name, attribute, stored)
             if passes is not None:
                 measured = measure(passes)
                 case.release_case(budget)

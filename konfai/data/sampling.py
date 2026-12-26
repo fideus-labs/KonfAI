@@ -37,7 +37,6 @@ import numpy as np
 import torch
 
 from konfai.data.geometry import (
-    SUPPORTED_SPLINE_ORDERS,
     AffineMap,
     AffineStage,
     DisplacementStage,
@@ -140,21 +139,6 @@ def lerp(low: torch.Tensor, high: torch.Tensor, weight: torch.Tensor) -> torch.T
     return high.sub_(low).mul_(weight).add_(low)
 
 
-def _kernel_weights(offset: torch.Tensor, order: int) -> torch.Tensor:
-    """The 1-D B-spline weight at distance ``offset``: ITK's own kernels. Order 1 is the linear hat,
-    order 3 ``itkBSplineKernelFunction``'s cubic. Both are non-negative and sum to one over their
-    support, which makes ``sup |values|`` a bound on the displacement at every point."""
-    distance = offset.abs()
-    if order == 1:
-        return torch.clamp(1.0 - distance, min=0.0)
-    if order == 3:
-        near = (4.0 - 6.0 * distance**2 + 3.0 * distance**3) / 6.0
-        far = (2.0 - distance) ** 3 / 6.0
-        return torch.where(distance < 1.0, near, torch.where(distance < 2.0, far, torch.zeros_like(distance)))
-    # Unreachable: DisplacementStage refuses any other order where it is built.
-    raise ValueError(f"No B-spline kernel of order {order}: KonfAI evaluates {SUPPORTED_SPLINE_ORDERS}.")
-
-
 def _cubic_weights(offset: torch.Tensor) -> torch.Tensor:
     """Keys' cubic convolution at a = -1/2 (Catmull-Rom), four taps per axis, exact through the
     samples. NOT the order-3 B-spline above, which smooths unless its input is prefiltered
@@ -247,16 +231,9 @@ def _to_index(
     ``M[i][j] * (p_j - O_j)`` from zero, as ``TransformPhysicalPointToContinuousIndex`` does. Folding
     the origin into a translation instead moves the last bit. ``M`` is the grid's exact inverse unless
     ``world_to_index`` is given."""
-    matrix = torch.tensor(
-        grid.world_to_index.matrix if world_to_index is None else world_to_index, dtype=_walk_dtype(), device=device
-    )
+    matrix = grid.world_to_index.matrix if world_to_index is None else world_to_index
     origin = torch.tensor(grid.origin_xyz, dtype=_walk_dtype(), device=device)
-    shifted = world_xyz - origin
-    out = torch.zeros_like(world_xyz)
-    for j in range(grid.rank):
-        term = shifted[..., j, None] * matrix[:, j]
-        out = out + term if j == 0 else out.add_(term)
-    return out
+    return _apply(world_xyz - origin, AffineMap(matrix, np.zeros(grid.rank)), device)
 
 
 def _displacement_at(stage: DisplacementStage, world_xyz: torch.Tensor, device: torch.device) -> torch.Tensor:
@@ -282,7 +259,7 @@ def _displacement_at(stage: DisplacementStage, world_xyz: torch.Tensor, device: 
         index = torch.where((index - end).abs() <= 4 * ulp, end - ulp, index)
         node = index.floor()
         inside = ((node >= 1) & (node + 1 < last)).all(dim=-1)
-        # The kernel (:func:`_kernel_weights`) is positive: two taps blended are one linear read between them,
+        # The kernel is positive: two taps blended are one linear read between them,
         # times their sum. An axis takes two reads for its four taps, a pixel 2**rank of them for 4**rank.
         t = index - node
         high = (((3 - 2 * t) * t + 3) * t + 1) / 6
