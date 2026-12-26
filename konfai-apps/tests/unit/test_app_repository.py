@@ -3040,3 +3040,19 @@ def test_a_server_s_fine_tune_takes_no_mapping() -> None:
     for override in ("outputs_criterions={out: {}}", "schedulers=[{Cosine: {}}]", ".={}"):
         with pytest.raises(AppRepositoryError, match="no mapping"):
             app_repository_module.check_client_overrides(data, [override], {}, training=True)
+
+
+def test_reading_an_app_s_model_leaves_none_of_its_modules_to_the_next_app(tmp_path: Path) -> None:
+    metadata = {"display_name": "N", "description": "N", "short_description": "N", "tta": 0, "mc_dropout": 0}
+    widths = {}
+    for name, width in (("a", 2), ("b", 3)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "app.json").write_text(json.dumps(metadata), encoding="utf-8")
+        (tmp_path / name / "blocks_of_an_app.py").write_text(f"WIDTH = {width}\n", encoding="utf-8")
+        (tmp_path / name / "model.py").write_text(
+            "from blocks_of_an_app import WIDTH\n\n\nclass Net:\n    width = WIDTH\n", encoding="utf-8"
+        )
+        app = app_repository_module.LocalAppRepositoryFromDirectory(tmp_path, name)
+        widths[name] = app._import_model_class("model", "Net", ["model.py"]).width
+    assert widths == {"a": 2, "b": 3}
+    assert "blocks_of_an_app" not in sys.modules

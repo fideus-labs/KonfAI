@@ -1768,6 +1768,7 @@ class LocalAppRepository(AppRepositoryInfo):
         if bundle_file is None:
             return getattr(importlib.import_module(module_stem), class_name)
         path = Path(self._download(bundle_file))
+        loaded = set(sys.modules)
         sys.path.insert(0, str(path.parent))
         try:
             spec = importlib.util.spec_from_file_location(f"_konfai_app_model_{module_stem}", path)
@@ -1779,6 +1780,10 @@ class LocalAppRepository(AppRepositoryInfo):
         finally:
             if str(path.parent) in sys.path:
                 sys.path.remove(str(path.parent))
+            # Its siblings go with it: another app of this process has its own under the same names.
+            for name in set(sys.modules) - loaded:
+                if Path(getattr(sys.modules[name], "__file__", None) or "").is_relative_to(path.parent):
+                    del sys.modules[name]
 
     @staticmethod
     def _model_param_block(data: Any) -> tuple[str | None, Any]:

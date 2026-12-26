@@ -391,6 +391,8 @@ spacing, an origin or a direction: most of it came back as zeros
 - **predictor**: a prediction keeps the weights it began with. Run with `resume_latest.pt` beside its training, it read
 each new epoch's weights between two patches, and it stopped on a checkpoint the training had deleted. An ensemble that has
 to read a member again stops if its file changed
+- **apps**: two apps run in one process each import their own modules: a file beside the first one's `model.py` was used
+for the second one's file of the same name, once a preset or `--set` had read the first model
 - **dataset**: a group is read from its own file only: `CT.mask.nii.gz` could be read as `CT`, where `CT` was missing or
 stored under another format than the one declared
 - **apps**: an app's configs are read from its complete listing, not from what the cache holds (#405)
