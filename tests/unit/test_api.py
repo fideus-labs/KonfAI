@@ -70,16 +70,6 @@ def test_a_subclass_with_no_init_of_its_own_records_the_inherited_one() -> None:
     assert Accuracy()._konfai_given == {}
 
 
-def test_a_repeated_mapping_stage_is_qualified_by_resolution() -> None:
-    """The second occurrence of a bare mapping name gets the module the binder would resolve."""
-    tree = api._chain_tree(
-        [{"Clip": {"min_value": 0.0}}, {"Clip": {"max_value": 1.0}}],
-        api._STAGE_MODULES,
-        "chains.CT.CT",
-    )
-    assert list(tree) == ["Clip", "konfai.data.transform:Clip"]
-
-
 def test_a_numpy_scalar_is_spelled_as_a_plain_scalar() -> None:
     """np.float64 IS a float subclass; unspelled, ruamel refuses it at dump time."""
     spelled = api._yaml_safe(np.float64(1.5), "chains.CT.CT.Clip.min_value")
@@ -883,11 +873,11 @@ def test_a_call_releases_its_scratch_config_and_restores_the_callers_rng(
     assert np.array_equal(np.random.get_state()[1], states[2])
 
 
-def test_a_third_stage_of_one_class_is_spelled_by_occurrence() -> None:
+def test_a_repeated_class_is_numbered_as_a_yaml_list_numbers_it() -> None:
     tree = api._chain_tree(
-        [Clip(min_value=0.0), Clip(max_value=1.0), Clip(min_value=0.5)], api._STAGE_MODULES, "chains.CT.CT"
+        [Clip(min_value=0.0), {"Clip": {"max_value": 1.0}}, Clip(min_value=0.5)], api._STAGE_MODULES, "chains.CT.CT"
     )
-    assert list(tree) == ["Clip", "konfai.data.transform:Clip", "Clip#3"]
+    assert list(tree) == ["Clip", "Clip#2", "Clip#3"]
 
 
 def test_three_clips_run_as_one_chain(cohort: Path, monkeypatch: pytest.MonkeyPatch) -> None:

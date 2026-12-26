@@ -32,7 +32,6 @@ The contract:
 """
 
 import hashlib
-import importlib
 import json
 import os
 import sys
@@ -220,19 +219,6 @@ def _classpath(stage: object, default_modules: tuple[str, ...]) -> str:
     return cls.__name__ if module in default_modules else f"{module}:{cls.__name__}"
 
 
-def _qualified_spelling(stage: object, name: str, default_modules: tuple[str, ...]) -> str:
-    """A repeated bare name's second spelling: module-qualified, resolved as the binder resolves it."""
-    if not isinstance(stage, Mapping):
-        return f"{_public_module(type(stage), default_modules)}:{type(stage).__name__}"
-    for module in default_modules:
-        if hasattr(importlib.import_module(module), name):
-            return f"{module}:{name}"
-    raise ConfigError(
-        f"'{name}' appears twice and resolves in no default module, so its second spelling is unknown.",
-        "Spell the second occurrence with its module: {'my_module:" + name + "': {...}}.",
-    )
-
-
 def _stage_entry(stage: object, default_modules: tuple[str, ...], where: str) -> tuple[str, object]:
     """One chain entry: ``(classpath, kwargs-subtree)`` from a live object or a mapping."""
     if isinstance(stage, Mapping):
@@ -257,26 +243,14 @@ def _stage_entry(stage: object, default_modules: tuple[str, ...], where: str) ->
 
 
 def _chain_tree(stages: object, default_modules: tuple[str, ...], where: str) -> dict[str, object]:
-    """A chain (a sequence of stages), as the mapping the config tree holds, in order: the second
-    occurrence of a class is written module-qualified, from the third on under an occurrence key
-    (``Clip#3``); an already-qualified classpath keeps its module in every occurrence key."""
+    """A chain (a sequence of stages), as the mapping the config tree holds, in order: a repeated class is numbered as
+    the binder numbers a chain written as a YAML list (``Clip``, ``Clip#2``, ``Clip#3``)."""
+    from konfai.utils.config import _occurrence_mapping
+
     if isinstance(stages, Mapping):  # a chain already spelled as its tree
         return {str(key): _yaml_safe(value, f"{where}.{key}") for key, value in stages.items()}
-    tree: dict[str, object] = {}
-    occurrences: dict[str, int] = {}
-    for index, stage in enumerate(_stage_sequence(stages, where)):
-        classpath, kwargs = _stage_entry(stage, default_modules, f"{where}[{index}]")
-        occurrences[classpath] = occurrences.get(classpath, 0) + 1
-        key = classpath
-        if key in tree and ":" not in classpath:
-            key = _qualified_spelling(stage, classpath, default_modules)
-        if key in tree:
-            key = f"{classpath}#{occurrences[classpath]}"
-            while key in tree:
-                occurrences[classpath] += 1
-                key = f"{classpath}#{occurrences[classpath]}"
-        tree[key] = kwargs
-    return tree
+    entries = enumerate(_stage_sequence(stages, where))
+    return _occurrence_mapping([dict([_stage_entry(s, default_modules, f"{where}[{i}]")]) for i, s in entries], where)
 
 
 def _stage_sequence(stages: object, where: str) -> Sequence[object]:

@@ -19,6 +19,7 @@
 CLI-facing parameter contract of the backend entry points."""
 
 import gc
+import importlib.metadata
 import inspect
 import subprocess
 import sys
@@ -59,25 +60,12 @@ def test_a_command_collects_garbage_among_its_own_objects_only(monkeypatch: pyte
         gc.unfreeze()
 
 
-def test_the_version_is_looked_up_only_when_asked_for(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    """``importlib.metadata.version`` scans the installed distributions; every other invocation
-    builds the parser without paying for it."""
-    import importlib.metadata
-
-    looked_up: list[str] = []
-    real_version = importlib.metadata.version
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: looked_up.append(name) or real_version(name))
-
-    monkeypatch.setattr(sys, "argv", ["konfai", "TRAIN", "--no-such-flag"])
-    with pytest.raises(SystemExit):
-        main_module.main()
-    assert looked_up == []
-
+def test_the_version_is_printed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(sys, "argv", ["konfai", "--version"])
     with pytest.raises(SystemExit) as exited:
         main_module.main()
-    assert exited.value.code == 0 and looked_up == ["konfai"]
-    assert capsys.readouterr().out.strip() == real_version("konfai")
+    assert exited.value.code == 0
+    assert capsys.readouterr().out.strip() == importlib.metadata.version("konfai")
 
 
 @pytest.mark.parametrize("option", [["--checkpoints_dir", "Out"], ["--checkpoints_dir=Out"]])

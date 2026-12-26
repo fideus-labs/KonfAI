@@ -812,12 +812,7 @@ def config(key: str | None = None):
 
 _WORKFLOW_ROOTS = frozenset({"Trainer", "Predictor", "Evaluator", "Transformer"})
 
-_CONFIG_PRIMITIVE_TYPES = {
-    int,
-    str,
-    bool,
-    float,
-}
+_CONFIG_PRIMITIVE_TYPES = {int, str, bool, float}
 
 
 def _tensor_type() -> type | None:
@@ -959,7 +954,7 @@ def _convert_union_sequence_value(
                 continue
             if candidate_type is _tensor_type():
                 converted = value if isinstance(value, candidate_type) else sys.modules["torch"].tensor(value)
-            elif candidate_type in {int, float, bool, str}:
+            elif candidate_type in _CONFIG_PRIMITIVE_TYPES:
                 if isinstance(value, Mapping | list | tuple):
                     continue
                 converted = _coerce_config_value(value, candidate_type, where)
@@ -1057,7 +1052,7 @@ def _coerce_config_value(value: object, annotation: object, where: str) -> objec
         if not isinstance(value, Mapping) or args[0] is not str or any(not isinstance(key, str) for key in value):
             raise ConfigError(f"'{where}' expects a mapping with string keys, got '{value}'.")
         return {key: _coerce_config_value(item, args[1], f"{where}.{key}") for key, item in value.items()}
-    if annotation in {int, float, bool, str}:
+    if annotation in _CONFIG_PRIMITIVE_TYPES:
         try:
             if value is None or isinstance(value, Mapping | list | tuple):
                 raise TypeError("expected a scalar")
@@ -1069,7 +1064,7 @@ def _coerce_config_value(value: object, annotation: object, where: str) -> objec
 
 def _bind_primitive(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
     value = config.get_value(param.name, param.default)
-    if annotation in {int, float, bool, str} and value is not None:
+    if annotation in _CONFIG_PRIMITIVE_TYPES and value is not None:
         if isinstance(value, Mapping | list | tuple):
             # `str` never fails to coerce: a nested block or list is refused here, not bound as a repr.
             shape = "a nested block" if isinstance(value, Mapping) else "a list"
@@ -1104,13 +1099,6 @@ def _bind_path(config: Config, param: inspect.Parameter) -> Path | None:
     return path
 
 
-def _bind_sequence(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
-    values: Any = config.get_value(param.name, param.default)
-    if values is None:
-        return None
-    return _coerce_config_value(values, annotation, f"{section_key}.{param.name}")
-
-
 def _bind_dict(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
     key_type, value_type = get_args(annotation)
     if key_type is not str:
@@ -1122,7 +1110,7 @@ def _bind_dict(config: Config, param: inspect.Parameter, annotation, section_key
     values: Any = config.get_value(param.name, param.default)
     if values is None or value_type is Any:
         return values
-    if value_type in {int, str, bool, float} or get_origin(value_type) in {
+    if value_type in _CONFIG_PRIMITIVE_TYPES or get_origin(value_type) in {
         Union,
         types.UnionType,
         list,
@@ -1220,28 +1208,25 @@ def _bind_parameter(function, config: Config, param: inspect.Parameter, section_
             f" or '{param.name}: None' to bind None on purpose.",
         )
 
-    if origin in {Union, types.UnionType}:
-        value = config.get_value(param.name, param.default)
-        return (
-            None
-            if value is None
-            else _convert_union_sequence_value(value, get_args(annotation), f"{section_key}.{param.name}")
-        )
-
-    if is_tensor:
-        # A bare (or Optional) Tensor parameter is a value: the YAML scalar/list binds through torch.tensor.
-        value = config.get_value(param.name, param.default)
-        return None if value is None else _convert_union_sequence_value(value, (tensor,), f"{section_key}.{param.name}")
-
     if annotation in _CONFIG_PRIMITIVE_TYPES or annotation is Any:
         return _bind_primitive(config, param, annotation, section_key)
 
     if annotation is Path:
         return _bind_path(config, param)
 
-    if origin in {list, tuple, Sequence}:
-        return _bind_sequence(config, param, annotation, section_key)
-    return _bind_dict(config, param, annotation, section_key)
+    if origin is dict:
+        return _bind_dict(config, param, annotation, section_key)
+
+    value = config.get_value(param.name, param.default)
+    if value is None:
+        return None
+    where = f"{section_key}.{param.name}"
+    # A bare (or Optional) Tensor parameter is a value: the YAML scalar/list binds through torch.tensor.
+    return (
+        _convert_union_sequence_value(value, (tensor,), where)
+        if is_tensor
+        else _coerce_config_value(value, annotation, where)
+    )
 
 
 def apply_config(konfai_args: str | None = None):
