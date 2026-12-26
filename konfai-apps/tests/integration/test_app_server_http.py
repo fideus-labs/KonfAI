@@ -190,6 +190,19 @@ def _post(client: TestClient, endpoint: str, **fields: str):  # type: ignore[no-
     return client.post(f"/apps/demo/{endpoint}", files=files, data={**groups, **fields})
 
 
+@pytest.mark.parametrize("endpoint", ["infer", "pipeline"])
+def test_a_job_names_its_checkpoints_or_counts_them(submit, endpoint: str) -> None:
+    client, scheduled = submit
+
+    assert _post(client, endpoint, ensemble_models="CV_0,CV_1").status_code == 200
+    assert _post(client, endpoint, ensemble="3").status_code == 200
+
+    (_, named), (_, counted) = scheduled
+    assert named[named.index("--ensemble-models") :][:3] == ["--ensemble-models", "CV_0", "CV_1"]
+    assert "--ensemble" not in named  # the command refuses the two together
+    assert counted[counted.index("--ensemble") + 1] == "3" and "--ensemble-models" not in counted
+
+
 def test_a_run_job_runs_the_runner_an_installed_package_registers(submit, monkeypatch: pytest.MonkeyPatch) -> None:
     # A client names a runner; the server runs the module:function its environment registers under that name, and
     # nothing else: an unknown name is 404, an argument that would be an option of the job 422.

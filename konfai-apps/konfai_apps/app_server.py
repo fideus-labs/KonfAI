@@ -987,6 +987,12 @@ def submit_job():
     return deco
 
 
+def _ensemble_options(ensemble: int, ensemble_models: str) -> list[str]:
+    """The checkpoints of a prediction, named (CSV) or counted: the command takes one of the two options."""
+    named = [x.strip() for x in ensemble_models.split(",") if x.strip()]
+    return ["--ensemble-models", *named] if named else ["--ensemble", str(ensemble)]
+
+
 @protected.post("/apps/{app_name:path}/infer")
 @submit_job()
 async def infer(
@@ -1006,7 +1012,6 @@ async def infer(
     quiet: Annotated[bool, Form()] = False,
 ):
     """Submit an inference job: ``konfai-apps infer`` on the uploaded ``inputs``."""
-    ensemble_models_list = [x.strip() for x in ensemble_models.split(",") if x.strip()]
     cmd = [
         "konfai-apps",
         "infer",
@@ -1022,11 +1027,7 @@ async def infer(
         cmd += ["-uncertainty"]
     if dense_transforms:  # the client's caller averages or composes it (DENSE_TRANSFORMS_ENV)
         cmd += ["--dense-transforms"]
-    if len(ensemble_models_list) > 0:
-        cmd += ["--ensemble-models", *ensemble_models_list]
-    else:
-        cmd += ["--ensemble", str(ensemble)]
-    return cmd
+    return cmd + _ensemble_options(ensemble, ensemble_models)
 
 
 @protected.post("/apps/{app_name:path}/evaluate")
@@ -1127,13 +1128,10 @@ async def pipeline(
 ):
     """Submit a pipeline job: ``konfai-apps pipeline``, the inference of ``inputs``, its evaluation against ``gt``
     within ``mask``, then its uncertainty unless ``uncertainty`` is false."""
-    ensemble_models_list = [x.strip() for x in ensemble_models.split(",") if x.strip()]
     cmd = [
         "konfai-apps",
         "pipeline",
         app_name,
-        "--ensemble",
-        str(ensemble),
         "--tta",
         str(tta),
         "--mc",
@@ -1147,9 +1145,7 @@ async def pipeline(
     ]
     if uncertainty:
         cmd += ["-uncertainty"]
-    if ensemble_models_list:
-        cmd += ["--ensemble-models", *ensemble_models_list]
-    return cmd
+    return cmd + _ensemble_options(ensemble, ensemble_models)
 
 
 def _runner(name: str) -> str:

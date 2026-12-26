@@ -643,6 +643,7 @@ only the number of required inputs was compared with the number given
 was refused with its quotes
 - **apps**: `konfai-apps list --task` lists an app whose `app.json` writes `"task": null`, as one that declares no task:
 it was left out
+- **apps**: a remote `pipeline` takes `--ensemble-models`: its job ended at once on two options that exclude each other
 - **apps**: the app server answers 429 to a second log stream of a job (`GET /jobs/{job_id}/logs`) and to a stream past
 the 200 it allows, as its reference says: the client received a 200 and a stream that broke off
 - **impact-reg**: `apply` refuses an output that would replace the folder holding the transform, the fixed image or an
