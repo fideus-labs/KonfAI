@@ -57,7 +57,15 @@ from .app_repository import (
     run_overrides,
 )
 from .errors import AppRepositoryError
-from .options import add_device, add_remote_arguments, add_run_options, add_tmp_dir, installed_version, local_path
+from .options import (
+    absolute_path,
+    add_device,
+    add_remote_arguments,
+    add_run_options,
+    add_tmp_dir,
+    installed_version,
+    local_path,
+)
 from .presets import split_preset
 
 #: Where a designed refusal also writes its message, and the cases it set aside among the ``total`` given (a
@@ -181,7 +189,7 @@ def add_common_konfai_apps(parser: argparse.ArgumentParser, with_uncertainty: bo
 def _input_path(value: str) -> Path | str:
     """An argparse type: an input, a local path made absolute, or a URI kept as it is (an OME-Zarr store the run
     reads in place, chunk by chunk)."""
-    return value if uri.is_uri(value) else Path(value).resolve()
+    return value if uri.is_uri(value) else absolute_path(value)
 
 
 def _add_app_io(parser: argparse.ArgumentParser, fine_tune: bool = False, session: bool = False) -> None:

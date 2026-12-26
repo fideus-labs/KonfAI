@@ -460,6 +460,8 @@ run then took for the whole app
 - **apps**: an app in a subfolder of its repository (`a/b`) downloads its own files, not those of its siblings; a
 repository's listing fetches `README.md` alone, not every file whose name starts with it
 - **apps**: `list` reads each app's description at the commit it listed, and links again a checkpoint the cache holds
+- **apps**: an image given by a link whose file has another extension, or none, is read under the link's name: a file
+`hf download` or `snapshot_download` left in the Hugging Face cache was refused as an unsupported format.
 - **apps**: `konfai-apps download` takes the model files of an app at the revision its run reads. An entry of
 `model_files` without a `revision` was taken at the repository's latest one, and the run did not find it offline: the
 IMPACT presets of ImpactReg were concerned.

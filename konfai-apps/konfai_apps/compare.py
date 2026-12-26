@@ -37,6 +37,7 @@ import numpy as np
 
 from .check import _read
 from .errors import AppRepositoryError
+from .options import absolute_path
 
 #: The largest distance between an output and what it must reproduce: a share of pixels, a relative L2, mm.
 LIMITS = {"labels": 1e-3, "instances": 1e-3, "image": 1e-3, "field": 0.1}
@@ -110,7 +111,7 @@ def compare(output: Path, expected: Path, again: Path | None = None, kind: str |
     for path in files:
         if not path.exists():
             raise AppRepositoryError(f"'{path}' does not exist.")
-    (ours, header), (theirs, reference), *second = (_read(path.resolve()) for path in files)
+    (ours, header), (theirs, reference), *second = (_read(absolute_path(path)) for path in files)
     kind = kind or kind_of(ours)
     reference_at = _geometry(reference)
     volumes = [("EXPECTED", theirs, reference), ("OUTPUT", ours, header), *(("--again", *volume) for volume in second)]

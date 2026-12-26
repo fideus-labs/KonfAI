@@ -23,12 +23,20 @@ from collections.abc import Callable
 from pathlib import Path
 
 
+def absolute_path(path: str | Path) -> Path:
+    """``path`` absolute: the file its links lead to, or the link where that file does not bear its extension (the
+    Hugging Face cache names a file after its content), which alone says the format."""
+    path = Path(path)
+    real = path.resolve()
+    return real if real.suffix == path.suffix else path.absolute()
+
+
 def local_path(value: str) -> Path:
     """An argparse type: a local path, made absolute. A URI is refused: what this option names is written, or staged
     from the local filesystem (only an OME-Zarr INPUT is read in place through a URI)."""
     if "://" in value:
         raise argparse.ArgumentTypeError(f"{value!r} is a URI, and this option takes a local path.")
-    return Path(value).resolve()
+    return absolute_path(value)
 
 
 def at_least(minimum: int) -> Callable[[str], int]:

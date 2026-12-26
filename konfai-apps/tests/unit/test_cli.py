@@ -581,6 +581,33 @@ def test_an_input_keeps_a_uri_and_the_output_refuses_one() -> None:
         parser.parse_args(["-i", "scan.mha", "-o", "s3://bucket/out"])
 
 
+def test_an_image_of_the_hugging_face_cache_keeps_the_name_that_says_its_format(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The cache names a file after its content: the link alone says it is a ``.mha``. A link to a file that bears its
+    extension is followed, as a header beside its pixels needs it."""
+    (tmp_path / "blobs").mkdir()
+    for name, blob in (("CT.mha", "18b49fa974d5"), ("kept.mha", "real.mha")):
+        (tmp_path / "blobs" / blob).write_bytes(b"")
+        (tmp_path / name).symlink_to(tmp_path / "blobs" / blob)
+    seen: list[Path] = []
+
+    class DummyApp(app_module.KonfAIApp):
+        def __init__(self, app_name: str, download: bool, force_update: bool) -> None: ...
+
+        @app_module.run_distributed_app
+        def infer(self, inputs: list[list[Path]], **_: Any) -> None:  # type: ignore[override]
+            seen.extend(source for source, _form in self._list_input_units(inputs[0]))
+
+    monkeypatch.setattr(app_module, "KonfAIApp", DummyApp)
+    given = [str(tmp_path / "CT.mha"), str(tmp_path / "kept.mha")]
+    monkeypatch.setattr(sys, "argv", ["konfai-apps", "infer", "demo/app", "-i", *given, "--cpu", "1"])
+
+    apps_cli_module.main_apps()
+
+    assert seen == [tmp_path / "CT.mha", (tmp_path / "blobs" / "real.mha").resolve()]
+
+
 @pytest.mark.parametrize("debug", ["0", "1"])
 def test_an_out_of_memory_run_exits_with_its_own_code(
     debug: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

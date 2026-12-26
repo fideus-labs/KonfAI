@@ -79,6 +79,7 @@ from .app_repository import (
     written_outputs,
 )
 from .errors import AppRepositoryError, KonfAIAppClientError
+from .options import absolute_path
 from .remote_options import REMOTE_OPTION_FIELDS, collect_remote_options
 
 # Marks the ``./Dataset`` directories konfai-apps staged: the only ones it may delete from a caller's workspace.
@@ -240,7 +241,7 @@ def _run_in_workspace(func: Callable[..., None], bound: inspect.BoundArguments) 
             value = bound.arguments.get(key)
             if value is not None:
                 bound.arguments[key] = [
-                    [str(p) if uri.is_uri(str(p)) else Path(p).resolve() for p in group] for group in value
+                    [str(p) if uri.is_uri(str(p)) else absolute_path(p) for p in group] for group in value
                 ]
         if bound.arguments.get("dataset") is not None:
             bound.arguments["dataset"] = Path(bound.arguments["dataset"]).resolve()
