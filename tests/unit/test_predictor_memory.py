@@ -719,9 +719,7 @@ def _run_patches(
             return [("out", [1], torch.ones(forwards[-1], 1, 2, 2))]
 
     monkeypatch.setattr("konfai.predictor.loop.description", lambda model: "stub")
-    predictor = _Predictor(
-        1, 0, 0, False, cast(Any, None), None, {"out": Output()}, cast(Any, Composite()), loader, **kwargs
-    )
+    predictor = _Predictor(0, False, cast(Any, None), None, {"out": Output()}, cast(Any, Composite()), loader, **kwargs)
     predictor.run()
     return seen
 

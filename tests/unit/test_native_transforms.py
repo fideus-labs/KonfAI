@@ -171,7 +171,7 @@ def test_a_multi_patch_case_writes_the_assembled_field(tmp_path: Path, patches: 
     output._inverses = lambda dataset, patch: []  # type: ignore[method-assign]
     dataset = SimpleNamespace(get_dataset_from_index=lambda group, index: case)
 
-    output._ensure_case_state(0, 0, torch.from_numpy(data), dataset, header)  # type: ignore[arg-type]
+    output._open_case(0, 0, torch.from_numpy(data), dataset, header)  # type: ignore[arg-type]
 
     assert (TRANSFORM_FILE_ATTRIBUTE in output.attributes[0][0][0]) is kept and native.exists() is kept
 

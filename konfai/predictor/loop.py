@@ -104,9 +104,7 @@ class _Predictor:
     Run distributed patch-wise inference over a dataset with a composite model, as a context manager.
 
     Args:
-        world_size (int): Total number of processes or GPUs used.
         global_rank (int): Rank of the current process across all nodes.
-        local_rank (int): Local GPU index within a single node.
         autocast (bool): Whether to use automatic mixed precision (AMP).
         predict_path (str): Output directory path where predictions and metrics are saved.
         data_log (list[str] | None): List of logging targets in the format 'group/DataLogType/N'.
@@ -129,9 +127,7 @@ class _Predictor:
 
     def __init__(
         self,
-        world_size: int,
         global_rank: int,
-        local_rank: int,
         autocast: bool,
         predict_path: Path,
         data_log: list[str] | None,
@@ -145,12 +141,10 @@ class _Predictor:
         case_names: dict[str, str] | None = None,
         one_case: bool = False,
     ) -> None:
-        self.world_size = world_size
         self.manual_seed = manual_seed
         self.case_names = case_names or {}
         self.one_case = one_case
         self.global_rank = global_rank
-        self.local_rank = local_rank
 
         self.model_composite = model_composite
 
@@ -425,7 +419,7 @@ class _Predictor:
             measures = DistributedObject.get_measure(
                 1,
                 0,
-                self.local_rank,
+                0,
                 {"": self.model_composite.module},
                 1,
                 sync=False,

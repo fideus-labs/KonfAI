@@ -211,9 +211,7 @@ def _output_dataset(write_config, monkeypatch) -> OutputDataset:
 def _configure_blend(output: OutputDataset, patch_size: list[int], overlap: int) -> None:
     """Hand ``output`` the run's patch config the way the prediction loop does."""
     _Predictor(
-        world_size=1,
         global_rank=0,
-        local_rank=0,
         autocast=False,
         predict_path=Path("."),
         data_log=None,

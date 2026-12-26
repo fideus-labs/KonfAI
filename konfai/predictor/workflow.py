@@ -425,9 +425,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         written: set[str] = set()
         while True:
             predictor = _Predictor(
-                world_size,
                 global_rank,
-                local_rank,
                 self.autocast,
                 self.predict_path,
                 self.data_log,

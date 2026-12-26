@@ -675,11 +675,11 @@ class OutputDataset(Dataset, NeedDevice):
             # one pixel of the first patch entered as it came sizes it, a copy (an enter may work in place, and the
             # patch enters once) spread over the patch's grid.
             if index_augmentation not in self.output_layer_accumulator.get(index_dataset, {}):
-                held = layer
+                first = layer
                 if fold is not None:
                     pixel = layer[(slice(None),) + (slice(0, 1),) * (layer.dim() - 1)].clone()
-                    held = fold.enter(pixel).expand(-1, *layer.shape[1:])
-                self._ensure_case_state(index_dataset, index_augmentation, held, dataset, attribute)
+                    first = fold.enter(pixel).expand(-1, *layer.shape[1:])
+                self._open_case(index_dataset, index_augmentation, first, dataset, attribute)
             attributes = self.attributes[index_dataset][index_augmentation]
             for transform in self._inverses(dataset, patch=True):  # the model's output, undone before the fold
                 layer = transform.inverse(self.names[index_dataset], layer, attributes[index_patch])
@@ -707,7 +707,7 @@ class OutputDataset(Dataset, NeedDevice):
             else:
                 header[key] = value
 
-    def _ensure_case_state(
+    def _open_case(
         self,
         index_dataset: int,
         index_augmentation: int,
@@ -1907,7 +1907,7 @@ class OutputLayerDataset(OutputDataset):
     def _inverses(self, dataset: DatasetIter, patch: bool) -> list[TransformInverse]:
         return []
 
-    def _ensure_case_state(
+    def _open_case(
         self,
         index_dataset: int,
         index_augmentation: int,
