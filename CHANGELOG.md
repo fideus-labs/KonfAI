@@ -217,6 +217,8 @@ and `Standardize` were the only stages of KonfAI that set it.
 
 ### 🔀 Behavior changes
 
+- a position or a slice of `subset` counts on the cases every group holds, as one of `validation` does. It counted on
+each group's own cases, in each of its folders: where a group lacked a case, `0:5` kept fewer than five cases, or none.
 - `Normalize` and `Standardize` measure the volume they are handed. They took the `Min` and `Max`, or the `Mean` and
 `Std`, that another run left in the header of the file, or that an earlier stage of the chain had already applied: a
 second `Normalize` landed outside its range, and `Standardize(mean, std)` left its own numbers for the header's. They

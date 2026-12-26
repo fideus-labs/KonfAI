@@ -278,6 +278,30 @@ def test_a_requested_case_one_group_lacks_is_refused_as_a_subset_whatever_the_or
     assert "Held by 'CT': CASE_005" in message and "Held by 'SEG': none" in message
 
 
+def test_a_position_counts_on_the_cases_every_group_holds(tmp_path: Path) -> None:
+    """CT holds every case over two roots, SEG lacks the first: ``0:3`` is the first three cases of the run, not
+    each group's, nor each root's."""
+    first, second = Dataset(tmp_path / "first", "mha"), Dataset(tmp_path / "second", "mha")
+    for index, name in enumerate(CASES):
+        root = first if index < 3 else second
+        root.write("CT", name, np.zeros((1, 2, 2, 2), np.float32), _attributes())
+        if index:
+            root.write("SEG", name, np.zeros((1, 2, 2, 2), np.float32), _attributes())
+
+    def selected(subset) -> list[str]:
+        data = DataPrediction(
+            dataset_filenames=[f"{tmp_path / 'first'}:mha", f"{tmp_path / 'second'}:mha"],
+            groups_src={"CT": Group(), "SEG": Group()},
+            augmentations=None,
+            patch=None,
+            subset=PredictionSubset(subset),
+        )
+        return data._select_cases()[0]
+
+    assert selected("0:3") == CASES[1:4]
+    assert selected([0, "-1:7"]) == [CASES[1], CASES[7]]
+
+
 def test_a_groups_roots_are_intersected_from_the_first_root_whatever_it_holds(tmp_path: Path) -> None:
     """A second root flagged ``:i`` keeps the cases both roots hold. A first root holding none of
     the requested cases is a member of that intersection, not a blank the second root fills."""

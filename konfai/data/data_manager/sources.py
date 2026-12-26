@@ -314,31 +314,26 @@ class DataSources(ABC):
         """The names each root holds per group, and the cases every group holds that the subset
         keeps; ``requested`` as in :meth:`_resolve_dataset_sources`."""
         dataset_name: dict[str, dict[str, list[str]]] = {}
-        subset_requires_infos = self.subset.requires_infos()
-        dataset_info: dict[str, dict[str, dict[str, tuple[list[int], Attribute]]]] | None = (
-            {} if subset_requires_infos else None
-        )
-        empty_infos: dict[str, tuple[list[int], Attribute]] = {}
         cohort: dict[str, set[str]] = {}
         # Seeded from the first group, whatever it holds: an empty first group empties the intersection.
         names: set[str] | None = None
         for group in self.groups_src:
             if group not in datasets:
                 continue  # a session's output it holds no case of yet (_resolve_dataset_sources): the run goes without
-            names_by_group = set()
+            names_by_group: set[str] = set()
+            cohort[group] = set()
             dataset_name[group] = {}
-            if dataset_info is not None:
-                dataset_info[group] = {}
-            for filename, _ in datasets[group]:
+            for index, (filename, append) in enumerate(datasets[group]):
                 group_names = self.datasets[filename].select_names(group, requested)
-                names_by_group.update(group_names)
+                cohort[group].update(group_names)
                 dataset_name[group][filename] = group_names
-                if dataset_info is not None:
-                    dataset_info[group][filename] = {
-                        name: self.datasets[filename].get_infos(group, name) for name in group_names
-                    }
-            cohort[group] = set(names_by_group)
-            names = set(names_by_group) if names is None else names.intersection(names_by_group)
+                # Seeded from the first root, not from the first NON-EMPTY one: an empty root is a member of the
+                # intersection, or the roots' order decides the run.
+                if append or index == 0:
+                    names_by_group.update(group_names)
+                else:
+                    names_by_group.intersection_update(group_names)
+            names = names_by_group if names is None else names & names_by_group
         self.cohort_names = cohort
         if not names:
             if requested is not None:
@@ -365,24 +360,15 @@ class DataSources(ABC):
                 stacklevel=2,
             )
 
-        subset_names: set[str] | None = None
-        for group in dataset_name:
-            subset_names_bygroup: set[str] | None = None
-            for filename, append in datasets[group]:
-                resolved_subset = self.subset(
-                    dataset_name[group][filename],
-                    dataset_info[group][filename] if dataset_info is not None else empty_infos,
-                )
-                # Seeded from the first root, not from the first NON-EMPTY one: an empty selection
-                # on a root is a member of the intersection, or the roots' order decides the run.
-                if subset_names_bygroup is None or append:
-                    subset_names_bygroup = (subset_names_bygroup or set()) | set(resolved_subset)
-                else:
-                    subset_names_bygroup = subset_names_bygroup.intersection(resolved_subset)
-            subset_names_bygroup = subset_names_bygroup or set()
-            subset_names = (
-                set(subset_names_bygroup) if subset_names is None else subset_names.intersection(subset_names_bygroup)
-            )
+        # One selection over the cases every group holds, so a position is the same case for all of them. A subclass
+        # that picks from the headers answers for each group's, read from the first root that holds the case.
+        headers: list[dict[str, tuple[list[int], Attribute]]] = [{}]
+        if self.subset.requires_infos():
+            headers = []
+            for group, by_root in dataset_name.items():
+                root = {name: filename for filename in reversed(by_root) for name in by_root[filename]}
+                headers.append({name: self.datasets[root[name]].get_infos(group, name) for name in sorted(names)})
+        subset_names = set.intersection(*(self.subset(sorted(names), infos) for infos in headers))
 
         if not subset_names:
             raise self._subset_refusal(f"Dataset entries found: {', '.join(sorted(names))}")

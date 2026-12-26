@@ -165,9 +165,10 @@ Both take the same selectors:
 - `~file.txt` to exclude the cases it lists;
 - a list mixing these.
 
-`subset` picks the cases to use, `validation` the ones held out for validation. `validation` also takes a
-share, such as `0.2`: the last cases of the run order, at least one. `null` keeps all cases, or disables
-the split.
+`subset` picks the cases to use, `validation` the ones held out for validation. A slice of `subset` counts on the
+cases every group holds, sorted by name: `0:5` keeps the first five of them. A slice of `validation` counts on the
+cases `subset` kept, in the run order. `validation` also takes a share, such as `0.2`: the last cases of the run
+order, at least one. `null` keeps all cases, or disables the split.
 
 Case-list files are read in UTF-8. With non-ASCII case names, run under a UTF-8 locale
 (`LC_ALL=C.UTF-8`).
