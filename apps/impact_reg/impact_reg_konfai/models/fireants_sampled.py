@@ -1078,7 +1078,7 @@ def static_feature_sources(
 
     sources = {"fixed": fixed, "moving": moving}
     statistics = {side: statistics_of(source) for side, source in sources.items()}
-    volumes: dict[str, list[tuple[np.ndarray, int]]] = {"fixed": [], "moving": []}
+    volumes: dict[str, list[np.ndarray]] = {"fixed": [], "moving": []}
     cuda = torch.device(fixed.device).type == "cuda"
     loss._channels = []
     with torch.no_grad():
@@ -1138,14 +1138,14 @@ def static_feature_sources(
                             for layer, array in enumerate(arrays)
                         ]
                     widths = [int(array.shape[0]) for array in arrays]
-                    volumes[side] += [(array, index) for array in arrays]
+                    volumes[side] += arrays
             finally:
                 if cuda and core.model.half:  # a float16 cast rounds the cached weights in place: reloaded for later
                     core.model.reload()
             loss._channels.append(widths)
     stacked = []
     for side, source in sources.items():
-        layers = [ArraySource(array, source.device) for array, _ in volumes[side]]
+        layers = [ArraySource(array, source.device) for array in volumes[side]]
         stacked.append(layers[0] if len(layers) == 1 else StackedSource(layers))
     return stacked[0], stacked[1]
 

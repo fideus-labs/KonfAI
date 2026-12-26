@@ -56,9 +56,9 @@ def check_transform_type(transform_type: str) -> None:
 
 
 def displacement_on(grid: sitk.Image, transform: sitk.Transform) -> np.ndarray:
-    """``transform`` sampled as a displacement field on ``grid``, channel-first, float64."""
+    """``transform`` sampled as a displacement field on ``grid``, channel-first, float32."""
     field = sitk.TransformToDisplacementField(
-        transform, sitk.sitkVectorFloat64, grid.GetSize(), grid.GetOrigin(), grid.GetSpacing(), grid.GetDirection()
+        transform, sitk.sitkVectorFloat32, grid.GetSize(), grid.GetOrigin(), grid.GetSpacing(), grid.GetDirection()
     )
     return image_to_data(field)[0]
 
@@ -156,7 +156,8 @@ class EngineRegistration(ExternalTool):
         with contextlib.nullcontext() if self._fuse_texpr else no_texpr_fuser():
             result = self._engine.register(fixed, moving, device_index, fixed_mask, moving_mask)
         transform = result if isinstance(result, sitk.Transform) else None
-        field = (displacement_on(fixed, transform) if transform is not None else result) * voxel
+        field = result if transform is None else displacement_on(fixed, transform)
+        field *= voxel
         if flat:  # the plane's displacement through its frame, and along its normal from one plane to the other
             field = np.moveaxis(frame.lift(np.moveaxis(field, 0, -1).astype(np.float64), gap), -1, 0).astype(
                 field.dtype

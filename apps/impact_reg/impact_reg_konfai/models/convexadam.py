@@ -73,7 +73,7 @@ from .impact_loss import (
     sorted_specs,
 )
 from .intensity import PairRegistration, center_of_mass_translation, is_partial_mask
-from .orientation import reads_pixel_axes, world_aligned_pair
+from .orientation import as_it_came, reads_pixel_axes, world_aligned_pair
 
 DIM = 3
 
@@ -110,7 +110,7 @@ def _sitk_to_itk(image: sitk.Image, pixel: type = np.float32) -> "itk.Image":
     """Copy a scalar SimpleITK image (with its geometry) into an ``itk.Image[F, dimension]`` (``itk.Image[UC,
     dimension]`` for ``np.uint8``)."""
     dimension = image.GetDimension()
-    itk_image = itk.image_from_array(sitk.GetArrayFromImage(image).astype(pixel))
+    itk_image = itk.image_from_array(sitk.GetArrayViewFromImage(image).astype(pixel, copy=False))
     itk_image.SetOrigin([float(v) for v in image.GetOrigin()])
     itk_image.SetSpacing([float(v) for v in image.GetSpacing()])
     itk_image.SetDirection(
@@ -167,14 +167,6 @@ def refuse_linear_keys(block) -> None:
             "Remove them. For a pair the coarse search does not reach, moments_init: com (the centres of mass) or cof"
             " (the frames' centres) starts it from the translation between the centres.",
         )
-
-
-def _itk_field_to_sitk_transform(field: "itk.Image", reference: sitk.Image) -> sitk.Transform:
-    """Wrap an itk displacement field (on the fixed grid) as a SimpleITK ``DisplacementFieldTransform``, which
-    only takes a float64 field."""
-    sitk_field = sitk.GetImageFromArray(itk.array_view_from_image(field).astype(np.float64), isVector=True)
-    sitk_field.CopyInformation(reference)
-    return sitk.DisplacementFieldTransform(sitk_field)
 
 
 class ConvexAdamEngine:
@@ -580,17 +572,9 @@ class ConvexAdamEngine:
         if not reoriented:
             dvf = np.array(np.moveaxis(itk.array_view_from_image(field), -1, 0), order="C")
         else:
-            aligned = _itk_field_to_sitk_transform(field, fixed)
-            dvf = image_to_data(
-                sitk.TransformToDisplacementField(
-                    aligned,
-                    sitk.sitkVectorFloat32,
-                    grid.GetSize(),
-                    grid.GetOrigin(),
-                    grid.GetSpacing(),
-                    grid.GetDirection(),
-                )
-            )[0]
+            aligned = sitk.GetImageFromArray(itk.array_view_from_image(field), isVector=True)
+            aligned.CopyInformation(fixed)
+            dvf = image_to_data(as_it_came(aligned, grid))[0]
         if shift is not None:
             dvf += shift.astype(np.float32).reshape(-1, *[1] * (dvf.ndim - 1))
         return dvf

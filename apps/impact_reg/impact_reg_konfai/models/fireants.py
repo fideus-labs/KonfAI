@@ -129,7 +129,7 @@ from .intensity import (
     is_partial_mask,
     winsorized,
 )
-from .orientation import world_aligned_pair
+from .orientation import as_it_came, world_aligned_pair
 
 DIM = 3
 
@@ -1852,9 +1852,7 @@ class FireANTsEngine:
                     return field
                 field = self._field_on(field, grid)
             elif fixed is not grid:
-                # FireANTs registered a reordered copy (the IMPACT metric): the field is sampled back on the
-                # fixed image as it came. Otherwise it is already on it, and taken as it is, in float32.
-                field = self._field_on(sitk.DisplacementFieldTransform(sitk.Cast(field, sitk.sitkVectorFloat64)), grid)
+                field = as_it_came(field, grid)  # FireANTs registered a reordered copy (the IMPACT metric)
 
         if torch.cuda.is_available():
             torch.cuda.synchronize()

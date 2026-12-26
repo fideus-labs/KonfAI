@@ -821,6 +821,10 @@ instead of hashing them: 0.5 s less on SAM2's 898 MB.
 - **network**: a branch of the graph is freed once no later module reads it. A 96 × 96 × 96 window on the CPU peaks at
 540 MiB instead of 875 MiB for a `PlainConvUNet` of 6 stages, and at 911 MiB instead of 1381 MiB with a final softmax
 over 118 classes.
+- **impact-reg**: an IMPACT preset on a pair not along LPS brings its field back by reordering its pixels: 0.13 s instead
+of 0.51 s on 384 × 384 × 200 pixels
+- **impact-reg**: a linear or elastix transform is written as a field in float32 all along: 354 MB instead of 708 on
+384 × 384 × 200 pixels
 - **impact-reg**: ConvexAdam loads the ITK modules it runs, not all those itk-impact depends on: 0.5 s instead of 16 s
 on a busy laptop. A run on the demo pair peaks at 2.0 GB of host memory instead of 2.7 GB.
 - **transform**: `Crop(handed: true)` with `nonzero` or `labels` finds its box region by region where the stages before

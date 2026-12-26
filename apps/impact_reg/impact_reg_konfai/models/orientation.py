@@ -50,9 +50,20 @@ def world_aligned(image: sitk.Image) -> sitk.Image:
     dimension = image.GetDimension()
     if np.allclose(np.array(image.GetDirection()).reshape(dimension, dimension), np.eye(dimension), atol=1e-6):
         return image
-    if dimension == 2:  # DICOMOrient takes volumes alone
-        return sitk.DICOMOrient(sitk.JoinSeries([image], 0.0, 1.0), "LPS")[:, :, 0]
-    return sitk.DICOMOrient(image, "LPS")
+    return _oriented(image, "LPS")
+
+
+def as_it_came(field: sitk.Image, image: sitk.Image) -> sitk.Image:
+    """``field``, found on ``image`` in LPS order (:func:`world_aligned`), on ``image`` as it came: the same vectors, each
+    at its pixel."""
+    header = sitk.JoinSeries([image], 0.0, 1.0) if image.GetDimension() == 2 else image
+    return _oriented(field, sitk.DICOMOrientImageFilter.GetOrientationFromDirectionCosines(header.GetDirection()))
+
+
+def _oriented(image: sitk.Image, order: str) -> sitk.Image:
+    if image.GetDimension() == 2:  # DICOMOrient takes volumes alone
+        return sitk.DICOMOrient(sitk.JoinSeries([image], 0.0, 1.0), order)[:, :, 0]
+    return sitk.DICOMOrient(image, order)
 
 
 def world_aligned_pair(

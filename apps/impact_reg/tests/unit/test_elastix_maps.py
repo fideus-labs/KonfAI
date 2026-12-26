@@ -451,6 +451,17 @@ def test_a_cuda_out_of_memory_under_a_long_backtrace_still_reaches_konfai(
     assert Path(kept).read_text().count("frame #") == 64
 
 
+def test_a_log_that_cannot_be_kept_leaves_elastix_its_own_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(source: Path, target: Path) -> None:
+        raise OSError(28, "No space left on device")
+
+    (tmp_path / "elastix.log").write_text("std: bad alloc")
+    monkeypatch.setattr(elastix_engine.shutil, "copyfile", full)
+    assert elastix_engine._kept_log(tmp_path) == ""
+
+
 def test_the_field_maps_a_fixed_point_to_the_moving_one_channel_first() -> None:
     # The convention every consumer of Transform.h5 relies on: T(p) = p + u(p) takes a fixed point to the moving
     # one, components in world x, y, z, channel-first on the fixed grid [3, Z, Y, X], also for an oblique grid.

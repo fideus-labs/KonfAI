@@ -84,8 +84,11 @@ def _kept_log(work: Path) -> str:
     log = work / "elastix.log"
     if not log.is_file():
         return ""
-    kept = Path(tempfile.gettempdir()) / f"{work.name}-elastix.log"
-    shutil.copyfile(log, kept)
+    try:
+        kept = Path(tempfile.mkdtemp(prefix="impact_reg_")) / log.name
+        shutil.copyfile(log, kept)
+    except OSError:  # a full disk hides nothing of elastix's own error, which this goes into
+        return ""
     return f" (log: {kept})"
 
 
@@ -193,9 +196,8 @@ class ElastixEngine:
         # chdir's into the app workspace before building the model), so resolve them against cwd, not this
         # module's directory, which is the installed package, not next to the .txt.
         # An absolute path to a map of one's own is honored.
-        self._bundle_dir = Path.cwd()
         self._parameter_maps = [
-            Path(p) if Path(p).is_absolute() and Path(p).is_file() else self._bundle_dir / Path(p).name
+            Path(p) if Path(p).is_absolute() and Path(p).is_file() else Path.cwd() / Path(p).name
             for p in parameter_maps
         ]
         # The models rewrite a template's IMPACT lines; they never create one. Without a
