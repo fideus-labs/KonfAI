@@ -27,10 +27,14 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import psutil
 import pytest
 
 pytest.importorskip("fastapi")
@@ -145,6 +149,137 @@ def test_the_chosen_effort_reaches_the_agent_and_never_outlives_its_backend(monk
         assert client.post("/api/llm", json={"brain": "openai"}).json()["effort"] == ""
         asyncio.run(registry.agent("exp"))
         assert built[-1]["effort"] is None
+
+
+@pytest.mark.parametrize("while_streaming", [True, False])
+def test_a_turn_the_browser_left_is_not_answered_in_the_next(
+    monkeypatch: pytest.MonkeyPatch, while_streaming: bool
+) -> None:
+    """A page reloaded mid-answer closes the stream between two frames, or cancels it while the agent works."""
+
+    class _Conversation(_ScriptedAgent):
+        """As the SDK client does, hands the messages a turn left unread to the next one."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.unread: list[str | None] = []
+
+        async def send(self, message: str) -> AsyncIterator[dict[str, Any]]:
+            self.unread += [f"about {message.splitlines()[-1]}", "the end", None]
+            while (text := self.unread.pop(0)) is not None:
+                yield {"type": "text", "text": text}
+                await asyncio.sleep(0.05)
+            yield {"type": "done"}
+
+    monkeypatch.setenv("KONFAI_STUDIO_LLM", "openai")
+    monkeypatch.setattr(bff, "_reg", _Registry())
+    monkeypatch.setattr("konfai_studio.registry.make_agent", lambda *_, **__: _Conversation())
+
+    async def frames(message: str) -> Any:
+        return (await bff.chat(bff.ChatRequest(message=message, session="exp"))).body_iterator
+
+    async def two_turns() -> str:
+        left = await frames("one")
+        await anext(left)
+        if while_streaming:
+            await left.aclose()
+        else:
+            waiting = asyncio.ensure_future(anext(left))
+            await asyncio.sleep(0)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        return "".join([frame async for frame in await frames("two")])
+
+    assert "about two" in asyncio.run(two_turns())
+
+
+def test_a_first_turn_cut_short_leaves_a_conversation_to_resume() -> None:
+    sdk = pytest.importorskip("claude_agent_sdk")
+    from konfai_studio.agent import ClaudeCodeAgent
+
+    async def query(message: str) -> None: ...
+
+    async def receive() -> AsyncIterator[Any]:
+        yield sdk.AssistantMessage(content=[sdk.TextBlock("hi")], model="m", session_id="conversation-7")
+
+    kept: list[str] = []
+    agent = ClaudeCodeAgent("default", on_session_id=kept.append)
+    agent._client = SimpleNamespace(query=query, receive_response=receive)  # type: ignore[assignment]
+
+    async def cut() -> None:
+        await anext(agent.send("hello"))
+
+    asyncio.run(cut())
+    assert kept == ["conversation-7"]
+
+
+def test_a_tool_call_cut_at_the_token_limit_is_not_kept_without_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai_studio.agent import AnthropicBackend
+
+    text, call = {"type": "text", "text": "I launch it."}, {"type": "tool_use", "id": "t1", "name": "run_train"}
+    content = [SimpleNamespace(type=block["type"], model_dump=lambda block=block: block) for block in (text, call)]
+
+    class _Stream:
+        async def __aenter__(self) -> _Stream:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None: ...
+
+        @property
+        async def text_stream(self) -> AsyncIterator[str]:
+            yield text["text"]
+
+        async def get_final_message(self) -> SimpleNamespace:
+            return SimpleNamespace(content=content, stop_reason="max_tokens")
+
+    client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_: _Stream()))
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(AsyncAnthropic=lambda: client, APIError=RuntimeError))
+
+    async def answer() -> list[dict[str, Any]]:
+        return [event async for event in backend.send("train it")]
+
+    backend = AnthropicBackend([], None, "model")  # type: ignore[arg-type]
+    assert "max_tokens" in asyncio.run(answer())[-1]["message"]
+    assert backend._history == [{"role": "user", "content": "train it"}, {"role": "assistant", "content": [text]}]
+
+
+def test_deleting_an_experiment_stops_its_job_first_and_leaves_every_other_file(
+    studio: tuple[TestClient, _ScriptedAgent, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, session = studio
+    for file in ("sessions/other/Config.yml", "data/ct.mha", "sessions/exp/Checkpoints/run_01/last.pt"):
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).touch()
+    (session / "Dataset").symlink_to(tmp_path / "data")
+    job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    record_job(session, status="running", pid=job.pid, proc_create_time=psutil.Process(job.pid).create_time())
+
+    async def unreachable(*_: Any) -> tuple[bool, str]:
+        return False, "konfai-mcp did not answer"
+
+    async def cancel(name: str, tool: str, args: dict[str, Any]) -> tuple[bool, str]:
+        assert (name, tool, args["job_id"], session.is_dir()) == ("exp", "cancel_job", "job-1", True)
+        job.kill()
+        job.wait()
+        return True, ""
+
+    try:
+        monkeypatch.setattr("konfai_studio.registry.call_mcp_tool", unreachable, raising=False)
+        refused = client.post("/api/sessions/delete", json={"name": "exp"})
+        assert refused.status_code == 409 and "did not answer" in refused.json()["detail"]
+        assert (session / "Checkpoints" / "run_01" / "last.pt").is_file()
+
+        monkeypatch.setattr("konfai_studio.registry.call_mcp_tool", cancel, raising=False)
+        before = {path for path in tmp_path.rglob("*") if session not in (path, *path.parents)}
+        deleted = client.post("/api/sessions/delete", json={"name": "exp"}).json()
+    finally:
+        job.kill()
+        job.wait()
+
+    assert deleted["removed"] and deleted["sessions"] == ["other"]
+    assert not session.exists()
+    assert before <= set(tmp_path.rglob("*"))
 
 
 def test_a_fresh_experiment_is_told_to_start_at_the_data(studio: tuple[TestClient, _ScriptedAgent, Path]) -> None:

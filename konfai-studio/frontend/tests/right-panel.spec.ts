@@ -62,10 +62,12 @@ test("after a tab picked by hand, the panel still follows what the assistant sho
   await page.getByRole("button", { name: "Leaderboard", exact: true }).click();
   const prediction = { ...finishedRun("trial-a", "prediction"), status: "running" };
   await mount({
-    stream: { ...idleStream([prediction, ...runs]), activeRun: prediction.key, run: "trial-a", status: "running", kind: "prediction" },
+    // Listed last, as the stream does with a run launched since the page opened: the tab still shows its status.
+    stream: { ...idleStream([...runs, prediction]), activeRun: prediction.key, run: "trial-a", status: "running", kind: "prediction" },
     pointed: { ...pointed, nonce: 2 },
   });
   await expect(page.locator(".rtab.on")).toContainText("trial-a");
+  await expect(page.locator(".rtab.on .rt-spin")).toBeVisible();
   // Its bar is there before it says how far it is, and its console sits under the bar.
   await expect(page.locator(".feed-prog-fill.wait")).toBeVisible();
 

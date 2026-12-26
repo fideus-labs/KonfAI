@@ -483,9 +483,8 @@ export default function Chat({
     );
   }
 
-  // Stop asks the AGENT to stop, it does not just hang up on it. Aborting the fetch left the turn
-  // running server-side: its tools kept firing, the stream died with a CancelledError the handler
-  // never sees, and the next question was answered by the leftovers of this one.
+  // Stop asks the AGENT to stop, it does not just hang up on it: aborting the fetch leaves its tools
+  // firing until the next message rebuilds the agent.
   function stop() {
     postJson("/api/chat/interrupt", { session }).catch(() => {
       /* a backend without the channel: the turn ends on its own */

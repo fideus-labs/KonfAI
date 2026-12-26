@@ -28,13 +28,25 @@ test("a stale volume load neither replaces nor clears the newer selection", asyn
 
 test("a failed load says which file failed and shows no stale volume", async ({ page }) => {
   // Bytes that are not a volume: the reader rejects them, the way it rejects a missing or foreign file.
+  // It takes a header without its pixels for a volume.
+  const header = "NDims = 3\nDimSize = 2 2 2\nElementSpacing = 1 1 1\nElementType = MET_UCHAR\nElementDataFile = CT.raw\n";
   await page.route("**/files/volume**", (route) =>
-    route.fulfill({ status: 200, contentType: "application/octet-stream", body: "not a volume" }),
+    route.fulfill({
+      status: 200,
+      contentType: "application/octet-stream",
+      body: route.request().url().includes(".mhd") ? header : "not a volume",
+    }),
   );
-  await mount(page, "Viewer", { path: "/data/missing.nii.gz" });
-
-  await expect(page.locator(".v-failed")).toContainText("missing.nii.gz", { timeout: 10_000 });
-  await expect(page.locator(".v-dims")).toHaveCount(0);
+  for (const name of ["missing.nii.gz", "CT.mhd"]) {
+    await mount(page, "Viewer", { path: `/data/${name}` });
+    await expect(page.locator(".v-failed")).toContainText(name, { timeout: 10_000 });
+    await expect(page.locator(".v-dims")).toHaveCount(0);
+  }
+  await page.route("**/files/volume**", (route) =>
+    route.fulfill({ status: 415, json: { detail: "MR.mhd must name one .raw file of its own folder, not ../MR.raw" } }),
+  );
+  await mount(page, "Viewer", { path: "/data/MR.mhd" });
+  await expect(page.locator(".v-failed")).toContainText("not ../MR.raw", { timeout: 10_000 });
 });
 
 test("a Go-to focus is dropped when another volume is picked before its own has loaded", async ({ page }) => {

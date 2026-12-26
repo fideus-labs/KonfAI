@@ -94,7 +94,6 @@ export type JobStream = {
 };
 
 const POINT_CAP = 1200; // per series; the full history lives in TensorBoard (CurveModal), this is the live tail
-const RUN_CAP = 8;
 
 // Append a point, replacing the last one when it shares the x (a validation pass logs several lines at the
 // same training iteration: keep the converged value, one marker per pass).
@@ -169,7 +168,6 @@ export function useJobStream(session: string, runNonce: number): JobStream {
             controls: [],
             live: null,
           });
-          if (next.length > RUN_CAP) next.shift();
           i = next.findIndex((feed) => feed.key === key);
         }
         next[i] = mutate({ ...next[i] });

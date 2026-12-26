@@ -12,7 +12,12 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from .agent import _brain_name, make_agent
+from fastapi import HTTPException
+from konfai_mcp.experiment_state import ACTIVE_STATUS
+from konfai_mcp.server_jobs import job_process_alive
+
+from .agent import _brain_name, call_mcp_tool, make_agent
+from .jobs import _all_jobs
 from .paths import _delete_workspace, _sane_session, _sessions_file, _sessions_root, _studio_session_dir
 
 
@@ -242,13 +247,26 @@ class _Registry:
                 ).__aenter__()
         return state.agent
 
+    @staticmethod
+    async def _stop_jobs(name: str) -> None:
+        """Stop the jobs of a task: each runs in a process of its own, which outlives the agent and would write its
+        workspace again. One that cannot be stopped refuses the deletion."""
+        for job in _all_jobs(name):
+            process = job.get("pid"), job.get("proc_create_time")
+            if job.get("status") in ACTIVE_STATUS and job_process_alive(*process):
+                _, detail = await call_mcp_tool(name, "cancel_job", {"job_id": job["job_id"], "wait_s": 5})
+                if job_process_alive(*process):
+                    raise HTTPException(409, f"job {job['job_id']} could not be stopped, nothing is deleted: {detail}")
+
     async def remove(self, name: str) -> bool:
         """Delete a task and its workspace. No task is special: a fresh draft is always one click away.
         The session lock is held so a streaming turn is never torn down mid-flight."""
+        await self._stop_jobs(name)  # before the lock: a turn may hold it until its job ends
         async with self.lock(name):
             state = self._sessions.get(name)
             if state is not None:
                 await self._close_agent(state)
+            await self._stop_jobs(name)  # what that turn launched since
         if not _delete_workspace(name):
             return False  # still on disk: the next listing would adopt it straight back
         self._sessions.pop(name, None)
@@ -280,7 +298,10 @@ class _Registry:
                     # _session_dir() sanitizes: an unsanitized name would be a workspace no other path touches.
                     name = _sane_session(entry["name"])
                     self._sessions[name] = SessionState(**{key: entry[key] for key in _SAVED})
-                self._brain, self._model, self._effort = data["brain"], data["model"], data["effort"]
+                brain, model, effort = data["brain"], data["model"], data["effort"]
+                # The environment Studio was started with wins, and a model saved for another backend is not its own.
+                if brain == self._brain or not os.environ.get("KONFAI_STUDIO_LLM"):
+                    self._brain, self._model, self._effort = brain, self._model or model, effort
             except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
                 raise RuntimeError(
                     f"{path} is not a sessions file of this KonfAI Studio (one written before 1.9.2, or a damaged "

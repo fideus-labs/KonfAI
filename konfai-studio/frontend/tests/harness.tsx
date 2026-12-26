@@ -60,7 +60,7 @@ function JsonProbe({ url }: { url: string }) {
 
 function StreamProbe({ session }: { session: string }) {
   const stream = useJobStream(session, 0);
-  return <pre id="stream">{JSON.stringify({ status: stream.status, run: stream.run, lines: stream.lines.length })}</pre>;
+  return <pre id="stream">{JSON.stringify({ status: stream.status, run: stream.run, lines: stream.lines.length, runs: stream.runs.map((r) => r.run) })}</pre>;
 }
 
 const components: Record<string, (props: any) => React.ReactElement> = {

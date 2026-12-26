@@ -829,6 +829,16 @@ second reader reads the scale of a difference and of a Jacobian too
 differs most, and told its name: with several labels it was shown them all. A lead of `report.json` names its `label`
 - **scout**: a survey, `region_stats` or `measure` over more pixels than the memory takes is refused with the reason: the
 system stopped the inspection, without a report
+- **studio**: a message sent after the page was reloaded or closed mid-answer gets its own answer: it got the end of the
+  previous one, and with the Claude API or a local model every later message could be refused.
+- **studio**: deleting an experiment stops its running job first, and deletes nothing when the job cannot be stopped: it
+  went on, held the GPU and wrote the folder again.
+- **studio**: every run of an experiment is listed: past 8, the most recent ones were missing. A run's tab shows the
+  status of its latest job.
+- **studio**: `KONFAI_STUDIO_LLM` and `KONFAI_STUDIO_MODEL` win over the assistant saved in the workspace, as the guide
+  says.
+- **studio**: the viewer shows an `.mhd` volume, whose pixels are in a `.raw` or `.zraw` file beside it: it showed nothing
+  and said nothing. A volume that cannot be opened says why.
 
 ### ⚡ Performance
 

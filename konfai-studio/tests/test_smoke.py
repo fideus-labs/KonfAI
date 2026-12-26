@@ -85,6 +85,30 @@ def test_a_restart_restores_each_experiment() -> None:
     assert after.model() == "some-model"
 
 
+def test_the_environment_wins_over_the_saved_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai_studio.registry import _Registry
+
+    before = _Registry()
+    before.set_brain("claude-code")
+    before.set_model("claude-model")
+    before.set_effort("max")
+
+    monkeypatch.setenv("KONFAI_STUDIO_LLM", "openai")
+    after = _Registry()
+    after.load()
+    assert (after.brain(), after.model(), after.effort()) == ("openai", "", "")  # what Claude ran is not asked of it
+
+    monkeypatch.setenv("KONFAI_STUDIO_MODEL", "qwen2.5:14b")
+    after = _Registry()
+    after.load()
+    assert (after.brain(), after.model()) == ("openai", "qwen2.5:14b")
+
+    monkeypatch.delenv("KONFAI_STUDIO_LLM")
+    after = _Registry()
+    after.load()
+    assert (after.brain(), after.model(), after.effort()) == ("claude-code", "qwen2.5:14b", "max")
+
+
 def test_a_sessions_file_of_an_earlier_version_is_refused_by_name() -> None:
     from konfai_studio.paths import _sessions_file
     from konfai_studio.registry import _Registry

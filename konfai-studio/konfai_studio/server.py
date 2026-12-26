@@ -17,7 +17,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import quote
 
 import psutil
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from konfai_mcp.metrics_service import metric_direction, metric_files, metric_run_name, top_level_metrics
 from konfai_mcp.server_scout import read_report, report_dir, report_summary
@@ -239,6 +239,9 @@ async def chat(req: ChatRequest) -> StreamingResponse:
                     broke = True
                     yield _sse({"type": "error", "message": str(exc)})
                     note_event(parts, {"type": "error", "message": str(exc)})
+                except BaseException:  # the browser left: the client still holds the turn's unread messages
+                    _reg.invalidate(name)
+                    raise
         finally:
             # Recorded even when the browser walks away mid-stream (interrupt, closed tab): the turn
             # happened, and the next browser to open this experiment deserves to see it.
@@ -360,7 +363,7 @@ async def rename_session(req: RenameSession) -> dict[str, Any]:
 
 @app.post("/api/sessions/delete")
 async def delete_session(req: DeleteSession) -> dict[str, Any]:
-    """Delete an experiment: forget it and remove its workspace (jobs, checkpoints). Irreversible."""
+    """Delete an experiment: stop its job, forget it and remove its workspace (jobs, checkpoints). Irreversible."""
     removed = await _reg.remove(_sane_session(req.name))
     return {"sessions": _reg.names(), "titles": _reg.titles(), "removed": removed}
 
@@ -1188,7 +1191,7 @@ def _volume_path(path: str) -> Path:
 
 
 @app.get("/files/volume")
-async def volume(path: str = Query(..., description="Absolute host path of the volume to stream")) -> FileResponse:
+async def volume(path: str = Query(..., description="Absolute host path of the volume to stream")) -> Response:
     """Stream a medical volume to the browser (NiiVue) with HTTP range support.
 
     Trusted-local deployment only: like konfai-mcp's dataset tools, volumes may live anywhere
@@ -1196,7 +1199,25 @@ async def volume(path: str = Query(..., description="Absolute host path of the v
     FileResponse honours the ``Range`` header, so NiiVue can fetch a large volume in chunks.
     """
     found = _volume_path(path)
-    return FileResponse(str(found), media_type="application/octet-stream", filename=found.name)
+    with found.open("rb") as file:  # a MetaImage header is text, and ElementDataFile is its last field
+        header, _, last = file.read(1 << 16).partition(b"ElementDataFile")
+    name = last.partition(b"\n")[0].decode("latin-1").strip(" =\t\r")
+    if found.suffix.lower() not in (".mhd", ".mha") or name in ("", "LOCAL"):
+        return FileResponse(str(found), media_type="application/octet-stream", filename=found.name)
+    # The viewer reads one file: the header, then the pixels it names. A header may name any file of the host,
+    # so only a pixel file beside it is read.
+    pixels = _jail(found.parent, name) if re.fullmatch(r"[^/\\%]+\.z?raw", name, re.IGNORECASE) else None
+    if pixels is None or not pixels.is_file():
+        raise HTTPException(415, f"{found.name} must name one .raw or .zraw file of its own folder, not {name}")
+    if re.search(rb"HeaderSize\s*=\s*-?[1-9]", header):
+        raise HTTPException(415, f"{found.name} skips the start of {name} (HeaderSize), which the viewer does not")
+
+    def joined() -> Iterator[bytes]:
+        yield header + b"ElementDataFile = LOCAL\n"
+        with pixels.open("rb") as file:
+            yield from iter(lambda: file.read(1 << 20), b"")
+
+    return StreamingResponse(joined(), media_type="application/octet-stream")
 
 
 # ---------------------------------------------------------------- KonfAI Scout (visual inspection reports)

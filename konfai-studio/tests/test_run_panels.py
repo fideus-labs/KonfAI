@@ -30,7 +30,9 @@ import socket
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
+import SimpleITK
 
 pytest.importorskip("fastapi")
 from konfai_studio import server
@@ -281,3 +283,54 @@ def test_an_export_refuses_to_merge_into_an_app_bundle(workspace: Path, tmp_path
         ok = client.post("/api/sessions/export", json={"session": "exp", "output": str(fresh)}).json()
 
     assert ok["ok"] is True and (fresh / "exp" / "Config.yml").is_file()
+
+
+def _sent_volume(path: Path) -> Any:
+    with TestClient(server.app) as client:
+        return client.get("/files/volume", params={"path": str(path)})
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_a_volume_whose_pixels_are_apart_is_sent_as_one_file(tmp_path: Path, compressed: bool) -> None:
+    image = SimpleITK.GetImageFromArray(np.arange(24, dtype=np.int16).reshape(2, 3, 4))
+    image.SetSpacing((1.0, 2.0, 3.0))
+    SimpleITK.WriteImage(image, tmp_path / "CT.mhd", compressed)
+    alone = tmp_path / "alone" / "CT.mha"  # away from the pixels
+    alone.parent.mkdir()
+    alone.write_bytes(_sent_volume(tmp_path / "CT.mhd").content)
+    sent = SimpleITK.ReadImage(alone)
+    assert sent.GetSpacing() == image.GetSpacing()
+    assert np.array_equal(SimpleITK.GetArrayFromImage(sent), SimpleITK.GetArrayFromImage(image))
+
+
+@pytest.mark.parametrize(
+    "pixels",
+    [
+        "../other.raw",
+        "../../other",
+        "{root}/other.raw",
+        "link.raw",
+        "in/CT.raw",
+        "LIST",
+        "CT_%d.raw",
+        "Config.yml",
+        "no.raw",
+    ],
+)
+def test_a_volume_header_opens_no_file_but_the_pixels_beside_it(tmp_path: Path, pixels: str) -> None:
+    case = tmp_path / "case"
+    (case / "in").mkdir(parents=True)
+    for file in ("other.raw", "case/in/CT.raw", "case/LIST", "case/CT_%d.raw", "case/Config.yml"):
+        (tmp_path / file).write_text("not for the viewer", encoding="utf-8")
+    (case / "link.raw").symlink_to(tmp_path / "other.raw")
+    pixels = pixels.format(root=tmp_path)
+    (case / "CT.mhd").write_text(f"NDims = 1\nDimSize = 2\nElementDataFile = {pixels}\n", encoding="utf-8")
+    answer = _sent_volume(case / "CT.mhd")
+    assert (answer.status_code, pixels in answer.json()["detail"]) == (415, True)
+
+
+def test_a_volume_that_skips_the_start_of_its_pixels_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "CT.raw").write_bytes(b"\0\0\1\2")
+    (tmp_path / "CT.mhd").write_text("DimSize = 2\nHeaderSize = 2\nElementDataFile = CT.raw\n", encoding="utf-8")
+    answer = _sent_volume(tmp_path / "CT.mhd")
+    assert (answer.status_code, "HeaderSize" in answer.json()["detail"]) == (415, True)

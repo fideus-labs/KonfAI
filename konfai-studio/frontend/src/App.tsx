@@ -702,16 +702,16 @@ function Studio({ remote }: { remote: boolean }) {
 
   function deleteExperiment(s: string) {
     setMenu(null);
-    if (!window.confirm(`Delete “${ui[s]?.title ?? s}” and its workspace (jobs, checkpoints)? This cannot be undone.`))
+    if (!window.confirm(`Delete “${ui[s]?.title ?? s}” and its workspace (jobs, checkpoints)? A job still running is stopped. This cannot be undone.`))
       return;
-    clearChat(s); // drop its stored chat so a reused id starts clean
     postJson("/api/sessions/delete", { name: s })
       .then((d) => {
+        clearChat(s); // drop its stored chat so a reused id starts clean
         setSessions(d.sessions);
         setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
         if (!d.sessions.includes(active)) setActive(NEW);
       })
-      .catch(() => setToast("Delete failed."));
+      .catch((e) => setToast(`Not deleted: ${e?.message ?? e}`));
   }
 
   // Bundle/export are deterministic MCP actions (no LLM): they only need a destination folder.

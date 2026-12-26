@@ -49,3 +49,21 @@ test("after a refused effort, the page shows the backend the server kept", async
 
   await expect(page.getByLabel("Assistant", { exact: true })).toHaveValue("anthropic");
 });
+
+test("a deletion the server refuses says why and keeps the experiment", async ({ page }) => {
+  await studioRoutes(page);
+  await page.route("**/api/sessions/delete", (route) =>
+    route.fulfill({ status: 409, json: { detail: "job job-1 could not be stopped" } }));
+  await mount(page, "App");
+  let question = "";
+  page.once("dialog", (dialog) => {
+    question = dialog.message();
+    return dialog.accept();
+  });
+  await page.getByRole("button", { name: "Experiment actions" }).click();
+  await page.getByRole("menuitem", { name: "Delete experiment" }).click();
+
+  await expect(page.locator(".toast")).toHaveText("Not deleted: job job-1 could not be stopped");
+  await expect(page.getByRole("button", { name: "Lung study" })).toBeVisible();
+  expect(question).toContain("A job still running is stopped");
+});

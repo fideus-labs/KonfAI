@@ -424,6 +424,12 @@ class AnthropicBackend:
                 blocks.append(block.model_dump())
                 if block.type == "tool_use":
                     tool_uses.append(block)
+            if tool_uses and final.stop_reason != "tool_use":
+                # The API refuses every later turn of a conversation that holds a call without its result.
+                if text := [block for block in blocks if block["type"] == "text"]:
+                    self._history.append({"role": "assistant", "content": text})
+                yield {"type": "error", "message": f"the answer stopped before its tool call ({final.stop_reason})"}
+                return
             self._history.append({"role": "assistant", "content": blocks})
 
             if final.stop_reason != "tool_use":
@@ -743,6 +749,8 @@ class ClaudeCodeAgent:
 
         await self._client.query(user_message)
         async for message in self._client.receive_response():
+            if self._on_session_id and getattr(message, "session_id", None):
+                self._on_session_id(message.session_id)  # from the first message: a turn cut short is resumed too
             if isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, TextBlock):
@@ -761,8 +769,6 @@ class ClaudeCodeAgent:
                             preview = _stringify_content(block.content)
                             yield {"type": "tool_result", "name": name, "ok": ok, "preview": preview}
             elif isinstance(message, ResultMessage):
-                if self._on_session_id and getattr(message, "session_id", None):
-                    self._on_session_id(message.session_id)  # persist so a restart can resume it
                 # A turn the user cut short comes back flagged as an error, with an SDK diagnostic for a
                 # message. It is not a failure and must not read as one: the next turn works (verified
                 # against the SDK, interrupted both mid-text and mid-tool), and the correction they typed

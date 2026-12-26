@@ -1936,8 +1936,8 @@ export default function RightPanel({
         {runNames
           .filter((name) => !hiddenTabs.includes(name))
           .map((name) => {
-            const newest = stream.runs.find((r) => r.run === name); // runs are newest first
             const mine = stream.runs.filter((r) => r.run === name);
+            const newest = mine.find((r) => r.key === stream.activeRun) ?? mine[0]; // a run launched since the page opened is listed last
             const trained = mine.find((r) => r.kind === "train" || r.kind === "finetune");
             // The workflow the run is ready for next, then its removal.
             const items: MenuItem[] = [
