@@ -928,6 +928,16 @@ def test_a_list_under_a_str_parameter_refuses_instead_of_binding_its_repr(write_
         apply_config("Root")(_ShapeRoot)()
 
 
+def test_a_path_parameter_binds_a_path_and_takes_none(write_config) -> None:
+    write_config("Root:\n  weights: folds/a.pt\n  mask: None\n")
+
+    class Root:
+        def __init__(self, weights: Path, mask: Path | None = Path("mask.mha")) -> None:
+            self.held = weights, mask
+
+    assert apply_config("Root")(Root)().held == (Path("folds/a.pt"), None)
+
+
 def test_list_elements_are_coerced_to_the_declared_type(write_config) -> None:
     write_config("Root:\n  sizes: ['3', '4']\n")
     assert apply_config("Root")(_ShapeRoot)().sizes == [3, 4]

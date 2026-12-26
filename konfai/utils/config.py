@@ -21,7 +21,6 @@ import collections
 import difflib
 import functools
 import inspect
-import logging
 import os
 import posixpath
 import re
@@ -51,8 +50,6 @@ from ruamel.yaml.tokens import CommentToken
 
 from konfai.utils.errors import ConfigError, KonfAIWarning
 from konfai.utils.utils import environment_variable
-
-_log = logging.getLogger(__name__)
 
 #: ``owner/name[@revision]:path``: a file of a Hugging Face model repository.
 _HUB_FILE = re.compile(r"^(?P<repo>[\w.-]+/[\w.-]+)(?:@(?P<revision>[^:]+))?:(?P<path>[^:]+)$")
@@ -812,7 +809,8 @@ def config(key: str | None = None):
 
 _WORKFLOW_ROOTS = frozenset({"Trainer", "Predictor", "Evaluator", "Transformer"})
 
-_CONFIG_PRIMITIVE_TYPES = {int, str, bool, float}
+#: The types a single YAML value converts to by calling them.
+_CONFIG_PRIMITIVE_TYPES = {int, str, bool, float, Path}
 
 
 def _tensor_type() -> type | None:
@@ -1053,50 +1051,21 @@ def _coerce_config_value(value: object, annotation: object, where: str) -> objec
             raise ConfigError(f"'{where}' expects a mapping with string keys, got '{value}'.")
         return {key: _coerce_config_value(item, args[1], f"{where}.{key}") for key, item in value.items()}
     if annotation in _CONFIG_PRIMITIVE_TYPES:
-        try:
-            if value is None or isinstance(value, Mapping | list | tuple):
-                raise TypeError("expected a scalar")
-            return _coerce_scalar(value, annotation)
-        except (ValueError, TypeError) as exc:
-            raise ConfigError(f"{where} is not a {annotation.__name__}: '{value}'.") from exc
-    raise ConfigError(f"'{where}' is annotated {annotation}, which the config cannot bind.")
-
-
-def _bind_primitive(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
-    value = config.get_value(param.name, param.default)
-    if annotation in _CONFIG_PRIMITIVE_TYPES and value is not None:
         if isinstance(value, Mapping | list | tuple):
             # `str` never fails to coerce: a nested block or list is refused here, not bound as a repr.
             shape = "a nested block" if isinstance(value, Mapping) else "a list"
             raise ConfigError(
-                f"Parameter '{section_key}.{param.name}' was given {shape}, but it takes a {annotation.__name__}.",
-                f"Write it as a single value ('{param.name}: <{annotation.__name__}>').",
+                f"'{where}' was given {shape}, but it takes a {annotation.__name__}.", "Write it as a single value."
             )
         try:
-            value = _coerce_scalar(value, annotation)
+            if value is None:
+                raise TypeError("expected a scalar")
+            return _coerce_scalar(value, annotation)
         except (ValueError, TypeError) as exc:
             raise ConfigError(
-                f"Invalid value '{value}' for field '{param.name}' "
-                f"(expected {annotation.__name__}, got {type(value).__name__}) "
-                f"in config section '{section_key}'."
+                f"Invalid value '{value}' for '{where}' (expected {annotation.__name__}, got {type(value).__name__})."
             ) from exc
-    return value
-
-
-def _bind_path(config: Config, param: inspect.Parameter) -> Path | None:
-    raw = config.get_value(param.name, param.default)
-    if raw is None:
-        return None
-    path = Path(str(raw))
-    if not path.exists():
-        _log.warning(
-            "Path '%s' for field '%s' does not exist (resolved: '%s'; %s).",
-            raw,
-            param.name,
-            path.resolve(),
-            "absolute" if path.is_absolute() else "relative path",
-        )
-    return path
+    raise ConfigError(f"'{where}' is annotated {annotation}, which the config cannot bind.")
 
 
 def _bind_dict(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
@@ -1190,7 +1159,6 @@ def _bind_parameter(function, config: Config, param: inspect.Parameter, section_
         origin in {Union, types.UnionType, list, tuple, Sequence, dict}
         or annotation in _CONFIG_PRIMITIVE_TYPES
         or annotation is Any
-        or annotation is Path
         or is_tensor
     ):
         return _bind_config_object(config, param, annotation, is_optional, section_key)
@@ -1208,25 +1176,16 @@ def _bind_parameter(function, config: Config, param: inspect.Parameter, section_
             f" or '{param.name}: None' to bind None on purpose.",
         )
 
-    if annotation in _CONFIG_PRIMITIVE_TYPES or annotation is Any:
-        return _bind_primitive(config, param, annotation, section_key)
-
-    if annotation is Path:
-        return _bind_path(config, param)
-
     if origin is dict:
         return _bind_dict(config, param, annotation, section_key)
-
     value = config.get_value(param.name, param.default)
-    if value is None:
-        return None
+    if value is None or annotation is Any:
+        return value
     where = f"{section_key}.{param.name}"
-    # A bare (or Optional) Tensor parameter is a value: the YAML scalar/list binds through torch.tensor.
-    return (
-        _convert_union_sequence_value(value, (tensor,), where)
-        if is_tensor
-        else _coerce_config_value(value, annotation, where)
-    )
+    if is_tensor:
+        # A bare (or Optional) Tensor parameter is a value: the YAML scalar/list binds through torch.tensor.
+        return _convert_union_sequence_value(value, (annotation,), where)
+    return _coerce_config_value(value, annotation, where)
 
 
 def apply_config(konfai_args: str | None = None):
