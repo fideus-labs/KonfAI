@@ -313,6 +313,8 @@ model redrew the head of the field at `init_gain` (0.02), so a run with the same
 - `ResNet`, `ConvNeXt` and the generators of `Gan`, `DiffusionGan` and `cStyleGan` read their input whole unless the
 config gives them a `ModelPatch`, as every other model does. Their default cut it into blocks of 128×128×128, and stopped
 on a 2-D image. A config that an earlier version completed holds that patch, and keeps it.
+- the catalog's `VNet.yml` drops whole channels in training, as MONAI's `VNet` does, where it dropped isolated pixels. A
+prediction does not change.
 
 ### ✨ Features
 

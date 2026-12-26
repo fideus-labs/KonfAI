@@ -13,8 +13,8 @@
 # two shallowest decoder stages carry dropout (identity at inference).
 #
 # This file is assembled from the curated KonfAI model-builder registry only
-# (Conv / ConvTranspose / BatchNorm / PReLU / Dropout / Concat / Add / ConvBlock
-# / Softmax / ArgMax): it executes no arbitrary Python.
+# (Conv / ConvTranspose / BatchNorm / PReLU / ChannelDropout / Concat / Add /
+# ConvBlock / Softmax / ArgMax): it executes no arbitrary Python.
 #
 # Use it as a model classpath:  `classpath: default|VNet.yml`  (or VNet.yml).
 #
@@ -198,10 +198,11 @@ modules:
     args:
       num_parameters: ${channels.4}
   - name: d128_drop
-    type: Dropout
+    type: ChannelDropout
     in_branch: [r]
     out_branch: [m]
     args:
+      dim: ${dim}
       p: 0.5
   - name: d128_op0_conv
     type: ConvBlock
@@ -276,10 +277,11 @@ modules:
     args:
       num_parameters: ${channels.5}
   - name: d256_drop
-    type: Dropout
+    type: ChannelDropout
     in_branch: [r]
     out_branch: [m]
     args:
+      dim: ${dim}
       p: 0.5
   - name: d256_op0_conv
     type: ConvBlock
@@ -324,16 +326,18 @@ modules:
 
   # --- UpTransition 256 -> 256 (up_conv 256->128, cat skip 128, 2 convs) ------
   - name: u256_drop_x
-    type: Dropout
+    type: ChannelDropout
     in_branch: [e256]
     out_branch: [m]
     args:
+      dim: ${dim}
       p: 0.5
   - name: u256_drop_skip
-    type: Dropout
+    type: ChannelDropout
     in_branch: [e128]
     out_branch: [k]
     args:
+      dim: ${dim}
       p: 0.5
   - name: u256_up
     type: ConvTranspose
@@ -406,16 +410,18 @@ modules:
 
   # --- UpTransition 256 -> 128 (up_conv 256->64, cat skip 64, 2 convs) --------
   - name: u128_drop_x
-    type: Dropout
+    type: ChannelDropout
     in_branch: [d256]
     out_branch: [m]
     args:
+      dim: ${dim}
       p: 0.5
   - name: u128_drop_skip
-    type: Dropout
+    type: ChannelDropout
     in_branch: [e64]
     out_branch: [k]
     args:
+      dim: ${dim}
       p: 0.5
   - name: u128_up
     type: ConvTranspose
@@ -488,10 +494,11 @@ modules:
 
   # --- UpTransition 128 -> 64 (up_conv 128->32, cat skip 32, 1 conv) ----------
   - name: u64_drop_skip
-    type: Dropout
+    type: ChannelDropout
     in_branch: [e32]
     out_branch: [k]
     args:
+      dim: ${dim}
       p: 0.5
   - name: u64_up
     type: ConvTranspose
@@ -549,10 +556,11 @@ modules:
 
   # --- UpTransition 64 -> 32 (up_conv 64->16, cat skip 16, 1 conv) ------------
   - name: u32_drop_skip
-    type: Dropout
+    type: ChannelDropout
     in_branch: [e16]
     out_branch: [k]
     args:
+      dim: ${dim}
       p: 0.5
   - name: u32_up
     type: ConvTranspose

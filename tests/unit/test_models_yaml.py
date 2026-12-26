@@ -1499,6 +1499,12 @@ def test_vnet_weight_exact_vs_monai() -> None:
         monai_shapes = [tuple(p.shape) for p in monai_leaf.parameters(recurse=False)]
         assert yaml_shapes == monai_shapes, index
 
+    yaml_drops, monai_drops = (
+        [type(module) for module in net.modules() if type(module).__name__.startswith("Dropout")]
+        for net in (yaml_net, monai_net)
+    )
+    assert yaml_drops == monai_drops and len(yaml_drops) == 8  # whole channels, as MONAI drops them
+
     # Transfer MONAI's weights (params + BatchNorm buffers) leaf-by-leaf.
     with torch.no_grad():
         for yaml_leaf, monai_leaf in zip(yaml_leaves, monai_leaves, strict=True):
