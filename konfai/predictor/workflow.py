@@ -631,7 +631,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
 
     def _read_coarse_levels(self, voxels: int) -> dict[tuple[str, str], Grid]:
         """Point every OME-Zarr root read at level 0 to its coarsest pyramid level still at least as fine as the
-        coarse grid of each of its cases, so that ``mode: resample`` reads a fraction of the pixels (a whole-brain
+        coarse grid of each case of the run it holds, so that ``mode: resample`` reads a fraction of the pixels (a whole-brain
         light-sheet store is hundreds of gigabytes at level 0). Returns the level-0 grid of each ``(group, case)``
         read from a coarser level: the grid its outputs go back onto. A root whose config names a level keeps it.
         """
@@ -643,7 +643,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             headers: dict[tuple[str, str], Grid] = {}
             for group in self.dataset.groups_src:
                 try:
-                    names = dataset.get_names(group)
+                    names = dataset.select_names(group, set(self.dataset.case_names))
                 except Exception:  # nosec B112 - a group this root does not hold
                     continue
                 for name in names:

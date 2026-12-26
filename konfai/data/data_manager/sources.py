@@ -1304,28 +1304,25 @@ class DataMetric(Data):
     # The widest halo among the evaluator's metrics: what the sizing reserves on each face.
     patch_halo = 0
 
-    def _maybe_auto_patch(self) -> None:
+    def _maybe_auto_patch(self, names: list[str], dataset_name: dict[str, dict[str, list[str]]]) -> None:
         # An explicit patch or a non-reducible metric vetoes the sizing.
         if self.patch is not None or not self.auto_patch_allowed:
             return
-        requested = self.subset.required_names()
-        sources = self._resolve_dataset_sources(requested)
-        # Header-only scan: each case's resident bytes per spatial pixel is the sum of its groups'
-        # channels; the WORST case sizes the one patch every case then shares.
+        # Header-only scan of the cases evaluated: each one's resident bytes per spatial pixel is the sum of its
+        # groups' channels; the WORST case sizes the one patch every case then shares.
         channels_by_name: dict[str, int] = {}
         spatial_by_name: dict[str, list[int]] = {}
-        for group, entries in sources.items():
-            for filename, _append in entries:
-                dataset = self.datasets[filename]
-                for name in dataset.select_names(group, requested):
-                    try:
-                        shape, _ = dataset.get_infos(group, name)
-                    except CaseReadError:
-                        continue  # set aside, and named, as the cases are selected
-                    channels_by_name[name] = channels_by_name.get(name, 0) + int(shape[0])
-                    spatial = [int(s) for s in shape[1:]]
-                    known = spatial_by_name.setdefault(name, spatial)
-                    spatial_by_name[name] = [max(a, b) for a, b in zip(known, spatial, strict=False)]
+        for group, roots in dataset_name.items():
+            source = {name: root for root, held in reversed(roots.items()) for name in held}  # the first root is read
+            for name in names:
+                try:
+                    shape, _ = self.datasets[source[name]].get_infos(group, name)
+                except CaseReadError:
+                    continue  # set aside, and named, once the cases are selected
+                channels_by_name[name] = channels_by_name.get(name, 0) + int(shape[0])
+                spatial = [int(s) for s in shape[1:]]
+                known = spatial_by_name.setdefault(name, spatial)
+                spatial_by_name[name] = [max(a, b) for a, b in zip(known, spatial, strict=False)]
         if not spatial_by_name:
             return
         worst = max(
@@ -1374,9 +1371,10 @@ class DataMetric(Data):
             f"evaluating in disjoint patches of {core} (overlap 0){read}, metrics combined from running sums."
         )
 
-    def prepare(self) -> None:
-        self._maybe_auto_patch()
-        super().prepare()
+    def _select_cases(self) -> tuple[list[str], dict[str, dict[str, list[str]]]]:
+        names, dataset_name = super()._select_cases()
+        self._maybe_auto_patch(names, dataset_name)
+        return names, dataset_name
 
     def __init__(
         self,

@@ -2173,10 +2173,10 @@ class InfoCountingDataset:
         return [1, 2, 2], geometry([0.0, 0.0], [1.0, 1.0])
 
 
-def test_an_evaluation_keeps_its_roots_across_its_two_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``DataMetric.prepare`` resolves the sources twice (the sizing pass, then the selection) and a
-    re-plan resolves them again: one ``Dataset`` per root serves them all, so a header is parsed once
-    and answered from its cache after that."""
+def test_an_evaluation_keeps_its_roots_across_a_replan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The selection, the sizing and the managers read the headers one after the other, and a re-plan reads them
+    again: one ``Dataset`` per root serves them all, so a header is parsed once and answered from its cache after
+    that."""
     pytest.importorskip("SimpleITK")
     from konfai.data.data_manager import DataMetric, GroupMetric, GroupTransformMetric
 
@@ -2204,8 +2204,8 @@ def test_an_evaluation_keeps_its_roots_across_its_two_resolves(tmp_path: Path, m
         },
     )
     data.prepare()
-    # Parsed by the sizing pass; then answered from the cache to the selection, which sets aside a case
-    # whose header does not read, and to the managers.
+    # Parsed by the selection, which sets aside a case whose header does not read; then answered from the cache to
+    # the sizing and to the managers.
     assert counts == {"datasets": 1, "parsed": 8, "cached": 16}
     roots = list(data.datasets.values())
     data.patch = DatasetPatch(patch_size=[2, 2])

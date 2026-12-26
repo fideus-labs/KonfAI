@@ -23,12 +23,15 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from konfai.data.augmentation import DataAugmentationsList
 from konfai.data.data_manager import (
     DataMetric,
     DataPrediction,
     DataTrain,
+    GroupMetric,
+    GroupTransformMetric,
 )
 from konfai.data.patching import CASE_ELEMENT_BYTES
 from konfai.utils import budget, runtime
@@ -38,7 +41,8 @@ from konfai.utils.budget import (
     parse_memory_budget_bytes,
     set_per_rank_budget,
 )
-from konfai.utils.errors import ConfigError
+from konfai.utils.dataset import Dataset
+from konfai.utils.errors import ConfigError, KonfAIWarning
 
 # --------------------------------------------------------------------------------------
 # Budget parsing: a bare number is GiB, a string carries its own unit
@@ -385,14 +389,8 @@ def _metric_sizing_budget(
     actually hands to resolve_patch."""
     data = DataMetric(memory_budget=memory_budget)
     data.datasets = {
-        "f": SimpleNamespace(
-            select_names=lambda group, requested: ["case"],
-            get_infos=lambda group, name: ([1, 64, 64, 64], None),
-        )
+        "f": SimpleNamespace(get_infos=lambda group, name: ([1, 64, 64, 64], None)),
     }
-    monkeypatch.setattr(
-        DataMetric, "_resolve_dataset_sources", lambda self, requested=None: {"CT": [("f", False)]}, raising=False
-    )
     monkeypatch.setattr(budget, "available_memory_bytes", lambda held=None: (100 * 2**30, "host"))
     captured: dict[str, float] = {}
 
@@ -405,37 +403,54 @@ def _metric_sizing_budget(
         monkeypatch.delenv("KONFAI_LOCAL_RANKS", raising=False)
     else:
         monkeypatch.setenv("KONFAI_LOCAL_RANKS", local_ranks)
-    data._maybe_auto_patch()
+    data._maybe_auto_patch(["case"], {"CT": {"f": ["case"]}})
     return captured["budget"]
 
 
-def _metric_sizing(monkeypatch: pytest.MonkeyPatch, shape: list[int], budget_bytes: int, halo: int) -> DataMetric:
+def _metric_sizing(shape: list[int], budget_bytes: int, halo: int) -> DataMetric:
     """Drive DataMetric._maybe_auto_patch over a fake two-group case of ``shape`` with a real
     sizing, the metrics' widest halo declared."""
     data = DataMetric(memory_budget=f"{budget_bytes}b")
-    data.datasets = {
-        "f": SimpleNamespace(
-            select_names=lambda group, requested: ["case"], get_infos=lambda group, name: (shape, None)
-        )
-    }
-    monkeypatch.setattr(
-        DataMetric,
-        "_resolve_dataset_sources",
-        lambda self, requested=None: {"CT": [("f", False)], "sCT": [("f", False)]},
-        raising=False,
-    )
+    data.datasets = {root: SimpleNamespace(get_infos=lambda group, name: (shape, None)) for root in ("f", "again")}
     data.patch_halo = halo
-    data._maybe_auto_patch()
+    data._maybe_auto_patch(["case"], {"CT": {"f": ["case"], "again": ["case"]}, "sCT": {"f": ["case"]}})
     return data
 
 
-def test_eval_sizing_reserves_the_metrics_halo_on_each_face(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_eval_sizing_counts_a_case_two_roots_hold_once() -> None:
+    # Two groups of 64^3 float32 with their intermediates are 6 MiB, and three would be 9.
+    assert _metric_sizing([1, 64, 64, 64], 8 * 2**20, 0).patch is None
+
+
+def test_eval_sizing_reads_the_cases_evaluated_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, image_attributes
+) -> None:
+    """A reference no prediction joins is not in the run: its header is not read, and it cuts no other case."""
+    pytest.importorskip("SimpleITK")
+    store = Dataset(tmp_path / "D", "mha")
+    for group, case, side in (("CT", "SMALL", 8), ("sCT", "SMALL", 8), ("CT", "LARGE", 32)):
+        store.write(group, case, np.zeros((1, side, side, side), np.float32), image_attributes([0.0] * 3, [1.0] * 3))
+    read, get_infos = set(), Dataset.get_infos
+    monkeypatch.setattr(
+        Dataset, "get_infos", lambda self, group, name: (read.add(name), get_infos(self, group, name))[1]
+    )
+    data = DataMetric(
+        [f"{tmp_path / 'D'}:mha"],
+        {group: GroupMetric({group: GroupTransformMetric()}) for group in ("CT", "sCT")},
+        memory_budget="100000b",
+    )
+    with pytest.warns(KonfAIWarning, match="left out"):
+        data.prepare()
+    assert data.case_names == ["SMALL"] and data.patch is None and read == {"SMALL"}
+
+
+def test_eval_sizing_reserves_the_metrics_halo_on_each_face() -> None:
     # Two float32 groups of 64^3 at 24 B/voxel sized (resident + 2x intermediates): the READ is
     # what fits, and the slot is the read less a halo on each face, so every patch a metric is
     # handed, halo included, stays within the sizing.
     budget_bytes = 2 * 2**20
-    plain = _metric_sizing(monkeypatch, [1, 64, 64, 64], budget_bytes, 0)
-    haloed = _metric_sizing(monkeypatch, [1, 64, 64, 64], budget_bytes, 3)
+    plain = _metric_sizing([1, 64, 64, 64], budget_bytes, 0)
+    haloed = _metric_sizing([1, 64, 64, 64], budget_bytes, 3)
 
     assert plain.patch is not None and haloed.patch is not None
     assert plain.patch.halo == 0 and haloed.patch.halo == 3
@@ -444,23 +459,23 @@ def test_eval_sizing_reserves_the_metrics_halo_on_each_face(monkeypatch: pytest.
     assert 3 * 2 * 4 * read[0] * read[1] * read[2] <= budget_bytes * 0.8
 
 
-def test_eval_sizing_spans_an_axis_too_thin_for_its_halo(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_eval_sizing_spans_an_axis_too_thin_for_its_halo() -> None:
     # An isotropic cut leaves a 7-deep axis 5 or 6 deep: thinner than two halos of 3, so it is
     # read whole and the other axes pay for it instead.
-    data = _metric_sizing(monkeypatch, [1, 7, 256, 256], 512 * 2**10, 3)
+    data = _metric_sizing([1, 7, 256, 256], 512 * 2**10, 3)
 
     assert data.patch is not None
     assert data.patch.patch_size[0] == 7
     assert all(1 <= size < 256 - 6 for size in data.patch.patch_size[1:])
 
 
-def test_eval_sizing_refuses_a_budget_no_halo_patch_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_eval_sizing_refuses_a_budget_no_halo_patch_fits() -> None:
     # Its remedy is "raise memory_budget", so the refusal names the budget it broke, not only the
     # case it could not hold: without the figure the reader has to go and find what it was.
     from konfai.utils.errors import DatasetManagerError
 
     with pytest.raises(DatasetManagerError, match=r"budget \(4\.00 KiB\).+halo"):
-        _metric_sizing(monkeypatch, [1, 64, 64, 64], 4096, 3)
+        _metric_sizing([1, 64, 64, 64], 4096, 3)
 
 
 def test_eval_auto_budget_is_divided_by_the_local_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
