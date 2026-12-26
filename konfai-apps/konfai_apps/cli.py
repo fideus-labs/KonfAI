@@ -52,6 +52,7 @@ from .app_repository import (
     did_you_mean,
     get_app_repository_info,
     hf_listing,
+    hub_file,
     inputs_taken,
     run_overrides,
 )
@@ -501,9 +502,9 @@ def _resolves(reference: str) -> bool:
 def describe_app(repo: str, name: str) -> dict[str, Any]:
     """What app ``name`` of ``repo`` runs, read from its own files before it runs (a warm cache answers offline): its
     ``app.json`` (``manifest``), the model ``classpath``, the ``--set`` ``parameters`` (``get_parameters``), the
-    model files it downloads on its first run (``model_files`` in ``app.json``: ``repo_id``, ``revision``,
-    ``filename``) with their size in bytes once cached, else None (``models``), and the ``requirements`` installed on
-    first use."""
+    model files it downloads on its first run (``model_files`` in ``app.json``: ``repo_id``, ``filename`` and, to pin
+    another than KonfAI reads, ``revision``) with their size in bytes once cached, else None (``models``), and the
+    ``requirements`` installed on first use."""
     from huggingface_hub import try_to_load_from_cache
 
     # The reference decides: a local app folder whose own name holds '#' (Demo#v1.2) names no preset.
@@ -533,7 +534,7 @@ def describe_app(repo: str, name: str) -> dict[str, Any]:
     manifest = info._manifest
     models: dict[str, int | None] = {}
     for model in manifest.get("model_files", []):
-        cached = try_to_load_from_cache(model["repo_id"], model["filename"], revision=model.get("revision"))
+        cached = try_to_load_from_cache(**hub_file(model))
         models[f"{model['repo_id']}:{model['filename']}"] = (
             Path(cached).stat().st_size if isinstance(cached, str) else None
         )

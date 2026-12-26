@@ -578,6 +578,15 @@ def _paths_fetched(repo_id: str, commit: str, held: dict[str, list[str]]) -> lis
     return [f"{app}/{name}" for app in held for name in _fetched_with_the_app(held[app], snapshot / app)]
 
 
+def hub_file(model: Mapping[str, str]) -> dict[str, str | None]:
+    """An entry of ``model_files``, for the Hub's client: at its own ``revision``, else at the one a config that names
+    the file reads it at (``split_model_ref``), so that a download serves the run offline."""
+    from konfai.metric.measure.impact import split_model_ref
+
+    repo_id, revision, filename = split_model_ref(f"{model['repo_id']}:{model['filename']}")
+    return {"repo_id": repo_id, "filename": filename, "revision": model.get("revision") or revision}
+
+
 def _weight_files(filenames: list[str]) -> list[str]:
     """Each model of a listing once, in listing order: its .safetensors, else its .pt."""
     safetensors, pt = WEIGHTS
@@ -2122,7 +2131,7 @@ class LocalAppRepository(AppRepositoryInfo):
             for model in app._manifest.get("model_files", []):
                 name = f"{model['repo_id']}:{model['filename']}"
                 try:
-                    hf_hub_download(model["repo_id"], model["filename"], revision=model.get("revision"))  # nosec B615
+                    hf_hub_download(**hub_file(model))  # nosec B615
                 except Exception as exc:
                     raise AppRepositoryError(
                         f"Failed to download the model file '{name}' of '{app.get_name()}': {exc}", _HUB_ACCESS_HINT

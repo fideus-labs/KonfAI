@@ -929,16 +929,22 @@ def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPa
     """`konfai-apps download` takes the app, the apps it needs and the model files its app.json lists, and installs
     each app's requirements: an inference then runs with the Hub offline."""
     from huggingface_hub import try_to_load_from_cache
+    from konfai.metric.measure.impact import MODELS_REPO, MODELS_REVISION
     from konfai_apps.app_repository import LocalAppRepository
     from konfai_apps.cli import run_download_cli
 
     _write_local_synthesis_app(hub.root / "org/tiny/needed")
     _write_local_synthesis_app(hub.root / "org/tiny/needing")
-    (hub.root / "org/models").mkdir(parents=True)
-    (hub.root / "org/models/net.pt").write_bytes(b"weights")
+    pinned = {"org/models": "a" * 40, MODELS_REPO: None}  # None: the revision a loss or a registration reads it at
+    for repo_id in pinned:
+        (hub.root / repo_id).mkdir(parents=True)
+        (hub.root / repo_id / "net.pt").write_bytes(b"weights")
     manifest = json.loads((hub.root / "org/tiny/needing/app.json").read_text(encoding="utf-8"))
     manifest["needs"] = {"total": "needed"}
-    manifest["model_files"] = [{"repo_id": "org/models", "revision": "a" * 40, "filename": "net.pt"}]
+    manifest["model_files"] = [
+        {"repo_id": repo_id, "filename": "net.pt"} | ({"revision": revision} if revision else {})
+        for repo_id, revision in pinned.items()
+    ]
     (hub.root / "org/tiny/needing/app.json").write_text(json.dumps(manifest), encoding="utf-8")
     installed: list[str] = []
     monkeypatch.setattr(
@@ -948,7 +954,9 @@ def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPa
     run_download_cli({"app": "org/tiny:needing"})
 
     assert sorted(installed) == ["org/tiny:needed", "org/tiny:needing"]
-    assert isinstance(try_to_load_from_cache("org/models", "net.pt", cache_dir=hub.cache, revision="a" * 40), str)
+    for repo_id, revision in pinned.items():
+        at = revision or MODELS_REVISION
+        assert isinstance(try_to_load_from_cache(repo_id, "net.pt", cache_dir=hub.cache, revision=at), str)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("HF_HUB_CACHE", str(hub.cache))
     image = tmp_path / "input.mha"

@@ -460,6 +460,9 @@ run then took for the whole app
 - **apps**: an app in a subfolder of its repository (`a/b`) downloads its own files, not those of its siblings; a
 repository's listing fetches `README.md` alone, not every file whose name starts with it
 - **apps**: `list` reads each app's description at the commit it listed, and links again a checkpoint the cache holds
+- **apps**: `konfai-apps download` takes the model files of an app at the revision its run reads. An entry of
+`model_files` without a `revision` was taken at the repository's latest one, and the run did not find it offline: the
+IMPACT presets of ImpactReg were concerned.
 - **apps**: a run of fewer checkpoints than the app declares no longer asks the Hub for the others, which failed offline
 - **apps**: an app whose config holds an `!include` takes `--batch-size`, `--tta`, `--uncertainty`, `--set`, its
 presets, `--output-format`, `--seed` and a fine-tune's epochs inside the included block, also from a config in a
