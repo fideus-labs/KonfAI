@@ -323,6 +323,7 @@ def test_a_handed_box_is_its_own_chains_when_two_chains_share_their_stage_names(
         case_facts={},
         read_data=lambda group, name: (volume, Attribute()),
         get_infos=lambda group, name: ([1, 8, 4, 4], Attribute()),
+        bounded_region_reads=lambda group, name: False,
     )
     # A freed chain's stage often lends its address to the next one's: remembered by id, one pair in four got the
     # first chain's box.
@@ -346,12 +347,45 @@ def test_a_handed_replay_over_the_memory_budget_is_refused_before_the_read(monke
     def unread(group: str, name: str) -> None:
         raise AssertionError("read before it was priced")
 
-    holder = SimpleNamespace(case_facts={}, read_data=unread, get_infos=lambda group, name: ([1, 8, 8, 8], Attribute()))
+    holder = SimpleNamespace(
+        case_facts={},
+        read_data=unread,
+        get_infos=lambda group, name: ([1, 8, 8, 8], Attribute()),
+        bounded_region_reads=lambda group, name: False,
+    )
     crop = Crop(nonzero=True, handed=True)
     crop.preceding = [KeepLargestComponent()]  # reads the whole volume, so the replay does too
     # Stored at 8^3, handed at 64^3 (a Resample before it enlarged it): the larger extent is what the replay holds.
     with pytest.raises(TransformError, match="memory budget"):
         crop._handed_box(cast(Any, holder), "CT", "P000", [64, 64, 64])
+
+
+@pytest.mark.parametrize(
+    ("box", "pixels"),
+    [
+        (None, 60 * 50 * 40),
+        ([[0, 59], [0, 49], [0, 39]], 0),
+        ([[3, 56], [0, 49], [5, 30]], 32 * 50 * 40 + 28 * 50 * 32),
+        ([[20, 20], [24, 24], [30, 30]], 60 * 50 * 40),
+    ],
+)
+def test_a_handed_box_is_read_from_the_faces_inward(tmp_path: Path, box: list[list[int]] | None, pixels: int) -> None:
+    """Two pixels tell a box that is the volume, and no slab is read past the one that meets the foreground."""
+    dataset, volume, read = Dataset(tmp_path, "mha"), np.zeros((1, 60, 50, 40), dtype=np.int16), []
+    for corner in zip(*box or [], strict=True):
+        volume[(0, *corner)] = 7
+    dataset.write("CT", "P000", volume, Attribute())
+
+    class Counted(TensorCast):
+        def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+            read.append(tensor.numel())
+            return super().__call__(name, tensor, cache_attribute)
+
+    crop = Crop(nonzero=True, handed=True)
+    crop.preceding = [Counted(dtype="float32")]
+    found = crop._handed_box(dataset, "CT", "P000", [60, 50, 40])
+    assert (None if found is None else found.tolist()) == box
+    assert sum(read) == 2 + pixels
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -393,7 +427,9 @@ def test_a_handed_box_over_the_memory_budget_is_found_region_by_region(
         tracemalloc.stop()
         return None if found is None else found.tolist(), peak
 
-    expected, held = box()
+    with monkeypatch.context() as whole:
+        whole.setattr(Dataset, "bounded_region_reads", lambda *_: False)
+        expected, held = box()
     assert (expected is None) == empty
     assert held > volume.nbytes
 
@@ -556,9 +592,9 @@ def test_a_handed_box_is_read_under_the_declared_budget(
     _write_case(tmp_path / "Raw", "mha")
     measured, known = Crop.measure_handed, []
 
-    def spied(self: Crop, *args: Any) -> np.ndarray | None:
+    def spied(self: Crop, *args: Any, **kwargs: Any) -> np.ndarray | None:
         known.append(budget.per_rank_budget_bytes())
-        return measured(self, *args)
+        return measured(self, *args, **kwargs)
 
     monkeypatch.setattr(Crop, "measure_handed", spied)
     monkeypatch.chdir(tmp_path)

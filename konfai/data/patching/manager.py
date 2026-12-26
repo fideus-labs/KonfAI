@@ -816,13 +816,13 @@ class DatasetManager:
         attribute: Attribute,
         shape: Sequence[int],
         in_order: bool = False,
-    ) -> Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]] | None:
+    ) -> Callable[..., Iterator[tuple[tuple[slice, ...], np.ndarray]]] | None:
         """The volume copy ``a``'s ``stages`` leave of a stored entry of spatial ``shape``, never held whole: a factory of
-        passes over it, each region with its place, or ``None`` where a stage cannot serve a region. The regions are the
-        sweep's, read one at a time: priced on this rank's budget, the channels and the windows of the stages, and one
-        the budget cannot hold is refused by name. ``in_order``, they are whole planes, by the pieces the statistics of
-        a volume in hand are folded in, so that a running mean over them is that volume's to the bit; ``None`` too where
-        the budget holds no such piece."""
+        passes over it, or over the region one is given, each block with its place, or ``None`` where a stage cannot
+        serve a region. The blocks are the sweep's, read one at a time: priced on this rank's budget, the channels and
+        the windows of the stages, and one the budget cannot hold is refused by name. ``in_order``, they are whole
+        planes, by the pieces the statistics of a volume in hand are folded in, so that a running mean over them is that
+        volume's to the bit; ``None`` too where the budget holds no such piece."""
         self._require_statistics()
         landing, probe = list(shape), Attribute(attribute)
         for stage in stages:
@@ -845,10 +845,14 @@ class DatasetManager:
             tile = sizer.sweep_tile(0)
         if tile is None:
             return None
-        return lambda: (
-            (target, _host_array(self._replay_streamed_region(source, target, Attribute(attribute), None)[0]))
-            for target in _sweep_targets(landing, tile)
-        )
+
+        def passes(within: Sequence[slice] | None = None) -> Iterator[tuple[tuple[slice, ...], np.ndarray]]:
+            within = within or [slice(0, extent) for extent in landing]
+            for block in _sweep_targets([side.stop - side.start for side in within], tile):
+                target = tuple(slice(a.start + b.start, a.start + b.stop) for a, b in zip(within, block, strict=True))
+                yield target, _host_array(self._replay_streamed_region(source, target, Attribute(attribute), None)[0])
+
+        return passes
 
     def _measure_by_regions(self, copies: Sequence[int], fits: bool) -> bool:
         """Measure the statistics a waiting stage wants of its own input over the regions the stages before it serve,

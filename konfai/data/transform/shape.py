@@ -526,14 +526,45 @@ class Crop(TransformInverse):
     def _handed_box(self, holder: Dataset, group_src: str, name: str, shape: list[int]) -> np.ndarray | None:
         """The foreground box of the volume as the stages before this one leave it (:meth:`measure_handed`)."""
         rule = f"labels {self.labels}" if self.labels is not None else "nonzero" if self.nonzero else "percentile"
+        by_value = rule == "percentile"
 
-        def box(passes: Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]) -> np.ndarray | None:
-            by_value = rule == "percentile"
-            threshold = data_quantiles(lambda: (block for _, block in passes()), [0.05])[0] if by_value else 0
-            return Crop._box_over(passes(), self.labels, self.nonzero, threshold)
+        def box(passes: Callable[..., Iterator[tuple[tuple[slice, ...], np.ndarray]]]) -> np.ndarray | None:
+            if not by_value:
+                return Crop._box_from_faces(lambda at: Crop._box_over(passes(at), self.labels, self.nonzero), shape)
+            threshold = data_quantiles(lambda: (block for _, block in passes()), [0.05])[0]
+            return Crop._box_over(passes(), None, False, threshold)
 
-        found = self.measure_handed(f"box, {rule}", box, holder, group_src, name, shape)
+        found = self.measure_handed(f"box, {rule}", box, holder, group_src, name, shape, in_part=not by_value)
         return None if found is None else np.array(found, copy=True)
+
+    @staticmethod
+    def _box_from_faces(
+        box_in: Callable[[tuple[slice, ...]], np.ndarray | None], shape: Sequence[int]
+    ) -> np.ndarray | None:
+        """The foreground box of a volume of spatial ``shape``, ``box_in`` a region being that region's, read no further
+        than it takes: two opposite corners, which tell a box that is the volume, then slabs from each face, twice as
+        deep each time, until no pixel left unread can lie outside the box found."""
+        first, last = np.array(shape), np.full(len(shape), -1)
+
+        def read(region: Iterable[tuple[int, int]]) -> None:
+            nonlocal first, last
+            if (found := box_in(tuple(slice(*side) for side in region))) is not None:
+                first, last = np.minimum(first, found[:, 0]), np.maximum(last, found[:, 1])
+
+        read((0, 1) for _ in shape)
+        read((extent - 1, extent) for extent in shape)
+        unread = [(0, extent) for extent in shape]
+        for axis, face in itertools.product(range(len(shape)), (0, 1)):
+            depth = 16  # a slab of one pixel costs nearly as much: a cubic resample reads 32 around it
+            while True:
+                start, stop = unread[axis]
+                if start == stop or (last[axis] >= stop - 1 if face else first[axis] <= start):
+                    break
+                cut = max(start, stop - depth) if face else min(start + depth, stop)
+                slab, unread[axis] = ((cut, stop), (start, cut)) if face else ((start, cut), (cut, stop))
+                read([*unread[:axis], slab, *unread[axis + 1 :]])
+                depth *= 2
+        return np.stack([first, last], axis=1) if last[0] >= 0 else None
 
     @staticmethod
     def _box_over(

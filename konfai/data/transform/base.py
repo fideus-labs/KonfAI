@@ -314,20 +314,22 @@ class Transform(NeedDevice, ABC):
     def measure_handed(
         self,
         what: str,
-        measure: Callable[[Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
+        measure: Callable[[Callable[..., Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
         holder: Dataset,
         group: str,
         name: str,
         shape: Sequence[int],
         in_order: bool = False,
+        in_part: bool = False,
     ) -> _Measured:
         """What ``measure`` finds in the volume the stages before this one leave of ``holder``'s entry, handed at
         spatial ``shape``: for a stage that needs a fact of its input as its case is planned (``Crop(handed=True)``'s
-        box), from its :meth:`transform_shape`. ``measure`` is given a factory of passes over the volume, each block
-        with its place: one block where the memory budget holds its whole replay, else the regions those stages serve,
-        one held at a time, whole planes along the first axis if ``in_order``. The answer is kept on ``holder`` for the
-        case, under ``what`` it is, so the folds of a plan replay the stages once; it is shared, and not to be written
-        into."""
+        box), from its :meth:`transform_shape`. ``measure`` is given a factory of passes over the volume, or over the
+        region one is given, each block with its place: one block where the memory budget holds its whole replay, else
+        the regions those stages serve, one held at a time, whole planes along the first axis if ``in_order``. A measure
+        that asks for the volume ``in_part`` gets the regions wherever they are served, so nothing else is run. The
+        answer is kept on ``holder`` for the case, under ``what`` it is, so the folds of a plan replay the stages once;
+        it is shared, and not to be written into."""
         if self.preceding is None:
             raise TransformError(
                 f"'{type(self).__name__}' measures the volume it is handed, and this stage was not bound in a group's"
@@ -341,17 +343,18 @@ class Transform(NeedDevice, ABC):
         stages = tuple(self.preceding)
         key = (what, tuple(id(stage) for stage in stages), tuple(shape))
         if key not in memo:
-            memo[key] = (stages, self._measured(measure, holder, group, name, shape, in_order))
+            memo[key] = (stages, self._measured(measure, holder, group, name, shape, in_order, in_part))
         return memo[key][1]
 
     def _measured(
         self,
-        measure: Callable[[Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
+        measure: Callable[[Callable[..., Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
         holder: Dataset,
         group: str,
         name: str,
         shape: Sequence[int],
         in_order: bool,
+        in_part: bool,
     ) -> _Measured:
         from konfai.data.patching import DatasetManager  # it imports this module
 
@@ -362,18 +365,21 @@ class Transform(NeedDevice, ABC):
         working = max((stage.case_working_multiple(name) for stage in stages), default=1.0)
         needed = 4 * (1 + working) * case.base_shape[0] * max(math.prod(stored), math.prod(shape))
         budget = rank_budget_bytes()
-        if needed > budget:
+        in_part = in_part and holder.bounded_region_reads(group, name)
+        in_part = in_part and not any(stage.patch_locality(attribute).stat_keys for stage in stages)
+        if in_part or needed > budget:
             passes = case.received_blocks(0, stages, holder, group, name, attribute, stored, in_order)
-            if passes is None:
+            if passes is not None:
+                measured = measure(passes)
+                case.release_case()
+                return measured
+            if needed > budget:
                 raise TransformError(
                     f"'{type(self).__name__}' measures the volume the stages before it leave of '{group}/{name}', and"
                     f" they serve no region of it the memory budget holds. Whole, it holds {needed / 2**30:.1f} GiB, over"
                     f" this rank's budget of {budget / 2**30:.1f} GiB.",
                     "Raise the memory budget, or measure the volume as stored or another group.",
                 )
-            measured = measure(passes)
-            case.release_case()
-            return measured
         tensor = torch.from_numpy(holder.read_data(group, name)[0])
         for stage in stages:
             stage.transform_shape(group, name, list(tensor.shape[1:]), attribute)
@@ -386,7 +392,7 @@ class Transform(NeedDevice, ABC):
             )
         values = tensor.detach().cpu().numpy()
         place = tuple(slice(0, extent) for extent in values.shape[1:])
-        return measure(lambda: iter([(place, values)]))
+        return measure(lambda within=place: iter([(within, values[(slice(None), *within)])]))
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         return shape
