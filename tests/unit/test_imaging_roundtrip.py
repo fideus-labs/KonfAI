@@ -115,9 +115,9 @@ def test_a_series_written_from_a_dicom_source_is_a_new_series(tmp_path: Path) ->
     source_uid = dicom.write_dicom_series(
         tmp_path / "in" / "P000" / "Moving", volume, metadata={"SeriesInstanceUID": "1.2.3.4.5.6"}
     )
-    source = Dataset(str(tmp_path / "in"), "dicom")
-    _, header = source.get_infos("Moving", "P000")  # the attributes a transform chain carries
-    Dataset(str(tmp_path / "out"), "dicom").write("Moved", "P000", source.read_data("Moving", "P000")[0], header)
+    # the attributes a whole read hands the chain
+    data, header = Dataset(str(tmp_path / "in"), "dicom").read_data("Moving", "P000")
+    Dataset(str(tmp_path / "out"), "dicom").write("Moved", "P000", data, header)
 
     derived = pydicom.dcmread(next((tmp_path / "out" / "P000" / "Moved").glob("*.dcm")))
     assert source_uid == "1.2.3.4.5.6"

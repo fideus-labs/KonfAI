@@ -29,21 +29,10 @@ from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager
 from konfai.data.transform import Clip, Permute, Save, Standardize, Transform
 from konfai.utils.dataset import Attribute, Dataset
-from oracle_support import geometry, manager
+from konfai.utils.errors import PatchError
+from oracle_support import ct_source, geometry, manager
 
 pytest.importorskip("SimpleITK")
-
-
-def _image_attributes() -> Attribute:
-    return geometry((10.0, 20.0, 30.0), (0.5, 1.5, 2.0))
-
-
-def _source(tmp_path: Path) -> Dataset:
-    rng = np.random.default_rng(0)
-    volume = (rng.random((1, 12, 10, 8)) * 100).astype(np.float32)
-    dataset = Dataset(tmp_path / "source", "mha")
-    dataset.write("CT", "CASE_000", volume, _image_attributes())
-    return dataset
 
 
 def _manager(source: Dataset, transforms: list[Transform]) -> DatasetManager:
@@ -53,7 +42,7 @@ def _manager(source: Dataset, transforms: list[Transform]) -> DatasetManager:
 
 
 def test_streamed_branch_writes_without_holding_the_volume(tmp_path: Path) -> None:
-    source = _source(tmp_path)
+    source = ct_source(tmp_path)
     manager = _manager(source, [Clip(0.0, 50.0), Save(str(tmp_path / "out"))])
 
     assert CaseMaterializer(manager).materialize() is Verdict.STREAM
@@ -64,7 +53,7 @@ def test_streamed_branch_writes_without_holding_the_volume(tmp_path: Path) -> No
 
 
 def test_streamed_branch_writes_the_same_bytes_as_the_classic_load(tmp_path: Path) -> None:
-    source = _source(tmp_path)
+    source = ct_source(tmp_path)
     classic = [Permute("2|1|0"), Clip(0.0, 50.0), Save(str(tmp_path / "classic"))]
     swept = [Permute("2|1|0"), Clip(0.0, 50.0), Save(str(tmp_path / "swept"))]
 
@@ -86,7 +75,7 @@ def test_whole_volume_branch_still_writes_and_says_so(tmp_path: Path) -> None:
 
     This is the case the driver exists for: ``_stream_ready`` alone would have returned False and
     written nothing at all, silently."""
-    source = _source(tmp_path)
+    source = ct_source(tmp_path)
     manager = _manager(source, [Clip(0.0, 50.0), Standardize(inverse=False), Save(str(tmp_path / "out"))])
 
     assert manager.can_stream_patch(0) is False
@@ -98,7 +87,7 @@ def test_whole_volume_branch_still_writes_and_says_so(tmp_path: Path) -> None:
 
 def test_unstreamable_destination_falls_back_and_writes(tmp_path: Path) -> None:
     # gipl cannot serve region writes: the sweep refuses, the classic load writes it anyway.
-    source = _source(tmp_path)
+    source = ct_source(tmp_path)
     manager = _manager(source, [Clip(0.0, 50.0), Save(f"{tmp_path / 'out'}:gipl")])
 
     assert CaseMaterializer(manager).materialize() is Verdict.WHOLE_VOLUME
@@ -110,7 +99,7 @@ def test_materialize_never_reads_the_volume_back(tmp_path: Path, monkeypatch: py
 
     Equality of values would pass even if the streamed path loaded everything; only forbidding the
     full read proves the case never landed in memory."""
-    source = _source(tmp_path)
+    source = ct_source(tmp_path)
     manager = _manager(source, [Clip(0.0, 50.0), Save(str(tmp_path / "out"))])
 
     def refuse(*args: object, **kwargs: object) -> None:
@@ -122,7 +111,7 @@ def test_materialize_never_reads_the_volume_back(tmp_path: Path, monkeypatch: py
 
 def test_second_run_skips_the_case(tmp_path: Path) -> None:
     """Per-case resume, for free: the Save boundary answers, so nothing is recomputed or rewritten."""
-    source = _source(tmp_path)
+    source = ct_source(tmp_path)
     transforms = [Clip(0.0, 50.0), Save(str(tmp_path / "out"))]
     assert CaseMaterializer(_manager(source, transforms)).materialize() is Verdict.STREAM
 
@@ -149,6 +138,7 @@ class _Measuring(Transform):
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         self.asked += 1
+        cache_attribute["box"] = np.zeros(6)  # which the case keeps, and its later folds start with
         cache_attribute["Measured"] = np.asarray(shape, dtype=np.float64)
         return [extent // 2 for extent in shape]
 
@@ -170,7 +160,7 @@ class _Reading(Transform):
 
 def test_a_case_is_measured_once_for_its_landing_and_its_pricing(tmp_path: Path) -> None:
     measuring = _Measuring()
-    manager = _manager(_source(tmp_path), [measuring, _Reading()])
+    manager = _manager(ct_source(tmp_path), [measuring, _Reading()])
     assert manager.spatial_shape == [6, 5, 4] and measuring.asked == 1
     # The pricing folds the same states again: answered from the landing fold, what the stage wrote replayed.
     assert CaseMaterializer(manager).peak_case_bytes() > 0 and measuring.asked == 1
@@ -197,7 +187,7 @@ class _Removing(Transform):
 
 def test_a_memoized_fold_removes_again_what_it_removed_and_asks_every_time_on_a_value_past_text(tmp_path: Path) -> None:
     removing = _Removing()
-    manager = _manager(_source(tmp_path), [removing])
+    manager = _manager(ct_source(tmp_path), [removing])
     asked = removing.asked
     for _ in range(2):
         state = Attribute({"Gone": "1", "Kept": "2"})
@@ -210,3 +200,58 @@ def test_a_memoized_fold_removes_again_what_it_removed_and_asks_every_time_on_a_
     with pytest.warns(Warning, match="memoize_shape"):
         assert manager._stage_out_shape(removing, [6, 5, 4], state) == [6, 5, 4]
     assert removing.asked == asked + 2 and "Gone" not in state
+
+
+def test_a_save_no_region_of_which_fits_the_budget_is_refused_as_the_plan_refuses_it(tmp_path: Path) -> None:
+    """The sizer's refusal is the sweep's failure: the caller forbidding the fallback says so, nothing written."""
+    manager = _manager(ct_source(tmp_path), [Clip(0.0, 50.0), Save(str(tmp_path / "out"))])
+
+    with pytest.raises(PatchError, match="the caller forbids the whole-volume fallback"):
+        CaseMaterializer(manager).materialize(fallback_budget_bytes=16, allow_fallback=False)
+    assert not Dataset(tmp_path / "out", "mha").is_dataset_exist("CT", "CASE_000")
+
+
+def test_a_sub_cap_sweep_is_noted_where_the_split_segment_runs_the_stage_that_shows_it() -> None:
+    """A Save's segment swept in blocks runs a pointwise stage; the slab-sensitive resample runs past it, in a
+    segment swept whole: the values cannot show the blocks."""
+    from types import SimpleNamespace
+
+    from konfai.data.patching.sweep import SweepSegment
+    from konfai.data.transform import Resample
+
+    class _Rotated(Resample):
+        def __init__(self) -> None:  # the plan only asks it whether its values show the slab height
+            pass
+
+        def slab_height_sensitive(self, name: str) -> bool:
+            return True
+
+    clip, rotated = Clip(min_value=0, max_value=1), _Rotated()
+    split = SweepSegment(None, "g", "c", [1, 8, 8, 8], [8, 8, 8], (), (clip,))  # type: ignore[arg-type]
+    whole = SweepSegment(None, "g", "c", [1, 8, 8, 8], [8, 8, 8], (), (rotated,))  # type: ignore[arg-type]
+    tiles = {id(split): [4, 8, 8], id(whole): [8, 8, 8]}
+    engine = object.__new__(CaseMaterializer)
+    engine.manager = SimpleNamespace(  # type: ignore[assignment]
+        name="c",
+        stored_attributes=Attribute(),
+        sweep_segments=lambda a=0, apply_augmentations=False: [split, whole],
+        sizer_for=lambda segment: SimpleNamespace(sweep_tile=lambda: tiles[id(segment)]),
+        chain_stages=lambda a=0: [clip, rotated],
+    )
+
+    assert engine.sub_cap_sweep() is False
+    tiles[id(whole)] = [4, 8, 8]
+    assert engine.sub_cap_sweep() is True
+
+
+def test_the_write_probe_past_an_existing_cache_folds_from_the_cache(tmp_path: Path) -> None:
+    """The run resumes from a Save whose entry exists: the Save after it lands at the cache's extent and header."""
+    source = ct_source(tmp_path)
+    cache = Dataset(tmp_path / "cache", "mha")
+    cache.write("CT", "CASE_000", np.zeros((1, 6, 5, 4), np.float32), geometry((1.0, 2.0, 3.0), (2.0, 2.0, 2.0)))
+    manager = _manager(source, [Save(str(tmp_path / "cache:mha")), Clip(0.0, 50.0), Save(str(tmp_path / "out"))])
+
+    [(_save, spatial, attributes)] = CaseMaterializer(manager).write_targets(0)
+
+    assert spatial == [6, 5, 4]
+    np.testing.assert_allclose(attributes.get_np_array("Spacing"), [2.0, 2.0, 2.0])

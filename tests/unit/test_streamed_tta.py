@@ -40,6 +40,7 @@ from konfai.data.transform import InferenceStack, LocalityKind, Sum
 from konfai.predictor import OutputDataset
 from konfai.predictor import output as output_module
 from konfai.utils.dataset import Attribute, Dataset
+from konfai.utils.errors import KonfAIError
 from oracle_support import geometry
 
 SHAPE = [6, 4, 3]
@@ -313,6 +314,49 @@ def test_a_case_in_one_block_its_final_stages_make_many_times_larger_is_put_back
     np.testing.assert_array_equal(by_blocks, whole)
 
 
+@pytest.mark.parametrize("after", [None, {"Sum": {"dim": 0}}])
+def test_a_concat_of_the_copies_needs_a_stage_that_takes_the_stack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: dict | None
+) -> None:
+    """Concat leaves [copies, C, ...], which no image holds: refused unless an after-reduction stage takes it."""
+    sitk = pytest.importorskip("SimpleITK")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "net.py").write_text(NET)
+    (tmp_path / "Dataset" / "CASE").mkdir(parents=True)
+    image = sitk.GetImageFromArray(np.random.RandomState(0).rand(4, 8, 8).astype(np.float32))
+    sitk.WriteImage(image, str(tmp_path / "Dataset" / "CASE" / "IMAGE.mha"))
+    group = {"transforms": None, "patch_transforms": None, "is_input": True}
+    output = {
+        "dataset_filename": "Dataset:mha",
+        "group": "PRED",
+        "same_as_group": "IMAGE:IMAGE",
+        "reduction": "Concat",
+        "after_reduction_transforms": after,
+    }
+    flips = {"Flip": {"f_prob": [0, 1, 1], "prob": 1}}
+    tree = {
+        "Predictor": {
+            "train_name": "CONCAT",
+            "Model": {"classpath": "net:Net"},
+            "Dataset": {
+                "dataset_filenames": ["./Dataset:a:mha"],
+                "groups_src": {"IMAGE": {"groups_dest": {"IMAGE": group}}},
+                "Patch": {"patch_size": [4, 8, 8], "overlap": 0},
+                "batch_size": 1,
+                "num_workers": 0,
+                "augmentations": {"DataAugmentation_0": {"data_augmentations": flips, "nb": 1}},
+            },
+            "outputs_dataset": {"Sums": {"OutputDataset": output}},
+        }
+    }
+    if after is None:
+        with pytest.raises(KonfAIError, match="Concat"):
+            api.predict([], tree, quiet=True, overwrite=True)
+    else:
+        written = api.predict([], tree, quiet=True, overwrite=True) / "Dataset" / "CASE" / "PRED.mha"
+        assert sitk.ReadImage(str(written)).GetDimension() == 3
+
+
 def test_a_batch_run_that_fails_past_a_written_slab_leaves_no_partial_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -461,7 +505,7 @@ def test_streamed_inference_stack_writes_the_stack_region_by_region(tmp_path, mo
             reduction=Concat(),
             after=[stack],
         )
-        stack_data, _ = Dataset(f"{tmp_path / where}/output.h5", "h5").read_data("InferenceStack", "CASE_000")
+        stack_data, _ = Dataset(f"{tmp_path / where}/output.h5", "h5").read_data("stack", "CASE_000")
         return streamed_out, torch.from_numpy(stack_data), whole_volume
 
     assert InferenceStack("", "stack").patch_locality(Attribute()).kind is LocalityKind.SLAB
@@ -556,7 +600,7 @@ def test_streamed_inference_stack_buffers_when_the_sink_refuses_regions(tmp_path
         after=[stack],
     )
     assert not whole_volume
-    stack_data, _ = Dataset(f"{tmp_path}/stack_only.h5", "h5").read_data("InferenceStack", "CASE_000")
+    stack_data, _ = Dataset(f"{tmp_path}/stack_only.h5", "h5").read_data("stack", "CASE_000")
     # The full stack: both copies, over the case's whole spatial extent.
     assert stack_data.shape == (2, *written.shape[1:])
 
@@ -614,9 +658,7 @@ def test_inference_stack_folds_copies_one_at_a_time_as_their_concatenation(
     got = folded.fold_copies("CASE", iter(copies), len(copies), Attribute())
 
     torch.testing.assert_close(got, expected)
-    read = [
-        Dataset(f"{tmp_path}/{name}.h5", "h5").read_data("InferenceStack", "CASE")[0] for name in ("whole", "folded")
-    ]
+    read = [Dataset(f"{tmp_path}/{name}.h5", "h5").read_data("stack", "CASE")[0] for name in ("whole", "folded")]
     np.testing.assert_array_equal(read[1], read[0])
 
 

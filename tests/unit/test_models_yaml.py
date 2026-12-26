@@ -302,7 +302,7 @@ def _monai_to_konfai(key: str) -> str:
 def _build_segresnet(dim: int, upsample_mode: str) -> Network:
     return build_model_from_yaml(
         yaml_path=str(SEGRESNET_YML),
-        parameters={"dim": dim, "upsample_mode": upsample_mode, "nb_class": SEGRESNET_NB_CLASS},
+        parameters={"dim": dim, "upsample_mode": upsample_mode, "nb_class": SEGRESNET_NB_CLASS, "dropout": 0.5},
     )
 
 
@@ -358,6 +358,7 @@ def test_weight_exact_vs_monai_segresnet(dim, upsample_mode, input_shape, param_
         out_channels=SEGRESNET_NB_CLASS,
         blocks_down=(1, 2, 2, 4),
         blocks_up=(1, 1, 1),
+        dropout_prob=0.5,
     )
     assert sum(p.numel() for p in reference.parameters()) == param_count, monai.__version__
 
@@ -373,14 +374,16 @@ def test_weight_exact_vs_monai_segresnet(dim, upsample_mode, input_shape, param_
     assert set(remapped) == set(target), "the MONAI -> KonfAI key map is not a bijection"
     net.load_state_dict(remapped)
 
-    reference.eval()
     inputs = seeded_input(*input_shape)
-    with torch.no_grad():
-        expected = reference(inputs)
-    logits = capture_output(net, inputs, "Head.Conv")
-
-    assert logits.shape == expected.shape
-    assert torch.allclose(logits, expected, atol=1e-5)
+    for training in (False, True):  # with the same seed, both drop the same channels
+        reference.train(training)
+        with torch.no_grad():
+            torch.manual_seed(0)
+            expected = reference(inputs)
+            torch.manual_seed(0)
+            logits = dict(net.train(training).named_forward(inputs))["Head.Conv"]
+        assert logits.shape == expected.shape
+        assert torch.allclose(logits, expected, atol=1e-5)
 
 
 # =========================================================================================== #

@@ -260,8 +260,9 @@ def read_text_tail(path: Path, max_lines: int) -> str:
         return ""
 
     chunk_size = 8192
-    remaining = max_lines
-    chunks: list[str] = []
+    # One line break more than the lines returned: the first line read starts anywhere in its line.
+    remaining = max_lines + 1
+    chunks: list[bytes] = []
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         position = handle.tell()
@@ -269,21 +270,10 @@ def read_text_tail(path: Path, max_lines: int) -> str:
             read_size = min(chunk_size, position)
             position -= read_size
             handle.seek(position)
-            chunk = handle.read(read_size).decode("utf-8", errors="replace")
+            chunk = handle.read(read_size)
             chunks.append(chunk)
-            remaining -= chunk.count("\n")
+            remaining -= chunk.count(b"\n")
 
-    text = "".join(reversed(chunks))
-    lines = text.splitlines()
+    # Decoded once: a chunk boundary falls inside a multi-byte character.
+    lines = b"".join(reversed(chunks)).decode("utf-8", errors="replace").splitlines()
     return "\n".join(lines[-max_lines:])
-
-
-def full_suffix(path: Path) -> str:
-    """Return all suffixes joined together, for example ``.nii.gz``."""
-    return "".join(path.suffixes)
-
-
-def basename_without_suffixes(path: Path) -> str:
-    """Return the basename of ``path`` without compound suffixes."""
-    suffix = full_suffix(path)
-    return path.name[: -len(suffix)] if suffix else path.name

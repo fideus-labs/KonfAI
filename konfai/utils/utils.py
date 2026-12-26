@@ -24,6 +24,8 @@ import itertools
 import os
 import pkgutil
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from math import ceil, prod, ulp
 from pathlib import Path
 from types import ModuleType
@@ -36,7 +38,7 @@ from konfai.utils.errors import ConfigError, DatasetManagerError
 
 
 def owned_destination(path: Path) -> Path:
-    """``path`` as a destination a compile or a bundle's update writes: nothing, or a regular file of its own under
+    """``path`` as a destination an export or a bundle's update writes: nothing, or a regular file of its own under
     the name asked. A directory, a link, a file shared with another path (a hard link), or one its folder names in
     another case (one file on a file system telling no case apart) would be written into or through: refused by
     name."""
@@ -68,6 +70,20 @@ def env_flag(name: str, default: bool) -> bool:
     return value.lower() not in ("0", "false")
 
 
+@contextmanager
+def environment_variable(name: str, value: str) -> Iterator[None]:
+    """The environment variable ``name`` set to ``value`` for the block, then as it was, set or not."""
+    previous = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+
+
 _OCCURRENCE = re.compile(r"#\d+$")
 
 
@@ -86,24 +102,18 @@ def get_module(classpath: str, default_classpath: str) -> tuple[ModuleType, str]
     else:
         *submodules, name = classpath.split(".")
         module_name = ".".join([default_classpath, *submodules])
-    previous_mode = os.environ.get("KONFAI_CONFIG_MODE")
-    os.environ["KONFAI_CONFIG_MODE"] = "Import"
-    try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError as error:
-        # Only the classpath's own module or a package above it: a dependency it imports keeps its own error.
-        if error.name is None or not f"{module_name}.".startswith(f"{error.name}."):
-            raise
-        missing = "which does not exist" if error.name == module_name else f"and there is no package '{error.name}'"
-        raise ConfigError(
-            f"Classpath '{classpath}' names module '{module_name}', {missing}{_closest_submodules(error.name)}.",
-            f"A bare name resolves in '{default_classpath}'; 'module:Class' imports any module on the path.",
-        ) from error
-    finally:
-        if previous_mode is None:
-            os.environ.pop("KONFAI_CONFIG_MODE", None)
-        else:
-            os.environ["KONFAI_CONFIG_MODE"] = previous_mode
+    with environment_variable("KONFAI_CONFIG_MODE", "Import"):
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as error:
+            # Only the classpath's own module or a package above it: a dependency it imports keeps its own error.
+            if error.name is None or not f"{module_name}.".startswith(f"{error.name}."):
+                raise
+            missing = "which does not exist" if error.name == module_name else f"and there is no package '{error.name}'"
+            raise ConfigError(
+                f"Classpath '{classpath}' names module '{module_name}', {missing}{_closest_submodules(error.name)}.",
+                f"A bare name resolves in '{default_classpath}'; 'module:Class' imports any module on the path.",
+            ) from error
     return module, name
 
 
@@ -160,8 +170,8 @@ DEFAULT_OVERLAP_FRACTION = 0.2
 OverlapSpec = int | float | str | list[int | float | str] | None
 
 #: Where the windows of an axis sit (``Patch.placement``): ``pad`` on the stride, the last one cut at the volume's end
-#: and padded; ``end`` on the step truncated to a whole voxel, the last one moved back to end on the last voxel;
-#: ``spread`` the fewest windows the unrounded step covers the axis with, evenly from the first voxel to the last.
+#: and padded; ``end`` on the step truncated to a whole pixel, the last one moved back to end on the last pixel;
+#: ``spread`` the fewest windows the unrounded step covers the axis with, evenly from the first pixel to the last.
 Placement = Literal["pad", "end", "spread"]
 
 
@@ -172,7 +182,8 @@ def concretize_patch_size(
 ) -> list[int]:
     """Resolve the per-axis patch convention onto a concrete shape: ``0`` = free axis -> full extent.
 
-    ``[0,0,0]`` (or ``None``) is the whole volume; ``[1,0,0]`` is a full 2D slice; a positive entry
+    ``[0,0,0]`` (or ``None``) is the whole volume, ``[]`` the whole case whatever its axes; ``[1,0,0]`` is a full 2D
+    slice; a positive entry
     passes through, clamped to the extent. ``multiple`` (the model's ``downsampling_factor``) rounds a
     free axis UP to a valid input size (122 -> 128 for a factor 16); the rounded size may exceed the
     extent, where ``pad_to_patch`` fills it and the accumulator crops it back. A factor shorter than the
@@ -180,6 +191,8 @@ def concretize_patch_size(
     """
     if patch_size is None:
         return list(shape)
+    if not patch_size:
+        patch_size = [0] * len(shape)
     if len(shape) != len(patch_size):
         raise DatasetManagerError(
             f"Dimension mismatch: 'patch_size' has {len(patch_size)} dimensions, but 'shape' has {len(shape)}.",
@@ -224,10 +237,10 @@ def size_free_axes(
 def resolve_overlap(
     overlap: OverlapSpec, patch_size: list[int], shape: list[int] | tuple[int, ...], step: bool = False
 ) -> list[Any]:
-    """Resolve an overlap spec into per-axis voxels for a CONCRETE ``patch_size``.
+    """Resolve an overlap spec into per-axis pixels for a CONCRETE ``patch_size``.
 
     Accepted forms: ``None`` -> ``DEFAULT_OVERLAP_FRACTION`` of the patch per axis; an ``int`` ->
-    absolute voxels on every axis; a ``float`` in [0,1[ or a ``"20%"`` string -> that fraction of the
+    absolute pixels on every axis; a ``float`` in [0,1[ or a ``"20%"`` string -> that fraction of the
     patch; a per-axis list mixing those forms. An axis that is not tiled resolves to 0. ``step`` returns
     the unrounded step between windows instead, a fraction's ``patch * (1 - fraction)``, which the ``end`` and
     ``spread`` placements walk.
@@ -325,7 +338,7 @@ def _spread(extent: int, length: int, stride: float) -> list[int]:
     """The ``spread`` window starts on one axis, its step ``stride``: the fewest windows that step covers ``extent``
     with, ``ceil((extent - length) / stride) + 1``, spread evenly from 0 to ``extent - length``, each start rounded as
     numpy rounds (half to even). One window when the axis is no longer than it; a start that rounds onto its
-    predecessor's (a step under a voxel) is placed once."""
+    predecessor's (a step under a pixel) is placed once."""
     if extent <= length:
         return [0]
     # A fractional stride carries float error (10 * (1 - 0.8) is 1.9999999999999996): a quotient a few ulps off
@@ -355,19 +368,11 @@ def get_patch_slices_from_shape(
     # ``patch_size`` to a concrete size. Derived from the template when the caller does not know.
     if declared_free_axis is None:
         declared_free_axis = any(p == 0 for p in template) and not all(p == 0 for p in template)
-    has_free_axis = declared_free_axis
     patch_size = concretize_patch_size(template, shape, multiple)
-    if len(shape) != len(patch_size):
-        raise DatasetManagerError(
-            f"Dimension mismatch: 'patch_size' has {len(patch_size)} dimensions, but 'shape' has {len(shape)}.",
-            f"patch_size: {patch_size}",
-            f"shape: {shape}",
-            "Both must have the same number of dimensions (e.g., 3D patch for 3D volume).",
-        )
     slices: list[list[slice]] = []
     overlap: np.ndarray | list[int]
     if overlap_tmp is None:
-        if has_free_axis or placement != "pad":
+        if declared_free_axis or placement != "pad":
             # DEFAULT_OVERLAP_FRACTION of the patch on tiled axes, 0 on untiled ones.
             overlap = np.array(resolve_overlap(None, patch_size, shape), dtype=np.int_)
         else:
@@ -379,7 +384,7 @@ def get_patch_slices_from_shape(
                     tmp[i] = np.mod(patch_size[i] - np.mod(shape[i], patch_size[i]), patch_size[i]) // (size[i] - 1)
             overlap = tmp
     else:
-        # Voxels, a fraction, a "20%" string, or a per-axis list mixing forms.
+        # Pixels, a fraction, a "20%" string, or a per-axis list mixing forms.
         overlap = resolve_overlap(overlap_tmp, patch_size, shape)
 
     for dim in range(len(shape)):
@@ -609,10 +614,12 @@ def split_path_spec(
 
     Accepted spellings: ``./Dataset``, ``./Dataset:mha``, ``./Dataset:a:mha``,
     ``C:\\Data\\Dataset:a:mha``, ``s3://bucket/cohort:omezarr@2``. A URI's scheme comes off before the
-    split and goes back on after it, and a Windows drive letter is recognised, so neither is read as a
-    flag or as a format.
+    split and goes back on after it, and so does a Windows drive, so neither is read as a flag or as a
+    format.
     """
     root, spec = uri.split_scheme(value)
+    if not root and is_windows_absolute_path(spec):
+        root, spec = spec[:2], spec[2:]
     path, flag, file_format = _split_spec(spec, default_format, allowed_flags, supported_formats)
     return root + path, flag, file_format
 
@@ -623,7 +630,7 @@ def _split_spec(
     allowed_flags: set[str] | frozenset[str] | None,
     supported_formats: list[str] | None,
 ) -> tuple[str, str | None, str]:
-    """The spec grammar itself, on a path that carries no scheme: parsed from the right."""
+    """The spec grammar itself, on a path that carries no scheme nor drive: parsed from the right."""
     formats = SUPPORTED_FORMATS if supported_formats is None else supported_formats
     parts = value.rsplit(":", 2)
 
@@ -631,17 +638,39 @@ def _split_spec(
         return value, None, default_format
 
     if len(parts) == 2:
-        path, maybe_format = parts
-        if maybe_format in formats:
-            return path, None, maybe_format
-        if is_windows_absolute_path(value):
-            return value, None, default_format
-        return path, None, maybe_format
+        return parts[0], None, parts[1]
 
     path, middle, file_format = parts
-    if file_format in formats:
+    if split_format_level(file_format)[0] in formats:
         if allowed_flags is not None and middle in allowed_flags:
             return path, middle, file_format
         return f"{path}:{middle}", None, file_format
 
     return path, middle, file_format
+
+
+def get_statistic(values: list[float], direction: str | None = None) -> dict[str, float]:
+    """Max, min, std, quartiles, mean and count of the non-NaN ``values``: all NaN when there is none. With the
+    metric's ``direction`` (``max``: higher is better), ``worst30`` too: the mean of its worst 30 % of values
+    (at least one), the robustness Learn2Reg reports as DSC30 and TRE30: a method that fails some cases shows
+    there and not in the mean."""
+    array = np.asarray(values, dtype=float)
+    count = int(np.count_nonzero(~np.isnan(array)))
+    keys = ("max", "min", "std", "25pc", "50pc", "75pc", "mean", *(("worst30",) if direction else ()))
+    if count == 0:
+        return dict.fromkeys(keys, np.nan) | {"count": 0.0}
+    statistics = {
+        "max": float(np.nanmax(array)),
+        "min": float(np.nanmin(array)),
+        "std": float(np.nanstd(array)),
+        "25pc": float(np.nanpercentile(array, 25)),
+        "50pc": float(np.nanpercentile(array, 50)),
+        "75pc": float(np.nanpercentile(array, 75)),
+        "mean": float(np.nanmean(array)),
+        "count": float(count),
+    }
+    if direction:
+        ordered = np.sort(array[~np.isnan(array)])
+        worst = ordered[: ceil(0.3 * count)] if direction == "max" else ordered[-ceil(0.3 * count) :]
+        statistics["worst30"] = float(worst.mean())
+    return statistics

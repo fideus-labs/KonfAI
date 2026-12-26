@@ -28,6 +28,7 @@ pytest.importorskip("konfai_scout")
 
 from konfai_apps.app import KonfAIApp
 from konfai_apps.errors import AppRepositoryError
+from konfai_apps.interactive import journal_run
 from konfai_scout.synthetic import segmentation_case
 
 
@@ -105,22 +106,51 @@ def test_what_scout_cannot_inspect_is_refused_before_it_reads(tmp_path: Path) ->
     assert not (tmp_path / "out").exists()
 
 
-def test_a_pipeline_inspects_what_it_predicted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``pipeline(inspect=...)``: the inputs, the app's output of each case and, for a segmentation, ``gt``."""
+def test_a_pipeline_evaluates_and_inspects_what_this_run_predicted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``pipeline``: ``gt`` scores, and ``inspect`` reads, the app's output of each case as this run wrote it; what an
+    earlier run left in the same output is not this run's."""
+    files = segmentation_case(tmp_path / "case")[0].inputs
+    app, out = _app(tmp_path / "Toy", "segmentation"), tmp_path / "out"
+    evaluated: list = []
+
+    def infer(folder: str):  # the app's prediction of the case, where konfai-apps collects it, and its journal
+        def run(inputs, output, **_):
+            (output / folder / "P000").mkdir(parents=True)
+            shutil.copy(files["prediction"], output / folder / "P000" / "Segmentation.mha")
+            journal_run(output, {}, inputs, [], roots=[output / folder])
+
+        return run
+
+    monkeypatch.setattr(app, "evaluate", lambda inputs, *args, **kwargs: evaluated.append(inputs))
+    monkeypatch.setattr(app, "infer", infer("Earlier"))
+    app.pipeline([[files["image"]]], [[files["truth"]]], out, uncertainty=False)
+    monkeypatch.setattr(app, "infer", infer("Toy"))
+    app.pipeline([[files["image"]]], [[files["truth"]]], out, uncertainty=False, inspect="mock")
+
+    earlier, predicted = (out / "Predictions" / folder / "P000" / "Segmentation.mha" for folder in ("Earlier", "Toy"))
+    assert evaluated == [[[earlier]], [[predicted]]]
+    report = json.loads((out / "Inspections" / "P000" / "report.json").read_text())
+    assert set(report["case"]["inputs"]) == {"image", "prediction", "truth"}
+    assert report["case"]["inputs"]["prediction"]["path"] == str(predicted)
+
+
+def test_a_pipeline_refuses_an_output_that_holds_two_stacks_of_one_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The uncertainty reads one stack a case: the stack an earlier run left beside this run's is not taken for a
+    second case."""
     files = segmentation_case(tmp_path / "case")[0].inputs
     app, out = _app(tmp_path / "Toy", "segmentation"), tmp_path / "out"
 
-    def infer(inputs, output, **_):  # the app's prediction of the case, where konfai-apps collects it
-        (output / "Toy" / "P000").mkdir(parents=True)
-        shutil.copy(files["prediction"], output / "Toy" / "P000" / "Segmentation.mha")
+    def infer(inputs, output, **_):
+        for folder in ("Earlier", "Toy"):
+            (output / folder / "P000").mkdir(parents=True)
+            shutil.copy(files["prediction"], output / folder / "P000" / "InferenceStack.mha")
+        journal_run(output, {}, inputs, [], roots=[output / "Toy"])
 
     monkeypatch.setattr(app, "infer", infer)
-    monkeypatch.setattr(app, "evaluate", lambda *args, **kwargs: None)
-
-    app.pipeline([[files["image"]]], [[files["truth"]]], out, uncertainty=False, inspect="mock")
-
-    report = json.loads((out / "Inspections" / "P000" / "report.json").read_text())
-    assert set(report["case"]["inputs"]) == {"image", "prediction", "truth"}
-    assert report["case"]["inputs"]["prediction"]["path"] == str(
-        out / "Predictions" / "Toy" / "P000" / "Segmentation.mha"
-    )
+    monkeypatch.setattr(app, "uncertainty", lambda *args, **kwargs: pytest.fail("the uncertainty ran"))
+    with pytest.raises(AppRepositoryError, match="Case 'P000' has 2 inference stacks"):
+        app.pipeline([[files["image"]]], None, out)

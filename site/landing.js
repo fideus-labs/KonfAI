@@ -236,6 +236,28 @@ if (ooc && ooc.getContext) (function () { // its own scope: its names are short,
   else new IntersectionObserver(function (e) { cancelAnimationFrame(raf); if (e[0].isIntersecting) raf = requestAnimationFrame(frame); }).observe(ooc);
 })();
 
+// ---- IMPACT: its parts under tabs, one shown at a time; find in page and a link to a part open its tab ----
+var parts = [...document.querySelectorAll(".pick [role=tab]")];
+var part = function (tab) {
+  parts.forEach(function (other) {
+    var panel = document.getElementById(other.id.slice(2));
+    other.setAttribute("aria-selected", other === tab); other.tabIndex = other === tab ? 0 : -1;
+    if (other === tab) panel.removeAttribute("hidden"); else panel.setAttribute("hidden", "until-found");
+  });
+  tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+};
+parts.forEach(function (tab, i) {
+  tab.addEventListener("click", function () { part(tab); });
+  tab.addEventListener("keydown", function (e) {
+    var to = { ArrowRight: i + 1, ArrowLeft: i - 1 + parts.length, Home: 0, End: parts.length - 1 }[e.key];
+    if (to === undefined || e.altKey || e.ctrlKey || e.metaKey) return; // Alt and an arrow is the browser's Back
+    e.preventDefault(); to = parts[to % parts.length]; part(to); to.focus();
+  });
+  var panel = document.getElementById(tab.id.slice(2));
+  panel.addEventListener("beforematch", function () { part(tab); });
+  if (location.hash === "#" + panel.id) { part(tab); panel.scrollIntoView(); } // Firefox opens the part a link names before this script runs
+});
+
 // ---- IMPACT: a slider laid over its picture sets the layer read, or where the MR sits; each is shown at work once, then left to the visitor ----
 function ease(f) { f = Math.max(0, Math.min(1, f)); return f * f * (3 - 2 * f); }
 function play(range, path, ms) { // walks a slider along a path while it is in view; the first touch ends the walk
@@ -439,6 +461,7 @@ if (reel) (function () { // its own scope, like the canvas above
       large.src = shown.currentSrc; large.alt = shown.alt; zoom.showModal();
     });
   });
+  reel.scrollLeft = slides[1].offsetLeft - (reel.clientWidth - slides[1].offsetWidth) / 2; // it opens with a neighbour on each side
   zoom.addEventListener("click", function () { zoom.close(); }); // anywhere: the picture, its ground, the cross
 })();
 

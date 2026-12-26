@@ -23,6 +23,7 @@ paths run on in-memory batches.
 import json
 import warnings
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,7 +47,7 @@ from konfai.metric.measure import (
 from konfai.metric.schedulers import Constant
 from konfai.network.network import CriterionsAttr, Measure, ModuleArgsDict
 from konfai.utils.clock import SweepClock
-from konfai.utils.dataset import Attribute
+from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import EvaluatorError, KonfAIWarning
 
 
@@ -118,6 +119,27 @@ def test_update_scores_every_spec_from_the_shared_tensors(registration_metrics):
     assert statistics.measures["case"] == result
     # A metric never writes into the tensors it is handed: sharing one upload is safe.
     assert torch.equal(batch["FIXED"].tensor, fixed) and torch.equal(batch["MASK"].tensor, mask)
+
+
+def test_a_streamed_error_map_writes_each_ome_zarr_chunk_once(tmp_path, monkeypatch, chunk_writes):
+    metric = MAESaveMap(dataset=f"{tmp_path}/maps:omezarr", group="MAP")
+    patches = [tuple(slice(k, k + 4) for k in corner) for corner in product((0, 4), repeat=3)]
+    manager = SimpleNamespace(
+        name="case",
+        shapes=[[8, 8, 8]],
+        cache_attributes=[Attribute()],
+        patch=SimpleNamespace(get_patch_slices=lambda _: patches),
+    )
+    monkeypatch.setattr(Evaluator, "_manager", lambda *_: manager)
+    evaluator = _evaluator({"A": {"B": {metric: None}}}, streamed=True)
+    error = torch.rand(1, 8, 8, 8)
+
+    for p, region in enumerate(patches):
+        evaluator._write_map_patch(("A", "B", 0), metric, _batch("case", p, A=error)["A"], "A", error[(..., *region)])
+    evaluator._map_sinks["A", "B", 0].close()
+
+    np.testing.assert_array_equal(Dataset(tmp_path / "maps", "omezarr").read_data("MAP", "case")[0], error)
+    assert set(chunk_writes.values()) == {1} and len(chunk_writes) == 8
 
 
 class TestClockReport:

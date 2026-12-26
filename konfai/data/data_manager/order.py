@@ -105,6 +105,10 @@ class PatchReadOrder:
         self._order.share_memory_()
         self._epoch.share_memory_()
 
+    def shared(self) -> bool:
+        """Whether workers read the cases, rather than the one process."""
+        return self._order.is_shared()
+
     def batches_vary(self) -> None:
         """The batches will not keep one size (a measured batch grows): a worker cannot tell which
         positions it is handed, so it declares none and its store evicts by recency. A single process

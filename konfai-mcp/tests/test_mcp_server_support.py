@@ -17,6 +17,7 @@
 import asyncio
 import sys
 from collections.abc import Callable
+from importlib.metadata import entry_points
 from pathlib import Path
 from types import ModuleType
 
@@ -27,10 +28,13 @@ if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
 import konfai_mcp.server_support as server_support  # noqa: E402
+from konfai_mcp.config_io import _lint_config_data  # noqa: E402
+from konfai_mcp.file_io import read_text_tail  # noqa: E402
+from konfai_mcp.workspace import WorkspaceLayout  # noqa: E402
 
 
 def test_workspace_layout_resolves_paths_inside_session_workspace(tmp_path: Path) -> None:
-    layout = server_support.WorkspaceLayout(tmp_path)
+    layout = WorkspaceLayout(tmp_path)
     workspace = layout.ensure_session_workspace()
 
     assert workspace == tmp_path / "sessions" / "default"
@@ -43,7 +47,7 @@ def test_workspace_layout_resolves_paths_inside_session_workspace(tmp_path: Path
 
 
 def test_workspace_layout_ignores_top_level_dataset_dirs(tmp_path: Path) -> None:
-    layout = server_support.WorkspaceLayout(tmp_path)
+    layout = WorkspaceLayout(tmp_path)
     dataset_dir = tmp_path / "Dataset"
     case_dir = dataset_dir / "CASE_001"
     case_dir.mkdir(parents=True)
@@ -59,7 +63,7 @@ def test_workspace_layout_uses_session_from_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("KONFAI_MCP_SESSION", "challenge round 1")
-    layout = server_support.WorkspaceLayout(tmp_path)
+    layout = WorkspaceLayout(tmp_path)
 
     assert layout.current_session == "challenge_round_1"
     assert layout.session_dir() == tmp_path / "sessions" / "challenge_round_1"
@@ -94,12 +98,11 @@ def test_copy_template_subset_pulls_in_referenced_yaml_model(tmp_path: Path) -> 
         tmp_path,
         template,
         overwrite=True,
-        include_python=False,
         workflows=["train"],
     )
 
     # The declarative ``UNet.yml`` model is referenced by Config.yml and must come along,
-    # even without include_python / include_support_files.
+    # even without include_support_files.
     assert "Config.yml" in copied
     assert "UNet.yml" in copied
     assert (tmp_path / "UNet.yml").exists()
@@ -115,7 +118,6 @@ def test_copy_template_subset_keeps_python_models_opt_in(tmp_path: Path) -> None
         tmp_path,
         template,
         overwrite=True,
-        include_python=False,
         workflows=["train"],
     )
 
@@ -127,12 +129,9 @@ def test_copy_template_subset_keeps_python_models_opt_in(tmp_path: Path) -> None
     assert "Model.py" in skipped_python
 
 
-def test_mcp_package_metadata_exposes_entrypoint() -> None:
-    pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    content = pyproject_path.read_text(encoding="utf-8")
-
-    assert 'name = "konfai-mcp"' in content
-    assert 'konfai-mcp = "konfai_mcp:main"' in content
+def test_the_konfai_mcp_command_runs_the_package_main() -> None:
+    commands = entry_points(group="console_scripts", name="konfai-mcp")
+    assert {command.value for command in commands} == {"konfai_mcp:main"}
 
 
 def test_prediction_default_outputs_criterions_lint() -> None:
@@ -144,7 +143,7 @@ def test_prediction_default_outputs_criterions_lint() -> None:
             "Dataset": {"groups_src": {"CT": {"groups_dest": {"CT": {}}}}},
         }
     }
-    assert [w["code"] for w in server_support._lint_config_data(trap)] == ["prediction_default_outputs_criterions"]
+    assert [w["code"] for w in _lint_config_data(trap)] == ["prediction_default_outputs_criterions"]
 
     # Silent when the trap cannot occur: explicit outputs_criterions, a .yml model builder (defaults to
     # None), a loaded 'Labels' group, or a non-prediction root.
@@ -161,8 +160,34 @@ def test_prediction_default_outputs_criterions_lint() -> None:
         {"Trainer": {"Model": {"classpath": "Model:MyNet", "MyNet": {}}, "Dataset": dataset}},
     ):
         assert "prediction_default_outputs_criterions" not in {
-            w["code"] for w in server_support._lint_config_data(safe)
+            w["code"] for w in _lint_config_data(safe)
         }
+
+
+def test_a_local_signature_keeps_every_kind_of_parameter(tmp_path: Path) -> None:
+    source = tmp_path / "Model.py"
+    source.write_text(
+        "class Net:\n    def __init__(self, in_channels, /, *shape, dim=3, **options):\n        pass\n",
+        encoding="utf-8",
+    )
+
+    summary = server_support.summarize_local_python_object(source, "Net")
+
+    assert summary["signature"] == "Net(in_channels, /, *shape, dim=3, **options)"
+    assert summary["defaults"] == {"dim": 3}
+
+
+def test_a_log_tail_keeps_a_character_that_two_read_blocks_share(tmp_path: Path) -> None:
+    bar = "\u2588" * 4000
+    (tmp_path / "job.log").write_text(bar, encoding="utf-8")
+
+    assert read_text_tail(tmp_path / "job.log", max_lines=1) == bar
+
+
+def test_a_log_tail_returns_whole_lines(tmp_path: Path) -> None:
+    (tmp_path / "job.log").write_text("first\n" + "x" * 10000 + "\n", encoding="utf-8")
+
+    assert read_text_tail(tmp_path / "job.log", max_lines=1) == "x" * 10000
 
 
 def test_summarize_signature_resolves_config_reference_form() -> None:
@@ -207,6 +232,23 @@ def test_inspect_signature_summarizes_a_catalog_yaml_model() -> None:
 
     with pytest.raises(ValueError, match="Available catalog models"):
         server_support.summarize_classpath_signature("default|DoesNotExist.yml")
+
+
+def test_the_outputs_of_a_yaml_model_go_through_the_networks_it_declares(tmp_path: Path) -> None:
+    path = tmp_path / "Gan.yml"
+    path.write_text(
+        """
+networks:
+  Discriminator:
+    modules: [{name: Conv, type: Conv}, {name: Head, modules: [{name: Conv, type: Conv}]}]
+modules:
+  - {name: Discriminator_B, network: Discriminator, in_branch: [1], out_branch: [-1]}
+""",
+        encoding="utf-8",
+    )
+    assert server_support.summarize_yaml_model_signature("Gan.yml", path)["terminal_leaves"] == [
+        "Discriminator_B:Head:Conv"
+    ]
 
 
 @pytest.mark.usefixtures("workspace_root")

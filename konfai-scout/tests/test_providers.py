@@ -36,10 +36,12 @@ class Response:
         return self.data
 
 
-class FakeAnthropic:
+class FakeClient:
+    """Either SDK's client as its provider calls it: ``messages.create``, ``chat.completions.create``."""
+
     def __init__(self, responses, error=None):
         self.responses, self.error, self.requests = list(responses), error, []
-        self.messages = self
+        self.messages = self.chat = self.completions = self
 
     def create(self, **request):
         self.requests.append(copy.deepcopy(request))
@@ -85,7 +87,7 @@ def test_anthropic_request_shape_and_parsing():
         "content": [{"type": "text", "text": "done"}],
         "usage": {"input_tokens": 10, "output_tokens": 2},
     }
-    client = FakeAnthropic([first, second])
+    client = FakeClient([first, second])
     provider = AnthropicProvider("claude-opus-5-5", effort="high", client=client)
     provider.start("system text", TOOLS)
     turn = provider.user("card", [ImageContent(PNG, "[v001]")])
@@ -117,29 +119,16 @@ def test_anthropic_refusal_and_errors():
         "usage": {},
         "stop_details": {"category": "cyber", "explanation": "x"},
     }
-    provider = AnthropicProvider("m", client=FakeAnthropic([refusal]))
+    provider = AnthropicProvider("m", client=FakeClient([refusal]))
     provider.start("s", TOOLS)
     turn = provider.user("hi")
     assert turn.stop == "refusal" and "cyber" in turn.text
     for status, retryable in ((429, True), (500, True), (400, False)):
-        provider = AnthropicProvider("m", client=FakeAnthropic([], error=anthropic_error(status)))
+        provider = AnthropicProvider("m", client=FakeClient([], error=anthropic_error(status)))
         provider.start("s", TOOLS)
         with pytest.raises(ProviderError) as error:
             provider.user("hi")
         assert error.value.retryable is retryable
-
-
-class FakeOpenAI:
-    def __init__(self, responses, error=None):
-        self.responses, self.error, self.requests = list(responses), error, []
-        self.chat = self
-        self.completions = self
-
-    def create(self, **request):
-        self.requests.append(copy.deepcopy(request))
-        if self.error:
-            raise self.error
-        return Response(self.responses.pop(0))
 
 
 def test_openai_request_shape_and_parsing():
@@ -166,7 +155,7 @@ def test_openai_request_shape_and_parsing():
         "choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "done"}}],
         "usage": {"prompt_tokens": 10, "completion_tokens": 1},
     }
-    client = FakeOpenAI([first, second])
+    client = FakeClient([first, second])
     provider = OpenAIProvider("gpt-5", client=client)
     provider.start("system text", TOOLS)
     turn = provider.user("card", [ImageContent(PNG, "[v001]")])
@@ -177,7 +166,7 @@ def test_openai_request_shape_and_parsing():
     assert request["tools"][0]["function"]["name"] == "note"
     assert request["messages"][1]["content"][-1]["image_url"]["url"].startswith("data:image/png;base64,")
     assert "temperature" not in request  # the official API keeps its own sampling; a local server answers greedily
-    local = FakeOpenAI([second])
+    local = FakeClient([second])
     OpenAIProvider("m", base_url="http://localhost:8000/v1", client=local).user("card", [])
     assert local.requests[0]["temperature"] == 0
     turn = provider.tool_results([ToolResult("t1", "ok", [ImageContent(PNG, "[v002]")])])
@@ -197,7 +186,7 @@ def test_openai_errors_and_locality():
 
     response = http_response(openai, 429)
     provider = OpenAIProvider(
-        "m", client=FakeOpenAI([], error=openai.RateLimitError("rl", response=response, body=None))
+        "m", client=FakeClient([], error=openai.RateLimitError("rl", response=response, body=None))
     )
     provider.start("s", TOOLS)
     with pytest.raises(ProviderError) as error:
@@ -298,8 +287,8 @@ def test_a_retried_turn_is_sent_once():
     anthropic_ok = {"stop_reason": "end_turn", "content": [], "usage": {}}
     openai_ok = {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "x"}}], "usage": {}}
     for make, fake in (
-        (AnthropicProvider, FakeAnthropic([anthropic_ok], error=anthropic_error(429))),
-        (OpenAIProvider, FakeOpenAI([openai_ok], error=rate_limited)),
+        (AnthropicProvider, FakeClient([anthropic_ok], error=anthropic_error(429))),
+        (OpenAIProvider, FakeClient([openai_ok], error=rate_limited)),
     ):
         provider = make("m", client=fake)
         provider.start("s", TOOLS)

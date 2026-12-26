@@ -171,8 +171,8 @@ def _launch(
 
 def _check_gpu_ids(gpu: Sequence[int] | None) -> None:
     """The ids ``CUDA_VISIBLE_DEVICES`` lists, as the CLI's ``--gpu`` takes. The launcher writes the chosen
-    ids into it, so any other id unmasks a GPU the caller hid, or runs on CPU. Unset, nothing is checked:
-    counting the devices initializes CUDA, which fixes the visible set before the launcher narrows it."""
+    ids into it, so any other id unmasks a GPU the caller hid, or runs on CPU. Unset, nothing is checked here:
+    after a run on a GPU torch counts that run's devices only, where a spawned rank has them all."""
     if not gpu or "CUDA_VISIBLE_DEVICES" not in os.environ:
         return
     from konfai import cuda_visible_devices
@@ -292,7 +292,7 @@ def list_components(kind: str) -> "list[Component]":
     """Enumerate the shipped components of one kind, spelled as a YAML config references them.
 
     ``kind`` is ``transform``, ``augmentation``, ``criterion``, ``reduction``, ``scheduler``, ``model`` or
-    ``block`` (plural spellings accepted). Records carry ``name``, ``config_reference``, ``module`` and ``doc``.
+    ``block``. Records carry ``name``, ``config_reference``, ``module`` and ``doc``.
     """
     from konfai.utils.catalog import list_components as _list_components
 
@@ -534,7 +534,7 @@ def _config_copy(config: "Mapping[str, object] | Path | str") -> "dict[str, obje
     if isinstance(config, Mapping):
         # Through _yaml_safe: an np.float64 or Path value fails as a named refusal, not a ruamel error.
         tree = _yaml_safe(dict(config), "config")
-        _anchor_model_paths(tree, Path.cwd())
+        _anchor_model_paths(tree, lambda _: Path.cwd())
         return tree  # type: ignore[return-value]
     from konfai.utils.runtime.environment import register_scratch_config
 
@@ -954,7 +954,7 @@ class PredictionSession:
     config in a workspace of its own, which it may only do holding the lock.
 
     ``incremental`` writes a case's output, where the store holds it, as the boxes where it moved: one prompt after
-    another, the revision is the few voxels the object took or left, and :meth:`RevisedStore.since
+    another, the revision is the few pixels the object took or left, and :meth:`RevisedStore.since
     <konfai.utils.dataset.memory_file.RevisedStore.since>` names them. Where the chain back to the case's grid has a
     window (``Crop`` with ``fill``) and only stages reading their input alone past it, only the tiles of the output
     that read the window are computed, this run's and its base's: outside them, the output is the base's. Any other

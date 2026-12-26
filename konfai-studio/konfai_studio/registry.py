@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One agent per task (konfai-mcp session). ``_Registry`` holds a single ``dict[str, SessionState]``;
-the on-disk ``sessions.json`` schema is unchanged so previously persisted sessions still load."""
+"""One agent per task (konfai-mcp session). ``_Registry`` holds one ``SessionState`` per task, and
+``sessions.json`` one object per task."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from .agent import make_agent
+from .agent import _brain_name, make_agent
 from .paths import _delete_workspace, _sane_session, _sessions_file, _sessions_root, _studio_session_dir
 
 
@@ -45,6 +45,10 @@ class SessionState:
     moves_state: str = ""
 
 
+# What sessions.json keeps of a task, beside its name.
+_SAVED = ("title", "named", "sdk_id", "dataset", "device")
+
+
 class _Registry:
     """One agent per task (konfai-mcp session). Agents are created lazily and run concurrently;
     a per-session lock serialises turns within a task, never across tasks."""
@@ -53,10 +57,9 @@ class _Registry:
         self._sessions: dict[str, SessionState] = {}
         self._order: list[str] = []  # creation order; names() returns it newest-first
         self._create = asyncio.Lock()
-        self._brain = os.environ.get("KONFAI_STUDIO_LLM", "claude-code").lower()
+        self._brain = _brain_name(None)
         self._model = os.environ.get("KONFAI_STUDIO_MODEL", "")
         self._effort = ""  # how hard the model works on a turn; "" leaves it to the model
-        self._device = "auto"  # default compute device for a fresh experiment
 
     def adopt_workspaces(self) -> None:
         """Take in any konfai-mcp workspace directory not already tracked.
@@ -74,9 +77,11 @@ class _Registry:
     def names(self) -> list[str]:
         """Experiments newest-first (creation order reversed); any untracked ids trail, sorted."""
         self.adopt_workspaces()
-        ordered = [n for n in reversed(self._order) if n in self._sessions]
-        rest = sorted(n for n in self._sessions if n not in set(self._order))
-        return ordered + rest
+        return [n for n in reversed(self._order) if n in self._sessions] + self._unordered()
+
+    def _unordered(self) -> list[str]:
+        """The tasks no creation order holds, sorted."""
+        return sorted(self._sessions.keys() - set(self._order))
 
     def title(self, name: str) -> str:
         state = self._sessions.get(name)
@@ -118,10 +123,6 @@ class _Registry:
     def lock(self, name: str) -> asyncio.Lock:
         return self._sessions.setdefault(name, SessionState()).lock
 
-    def is_ready(self, name: str) -> bool:
-        state = self._sessions.get(name)
-        return state is not None and state.agent is not None
-
     def brain(self) -> str:
         return self._brain
 
@@ -155,9 +156,9 @@ class _Registry:
         self._choose("_effort", effort)
 
     def device(self, name: str) -> str:
-        """The task's compute device, falling back to the default used for a fresh experiment."""
+        """The task's compute device: 'auto' until one is chosen."""
         state = self._sessions.get(name)
-        return state.device if state is not None and state.device else self._device
+        return state.device if state is not None and state.device else "auto"
 
     def devices(self) -> dict[str, str]:
         return {n: s.device for n, s in self._sessions.items() if s.device}
@@ -214,19 +215,21 @@ class _Registry:
         if state is not None and state.agent is not None:
             state.stale = True
 
+    @staticmethod
+    async def _close_agent(state: SessionState) -> None:
+        """Drop a task's agent. A failing close keeps neither its replacement nor the task's deletion from going on."""
+        agent, state.agent = state.agent, None
+        if agent is not None:
+            with suppress(Exception):
+                await agent.__aexit__(None, None, None)
+
     async def agent(self, name: str) -> Any:
         self.register(name)
         state = self._sessions[name]
         async with self._create:
             if state.stale:
                 state.stale = False
-                old = state.agent
-                state.agent = None
-                if old is not None:
-                    try:
-                        await old.__aexit__(None, None, None)
-                    except Exception:  # nosec B110 - a failing close must not keep the agent from being replaced
-                        pass
+                await self._close_agent(state)
             if state.agent is None:
                 state.agent = await make_agent(
                     name,
@@ -244,14 +247,8 @@ class _Registry:
         The session lock is held so a streaming turn is never torn down mid-flight."""
         async with self.lock(name):
             state = self._sessions.get(name)
-            agent = state.agent if state is not None else None
             if state is not None:
-                state.agent = None
-            if agent is not None:
-                try:
-                    await agent.__aexit__(None, None, None)
-                except Exception:  # nosec B110 - a failing close must not keep the session from being deleted
-                    pass
+                await self._close_agent(state)
         if not _delete_workspace(name):
             return False  # still on disk: the next listing would adopt it straight back
         self._sessions.pop(name, None)
@@ -267,89 +264,42 @@ class _Registry:
         # the awaits would resize the dict mid-iteration and leave the remaining agents undropped.
         async with self._create:
             for state in list(self._sessions.values()):
-                agent, state.agent = state.agent, None
-                if agent is not None:
-                    with suppress(Exception):
-                        await agent.__aexit__(None, None, None)
+                await self._close_agent(state)
 
     async def close(self) -> None:
         await self.close_agents()
 
     def load(self) -> None:
-        """Restore the session list + titles from disk and surface any konfai-mcp workspace dirs, so
-        a restart keeps every task the user started (their jobs/configs already live on disk)."""
-        try:
-            data = json.loads(_sessions_file().read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-
-        def state(name: str) -> SessionState:
-            # Normalized on the way in: _session_dir() sanitizes, so an unsanitized key restored
-            # from sessions.json would name a workspace no other path ever touches.
-            return self._sessions.setdefault(_sane_session(name), SessionState())
-
-        titles = data.get("titles")
-        if isinstance(titles, dict):
-            for key, value in titles.items():
-                if isinstance(key, str):
-                    state(key).title = str(value)
-        named = data.get("named")
-        if isinstance(named, list):
-            for name in named:
-                if isinstance(name, str):
-                    state(name).named = True
-        sdk_ids = data.get("sdk_ids")
-        if isinstance(sdk_ids, dict):
-            for key, value in sdk_ids.items():
-                if isinstance(key, str):
-                    state(key).sdk_id = str(value)
-        datasets = data.get("datasets")
-        if isinstance(datasets, dict):
-            for key, value in datasets.items():
-                if isinstance(key, str):
-                    state(key).dataset = str(value)
-        device = data.get("device")
-        if isinstance(device, str) and _valid_device(device):
-            self._device = _valid_device(device)
-        devices = data.get("devices")
-        if isinstance(devices, dict):
-            for key, value in devices.items():
-                norm = _valid_device(str(value))
-                if isinstance(key, str) and norm:
-                    state(key).device = norm
-        brain = data.get("brain")
-        if isinstance(brain, str) and brain:
-            self._brain = brain
-        model = data.get("model")
-        if isinstance(model, str):
-            self._model = model
-        effort = data.get("effort")
-        if isinstance(effort, str):
-            self._effort = effort
+        """Restore the tasks from disk and surface any konfai-mcp workspace directory, so a restart keeps
+        every task the user started (their jobs and configs already live on disk)."""
+        path = _sessions_file()
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                for entry in data["sessions"]:
+                    # _session_dir() sanitizes: an unsanitized name would be a workspace no other path touches.
+                    name = _sane_session(entry["name"])
+                    self._sessions[name] = SessionState(**{key: entry[key] for key in _SAVED})
+                self._brain, self._model, self._effort = data["brain"], data["model"], data["effort"]
+            except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+                raise RuntimeError(
+                    f"{path} is not a sessions file of this KonfAI Studio (one written before 1.9.2, or a damaged "
+                    "one): delete it or move it away. Studio then lists the experiments it finds on disk, under "
+                    "their ids."
+                ) from error
+        self._order = list(self._sessions)
         self.adopt_workspaces()
-        order = data.get("order")
-        if isinstance(order, list):
-            names = [_sane_session(n) for n in order if isinstance(n, str) and n]
-            self._order = list(dict.fromkeys(names))  # two raw names may sanitize to one
-        for name in sorted(self._sessions):  # append any workspace dir not in the persisted order
-            if name not in self._order:
-                self._order.append(name)
-        self._order = [n for n in self._order if n in self._sessions]
+        self._order += self._unordered()
 
     def _save(self) -> None:
         target = _sessions_file()
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             payload = {
-                "order": [n for n in self._order if n in self._sessions],
-                "titles": {n: self.title(n) for n in self._sessions},
-                "named": sorted(n for n, s in self._sessions.items() if s.named),
-                "sdk_ids": {n: s.sdk_id for n, s in self._sessions.items() if s.sdk_id},
-                "datasets": {n: s.dataset for n, s in self._sessions.items() if s.dataset},
-                "device": self._device,
-                "devices": {n: s.device for n, s in self._sessions.items() if s.device},
+                "sessions": [
+                    {"name": name, **{key: getattr(self._sessions[name], key) for key in _SAVED}}
+                    for name in (*self._order, *self._unordered())
+                ],
                 "brain": self._brain,
                 "model": self._model,
                 "effort": self._effort,

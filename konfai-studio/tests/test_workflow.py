@@ -145,10 +145,9 @@ def test_no_fallback_move_is_vague() -> None:
             assert 1 <= len(move["label"].split()) <= 5, move
 
 
-def test_no_ranked_action_points_at_a_tool_that_no_longer_exists(tmp_path: Any, monkeypatch: Any) -> None:
+def test_no_ranked_action_points_at_a_tool_that_no_longer_exists() -> None:
     """The ranking is keyed by tool names konfai-mcp owns. One renamed or dropped there must fail here,
     not go quiet in the action bar."""
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
     fastmcp = pytest.importorskip("fastmcp")
     import asyncio
 

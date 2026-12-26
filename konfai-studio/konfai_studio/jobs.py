@@ -19,20 +19,22 @@ from typing import Any, NamedTuple
 from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 from konfai.utils.live_control import parse_answer
-from konfai_mcp.experiment_state import job_diagnosis
+from konfai_mcp.experiment_state import ACTIVE_STATUS, job_diagnosis
 from konfai_mcp.live_parse import (
     parse_host_stats,
     parse_live_metric_line,
     parse_live_progress,
     progress_label,
 )
+from konfai_mcp.server_jobs import job_process_alive
 from konfai_mcp.server_support import finite
+from konfai_mcp.workflows import WORKFLOW_SPECS
 
 from .paths import _sane_session, _session_dir, _session_jobs_dir
 
 router = APIRouter()
 
-_TERMINAL_STATUS = {"done", "error", "killed", "cancelled"}
+_TERMINAL_STATUS = {"done", "error", "killed"}
 _LOG_BACKFILL = 32_000  # bytes: on connect, replay only the recent tail of a large log, not its full history
 _RUNTIME_BACKFILL = 2_000_000  # bytes: a run's metric log is replayed from here, not from byte zero
 _TICK_BYTES = 262_144  # new log bytes per subscriber pass, shared between console and runtime feeds
@@ -46,13 +48,7 @@ _MTIME_LIVE_WINDOW = 8.0  # a run log written this recently reads as live when n
 #: these, and an allowlist silently swallowed each new line nobody thought to add to it.
 _KONFAI_ROUTINE = ("memory_budget:", "compute displacement field", "compute in progress")
 _PING_EVERY = 10.0  # seconds between keep-alives, so a client can tell a quiet stream from a dead one
-_RUN_ROOT_KIND = {
-    "Statistics": "train",
-    "Predictions": "prediction",
-    "Evaluations": "evaluation",
-    "Uncertainties": "uncertainty",
-    "Transforms": "transform",
-}
+_RUN_ROOT_KIND = {spec.log_dir: kind for kind, spec in WORKFLOW_SPECS.items()} | {"Uncertainties": "uncertainty"}
 # App job kinds → the workflow vocabulary the client speaks: an `infer` job runs a prediction, an
 # `evaluate` job an evaluation, a `finetune` job a training. Announced under the app vocabulary, a run
 # sits outside every panel the client gates on kind (the evaluation table, the prediction browse
@@ -97,34 +93,6 @@ def _job_created(job: dict[str, Any]) -> float:
 def _latest_job(session: str) -> dict[str, Any] | None:
     """A task's most recently created job (its ``job.json`` payload), newest ``created_at`` wins."""
     return max(_all_jobs(session), key=_job_created, default=None)
-
-
-def _pid_alive(pid: Any) -> bool:
-    try:
-        value = int(pid)
-    except (TypeError, ValueError):
-        return False
-    if value <= 0:
-        return False
-    if os.name == "nt":
-        import psutil
-
-        # No /proc, and os.kill(pid, 0) sends CTRL_C_EVENT: it succeeds or fails whatever the pid.
-        return bool(psutil.pid_exists(value))
-    # A crashed job whose parent-reaper died leaves a zombie: it has exited but still owns a pid, so both
-    # os.kill(0) and psutil see it as "alive". On Linux read the state directly and treat 'Z' as dead.
-    try:
-        stat = Path(f"/proc/{value}/stat").read_text(encoding="utf-8")
-        return stat.rsplit(")", 1)[1].split()[0] != "Z"
-    except (OSError, IndexError):
-        pass
-    try:
-        os.kill(value, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 class _Claim(NamedTuple):
@@ -212,7 +180,7 @@ def _live_status(job: dict[str, Any]) -> str:
     A process that just exited is given a few seconds: the monitor flips the record to 'done' moments after
     the exit, and a feed that reads in between painted a finished Scout inspection red."""
     status = str(job.get("status") or "")
-    if status in {"running", "waiting", "queued"} and not _pid_alive(job.get("pid")):
+    if status in ACTIVE_STATUS and not job_process_alive(job.get("pid"), job.get("proc_create_time")):
         key = str(job.get("job_id") or job.get("pid") or "")
         first_seen = _DEAD_SINCE.setdefault(key, time.time())
         if time.time() - first_seen >= _DEAD_GRACE_S:
@@ -364,8 +332,7 @@ def _transform_outputs(session: str, base: str) -> list[dict[str, str]]:
     entry keeps what the run wrote (``group_src``, ``group_dest``, ``dataset``, ``group``, ``format``)
     plus ``path``: what the run says is on disk (the ``.h5`` file itself for an h5 store, the dataset
     directory otherwise), session-relative when it lives inside the session so Browse resolves it like
-    every other path, else as recorded. A manifest from before 1.9 has no ``path``: its ``dataset``
-    stands in. Empty for a run that has no manifest.
+    every other path, else as recorded. Empty for a run that has no manifest.
     """
     manifest = _session_dir(session) / base / "outputs.json"
     if not manifest.is_file():
@@ -380,12 +347,10 @@ def _transform_outputs(session: str, base: str) -> list[dict[str, str]]:
     for entry in outputs:
         if not isinstance(entry, dict):
             continue
-        dataset = entry.get("dataset")
-        if not isinstance(dataset, str) or not dataset:
+        dataset, path = entry.get("dataset"), entry.get("path")
+        # A manifest is data: an entry whose dataset or path is not a string is not one.
+        if not (isinstance(dataset, str) and dataset and isinstance(path, str) and path):
             continue
-        path = entry.get("path")
-        if not isinstance(path, str) or not path:  # a manifest is data: a non-string path is not one
-            path = dataset
         with suppress(ValueError):
             path = Path(path).relative_to(_session_dir(session)).as_posix()
         found.append(
@@ -452,13 +417,8 @@ def _discover_session_runs(
             base = log.parent.name
         found.append((log, run_name, kind, status, base, mtime))
 
-    for root, kind in (
-        ("Statistics", "train"),
-        ("Predictions", "prediction"),
-        ("Evaluations", "evaluation"),
-        ("Transforms", "transform"),
-    ):
-        directory = base_root / root
+    for kind, spec in WORKFLOW_SPECS.items():
+        directory = base_root / spec.log_dir
         if directory.is_dir():
             for log in directory.glob("*/log_0.txt"):
                 add(log, log.parent.name, kind, None)

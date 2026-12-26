@@ -104,6 +104,12 @@ def test_surface_distances_are_the_brute_force_ones() -> None:
     assert hd95[3] == pytest.approx(diagonal) and assd[3] == pytest.approx(diagonal) and nsd[3] == 0.0
 
 
+def test_a_label_the_reference_lacks_is_nan_and_left_out_of_the_mean_as_dice_reports_it() -> None:
+    output, reference = _labels()
+    value, per_label = HD95(labels=[1, 7])(output, reference, attributes=_attributes())
+    assert np.isnan(per_label[7]) and float(value) == pytest.approx(per_label[1])
+
+
 def test_the_grid_s_border_is_a_surface() -> None:
     """A label touching the grid's face has its surface there too (MedPy's and DeepMind's convention): it scores as
     the same label inside the grid does, and two identical maps filling the grid score 0, not an error."""

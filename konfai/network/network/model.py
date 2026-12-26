@@ -31,7 +31,7 @@ from konfai.data.patching import ModelPatch
 from konfai.network.network.loaders import LRSchedulersLoader, OptimizerLoader, TargetCriterionsLoader
 from konfai.network.network.network import MinimalModel, Network
 from konfai.utils.clock import SweepClock
-from konfai.utils.config import apply_config, config
+from konfai.utils.config import apply_config, beside, config
 from konfai.utils.errors import ConfigError
 from konfai.utils.pretrained import PretrainedFrom
 from konfai.utils.utils import closest, get_module, module_attribute
@@ -42,8 +42,8 @@ class ModelLoader:
     """Instantiate the root model graph declared in the active configuration.
 
     ``graphs`` names sub-networks of the model by their module path, as ``outputs_criterions`` does
-    (``Segmentation:image_encoder``): a portable runtime runs each as a graph of its own, and the app's extension runs
-    the forward that calls them (:func:`konfai.portable.compile_prediction`). KonfAI itself runs the forward as it is.
+    (``Segmentation:image_encoder``): KonfAI Edge runs each as a graph of its own (:func:`konfai.export.export_graphs`),
+    and the app's extension runs the forward that calls them. KonfAI itself runs the forward as it is.
     """
 
     def __init__(
@@ -65,7 +65,7 @@ class ModelLoader:
             for module in model.modules():
                 if isinstance(module, Network):
                     module.allow_head_resize = True
-        # Consumed by Network.load: a fresh (checkpoint-less) TRAIN load seeds the initialised graph
+        # Consumed by Network.load: a fresh (checkpoint-less) TRAIN load seeds the initialized graph
         # from the reference; a checkpoint's own weights always win over it.
         model.pretrained_source = self.pretrained_from
         for path in self.graphs:  # a path that names no module is refused before anything runs
@@ -101,7 +101,7 @@ class ModelLoader:
             path = Path(raw_path)
             config_file = os.environ.get("KONFAI_config_file")
             if not path.is_absolute() and config_file:
-                path = Path(config_file).resolve().parent / path
+                path = beside(config_file, raw_path) / path
         return path.resolve()
 
     def block_name(self) -> str:
@@ -129,27 +129,46 @@ class ModelLoader:
             konfai_args = f"{konfai_root()}.Model"
         yaml_path = self._yaml_path()
         if yaml_path is not None:
-            from konfai.utils.model_builder import build_model_from_yaml
+            from konfai.utils.model_builder import build_model_from_yaml, declared_networks
 
-            name = yaml_path.stem
+            block = f"{konfai_args}.{yaml_path.stem}"
+            without = [] if train else konfai_without
+            nested = declared_networks(yaml_path)
 
-            def builder(
-                parameters: dict[str, Any] | None = None,
-                optimizer: OptimizerLoader = OptimizerLoader(),
+            def settings(
+                optimizer: OptimizerLoader | None = OptimizerLoader(),
                 schedulers: dict[str, LRSchedulersLoader] | None = None,
                 outputs_criterions: dict[str, TargetCriterionsLoader] | None = None,
                 patch: ModelPatch | None = None,
-            ) -> Network:
+            ) -> dict[str, Any]:
+                return {
+                    "optimizer": optimizer,
+                    "schedulers": schedulers,
+                    "outputs_criterions": outputs_criterions,
+                    "patch": patch,
+                }
+
+            def builder(parameters: dict[str, Any] | None = None) -> Network:
+                # The networks of a model step their own weights: the model itself has an optimizer if its block asks.
+                bound = partial(settings, optimizer=None) if nested else settings
+                own = apply_config(block)(bound)(konfai_without=without)
+                if nested and own["optimizer"] and not own["outputs_criterions"]:
+                    places = " or ".join(f"'{block}.{name}.optimizer'" for name in nested)
+                    raise ConfigError(
+                        f"'{block}.optimizer' would step nothing: the model has no criterion of its own.",
+                        f"Move it to {places}, or remove it.",
+                    )
                 return build_model_from_yaml(
                     yaml_path=yaml_path,
                     parameters=parameters,
-                    optimizer=optimizer,
-                    schedulers=schedulers,
-                    outputs_criterions=outputs_criterions,
-                    patch=patch,
+                    networks={
+                        name: apply_config(f"{block}.{name}")(settings)(konfai_without=without) for name in nested
+                    },
+                    **own,
                 )
 
-            model = apply_config(f"{konfai_args}.{name}")(builder)(konfai_without=konfai_without if not train else [])
+            model = apply_config(block)(builder)(konfai_without=without)
+            model._config_block = yaml_path.stem
             return self._apply_options(model)
 
         classpath = self.classpath
@@ -165,6 +184,7 @@ class ModelLoader:
             )
             model.set_name(name)
 
+        model._config_block = getattr(cls, "_key", name)
         return self._apply_options(model)
 
 

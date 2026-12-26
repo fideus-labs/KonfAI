@@ -107,7 +107,7 @@ The server exposes these resources:
 
 - `server://info` / `server://capabilities`
 - `guide://tool-index`: the full index of tools and prompts, generated from the registry
-- `guide://config-design`, `docs://{index,compute,patching,modeling,configuration,dataset-mapping,prediction,examples}`
+- `guide://config-design`
 - `templates://list`, `template://{name}/summary`
 - `sessions://list`, `session://current/{summary,config/{workflow},log,metrics}`
 - `job://{job_id}/{status,log,manifest}`
@@ -141,8 +141,7 @@ Fifty tools, one per object: a variant of an operation is an argument of its too
 
 Claude Code keeps six entry tools loaded (`describe_konfai_capabilities`, `list_apps`,
 `run_app`, `initialize_session`, `write_workflow_config`, `summarize_session`) and
-defers the rest until it searches for them. Every call appends one line (tool, session,
-ok, ms; no argument) to `tool_calls.jsonl` in the workspaces root.
+defers the rest until it searches for them.
 
 Each tool's contract (inputs, outputs, `next_actions`) is generated from the registry,
 in two places:
@@ -174,7 +173,7 @@ The tools, by stage:
   defects with evidence), `read_scout_report`.
   Needs `pip install konfai-scout`; images reach a cloud model only with
   `allow_cloud_images=True`.
-- **FidOpt (the benchmark)**: `fidopt_catalog`, `fidopt_table` read it through FidOpt's own code
+- **FidOpt (the benchmark)**: `fidopt_catalog`, `fidopt_table` read it through FidOpt's own commands
   (`KONFAI_MCP_FIDOPT` names the `fidopt` executable of a checkout); `fidopt_run` launches
   the operations `KONFAI_MCP_FIDOPT_ALLOWED` lists (default `check`) as tracked jobs,
   with `scout=` to inspect the scored outputs.

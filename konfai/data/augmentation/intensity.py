@@ -17,7 +17,7 @@
 
 """Intensity draws for medical images: noise, blur, resolution, gamma, contrast.
 
-The colour draws next door describe a photograph through a 3x4 colour matrix and take 1 or 3
+The color draws next door describe a photograph through a 3x4 color matrix and take 1 or 3
 channels. These describe an acquisition: the noise a scanner adds, the point spread it has, the
 resolution it was reconstructed at, and the transfer curves a protocol changes. They take any
 channel count, and each declares the locality that lets its patches stream.
@@ -32,13 +32,13 @@ import torch.nn.functional as functional
 
 from konfai.data.augmentation.base import DataAugmentation, _hashed_normal_field
 from konfai.data.augmentation.placed import PlacedDraw
-from konfai.data.transform import LocalityKind, PatchLocality, RegionContext
+from konfai.data.transform import LocalityKind, PatchLocality
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import AugmentationError
 
 
 def _blur_radius(sigma: float) -> int:
-    """Where a Gaussian is cut: three sigmas, and never less than one voxel."""
+    """Where a Gaussian is cut: three sigmas, and never less than one pixel."""
     return max(1, math.ceil(3.0 * sigma))
 
 
@@ -49,7 +49,7 @@ def _draw_range(low: float, high: float, count: int) -> list[float]:
 class GaussianNoise(PlacedDraw):
     """Additive Gaussian noise, one standard deviation per copy.
 
-    The field is a function of the voxel's place in the volume, so a region holds its own part of it
+    The field is a function of the pixel's place in the volume, so a region holds its own part of it
     and a patch reads what the whole volume would have given it.
     """
 
@@ -82,7 +82,7 @@ class GaussianBlur(DataAugmentation):
     """Separable Gaussian blur, one sigma per copy, with the kernel's own radius as its halo.
 
     ``in_plane`` blurs the two innermost axes only, which is what a 2.5D stack wants: the channels a
-    patch carries are neighbouring slices, and blurring along the slice axis mixes them before the
+    patch carries are neighboring slices, and blurring along the slice axis mixes them before the
     network ever sees them as separate inputs.
     """
 
@@ -119,8 +119,8 @@ class GaussianBlur(DataAugmentation):
         del cache_attribute
         radius, rank = _blur_radius(self.sigmas[index][a]), self.ranks.get(index, 1)
         # Per axis, not broadcast: a 2.5D patch is one slice thick, and a radius on that axis asks
-        # for a neighbourhood wider than the patch, which the plan refuses.
-        halo = (0, *([radius] * (rank - 1))) if self.in_plane and rank > 1 else (radius,)
+        # for a neighborhood wider than the patch, which the plan refuses.
+        halo = (*[0] * (rank - 2), radius, radius) if self.in_plane and rank > 1 else (radius,)
         return PatchLocality(LocalityKind.HALO, halo=halo)
 
     def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
@@ -135,7 +135,7 @@ class GaussianBlur(DataAugmentation):
                 "Give the group a [C, Y, X] or [C, Z, Y, X] tensor.",
             )
         blurred = tensor.unsqueeze(0).float()
-        axes = range(1, rank) if self.in_plane else range(rank)
+        axes = range(rank - 2, rank) if self.in_plane else range(rank)
         for axis in axes:
             blurred = self._blur_axis(blurred, axis, rank, sigma)
         return blurred.squeeze(0).to(tensor.dtype)
@@ -158,7 +158,7 @@ class GaussianBlur(DataAugmentation):
         return tensor
 
 
-class SimulateLowResolution(DataAugmentation):
+class SimulateLowResolution(PlacedDraw):
     """Resample each plane down and back up, simulating a coarser in-plane acquisition.
 
     The grid the resize samples on is laid over the plane's WHOLE extent, so a region cannot be
@@ -233,7 +233,7 @@ class SimulateLowResolution(DataAugmentation):
         low, high, blend = tap((positions + 0.5) * coarse / full - 0.5, coarse)
         return gather(low, (1.0 - blend).reshape(lay)) + gather(high, blend.reshape(lay))
 
-    def _degrade(
+    def _apply(
         self, index: int, a: int, tensor: torch.Tensor, offsets: tuple[int, ...], full: tuple[int, ...]
     ) -> torch.Tensor:
         factor = self.factors[index][a]
@@ -250,29 +250,13 @@ class SimulateLowResolution(DataAugmentation):
             degraded = self._degrade_axis(degraded, axis, int(offsets[spatial]), int(full[spatial]), factor)
         return degraded.to(tensor.dtype)
 
-    def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
-        del name
-        full = tuple(int(extent) for extent in tensor.shape[1:])
-        return self._degrade(index, a, tensor, tuple(0 for _ in full), full)
-
-    def _stream_region(
-        self, name: str, index: int, a: int, tensor: torch.Tensor, context: RegionContext
-    ) -> torch.Tensor:
-        del name
-        offsets = tuple(int(part.start) for part in context.source)
-        return self._degrade(index, a, tensor, offsets, tuple(int(extent) for extent in context.source_shape))
-
-    def _inverse(self, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
-        del index, a
-        return tensor
-
 
 class _CaseStatisticDraw(DataAugmentation):
     """A draw whose parameters are a function of the whole case's values.
 
     The statistic is the case's, on both routes: the whole-volume pass measures it from the tensor it
     is handed, which is the case, and records it in the scope; a streamed region reads what the plan
-    seeded there. A region never describes itself, or the same voxel would take one value through a
+    seeded there. A region never describes itself, or the same pixel would take one value through a
     patch and another through a volume.
     """
 
@@ -360,7 +344,7 @@ class Gamma(_CaseStatisticDraw):
 class ContrastAroundMean(_CaseStatisticDraw):
     """Scale each value's distance to the case's per-channel mean, one factor per copy.
 
-    The colour ``Contrast`` next door scales towards zero through a colour matrix; this one scales
+    The color ``Contrast`` next door scales towards zero through a color matrix; this one scales
     towards the mean the case actually has, which is what an intensity protocol changes.
     """
 

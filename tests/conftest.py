@@ -20,12 +20,24 @@
 import codecs
 import contextlib
 import locale
+import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
+
+# As konfai.export does, for the tests that import ONNX Runtime first: it sends usage data to Microsoft otherwise.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+
+
+@pytest.fixture(autouse=True)
+def _restored_environment() -> Iterator[None]:
+    """A workflow built in a test exports its state, its root and its folders: the next test must not read them."""
+    with mock.patch.dict(os.environ):
+        yield
 
 
 @pytest.fixture(autouse=True)

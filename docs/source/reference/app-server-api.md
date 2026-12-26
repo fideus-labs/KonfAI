@@ -16,9 +16,7 @@ Every route, `/health` included, checks a bearer token:
 - If it is set, every request needs `Authorization: Bearer <token>`. A missing or
   non-bearer header returns **401 "Missing bearer token"**, a wrong value **401
   "Invalid token"**.
-- Set it whenever anyone but the server's owner can reach the server: a job's
-  `config_overrides` can point the app's config at any path the server process
-  can read or write ([Job submission](#job-submission)).
+- Set it whenever anyone but the server's owner can reach the server.
 
 ```{warning}
 Without `--ssl-certfile` and `--ssl-keyfile`, the server speaks plain HTTP: the
@@ -44,7 +42,7 @@ any repository. See {doc}`../usage/python-api`.
 | Method | Path | Response |
 | --- | --- | --- |
 | `GET` | `/repo_apps_list` | `{"apps":[str,…]}`: the configured allowlist |
-| `GET` | `/repo_apps/{app_id}` | App metadata & capabilities (display name, description, `checkpoints_name`, `maximum_tta`, `mc_dropout`, `patch_size`, `inputs`/`outputs`, `terminology`, …). 404 if not allowlisted. |
+| `GET` | `/repo_apps/{app_id}` | App metadata & capabilities (display name, description, `task`, `checkpoints_name`, `maximum_tta`, `mc_dropout`, `patch_size`, `inputs`/`outputs`, `terminology`, …). 404 if not allowlisted. |
 | `GET` | `/repo_apps_config/{app_id}` | `application/zip` of the app's config files (no weights). |
 
 ### Job submission
@@ -118,10 +116,19 @@ the form fields cannot carry. An unknown key or a malformed value is rejected wi
 | `inspect` (who reads, as `provider`) | `pipeline` |
 
 `config_overrides` is a list of `NAME=VALUE` strings, the `--set` of `konfai-apps`.
-A bare `NAME` is a parameter of the app's model. A dotted `NAME` is a path from the
-config root and reaches any key the app's config holds, dataset paths, the model
-classpath and output paths included. So whoever can submit a job can make the server
-read and write wherever its process can ([Authentication](#authentication)).
+A `NAME` is a parameter of the app's model (`iterations=300`, `models.0.layers_mask=01`)
+or a name the app declares in the `parameters` of its `app.json`. A path from the
+config root (`Predictor.Dataset.batch_size=2`) is rejected with **422**: a job reaches
+no dataset path, output path or classpath of the app's config. Three such paths pass,
+those `--seed`, `--output-format` and a registration by tiles stand for: `manual_seed`,
+`Dataset.Patch.mode`, and an output's `dataset_filename` on the path the app ships, in
+another format. `fine_tune` also rejects a value that holds a mapping, and a
+prediction rejects `outputs_criterions`: the app's own criteria measure its outputs.
+
+A value stays inside the app as well. A class (`module:Class`) is one the app's config
+writes, spelled the same. A model file (`repository:file`) is in a repository that
+config names, or in a `repo_id` its `app.json` lists under `model_files`. Any other
+value that holds a `/` or a `\` is rejected: a file of the app goes by its name alone.
 
 The config-file fields (`prediction_file`, `evaluation_file`, `uncertainty_file`,
 `config_file`) name a file of the app, installed in the job workspace: each must be

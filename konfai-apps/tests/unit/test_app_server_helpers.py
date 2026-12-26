@@ -352,19 +352,6 @@ def test_emit_log_without_loop_enqueues_directly() -> None:
     assert job.log_q.get_nowait() == "hello"
 
 
-def test_save_uploads_separates_categories(tmp_path: Path) -> None:
-    same_name = "Volume.mha"
-    input_upload = SimpleNamespace(filename=same_name, file=io.BytesIO(b"input"))
-    gt_upload = SimpleNamespace(filename=same_name, file=io.BytesIO(b"gt"))
-
-    inputs = app_server.save_uploads([input_upload], tmp_path / "inputs")
-    gt = app_server.save_uploads([gt_upload], tmp_path / "gt")
-
-    assert inputs[0] != gt[0]
-    assert inputs[0].read_bytes() == b"input"
-    assert gt[0].read_bytes() == b"gt"
-
-
 def test_split_into_groups_respects_declared_sizes() -> None:
     assert app_server.split_into_groups(["f0", "f1", "f2"], "1,2") == [["f0"], ["f1", "f2"]]
 
@@ -461,7 +448,7 @@ def _capture_submit_gpu(
     return captured
 
 
-def test_submit_job_auto_mode_uses_all_available_gpus(
+def test_submit_job_auto_mode_waits_for_one_free_gpu(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -472,8 +459,8 @@ def test_submit_job_auto_mode_uses_all_available_gpus(
         gpu_ids=[0, 1],
     )
 
-    # Empty selection with GPUs present resolves to every available GPU, no 503.
-    assert captured["gpus"] == [0, 1]
+    # Empty selection with GPUs present: [] asks acquire_gpus for any one free GPU, no 503.
+    assert captured["gpus"] == []
     assert "--cpu" not in captured["cmd"]
 
 
@@ -796,7 +783,7 @@ def test_save_upload_groups_charges_extracted_directory_bytes(tmp_path: Path) ->
     assert exc.value.status_code == 413
 
 
-def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_app_info_reports_what_the_bundle_declares(monkeypatch: pytest.MonkeyPatch) -> None:
     # The server resolves the actual bundle, so it is the source of truth for remote clients:
     # the /repo_apps payload must carry the answer the remote adapter relays.
     class _FakeApp:
@@ -827,6 +814,9 @@ def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> No
         def get_patch_size(self) -> None:
             return None
 
+        def get_task(self) -> str:
+            return "registration"
+
         def has_capabilities(self) -> tuple[bool, bool, bool]:
             return (True, False, False)
 
@@ -852,7 +842,7 @@ def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(app_server, "get_app_repository_info", lambda *args, **kwargs: _FakeApp())
 
     result = app_server.get_app_info("demo/app")
-    assert result["finetunable"] is True
+    assert result["finetunable"] is True and result["task"] == "registration"
 
 
 def test_kill_job_cancels_a_job_still_waiting_for_a_gpu() -> None:
@@ -1012,3 +1002,32 @@ def test_active_download_keeps_workspace_until_response_finishes(monkeypatch, tm
         assert job.active_downloads == 0 and not job.run_dir.exists()
 
     asyncio.run(scenario())
+
+
+def test_an_app_s_configs_reach_a_client_with_the_folders_they_include_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from fastapi import BackgroundTasks
+    from konfai_apps import app_repository, cli
+
+    app = tmp_path / "app"
+    (app / "blocks").mkdir(parents=True)
+    (app / "app.json").write_text("{}", encoding="utf-8")
+    (app / "Prediction.yml").write_text("Predictor: !include blocks/ds.yml#Dataset\n", encoding="utf-8")
+    (app / "blocks" / "ds.yml").write_text("Dataset:\n  batch_size: 3\n", encoding="utf-8")
+    (app / "blocks" / "Prediction.yml").write_text("Predictor:\n  batch_size: 5\n", encoding="utf-8")
+    served = SimpleNamespace(download_config_file=lambda: [path for path in app.rglob("*") if path.is_file()])
+    monkeypatch.setattr(app_server, "_require_configured_app", lambda app_id: None)
+    monkeypatch.setattr(app_server, "get_app_repository_info", lambda app_id, force_update: served)
+    payload = Path(app_server.download_app_repository_configs("demo", BackgroundTasks()).path).read_bytes()
+    monkeypatch.setattr(
+        app_repository.requests,
+        "get",
+        lambda *args, **kwargs: SimpleNamespace(content=payload, raise_for_status=lambda: None),
+    )
+    client = app_repository.AppRepositoryInfoFromRemoteServer.__new__(app_repository.AppRepositoryInfoFromRemoteServer)
+    client._app_name = "demo"
+    client._remote_server = SimpleNamespace(get_url=lambda: "", get_headers=lambda: {}, timeout=1, verify=True)
+    monkeypatch.setattr(cli, "AppRepositoryInfoFromRemoteServer", lambda remote, app_id: client)
+    for name, batch_size in (("Prediction.yml", 3), ("blocks/Prediction.yml", 5)):
+        assert cli._shipped_config("demo", object(), name)[1]["Predictor"]["batch_size"] == batch_size

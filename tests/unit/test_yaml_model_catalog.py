@@ -64,7 +64,7 @@ def test_catalog_unet_stays_in_sync_with_the_example_copy() -> None:
 
 
 def test_every_test_file_a_catalog_entry_cites_exists() -> None:
-    # `konfai list models` shows these headers: a citation must lead to the test that backs the claim.
+    # `konfai list model` shows these headers: a citation must lead to the test that backs the claim.
     missing = {
         f"{entry.name}: {path}"
         for entry in CATALOG.glob("*.yml")

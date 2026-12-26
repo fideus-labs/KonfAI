@@ -17,10 +17,10 @@
 """KonfAI Scout and FidOpt behind the MCP server.
 
 Scout: an inspection is a tracked job running ``konfai_scout.inspect`` on a case JSON written under the session
-(``Scout/<name>/``); the report is read back without its images. FidOpt: the adapter calls FidOpt's own CLI and
-Python (``KONFAI_MCP_FIDOPT`` names the ``fidopt`` executable; the ``python`` beside it answers the descriptor
-queries) and launches only the operations ``KONFAI_MCP_FIDOPT_ALLOWED`` lists. Nothing of FidOpt is reimplemented
-here, and no test truth is read: FidOpt itself keeps that on its scoring server.
+(``Scout/<name>/``); the report is read back without its images. FidOpt: the adapter calls FidOpt's own CLI
+(``KONFAI_MCP_FIDOPT`` names the ``fidopt`` executable) and launches only the operations
+``KONFAI_MCP_FIDOPT_ALLOWED`` lists. Nothing of FidOpt is reimplemented here, and no test truth is read: FidOpt
+itself keeps that on its scoring server.
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ import os
 import re
 import shutil
 import subprocess  # nosec B404 - FidOpt's own executable, argv lists, no shell
-import sys
 import uuid
 from dataclasses import fields
 from pathlib import Path
@@ -39,12 +38,73 @@ from typing import Any
 from .workspace import WorkspaceLayout
 
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
-_FIDOPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@/-]{0,99}")
+_FIDOPT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@/:#-]{0,99}")
 
 
-#: What ``read_scout_report`` keeps of a view and of a measurement.
-_VIEW_KEYS = ("id", "kind", "plane", "index", "position_mm", "box_mm", "mode", "path")
+#: What ``read_report`` keeps of a view and of a measurement.
+_VIEW_KEYS = ("id", "kind", "plane", "index", "position_mm", "box_mm", "mode", "sent", "size_px", "path")
 _MEASUREMENT_KEYS = ("id", "kind", "reference", "box_measured", "values", "error")
+
+
+def report_summary(path: Path) -> dict[str, Any] | None:
+    """What a list of reports shows of one ``report.json``, or None when it cannot be read."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    conclusion = data.get("conclusion") or {}
+    case = data.get("case") or {}
+    return {
+        "name": path.parent.name,
+        "task": case.get("task"),
+        "case": case.get("name"),
+        "verdict": conclusion.get("verdict"),
+        "confidence": conclusion.get("confidence"),
+        "observations": len(data.get("observations") or []),
+        "created_at": data.get("created_at"),
+        "mode": (data.get("config") or {}).get("mode"),
+        "model": (data.get("provider") or {}).get("model"),
+        "error": data.get("error"),
+    }
+
+
+def report_dir(root: Path, name: str) -> Path:
+    """The directory of the report ``name`` of ``root``, a session's ``Scout/``: no path reaches out of it."""
+    folder = (root / name).resolve() if _NAME.fullmatch(name or "") else None
+    if folder is None or folder.parent != root.resolve() or not (folder / "report.json").is_file():
+        raise ValueError(f"No report named {name!r} in this session (read_scout_report without a name lists them).")
+    return folder
+
+
+def read_report(folder: Path) -> dict[str, Any]:
+    """What a reader of the findings uses of the report in ``folder``, the directory ``report_dir`` gives;
+    report.json keeps the rest (tile maps, hashes, requests, geometry)."""
+    path = folder / "report.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    case = dict(data.get("case") or {})
+    case["inputs"] = {
+        role: entry.get("path") if isinstance(entry, dict) else entry
+        for role, entry in (case.get("inputs") or {}).items()
+    }
+    return {
+        "name": folder.name,
+        "report_json": str(path),
+        "report_md": str(folder / "report.md"),
+        "schema_version": data.get("schema_version"),
+        "created_at": data.get("created_at"),
+        "duration_s": data.get("duration_s"),
+        "case": case,
+        "conclusion": data.get("conclusion"),
+        "observations": data.get("observations") or [],
+        "measurements": [{key: m.get(key) for key in _MEASUREMENT_KEYS} for m in data.get("measurements") or []],
+        "views": [{key: view.get(key) for key in _VIEW_KEYS} for view in data.get("views") or []],
+        "second_reading": data.get("second_reading"),
+        "usage": data.get("usage"),
+        "budget": data.get("budget"),
+        "error": data.get("error"),
+        "provider": data.get("provider"),
+        "mode": (data.get("config") or {}).get("mode"),
+    }
 
 
 class ScoutService:
@@ -141,69 +201,12 @@ class ScoutService:
         }
 
     def list_reports(self) -> list[dict[str, Any]]:
-        root = self.root()
-        out = []
-        for report in sorted(root.glob("*/report.json")):
-            try:
-                data = json.loads(report.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            conclusion = data.get("conclusion") or {}
-            out.append(
-                {
-                    "name": report.parent.name,
-                    "task": (data.get("case") or {}).get("task"),
-                    "case": (data.get("case") or {}).get("name"),
-                    "verdict": conclusion.get("verdict"),
-                    "observations": len(data.get("observations") or []),
-                    "created_at": data.get("created_at"),
-                    "mode": (data.get("config") or {}).get("mode"),
-                    "model": (data.get("provider") or {}).get("model"),
-                    "path": str(report),
-                }
-            )
-        return out
-
-    def report_dir(self, name: str) -> Path:
-        """The report directory of a name, inside ``Scout/``: no path reaches out of it."""
-        if not _NAME.fullmatch(name or ""):
-            raise ValueError("name: letters, digits, '.', '_' and '-' only.")
-        folder = (self.root() / name).resolve()
-        if folder.parent != self.root().resolve():
-            raise ValueError("name: a report of this session.")
-        return folder
-
-    def read_report(self, name: str) -> dict[str, Any]:
-        folder = self.report_dir(name)
-        path = folder / "report.json"
-        if not path.is_file():
-            raise ValueError(f"No report named {name!r} in this session (read_scout_report without a name lists them).")
-        data = json.loads(path.read_text(encoding="utf-8"))
-        # what a reader of the findings uses; report.json keeps the rest (tile maps, hashes, requests, geometry)
-        case = dict(data.get("case") or {})
-        case["inputs"] = {
-            role: entry.get("path") if isinstance(entry, dict) else entry
-            for role, entry in (case.get("inputs") or {}).items()
-        }
-        views = [{key: view.get(key) for key in _VIEW_KEYS} for view in data.get("views") or []]
-        measurements = [{key: m.get(key) for key in _MEASUREMENT_KEYS} for m in data.get("measurements") or []]
-        return {
-            "name": name,
-            "report_json": str(path),
-            "report_md": str(folder / "report.md"),
-            "schema_version": data.get("schema_version"),
-            "case": case,
-            "conclusion": data.get("conclusion"),
-            "observations": data.get("observations"),
-            "measurements": measurements,
-            "views": views,
-            "usage": data.get("usage"),
-            "budget": data.get("budget"),
-            "error": data.get("error"),
-            "provider": data.get("provider"),
-            "mode": (data.get("config") or {}).get("mode"),
-            "next_actions": ["read_scout_report", "run_scout_inspection", "preview_volume"],
-        }
+        reports = []
+        for path in sorted(self.root().glob("*/report.json")):
+            if (summary := report_summary(path)) is not None:
+                del summary["confidence"], summary["error"]  # read_scout_report gives both
+                reports.append({**summary, "path": str(path)})
+        return reports
 
 
 def _gpu_of(args: list[str], default: list[int]) -> list[int]:
@@ -223,13 +226,11 @@ def _gpu_of(args: list[str], default: list[int]) -> list[int]:
 
 
 class FidoptAdapter:
-    """FidOpt through its own CLI and Python; nothing reimplemented, nothing launched outside the allowed list."""
+    """FidOpt through its own CLI; nothing reimplemented, nothing launched outside the allowed list."""
 
     def __init__(self, workspace_layout: WorkspaceLayout) -> None:
         self.workspace_layout = workspace_layout
         self.executable = os.environ.get("KONFAI_MCP_FIDOPT") or shutil.which("fidopt") or "fidopt"
-        beside = Path(self.executable).with_name("python")
-        self.python = os.environ.get("KONFAI_MCP_FIDOPT_PYTHON") or (str(beside) if beside.exists() else sys.executable)
         allowed = os.environ.get("KONFAI_MCP_FIDOPT_ALLOWED", "check")
         self.allowed = tuple(part.strip() for part in allowed.split(",") if part.strip())
         self.timeout = 120.0
@@ -238,17 +239,8 @@ class FidoptAdapter:
         if not (Path(self.executable).exists() or shutil.which(self.executable)):
             raise ValueError(
                 "FidOpt is not reachable from this server: set KONFAI_MCP_FIDOPT to the fidopt executable of a FidOpt "
-                "checkout (and KONFAI_MCP_FIDOPT_PYTHON to its Python when the executable has none beside it)."
+                "checkout."
             )
-
-    def _python(self, code: str, *args: str) -> Any:
-        self.available()
-        completed = subprocess.run(  # nosec B603 - FidOpt's own interpreter, a fixed snippet, checked names
-            [self.python, "-c", code, *args], capture_output=True, text=True, timeout=self.timeout, check=False
-        )
-        if completed.returncode != 0:
-            raise ValueError(f"fidopt query failed: {completed.stderr.strip()[-800:]}")
-        return json.loads(completed.stdout)
 
     def _cli(self, *args: str) -> str:
         self.available()
@@ -262,51 +254,21 @@ class FidoptAdapter:
     @staticmethod
     def _check_name(value: str, what: str) -> str:
         if not isinstance(value, str) or not _FIDOPT_NAME.fullmatch(value):
-            raise ValueError(f"{what}: letters, digits, '.', '_', '-', '@' and '/' only.")
+            raise ValueError(f"{what}: letters, digits, '.', '_', '-', '@', '/', ':' and '#' only.")
         return value
 
-    def list_datasets(self, task: str | None = None) -> list[dict[str, Any]]:
-        code = (
-            "import json, sys\n"
-            "from fidopt.corpus import datasets, descriptor, task\n"
-            "wanted = sys.argv[1] or None\n"
-            "out = []\n"
-            "for name in datasets():\n"
-            "    info = descriptor(name)\n"
-            "    if wanted and task(info) != wanted:\n"
-            "        continue\n"
-            "    out.append({'name': name, 'task': task(info), 'title': info.get('title'), 'modalities': info.get('modalities'),\n"
-            "                'anatomy': info.get('anatomy'), 'cases': len(info.get('cases', [])),\n"
-            "                'development': len(info.get('development', [])), 'spdx': info.get('spdx'), 'use': info.get('use'),\n"
-            "                'dimension': info.get('dimension', 3)})\n"
-            "print(json.dumps(out))\n"
-        )
-        return self._python(code, task or "")
-
-    def describe_dataset(self, name: str) -> dict[str, Any]:
-        self._check_name(name, "dataset")
-        code = (
-            "import json, sys\n"
-            "from fidopt.corpus import descriptor, task\n"
-            "info = descriptor(sys.argv[1])\n"
-            "info['task'] = task(info)\n"
-            "print(json.dumps(info))\n"
-        )
-        return self._python(code, name)
-
-    def list_methods(self) -> list[dict[str, Any]]:
-        code = (
-            "import json\n"
-            "from fidopt.corpus import REPOSITORY\n"
-            "out = []\n"
-            "for path in sorted((REPOSITORY / 'methods').glob('*/method.json')):\n"
-            "    info = json.loads(path.read_text())\n"
-            "    out.append({'name': path.parent.name, 'title': info.get('title'), 'task': info.get('task', 'registration'),\n"
-            "                'summary': info.get('summary'), 'app': info.get('app'), 'licence': info.get('licence'),\n"
-            "                'version': info.get('version'), 'variants': sorted(info.get('variants', {}))})\n"
-            "print(json.dumps(out))\n"
-        )
-        return self._python(code)
+    def catalog(self, dataset: str | None = None, task: str | None = None) -> dict[str, Any]:
+        """What ``fidopt catalog`` prints: the datasets or one descriptor, the methods, the datasets built here."""
+        args = [*([self._check_name(dataset, "dataset")] if dataset else []), *(["--task", task] if task else [])]
+        try:
+            text = self._cli("catalog", *args)
+        except ValueError as error:
+            if "invalid choice: 'catalog'" in str(error):
+                raise ValueError(
+                    f"{self.executable} has no catalog command: fidopt_catalog needs FidOpt 0.1.1 or later."
+                ) from None
+            raise ValueError(str(error).splitlines()[-1]) from None  # argparse's last line is the cause
+        return json.loads(text)
 
     def table(self, dataset: str, research: bool = False) -> dict[str, Any]:
         self._check_name(dataset, "dataset")
@@ -338,16 +300,14 @@ class FidoptAdapter:
                 "identity is the unregistered pair, not a method: there is nothing of it to check. It is a row of "
                 "fidopt run."
             )
-        # where a dataset's cases live is FidOpt's to resolve (a derived dataset reads its source's folder, tune its
-        # development corpus): a missing corpus is FidOpt's own error in the job log
+        # where a dataset's cases live is FidOpt's to resolve (a derived dataset reads its source's folder): a missing
+        # corpus is FidOpt's own error in the job log
         args = [operation, self._check_name(method, "method")]
         if operation == "check":
             if dataset:
-                args += [
-                    "--on",
-                    self._check_name(dataset, "dataset"),
-                    *[self._check_name(c, "case") for c in cases or []],
-                ]
+                if not cases or len(cases) != 1:
+                    raise ValueError("fidopt check on a dataset takes one of its cases: cases=[CASE] (check --on).")
+                args += ["--on", self._check_name(dataset, "dataset"), self._check_name(cases[0], "case")]
         else:
             args.append(self._check_name(dataset, "dataset"))
             for case in cases or []:
@@ -359,7 +319,7 @@ class FidoptAdapter:
             if scout_allow_cloud:
                 args.append("--scout-allow-cloud")
         for item in extra or []:
-            # no '/' and no '..', so that no value steers FidOpt to a path; '=' and ',' are --try's LABEL=SETTINGS
+            # no '/' and no '..', so that no value steers FidOpt to a path; '=' is --set's NAME=VALUE
             if ".." in item or not re.fullmatch(r"[A-Za-z0-9._:=,-]+", item):
                 raise ValueError(f"extra argument {item!r}: flags and plain values only, no paths outside the corpus.")
             args.append(item)
@@ -381,7 +341,7 @@ class FidoptAdapter:
             "command": [self.executable, *args],
             "kwargs": {"executable": self.executable, "args": args},
             "output": str(output),
-            # a FidOpt job holds the GPU its --gpu names, else FidOpt's own default (fidopt/cli.py): none for check,
-            # GPU 0 for run and tune, the CPU when CUDA_VISIBLE_DEVICES is set and empty
-            "gpu": _gpu_of(args, [] if operation == "check" or os.environ.get("CUDA_VISIBLE_DEVICES") == "" else [0]),
+            # a FidOpt job holds the GPU its --gpu names, else FidOpt's own default (fidopt/cli.py): GPU 0, the CPU
+            # when CUDA_VISIBLE_DEVICES is set and empty
+            "gpu": _gpu_of(args, [] if os.environ.get("CUDA_VISIBLE_DEVICES") == "" else [0]),
         }

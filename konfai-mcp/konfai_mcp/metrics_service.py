@@ -22,6 +22,7 @@ this mixin."""
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Iterable
 from itertools import groupby
 from pathlib import Path
@@ -29,9 +30,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from konfai.utils.utils import storage_form
 
+from .file_io import read_text_tail
 from .live_parse import parse_live_metric_line
-from .server_jobs import Job
-from .server_support import WorkspaceLayout, read_text_tail
+from .server_jobs import Job, isoformat
+from .workspace import WorkspaceLayout
 
 # How to read a KonfAI metric file: what a row means, what a metric's direction is, and which run
 # wrote it. Module level because two packages ask the same questions of the same files: konfai-mcp's
@@ -89,6 +91,14 @@ def metric_run_name(metrics_path: Path, workspace: Path) -> str:
     return metrics_path.parent.name
 
 
+def metric_files(layout: WorkspaceLayout, split: str = "*") -> list[Path]:
+    """A session's metric files of a split, or of every split, newest first: its evaluations and those of its app
+    evaluate and pipeline trials, which the leaderboard ranks beside them."""
+    roots = [layout.evaluations_dir(), *(layout.workspace_dir() / subdir for subdir in APP_TRIAL_SUBDIRS)]
+    found = dict.fromkeys(path for root in roots if root.exists() for path in root.rglob(f"Metric_{split}.json"))
+    return sorted(found, key=lambda path: path.stat().st_mtime, reverse=True)
+
+
 def recorded_cases(metrics_path: Path, layout: WorkspaceLayout) -> dict[str, list[str | None]] | None:
     """An app run's ``P000`` -> its input files (konfai_apps names cases by input position), from the manifest of
     the one finished job whose output holds ``metrics_path`` and which wrote it: the file's time falls between the
@@ -137,23 +147,7 @@ class MetricsServiceMixin:
 
         def job_payload(self, job: Job) -> dict[str, Any]: ...
 
-        def _isoformat(self, timestamp: float | None) -> str | None: ...
-
         def session_name(self) -> str: ...
-
-    def _metric_search_roots(self, layout: WorkspaceLayout | None = None) -> list[Path]:
-        layout = layout or self.workspace_layout
-        workspace = layout.workspace_dir()
-        # App evaluate/pipeline runs write their KonfAI Evaluations tree (Metric_<SPLIT>.json) under these
-        # dirs, so leaderboard/compare_runs rank tuned app trials alongside train-branch runs.
-        return [
-            layout.evaluations_dir(),
-            workspace / "Evaluation",
-            *(workspace / subdir for subdir in APP_TRIAL_SUBDIRS),
-        ]
-
-    def _metric_run_name(self, metrics_path: Path, layout: WorkspaceLayout | None = None) -> str:
-        return metric_run_name(metrics_path, (layout or self.workspace_layout).workspace_dir())
 
     def _resolve_session_layout(self, session: str | None) -> WorkspaceLayout:
         """Resolve a metrics-lookup layout: the current session, or another named one."""
@@ -204,18 +198,6 @@ class MetricsServiceMixin:
             "by_stage": latest_by_stage,
         }
 
-    def _common_metric_prefix(self, values: list[str]) -> str | None:
-        if not values:
-            return None
-        prefix = values[0]
-        for value in values[1:]:
-            while prefix and not value.startswith(prefix):
-                prefix = prefix[:-1]
-        return prefix.rstrip(":") or None
-
-    def _metric_direction(self, metric_name: str, declared: str | None = None) -> tuple[Literal["min", "max"], str]:
-        return metric_direction(metric_name, declared)
-
     @staticmethod
     def _declared_directions(payload: dict[str, Any]) -> dict[str, str]:
         directions = payload.get("directions", {})
@@ -231,7 +213,7 @@ class MetricsServiceMixin:
         result: dict[str, dict[str, Any]] = {}
         for metric_name, stats in aggregates.items():
             if isinstance(stats, dict) and isinstance(stats.get("mean"), (int, float)):
-                direction, direction_source = self._metric_direction(metric_name, declared.get(metric_name))
+                direction, direction_source = metric_direction(metric_name, declared.get(metric_name))
                 result[metric_name] = {
                     "metric": metric_name,
                     "value": float(stats["mean"]),
@@ -240,7 +222,7 @@ class MetricsServiceMixin:
                     "stats": stats,
                 }
             elif isinstance(stats, (int, float)):
-                direction, direction_source = self._metric_direction(metric_name, declared.get(metric_name))
+                direction, direction_source = metric_direction(metric_name, declared.get(metric_name))
                 result[metric_name] = {
                     "metric": metric_name,
                     "value": float(stats),
@@ -250,25 +232,8 @@ class MetricsServiceMixin:
                 }
         return result
 
-    def _evaluation_metric_files(self, split: str, layout: WorkspaceLayout | None = None) -> list[Path]:
-        split_name = split.upper()
-        candidates: list[Path] = []
-        for root in self._metric_search_roots(layout):
-            if not root.exists():
-                continue
-            candidates.extend(root.rglob(f"Metric_{split_name}.json"))
-            candidates.extend(root.rglob(f"METRIC_{split_name}.json"))
-        return sorted(set(candidates), key=lambda path: path.stat().st_mtime, reverse=True)
-
     def _available_metric_splits(self, layout: WorkspaceLayout | None = None) -> list[str]:
-        splits: set[str] = set()
-        for root in self._metric_search_roots(layout):
-            if not root.exists():
-                continue
-            for pattern in ("Metric_*.json", "METRIC_*.json"):
-                for path in root.rglob(pattern):
-                    splits.add(path.stem.split("_", 1)[1])
-        return sorted(splits)
+        return sorted({path.stem.split("_", 1)[1] for path in metric_files(layout or self.workspace_layout)})
 
     def run_metrics_payload(self, run_name: str, split: str = "TRAIN", session: str | None = None) -> dict[str, Any]:
         """Return the full per-case + aggregate metric JSON for ONE named run, not just the newest file."""
@@ -277,21 +242,13 @@ class MetricsServiceMixin:
         # Canonical identity first (the labels leaderboard hands out), THEN the inner-dir alias: in one
         # merged pass a newer trial's alias could shadow a plain run bearing that exact name, and a
         # leaderboard row would not round-trip through get_run_metrics.
-        candidates = self._evaluation_metric_files(split_name, layout)
+        candidates = metric_files(layout, split_name)
         metrics_path = next(
-            (path for path in candidates if self._metric_run_name(path, layout) == run_name),
+            (path for path in candidates if metric_run_name(path, layout.workspace_dir()) == run_name),
             None,
         ) or next((path for path in candidates if path.parent.name == run_name), None)
         if metrics_path is None:
-            available_runs = sorted(
-                {
-                    self._metric_run_name(path, layout)
-                    for root in self._metric_search_roots(layout)
-                    if root.exists()
-                    for pattern in ("Metric_*.json", "METRIC_*.json")
-                    for path in root.rglob(pattern)
-                }
-            )
+            available_runs = sorted({metric_run_name(path, layout.workspace_dir()) for path in metric_files(layout)})
             # A run is named after the directory it wrote, which for an app job is NOT the job's own
             # name ('app_MR' launches a run called 'ImpactSynth'): say so, or the caller reads the
             # refusal as "this session has no metrics".
@@ -306,7 +263,7 @@ class MetricsServiceMixin:
             "run_name": run_name,
             "split": split_name,
             "path": str(metrics_path),
-            "updated_at": self._isoformat(metrics_path.stat().st_mtime),
+            "updated_at": isoformat(metrics_path.stat().st_mtime),
             "metrics": json.loads(metrics_path.read_text(encoding="utf-8")),
             "summary": self._extract_metric_scoreboards(metrics_path),
             "next_actions": ["leaderboard", "summarize_session"],
@@ -321,8 +278,8 @@ class MetricsServiceMixin:
         session: str | None = None,
     ) -> dict[str, Any]:
         layout = self._resolve_session_layout(session)
-        metric_files = self._evaluation_metric_files(split, layout)
-        if not metric_files:
+        found = metric_files(layout, split.upper())
+        if not found:
             available_splits = self._available_metric_splits(layout)
             raise ValueError(
                 f"No evaluation metrics found for session '{layout.current_session}' and split '{split.upper()}'. "
@@ -333,11 +290,11 @@ class MetricsServiceMixin:
         available_metrics: set[str] = set()
         warnings: list[str] = []
 
-        for metrics_path in metric_files:
-            run_name = self._metric_run_name(metrics_path, layout)
+        for metrics_path in found:
+            run_name = metric_run_name(metrics_path, layout.workspace_dir())
             extracted = self._extract_metric_scoreboards(metrics_path)
             available_metrics.update(extracted)
-            updated_at = self._isoformat(metrics_path.stat().st_mtime)
+            updated_at = isoformat(metrics_path.stat().st_mtime)
             for metric_name, payload in extracted.items():
                 by_metric.setdefault(metric_name, []).append(
                     {
@@ -357,7 +314,7 @@ class MetricsServiceMixin:
                     )
 
         selected_metric = metric
-        if selected_metric is not None and metric is not None:
+        if metric is not None:
             lowered_metric = metric.lower()
             matching_metrics = [
                 name
@@ -372,11 +329,9 @@ class MetricsServiceMixin:
             selected_metric = next(iter(available_metrics))
 
         for metric_name, rows in by_metric.items():
-            # Which way is better is a property of the metric, not of one run. Runs written by different
-            # KonfAI versions can disagree (PSNR was declared minimize until it was fixed), and reading the
-            # direction off whichever file was globbed first ranked the board by luck and captioned it from
-            # a different row than the one it sorted by. The newest run states the current definition; every
-            # row is normalised to it, so what ranks and what is displayed can no longer diverge.
+            # Which way is better is a property of the metric, not of one run, and runs written by different
+            # KonfAI versions can disagree: the newest run states it and every row is normalised to it, so
+            # the board ranks by the direction it displays.
             row_direction = max(rows, key=lambda row: row["updated_at"] or "")["direction"]
             # An explicit override applies to the selected metric (or to all when none is selected).
             if direction is not None and (selected_metric is None or metric_name == selected_metric):
@@ -403,7 +358,7 @@ class MetricsServiceMixin:
             result["leaderboard"] = by_metric[selected_metric]
             result["best"] = by_metric[selected_metric][0] if by_metric[selected_metric] else None
         else:
-            result["common_metric_prefix"] = self._common_metric_prefix(sorted(available_metrics))
+            result["common_metric_prefix"] = os.path.commonprefix(list(available_metrics)).rstrip(":") or None
             result["leaderboards"] = top_level_metrics(by_metric)
         return result
 
@@ -426,15 +381,7 @@ class MetricsServiceMixin:
         }
 
     def discover_metrics_path(self) -> Path | None:
-        candidates: list[Path] = []
-        for root in self._metric_search_roots():
-            if not root.exists():
-                continue
-            candidates.extend(root.rglob("Metric_*.json"))
-            candidates.extend(root.rglob("METRIC_*.json"))
-        if not candidates:
-            return None
-        return max(candidates, key=lambda path: path.stat().st_mtime)
+        return next(iter(metric_files(self.workspace_layout)), None)
 
     def training_curves_payload(
         self,
@@ -527,9 +474,7 @@ class MetricsServiceMixin:
         for name in common_metrics:
             name_b = name_b_of[name]
             own_a, own_b = declared_a.get(name), declared_b.get(name_b)  # each run under its own name
-            direction, direction_source = self._metric_direction(
-                name, (own_a or own_b) if a_is_newest else (own_b or own_a)
-            )
+            direction, direction_source = metric_direction(name, (own_a or own_b) if a_is_newest else (own_b or own_a))
             if direction_source == "default:min":
                 warnings.append(
                     f"No declared or recognised direction for '{name}'; assumed minimize. If it is a "
@@ -560,14 +505,8 @@ class MetricsServiceMixin:
             }
             better_b = sum(1 for delta in deltas.values() if (delta > 0) == (direction == "max") and delta != 0)
             better_a = sum(1 for delta in deltas.values() if (delta < 0) == (direction == "max") and delta != 0)
-            mean_a = (
-                sum(float(cases_a[name][case]) for case in common_cases) / len(common_cases) if common_cases else None
-            )
-            mean_b = (
-                sum(float(cases_b[name_b][case_b_of[case]]) for case in common_cases) / len(common_cases)
-                if common_cases
-                else None
-            )
+            mean_a = sum(float(cases_a[name][case]) for case in common_cases) / len(common_cases)
+            mean_b = sum(float(cases_b[name_b][case_b_of[case]]) for case in common_cases) / len(common_cases)
             comparison[name] = {
                 "metric_b": name_b,
                 "case_alignment": alignment,
@@ -576,7 +515,7 @@ class MetricsServiceMixin:
                 "cases": len(common_cases),
                 "mean_a": mean_a,
                 "mean_b": mean_b,
-                "mean_delta_b_minus_a": (mean_b - mean_a) if mean_a is not None and mean_b is not None else None,
+                "mean_delta_b_minus_a": mean_b - mean_a,
                 "cases_better_a": better_a,
                 "cases_better_b": better_b,
                 "winner": (run_b if better_b > better_a else run_a if better_a > better_b else "tie"),

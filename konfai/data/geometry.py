@@ -28,6 +28,9 @@ Everything is plain float64 numpy: no torch, no SimpleITK, so a value built here
 
 from __future__ import annotations
 
+import itertools
+import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING
@@ -123,8 +126,8 @@ class WorldBox:
         )
 
     def image_under(self, affine: AffineMap) -> WorldBox:
-        """The axis-aligned hull of this box's image under ``affine``, from centre and half-extents:
-        the image of centre ``c`` is ``A c + b``, and the largest reach of ``A h`` over the corners is
+        """The axis-aligned hull of this box's image under ``affine``, from center and half-extents:
+        the image of center ``c`` is ``A c + b``, and the largest reach of ``A h`` over the corners is
         ``|A| h``. Equal to the hull of the ``2^rank`` mapped corners, in O(rank²)."""
         centre = (self.low_xyz + self.high_xyz) / 2.0
         half = (self.high_xyz - self.low_xyz) / 2.0
@@ -133,15 +136,17 @@ class WorldBox:
         return WorldBox(mapped - reach, mapped + reach)
 
 
-#: How close to a whole number a voxel count must be before it is taken to BE that number. A spacing
-#: of 0.7 mm is not representable in binary, so 90 voxels of it re-cut at 1.5 mm come to
-#: 41.999999999999997 and would truncate to 41. The band is narrower than any density a header states.
+#: How far from a whole number a pixel count is taken to BE that number, as a share of the count: a header in float32
+#: holds a spacing to 6e-8 of it, which turns 198 pixels of 1.5 mm into 197.99998 and 320 of 0.8 into 256.0000038. Past
+#: 500 000 pixels that is half a pixel, and the count is the nearest integer.
 _COUNT_TOLERANCE = 1e-6
 
 
-def _voxel_count(extent: int, spacing: float, wanted: float) -> int:
-    """How many voxels of ``wanted`` size cover ``extent`` voxels of ``spacing``: truncated."""
-    return int(np.floor(extent * spacing / wanted + _COUNT_TOLERANCE))
+def pixel_count(product: float, rule: Callable[[float], int]) -> int:
+    """``rule`` (``math.ceil`` or ``math.floor``) of ``product``, which is the integer it is within the tolerance
+    of: an exact count stays itself whatever its size."""
+    nearest = round(product)
+    return nearest if abs(product - nearest) <= _COUNT_TOLERANCE * product else rule(product)
 
 
 @dataclass(frozen=True)
@@ -238,8 +243,8 @@ class Grid:
 
     def _index_box(self, region_zyx: tuple[slice, ...] | None) -> tuple[np.ndarray, np.ndarray]:
         """The region's outer faces as continuous indices ``(x, y, z)``: ``start - 0.5 .. stop - 0.5``.
-        Outer faces and not voxel centres: a sample is inside a grid while its continuous index lies
-        in ``[-0.5, n - 0.5)``, so a bound built on centres is short by that half voxel."""
+        Outer faces and not pixel centers: a sample is inside a grid while its continuous index lies
+        in ``[-0.5, n - 0.5)``, so a bound built on centers is short by that half pixel."""
         if region_zyx is None:
             region_zyx = tuple(slice(0, extent) for extent in self.size_zyx)
         low = np.array([float(part.start) - 0.5 for part in reversed(region_zyx)])
@@ -259,7 +264,7 @@ class Grid:
         return image.low_xyz, image.high_xyz
 
     def centres_box(self) -> WorldBox:
-        """The axis-aligned world hull of the grid's voxel centres, the points a sampler evaluates."""
+        """The axis-aligned world hull of the grid's pixel centers, the points a sampler evaluates."""
         low, high = self._index_box(None)
         return WorldBox(low + 0.5, high - 0.5).image_under(self.index_to_world)
 
@@ -276,7 +281,7 @@ class Grid:
         return image.low_xyz, image.high_xyz
 
     def index_window(self, box: WorldBox, margin: int) -> tuple[slice, ...]:
-        """The clamped array-order window a world box needs, grown by ``margin`` whole voxels:
+        """The clamped array-order window a world box needs, grown by ``margin`` whole pixels:
         ``floor``/``ceil`` on the continuous-index box plus the margin the interpolation taps reach,
         clamped to a non-empty window exactly as ``Resample._offset_window`` clamps."""
         return self.continuous_window(*self.continuous_box(box), margin)
@@ -308,7 +313,7 @@ class Grid:
 
         - ``extent``: the outer faces coincide, so both grids cover exactly the same box and a
           target index reads ``scale * (i + 0.5) - 0.5`` of the source. What ``F.interpolate`` does.
-        - ``origin``: voxel zero's CENTRE stays put, so a target index reads ``scale * i`` and the
+        - ``origin``: pixel zero's CENTER stays put, so a target index reads ``scale * i`` and the
           far edge moves by whatever the count rounded away.
 
         Under ``extent`` the spacing is derived from the counts and not from the request: a count is
@@ -332,11 +337,11 @@ class Grid:
             wanted_xyz = np.asarray(spacing_xyz, dtype=np.float64)
             requested_xyz = np.where(wanted_xyz > 0.0, wanted_xyz, self.spacing_xyz)
             counts = [
-                _voxel_count(have, source, wanted)
+                pixel_count(have * source / wanted, math.floor)
                 for have, source, wanted in zip(self.size_zyx, self.spacing_xyz[::-1], requested_xyz[::-1], strict=True)
             ]
         size = tuple(max(1, count) for count in counts)
-        # The density that actually covers the source's box with `size` voxels.
+        # The density that actually covers the source's box with `size` pixels.
         covering_xyz = self.spacing_xyz * np.array(self.size_zyx[::-1], dtype=np.float64) / np.array(size[::-1])
         if align == "origin":
             return Grid(
@@ -350,7 +355,7 @@ class Grid:
         )
 
     def sub_grid(self, region_zyx: tuple[slice, ...]) -> Grid:
-        """The grid of a region: same spacing and direction, the origin of its first voxel. A region
+        """The grid of a region: same spacing and direction, the origin of its first pixel. A region
         left at the volume's origin replays the volume's first slab wherever it lands. The origin is
         ``index_to_world`` of the region's start, one application of the parent's own map."""
         start_xyz = np.array([float(part.start) for part in reversed(region_zyx)])
@@ -406,6 +411,18 @@ def signed_permutation(matrix: object, atol: float) -> AxisRemap | None:
     return remap
 
 
+def nearest_remap(matrix: object) -> AxisRemap:
+    """The signed permutation carrying the most of ``matrix``'s weight, in the array order
+    :func:`signed_permutation` answers in, and equal to its answer where there is one."""
+    linear = np.asarray(matrix, dtype=np.float64)
+    n = len(linear)
+    rows = max(
+        itertools.permutations(range(n)),
+        key=lambda candidate: sum(abs(linear[row, column]) for column, row in enumerate(candidate)),
+    )
+    return [(n - 1 - rows[column], bool(linear[rows[column], column] < 0)) for column in reversed(range(n))]
+
+
 def remap_shape(shape: list[int], remap: AxisRemap) -> list[int]:
     """The spatial extents a remap lands on: output axis ``k`` carries the extent of the axis it
     reads. What a permutation preserves is the volume, not which axis holds an extent."""
@@ -444,8 +461,8 @@ def flip(tensor: torch.Tensor, dims: list[int] | tuple[int, ...]) -> torch.Tenso
 
 
 def apply_remap(tensor: torch.Tensor, remap: AxisRemap) -> torch.Tensor:
-    """The remap, materialised on a tensor whose trailing axes are the spatial ones. Leading axes are
-    left in place. ``flip`` materialises the permuted view even for an empty mirror list, so the
+    """The remap, materialized on a tensor whose trailing axes are the spatial ones. Leading axes are
+    left in place. ``flip`` materializes the permuted view even for an empty mirror list, so the
     result never aliases the tensor it was read from."""
     offset = tensor.dim() - len(remap)
     dims = list(range(offset)) + [offset + source for source, _ in remap]
@@ -482,22 +499,9 @@ class TransformBound:
         low = np.asarray(low_xyz, dtype=np.float64)
         return TransformBound(AffineMap.identity(int(low.size)), low, np.asarray(high_xyz, dtype=np.float64))
 
-    @staticmethod
-    def shift(residual_xyz: np.ndarray) -> TransformBound:
-        """A pure displacement bounded in magnitude only, ``± residual_xyz``, for a caller that knows
-        a radius and not a range. Anything that can state both ends should say so with
-        :meth:`interval`: this one is twice as wide wherever the range is one-sided."""
-        radius = np.asarray(residual_xyz, dtype=np.float64)
-        return TransformBound.interval(-radius, radius)
-
-    @property
-    def residual_xyz(self) -> np.ndarray:
-        """The symmetric envelope of the interval, for a caller that wants one number per axis."""
-        return np.maximum(np.abs(self.low_xyz), np.abs(self.high_xyz))
-
     def after(self, inner: TransformBound) -> TransformBound:
         """The bound of ``self(inner(p))``: interval arithmetic through the outer affine. NOT
-        ``|A| @ residual``, which is right only for an interval centred on zero: a negative entry of
+        ``|A| @ residual``, which is right only for an interval centered on zero: a negative entry of
         ``A`` sends the inner interval's low end to the outer's high. Splitting the matrix into its
         non-negative and non-positive parts holds either way and reduces to ``|A| @ r`` when
         ``low = -high``."""
@@ -563,26 +567,16 @@ class DisplacementStage:
         """``values`` on ``device`` in ``dtype``, uploaded once per (device, dtype) for the stage's life."""
         import torch
 
-        key = (str(device), str(dtype), "czyx")
+        key = (str(device), str(dtype))
         cached = self._tensors.get(key)
         if cached is None:
             cached = self._tensors[key] = torch.tensor(self.values, dtype=dtype, device=device)
-        return cached
-
-    def tensor_by_voxel(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-        """``values`` as ``(voxel, component)``, contiguous: the layout a per-voxel gather wants."""
-        key = (str(device), str(dtype), "vc")
-        cached = self._tensors.get(key)
-        if cached is None:
-            rank = int(self.values.shape[0])
-            cached = self._tensors[key] = self.tensor(device, dtype).reshape(rank, -1).transpose(0, 1).contiguous()
         return cached
 
     def __getstate__(self) -> dict:
         state = dict(self.__dict__)
         state["_tensors"] = {}
         state.pop("range_xyz", None)
-        state.pop("bound_xyz", None)
         return state
 
     @cached_property
@@ -596,12 +590,6 @@ class DisplacementStage:
         """
         flat = self.values.reshape(self.values.shape[0], -1)
         return flat.min(axis=1), flat.max(axis=1)
-
-    @cached_property
-    def bound_xyz(self) -> np.ndarray:
-        """``sup |values|`` per component, the range's symmetric envelope."""
-        low, high = self.range_xyz
-        return np.maximum(np.abs(low), np.abs(high))
 
     def bound(self) -> TransformBound:
         # Clamped to include zero: the stage applies NO displacement outside its grid, so a target

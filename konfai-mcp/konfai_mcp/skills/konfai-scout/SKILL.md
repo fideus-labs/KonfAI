@@ -63,7 +63,7 @@ defect with its place, its severity and the evidence. Tool names are bare here; 
   - `measured_property`: a number measured on the case, reported as is.
   - `suspected_error`: something that looks wrong in a view, not established by a measurement.
   - `confirmed_error`: a measured value past its threshold (Dice or surface Dice below 0.8, HD95 above 5 mm, ASSD
-    above 2 mm, TRE above 3 mm, any folded voxel). MAE, PSNR and SSIM have no default threshold and confirm
+    above 2 mm, TRE above 3 mm, any folded pixel). MAE, PSNR and SSIM have no default threshold and confirm
     nothing.
 - `reference_error` means the result follows the image where the reference does not: a doubt about the reference,
   not a defect of the result.

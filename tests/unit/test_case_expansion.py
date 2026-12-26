@@ -32,6 +32,7 @@ import torch
 from konfai.data.augmentation import (
     Brightness,
     CutOUT,
+    DataAugmentation,
     DataAugmentationsList,
     Elastix,
     Flip,
@@ -43,10 +44,12 @@ from konfai.data.augmentation import (
 from konfai.data.data_manager import GroupTransform, GroupTransformMetric, GroupTransformOut
 from konfai.data.materialize import CaseMaterializer, Regime, Verdict
 from konfai.data.patching import DatasetManager
+from konfai.data.patching.budget import CASE_ELEMENT_BYTES
 from konfai.data.transform import (
     Clip,
     Expand,
     Mask,
+    Normalize,
     Reduce,
     Resample,
     Save,
@@ -149,6 +152,26 @@ def test_split_expand_is_the_chain_around_its_marker() -> None:
 
 
 # ------------------------------------------------------- the declared position
+
+
+@pytest.mark.parametrize("streamed_writes", ["1", "0"])
+def test_a_copy_takes_what_a_stage_left_before_a_cache_that_keeps_no_attribute(
+    tmp_path: Path, monkeypatch, streamed_writes
+) -> None:
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", streamed_writes)
+    source, out = _source(tmp_path), Dataset(tmp_path / "out", "h5")
+    for name in ("fresh", "resumed"):  # the second run reads the cache the first one wrote
+        chain = [
+            Clip(-100.0, 300.0, save_clip_min=True, save_clip_max=True),
+            Save(f"{tmp_path / 'cache'}:nii"),
+            Expand(nb=1, pattern=name + "_{name}_{a}"),
+            _draw(Flip(f_prob=[0.0, 0.0, 1.0])),
+            Normalize(min_value=0, max_value=1),
+            Write(f"{tmp_path / 'out'}:h5"),
+        ]
+        CaseMaterializer(_manager(source, chain)).materialize_copies([1])
+        expected = (source.read_data("CT", "CASE_000")[0][..., ::-1] + 100.0) / 400.0
+        np.testing.assert_allclose(out.read_data("CT", f"{name}_CASE_000_1")[0], expected, rtol=0, atol=1e-6)
 
 
 def test_copies_are_written_under_their_own_names_and_carry_their_draw(tmp_path: Path) -> None:
@@ -1000,3 +1023,99 @@ def test_a_copy_drawn_by_swapping_axes_is_written_on_its_own_header(tmp_path: Pa
         back = sitk.Resample(copy, case, sitk.Transform(), sitk.sitkNearestNeighbor, 0.0)
         np.testing.assert_array_equal(sitk.GetArrayFromImage(back), sitk.GetArrayFromImage(case))
     assert swapped
+
+
+class _Widen(DataAugmentation):
+    """A draw that repeats copy ``k`` of its selection ``k + 1`` times along the first axis."""
+
+    def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
+        return [self._stream_shape(index, slot, shape) for slot, shape in enumerate(shapes)]
+
+    def _stream_shape(self, index: int, a: int, shape: list[int]) -> list[int]:
+        return [shape[0] * (a + 1), *shape[1:]]
+
+    def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
+        return tensor.repeat(1, a + 1, 1, 1)
+
+    def _inverse(self, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
+        return tensor[:, : tensor.shape[1] // (a + 1)]
+
+
+def test_the_whole_volume_peak_is_the_widest_copy(tmp_path: Path) -> None:
+    """The last copy's draw widens the grid most: the peak is its walk, not the first copy's."""
+    manager = _manager(_source(tmp_path), [Expand(nb=3), _draw(_Widen())])
+
+    assert CaseMaterializer(manager).peak_case_bytes() == 3 * 12 * 10 * 8 * CASE_ELEMENT_BYTES
+
+
+class _FailsWhole(Transform):
+    """A per-copy stage that cannot stream and raises on the whole volume."""
+
+    def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
+        return shape
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        raise RuntimeError("the write failed")
+
+
+def test_a_copy_whose_write_raises_leaves_the_case_unloaded(tmp_path: Path) -> None:
+    """The shared prefix a failed copy loaded is not kept: a retry recomputes it under its own rewrite mode."""
+    manager = _manager(_source(tmp_path), [Clip(0.0, 50.0), Expand(nb=1), _FailsWhole(), Save(str(tmp_path / "out"))])
+
+    with pytest.raises(Exception, match="the write failed"):
+        CaseMaterializer(manager).materialize(a=1)
+
+    assert not manager.loaded and not manager.data
+
+
+class _Whole(Transform):
+    """A per-copy stage that keeps the copy and cannot stream."""
+
+    def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
+        return shape
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        return tensor
+
+
+def test_a_whole_volume_copy_resumes_past_its_cache_on_disk(tmp_path: Path) -> None:
+    """A copy's cache that exists is read, not recomputed and written again."""
+    source = _source(tmp_path)
+    cache, out = Save(str(tmp_path / "cache")), Save(str(tmp_path / "out"))
+    manager = _manager(source, [Clip(0.0, 50.0), Expand(nb=1), cache, _Whole(), out])
+    marker = np.full((1, 12, 10, 8), 7.0, np.float32)
+    Dataset(tmp_path / "cache", "mha").write("CT", manager.copy_entry(1), marker, _image_attributes())
+
+    assert CaseMaterializer(manager).materialize(a=1) is Verdict.WHOLE_VOLUME
+
+    for root in ("cache", "out"):
+        np.testing.assert_array_equal(Dataset(tmp_path / root, "mha").read_data("CT", manager.copy_entry(1))[0], marker)
+
+
+def test_the_shared_pass_is_sized_with_its_widest_copys_tail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pointwise tail widening the channels 16x is held by every block the shared pass lands: its sizer counts it."""
+    from konfai.data.transform import OneHot
+
+    one_hot = OneHot(16)
+    manager = _manager(
+        _source(tmp_path),
+        [Clip(0.0, 1.0), Expand(nb=2), _draw(CutOUT(0.5, 0.0)), one_hot, Write(f"{tmp_path / 'out'}:h5")],
+    )
+    sized: list[tuple] = []
+    sizer, sweep = manager._sizer, manager._sweep
+
+    def sizing(*args, **kwargs):
+        sized.append(tuple(args[3]))
+        return sizer(*args, **kwargs)
+
+    def sweeping(*args, **kwargs):
+        sized.clear()
+        monkeypatch.setattr(manager, "_sizer", sizing)
+        return sweep(*args, **kwargs)
+
+    monkeypatch.setattr(manager, "_sweep", sweeping)
+    assert CaseMaterializer(manager).materialize_copies([1, 2]) == {
+        1: (Verdict.STREAM, Regime.SHARED),
+        2: (Verdict.STREAM, Regime.SHARED),
+    }
+    assert sized and all(one_hot in stages for stages in sized)

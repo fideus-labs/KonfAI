@@ -26,7 +26,6 @@ summary. Nothing falls back silently: a chain that cannot stream says which stag
 import contextlib
 import json
 import os
-import shutil
 import time
 import warnings
 from collections import Counter
@@ -64,7 +63,7 @@ from konfai.utils.budget import (
     set_per_rank_budget,
     sweep_share,
 )
-from konfai.utils.config import apply_config, config, strict_config
+from konfai.utils.config import apply_config, config, snapshot, strict_config
 from konfai.utils.dataset import Attribute, Dataset, refuse_shared_single_file
 from konfai.utils.errors import ConfigError, DatasetManagerError, KonfAIWarning, TransformerError
 from konfai.utils.ome_zarr import CHUNK_CACHE_FLOOR, bound_chunk_cache, chunk_cache_counts
@@ -370,6 +369,8 @@ class Transformer(DistributedObject):
         # before prepare(), where the chains are bound and the draws happen.
         self.dataset.manual_seed = self.manual_seed
         # prepare() binds the chains and runs every parse-time refusal before any byte is read.
+        # The budget goes first: a handed Crop reads its case there, whole or by regions as the budget holds it.
+        set_per_rank_budget(self.dataset.resolved_budget().per_rank_bytes(node_local_ranks()))
         self.dataset.prepare()
         self._overwrite = False
         self._budget_bytes: float | None = None
@@ -782,7 +783,7 @@ class Transformer(DistributedObject):
         )
 
     #: What a streamed case whose slabs the budget lowered below the default height, and whose chain
-    #: interpolates through per-voxel coordinates, is told: its values differ from a taller-slab run.
+    #: interpolates through per-pixel coordinates, is told: its values differ from a taller-slab run.
     _SUB_CAP_NOTE = (
         "the landing is swept in more than one block, and a stage of the chain interpolates"
         " through per-pixel coordinates (a resample whose map does not factorize, a free"
@@ -809,9 +810,7 @@ class Transformer(DistributedObject):
         for stale in self.transform_path.glob("failed_rank_*.json"):
             stale.unlink()
         self._report_to_launcher = os.environ.get("KONFAI_CLUSTER") != "True"
-        config_copy = self.transform_path / config_file().name
-        if not (config_copy.exists() and config_copy.samefile(config_file())):  # -c may name the copy itself
-            shutil.copyfile(config_file(), config_copy)
+        snapshot(config_file(), self.transform_path / config_file().name)
 
         self._overwrite = os.environ.get("KONFAI_OVERWRITE", "False") == "True"
         plan = self.compute_plan(world_size, self._overwrite)
@@ -1027,7 +1026,7 @@ class Transformer(DistributedObject):
             if failed and world_size > 1 and self._report_to_launcher:
                 self._failures_file(global_rank).write_text(json.dumps(failed), encoding="utf-8")
             elif failed:
-                raise _failed_items_error(failed, len(shard), f"on {who or 'this rank '}")
+                raise _failed_items_error(failed, len(shard), f"on {(who or 'this rank').rstrip()}")
         finally:
             clear_resident_floor()
 

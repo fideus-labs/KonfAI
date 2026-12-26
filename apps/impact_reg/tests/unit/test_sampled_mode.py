@@ -19,8 +19,10 @@
 import importlib
 import inspect
 import json
+import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -156,19 +158,37 @@ def test_sampled_mode_runs_the_engine_a_set_of_the_classpath_names(
 
 
 @pytest.mark.parametrize(
-    ("direction", "spacing", "form"),
+    ("engine", "block", "reorients"),
     [
-        ((1, 0, 0, 0, 1, 0, 0, 0, 1), (1.0, 2.0, 3.0), ".mha"),
-        ((0, -1, 0, 0, 0, -1, -1, 0, 0), (2.0, 3.0, 1.0), ".nii.gz"),  # and written in the form asked for
+        ("convexadam", {"models": {"0": {"ref": "r:MIND/R1D2_3D.pt"}}}, False),
+        ("convexadam", {"models": {"0": {"ref": "r:MIND/R1D2_3D.pt"}, "1": {"ref": "r:TS/M730.pt"}}}, True),
+        ("convexadam", {"levels": {"0": {"models": {"0": {"ref": "r@v:TS/M730.pt"}}}}}, True),
+        ("elastix", {}, False),
+        ("elastix", {"levels": {"0": {"models": {"0": {}}}}}, True),
+        ("fireants", {"deformable_metric": "fusedcc"}, False),
+        ("fireants", {"deformable_metric": "impact"}, True),
     ],
-    ids=["lps", "permuted and flipped"],
+)
+def test_the_sampled_route_reorients_a_pair_where_a_run_on_the_whole_pair_does(engine, block, reorients) -> None:
+    assert reg._reorients(engine, block) is reorients
+
+
+@pytest.mark.parametrize(
+    ("direction", "impact", "spacing", "form"),
+    [
+        ((1, 0, 0, 0, 1, 0, 0, 0, 1), False, (1.0, 2.0, 3.0), ".mha"),
+        ((0, -1, 0, 0, 0, -1, -1, 0, 0), False, (1.0, 2.0, 3.0), ".mha"),
+        ((0, -1, 0, 0, 0, -1, -1, 0, 0), True, (2.0, 3.0, 1.0), ".nii.gz"),  # and written in the form asked for
+    ],
+    ids=["lps", "permuted and flipped", "permuted and flipped, IMPACT"],
 )
 def test_sampled_mode_runs_elastix_on_the_twins_with_its_images_mapped(
-    presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, direction, spacing, form
+    presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, direction, impact, spacing, form
 ) -> None:
     """The elastix route hands the engine the twins and the workspace, the pair measured in the fixed image's finest
-    voxel and its voxel axes along LPS as a run on the whole pair is, and writes the transform it returns, in
-    millimetres, as the field on the fixed image's own grid and beside it."""
+    voxel and its voxel axes as a run on the whole pair hands them (along LPS for IMPACT's models, as they came for
+    grey values: elastix's sampler draws by voxel index), and writes the transform it returns, in millimetres, as the
+    field on the fixed image's own grid and beside it."""
     from impact_reg_konfai.models import intensity
 
     paths = []
@@ -197,6 +217,10 @@ def test_sampled_mode_runs_elastix_on_the_twins_with_its_images_mapped(
     monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
+    if impact:  # the preset's feature model
+        Engine._feature_models = ("0",)
+    else:
+        del config["Predictor"]["Model"]["RegistrationNet"]["models"]
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
     monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     app = reg.ImpactRegKonfAIApp()
@@ -210,8 +234,8 @@ def test_sampled_mode_runs_elastix_on_the_twins_with_its_images_mapped(
         output_format=[] if form == ".mha" else [form[1:]],
     )
     assert seen["fixed"].name == "Fixed.mha" and seen["masks"] == (None, None)
-    assert seen["spacing"] == spacing and seen["voxels"] == 720  # in voxels of 2 mm, LPS's axes
-    assert np.allclose(seen["direction"], np.eye(3).ravel())
+    assert seen["spacing"] == spacing and seen["voxels"] == 720  # in voxels of 2 mm, along the twin's axes
+    assert np.allclose(seen["direction"], np.eye(3).ravel() if impact else direction)
     field = sitk.ReadImage(str(tmp_path / "out" / "P000" / f"DVF{form}"))
     assert field.GetSize() == (10, 9, 8) and field.GetSpacing() == (2.0, 4.0, 6.0)
     assert np.allclose(field.GetDirection(), direction) and np.allclose(field.GetOrigin(), (0.0, 0.0, 0.0))
@@ -479,7 +503,7 @@ def test_sampled_mode_takes_an_empty_mask_as_the_engines_take_it_on_the_whole_pa
         assert registered == [(None, None), (None, None)] and np.allclose(field, (1.0, 0.0, 0.0))
 
 
-@pytest.mark.parametrize("grids", ["other origin", "permuted direction"])
+@pytest.mark.parametrize("grids", ["other origin", "permuted direction", "permuted moving"])
 @pytest.mark.parametrize("tta", [0, 2])
 def test_sampled_mode_takes_the_test_time_copies_a_run_of_the_preset_whole_takes(
     presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, grids: str, tta: int
@@ -507,10 +531,10 @@ def test_sampled_mode_takes_the_test_time_copies_a_run_of_the_preset_whole_takes
 
     if grids == "other origin":
         images = {"fixed": blob((4.0, 5.0, 3.5), (0.0, 0.0, 0.0)), "moving": blob((6.0, 3.5, 4.0), (1.5, -2.0, 0.5))}
-    else:  # voxel y along world z, voxel z along world y: the twins are permuted to LPS
+    else:  # voxel y along world z, voxel z along world y
         direction = (1, 0, 0, 0, 0, 1, 0, 1, 0)
         images = {
-            "fixed": blob((4.0, 5.0, 3.5), (0, 0, 0), direction),
+            "fixed": blob((4.0, 5.0, 3.5), (0, 0, 0), direction if grids == "permuted direction" else None),
             "moving": blob((6.0, 3.5, 4.0), (0, 0, 0), direction),
         }
     paths = {}
@@ -534,6 +558,8 @@ def test_sampled_mode_takes_the_test_time_copies_a_run_of_the_preset_whole_takes
     monkeypatch.setattr(reg, "_manifest", lambda preset: {**manifest, "tta": 2})  # an app that allows two copies
     config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
     config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
+    if grids == "permuted moving":  # grey values: each image keeps its own axes
+        del config["Predictor"]["Model"]["RegistrationNet"]["models"]
     flip = {"Flip": {"f_prob": [0.5, 0.5, 0], "vector_field": True, "prob": 1}}  # the copies flip z, then y
     config["Predictor"]["Dataset"] = {"augmentations": {"DataAugmentation_0": {"data_augmentations": flip, "nb": 2}}}
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF", "reduction": "Mean"}}}
@@ -1024,7 +1050,7 @@ def test_sampled_mode_runs_the_region_stage_on_a_pair_over_the_budget(presets: P
     seen = {}
 
     def sampled(preset, inputs, headers, cases, work, gpu, cpu, quiet, overrides, region, samples, tta):
-        seen.update(preset=preset, region=region, samples=samples, gpu=gpu)
+        seen.update(preset=preset, region=region, samples=samples, gpu=gpu, visible=os.environ["CUDA_VISIBLE_DEVICES"])
         out = Path(work) / preset / "P000"
         out.mkdir(parents=True)
         reference = sitk.ReadImage(str(fixed))
@@ -1044,9 +1070,12 @@ def test_sampled_mode_runs_the_region_stage_on_a_pair_over_the_budget(presets: P
         max_voxels=100,
         region_size=32,
         samples=3,
+        gpu=[1],
         fields_only=True,
     )
-    assert seen == {"preset": "Convex", "region": 32, "samples": 3, "gpu": []}
+    # The GPU asked is the one visible, as in the run's transforms, whichever opens CUDA first: its index is then 0.
+    assert seen == {"preset": "Convex", "region": 32, "samples": 3, "gpu": [1], "visible": "1"}
+    assert reg._SampledRun.device_index.fget(SimpleNamespace(gpu=[1])) == 0
     assert (tmp_path / "out" / "P000" / "DVF.mha").exists()
 
 
@@ -1264,14 +1293,14 @@ def test_a_mapped_twin_holds_its_voxels_and_its_geometry(tmp_path: Path) -> None
 
 
 def test_a_mapped_image_gives_numpy_s_quantiles(tmp_path: Path) -> None:
-    from impact_reg_konfai.native import mapped_quantile, mapped_window, mmap_image
+    from impact_reg_konfai.native import mapped_quantiles, mapped_window, mmap_image
 
     array = np.random.default_rng(1).normal(0.0, 1.0, (30, 20, 25)).astype(np.float32)
     path = tmp_path / "image.mha"
     sitk.WriteImage(sitk.GetImageFromArray(array), str(path), useCompression=False)
     mapped = mmap_image(path)
     for q in (0.0, 0.005, 0.5, 0.995, 1.0):
-        assert mapped_quantile(mapped, q) == float(np.quantile(array, q))
+        assert mapped_quantiles(mapped, q) == (float(np.quantile(array, q)),)
     flat = np.zeros_like(array)
     flat[0, 0, 0] = 7.0  # the 0.5-99.5 percentiles meet: the whole range, as intensity.winsorized leaves it
     sitk.WriteImage(sitk.GetImageFromArray(flat), str(tmp_path / "flat.mha"), useCompression=False)
@@ -1321,28 +1350,46 @@ def test_a_plane_larger_than_a_band_is_read_and_written_by_rows(tmp_path: Path, 
     )
 
 
+def _held(path: Path) -> object:
+    """What a field or a transform file holds: an HDF5 file also dates its objects, to the second."""
+    if path.suffix != ".h5":
+        return path.read_bytes()
+    transform = sitk.ReadTransform(str(path))
+    return transform.GetName(), transform.GetParameters(), transform.GetFixedParameters()
+
+
+@pytest.mark.parametrize(
+    ("group", "suffix", "by_id"), [("DVF", ".mha", False), ("Transform", ".h5", False), ("DVF", ".mha", True)]
+)
 def test_with_a_host_the_server_registers_the_sampled_cases_and_their_fields_come_back(
-    presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, group: str, suffix: str, by_id: bool
 ) -> None:
     """--host with --out-of-core sampled: the server's runner (``remote.main``) registers the cases as this machine
-    would, and the client gets each case's field and compact transform back as a local run leaves them."""
+    would, and the client gets each case's field and compact transform back as a local run leaves them, a field whose
+    own file is ``Transform.h5`` (elastix's presets) beside its ``<preset>_Transform.h5`` included. A preset of the
+    server's own repository named ``by_id`` is registered there by its name."""
     import konfai_apps.app
     from impact_reg_konfai import remote
     from konfai import RemoteServer
 
     fixed, moving = _pair(tmp_path)
+    preset = f"{presets}:Elx" if by_id else "Elx"
 
     def sampled(self, preset, inputs, headers, cases, work, *args):
         fields, compacts = {}, {}
         for number, case in enumerate(cases, 1):
-            field, compact = Path(work) / case / "DVF.mha", Path(work) / case / "Transform.h5"
-            field.parent.mkdir(parents=True, exist_ok=True)
-            vectors = np.full((8, 8, 8, 3), float(number), dtype=np.float32)
-            sitk.WriteImage(sitk.GetImageFromArray(vectors, isVector=True), str(field))
+            field, compact = Path(work) / case / f"{group}{suffix}", Path(work) / case / "compact" / "Transform.h5"
+            compact.parent.mkdir(parents=True, exist_ok=True)
+            vectors = np.full((8, 8, 8, 3), float(number), dtype=np.float64)
+            image = sitk.GetImageFromArray(vectors, isVector=True)
+            if suffix == ".h5":
+                sitk.WriteTransform(sitk.DisplacementFieldTransform(image), str(field))
+            else:
+                sitk.WriteImage(image, str(field))
             sitk.WriteTransform(sitk.TranslationTransform(3, (float(number), 0.0, 0.0)), str(compact))
             fields[case], compacts[case] = field, [compact]
         self._compact[preset] = compacts
-        return "DVF", fields
+        return group, fields
 
     sent: list[list[str]] = []
 
@@ -1359,7 +1406,7 @@ def test_with_a_host_the_server_registers_the_sampled_cases_and_their_fields_com
             remote.main([*argv, *(arg for value in runner_args for arg in ("--arg", value)), "--quiet"])
 
     monkeypatch.setattr(reg.ImpactRegKonfAIApp, "_register_sampled", sampled)
-    monkeypatch.setattr(reg, "_config_output_group", lambda config: "DVF")
+    monkeypatch.setattr(reg, "_config_output_group", lambda config: group)
     monkeypatch.setattr(konfai_apps.app, "KonfAIAppClient", Server)
     import konfai.utils.vram
 
@@ -1368,15 +1415,33 @@ def test_with_a_host_the_server_registers_the_sampled_cases_and_their_fields_com
     for name, server in (("local", None), ("remote", RemoteServer("localhost", 8000, None))):
         outputs[name] = tmp_path / name
         reg.ImpactRegKonfAIApp(remote_server=server).register(
-            ["Elx"], [fixed, fixed], [moving, moving], output=outputs[name], fields_only=True, out_of_core="sampled",
+            [preset], [fixed, fixed], [moving, moving], output=outputs[name], fields_only=True, out_of_core="sampled",
             samples=4096, config_overrides=["iterations=3"],
         )  # fmt: skip
     assert sent and "samples=4096" in sent[0] and "set=iterations=3" in sent[0]
     for case in ("P000", "P001"):
         local, there = (outputs[name] / case for name in ("local", "remote"))
         assert sorted(path.name for path in there.iterdir()) == sorted(path.name for path in local.iterdir())
-        for name in ("DVF.mha", "Elx_Transform.h5"):
-            assert (there / name).read_bytes() == (local / name).read_bytes()
+        for name in (f"{group}{suffix}", f"{reg._workspace(preset)}_Transform.h5"):
+            assert _held(there / name) == _held(local / name)
+
+
+def test_the_server_s_runner_registers_another_repository_s_app_by_its_id(
+    presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An app of another repository, which the server checked against its list, runs under the id the client named
+    it by: its compact transforms then carry the prefix the client takes off."""
+    from impact_reg_konfai import remote
+
+    fixed, moving = _pair(tmp_path)
+    registered: list[list[str]] = []
+    monkeypatch.setattr(
+        reg.ImpactRegKonfAIApp, "register", lambda self, presets, *args, **kwargs: registered.append(presets)
+    )
+    remote.main(
+        ["me/Reg@v1:Demons", "--inputs", str(fixed), "--inputs", str(moving), "--output", str(tmp_path / "out")]
+    )
+    assert registered == [["me/Reg@v1:Demons"]]
 
 
 def test_a_run_that_fails_while_publishing_its_compacts_leaves_none_it_did_not_record(
@@ -1419,49 +1484,35 @@ def test_a_run_that_fails_while_publishing_its_compacts_leaves_none_it_did_not_r
         assert compact.name in recorded.get(compact.parent.name, [])
 
 
-def test_with_a_host_a_set_of_the_output_group_brings_the_field_back_under_it(
+def test_the_server_s_runner_takes_a_set_of_the_preset_s_parameters_alone(
     presets: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The server applies --set before its run names its output: the field comes back under the group the run
-    gave it, as a local run publishes it."""
-    import konfai_apps.app
+    """A client sets the parameters of a preset's model on a server, under the preset's name or not: no other key of
+    its config, and no model file of a repository its app.json does not list."""
     from impact_reg_konfai import remote
-    from konfai import RemoteServer
 
     fixed, moving = _pair(tmp_path)
-    config = _prediction(ELASTIX, presets / "model.pt")
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    (presets / "Elx" / "Prediction.yml").write_text(json.dumps(config), encoding="utf-8")
-
-    def sampled(self, preset, inputs, headers, cases, work, gpu, cpu, quiet, overrides, *args):
-        config = reg._preset_config(preset)
-        reg.apply_overrides(config, overrides, lambda config: None)
-        group, fields = reg._config_output_group(config), {}
-        for case in cases:
-            fields[case] = Path(work) / case / f"{group}.mha"
-            fields[case].parent.mkdir(parents=True, exist_ok=True)
-            vectors = np.ones((8, 8, 8, 3), dtype=np.float32)
-            sitk.WriteImage(sitk.GetImageFromArray(vectors, isVector=True), str(fields[case]))
-        return group, fields
-
-    class Server:
-        def __init__(self, app: str, remote_server) -> None:
-            self.app = app
-
-        def run(self, runner, inputs, output, runner_args, gpu, cpu, quiet) -> None:
-            argv = [self.app, *(arg for group in inputs for arg in ("--inputs", *group)), "--output", str(output)]
-            remote.main([*argv, *(arg for value in runner_args for arg in ("--arg", value)), "--quiet"])
-
-    monkeypatch.setattr(reg.ImpactRegKonfAIApp, "_register_sampled", sampled)
-    monkeypatch.setattr(konfai_apps.app, "KonfAIAppClient", Server)
-    import konfai.utils.vram
-
-    monkeypatch.setattr(konfai.utils.vram, "max_voxels", lambda *args, **kwargs: 10**12)
-    reg.ImpactRegKonfAIApp(remote_server=RemoteServer("localhost", 8000, None)).register(
-        ["Elx"], [fixed], [moving], output=tmp_path / "out", fields_only=True, out_of_core="sampled",
-        config_overrides=["Predictor.outputs_dataset.dvf.OutputDataset.group=Field"],
-    )  # fmt: skip
-    assert (tmp_path / "out" / "P000" / "Field.mha").is_file()
+    manifest = json.loads((presets / "Elx" / "app.json").read_text(encoding="utf-8"))
+    manifest["model_files"] = [{"repo_id": "Owner/features", "filename": "TS/M730.pt"}]
+    (presets / "Elx" / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    taken: list[list[str]] = []
+    monkeypatch.setattr(
+        reg.ImpactRegKonfAIApp, "register", lambda self, *args, **kwargs: taken.append(kwargs["config_overrides"])
+    )
+    argv = ["Elx", "--inputs", str(fixed), "--inputs", str(moving), "--output", str(tmp_path / "out"), "--arg"]
+    levels = 'levels={"0": {"models": {"0": {"ref": "%s:TS/M730.pt"}}}}'
+    refused = {
+        "Predictor.Model.classpath=other:Net": "path from the config root",
+        "Elx:Predictor.outputs_dataset.dvf.OutputDataset.group=F": "path from the config root",
+        levels % "Other/features": "does not ship",
+        "Elx:parameter_maps=[/srv/Parameters.txt]": "does not ship",
+    }
+    for override, reason in refused.items():
+        with pytest.raises(KonfAIError, match=reason):
+            remote.main([*argv, f"set={override}"])
+    assert taken == []
+    remote.main([*argv, f"set={levels % 'Owner/features'}"])
+    assert taken == [[levels % "Owner/features"]]
 
 
 def test_with_a_host_the_server_s_record_names_files_in_its_cases_alone(
@@ -1513,12 +1564,12 @@ def test_a_sampled_field_is_published_in_the_preset_s_own_form(monkeypatch: pyte
         "Predictor": {"outputs_dataset": {"Field": {"OutputDataset": {"dataset_filename": "Transform:itktransform"}}}}
     }
     monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
-    assert reg._config_output_form("Elastix#rigid") == (".h5", "itktransform")
+    assert list(reg._config_output_forms("Elastix#rigid")) == [(".h5", "itktransform")]
     # A --set of the file's form is the form the run writes, which the sampled field is published in.
     form = "Predictor.outputs_dataset.Field.OutputDataset.dataset_filename=Transform:mha"
-    assert reg._config_output_form("Elastix#rigid", ["max_iterations=3", form]) == (".mha", "mha")
+    assert list(reg._config_output_forms("Elastix#rigid", ["max_iterations=3", form])) == [(".mha", "mha")]
     config["Predictor"]["outputs_dataset"]["Field"]["OutputDataset"]["dataset_filename"] = "Transform.mha"
-    assert reg._config_output_form("Elastix#rigid") is None
+    assert not list(reg._config_output_forms("Elastix#rigid"))
 
 
 def test_the_static_draw_counts_the_cells_the_fixed_mask_holds_half_of() -> None:

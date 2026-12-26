@@ -15,7 +15,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """A prompted model's prompts on a grid: ``PointsOnGrid``, ``DrawPrompts``, ``Crop`` around the prompts and pasted
-back onto a group, and the ops the portable compiler writes for them."""
+back onto a group."""
 
 from pathlib import Path
 
@@ -37,9 +37,8 @@ from konfai.data.transform.prompts import (  # noqa: E402
     on_grid,
     read_prompts,
 )
-from konfai.portable import OP_MAP, _channels_after, _result_dtype, compile_pipeline, transform_manifest  # noqa: E402
 from konfai.utils.dataset import Attribute, Dataset, write_landmarks  # noqa: E402
-from konfai.utils.errors import ConfigError, TransformError  # noqa: E402
+from konfai.utils.errors import TransformError  # noqa: E402
 
 SHAPE = (10, 12, 14)  # z, y, x
 CHANNELS = [BOX, "", POSITIVE, NEGATIVE, "", ""]
@@ -344,103 +343,5 @@ def test_the_last_mask_is_what_lies_above_a_half_and_a_draw_is_float32(tmp_path:
         stage = _bound(DrawPrompts("Points", [POSITIVE], previous="Last", growth=growth), dataset)
         out = stage("P000", torch.from_numpy(data).to(torch.int16), attribute)
         assert out[1].sum() == 1 and out[1, 2, 2, 2] == 1
-        # Whatever the volume holds and whatever the prompts are stored in, which the program is told.
+        # Whatever the volume holds and whatever the prompts are stored in.
         assert out.dtype == torch.float32
-    assert _result_dtype({"op": "draw_prompts"}, "int16") == _result_dtype({"op": "draw_prompts"}, None) == "float32"
-
-
-def test_the_schema_states_what_the_runtime_reads_of_the_prompt_ops() -> None:
-    # The runtime reads a draw with no radius at 0 and points with no rounding at rint, and refuses a crop around the
-    # prompts that names no shape and a draw of a kind twice or of one konfai does not know: the schema says as much.
-    import jsonschema
-    from konfai.portable_schema import program_schema
-
-    validator = jsonschema.Draft202012Validator({"$defs": program_schema()["$defs"], "$ref": "#/$defs/chain_step"})
-    assert validator.is_valid({"op": "draw_prompts", "points_group": "PROMPTS", "kinds": [POSITIVE]})
-    # Each kind on one channel, of the kinds konfai draws; "" reserves as many empty channels as wanted.
-    assert validator.is_valid({"op": "draw_prompts", "points_group": "PROMPTS", "kinds": CHANNELS})
-    assert not validator.is_valid({"op": "draw_prompts", "points_group": "PROMPTS", "kinds": [POSITIVE, POSITIVE]})
-    assert not validator.is_valid({"op": "draw_prompts", "points_group": "PROMPTS", "kinds": ["click"]})
-    assert validator.is_valid({"op": "points_on_grid", "reference_group": "CT"})
-    assert not validator.is_valid({"op": "crop", "points_group": "PROMPTS", "fill": 0.0})
-    assert validator.is_valid({"op": "crop", "points_group": "PROMPTS", "shape": [4, 4, 4], "fill": 0.0})
-    assert validator.is_valid({"op": "crop", "onto_group": "LAST"})
-
-
-def test_the_prompt_stages_compile_to_ops_reading_their_groups_beside_the_case() -> None:
-    assert OP_MAP["PointsOnGrid"]({"reference": "CT"}) == {
-        "op": "points_on_grid",
-        "reference_group": "CT",
-        "rounding": "rint",
-    }
-    assert _result_dtype({"op": "points_on_grid"}, "float32") == "float64"
-    # A stage konfai refuses to build is refused as it compiles.
-    with pytest.raises(TransformError, match="no shape"):
-        compile_pipeline({"Crop": {"points": "PROMPTS"}})
-    chain = {
-        "Standardize": {"inverse": False},
-        "DrawPrompts": {"points": "PROMPTS", "previous": "LAST", "channels": CHANNELS, "growth": True},
-        "Crop": {"shape": [192, 192, 192], "points": "PROMPTS", "fill": 0, "onto": "LAST"},
-    }
-    config = {
-        "Predictor": {
-            "Model": {"classpath": "Probe"},
-            "Dataset": {"groups_src": {"g": {"groups_dest": {"g": {"is_input": True, "transforms": chain}}}}},
-            "outputs_dataset": {"H": {"OutputDataset": {"after_reduction_transforms": {"Argmax": {"dim": 0}}}}},
-        }
-    }
-    manifest, _folds, _per_copy = transform_manifest(config, "Predictor")
-    draw = {"op": "draw_prompts", "points_group": "PROMPTS", "previous_group": "LAST", "kinds": CHANNELS, "radius": 4}
-    crop = {
-        "op": "crop",
-        "shape": [192] * 3,
-        "fill": 0.0,
-        "points_group": "PROMPTS",
-        "onto_group": "LAST",
-        "id": "Crop",
-    }
-    assert manifest["preprocessing"] == [{"op": "standardize"}, draw | {"growth": True}, crop]
-    assert manifest["postprocessing"] == [{"op": "argmax", "dim": 0}, {"op": "inverse", "of": "Crop"}]
-    # A graph folded after the drawing is exported for the channels it leaves: the volume's, the last mask, the kinds.
-    assert _channels_after(draw, 1, 3) == 8
-    assert manifest["reads"] == [
-        {"group": "PROMPTS", "channels": 1, "preprocessing": []},
-        {"group": "LAST", "channels": 1, "preprocessing": []},
-    ]
-    # A group the chain of another input reads beside the case is read too, as stored.
-    masked = {"min_value": "min", "max_value": 1.0}
-    other = {"g2": {"is_input": True, "transforms": {"Clip": {**masked, "mask": "MORE"}}}}
-    config["Predictor"]["Dataset"]["groups_src"]["g2"] = {"groups_dest": other}
-    manifest, _folds, _per_copy = transform_manifest(config, "Predictor")
-    assert [read["group"] for read in manifest["reads"]] == ["g2", "PROMPTS", "LAST", "MORE"]
-    # The first group is read as stored where another group's chain reads it beside the case.
-    other["g2"]["transforms"] = {"Clip": {**masked, "mask": "g"}}
-    manifest, _folds, _per_copy = transform_manifest(config, "Predictor")
-    assert [read["group"] for read in manifest["reads"]] == ["g2", "PROMPTS", "LAST", "g"]
-    # The prompts are drawn in the first group's chain: the graph takes every other group as it is stored, so a draw
-    # that adds channels to one is refused.
-    other["g2"]["transforms"] = {"DrawPrompts": {"points": "MORE", "channels": [POSITIVE]}}
-    with pytest.raises(ConfigError, match="the chain of group 'g2' hands the model 2 channels of the 1"):
-        transform_manifest(config, "Predictor")
-    other["g2"]["transforms"] = {"Clip": {**masked, "mask": "g"}}
-    # A group the model reads as stored and a stage reads too would be listed as the stage's alone: refused.
-    config["Predictor"]["Dataset"]["groups_src"]["LAST"] = {"groups_dest": {"LAST": {"is_input": True}}}
-    with pytest.raises(ConfigError, match="reads the group 'LAST' as stored"):
-        transform_manifest(config, "Predictor")
-    del config["Predictor"]["Dataset"]["groups_src"]["LAST"]
-    # The prompts are handed the input group's chain alone: a stage drawing them after the forward is refused.
-    final = {"DrawPrompts": {"points": "PROMPTS", "channels": [POSITIVE]}}
-    config["Predictor"]["outputs_dataset"]["H"]["OutputDataset"]["final_transforms"] = final
-    with pytest.raises(ConfigError, match="after the forward"):
-        transform_manifest(config, "Predictor")
-    # So is every stage reading a group beside the case there, but a mask and a class's groups.
-    for final in (
-        {"PointsOnGrid": {"reference": "CT"}},
-        {"HistogramMatching": {"reference_group": "CT"}},
-        {"Crop": {"shape": [4, 4, 4], "onto": "CT"}},
-        {"Crop": {"source": "CT"}},
-        {"Resample": {"field_group": "CT"}},
-    ):
-        config["Predictor"]["outputs_dataset"]["H"]["OutputDataset"]["final_transforms"] = final
-        with pytest.raises(ConfigError, match="reads the case's group 'CT'"):
-            transform_manifest(config, "Predictor")

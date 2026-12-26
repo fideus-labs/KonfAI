@@ -29,11 +29,12 @@ composable stages (GPU, Riemannian Adam), each seeding the next like ANTs' ``-t`
 
     Rigid (MI, seeded by 'moments_init') -> Affine (MI, seeded by the rigid) -> deformable
 
-Two mirrored knobs specialise this shared module into the different presets (as ConvexAdam's shared
-module is specialised by ``stages``). ``deformable_method`` picks the deformable stage:
+Two mirrored knobs specialize this shared module into the different presets (as ConvexAdam's shared
+module is specialized by ``stages``). ``deformable_method`` picks the deformable stage:
 
     "syn"    symmetric diffeomorphic SyN (CC) (invertible, higher quality, averages cleanly for ensembling
     "greedy" greedy diffeomorphic (CC)) one-directional, faster / lower VRAM
+    "bspline" cubic B-spline free-form deformation, elastix's transform (``fireants_bspline``)
     "none"   no deformable: the linear stage IS the transform (FireANTs_Affine)
 
 and ``linear_method`` picks the linear one:
@@ -44,25 +45,26 @@ and ``linear_method`` picks the linear one:
 
 They compose, so ``deformable_method="none"`` runs whichever linear stage was asked for rather than
 always Rigid+Affine: with ``linear_method="rigid"`` it is a rigid-only registration. The one
-combination refused is both set to ``"none"``: that leaves nothing to optimise, and the engine
+combination refused is both set to ``"none"``: that leaves nothing to optimize, and the engine
 raises ``ValueError`` at build time rather than returning an identity transform.
 
 Masks: the optional Fixed/Moving masks restrict the metric to a region. FireANTs implements this by
 carrying the mask as the last image channel and prefixing the metric with ``masked_``; a mask is only
-honoured when it actually restricts (some voxels in, some out), so the common mask-free path is
+honored when it actually restricts (some pixels in, some out), so the common mask-free path is
 unchanged (an absent optional mask arrives as a whole-image default and is treated as no mask).
 
 The deformable stages produce the single TOTAL displacement field on the fixed grid (the linear
 pre-align is baked in via ``init_affine``, ANTs convention); ``none`` uses the affine matrix directly.
 the emitted ``DisplacementField`` is rebuilt from that transform with SimpleITK (the same output path as the
 ConvexAdam engine), so all presets/engines are interchangeable in an
-ensemble. FireANTs' output-transform writer only serialises to a file, so the deformable field is
+ensemble. FireANTs' output-transform writer only serializes to a file, so the deformable field is
 round-tripped through a temporary NIfTI (no FireANTs internals are reimplemented here).
 
 NOTE: do NOT add ``from __future__ import annotations``: KonfAI's config engine relies on
 runtime-evaluated annotations (``get_origin``); PEP 563 stringized annotations break binding.
 """
 
+import contextlib
 import functools
 import gc
 import importlib
@@ -71,7 +73,7 @@ import os
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import reduce
 from pathlib import Path
 from typing import Annotated, Literal, cast
@@ -121,7 +123,7 @@ from .impact_loss import (
     level_models,
 )
 from .intensity import (
-    EngineRegistration,
+    PairRegistration,
     center_of_mass_translation,
     check_transform_type,
     is_partial_mask,
@@ -135,7 +137,7 @@ DIM = 3
 def _fitting_tile(core, images: dict[str, torch.Tensor]) -> int:
     """The tile a Static extraction takes ``images`` in on their CUDA device: 0, each whole, when one pass over the
     larger fits half the free memory beside the layers both leave, else the widest cube that does, a whole number of
-    the input multiple; measured on a corner of the larger, 64 voxels a side. 0 off CUDA."""
+    the input multiple; measured on a corner of the larger, 64 pixels a side. 0 off CUDA."""
     larger = max(images.values(), key=lambda image: image.numel())
     if not larger.is_cuda:
         return 0
@@ -157,7 +159,7 @@ _LINEAR_METHODS = ("rigid_affine", "rigid", "none")
 
 class _StepPerElement:
     """A FireANTs linear stage's Adam with a step size per element: FireANTs gives the translation (a length, in
-    voxels here) and the rotation or the matrix (unitless) one. Adam's update does not depend on its step size until it
+    pixels here) and the rotation or the matrix (unitless) one. Adam's update does not depend on its step size until it
     is applied, so the optimizer runs at a step of 1 and each element's update is scaled after it: exactly a step size
     per element. ``steps`` pairs each parameter with its step size, a number or one per element."""
 
@@ -182,14 +184,14 @@ class _StepPerElement:
 def _on_model_grid(
     moved: torch.Tensor, fixed: torch.Tensor, mask: torch.Tensor | None, size: tuple[int, ...]
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    """The pair resampled on a model's grid (``resampled``), its mask by nearest neighbour."""
+    """The pair resampled on a model's grid (``resampled``), its mask by nearest neighbor."""
     return resampled(moved, size), resampled(fixed, size), None if mask is None else resampled(mask, size, "nearest")
 
 
 def _model_cells(low: int, high: int, voxels: int, cells: int) -> tuple[int, int]:
     """The cells ``[first, last)`` of a model grid of ``cells`` over a level axis of ``voxels`` whose positions
     (``resampled``: cell j at the level's continuous index j * voxels / cells) a box ``[low, high)`` holds with both
-    voxels it interpolates between; at the level's end, every cell left, which reads zeros past it as the whole does."""
+    pixels it interpolates between; at the level's end, every cell left, which reads zeros past it as the whole does."""
     first = -(-low * cells // voxels)
     last = cells if high == voxels else ((high - 1) * cells) // voxels + 1
     return first, max(first, last)
@@ -203,10 +205,10 @@ def _box_on_model_grid(
     size: tuple[int, ...],
     stride: int = 1,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    """A box of the pair (``place``: its ``low`` and ``high`` in a level of ``grid`` voxels) on the cells of the
+    """A box of the pair (``place``: its ``low`` and ``high`` in a level of ``grid`` pixels) on the cells of the
     level's model grid of ``size`` it holds (``_model_cells``), from one on ``stride`` to one as far from the grid's end
     as a whole number of it, so that a strided layer meets the whole grid's cells; interpolated as ``resampled``
-    interpolates the whole level: linearly, zero past the level's end, its mask at the level's nearest voxel, ties
+    interpolates the whole level: linearly, zero past the level's end, its mask at the level's nearest pixel, ties
     broken alike in every box."""
     low, high, grid = place
     axes, nearest = [], []
@@ -216,7 +218,7 @@ def _box_on_model_grid(
         last = max(first, last - (cells - last) % stride)
         position = torch.arange(first, last, dtype=torch.float64) * voxels / cells
         axes.append(2 * (position - a) / max(b - a - 1, 1) - 1)
-        # The voxel the whole level's nearest resampling picks: its float32 grid coordinate brought back to an index
+        # The pixel the whole level's nearest resampling picks: its float32 grid coordinate brought back to an index
         # as grid_sample does, and rounded half to even; b - a: past the level's end.
         whole = (2 * position / max(voxels - 1, 1) - 1).float()
         index = torch.round((whole + 1) / 2 * (voxels - 1)).long()
@@ -275,7 +277,7 @@ def _patch_distances(
     kernel: int,
     pooled: "dict[int, tuple[torch.Tensor, float, float]] | None" = None,
 ) -> torch.Tensor:
-    """Each kept layer's distance on one patch, stacked: the network run on both images, each layer normalised, reduced
+    """Each kept layer's distance on one patch, stacked: the network run on both images, each layer normalized, reduced
     by PCA, cut to its channel subset and compared, in itk-impact's order. A layer in ``pooled`` (an NCC whose level
     sums ``ImpactFeatureLoss.pool`` gave: their derivative, the level's value, and the inverse of the stage's weight of
     the piece) takes the level's value, and through the patch's sums the level's gradient."""
@@ -301,7 +303,7 @@ def _patch_distances(
 
 
 def _on_basis(feature: torch.Tensor, basis: torch.Tensor) -> torch.Tensor:
-    """``feature`` ``[B, C, *spatial]`` on the PCA ``basis`` ``[C, K]``, uncentred: a piece centred by its own mean
+    """``feature`` ``[B, C, *spatial]`` on the PCA ``basis`` ``[C, K]``, uncentred: a piece centered by its own mean
     would not add up to the level, and an NCC takes each component's mean off itself."""
     return torch.einsum("bc...,ck->bk...", feature, basis.to(feature.device, feature.dtype))
 
@@ -325,7 +327,7 @@ def _level_ncc(total: torch.Tensor) -> tuple[torch.Tensor, float]:
 
 
 class _Intensities:
-    """An image's intensity statistics over the voxels pieces of it own, added piece by piece: what ``_statistics``
+    """An image's intensity statistics over the pixels pieces of it own, added piece by piece: what ``_statistics``
     reads off the whole image (its unbiased standard deviation, over every channel)."""
 
     def __init__(self) -> None:
@@ -352,7 +354,7 @@ class _Intensities:
 class _ImpactCore(torch.nn.Module):
     """One IMPACT feature model: its network (KonfAI's ``ImpactFeatureModel``, which prepares the inputs as itk-impact
     does) and its kept layers' distances between two images, for Jacobian mode, or its feature volumes, for Static.
-    Each layer is normalised and weighed on its own, as in the other engines."""
+    Each layer is normalized and weighed on its own, as in the other engines."""
 
     def __init__(self, spec: "ModelSpec", mixed_precision: bool, gradient: bool = False) -> None:
         super().__init__()
@@ -361,7 +363,7 @@ class _ImpactCore(torch.nn.Module):
         self.normalization = spec.feature_normalization
         weights = [1.0 if char == "1" else 0.0 for char in spec.layers_mask]
         # Fetched, shaped by the registry and probed once on the CPU; the whole (downsampled) tensor is scored. The
-        # engine hands it copies with their voxel axes in LPS order (``world_aligned``): their direction is the
+        # engine hands it copies with their pixel axes in LPS order (``world_aligned``): their direction is the
         # identity, from which a TotalSegmentator model reorients them as it was trained.
         self.model = ImpactFeatureModel.from_ref(spec.ref, weights)
         self.model.check(gradient)
@@ -378,6 +380,23 @@ class _ImpactCore(torch.nn.Module):
         self, output_feature: torch.Tensor, target_feature: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
         return pca_project(output_feature, target_feature, self.pca, self.dimension)
+
+    @contextlib.contextmanager
+    def _reading(self, image: torch.Tensor) -> Iterator[None]:
+        """The network run on ``image``. Where it fails on a size its registry entry rules out, the error says so."""
+        try:
+            with no_texpr_fuser():
+                yield
+        except RuntimeError as error:
+            shape, minimum, multiple = image.shape[2:], self.model.minimum, max(self.model.multiple, 1)
+            fits = all(extent >= minimum and extent % multiple == 0 for extent in shape)
+            if fits or isinstance(error, torch.cuda.OutOfMemoryError):
+                raise
+            raise MeasureError(
+                f"'{Path(self.model.model_path).name}' cannot read a level of {'x'.join(map(str, shape))} pixels: it "
+                f"takes at least {max(minimum, multiple)} along each axis, in multiples of {multiple}.",
+                "Use mode: Static, which pads the level, or another model.",
+            ) from error
 
     def _scored(
         self,
@@ -454,13 +473,13 @@ class _ImpactCore(torch.nn.Module):
 
         def run() -> torch.Tensor:
             tile = self._tiles.get(shape)
-            # Each tile under a checkpoint: the optimiser differentiates through the network for BOTH warped images
+            # Each tile under a checkpoint: the optimizer differentiates through the network for BOTH warped images
             # (SyN warps the fixed one too), so a whole-image pass keeps two networks' activations until the backward.
-            # The intensity statistics stay the whole image's, so every tile is normalised alike.
+            # The intensity statistics stay the whole image's, so every tile is normalized alike.
             self.model.shape, self.model.checkpoint = tile, tile is not None
             return self._scored(moved, fixed, mask, statistics, terms, seed, kernel, pooled, bases)
 
-        with no_texpr_fuser():
+        with self._reading(moved):
             return halve_on_oom(run, self._narrow_tile, moved.is_cuda)
 
     def ncc_sums(
@@ -474,13 +493,13 @@ class _ImpactCore(torch.nn.Module):
         place: tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]] | None = None,
         bases: list[torch.Tensor] | None = None,
     ) -> dict[int, torch.Tensor]:
-        """Each NCC layer's ``ncc_sums`` over one piece, the voxels ``weight`` keeps on its grid, its features on its
+        """Each NCC layer's ``ncc_sums`` over one piece, the pixels ``weight`` keeps on its grid, its features on its
         PCA basis when ``bases`` gives it: what the level's sums add up from it (``ImpactFeatureLoss.pool``). The
         network runs on the whole piece, as ``distances`` does."""
         moved, fixed, weight = self._prepared(moved, fixed, weight, seed, place)
         network = self.model.network(moved.device)
         moved_inputs, fixed_inputs = self.model.inputs(moved, statistics[0]), self.model.inputs(fixed, statistics[1])
-        with torch.no_grad(), no_texpr_fuser():
+        with torch.no_grad(), self._reading(moved):
             moved_layers, fixed_layers = network(*moved_inputs), network(*fixed_inputs)
         sums = {}
         for index, (layer, (name, subset)) in enumerate(zip(self.kept, terms, strict=True)):
@@ -509,7 +528,7 @@ class _ImpactCore(torch.nn.Module):
         their channels' sums and cross-products, in double. Over the pieces of a level they add up to what ``pca_project``
         fits its basis on, every cell of the whole map (``_level_basis``)."""
         fixed, _, region = self._prepared(fixed, fixed, region, seed, place)
-        with torch.no_grad(), no_texpr_fuser():
+        with torch.no_grad(), self._reading(fixed):
             layers = self.model.network(fixed.device)(*self.model.inputs(fixed, statistics))
         sums = []
         for layer in self.kept:
@@ -521,7 +540,7 @@ class _ImpactCore(torch.nn.Module):
 
     def layer_cells(self, weight: torch.Tensor) -> list[float]:
         """Each kept layer's cells over a piece ``weight`` ``[1, 1, *spatial]`` covers as the network reads it (after
-        ``_prepared``): the cells its nearest voxel puts in, counted on the layer's own grid (``layer_shapes``)."""
+        ``_prepared``): the cells its nearest pixel puts in, counted on the layer's own grid (``layer_shapes``)."""
         return [
             float(torch.nn.functional.interpolate(weight.float(), size=shape, mode="nearest").sum())
             for shape in self.layer_shapes(tuple(weight.shape[2:]), weight.device)
@@ -529,9 +548,10 @@ class _ImpactCore(torch.nn.Module):
 
     def layer_shapes(self, shape: tuple[int, ...], device: torch.device | str) -> list[tuple[int, ...]]:
         """Each kept layer's grid for an input of ``shape``: its stride along each axis, and whether it rounds a
-        remainder up, read once off a probe of an odd side."""
+        remainder up, read once off a probe of an odd side (of a whole side where the model takes no remainder)."""
         if self._layer_rules is None:
-            side = 2 * math.lcm(max(1, int(self.model.multiple)), self.model.block_stride(device)) + 1
+            multiple = max(1, self.model.multiple)
+            side = 2 * math.lcm(multiple, self.model.block_stride(device)) + (multiple == 1)
             probe = torch.rand((1, self.model.in_channels, *[side] * len(shape)), device=device)
             with torch.no_grad(), no_texpr_fuser():
                 outputs = self.model.network(probe.device)(*self.model.inputs(probe, _statistics(probe)[0]))
@@ -548,8 +568,8 @@ class _ImpactCore(torch.nn.Module):
         ]
 
     def model_size(self, level: tuple[int, ...], seed: int) -> tuple[int, ...] | None:
-        """The grid a model with a voxel_size reads a level of ``level`` voxels on (None without one): the level's
-        extent at its voxel_size, a network of one dimension fewer keeping the level's voxels along the axis it sweeps."""
+        """The grid a model with a voxel_size reads a level of ``level`` pixels on (None without one): the level's
+        extent at its voxel_size, a network of one dimension fewer keeping the level's pixels along the axis it sweeps."""
         voxel_size = self.model.voxel_size
         if voxel_size is None:
             return None
@@ -574,7 +594,7 @@ class _ImpactCore(torch.nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """The two images and the mask as the network reads them: on its grid at its voxel_size, and for a network
         of one dimension fewer, with the axis it sweeps (drawn at each evaluation, ``swept_order``) first. ``place``
-        (a box's ``low`` and ``high`` in a level of ``grid`` voxels) has a box take the cells of the level's model grid
+        (a box's ``low`` and ``high`` in a level of ``grid`` pixels) has a box take the cells of the level's model grid
         that fall in it, as the whole level's resampling places them."""
         size = self.model_size(place[2] if place is not None else tuple(moved.shape[2:]), seed)
         if size is not None:
@@ -602,7 +622,7 @@ class _ImpactCore(torch.nn.Module):
         seed: int,
         kernel: int,
     ) -> torch.Tensor:
-        """Each kept layer's distance at ``centres`` [N, 3], between the centre features of the ``patch`` around each
+        """Each kept layer's distance at ``centres`` [N, 3], between the center features of the ``patch`` around each
         point (``ImpactFeatureModel.sampled``, elastix's Jacobian scheme)."""
         layers = self.model.sampled(moved, fixed, centres, patch, self.normalization, self.extent, seed)
         values = []
@@ -643,9 +663,9 @@ class ImpactFeatureLoss(torch.nn.Module):
     once per image (``extract``), FireANTs then warps those feature volumes, and this compares their channels layer by
     layer.
 
-    ``voxel_sampling`` below 1 reads that share of the voxels at each evaluation, drawn anew: Static compares the
+    ``voxel_sampling`` below 1 reads that share of the pixels at each evaluation, drawn anew: Static compares the
     warped volumes there only; Jacobian runs each network on the patch of its receptive field around every drawn
-    point instead of on the whole images, and compares the patches' centre voxels, as elastix does.
+    point instead of on the whole images, and compares the patches' center pixels, as elastix does.
 
     ``masked`` mirrors the engine's own decision to run FireANTs' masked mode: the images then carry the mask as one
     extra trailing channel (``apply_mask_to_image``), which nothing about the tensors themselves announces; the
@@ -723,7 +743,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         self.sample(self._voxel_sampling)
 
     def sample(self, share: float) -> None:
-        """Read ``share`` of the voxels at each evaluation from now on, drawn anew (``voxel_sampling``): a draw sizes
+        """Read ``share`` of the pixels at each evaluation from now on, drawn anew (``voxel_sampling``): a draw sizes
         the patches of the running level's models, of every level's before the first (the configured share)."""
         if share < 1:
             self.drawn_patches()
@@ -822,7 +842,8 @@ class ImpactFeatureLoss(torch.nn.Module):
             # Out of the handler, the tensors its traceback held are released.
             gc.collect()
             torch.cuda.empty_cache()
-        print(f"[FireANTs] feature extraction does not fit whole: extracted by blocks of {max(tiles)} voxels.")
+        tried = "" if patch else "feature extraction does not fit whole: "  # a preset's patch tries no whole pass
+        print(f"[FireANTs] {tried}features extracted by blocks of {max(tiles)} pixels.")
         return self._by_blocks(fixed, moving, max(tiles), extents)
 
     def _whole(
@@ -854,7 +875,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             if core.pca > 0:  # onto the fixed image's basis, as the other engines fit it on the reference side
                 for index, (fixed_layer, moving_layer) in enumerate(zip(fixed_layers, moving_layers, strict=True)):
                     moving_layers[index], fixed_layers[index] = core._pca_project(moving_layer, fixed_layer)
-            # Normalised and reduced on its own grid, each layer is read at the image's voxels as elastix reads it.
+            # Normalized and reduced on its own grid, each layer is read at the image's pixels as elastix reads it.
             fixed_layers = [onto_image_grid(layer, tuple(images["fixed"].shape[2:])) for layer in fixed_layers]
             moving_layers = [onto_image_grid(layer, tuple(images["moving"].shape[2:])) for layer in moving_layers]
             if core.model.voxel_size is not None:
@@ -869,7 +890,7 @@ class ImpactFeatureLoss(torch.nn.Module):
     def _by_blocks(
         self, fixed: torch.Tensor, moving: torch.Tensor, block: int, extents: tuple[list[float] | None, ...]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Both images' feature volumes predicted by blocks of ``block`` voxels a side at least, as the sampled route
+        """Both images' feature volumes predicted by blocks of ``block`` pixels a side at least, as the sampled route
         predicts them (``static_feature_sources``): the one pass's features, the fixed image's PCA basis projecting
         both."""
         from ..ooc import TensorSource
@@ -884,8 +905,8 @@ class ImpactFeatureLoss(torch.nn.Module):
         return volumes[0], volumes[1]
 
     def _reach(self, index: int, shape: tuple[int, ...]) -> int:
-        """The cube, in voxels of this level, that model ``index``'s sampled patch spans: its receptive field, wider when
-        its voxel_size is coarser than the level's voxels (odd, so it has a centre)."""
+        """The cube, in pixels of this level, that model ``index``'s sampled patch spans: its receptive field, wider when
+        its voxel_size is coarser than the level's pixels (odd, so it has a center)."""
         core, patch = self.cores[index], self._patch[index]
         if core.model.voxel_size is None:
             return patch
@@ -924,8 +945,8 @@ class ImpactFeatureLoss(torch.nn.Module):
         pooled = self._pooled or {}
         for layer, (name, moved_layer, fixed_layer) in enumerate(self._static_layers(level, moved, fixed, seed)):
             if layer in pooled:
-                # The level's NCC, and through this piece's sums the level's gradient at its voxels, weighed against
-                # the stage's weight of a piece (its voxels over the level's) so that the two cancel.
+                # The level's NCC, and through this piece's sums the level's gradient at its pixels, weighed against
+                # the stage's weight of a piece (its pixels over the level's) so that the two cancel.
                 derivative, counted, value = pooled[layer]
                 weight = mask if mask is not None else torch.ones_like(moved_layer[:, :1])
                 piece = ncc_sums(moved_layer, fixed_layer, weight)
@@ -939,8 +960,8 @@ class ImpactFeatureLoss(torch.nn.Module):
     @property
     def pools(self) -> bool:
         """Whether an evaluation by pieces of the level needs the level's sums first (``pool``): Jacobian mode, whose
-        networks normalise their inputs by the whole images' intensity statistics, and Static mode at a level with an
-        NCC layer, an NCC being no mean of its voxels' values."""
+        networks normalize their inputs by the whole images' intensity statistics, and Static mode at a level with an
+        NCC layer, an NCC being no mean of its pixels' values."""
         if self._sampling < 1 or not self._levels:
             return False
         if self._mode == "Jacobian":
@@ -962,15 +983,15 @@ class ImpactFeatureLoss(torch.nn.Module):
         return math.lcm(1, *strides)  # every network's
 
     def place(self, low: Sequence[int], high: Sequence[int], grid: Sequence[int]) -> None:
-        """Where the next piece lies: ``[low, high)`` of a level of ``grid`` voxels (a registration by boxes says so
+        """Where the next piece lies: ``[low, high)`` of a level of ``grid`` pixels (a registration by boxes says so
         before each), for a model that reads the level on its own grid (``_ImpactCore._prepared``)."""
         self._place = (tuple(low), tuple(high), tuple(grid))
 
     def _split(
         self, moved: torch.Tensor, fixed: torch.Tensor, region: torch.Tensor | None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        """The two images and the voxels they are compared over, ``region`` (all when None). Masked, the images lose
-        their mask channel and a voxel counts where the fixed mask and the warped moving mask both hold it, as in
+        """The two images and the pixels they are compared over, ``region`` (all when None). Masked, the images lose
+        their mask channel and a pixel counts where the fixed mask and the warped moving mask both hold it, as in
         FireANTs' own masked metrics."""
         if not self._masked:
             return moved, fixed, region
@@ -981,10 +1002,10 @@ class ImpactFeatureLoss(torch.nn.Module):
         self,
         pieces: Iterable[tuple[torch.Tensor, torch.Tensor, torch.Tensor]] | Callable[[], Iterable[tuple]],
     ) -> None:
-        """The level's sums over the voxels the pieces own (each a moved and a fixed tensor read with its halo, and
-        ones on its own voxels), under this iteration's draw. Static mode: each NCC layer's, its NCC, the voxels it
+        """The level's sums over the pixels the pieces own (each a moved and a fixed tensor read with its halo, and
+        ones on its own pixels), under this iteration's draw. Static mode: each NCC layer's, its NCC, the pixels it
         counts and its derivative with respect to the sums, which give every piece's evaluation the level's value and
-        gradient. Jacobian mode: the intensity statistics each network normalises by, then its NCC layers'."""
+        gradient. Jacobian mode: the intensity statistics each network normalizes by, then its NCC layers'."""
         if self._draw is None:
             self.draw()
         assert self._draw is not None
@@ -1010,7 +1031,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             self._pooled[layer] = (derivative, float(total[0, 0]), value)
 
     def _pool_intensities(self, read: Callable[[], Iterable[tuple]], level: list[int]) -> None:
-        """Jacobian mode: the intensity statistics of the warped images as each network reads them, over the voxels
+        """Jacobian mode: the intensity statistics of the warped images as each network reads them, over the pixels
         the pieces own (on its grid, for a model with a voxel_size), and the cells of that grid the level weighs
         (those both masks keep, when masked): what the whole level's evaluation computes on the whole images."""
         assert self._draw is not None
@@ -1021,7 +1042,7 @@ class ImpactFeatureLoss(torch.nn.Module):
         with torch.no_grad():
             for moved, fixed, region in read():
                 moved, fixed, weight = self._split(moved, fixed, region)
-                self._level_weight += float(weight.sum())  # as the stage weighs a piece: its voxels, or its support
+                self._level_weight += float(weight.sum())  # as the stage weighs a piece: its pixels, or its support
                 intensities[None][0].add(moved, region)
                 intensities[None][1].add(fixed, region)
                 for index in level:
@@ -1042,9 +1063,9 @@ class ImpactFeatureLoss(torch.nn.Module):
                 self._statistics[index] = (moved_side.attribute(), fixed_side.attribute())
 
     def _pool_layers(self, read: "Callable[[], Iterable[tuple]]", level: list[int]) -> None:
-        """Jacobian mode: each NCC layer's sums over the voxels the pieces own, their networks run on the level's
+        """Jacobian mode: each NCC layer's sums over the pixels the pieces own, their networks run on the level's
         intensities (a second pass, once those are known), and the level's weight as the stage weighs a piece (its
-        voxels, or those both masks keep)."""
+        pixels, or those both masks keep)."""
         self._layer_sums, self._bases = {}, {}
         assert self._draw is not None
         models = [index for index in level if any(name == "NCC" for name, _ in self._terms(index))]
@@ -1087,7 +1108,7 @@ class ImpactFeatureLoss(torch.nn.Module):
     def _values(
         self, moved: torch.Tensor, fixed: torch.Tensor, region: torch.Tensor | None = None
     ) -> tuple[list[float], list[torch.Tensor]]:
-        """Each kept layer's weight and its distance between the two images, at the current level, over the voxels
+        """Each kept layer's weight and its distance between the two images, at the current level, over the pixels
         ``region`` holds (``[1, 1, *spatial]``, all when None)."""
         moved, fixed, mask = self._split(moved, fixed, region)
         level = self._level_specs()
@@ -1110,7 +1131,7 @@ class ImpactFeatureLoss(torch.nn.Module):
                     values += [moved.sum() * 0.0] * len(terms)
                     continue
                 # The mean over the points, as their sum over the points the draw holds on average: the stage weighs
-                # a piece by its voxels, and a piece that draws less than a point on average then weighs as much as
+                # a piece by its pixels, and a piece that draws less than a point on average then weighs as much as
                 # its empty draws (0) leave it.
                 share = len(centres) / expected
                 distances = core.sampled_distances(
@@ -1138,7 +1159,7 @@ class ImpactFeatureLoss(torch.nn.Module):
                     self._bases.get(index),
                 )
                 if index in self._cells:
-                    # A layer's mean over the piece's cells, weighed as the stage weighs the piece (its voxels of the
+                    # A layer's mean over the piece's cells, weighed as the stage weighs the piece (its pixels of the
                     # level, or its support): brought to the cells' share of the level's, which the whole level
                     # averages, on the layer's own grid (strided, or a model's at its voxel_size).
                     cells = mask if mask is not None else torch.ones_like(moved[:, :1])
@@ -1153,8 +1174,8 @@ class ImpactFeatureLoss(torch.nn.Module):
         else:
             share = 1.0
             if self._sampling < 1:
-                # The same voxels for every layer, compared as [1, C, N]: the mask is already in the draw.
-                # A mask that keeps no voxel stays on the whole maps, where the masked mean is 0.
+                # The same pixels for every layer, compared as [1, C, N]: the mask is already in the draw.
+                # A mask that keeps no pixel stays on the whole maps, where the masked mean is 0.
                 centres, expected = draw_centres(
                     tuple(moved.shape[2:]), mask, 1, self._sampling, self._generator, moved.device
                 )
@@ -1162,7 +1183,7 @@ class ImpactFeatureLoss(torch.nn.Module):
                     return weights, [moved.sum() * 0.0] * len(weights)
                 if centres is not None:
                     share = len(centres) / expected  # as in Jacobian mode: the sum over the points held on average
-                    voxels = centres[:, 0]  # each centre's index in the flattened grid, a plane's or a volume's
+                    voxels = centres[:, 0]  # each center's index in the flattened grid, a plane's or a volume's
                     for axis, extent in enumerate(moved.shape[3:], start=1):
                         voxels = voxels * extent + centres[:, axis]
                     moved, fixed, mask = moved.flatten(2)[:, :, voxels], fixed.flatten(2)[:, :, voxels], None
@@ -1174,9 +1195,9 @@ class ImpactFeatureLoss(torch.nn.Module):
         return weights, values
 
     def latch(self, pieces: "Iterable[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]") -> None:
-        """Latch the level's normalisation on pieces of the pair instead of on the first evaluation: a registration
-        by boxes hands each box read with its halo (a moved and a fixed tensor) and ones on the box's own voxels.
-        Each layer's start is its mean over the voxels the boxes own, weighed by the voxels each counts (those both
+        """Latch the level's normalization on pieces of the pair instead of on the first evaluation: a registration
+        by boxes hands each box read with its halo (a moved and a fixed tensor) and ones on the box's own pixels.
+        Each layer's start is its mean over the pixels the boxes own, weighed by the pixels each counts (those both
         masks keep, when masked): the level's mean, however its boxes cut it. Masks that meet nowhere leave every
         layer at 1, as a layer at 0 is."""
         if not self._normalize:
@@ -1188,7 +1209,7 @@ class ImpactFeatureLoss(torch.nn.Module):
                 if self._masked:
                     region = region * (fixed[:, -1:] * moved[:, -1:] >= 0.5).to(region.dtype)
                 size = float(region.sum())
-                if size == 0:  # a box the masks miss counts no voxel
+                if size == 0:  # a box the masks miss counts no pixel
                     continue
                 values = [float(value) * size for value in self._values(moved, fixed, region)[1]]
                 totals = [total + value for total, value in zip(totals or [0.0] * len(values), values, strict=True)]
@@ -1204,7 +1225,7 @@ class ImpactFeatureLoss(torch.nn.Module):
             if self._factors is None:
                 # Latched once a level, at the transform the scale starts from; a layer already at 0 keeps 1.
                 self._latch([float(value.detach()) for value in values])
-            factors = self._factors or [1.0] * len(values)  # none latched: no voxel counted
+            factors = self._factors or [1.0] * len(values)  # none latched: no pixel counted
             values = [value * factor for value, factor in zip(values, factors, strict=True)]
         return reduce(torch.add, [weight * value for weight, value in zip(weights, values, strict=True)])
 
@@ -1214,10 +1235,10 @@ _UNIT_TOP = 0.999
 
 
 def _unit_range(image: sitk.Image) -> sitk.Image:
-    """``image`` winsorised to its 0.5-99.5 percentiles and rescaled to [0, 0.999], for FireANTs' mutual information.
+    """``image`` winsorized to its 0.5-99.5 percentiles and rescaled to [0, 0.999], for FireANTs' mutual information.
 
     That MI divides both images by their shared maximum and clamps below 0 before binning: each image on its own
-    range, winsorised as ANTs' antsRegistrationSyN does, spreads both over the bins. Not quite 1: past 1, which the
+    range, winsorized as ANTs' antsRegistrationSyN does, spreads both over the bins. Not quite 1: past 1, which the
     moved image's interpolation of the top plateau can reach, FireANTs divides both images by the moved image's
     maximum, which carries a gradient and pulls the fixed image's Parzen windowing into the backward graph.
     """
@@ -1225,7 +1246,7 @@ def _unit_range(image: sitk.Image) -> sitk.Image:
 
 
 def _extent(image: "sitk.Image") -> list[float]:
-    """``image``'s size in mm along its voxel axes (L, P, S once world-aligned)."""
+    """``image``'s size in mm along its pixel axes (L, P, S once world-aligned)."""
     return [size * step for size, step in zip(image.GetSize(), image.GetSpacing(), strict=True)]
 
 
@@ -1250,7 +1271,7 @@ def _mask_on_grid(mask: "sitk.Image", image: "sitk.Image", device: str):
 
 def _inverse_on(shape: tuple[int, ...]) -> Callable:
     """FireANTs' ``compositive_warp_inverse`` with its result brought onto ``shape`` by linear interpolation: SyN's
-    ``get_warp_parameters``, handed an inverse of another size (an axis under 32 voxels, which FireANTs computes at
+    ``get_warp_parameters``, handed an inverse of another size (an axis under 32 pixels, which FireANTs computes at
     32), interpolates the reverse warp itself in its place, not its inverse."""
     from fireants.utils.warputils import compositive_warp_inverse
 
@@ -1300,6 +1321,8 @@ class FireANTsEngine:
         voxel_sampling: float = 1.0,
         translation_lr: float = 0.015,
         transform_type: str = "native",
+        bspline_spacing: float = 10.0,
+        bspline_bending: float = 0.0,
     ) -> None:
         """Hold one preset's registration settings; nothing is imported or allocated until ``register``.
 
@@ -1319,17 +1342,22 @@ class FireANTsEngine:
         self._deformable_method = deformable_method
         # Checked at BUILD time: the stages they guard run for minutes.
         if linear_method not in _LINEAR_METHODS:
-            # An unrecognised value would otherwise fall through to the rigid-then-affine branch.
+            # An unrecognized value would otherwise fall through to the rigid-then-affine branch.
             raise ValueError(
                 f"Unknown linear_method '{linear_method}' (expected {', '.join(map(repr, _LINEAR_METHODS))})."
             )
         if cc_kernel % 2 == 0:
-            # FireANTs' own cross-correlation refuses an even window, which has no centre voxel.
+            # FireANTs' own cross-correlation refuses an even window, which has no center pixel.
             raise ValueError(f"cc_kernel must be odd, got {cc_kernel}: an even window has no centre voxel.")
-        if deformable_method not in ("syn", "greedy", "none"):
-            raise ValueError(f"Unknown deformable_method '{deformable_method}' (expected 'syn', 'greedy' or 'none').")
+        if deformable_method not in ("syn", "greedy", "bspline", "none"):
+            raise ValueError(
+                f"Unknown deformable_method '{deformable_method}' (expected 'syn', 'greedy', 'bspline' or 'none')."
+            )
+        if deformable_method == "bspline" and feature_map_update_interval > 0:
+            raise ValueError("feature_map_update_interval refreshes a dense warp's stage: 'bspline' has none.")
+        self._bspline = {"spacing": float(bspline_spacing), "bending": float(bspline_bending)}
         if linear_method == "none" and deformable_method == "none":
-            # It would optimise nothing and return an identity no downstream check tells from a result.
+            # It would optimize nothing and return an identity no downstream check tells from a result.
             raise ValueError("linear_method='none' with deformable_method='none' leaves nothing to optimise.")
         check_transform_type(transform_type)
         self._transform_type = transform_type
@@ -1421,10 +1449,10 @@ class FireANTsEngine:
         total field on the fixed grid.
 
         elastix and ConvexAdam extract the moving features again under the current transform every N iterations of one
-        optimisation. FireANTs' loop hands the loss neither its warp nor its images, so the stage is cut instead: each
+        optimization. FireANTs' loop hands the loss neither its warp nor its images, so the stage is cut instead: each
         run starts a new SyN (or greedy) from the identity at one scale, on the moving image
         resampled through everything before it, and the fields are composed, the new run's first. Adam's state and SyN's
-        midpoint start again at each run, and the layers are normalised again at the first evaluation of each run."""
+        midpoint start again at each run, and the layers are normalized again at the first evaluation of each run."""
         from fireants.io import BatchedImages, Image
         from fireants.io.imagemask import apply_mask_to_image, generate_image_mask_allones
 
@@ -1495,10 +1523,10 @@ class FireANTsEngine:
         return self._field_on(total, fixed)
 
     def _total_field(self, reg) -> sitk.Image:
-        """Optimise a deformable stage and return its TOTAL displacement field (affine baked in), float32, on
+        """Optimize a deformable stage and return its TOTAL displacement field (affine baked in), float32, on
         the fixed image FireANTs registered.
 
-        FireANTs serialises the total field (ANTs convention, fixed grid) only to a file, so it is
+        FireANTs serializes the total field (ANTs convention, fixed grid) only to a file, so it is
         round-tripped through a temporary NIfTI: its public API, no internals reimplemented."""
         from fireants.registration import syn
 
@@ -1547,7 +1575,8 @@ class FireANTsEngine:
         moving_mask: sitk.Image | None = None,
     ) -> np.ndarray | sitk.Transform:
         """Register ``moving`` onto ``fixed``; return the displacement field, channel-first float32, on the fixed
-        grid, or with ``transform_type: native`` and no deformable stage the linear transform the stages found, fixed points to moving points.
+        grid, or with ``transform_type: native`` the transform the stages found, fixed points to moving points, unless
+        its deformation is a dense warp.
         """
         # A mask is a region whatever values it holds: a label map (SlicerImpactReg exports segments as labels
         # 1..N) would otherwise weight FireANTs' masked cc/mse by the product of label values, and the stages
@@ -1555,7 +1584,7 @@ class FireANTsEngine:
         fixed_mask = None if fixed_mask is None else fixed_mask > 0
         moving_mask = None if moving_mask is None else moving_mask > 0
         if fixed_mask is not None and not sitk.GetArrayViewFromImage(fixed_mask).any():
-            # A fixed mask with no voxel in it leaves nothing to register: a zero field, as the elastix engine
+            # A fixed mask with no pixel in it leaves nothing to register: a zero field, as the elastix engine
             # returns (in a tiled run, a tile the tissue does not reach). With a linear stage it is no such tile,
             # but a wrong mask, and said so.
             if self._linear_method != "none":
@@ -1563,7 +1592,7 @@ class FireANTsEngine:
             if self._writes_affine:
                 return sitk.AffineTransform(fixed.GetDimension())
             return np.zeros((fixed.GetDimension(), *fixed.GetSize()[::-1]), dtype=np.float32)
-        # Only a mask that restricts (some voxels in, some out) is one, decided on the mask as given: konfai-apps
+        # Only a mask that restricts (some pixels in, some out) is one, decided on the mask as given: konfai-apps
         # writes an all-ones default on the FIXED grid for both sides, which would sit on another grid than the moving
         # image.
         fixed_mask = fixed_mask if is_partial_mask(fixed_mask) else None
@@ -1575,8 +1604,8 @@ class FireANTsEngine:
                 "The FireANTs IMPACT presets are 3-D: register a 2-D image with ConvexAdam or FireANTs#syn."
             )
         if self._deformable_metric == "impact":
-            # Feature networks compute their channels along the voxel axes they are given: both images go in with
-            # their voxel axes in one order, so the fixed and moving features compare the same descriptors.
+            # Feature networks compute their channels along the pixel axes they are given: both images go in with
+            # their pixel axes in one order, so the fixed and moving features compare the same descriptors.
             fixed, moving, fixed_mask, moving_mask = world_aligned_pair(fixed, moving, fixed_mask, moving_mask)
         _require_fireants()
         self._check_thin(fixed.GetSize())
@@ -1625,21 +1654,21 @@ class FireANTsEngine:
         # ``linear_method`` is ``deformable_method``'s mirror. "none" skips the linear stage entirely
         # and starts the deformable from identity: for a pair already globally aligned: a tiled
         # refinement at full resolution, where each patch sees only local anatomy, so a per-patch
-        # rigid has no global meaning and neighbouring patches would each estimate a different one
+        # rigid has no global meaning and neighboring patches would each estimate a different one
         # and tear the blended field at the seams.
         affine_matrix: torch.Tensor | None
         if self._linear_method == "none":
             affine_matrix = None  # the deformable stage builds its own identity init
         else:
             # The rigid's starting translation mirrors ANTs' ``-r [fixed,moving,N]``: "cof" is the
-            # centre of FRAME (N=0), "com" the centre of MASS (N=1). "cof" aligns the image frames,
-            # not the subjects, so a subject sitting off its frame centre starts the chain misplaced.
+            # center of FRAME (N=0), "com" the center of MASS (N=1). "cof" aligns the image frames,
+            # not the subjects, so a subject sitting off its frame center starts the chain misplaced.
             init_translation: str | torch.Tensor = "cof"
             if self._moments_init == "none":
-                # Identity, not a seed: the pair arrives centred and the rigid starts where it is.
+                # Identity, not a seed: the pair arrives centered and the rigid starts where it is.
                 init_translation = torch.zeros((1, fixed.GetDimension()), device=device, dtype=torch.float32)
             elif self._moments_init == "com":
-                # Not FireANTs' MomentsRegistration, which mis-estimates the centre of mass on anisotropic spacings.
+                # Not FireANTs' MomentsRegistration, which mis-estimates the center of mass on anisotropic spacings.
                 init_translation = torch.tensor(
                     center_of_mass_translation(fixed, moving, fixed_mask, moving_mask),
                     device=device,
@@ -1708,7 +1737,7 @@ class FireANTsEngine:
         else:
             if self._deformable_method == "syn":
                 from fireants.registration.syn import SyNRegistration as Deformable
-            else:
+            elif self._deformable_method == "greedy":
                 from fireants.registration.greedy import GreedyRegistration as Deformable
             # The linear stage's images go before this stage builds its own: FireANTs keeps its tensors in
             # reference cycles, which only the cyclic collector frees.
@@ -1764,9 +1793,28 @@ class FireANTsEngine:
                         loss_type, loss_params = self._fireants_loss(deformable_masked)
                 restarts = 0
 
-                def run() -> sitk.Image:
+                def run() -> sitk.Image | sitk.Transform:
                     if custom_loss is not None:
                         custom_loss.reset()  # the stage starts from its first scale, a restart included
+                    if self._deformable_method == "bspline":
+                        from .fireants_bspline import bspline_registration_class
+
+                        reg = bspline_registration_class()(
+                            self._scales,
+                            self._deformable_iterations,
+                            bf,
+                            bm,
+                            reference=fixed,
+                            **self._bspline,
+                            loss_type=loss_type,
+                            loss_params=loss_params,
+                            custom_loss=custom_loss,
+                            cc_kernel_size=self._cc_kernel,
+                            optimizer_lr=self._deformable_lr,
+                            init_affine=affine_matrix,
+                        )
+                        reg.optimize()
+                        return reg.transform()
                     reg = Deformable(
                         scales=self._scales,
                         iterations=self._deformable_iterations,
@@ -1790,7 +1838,7 @@ class FireANTsEngine:
                     # of their reach. The stage starts over with smaller pieces rather than leaving konfai to cut the
                     # registration into patches, each with its own linear stages. Twice at most: an out of memory the
                     # loss does not cause (SyN's inversion, the warp) would otherwise rerun the whole stage until the
-                    # loss's pieces are 16 voxels.
+                    # loss's pieces are 16 pixels.
                     nonlocal restarts
                     if custom_loss is None or restarts == 2 or not custom_loss.narrow():
                         return False
@@ -1799,7 +1847,11 @@ class FireANTsEngine:
                     return True
 
                 field = halve_on_oom(run, narrow, device != "cpu")
-            if fixed is not grid:
+            if isinstance(field, sitk.Transform):
+                if self._transform_type == "native":
+                    return field
+                field = self._field_on(field, grid)
+            elif fixed is not grid:
                 # FireANTs registered a reordered copy (the IMPACT metric): the field is sampled back on the
                 # fixed image as it came. Otherwise it is already on it, and taken as it is, in float32.
                 field = self._field_on(sitk.DisplacementFieldTransform(sitk.Cast(field, sitk.sitkVectorFloat64)), grid)
@@ -1810,10 +1862,10 @@ class FireANTsEngine:
         return dvf_np
 
     def check_sampled(self, fixed_shape, moving_shape, samples: int | None = None, masked: bool = False) -> None:
-        """Refuse what ``register_sampled`` cannot register, from the pair's voxel shapes ((z, y, x)) and the points
+        """Refuse what ``register_sampled`` cannot register, from the pair's pixel shapes ((z, y, x)) and the points
         drawn an iteration alone, before anything is read. ``masked``: the case has a fixed mask."""
         _require_fireants()
-        # A volume one voxel thick along one axis registers as its plane (``register_sampled``), as on the whole pair.
+        # A volume one pixel thick along one axis registers as its plane (``register_sampled``), as on the whole pair.
         plane = len(fixed_shape) == 3 and list(fixed_shape).count(1) == 1
         if 1 in (*fixed_shape, *moving_shape) and not plane:
             raise NotImplementedError(
@@ -1822,14 +1874,15 @@ class FireANTsEngine:
             )
         if self._deformable_method == "none":
             return
-        # The deformable levels FireANTs lays, MIN_IMG_SIZE voxels an axis at least: a level draws when the count is
-        # under its voxels and is scored whole otherwise. A greedy level drawing in a fixed mask compares the count
-        # with the mask's voxels, which only its read tells: such a level is checked as it starts (``sample``).
+        # The deformable levels FireANTs lays, MIN_IMG_SIZE pixels an axis at least: a level draws when the count is
+        # under its pixels and is scored whole otherwise. A level drawing in a fixed mask (SyN draws over the level)
+        # compares the count with the mask's pixels, which only its read tells: it is checked as it starts
+        # (``sample``).
         shape = [extent for extent in fixed_shape if extent != 1] if plane else list(fixed_shape)
         levels = [math.prod(fireants_level_sizes(shape, scale)) for scale in self._scales]
         whole = [self._voxel_sampling >= 1 if samples is None else samples >= voxels for voxels in levels]
         drawn = [level for level, held in enumerate(whole) if not held]
-        if masked and self._deformable_masked and self._deformable_method == "greedy":
+        if masked and self._deformable_masked and self._deformable_method != "syn":
             drawn = []
         if self._deformable_metric == "impact" and samples is not None and drawn:
             for level in drawn:  # drawn points, no window for an LNCC: refused before any model loads
@@ -1837,7 +1890,7 @@ class FireANTsEngine:
             if self._mode == "Jacobian":  # each drawn model's patch, sized before the linear stages
                 for level in drawn:
                     self._impact_loss().drawn_patches(level)
-        # A masked greedy level whose mask the count covers is scored whole too: the deformable stage checks it again.
+        # A masked level whose mask the count covers is scored whole too: the deformable stage checks it again.
         if self._deformable_metric == "impact" and self._mode == "Jacobian":
             for level in (level for level, held in enumerate(whole) if held):
                 self._impact_loss().check_whole_by_boxes(level)
@@ -1846,7 +1899,7 @@ class FireANTsEngine:
     def _check_thin(self, size) -> None:
         """FireANTs sizes its warp no smaller than MIN_IMG_SIZE a side: greedy then scores that warp against a fixed
         image with a thinner axis, and SyN cannot invert a warp larger than the image on every axis. Both fail only
-        once the optimisation is over, so the sizes are checked before it starts, whole or by boxes."""
+        once the optimization is over, so the sizes are checked before it starts, whole or by boxes."""
         from fireants.utils.globals import MIN_IMG_SIZE
 
         thin = [extent < MIN_IMG_SIZE for extent in size]
@@ -1878,18 +1931,18 @@ class FireANTsEngine:
         image's grid) without ever holding an image or a warp whole: the images are memory mapped and read by boxes,
         the pyramid levels and the warps live in files of ``scratch``.
 
-        ``samples`` is how many voxels the metric of an iteration reads, drawn anew at every one (in the fixed mask,
+        ``samples`` is how many pixels the metric of an iteration reads, drawn anew at every one (in the fixed mask,
         when masked) as elastix draws its points. Unset, every stage takes every box of a level at every iteration,
         on boxes as large as the device holds, which is FireANTs' own iteration. Drawn, the rigid and affine stages
         run the preset's iterations on their draws, their step falling as elastix's gain does, which takes them to
-        the whole pair's optimum as the iterations grow; the deformable stage steps every voxel on the gradient of
+        the whole pair's optimum as the iterations grow; the deformable stage steps every pixel on the gradient of
         its draw, over the preset's iterations. A level the samples hold whole is registered as FireANTs registers
         it. The displacement field, physical, on the fixed grid, is written to ``field`` block by block. Returns what
         the run measured.
 
-        A fixed volume one voxel thick along an axis is registered as its plane (``plane``, that numpy axis), the
+        A fixed volume one pixel thick along an axis is registered as its plane (``plane``, that numpy axis), the
         moving one's first slice along it, as ``EngineRegistration`` registers it on the whole pair: the plane's field
-        comes back one voxel thick, along the dropped axis the shift from one plane to the other."""
+        comes back one pixel thick, along the dropped axis the shift from one plane to the other."""
         from ..native import (
             PlaneFrame,
             PlaneHeader,
@@ -2005,7 +2058,7 @@ class FireANTsEngine:
             custom_loss = self._impact_loss()
             custom_loss._masked = deformable_masked
             custom_loss.reset()
-            for core in custom_loss.cores:  # a 2-D pair: planes, which a 3-D network lifts to volumes one voxel thick
+            for core in custom_loss.cores:  # a 2-D pair: planes, which a 3-D network lifts to volumes one pixel thick
                 core.model.planes = mapped["fixed"].array.ndim == 2
             extent = _extent(readers["fixed"])
             for core in custom_loss.cores:
@@ -2015,10 +2068,10 @@ class FireANTsEngine:
                 # The loss compares the volumes' channels: twice the radius of a local correlation's window.
                 loss_halo = 2 * ((self._lncc_kernel - 1) // 2)
             else:
-                # A network's feature at a voxel reads its receptive field around it, and so does the feature's
+                # A network's feature at a pixel reads its receptive field around it, and so does the feature's
                 # gradient: twice its radius; half a box for a model that sees whole images, as patches overlap.
                 # A model with a voxel_size reads its field in its own cells, a stride more either side for a box to
-                # start on it (``_box_on_model_grid``): counted in the image's voxels.
+                # start on it (``_box_on_model_grid``): counted in the image's pixels.
                 loss_halo = 0
                 for core in custom_loss.cores:
                     try:
@@ -2044,22 +2097,32 @@ class FireANTsEngine:
         def stage(scales: list[int], counts: list[int], pair: list, moving_reader, init, out: Path, seed: int):
             """The deformable stage over boxes of ``pair``, its field written to ``out`` on the fixed grid, its draws
             from ``seed``."""
-            registration = sampled_deformable_class()(
+            if self._deformable_method == "bspline":
+                from .fireants_bspline import sampled_bspline_registration_class
+
+                kind = sampled_bspline_registration_class()
+                method = {"reference": readers["fixed"], **self._bspline}
+            else:
+                kind = sampled_deformable_class()
+                method = {
+                    "symmetric": self._deformable_method == "syn",
+                    "smooth_warp_sigma": self._smooth_warp_sigma,
+                    "smooth_grad_sigma": self._smooth_grad_sigma,
+                }
+            registration = kind(
                 scales,
                 counts,
                 HeaderImages(readers["fixed"], pair[0].channels, device),
                 HeaderImages(moving_reader, pair[0].channels, device),
                 *pair,
                 scratch=scratch,
-                symmetric=self._deformable_method == "syn",
                 loss_type=loss_type,
                 loss_params=loss_params,
                 custom_loss=custom_loss,
                 cc_kernel_size=self._cc_kernel,
                 loss_halo=loss_halo,
-                smooth_warp_sigma=self._smooth_warp_sigma,
-                smooth_grad_sigma=self._smooth_grad_sigma,
                 optimizer_lr=self._deformable_lr,
+                **method,
                 init_affine=init,
                 box=box,
                 samples=samples,
@@ -2168,7 +2231,7 @@ def tile_pass(block: dict, read: Callable[[str], str]) -> list[str] | None:
     return None if block.get("deformable_method", "syn") == "none" else ["linear_method=none"]
 
 
-class RegistrationNet(network.Network):
+class RegistrationNet(PairRegistration):
     """Pairwise FireANTs registration as an ``add_module`` graph (fixed = branch 0, moving = branch 1,
     fixed mask = 2, moving mask = 3; masks restrict the metric, whole-image = no restriction).
 
@@ -2176,11 +2239,8 @@ class RegistrationNet(network.Network):
     (the DIM-component displacement field, in mm). Geometry is attached by the predictor via
     ``same_as_group: Volume_0:Fixed``. The knobs below are read straight from these annotations by the
     UI: ``Annotated[.., Range]`` gives numeric spin bounds; ``Literal`` a dropdown. ``deformable_method``
-    is the knob that specialises this shared model into each FireANTs preset.
+    is the knob that specializes this shared model into each FireANTs preset.
     """
-
-    #: Its output is a displacement field in world units: KonfAI blends it in float32, not float16.
-    full_precision_outputs = True
 
     def __init__(
         self,
@@ -2241,16 +2301,33 @@ class RegistrationNet(network.Network):
             "resolution, where a patch sees no global context and a per-patch linear has no global meaning.",
         ] = "rigid_affine",
         deformable_method: Annotated[
-            Literal["none", "syn", "greedy"],
-            "Deformable algorithm: 'syn' (symmetric diffeomorphic), 'greedy', or 'none' to stop after the linear "
-            "stage, whichever 'linear_method' selected, with linear_method='rigid' that is a rigid-only "
-            "registration. Both set to 'none' is refused: it would optimise nothing.",
+            Literal["none", "syn", "greedy", "bspline"],
+            "Deformable algorithm: 'syn' (symmetric diffeomorphic), 'greedy', 'bspline' (a cubic B-spline free-form "
+            "deformation, elastix's, its control points every 'bspline_spacing' pixels, smoothed by its "
+            "grid and 'bspline_bending' alone), or 'none' to stop after the linear stage, whichever 'linear_method' "
+            "selected, with linear_method='rigid' that is a rigid-only registration. Both set to 'none' is refused: it "
+            "would optimize nothing.",
         ] = "syn",
+        bspline_spacing: Annotated[
+            float,
+            Range(1.0, 1000.0),
+            "deformable_method 'bspline': the largest distance between two control points at the finest scale, in "
+            "pixels of the fixed image's finest axis; a coarser scale's grid has cells that many times wider, as "
+            "elastix's grid spacing schedule. A smaller one follows smaller deformations.",
+        ] = 10.0,
+        bspline_bending: Annotated[
+            float,
+            Range(0.0, 1e6),
+            "deformable_method 'bspline': the weight of elastix's bending energy penalty, the mean of the "
+            "displacement's second derivatives squared, added to the loss. A larger one gives a smoother deformation, "
+            "with fewer folds; 0 turns it off.",
+        ] = 0.0,
         transform_type: Annotated[
             Literal["native", "field"],
             "The form the transform is written in: 'native', the one the stages found (the linear stages' affine for "
             "deformable_method 'none', written as an ITK AffineTransform file or an RFC-5 'affine' store, twelve "
-            "numbers where a field weighs megabytes; a field otherwise); 'field', its displacement on the fixed grid. "
+            "numbers where a field weighs megabytes; for a volume's 'bspline', that affine and an ITK "
+            "BSplineTransform; a field otherwise); 'field', its displacement on the fixed grid. "
             "A mean (TTA, an ensemble) or a tiled run writes the field whatever the form.",
         ] = "native",
         deformable_metric: Annotated[
@@ -2315,13 +2392,6 @@ class RegistrationNet(network.Network):
 
         Every argument is a preset knob; the annotations beside them are what SlicerKonfAI renders.
         """
-        super().__init__(
-            in_channels=1,
-            optimizer=optimizer,
-            schedulers=schedulers,
-            outputs_criterions=outputs_criterions,
-            dim=3,
-        )
         # Fail at build time: with no feature model the IMPACT loss would surface as a None-loss crash
         # deep in the deformable stage, minutes after the rigid/affine stages already ran. With
         # deformable_method 'none' the metric is never consumed, so a stale 'impact' stays harmless.
@@ -2355,7 +2425,7 @@ class RegistrationNet(network.Network):
             voxel_sampling,
             translation_lr=translation_lr,
             transform_type=transform_type,
+            bspline_spacing=bspline_spacing,
+            bspline_bending=bspline_bending,
         )
-        self.add_module("Registration", EngineRegistration(engine), in_branch=[0, 1, 2, 3], out_branch=["registration"])
-        # The output module the presets name.
-        self.add_module("DisplacementField", torch.nn.Identity(), in_branch=["registration"], out_branch=["dvf"])
+        super().__init__(engine, optimizer, schedulers, outputs_criterions)

@@ -14,67 +14,68 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""scipy's ``ndimage.zoom`` (order 0, 1 and 3, ``mode='nearest'``) and scikit-image's ``resize``, in numpy, to the bit.
+"""scipy's ``ndimage.zoom`` (order 0, 1 and 3, ``mode='nearest'``) and scikit-image's ``resize``, in torch, to the bit.
 
 The faces grid resamples with ``skimage.transform.resize`` (order 3, edge, no antialiasing, clipped to the input's
 range), which is ``scipy.ndimage.zoom`` with ``grid_mode=True``; the zoom grid is ``scipy.ndimage.zoom`` with its
 corners aligned. Neither library is a KonfAI dependency, so their arithmetic is written out here in the order their C
-code runs it (``ni_splines.c``, ``NI_ZoomShift``): the same float64 operations in the same order give the same bits.
+code runs it (``ni_splines.c``, ``NI_ZoomShift``): the same float64 operations in the same order give the same bits, on
+the processor and on a card. A product and its sum are two operations: ``alpha=`` would round them once on a card.
 
 A cubic B-spline interpolates through a prefilter that is an infinite recursion along every axis, but the recursion
-forgets where it started as ``0.268^n``: a region of the result is read off a window of the volume ``HALO`` voxels wider
+forgets where it started as ``0.268^n``: a region of the result is read off a window of the volume ``HALO`` pixels wider
 than its taps (``window_of``), the window prefiltered alone. A value so read differs from the whole volume's by at
 most 16 float64 ulps of the volume's largest magnitude, or one float32 ulp of itself: only a value under about
 ``2^-25`` of the largest can differ by more than its ulp (an exact 0 against the last tail of a far impulse), and a NaN
-reaches only the windows that hold it, where the whole volume's recursion spreads it over every voxel.
+reaches only the windows that hold it, where the whole volume's recursion spreads it over every pixel.
 """
 
 import itertools
 import math
 
 import numpy as np
-
-from konfai.utils.runtime import map_over_rank_pool
+import torch
 
 #: The pole of the cubic B-spline prefilter, ``sqrt(3) - 2``, as scipy writes it.
 _POLE = -0.267949192431122706472553658494127633
-#: Voxels scipy pads a ``mode='nearest'`` prefilter with (``_prepad_for_spline_filter``).
+#: Pixels scipy pads a ``mode='nearest'`` prefilter with (``_prepad_for_spline_filter``).
 _NPAD = 12
-#: Past this ratio of an axis's spacing to the finest, that coarse axis is resampled apart, by nearest neighbour.
+#: Past this ratio of an axis's spacing to the finest, that coarse axis is resampled apart, by nearest neighbor.
 ANISO_THRESHOLD = 3.0
-#: Output voxels per chunk of the tap sum: the sum is per voxel, so a chunk only bounds the temporaries (2 MiB each,
-#: about a core's cache) and the chunks run on the rank's threads.
-_CHUNK = 1 << 18
-#: Voxels a resample through this module writes at once, when it cuts a volume into slabs to spare its float64 copies.
+#: Pixels the prefilter copies at once on the processor to run along the last axis, whose rows are scattered in memory.
+_BLOCK = 1 << 24
+#: Output pixels per tile of the tap sum: its temporaries stay in the processor's cache. A card's tile is four of them.
+_TILE = 1 << 18
+#: Pixels a resample through this module writes at once, when it cuts a volume into slabs to spare its float64 copies.
 SLAB_VOXELS = 1 << 24
-#: Voxels a window reads past a cubic B-spline's taps. The prefilter's error at a window's edge falls as ``0.268^n``,
+#: Pixels a window reads past a cubic B-spline's taps. The prefilter's error at a window's edge falls as ``0.268^n``,
 #: under a float64's rounding of the volume's largest value (``2^-53``, times the prefilter's gain on three axes) past
-#: about 30 voxels; what lies further, a NaN or a value's last tail, the window does not see.
+#: about 30 pixels; what lies further, a NaN or a value's last tail, the window does not see.
 HALO = 32
 
 
-def _prefilter_axis(c: np.ndarray) -> None:
-    """``apply_filter`` along axis 0, in place, mode ``nearest`` (scipy's reflect initialisation)."""
-    n = c.shape[0]
+def _prefilter_axis(c: torch.Tensor) -> None:
+    """``apply_filter`` along axis 0, in place, mode ``nearest`` (scipy's reflect initialization)."""
+    n = len(c)
     if n < 2:
         return
     z = _POLE
     c *= (1.0 - z) * (1.0 - 1.0 / z)
-    # _init_causal_reflect: c[0] is updated in place, so the last term reads the running sum.
+    row, scaled = c.unbind(), torch.empty_like(c[0])
+    # _init_causal_reflect: row 0 is updated in place, so the last term reads the running sum.
     z_i = z
     z_n = math.pow(z, n)
-    c0 = c[0].copy()
-    c[0] = c[0] + z_n * c[n - 1]
-    for i in range(1, n):
-        c[0] += z_i * (c[i] + z_n * c[n - 1 - i])
+    c0 = row[0].clone()
+    row[0].add_(torch.mul(row[n - 1], z_n, out=scaled))
+    for i in range(1, min(n, 2 * HALO)):  # past them a row weighs under 1e-37
+        row[0].add_(torch.mul(row[n - 1 - i], z_n, out=scaled).add_(row[i]).mul_(z_i))
         z_i *= z
-    c[0] *= z / (1 - z_n * z_n)
-    c[0] += c0
+    row[0].mul_(z / (1 - z_n * z_n)).add_(c0)
     for i in range(1, n):
-        c[i] += z * c[i - 1]
-    c[n - 1] *= z / (z - 1)
+        row[i].add_(torch.mul(row[i - 1], z, out=scaled))
+    row[n - 1].mul_(z / (z - 1))
     for i in range(n - 2, -1, -1):
-        c[i] = z * (c[i + 1] - c[i])
+        torch.sub(row[i + 1], row[i], out=row[i]).mul_(z)
 
 
 def _weights(cc: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray]:
@@ -98,42 +99,57 @@ def _weights(cc: np.ndarray, order: int) -> tuple[np.ndarray, np.ndarray]:
     return floor.astype(np.int64) - order // 2, weights
 
 
+def _add_taps(total: torch.Tensor, term: torch.Tensor, picks: list[list[torch.Tensor]], dim: int = -1) -> None:
+    """Add to ``total`` the products of ``term`` over ``picks``, the taps and the weights of one axis after another,
+    ``dim`` and those before it. Not a closure of :func:`_sum_taps`: one that calls itself is a cycle, which holds the
+    source until the collector runs."""
+    if not picks:
+        total += term
+        return
+    (index, weights), *others = picks
+    for tap in range(index.shape[1]):
+        taken = term.index_select(dim, index[:, tap])
+        if index.shape[1] > 1:  # one tap, order 0, weighs 1
+            taken *= weights[:, tap].reshape(-1, *[1] * (-1 - dim))
+        _add_taps(total, taken, others, dim - 1)
+
+
 def _sum_taps(
-    source: np.ndarray,
+    source: torch.Tensor,
     coordinates: list[np.ndarray],
     order: int,
-    starts: list[int] | None = None,
-    extents: list[int] | None = None,
-) -> np.ndarray:
-    """``NI_ZoomShift``'s sum: per output voxel, the taps in C order, each coefficient times its weights axis by
-    axis, accumulated from 0. ``coordinates`` are continuous indices into ``source`` per axis; a tap past an edge
-    reads the edge (mode ``nearest``). ``source`` may be a window ``starts`` into a volume of ``extents``: the
-    coordinates and the edges stay the volume's."""
-    starts = starts or [0] * source.ndim
-    extents = extents or list(source.shape)
+    starts: list[int],
+    extents: list[int],
+    reverse: bool = False,
+) -> torch.Tensor:
+    """``NI_ZoomShift``'s sum over the last axes of ``source``: per output pixel, the taps in C order, each coefficient
+    times its weights axis by axis, accumulated from 0. ``coordinates`` are continuous indices into ``source`` per axis;
+    a tap past an edge reads the edge (mode ``nearest``). ``source`` is a window ``starts`` into a volume of ``extents``:
+    the coordinates and the edges are the volume's. With ``reverse``, the sum and its rounding are those of the
+    transposed volume, the last axis first. A coefficient times its first weights is shared by the pixels that read
+    it."""
     taps = []
-    for axis, cc in enumerate(coordinates):
-        start, weights = _weights(cc, order)
-        index = np.clip(start[:, None] + np.arange(order + 1), 0, extents[axis] - 1) - starts[axis]
-        taps.append((index, weights))
-    out = np.empty(tuple(len(cc) for cc in coordinates))
-    rows = max(1, _CHUNK // max(1, math.prod(out.shape[1:])))
-
-    def fill(first: int) -> None:
-        part = slice(first, first + rows)
-        total = np.zeros(out[part].shape)
-        for corner in itertools.product(range(order + 1), repeat=source.ndim):
-            picked = [taps[0][0][part, corner[0]], *(taps[axis][0][:, corner[axis]] for axis in range(1, source.ndim))]
-            coefficient = source[np.ix_(*picked)]
-            if order > 0:
-                for axis in range(source.ndim):
-                    weight = taps[axis][1][part if axis == 0 else slice(None), corner[axis]]
-                    coefficient *= weight.reshape([-1 if a == axis else 1 for a in range(source.ndim)])
-            total += coefficient
-        out[part] = total
-
-    map_over_rank_pool(fill, range(0, out.shape[0], rows))
-    return out
+    for cc, start, extent in zip(coordinates, starts, extents, strict=True):
+        first, weights = _weights(cc, order)
+        taps.append((np.clip(first[:, None] + np.arange(order + 1), 0, extent - 1) - start, weights))
+    lead = source.ndim - len(taps)
+    turned = [*range(lead), *range(lead, source.ndim)[:: 1 if reverse else -1]]
+    if not reverse:
+        taps.reverse()
+    # The axis weighted last, the one of the most sums, is the outermost in memory: its picks are whole rows.
+    source = source.permute(turned)
+    out = source.new_empty((*source.shape[:lead], *(len(index) for index, _ in taps)))
+    tile = 4 * _TILE if source.is_cuda else _TILE
+    steps = [max(1, min(size, tile // max(1, math.prod(out.shape[dim + 1 :])))) for dim, size in enumerate(out.shape)]
+    for corner in itertools.product(*map(range, [0] * out.ndim, out.shape, steps)):
+        part = tuple(slice(first, first + step) for first, step in zip(corner, steps, strict=True))
+        reads, picks = list(part[:lead]), []
+        for (index, weights), along in zip(taps, part[lead:], strict=True):
+            low, high = int(index[along].min()), int(index[along].max())
+            reads.append(slice(low, high + 1))
+            picks.append([torch.from_numpy(array).to(source.device) for array in (index[along] - low, weights[along])])
+        _add_taps(out[part].zero_(), source[tuple(reads)], picks[::-1])
+    return out.permute(turned)
 
 
 def _zoom_coordinates(n_in: int, n_out: int, corners: bool, shift: float) -> np.ndarray:
@@ -149,37 +165,64 @@ def _zoom_coordinates(n_in: int, n_out: int, corners: bool, shift: float) -> np.
 
 
 def zoom_window(
-    window: np.ndarray,
+    window: torch.Tensor,
     starts: list[int],
     extents: list[int],
     shape: tuple[int, ...],
     region: tuple[slice, ...],
     order: int,
     corners: bool = False,
-) -> np.ndarray:
+    reverse: bool = False,
+) -> torch.Tensor:
     """``region`` of ``scipy.ndimage.zoom(volume, ..., order=order, mode='nearest', grid_mode=not corners)`` of the
-    ``extents``-long volume, in float64, read off ``window``, its part from ``starts`` on
-    (:func:`window_of`). At order 3 the window is prefiltered as scipy prefilters the volume: padded by 12 of its edge
-    voxels where it meets the volume's edges (``spline_filter(np.pad(volume, 12, 'edge'), 3, mode='nearest')``)."""
+    ``extents``-long volume, in float64 on the window's device, read off ``window``, its part from ``starts`` on
+    (:func:`window_of`); axes of ``window`` before the volume's are as many volumes. At order 3 the window is
+    prefiltered as scipy prefilters the volume: padded by 12 of its edge pixels where it meets the volume's edges
+    (``spline_filter(np.pad(volume, 12, 'edge'), 3, mode='nearest')``)."""
     if order not in (0, 1, 3):
         raise ValueError(f"spline order {order}: 0, 1 or 3")
-    source = np.asarray(window, dtype=np.float64)
-    pads = [(0, 0)] * source.ndim
+    rank = len(extents)
+    pads = [(0, 0)] * rank
     if order == 3:
+        spatial = window.shape[-rank:]
         pads = [
             (_NPAD if start == 0 else 0, _NPAD if start + size == extent else 0)
-            for start, size, extent in zip(starts, source.shape, extents, strict=True)
+            for start, size, extent in zip(starts, spatial, extents, strict=True)
         ]
-        source = np.pad(source, pads, mode="edge")
-        for axis in range(source.ndim):
-            _prefilter_axis(np.moveaxis(source, axis, 0))
+        # np.pad, written into the one float64 copy the prefilter runs on.
+        source = window.new_empty(
+            (
+                *window.shape[:-rank],
+                *(before + size + after for size, (before, after) in zip(spatial, pads, strict=True)),
+            ),
+            dtype=torch.float64,
+        )
+        inside = source
+        for axis, (size, (before, _)) in enumerate(zip(spatial, pads, strict=True)):
+            inside = inside.narrow(axis - rank, before, size)
+        inside.copy_(window)
+        for axis, (before, after) in enumerate(pads):
+            along = source.movedim(axis - rank, 0)
+            along[:before] = along[before]
+            along[len(along) - after :] = along[len(along) - after - 1]
+        for axis in range(-rank, 0):
+            along = source.movedim(axis, 0)
+            if axis < -1 or source.is_cuda:
+                _prefilter_axis(along)
+                continue
+            for block in along.split(max(1, _BLOCK * along.shape[1] // max(1, along.numel())), 1):
+                rows = block.contiguous()
+                _prefilter_axis(rows)
+                block.copy_(rows)
+    else:
+        source = window.double()
     shift = float(_NPAD) if order == 3 else 0.0
     coordinates = [
         _zoom_coordinates(n, m, corners, shift)[part] for n, m, part in zip(extents, shape, region, strict=True)
     ]
-    # The window's first voxel in the padded volume's indices, and the padded volume's extents.
+    # The window's first pixel in the padded volume's indices, and the padded volume's extents.
     first = [int(start + shift) - before for start, (before, _) in zip(starts, pads, strict=True)]
-    return _sum_taps(source, coordinates, order, first, [int(n + 2 * shift) for n in extents])
+    return _sum_taps(source, coordinates, order, first, [int(n + 2 * shift) for n in extents], reverse)
 
 
 def window_of(
@@ -191,7 +234,7 @@ def window_of(
     axis: int | None = None,
 ) -> list[slice]:
     """The part of a volume of ``extents`` that ``region`` of its resampling onto ``shape`` reads: the taps of the
-    zoom and, at order 3, ``HALO`` voxels past them; with ``axis`` resampled apart (:func:`resample_region`), the
+    zoom and, at order 3, ``HALO`` pixels past them; with ``axis`` resampled apart (:func:`resample_region`), the
     slices picked along it, each whole."""
     window = []
     for dim, (n, m, part) in enumerate(zip(extents, shape, region, strict=True)):
@@ -215,21 +258,27 @@ def _picks(n: int, m: int, part: slice) -> np.ndarray:
 
 
 def zoom_region(
-    window: np.ndarray, starts: list[int], extents: list[int], shape: tuple[int, ...], region: tuple[slice, ...]
-) -> np.ndarray:
+    window: torch.Tensor, starts: list[int], extents: list[int], shape: tuple[int, ...], region: tuple[slice, ...]
+) -> torch.Tensor:
     """``region`` of ``scipy.ndimage.zoom(volume, ..., order=1, mode='nearest', grid_mode=False)`` onto ``shape``, read
     off ``window``, the part of the ``extents``-long volume from ``starts`` on that holds its taps: the zoom grid's samples,
     to the bit, without the whole volume. The zoom runs on the volume as a NIfTI array holds it, (x, y, z), the
     reverse of these axes (z, y, x): the order of the sum and its rounding are that volume's."""
-    flip = tuple(reversed(range(window.ndim)))
-    xyz = zoom_window(window.transpose(flip), starts[::-1], extents[::-1], shape[::-1], region[::-1], 1, corners=True)
-    return xyz.transpose(flip)
+    return zoom_window(window, starts, extents, shape, region, 1, corners=True, reverse=True)
 
 
-def value_range(array: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The range scikit-image clips a resize to: the input's least and greatest values, NaN left out."""
-    low, high = (np.nanmin, np.nanmax) if np.isnan(np.min(array)) else (np.min, np.max)
-    return np.asarray(low(array)), np.asarray(high(array))
+def value_range(images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """The range scikit-image clips a resize to: the least and greatest values of each of ``images``, NaN left out."""
+    ranges = []
+    for image in images:  # one at a time: some take a copy
+        if image.dtype in (torch.uint16, torch.uint32, torch.uint64):  # torch has no aminmax for them
+            image = image.long()
+        low, high = image.aminmax()
+        if low.isnan() and (kept := image[~image.isnan()]).numel():
+            low, high = kept.aminmax()
+        ranges.append(torch.stack([low, high]))
+    low, high = torch.stack(ranges, dim=1)
+    return low, high
 
 
 def separate_axis(current_zyx: list[float], new_zyx: list[float]) -> int | None:
@@ -243,7 +292,7 @@ def separate_axis(current_zyx: list[float], new_zyx: list[float]) -> int | None:
 
 
 def resample_region(
-    window: np.ndarray,
+    window: torch.Tensor,
     starts: list[int],
     extents: list[int],
     shape: tuple[int, ...],
@@ -251,23 +300,20 @@ def resample_region(
     order: int,
     corners: bool = False,
     axis: int | None = None,
-    bounds: tuple[np.ndarray, np.ndarray] | None = None,
-) -> np.ndarray:
+    bounds: tuple[float, float] | None = None,
+) -> torch.Tensor:
     """``region`` of one channel resampled onto ``shape``, read off ``window`` (:func:`window_of`): :func:`zoom_window`,
     clipped to ``bounds`` (the whole channel's range, where scikit-image's ``resize`` clips). With ``axis`` (the
     faces grid), each slice the region picks across it is resized whole in plane, clipped to its own range."""
     if axis is None:
         out = zoom_window(window, starts, extents, shape, region, order, corners)
-        if bounds is not None and order > 0:
-            np.clip(out, *bounds, out=out)
-        return out
-    plane = tuple(extent for dim, extent in enumerate(shape) if dim != axis)
-    in_plane = tuple(part for dim, part in enumerate(region) if dim != axis)
-    picks = _picks(extents[axis], shape[axis], region[axis]) - starts[axis]
-    slices = np.moveaxis(np.asarray(window, dtype=np.float64), axis, 0)
-    origin, extent = [0] * len(plane), list(slices.shape[1:])
-    resized = {
-        int(i): resample_region(slices[i], origin, extent, plane, in_plane, order, bounds=value_range(slices[i]))
-        for i in np.unique(picks)
-    }
-    return np.moveaxis(np.stack([resized[int(i)] for i in picks]), 0, axis)
+        return out if bounds is None or order == 0 else out.clamp_(*bounds)
+    read, inverse = np.unique(_picks(extents[axis], shape[axis], region[axis]) - starts[axis], return_inverse=True)
+    slices = window.double().movedim(axis, 0)[torch.from_numpy(read)]
+    dims = [dim for dim in range(len(shape)) if dim != axis]
+    plane, in_plane = tuple(shape[dim] for dim in dims), tuple(region[dim] for dim in dims)
+    out = zoom_window(slices, [0] * len(dims), [extents[dim] for dim in dims], plane, in_plane, order)
+    if order > 0:
+        low, high = (bound.reshape(-1, *[1] * len(dims)) for bound in value_range(slices))
+        torch.clamp(out, low, high, out=out)
+    return out[torch.from_numpy(inverse)].movedim(0, axis)

@@ -24,7 +24,7 @@ import numpy as np
 import pytest
 from konfai.data.transform import Clip, LocalityKind, Standardize
 from konfai.utils.dataset import Attribute, Dataset
-from konfai.utils.dataset.statistics import read_masked_data_statistics, read_nonzero_data_statistics
+from konfai.utils.dataset.statistics import read_masked_data_statistics
 from konfai.utils.errors import DatasetManagerError
 from oracle_support import (
     CASE_NAME,
@@ -74,13 +74,14 @@ def test_the_nonzero_scan_is_each_channel_s_population_statistics_over_its_nonze
     volume[1] = np.where(volume[1] != 0, 5.0, 0.0)
     volume[2] = 0.0
     dataset.write("MR", "CASE", volume, Attribute())
-    stats = read_nonzero_data_statistics(dataset, "MR", "CASE")
+    keys = ("nonzero_mean_per_channel", "nonzero_std_per_channel")
+    means, stds = (dataset.read_data_statistics("MR", "CASE", keys=keys)[key] for key in keys)
     selected = volume[0][volume[0] != 0]
-    assert stats["mean_per_channel"][0] == pytest.approx(float(selected.mean(dtype=np.float64)), rel=1e-12)
-    assert stats["std_per_channel"][0] == pytest.approx(float(selected.std(ddof=0, dtype=np.float64)), rel=1e-9)
+    assert means[0] == pytest.approx(float(selected.mean(dtype=np.float64)), rel=1e-12)
+    assert stds[0] == pytest.approx(float(selected.std(ddof=0, dtype=np.float64)), rel=1e-9)
     # A deviation of 0 reads 1, and a channel with no non-zero voxel reads 0 and 1: applied to no voxel.
-    assert (stats["mean_per_channel"][1], stats["std_per_channel"][1]) == (5.0, 1.0)
-    assert (stats["mean_per_channel"][2], stats["std_per_channel"][2]) == (0.0, 1.0)
+    assert (means[1], stds[1]) == (5.0, 1.0)
+    assert (means[2], stds[2]) == (0.0, 1.0)
 
 
 def test_a_mask_stored_0_255_selects_what_its_0_1_twin_selects(tmp_path: Path) -> None:
@@ -113,9 +114,12 @@ def test_masked_stages_declare_the_kind_their_configuration_makes_them() -> None
     assert not Standardize(mask="MASK").patch_locality(Attribute()).stat_keys
     # Both coefficients given: the mask selects nothing that is read.
     assert Standardize(mean=[0.0], std=[1.0], mask="MASK").patch_locality(Attribute()).kind is LocalityKind.POINTWISE
-    # The non-zero voxels are a mask of the volume's own: the same self-seeded kind.
+    # The non-zero pixels are the volume's own: a statistic of it as any other, and only the number not stated.
     nonzero = Standardize(nonzero=True, inverse=False).patch_locality(Attribute())
-    assert nonzero.kind is LocalityKind.GLOBAL_STAT and not nonzero.stat_keys
+    assert nonzero.kind is LocalityKind.GLOBAL_STAT
+    assert nonzero.stat_keys == {"NonzeroMeanPerChannel", "NonzeroStdPerChannel"}
+    stated = Standardize(nonzero=True, inverse=False, mean=[0.0]).patch_locality(Attribute())
+    assert stated.stat_keys == {"NonzeroStdPerChannel"}
     clip = Clip(min_value="min", max_value="max", mask="MASK")
     assert clip.patch_locality(Attribute()).kind is LocalityKind.GLOBAL_STAT
     assert not clip.patch_locality(Attribute()).stat_keys

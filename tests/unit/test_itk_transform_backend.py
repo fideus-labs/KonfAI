@@ -23,6 +23,7 @@ parameters and parameters, exactly), and an entry must read back through ``Datas
 as the transform it stores."""
 
 import itertools
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -228,10 +229,22 @@ def test_without_h5py_the_backend_names_the_extra_to_install(tmp_path: Path, mon
     """The parameters are touched region by region through h5py, so it is a requirement, not a
     preference: a peak memory that turns on whether an optional import succeeded is one nobody can
     size. The ``h5`` backend has always demanded it: this says so out loud."""
-    monkeypatch.setattr("konfai.utils.dataset.itk_transform_file.h5py", None)
+    monkeypatch.setattr("konfai.utils.dataset.h5.h5py", None)
+    monkeypatch.setitem(sys.modules, "h5py", None)
 
     with pytest.raises(DatasetManagerError, match="h5py"):
         Dataset(tmp_path / "out", "itktransform").write("Transform", "P000", _field(), _attributes())
+
+
+@pytest.mark.parametrize("form", ["h5", "itktransform"])
+def test_h5py_installed_after_konfai_was_imported_is_used(form: str, tmp_path: Path, monkeypatch) -> None:
+    """An app's requirements are installed in the process that then writes its output."""
+    for module in ("h5", "itk_transform_file"):
+        monkeypatch.setattr(f"konfai.utils.dataset.{module}.h5py", None)
+
+    dataset = Dataset(tmp_path / "out", form)
+    dataset.write("Transform", "P000", _field(), _attributes())
+    np.testing.assert_array_equal(dataset.read_data("Transform", "P000")[0], _field())
 
 
 def test_without_simpleitk_a_non_field_transform_names_the_extra_to_install(tmp_path: Path, monkeypatch) -> None:
@@ -410,3 +423,15 @@ def test_a_2d_field_is_written_and_read_back(tmp_path: Path) -> None:
     np.testing.assert_allclose(np.asarray(whole), field, rtol=1e-6)  # read at float32, as a region read is
     region, _ = dataset.read_data_slice("Transform", "P000", (slice(0, 2), slice(2, 5), slice(1, 8)))
     np.testing.assert_array_equal(np.asarray(region), np.asarray(whole)[:, 2:5, 1:8])
+
+
+def test_a_displacement_field_in_a_text_file_is_not_read_by_region(tmp_path: Path) -> None:
+    """A `.tfm` field is decoded whole by ITK, so a region read costs the whole field."""
+    field = sitk.Cast(sitk.GetImageFromArray(np.zeros((4, 5, 6, 3)), isVector=True), sitk.sitkVectorFloat64)
+    case = tmp_path / "out" / "P000"
+    case.mkdir(parents=True)
+    sitk.WriteTransform(sitk.DisplacementFieldTransform(field), str(case / "Reg.tfm"))
+
+    dataset = Dataset(tmp_path / "out", "itktransform")
+    assert dataset.get_infos("Reg", "P000")[0] == [3, 4, 5, 6]
+    assert not dataset.bounded_region_reads("Reg", "P000")

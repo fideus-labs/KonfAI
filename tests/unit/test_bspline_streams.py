@@ -20,6 +20,9 @@ prefilter forgetting where the window starts; on the faces grid, clipped to the 
 measures by slabs through the stages before it. The whole-volume result is the reference, within the window's bound:
 16 float64 ulps of the volume's largest magnitude, a value's float32 rounding aside."""
 
+import gc
+import weakref
+
 import numpy as np
 import pytest
 import torch
@@ -31,6 +34,9 @@ from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import DatasetManagerError
 from konfai.utils.ome_zarr import write_ome_zarr
 from oracle_support import manager, zoom
+from torch.multiprocessing.reductions import StorageWeakRef
+from torch.utils._python_dispatch import TorchDispatchMode
+from torch.utils._pytree import tree_leaves
 
 
 def test_a_window_reads_the_whole_volume_s_b_spline() -> None:
@@ -40,9 +46,9 @@ def test_a_window_reads_the_whole_volume_s_b_spline() -> None:
     for _ in range(30):
         extents = [int(n) for n in rng.integers(5, 70, 3)]
         shape = tuple(max(1, round(n * f)) for n, f in zip(extents, rng.uniform(0.3, 3.0, 3), strict=True))
-        volume = (rng.normal(size=extents) * rng.uniform(1, 3000)).astype(np.float32).astype(np.float64)
+        volume = torch.from_numpy((rng.normal(size=extents) * rng.uniform(1, 3000)).astype(np.float32))
         corners, axis = bool(rng.integers(2)), None if rng.uniform() < 0.7 else int(rng.integers(3))
-        bounds = spline.value_range(volume)
+        bounds = (float(volume.min()), float(volume.max()))
         whole = spline.resample_region(
             volume, [0, 0, 0], extents, shape, tuple(map(slice, shape)), 3, corners, axis, bounds
         )
@@ -55,7 +61,7 @@ def test_a_window_reads_the_whole_volume_s_b_spline() -> None:
                 volume[tuple(window)], [w.start for w in window], extents, shape, region, 3, corners, axis, bounds
             )
             np.testing.assert_allclose(
-                part, whole[region], rtol=0, atol=16 * np.finfo(np.float64).eps * np.abs(volume).max()
+                part, whole[region], rtol=0, atol=16 * np.finfo(np.float64).eps * float(volume.abs().max())
             )
 
 
@@ -118,13 +124,68 @@ def test_a_window_forgets_what_lies_past_it_within_its_bound() -> None:
         volume[60, 0, 0] = first  # 40 rows from row 50's taps, past the window's 32
         assert not window[0].start <= 60 < window[0].stop
         whole = zoom(volume, shape, 3, corners=True)
-        part = spline.zoom_window(volume[tuple(window)], [w.start for w in window], extents, shape, region, 3, True)
+        read = torch.from_numpy(volume)[tuple(window)]
+        part = spline.zoom_window(read, [w.start for w in window], extents, shape, region, 3, True).numpy()
         assert np.all(part == 0.0)
         if np.isnan(first):
             assert np.isnan(whole).all()
         else:
             assert np.any(whole[region] != 0.0)
             assert np.abs(part - whole[region]).max() <= 16 * np.finfo(np.float64).eps
+
+
+class _Held(TorchDispatchMode):
+    """The most bytes the tensors made under it held at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.live: dict[int, tuple[StorageWeakRef, int]] = {}
+        self.peak = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        for made in tree_leaves(out):
+            if isinstance(made, torch.Tensor):
+                storage = made.untyped_storage()
+                self.live[storage._cdata] = (StorageWeakRef(storage), storage.nbytes())
+        self.live = {key: held for key, held in self.live.items() if not held[0].expired()}
+        self.peak = max(self.peak, sum(size for _, size in self.live.values()))
+        return out
+
+
+def test_a_cubic_zoom_holds_its_window_once_in_float64(monkeypatch) -> None:
+    monkeypatch.setattr(spline, "_BLOCK", 1 << 14)
+    window = torch.zeros(64, 64, 64)
+    with _Held() as held:
+        spline.zoom_window(window, [0, 0, 0], [64] * 3, (64, 64, 64), (slice(0, 1), slice(0, 8), slice(0, 8)), 3)
+    assert 88**3 * 8 <= held.peak < 1.3 * 88**3 * 8  # 12 pixels of edge on each side
+
+
+def test_a_volume_read_whole_is_released_by_the_stage_that_replaces_it(tmp_path) -> None:
+    inputs: list[weakref.ref] = []
+
+    class Fresh(Transform):
+        def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+            assert all(handed() is None for handed in inputs)
+            inputs.append(weakref.ref(tensor))
+            return tensor + 1
+
+    case = _case(tmp_path, [1.0, 1.0, 1.0], [Fresh(), Fresh(), Fresh()])
+    case.load(case.transforms, [], load_augmentations=False)
+    assert len(inputs) == 3
+
+
+def test_a_window_is_freed_when_its_zoom_returns() -> None:
+    """Nothing keeps the window until the collector runs: a region of a large volume holds over a gigabyte of it."""
+    window, extents = torch.zeros(4, 4, 4), [4, 4, 4]
+    held = weakref.ref(window)
+    gc.disable()
+    try:
+        spline.zoom_window(window, [0, 0, 0], extents, (6, 6, 6), (slice(0, 6),) * 3, 1)
+        del window
+        assert held() is None
+    finally:
+        gc.enable()
 
 
 def test_a_window_holds_the_taps_of_every_order() -> None:

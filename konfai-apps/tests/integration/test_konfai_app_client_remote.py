@@ -70,14 +70,6 @@ def _write_image(path: Path) -> None:
     SimpleITK.WriteImage(image, str(path))
 
 
-def _resolve_entrypoint(bin_dir: Path, name: str) -> Path:
-    candidates = [bin_dir / name, bin_dir / f"{name}.cmd", bin_dir / f"{name}.exe"]
-    for candidate in candidates:
-        if candidate.exists():
-            return candidate
-    raise AssertionError(f"Missing CLI entrypoint in test bin dir: {name}")
-
-
 def _entrypoint_command(bin_dir: Path, name: str) -> list[str]:
     script = bin_dir / name
     if not script.exists():

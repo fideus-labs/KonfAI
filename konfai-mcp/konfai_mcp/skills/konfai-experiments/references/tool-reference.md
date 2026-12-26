@@ -2,7 +2,7 @@
 
 > GENERATED from the registry by `konfai-mcp/scripts/generate_tool_reference.py`: do not edit by hand.
 
-50 tools, 4 prompts, 38 resources. The live equivalent is the `guide://tool-index` resource.
+50 tools, 4 prompts, 30 resources. The live equivalent is the `guide://tool-index` resource.
 
 ## Tools
 
@@ -16,11 +16,11 @@ Stop a running job: requests cancellation and waits briefly for a clean shutdown
 
 ### `check_component`
 
-Pre-flight a component before wiring it into a config. Without kind: whether the classpath's top-level package is importable (version, licence, install hint), checked without importing it here. With kind: smoke-test the classpath on dummy tensors in an isolated subprocess (a transform's shape contract, a criterion's return and backward). The smoke test runs the code: only on code you or the user wrote.
+Pre-flight a component before wiring it into a config. Without kind: whether the classpath's top-level package is importable (version, license, install hint), checked without importing it here. With kind: smoke-test the classpath on dummy tensors in an isolated subprocess (a transform's shape contract, a criterion's return and backward). The smoke test runs the code: only on code you or the user wrote.
 
 ### `check_config`
 
-Check the session's workflow config. level 'review': schema and semantic checks only (blocking_issues, warnings; no runtime object built). 'instantiate' builds the KonfAI objects, 'setup' also the dataloader, 'train_step' runs one forward and backward on one batch (train only): each in an isolated subprocess, nothing launched; every level includes the review's findings, one call is enough. Next: run_train, run_prediction, run_evaluation, or fix the config.
+Check the session's workflow config. level 'review': schema and semantic checks only (blocking_issues, warnings; no runtime object built). 'instantiate' builds the KonfAI objects, 'setup' also the dataloader (a transform has none: run_transform(dry_run=True) plans it), 'train_step' runs one forward and backward on one batch (train only): each in an isolated subprocess, nothing launched; every level includes the review's findings, one call is enough. Next: run_train, run_prediction, run_evaluation, or fix the config.
 
 ### `compare_runs`
 
@@ -28,7 +28,7 @@ Two runs metric by metric on aligned cases: means, per-case deltas, a direction-
 
 ### `control_training`
 
-Steer a RUNNING training without restarting it: lr, it_validation and stop_after_epoch are requests the trainer answers at its next poll (every 20 iterations), each change recorded in the run's config snapshot (Interventions) with its request, who sent it and when; validate_now=True runs a validation pass at the next iteration. With nothing to change, reads the answers: who sent each request, what it changed and at which iteration, a refusal, or the request still waiting. POSIX, local jobs.
+Steer a RUNNING training without restarting it. lr, it_validation, stop_after_epoch and set_parameters (add, remove, weigh or retune a loss by its config path) are requests the trainer answers at its next iteration (within 20 on several GPUs). Each change is written in the run's config with who sent it and when (Interventions), and a resume makes it again; validate_now=True runs a validation pass at the next iteration. With nothing to change, reads what the run is set to now (settings: config path -> value) and the answers: who sent each request, what it changed and at which iteration, a refusal, or the request still waiting. POSIX, local jobs.
 
 ### `delete_run`
 
@@ -40,7 +40,7 @@ One app's manifest: description, input and output modalities, inference, evaluat
 
 ### `describe_config_schema`
 
-Top-level schema of a workflow config (train, prediction, evaluation, transform), generated from KonfAI's own classes: each field's literal yaml_key, type, default, whether required, and the classpath to drill into with inspect_object_signature. Next: write_workflow_config.
+One block of a workflow config's JSON Schema (train, prediction, evaluation, transform; the root block unless path names a nested one), the schema check_config validates against: the literal keys to write, each with its type and default, and those a config cannot leave out. Next: write_workflow_config.
 
 ### `describe_extension_points`
 
@@ -60,11 +60,11 @@ A config-writing plan from the task, the dataset root(s), the group roles and th
 
 ### `diff_run_configs`
 
-Unified diff of the exact configs two jobs ran with, from their immutable launch-time snapshots.
+Unified diff of the configs of two runs. A side named by a job reads its immutable launch-time snapshot; a side named by a run reads the config its run directory holds, which a run no job of this server launched has too.
 
 ### `export_run_record`
 
-The reproducibility record of one run in one payload: the job manifest (command, devices, environment with package versions), the launch-time config snapshots, the resolved config, every split's metrics and a log tail.
+The reproducibility record of one run in one payload: the job manifest (command, devices, environment with package versions), the config as launched and as resolved, every split's metrics and a log tail.
 
 ### `fetch_app`
 
@@ -72,11 +72,11 @@ Bring a published app into the session. Without path: import it as a normal expe
 
 ### `fidopt_catalog`
 
-FidOpt's benchmark catalogue through its own code. Up to 100 matching datasets: one line each (task, anatomy, modalities, cases) and the methods, described when a single task is in play, by name otherwise. More, as with no filter: how many datasets each task and anatomy holds and each task's method names; task= and anatomy= narrow it. dataset=<name>: that dataset's descriptor (cases, truth, labels, licence; a list past 30 entries is cut and counted) and its task's method names. corpus lists the dataset folders built here (FIDOPT_DATA); a derived dataset reads its source's. Downloads nothing. Next: fidopt_table, fidopt_run.
+FidOpt's benchmark catalogue, read through fidopt catalog. Up to 100 matching datasets: one line each (task, anatomy, modalities, cases) and the methods, described when a single task is in play, by name otherwise. More, as with no filter: how many datasets each task and anatomy holds and each task's method names; task= and anatomy= narrow it. dataset=<name>: that dataset's descriptor (cases, truth, labels, license; a list past 30 entries is cut and counted) and its task's method names. corpus lists the datasets that have cases here (FIDOPT_DATA); a derived dataset reads its source's. Downloads no case. Next: fidopt_table, fidopt_run.
 
 ### `fidopt_run`
 
-Launch one FidOpt operation as a tracked job: check, run or tune a method on a dataset's cases (only the operations KONFAI_MCP_FIDOPT_ALLOWED permits); scout='PROVIDER[:MODEL]' adds Scout's inspection of the scored outputs. Next: get_job_status(wait=True), fidopt_table.
+Launch one FidOpt operation as a tracked job: check or run a method on a dataset's cases (only the operations KONFAI_MCP_FIDOPT_ALLOWED permits); scout='PROVIDER[:MODEL]' adds Scout's inspection of the scored outputs. Next: get_job_status(wait=True), fidopt_table.
 
 ### `fidopt_table`
 
@@ -108,7 +108,7 @@ Groups, entry hints, ambiguities and sampled statistics (shapes channel-first) o
 
 ### `inspect_object_signature`
 
-Signature, defaults, doc and contract hints of any configurable classpath: built-in, local File:Class, external package.module:Class, or a declarative .yml model (its hyperparameters, loss-attachable leaves and how to adapt it, with the file's content: no read_file needed). Parsed statically, never built. Next: write_workflow_config, check_config.
+Signature, defaults, doc and contract hints of any configurable classpath: built-in, local File:Class, external package.module:Class, or a declarative .yml model (its hyperparameters, loss-attachable leaves and how to adapt it, with the file's content: no read_file needed). Never built: a local file or a .yml is parsed, an installed class is imported in a subprocess. Next: write_workflow_config, check_config.
 
 ### `leaderboard`
 
@@ -120,7 +120,7 @@ Published KonfAI apps from the catalogue (shipped, workspace file, KONFAI_MCP_AP
 
 ### `list_components`
 
-Built-in KonfAI components of one kind (model, loss, metric, transform, augmentation, scheduler, ...): name, where it goes in the YAML, the classpath to inspect. Next: inspect_object_signature.
+Built-in KonfAI components of one kind (model, criterion for a loss or a metric, transform, augmentation, ...): name, where it goes in the YAML, the classpath to inspect. Next: inspect_object_signature.
 
 ### `package_app_from_session`
 
@@ -132,11 +132,11 @@ Copy, symlink or move dataset files under new group names when the content is ri
 
 ### `preview_volume`
 
-One slice of a volume as a PNG (any SimpleITK-readable file), windowed between the 1st and 99th percentile and downsampled, for a visual check of a case or a prediction; the plane's min, max, mean and unique values come with it (a black image is a constant plane). Reads only.
+One slice of a volume as a PNG (any SimpleITK-readable file), windowed between the 1st and 99th percentile and downsampled, for a visual check of a case or a prediction; the plane's min, max, mean and unique values come with it (a black image is a constant plane). Writes nothing in the session or the dataset.
 
 ### `read_file`
 
-Read a bounded text range of one file. A relative path reads the current session (configs, support code, config snapshots, evaluation JSON). An absolute path reads a dataset's small text file: CSV or TSV (with columns and rows), JSON or YAML sidecar, case list, an image volume's header (size, spacing, origin, direction), or a Transform.h5 summarised (type, parameters or displacement statistics). template=<example name> reads a file shipped with that template. A resource URI (skill://konfai-apps/SKILL.md, docs://patching, guide://tool-index, template://Segmentation/summary...) reads that resource, for a client that cannot read resources itself. Other binary files are refused. Never writes.
+Read a bounded text range of one file. A relative path reads the current session (configs, support code, config snapshots, evaluation JSON). An absolute path reads a dataset's small text file: CSV or TSV (with columns and rows), JSON or YAML sidecar, case list, an image volume's header (size, spacing, origin, direction), or a Transform.h5 summarised (type, parameters or displacement statistics). template=<example name> reads a file shipped with that template. A resource URI (skill://konfai-apps/SKILL.md, guide://tool-index, template://Segmentation/summary...) reads that resource, for a client that cannot read resources itself. Other binary files are refused. Never writes.
 
 ### `read_job_log`
 
@@ -144,7 +144,7 @@ A job's console or runtime log: the last max_lines, or the lines matching a rege
 
 ### `read_live_metrics`
 
-Parsed runtime metrics of a running or finished training (latest snapshot, recent entries, per-stage summaries) instead of raw log lines. Does not block.
+Parsed runtime metrics of a running or finished training, prediction or evaluation (latest snapshot, recent entries, per-stage summaries) instead of raw log lines. Does not block.
 
 ### `read_scout_report`
 
@@ -156,7 +156,7 @@ A run's training curves (scalars over iterations) from its TensorBoard event fil
 
 ### `run_app`
 
-Run a published app as published on the user's data: action infer, evaluate (the app's own Evaluation.yml against gt), uncertainty, or pipeline (all three). A registration app runs through impact-reg-konfai: inputs [[fixed...], [moving...]] plus optional masks; outputs <output>/P000/Transform.h5 (fixed point to moving point, mm) and P000/Moved on the fixed grid; score it with run_registration_evaluate. set_parameters takes tunables by name or by full dotted config path. Imports the app's code and installs its requirements: an app of a catalogue source runs as is, any other needs allow_untrusted_code=True. Local and HuggingFace apps only. Next: get_job_status(wait=True).
+Run a published app as published on the user's data: action infer, evaluate (the app's own Evaluation.yml against gt), uncertainty, or pipeline (all three). A registration app runs through impact-reg-konfai (one of 2-D images only, "dimensions": [2] in its app.json, runs as any app): inputs [[fixed...], [moving...]] plus optional masks; outputs <output>/P000/Transform.h5 (fixed point to moving point, mm) and P000/Moved on the fixed grid; score it with run_registration_evaluate. set_parameters takes tunables by name or by full dotted config path. Imports the app's code and installs its requirements: an app of a catalogue source runs as is, any other needs allow_untrusted_code=True. Local and HuggingFace apps only. Next: get_job_status(wait=True).
 
 ### `run_batch`
 
@@ -172,7 +172,7 @@ Launch a prediction job from the session Prediction.yml with a checkpoint of the
 
 ### `run_registration_evaluate`
 
-Score a registration against what the pair has: labels (Dice), landmarks (TRE in mm, fixed points pushed through the transform), same-modality images (MAE), and a field's folded-voxel fraction. Pass the ORIGINAL moving data: the transform warps it. Every list holds one path per case, paired by order (or a single path reused for every case). Run with and without transforms to report the gain. A tracked impact-reg-konfai job, no trust gate; Evaluation_summary.json holds the aggregates.
+Score a registration against what the pair has: labels (Dice), landmarks (TRE in mm, fixed points pushed through the transform), same-modality images (MAE), and a field's folded-pixel fraction. Pass the ORIGINAL moving data: the transform warps it. Every list holds one path per case, paired by order (or a single path reused for every case). Run with and without transforms to report the gain. A tracked impact-reg-konfai job, no trust gate; Evaluation_summary.json holds the aggregates.
 
 ### `run_resume`
 
@@ -192,7 +192,7 @@ Batch-process a dataset with the session Transform.yml chain: read, transform, w
 
 ### `session`
 
-Manage session workspaces: action 'list' (says whether a host pinned the session); 'create' (name; switches to it; from_example seeds it in the same call, else the workspace is empty until initialize_session); 'switch' (name); 'delete' (the current one; force cancels its jobs); 'import' (adopt an on-disk KonfAI experiment from source_dir: its configs and code, its artifacts linked, copied or left out). create, switch and delete are refused while a job runs or when a host UI pinned the session. Next: initialize_session, summarize_session.
+Manage session workspaces: action 'list' (says whether a host pinned the session); 'create' (name; switches to it; from_example seeds it in the same call, else the workspace is empty until initialize_session); 'switch' (name); 'delete' (the current one; force cancels its jobs); 'import' (adopt an on-disk KonfAI experiment from source_dir: its configs, code and outputs are copied, its Dataset is linked). create, switch and delete are refused while a job runs or when a host UI pinned the session. Next: initialize_session, summarize_session.
 
 ### `summarize_session`
 
@@ -229,15 +229,7 @@ Route a dataset+goal request: use an existing app, fine-tune one, or train from 
 - `server://info`: Return a compact summary of the MCP server workspace and in-memory jobs.
 - `server://capabilities`: Describe the runtime resources visible to the MCP server for device selection.
 - `guide://tool-index`: Read the guide to the MCP tool and prompt surface, generated from the registry so it can never drift.
-- `guide://config-design`: Read the compact KonfAI config-design summary first, then go into docs if needed.
-- `docs://index`: List the broader reasoning docs available through the MCP server.
-- `docs://patching`: Read the detailed KonfAI patching doc.
-- `docs://modeling`: Read the detailed KonfAI modeling doc.
-- `docs://configuration`: Read the detailed KonfAI configuration doc.
-- `docs://prediction`: Read the prediction authoring doc: TTA, multi-model ensembles, outputs_dataset reassembly.
-- `docs://compute`: Read the compute doc: device selection, DDP semantics, memory knobs, SLURM submission.
-- `docs://dataset-mapping`: Read the dataset-to-task mapping doc for clarifying inputs, targets, and support groups.
-- `docs://examples`: Read how example templates should be used by an agent.
+- `guide://config-design`: Read the compact KonfAI config-design summary.
 - `templates://list`: List example templates that can seed the current session workspace.
 - `sessions://list`: List session workspaces available under the workspace root.
 - `session://current/summary`: Read the current summary for the current session workspace.
@@ -259,7 +251,7 @@ Route a dataset+goal request: use an existing app, fine-tune one, or train from 
 - `skill://konfai-registration/_manifest`: File listing for konfai-registration
 - `skill://konfai-scout/SKILL.md`: Inspect one segmentation, registration or synthesis result visually with KonfAI Scout through the konfai-mcp server: a vision model looks at slices, zooms and overlays, measures regions, and reports where the result is wrong, how badly, and on what evidence, with or without a reference. Use when the user asks whether a result is good, wants a quality check before using a prediction, wants to know where a model fails rather than a single score, or has no ground truth to measure against. Triggers: "is this segmentation good", "check this result", "quality control", "where does the model fail", "inspect this registration", "QA this synthetic CT", "Scout".
 - `skill://konfai-scout/_manifest`: File listing for konfai-scout
-- `template://{name}/summary`: Read the compact template summary, including config/model hints, before opening broader docs.
+- `template://{name}/summary`: Read the compact template summary, including config/model hints.
 - `session://current/config/{workflow}`: Read one current-session config chosen by workflow.
 - `job://{job_id}/status`: Read the latest status payload for one job.
 - `job://{job_id}/log`: Read the latest job log tail.

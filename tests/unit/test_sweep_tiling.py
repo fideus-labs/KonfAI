@@ -32,9 +32,9 @@ from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager, DatasetPatch
 from konfai.data.patching import budget as budget_module
 from konfai.data.patching.budget import CASE_ELEMENT_BYTES
+from konfai.data.patching.sizer import SegmentSizer, tallest_rows
 from konfai.data.patching.sweep import (
     _cubic_tile,
-    _pull_block_voxels,
     _sweep_pipeline_depth,
     _sweep_resident_regions,
     _sweep_targets,
@@ -44,7 +44,7 @@ from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.dataset import chunk_hull_voxels as _chunk_hull_voxels
 from konfai.utils.dataset.ome_zarr_file import _store_chunks
 from konfai.utils.errors import DatasetManagerError
-from oracle_support import geometry, manager
+from oracle_support import chain_sizer, geometry, manager
 
 pytest.importorskip("SimpleITK")
 
@@ -56,7 +56,7 @@ def _attributes(direction: np.ndarray | None = None) -> Attribute:
 
 
 #: The landing, and the height rule these tests pin, chosen so the two decompositions are far apart:
-#: the slab reads 2.40x the source where the cube reads 0.91x (printed by _pull_block_voxels below).
+#: the slab reads 2.40x the source where the cube reads 0.91x (``BlockReads.total``).
 LANDING = (48, 128, 128)
 ROWS = 12
 
@@ -140,7 +140,7 @@ def test_a_chain_with_nothing_to_price_keeps_the_slab(tmp_path: Path, monkeypatc
     monkeypatch.setattr("konfai.data.patching.budget.SWEEP_SLAB_ROWS", ROWS)
     source, _volume = _sheared_fixture(tmp_path)
     manager = _manager(source, [])
-    assert manager._sweep_tile(list(LANDING), 1) == [ROWS, *LANDING[1:]]
+    assert chain_sizer(manager, list(LANDING)).sweep_tile() == [ROWS, *LANDING[1:]]
 
 
 def test_a_sheared_resample_takes_the_cube_and_reads_less_for_it(
@@ -154,10 +154,11 @@ def test_a_sheared_resample_takes_the_cube_and_reads_less_for_it(
 
     spatial = list(LANDING)
     slab = [ROWS, *LANDING[1:]]
-    tile = manager._sweep_tile(spatial, 1, plans)
+    sizer = chain_sizer(manager, spatial, 1, plans)
+    tile = sizer.sweep_tile()
 
     assert tile != slab, "a 20-degree x-z shear makes the full-plane slab the expensive decomposition"
-    assert sum(_pull_block_voxels(spatial, tile, plans)) < sum(_pull_block_voxels(spatial, slab, plans))
+    assert sizer.block_reads(tile).total < sizer.block_reads(slab).total
 
 
 def test_an_axis_aligned_chain_prices_the_two_the_same_and_keeps_the_slab(
@@ -174,7 +175,7 @@ def test_an_axis_aligned_chain_prices_the_two_the_same_and_keeps_the_slab(
     resample = Resample(reference="TARGET", reference_group="GRID", reference_dataset=f"{tmp_path / 'ref'}:h5")
     manager = _manager(source, [resample, Save(f"{tmp_path / 'out'}:h5")])
 
-    assert manager._sweep_tile(list(LANDING), 1, _sweep_plans(manager)) == [ROWS, *LANDING[1:]]
+    assert chain_sizer(manager, list(LANDING), 1, _sweep_plans(manager)).sweep_tile() == [ROWS, *LANDING[1:]]
 
 
 # ---------------------------------------------------------------- what the budget buys
@@ -182,13 +183,13 @@ def test_an_axis_aligned_chain_prices_the_two_the_same_and_keeps_the_slab(
 
 def _priced(manager: DatasetManager, plans, rows: int) -> int:
     """What a decomposition of ``rows`` rows holds, priced as the sizing prices it."""
-    tile = manager._sweep_shape(list(LANDING), plans, rows)
-    return manager.sweep_block_bytes(list(LANDING), 1, plans, tile, _sweep_pipeline_depth())
+    tile = chain_sizer(manager, list(LANDING), 1, plans).sweep_shape(rows)
+    return chain_sizer(manager, list(LANDING), 1, plans).sweep_block_bytes(tile, _sweep_pipeline_depth())
 
 
 def _block_voxels(manager: DatasetManager, plans) -> int:
     """The landed voxels of the block the sizing picks under the budget the manager carries."""
-    return int(np.prod(manager._sweep_tile(list(LANDING), 1, plans), dtype=np.int64))
+    return int(np.prod(chain_sizer(manager, list(LANDING), 1, plans).sweep_tile(), dtype=np.int64))
 
 
 def test_a_chain_that_widens_the_channel_axis_is_priced_on_what_it_lands(tmp_path: Path) -> None:
@@ -198,13 +199,13 @@ def test_a_chain_that_widens_the_channel_axis_is_priced_on_what_it_lands(tmp_pat
     classes = 4
     plain = _manager(source, [Save(f"{tmp_path / 'out'}:h5")])
     widened = _manager(source, [OneHot(classes), Save(f"{tmp_path / 'out'}:h5")])
-    tile = plain._sweep_shape(list(LANDING), (), 5)
+    tile = chain_sizer(plain, list(LANDING)).sweep_shape(5)
     depth = _sweep_pipeline_depth()
 
     _pulled, landed = _sweep_resident_regions(depth)
     block = int(np.prod(tile, dtype=np.int64))
-    before = plain.sweep_block_bytes(list(LANDING), 1, (), tile, depth)
-    after = widened.sweep_block_bytes(list(LANDING), 1, (), tile, depth)
+    before = chain_sizer(plain, list(LANDING)).sweep_block_bytes(tile, depth)
+    after = chain_sizer(widened, list(LANDING)).sweep_block_bytes(tile, depth)
 
     # Two terms, and only two: the landed blocks widen by the classes, and OneHot's own declared
     # buffers enter a chain that had none (Save declares nothing). The pulled regions do not widen.
@@ -212,6 +213,15 @@ def test_a_chain_that_widens_the_channel_axis_is_priced_on_what_it_lands(tmp_pat
     own = OneHot(classes).working_multiple * block * CASE_ELEMENT_BYTES
     assert (after - before) == widening + own
     assert after < before * classes  # the pulled regions did not widen with it
+
+
+@pytest.mark.parametrize(("allowance", "found"), [(100, 64), (40, 40), (1, 1), (0, None)])
+def test_one_row_is_priced_only_where_no_taller_height_holds(allowance: int, found: int | None) -> None:
+    asked: list[int] = []
+    assert tallest_rows(lambda rows: asked.append(rows) or rows, allowance, 64, 1) == found
+    assert asked[0] == 64
+    assert (asked == [64]) == (found == 64)
+    assert (1 in asked) == (allowance < 2)
 
 
 def test_the_first_region_is_the_tallest_under_half_of_the_budget(tmp_path: Path) -> None:
@@ -222,7 +232,7 @@ def test_the_first_region_is_the_tallest_under_half_of_the_budget(tmp_path: Path
     budget = _priced(manager, (), 5) * 2
     manager.set_memory_budget(float(budget))
 
-    rows = manager._sweep_tile(list(LANDING), 1)[0]
+    rows = chain_sizer(manager, list(LANDING)).sweep_tile()[0]
     assert _priced(manager, (), rows) <= budget / 2 < _priced(manager, (), rows + 1)
 
 
@@ -286,7 +296,7 @@ def test_a_regrid_pays_for_what_it_pulls_and_not_for_what_it_lands(tmp_path: Pat
     depth = _sweep_pipeline_depth()
 
     assert _priced(regrid, plans, 8) > _priced(pointwise, (), 8), "the shear pulls more than it lands"
-    sheared, flat = regrid._chain_sizer(list(LANDING), 1, plans), pointwise._chain_sizer(list(LANDING), 1, ())
+    sheared, flat = chain_sizer(regrid, list(LANDING), 1, plans), chain_sizer(pointwise, list(LANDING))
     bought = sheared._tallest(budget, depth, sheared.sweep_shape)
     assert bought is not None
     assert np.prod(sheared.sweep_shape(bought)) < np.prod(flat._slab(flat._tallest(budget, depth, flat._slab) or 1))
@@ -306,18 +316,18 @@ def test_a_budget_that_only_fits_without_the_queue_gives_the_queue_up(tmp_path: 
     base = _sweep_pipeline_depth()
     assert base > 0, "a rank with one core queues nothing and has nothing to give up"
 
-    tile = manager._sweep_shape(list(LANDING), plans, 1)
-    queued = manager.sweep_block_bytes(list(LANDING), 1, plans, tile, base)
-    serial = manager.sweep_block_bytes(list(LANDING), 1, plans, tile, 0)
+    tile = chain_sizer(manager, list(LANDING), 1, plans).sweep_shape(1)
+    queued = chain_sizer(manager, list(LANDING), 1, plans).sweep_block_bytes(tile, base)
+    serial = chain_sizer(manager, list(LANDING), 1, plans).sweep_block_bytes(tile, 0)
     assert serial < queued, "the queue is part of what one row costs"
 
     # A budget between the two: the queue is what makes it refuse, and nothing else does.
     manager.set_memory_budget((queued + serial) / 2.0)
-    found = manager._sweep_tile(list(LANDING), 1, plans)
-    assert manager.sweep_block_bytes(list(LANDING), 1, plans, found, 0) <= manager._sweep_budget_bytes
+    found = chain_sizer(manager, list(LANDING), 1, plans).sweep_tile()
+    assert chain_sizer(manager, list(LANDING), 1, plans).sweep_block_bytes(found, 0) <= manager._sweep_budget_bytes
 
     # And the run walks the depth the sizing solved for, or it holds what it was never priced for.
-    assert manager._chain_sizer(list(LANDING), 1, plans).sweep_depth(found) == 0
+    assert chain_sizer(manager, list(LANDING), 1, plans).sweep_depth(found) == 0
 
 
 def test_a_budget_no_region_fits_refuses_with_both_figures(tmp_path: Path, two_core_rank: None) -> None:
@@ -327,11 +337,13 @@ def test_a_budget_no_region_fits_refuses_with_both_figures(tmp_path: Path, two_c
     manager = _manager(source, [Save(f"{tmp_path / 'out'}:h5")])
     # Under what one row holds WITHOUT the queue, since that is the last thing the sizing tries:
     # half of the queued price is a budget the serial retry now buys, and buying it is the point.
-    serial = manager.sweep_block_bytes(list(LANDING), 1, (), manager._sweep_shape(list(LANDING), (), 1), 0)
+    serial = chain_sizer(manager, list(LANDING)).sweep_block_bytes(
+        chain_sizer(manager, list(LANDING)).sweep_shape(1), 0
+    )
     manager.set_memory_budget(serial / 2.0)
 
     with pytest.raises(DatasetManagerError, match=r"no region of 'CT' fits the per-rank memory budget") as raised:
-        manager._sweep_tile(list(LANDING), 1)
+        chain_sizer(manager, list(LANDING)).sweep_tile()
     # Both attempts, so the reader raising the budget knows which figure to clear.
     assert "with the read-ahead given up" in str(raised.value)
     assert manager.stream_refusal(0) is not None, "and the plan routes the case away from streaming"
@@ -348,7 +360,7 @@ def test_a_tiled_sweep_lands_the_undecomposed_answer(tmp_path: Path, monkeypatch
     reference = resample("CASE_000", torch.from_numpy(volume), _attributes()).numpy()
 
     manager = _manager(source, [resample, Save(f"{tmp_path / 'out'}:h5")])
-    tile = manager._sweep_tile(list(LANDING), 1, _sweep_plans(manager))
+    tile = chain_sizer(manager, list(LANDING), 1, _sweep_plans(manager)).sweep_tile()
     assert tile != [ROWS, *LANDING[1:]] and tile[1] < LANDING[1], "the case must actually tile"
     assert CaseMaterializer(manager).materialize() is Verdict.STREAM
 
@@ -379,6 +391,14 @@ def test_a_partial_axis_is_only_ever_cut_into_a_divisor_of_the_region() -> None:
     assert 320 % chunks[2] == 0 and 320 % chunks[3] == 0
 
 
+def test_the_channels_are_cut_to_what_the_target_leaves_them() -> None:
+    """Taken whole, 118 classes made a chunk of 413 MiB, decoded to read one of them."""
+    assert _store_chunks([118, 400, 512, 512], [118, 56, 512, 512], np.float32) == (9, 56, 128, 128)
+    assert _store_chunks([48, 400, 512, 512], [12, 400, 512, 512], np.float32) == (4, 128, 128, 128)
+    # 127 channels a member: no part of them but one divides them
+    assert _store_chunks([381, 56, 128, 128], [127, 56, 128, 128], np.float32) == (1, 56, 128, 128)
+
+
 def test_an_axis_whose_only_small_divisor_is_a_sliver_is_left_alone() -> None:
     """A chunk one voxel wide costs a reader the store; an oversized one costs it some bytes."""
     chunks = _store_chunks([1, 513, 1331, 1776], [1, 513, 641, 641], np.uint16)
@@ -397,11 +417,11 @@ def test_the_device_is_not_a_ceiling_of_its_own(tmp_path: Path, monkeypatch: pyt
     resample = Resample(reference="TARGET", reference_group="GRID", reference_dataset=f"{tmp_path / 'ref'}:h5")
     manager = _manager(source, [resample, Save(f"{tmp_path / 'out'}:h5")])
     plans = _sweep_plans(manager)
-    on_host = manager._sweep_tile(list(LANDING), 1, plans)
+    on_host = chain_sizer(manager, list(LANDING), 1, plans).sweep_tile()
     monkeypatch.setattr(manager, "_chain_device", torch.device("cuda"), raising=False)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device=None: pytest.fail("the sizing read the device"))
 
-    assert manager._sweep_tile(list(LANDING), 1, plans) == on_host, "no budget: the unit, on a device too"
+    assert chain_sizer(manager, list(LANDING), 1, plans).sweep_tile() == on_host, "no budget: the unit, on a device too"
     assert np.prod(on_host) <= ROWS * LANDING[1] * LANDING[2]
 
 
@@ -464,22 +484,35 @@ def test_the_sizing_lands_on_the_store_grid_when_a_block_fits(tmp_path: Path, mo
     manager._read_granularity = budget_module._UNRESOLVED
     manager.set_memory_budget(float(_priced(manager, (), 20)) * 2)  # half of it holds 20 rows: one block and a bit
 
-    assert manager._sweep_tile(list(LANDING), 1)[0] == 16
+    assert chain_sizer(manager, list(LANDING)).sweep_tile()[0] == 16
+
+
+@pytest.mark.parametrize(("budget_rows", "start"), [(150, 16), (350, 128)])
+def test_a_budget_near_one_stored_block_starts_on_a_fraction_of_it(budget_rows: int, start: int) -> None:
+    """A sweep of ``n`` rows inside a 128-row block holds the block and ``n`` rows, and two blocks where it straddles:
+    3 rows hold more than 32. The bisection stopped at 2, and the store was read 64 times."""
+    row = 64 * 64 * budget_module.CASE_ELEMENT_BYTES
+    sizer = SegmentSizer([512, 64, 64], 1, (), (), (128, 64, 64), "CASE", "CT", budget_rows * row, None)
+
+    tile, _growth = sizer.start(depth=0)
+
+    assert tile == [start, 64, 64]
+    assert sizer.decomposition_reads(tile) == 128 // start * 512 * 64 * 64
 
 
 def test_a_region_read_is_charged_only_for_what_the_block_grid_adds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``region_reads`` answers the EXCESS a block-aligned decode materialises above the window it
+    """``slab_reads`` answers the EXCESS a block-aligned decode materialises above the window it
     was asked for: zero on a store that serves exactly that, and more the shorter the region, since
     a region under one stored block decodes the block anyway and simply wastes more of it."""
     source, _volume = _sheared_fixture(tmp_path)
     manager = _manager(source, [Save(f"{tmp_path / 'out'}:h5")])
-    assert manager.region_reads(6).widest_excess == 0, "a store with no block grid adds nothing"
+    assert manager.region_sizer().slab_reads(6).widest_excess == 0, "a store with no block grid adds nothing"
 
     _chunked(monkeypatch, (16, 128, 128))
     manager._read_granularity = budget_module._UNRESOLVED
-    assert manager.region_reads(16).widest_excess < manager.region_reads(4).widest_excess, (
+    assert manager.region_sizer().slab_reads(16).widest_excess < manager.region_sizer().slab_reads(4).widest_excess, (
         "a region under one stored block wastes more of the block it decodes, not less"
     )
 

@@ -47,6 +47,35 @@ konfai RESUME -y --config Config.yml --model Checkpoints/SEG_BASELINE/resume_lat
 The resumed run is bit for bit the same on the CPU with `num_workers: 0` and no augmentation; otherwise it
 continues at the next epoch and says the replay is not exact.
 
+### Changing a run while it trains
+
+The learning rate, the validation interval and the losses can change without a restart. Add a loss, remove one, or
+change its weight or any of its arguments: training continues from the same weights, with the new setting, at the next
+iteration (within 20 iterations on several GPUs). KonfAI Studio does it from the training's page, an agent with the
+`control_training` tool of the [MCP server](../usage/mcp.md). A script writes the request itself, in
+`Statistics/<train_name>/control.json`:
+
+```json
+{
+  "revision": 1,
+  "set_parameters": {
+    "Trainer.Model.UNet.optimizer.lr": 0.0005,
+    "Trainer.Model.UNet.outputs_criterions.UNetBlock_0:Head:Conv.targets_criterions.SEG.criterions_loader.CrossEntropyLoss.schedulers.Constant.value": 0.5,
+    "Trainer.Model.UNet.outputs_criterions.UNetBlock_0:Head:Softmax.targets_criterions.SEG.criterions_loader.FocalLoss": {}
+  }
+}
+```
+
+- Each entry is a path of the config and its new value; `null` removes the key. A `.` inside a name is written `%2E`.
+- Raise `revision` with each request. The run's log answers it, with what changed or why nothing did.
+- A request that cannot be met changes nothing: an unknown argument, no loss left, a metric early stopping monitors.
+- The config kept in `Statistics/<train_name>/` follows the run, and lists every change under `Interventions`: when, by
+  whom, from what to what. A checkpoint keeps the same list: `RESUME` brings the run to the changes its checkpoint was
+  trained under, whether you give it the first config or the one kept there.
+- Adding a loss, removing one or changing its arguments changes what the score sums, as a loss that starts late (`start`)
+  or ends (`stop`) does: the best checkpoint so far is kept, and the search for the best, early stopping and a plateau
+  schedule start again. A change of weight does not.
+
 ### Seeds and the validation split
 
 Without `manual_seed`, training draws a seed and records it in `Statistics/<train_name>/Seed.txt`. `RESUME`
@@ -82,7 +111,7 @@ list of case names.
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `monitor` | `null` | The logged losses or metrics summed into the score. `null`: the losses. |
+| `monitor` | `null` | The logged losses or metrics summed into the score, each from its `start` to its `stop`. `null`: the losses. |
 | `patience` | `10` | Validations without improvement before stopping. |
 | `min_delta` | `0.0` | The smallest change that counts as an improvement. |
 | `mode` | `min` | `min` or `max`: the direction that improves. |
@@ -110,7 +139,7 @@ Model:
 | `dim` | 2 or 3. |
 | `allow_head_resize` | Let a checkpoint with a different number of classes initialise the part that matches. |
 | `pretrained_from` | Start from another framework's weights ({doc}`../reference/components/models`). |
-| `graphs` | Sub-networks a compiled program runs apart, its forward handed to the app's extension ({doc}`../reference/components/models`); training ignores it. |
+| `graphs` | Sub-networks KonfAI Edge runs as graphs of their own, their forward handed to the app's extension ({doc}`../reference/components/models`); training ignores it. |
 
 On a GPU the optimizer uses its fused step when torch has one; `fused: false` keeps the default one.
 
@@ -167,7 +196,7 @@ An output can carry several criteria: `examples/Segmentation` puts a cross entro
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis. |
+| `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis; `[]` is the whole case, 2-D or 3-D. |
 | `overlap` | `null` | Overlap between patches: voxels, a fraction, `"20%"`, or one per axis. `null`: 20%. |
 | `pad_value` | `null` | What pads a patch past the volume (after it under `placement: pad`, half before and half after otherwise). `null`: the data's minimum; `edge`: the volume's edge voxel. |
 | `placement` | `pad` | Where the patches of an axis sit. `pad`: every `patch - overlap` voxels, the last one cut at the volume's end and padded. `end`: the same step, the last one moved back to end on the last voxel. `spread`: the fewest patches that cover the axis at that step, spread evenly from its first voxel to its last. Under `end` and `spread` only an axis shorter than the patch is padded. |

@@ -246,3 +246,16 @@ def test_an_affine_store_written_over_an_image_store_is_told_apart_at_once(tmp_p
 def test_an_image_format_refuses_an_affine(tmp_path: Path) -> None:
     with pytest.raises(DatasetManagerError, match="no image form"):
         Dataset(tmp_path / "out", "mha").write("Transform", "P000", np.zeros((3, 4, 5, 6), np.float32), _header())
+
+
+def test_an_affine_store_under_a_folder_named_with_a_hash_leaves_the_folder_beside_it_alone(tmp_path: Path) -> None:
+    """zarr cuts a path handed as a string at its '#': the store was created over the folder of the cut name."""
+    from konfai.utils.ome_zarr import read_ome_zarr_affine, write_ome_zarr_affine
+
+    (tmp_path / "Elastix").mkdir()
+    (tmp_path / "Elastix" / "result.txt").write_text("kept", encoding="utf-8")
+    store = tmp_path / "Elastix#rigid" / "Transform.ome.zarr"
+    write_ome_zarr_affine(store, _rigid())
+    assert (tmp_path / "Elastix" / "result.txt").read_text(encoding="utf-8") == "kept"
+    point = (3.0, -5.0, 7.0)
+    np.testing.assert_allclose(read_ome_zarr_affine(store).TransformPoint(point), _rigid().TransformPoint(point))

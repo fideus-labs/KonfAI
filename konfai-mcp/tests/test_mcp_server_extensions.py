@@ -44,13 +44,16 @@ def test_describe_extension_points_lists_all_kinds() -> None:
     assert ":" in payload["yaml_reference_syntax"]["external_library"]
 
 
-def test_describe_extension_points_single_kind_and_aliases() -> None:
+def test_describe_extension_points_single_kind() -> None:
     loss = describe_extension_points("loss")["extension_point"]
     assert loss["base_class"] == "konfai.metric.measure:Criterion"
-    assert describe_extension_points("losses")["kind"] == "loss"
-    assert describe_extension_points("network")["kind"] == "model"
     # The MinimalModel gotcha must be surfaced for models.
     assert "MinimalModel" in describe_extension_points("model")["extension_point"]["gotcha"]
+
+
+def test_pretrained_weights_are_described_by_the_config_block_that_loads_them() -> None:
+    location = describe_extension_points("pretrained")["extension_point"]["config_location"]
+    assert "Trainer.Model.pretrained_from" in location
 
 
 def test_describe_extension_points_rejects_unknown_kind() -> None:

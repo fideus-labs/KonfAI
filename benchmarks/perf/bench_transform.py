@@ -49,7 +49,6 @@ import json
 import re
 import shutil
 import statistics
-import subprocess
 import sys
 import tempfile
 import time
@@ -57,7 +56,15 @@ from pathlib import Path
 
 import numpy as np
 from facts import fact
-from harness import PERF_DIR, PeakSampler, cprofile_summary, fingerprint, machine_gate, write_result
+from harness import (
+    PERF_DIR,
+    PeakSampler,
+    cprofile_summary,
+    fingerprint,
+    in_fresh_process,
+    machine_gate,
+    write_result,
+)
 
 sys.path.insert(0, str(PERF_DIR.parent))
 from bench_streaming import synthesize
@@ -127,19 +134,6 @@ def _worker_konfai(store: Path, out_dir: Path, budget_gib: float, transforms_dir
 def _worker_naive(store: Path, out: Path) -> None:
     wall, peak = naive_normalize(store, out)
     print(json.dumps({"wall_s": wall, "peak_bytes": peak}))
-
-
-def in_fresh_process(argv: list[str]) -> dict[str, float | None]:
-    """Run this script's worker mode in a new interpreter and parse its JSON line."""
-    completed = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), *argv], capture_output=True, text=True, check=False
-    )
-    lines = [line for line in completed.stdout.splitlines() if line.startswith("{")]
-    if completed.returncode != 0 or not lines:
-        raise SystemExit(
-            f"[perf] worker failed (rc {completed.returncode}):\n{completed.stdout[-1500:]}\n{completed.stderr[-3000:]}"
-        )
-    return json.loads(lines[-1])
 
 
 def plan_lines(transforms_dir: Path) -> list[str]:
@@ -244,7 +238,7 @@ def main() -> None:
 
     naive_out = scratch / "naive.h5"
     naive_runs = [
-        in_fresh_process(["--naive-worker", str(store), str(naive_out)])
+        in_fresh_process(__file__, ["--naive-worker", str(store), str(naive_out)])
         for _ in range(repeats + (0 if args.quick else 1))
     ]
     naive_timed = naive_runs[1:] if len(naive_runs) > 1 else naive_runs
@@ -262,7 +256,7 @@ def main() -> None:
         for i in range(repeats + (0 if args.quick else 1)):
             out_dir = scratch / f"out_b{tag}_{i}"
             tdir = scratch / f"Transforms_b{tag}_{i}"
-            runs.append(in_fresh_process(["--worker", str(store), str(out_dir), str(budget), str(tdir)]))
+            runs.append(in_fresh_process(__file__, ["--worker", str(store), str(out_dir), str(budget), str(tdir)]))
         if any(run["held_bytes"] is None for run in runs):
             raise SystemExit(f"[perf] no held-memory measurement at {budget:g} GiB; cannot verify the budget")
         timed = runs[1:] if len(runs) > 1 else runs  # the first fresh process also warms the page cache
@@ -312,6 +306,7 @@ def main() -> None:
 
     prof_path = scratch / "transform.prof"
     in_fresh_process(
+        __file__,
         [
             "--worker",
             str(store),
@@ -320,7 +315,7 @@ def main() -> None:
             str(scratch / "Transforms_prof"),
             "--worker-prof",
             str(prof_path),
-        ]
+        ],
     )
     summary = cprofile_summary(
         prof_path,

@@ -18,9 +18,11 @@
 import asyncio
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Callable
 from fnmatch import fnmatch
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -34,7 +36,7 @@ if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
 from konfai_mcp.server_apps import AppService  # noqa: E402
-from konfai_mcp.server_support import WorkspaceLayout  # noqa: E402
+from konfai_mcp.workspace import WorkspaceLayout  # noqa: E402
 
 
 #: A Prediction.yml writing the group ``sCT``, the output :func:`_write_local_app` declares.
@@ -55,7 +57,6 @@ def _write_local_app(root: Path, name: str = "TinyLocalApp") -> Path:
                 "tta": 0,
                 "mc_dropout": 0,
                 "models": ["tiny.safetensors"],
-                "patch_size": [1, 64, 64],
                 "inputs": {"Volume_0": {"display_name": "MR", "volume_type": "VOLUME", "required": True}},
                 "outputs": {"sCT": {"display_name": "sCT", "volume_type": "VOLUME", "required": True}},
             }
@@ -102,6 +103,9 @@ def test_describe_app_hands_the_model_text_and_label_names(tmp_path: Path) -> No
 
 def test_describe_app_reads_local_manifest(tmp_path: Path) -> None:
     app_dir = _write_local_app(tmp_path)
+    outputs = {"Head": {"OutputDataset": {"group": "sCT"}}}
+    prediction = {"Dataset": {"Patch": {"patch_size": [1, 64, 64]}}, "outputs_dataset": outputs}
+    (app_dir / "Prediction.yml").write_text(json.dumps({"Predictor": prediction}), encoding="utf-8")
     payload = _service(tmp_path).describe_app(str(app_dir))
 
     assert payload["source"] == "local"
@@ -489,7 +493,7 @@ def test_package_from_session_normalizes_prediction_config_and_refreshes_support
     result = service.package_from_session(name="Norm", display_name="N", description="n")
     bundle = Path(result["bundle_path"])
 
-    from konfai_mcp.server_support import load_yaml
+    from konfai_mcp.config_io import load_yaml
 
     data = load_yaml((bundle / "Prediction.yml").read_text(encoding="utf-8"))
     dataset = data["Predictor"]["Dataset"]
@@ -507,7 +511,7 @@ def test_package_from_session_normalizes_prediction_config_and_refreshes_support
 
 
 def test_normalize_bundled_prediction_config_preserves_windows_drive_path(tmp_path: Path) -> None:
-    from konfai_mcp.server_support import load_yaml, yaml_dump_content
+    from konfai_mcp.config_io import load_yaml, yaml_dump_content
 
     bundle = tmp_path / "bundle"
     bundle.mkdir()
@@ -543,21 +547,34 @@ def test_package_from_session_runs_onnx_export_in_subprocess(tmp_path: Path, mon
     (workspace / "Checkpoints" / "run").mkdir(parents=True)
     _run_checkpoint(workspace / "Checkpoints" / "run" / "model.pt")
     _run_checkpoint(workspace / "Checkpoints" / "run" / "fold_1.pt")
-    (workspace / "Prediction.yml").write_text("Predictor: {}\n", encoding="utf-8")
+    config = {
+        "Dataset": {
+            "dataset_filenames": ["./Data:a:mha"],
+            "groups_src": {"MASK": {"groups_dest": {"MASK": {}}}, "CT": {"groups_dest": {"CT": {}}}},
+        }
+    }
+    (workspace / "Prediction.yml").write_text(json.dumps({"Predictor": config}), encoding="utf-8")
 
     import konfai_apps.bundle as bundle_module
 
     def _fail_in_process(*args: object, **kwargs: object) -> object:
-        raise AssertionError("export_portable_into_bundle must not run in the server process")
+        raise AssertionError("export_graph_into_bundle must not run in the server process")
 
-    monkeypatch.setattr(bundle_module, "export_portable_into_bundle", _fail_in_process)
+    monkeypatch.setattr(bundle_module, "export_graph_into_bundle", _fail_in_process)
 
     calls: list[tuple[str, dict[str, object]]] = []
+    read: dict[str, object] = {}
+    refused = False
 
     def _fake_subprocess(target: str, kwargs: dict[str, object], *rest: object) -> str:
         calls.append((target, kwargs))
-        # Two checkpoints export as a program: one <stem>.onnx each plus the bundle's program.json.
-        return kwargs["bundle"] + "/program.json"  # type: ignore[operator]
+        bundle = Path(str(kwargs["bundle"]))
+        if refused:
+            raise RuntimeError("the graph does not give what torch gives")
+        read.update(json.loads((bundle / "Prediction.yml").read_text(encoding="utf-8")))
+        manifest = {"input": {"group": "MASK"}, "reads": [{"group": "CT"}]}
+        (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return str(bundle / "model.onnx")
 
     # Patch by dotted path so it lands on the live konfai_mcp.runner module (some suites reload it),
     # which is the exact object package_from_session's `from . import runner` resolves at call time.
@@ -569,54 +586,39 @@ def test_package_from_session_runs_onnx_export_in_subprocess(tmp_path: Path, mon
 
     assert len(calls) == 1
     target, kwargs = calls[0]
-    assert target == "konfai_apps.bundle:export_portable_into_bundle"
-    assert kwargs["bundle"] == str(Path(result["bundle_path"]))
-    # Every packaged checkpoint is exported, from the weights the bundle ships (a run's .pt published as
-    # .safetensors): the program runs them as the ensemble konfai runs.
+    assert target == "konfai_apps.bundle:export_graph_into_bundle"
+    # The export runs on the bundle the update makes, beside the one it replaces.
+    assert Path(str(kwargs["bundle"])).parent == Path(result["bundle_path"]).parent
+    # The packaged checkpoints are handed as the bundle ships them (a run's .pt published as .safetensors).
     assert sorted(kwargs["checkpoints"]) == ["fold_1.safetensors", "model.safetensors"]  # type: ignore[arg-type]
     assert sorted(result["checkpoints"]) == ["fold_1.safetensors", "model.safetensors"]
-    assert result["onnx"].endswith("program.json")
+    assert result["onnx"] == str(Path(result["bundle_path"]) / "model.onnx")
+    # The export calls the sub-networks of the model on the session's cases, under the session's names; the bundle and
+    # its manifest then name the inputs as an app stages them.
+    assert read == {"Predictor": config} and kwargs["data"] == str(workspace)
+    manifest = json.loads((Path(result["bundle_path"]) / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest == {"input": {"group": "Volume_0"}, "reads": [{"group": "Volume_1"}]}
+    bundled = (Path(result["bundle_path"]) / "Prediction.yml").read_text(encoding="utf-8")
+    assert "./Dataset/:a:mha" in bundled and "./Data:" not in bundled
 
-
-def test_server_registers_app_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path / "ws"))
-    import importlib
-
-    server = importlib.reload(importlib.import_module("konfai_mcp.server"))
-    try:
-        tool_names = (
-            "list_apps",
-            "describe_app",
-            "fetch_app",
-            "app_sources",
-            "run_app",
-            "fine_tune_app",
-            "package_app_from_session",
+    # An export refused leaves the bundle as it was: its checkpoints, its configs and its graph go together.
+    refused = True
+    before = {path.name: path.read_bytes() for path in Path(result["bundle_path"]).iterdir()}
+    config["Dataset"]["groups_src"]["CT"]["groups_dest"]["CT"] = {"is_input": False}
+    (workspace / "Prediction.yml").write_text(json.dumps({"Predictor": config}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="what torch gives"):
+        AppService(workspace_layout=layout).package_from_session(
+            name="OnnxBundle", display_name="Onnx App", description="exports onnx", onnx=True
         )
-        import asyncio
+    assert {path.name: path.read_bytes() for path in Path(result["bundle_path"]).iterdir()} == before
+    assert [path.name for path in Path(result["bundle_path"]).parent.iterdir()] == ["OnnxBundle"]
 
-        index = asyncio.run(server.read_tool_index())
-        for name in tool_names:
-            assert callable(getattr(server, name))
-            assert name in index["tools"]
 
-        import konfai_mcp.runner as runner
-
-        assert callable(runner.run_app_api)
-        assert callable(runner.run_app_action_api)
-        assert callable(runner.run_finetune_api)
-
-        assert "solve_task" in index["prompts"]
-        solve = server.prompt_solve_task("segment the liver", "one CT group")
-        content = solve[0]["content"]
-        for tool in ("run_app", "fine_tune_app", "fetch_app", "design_config_strategy"):
-            assert tool in content
-
-        app_dir = _write_local_app(tmp_path)
-        described = server.describe_app(str(app_dir))
-        assert described["display_name"] == "Tiny Local"
-    finally:
-        sys.modules.pop("konfai_mcp.server", None)
+@pytest.mark.usefixtures("workspace_root")
+def test_the_solve_task_prompt_names_the_app_tools(load_mcp_server: Callable[[], ModuleType]) -> None:
+    content = load_mcp_server().prompt_solve_task("segment the liver", "one CT group")[0]["content"]
+    for tool in ("run_app", "fine_tune_app", "fetch_app", "design_config_strategy"):
+        assert tool in content
 
 
 def test_set_parameters_preserve_value_types(
@@ -754,15 +756,21 @@ def test_prepare_evaluate_requires_gt_and_gates(tmp_path: Path) -> None:
     gt_file.parent.mkdir(parents=True, exist_ok=True)
     gt_file.write_bytes(b"")
     gt = [[str(gt_file)]]
-    service = _service(tmp_path)
+    evaluate = partial(
+        _service(tmp_path).prepare_action,
+        "evaluate",
+        ref=str(app_dir),
+        inputs=inputs,
+        extra={"evaluation_file": "Evaluation.yml"},
+    )
 
     with pytest.raises(ValueError, match="allow_untrusted_code=True"):
-        service.prepare_evaluate(ref=str(app_dir), inputs=inputs, gt=gt)
+        evaluate(gt=gt)
 
     with pytest.raises(ValueError, match="requires ground-truth"):
-        service.prepare_evaluate(ref=str(app_dir), inputs=inputs, gt=None, allow_untrusted_code=True)
+        evaluate(gt=None, allow_untrusted_code=True)
 
-    spec = service.prepare_evaluate(ref=str(app_dir), inputs=inputs, gt=gt, allow_untrusted_code=True)
+    spec = evaluate(gt=gt, allow_untrusted_code=True)
     assert spec["kind"] == "evaluate"
     assert spec["target"] == "konfai_mcp.runner:run_app_action_api"
     assert spec["kwargs"]["action"] == "evaluate"
@@ -772,8 +780,12 @@ def test_prepare_evaluate_requires_gt_and_gates(tmp_path: Path) -> None:
 
 def test_prepare_uncertainty_spec(tmp_path: Path) -> None:
     app_dir = _write_local_app(tmp_path)
-    spec = _service(tmp_path).prepare_uncertainty(
-        ref=str(app_dir), inputs=_dummy_inputs(tmp_path), allow_untrusted_code=True
+    spec = _service(tmp_path).prepare_action(
+        "uncertainty",
+        ref=str(app_dir),
+        inputs=_dummy_inputs(tmp_path),
+        extra={"uncertainty_file": "Uncertainty.yml"},
+        allow_untrusted_code=True,
     )
     assert spec["kind"] == "uncertainty"
     assert spec["kwargs"]["action"] == "uncertainty"
@@ -783,18 +795,21 @@ def test_prepare_uncertainty_spec(tmp_path: Path) -> None:
 
 def test_prepare_pipeline_spec_and_overrides(tmp_path: Path) -> None:
     app_dir = _write_local_app(tmp_path)
-    service = _service(tmp_path)
-    inputs = _dummy_inputs(tmp_path)
+    pipeline = partial(
+        _service(tmp_path).prepare_action,
+        "pipeline",
+        ref=str(app_dir),
+        inputs=_dummy_inputs(tmp_path),
+        allow_untrusted_code=True,
+    )
 
-    spec = service.prepare_pipeline(ref=str(app_dir), inputs=inputs, uncertainty=False, allow_untrusted_code=True)
+    spec = pipeline(extra={"uncertainty": False})
     assert spec["kind"] == "pipeline"
     assert spec["kwargs"]["action"] == "pipeline"
     assert spec["kwargs"]["extra"]["uncertainty"] is False
-    assert "config_overrides" not in spec["kwargs"]["extra"]
+    assert "pipeline_TinyLocalApp__iterations_300" not in spec["output"]
 
-    tuned = service.prepare_pipeline(
-        ref=str(app_dir), inputs=inputs, allow_untrusted_code=True, config_overrides=["iterations=300"]
-    )
+    tuned = pipeline(extra={"config_overrides": ["iterations=300"]})
     # Overrides nested under extra still label the trial's output dir (the leaderboard reads that path).
     assert tuned["kwargs"]["extra"]["config_overrides"] == ["iterations=300"]
     assert "pipeline_TinyLocalApp__iterations_300" in tuned["output"]
@@ -915,7 +930,7 @@ def test_app_tools_launch_tracked_app_jobs(tmp_path: Path, monkeypatch: pytest.M
         assert captured["devices"] == ["cpu"]  # cpu without gpu forces a CPU reservation
         assert captured["extra_manifest"]["app_ref"] == str(app_dir)  # type: ignore[index]
         # The child runs chdir'd into the session workspace, which is auto-created for an app job.
-        assert captured["kwargs"]["cwd"] == str(server.WORKSPACE_LAYOUT.workspace_dir())  # type: ignore[index]
+        assert captured["cwd"] == server.WORKSPACE_LAYOUT.workspace_dir()
         assert payload["kind"] == "infer"
         assert payload["output"] == captured["kwargs"]["output"]  # type: ignore[index]
         assert payload["set_parameters"] == ["iterations=300"]
@@ -1111,7 +1126,7 @@ def test_package_from_session_finds_a_quoted_model_yaml(tmp_path: Path) -> None:
 def test_package_from_session_makes_a_companion_mask_an_input_and_renames_its_references(tmp_path: Path) -> None:
     """A mask a Clip reads (is_input: false) is a file the app must be given: it was advertised as
     an output, and when it was a network input the rename to Volume_i left ``Clip.mask: MASK``."""
-    from konfai_mcp.server_support import load_yaml, yaml_dump_content
+    from konfai_mcp.config_io import load_yaml, yaml_dump_content
 
     layout, workspace, checkpoints = _packaging_session(tmp_path)
     config = {
@@ -1167,7 +1182,7 @@ def test_a_repackaged_bundle_serves_the_newly_declared_checkpoint(tmp_path: Path
 @pytest.mark.parametrize("chain", ["before_reduction_transforms", "after_reduction_transforms", "final_transforms"])
 @pytest.mark.parametrize("ordered", [False, True])
 def test_packaging_renames_output_companion_references(tmp_path: Path, chain: str, ordered: bool) -> None:
-    from konfai_mcp.server_support import load_yaml, yaml_dump_content
+    from konfai_mcp.config_io import load_yaml, yaml_dump_content
 
     layout, workspace, checkpoints = _packaging_session(tmp_path)
     stage = {"Mask": {"path": "MASK", "value_outside": -1024}}
@@ -1343,13 +1358,16 @@ class _FakeHub:
 
     @staticmethod
     def _commit(revision: str | None) -> str:
+        if revision and re.fullmatch(r"[0-9a-f]{40}", revision):
+            return revision
         return hashlib.sha1((revision or "main").encode()).hexdigest()
 
     def _store(self, repo_id: str, revision: str | None, paths: list[str]) -> Path:
         repo = self.cache / f"models--{repo_id.replace('/', '--')}"
         commit = self._commit(revision)
-        (repo / "refs").mkdir(parents=True, exist_ok=True)
-        (repo / "refs" / (revision or "main")).write_text(commit, encoding="utf-8")
+        if commit != revision:
+            (repo / "refs").mkdir(parents=True, exist_ok=True)
+            (repo / "refs" / (revision or "main")).write_text(commit, encoding="utf-8")
         snapshot = repo / "snapshots" / commit
         for path in paths:
             (snapshot / path).parent.mkdir(parents=True, exist_ok=True)
@@ -1456,7 +1474,8 @@ def test_studios_catalogue_reads_each_hf_repository_once_and_no_checkpoint(
     }
     assert not list(hub.cache.rglob("*.safetensors"))
     reads = sorted(call[:2] for call in hub.calls if call[0] != "refs")  # the release tag is looked up aside
-    assert reads == sorted([("info", repo) for repo in _HF_CATALOGUE] + [("snapshot", repo) for repo in _HF_CATALOGUE])
+    # two downloads a repository: its files, then the app.json that make its apps whole
+    assert reads == sorted((kind, repo) for repo in _HF_CATALOGUE for kind in ("info", "snapshot", "snapshot"))
 
     hub.calls.clear()
     assert _summaries(service.list_apps(include_summary=True)) == _summaries(listing)
@@ -1571,11 +1590,38 @@ def test_a_registration_app_is_scored_through_its_transform(tmp_path: Path) -> N
     service = _service(tmp_path)
 
     with pytest.raises(ValueError, match="run_registration_evaluate"):
-        service.prepare_evaluate(
-            ref=str(app_dir), inputs=seg, gt=seg, evaluation_file="Evaluation_with_seg.yml", allow_untrusted_code=True
+        service.prepare_action(
+            "evaluate",
+            ref=str(app_dir),
+            inputs=seg,
+            gt=seg,
+            extra={"evaluation_file": "Evaluation_with_seg.yml"},
+            allow_untrusted_code=True,
         )
     actions = service.describe_app(str(app_dir))["next_actions"]
     assert "run_registration_evaluate" in actions and "run_app_evaluate" not in actions
+
+
+@pytest.mark.parametrize("dimensions", [[2], [2, 3]])
+def test_a_registration_app_of_2d_images_only_runs_as_any_app(tmp_path: Path, dimensions: list[int]) -> None:
+    """impact-reg-konfai registers volumes of one channel. An app whose app.json declares two dimensions only
+    (keypoints matched on photographs) keeps the plain konfai-apps path, and its own evaluation with it."""
+    app_dir = _registration_app(tmp_path)
+    manifest = json.loads((app_dir / "app.json").read_text(encoding="utf-8"))
+    (app_dir / "app.json").write_text(json.dumps({**manifest, "dimensions": dimensions}), encoding="utf-8")
+    fixed, moving = (_touch(tmp_path / "data" / f"{name}.png") for name in ("fixed", "moving"))
+    service = _service(tmp_path)
+    plain = dimensions == [2]
+
+    spec = service.prepare_infer(ref=str(app_dir), inputs=[[fixed], [moving]], allow_untrusted_code=True)
+    assert spec["target"] == f"konfai_mcp.runner:{'run_app_api' if plain else 'run_registration_api'}"
+    assert ("run_registration_evaluate" not in service.describe_app(str(app_dir))["next_actions"]) is plain
+    evaluate = {"ref": str(app_dir), "inputs": [[fixed]], "gt": [[fixed]], "extra": {}, "allow_untrusted_code": True}
+    if plain:
+        assert service.prepare_action("evaluate", **evaluate)["target"] == "konfai_mcp.runner:run_app_action_api"
+    else:
+        with pytest.raises(ValueError, match="run_registration_evaluate"):
+            service.prepare_action("evaluate", **evaluate)
 
 
 def test_prepare_registration_evaluate_pairs_what_it_scores(tmp_path: Path) -> None:

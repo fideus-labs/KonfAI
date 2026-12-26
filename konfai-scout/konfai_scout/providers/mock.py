@@ -6,13 +6,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from typing import Any, ClassVar
 
 from ..views import DEFAULT_MODE
 from .base import ImageContent, ToolCall, ToolResult, ToolSpec, Turn, Usage
-
-Policy = Callable[[str, list[dict[str, Any]], list[ToolSpec]], Turn]
 
 
 class ScriptedProvider:

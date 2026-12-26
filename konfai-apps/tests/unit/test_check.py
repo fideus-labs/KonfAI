@@ -107,7 +107,7 @@ def test_a_training_is_staged_from_any_format_konfai_reads(tmp_path: Path) -> No
     config = tmp_path / "Config.yml"
     config.write_text(
         "Trainer:\n  Dataset:\n    dataset_filenames: ['./Dataset:mha']\n    groups_src:\n"
-        "      IMAGE: {groups_dest: {IMAGE: {is_input: true}}}\n      LABEL: {groups_dest: {LABEL: {is_input: false}}}\n"
+        "      IMAGE: {groups_dest: {IMAGE: {}}}\n      LABEL: {groups_dest: {LABEL: {is_input: false}}}\n"
     )
     stage_training(
         config, tmp_path / "given/case/CT.ome.zarr", tmp_path / "given/case/SEG.ome.zarr", tmp_path / "train"

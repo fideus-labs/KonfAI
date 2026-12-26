@@ -85,7 +85,7 @@ def test_a_format_for_every_output_of_an_app_that_writes_none_is_refused() -> No
 
 @pytest.mark.parametrize(
     ("spec", "message"),
-    [("omezar", "Did you mean 'omezarr'"), ("Sge=mha", "Did you mean 'Seg'"), ("Moved=mha", "DisplacementField, Seg")],
+    [("omezar", "Did you mean 'omezarr'"), ("memory", "not a format KonfAI writes"), ("Sge=mha", "Did you mean 'Seg'"), ("Moved=mha", "DisplacementField, Seg")],
 )
 def test_a_format_or_an_output_the_app_cannot_write_is_refused(spec: str, message: str) -> None:
     with pytest.raises(AppRepositoryError) as raised:
@@ -96,9 +96,8 @@ def test_a_format_or_an_output_the_app_cannot_write_is_refused(spec: str, messag
 def test_they_resolve_as_any_other_set_does() -> None:
     config = _config()
     apply_overrides(config, run_overrides(config, ["omezarr"], seed=5), lambda config: None)
-    assert config["Predictor"]["outputs_dataset"]["DisplacementField"]["OutputDataset"]["dataset_filename"] == (
-        "Transform:omezarr"
-    )
+    output = config["Predictor"]["outputs_dataset"]["DisplacementField"]["OutputDataset"]
+    assert output["dataset_filename"] == "Transform:omezarr" and output["exact_format"] is True
     assert config["Predictor"]["manual_seed"] == 5
 
 
@@ -116,3 +115,47 @@ def test_they_come_after_the_run_s_own_set(tmp_path: Path, monkeypatch: pytest.M
         "Predictor.outputs_dataset.Seg.OutputDataset.dataset_filename=./Dataset:a:mha",
     ]
     assert cli._with_run_options(str(root), None, "Prediction.yml", None, None, None) is None
+
+
+def test_a_config_named_by_its_path_in_the_app_takes_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--prediction-file configs/Alternate.yml is the file a run reads: its outputs take --output-format."""
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    root = tmp_path / "repo" / "Engine"
+    (root / "configs").mkdir(parents=True)
+    manifest = {"display_name": "E", "description": "d", "short_description": "d", "tta": 0, "mc_dropout": 0}
+    (root / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "configs" / "Alternate.yml").write_text(_CONFIG, encoding="utf-8")
+    overrides = cli._with_run_options(str(root), None, "configs/Alternate.yml", None, ["Seg=mha"], None)
+    assert overrides == ["Predictor.outputs_dataset.Seg.OutputDataset.dataset_filename=./Dataset:a:mha"]
+
+
+def test_they_are_read_off_the_refreshed_config_under_force_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    """--force-update refreshes the app before the run: --seed is checked against that config, not the cached one."""
+    import sys
+
+    asked: list[bool] = []
+
+    def resolve(app: str, force_update: bool) -> None:
+        asked.append(force_update)
+        raise AppRepositoryError("resolved")
+
+    monkeypatch.setattr(cli, "get_app_repository_info", resolve)
+    monkeypatch.setattr(
+        sys, "argv", ["konfai-apps", "infer", "org/repo:App", "-i", "x.mha", "--force-update", "--seed", "3"]
+    )
+    with pytest.raises(SystemExit):
+        cli.main_apps()
+    assert asked == [True]
+
+
+def test_an_ensemble_reduces_with_the_operator_a_named_parameter_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    root = tmp_path / "repo" / "Engine"
+    root.mkdir(parents=True)
+    manifest = {"display_name": "E", "description": "d", "short_description": "d", "tta": 0, "mc_dropout": 0}
+    manifest["parameters"] = {"reducer": "Predictor.combine"}
+    (root / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "Prediction.yml").write_text(_CONFIG.replace("Predictor:\n", "Predictor:\n  combine: Mean\n", 1))
+    assert cli._combine_of([str(root)], None, "Prediction.yml", ["reducer=Median"]) == "Median"

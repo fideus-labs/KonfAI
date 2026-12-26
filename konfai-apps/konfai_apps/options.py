@@ -18,6 +18,7 @@
 """The command-line options every app CLI shares; argparse only, so that ``--help`` imports nothing heavy."""
 
 import argparse
+import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -45,9 +46,19 @@ def at_least(minimum: int) -> Callable[[str], int]:
     return parse
 
 
+def installed_version(package: str, absent: str) -> str:
+    """The version of ``package`` this environment holds, ``absent`` when it holds none (a checkout run in place)."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return absent
+
+
 def add_tmp_dir(parser: argparse.ArgumentParser, help: str = "Temporary directory (optional).") -> None:
     """Add ``--tmp-dir``."""
-    parser.add_argument("--tmp-dir", "--tmp_dir", dest="tmp_dir", type=local_path, default=None, help=help)
+    parser.add_argument("--tmp-dir", dest="tmp_dir", type=local_path, default=None, help=help)
 
 
 def add_device(parser: argparse.ArgumentParser, download: bool = True, quiet: bool = True) -> None:
@@ -69,11 +80,31 @@ def add_device(parser: argparse.ArgumentParser, download: bool = True, quiet: bo
         parser.add_argument("--download", action="store_true", help="Download the full app(s) upfront.")
         parser.add_argument(
             "--force-update",
-            "--force_update",
             dest="force_update",
             action="store_true",
             help="Refresh required app files before running.",
         )
+
+
+def add_remote_arguments(parser: argparse.ArgumentParser, host: str = "Server host") -> None:
+    """The options that send a command to a konfai-apps server (``cli.remote_server`` reads them back)."""
+    parser.add_argument("--host", type=str, default=None, help=host)
+    parser.add_argument("--port", type=int, default=8000, help="Server port")
+    parser.add_argument(
+        "--token",
+        type=str,
+        default=os.environ.get("KONFAI_API_TOKEN"),
+        help="Bearer token (or use KONFAI_API_TOKEN env var)",
+    )
+    parser.add_argument("--https", action="store_true", help="Reach the server over HTTPS.")
+    parser.add_argument(
+        "--ca-cert",
+        dest="ca_cert",
+        type=str,
+        default=None,
+        help="The certificate (PEM) the server's is checked against, for a server whose certificate no system "
+        "authority signed; implies --https. With --https alone, KONFAI_API_CA_CERT is that certificate.",
+    )
 
 
 def add_run_options(parser: argparse.ArgumentParser, output_format: bool = True) -> None:
@@ -82,7 +113,6 @@ def add_run_options(parser: argparse.ArgumentParser, output_format: bool = True)
     if output_format:
         parser.add_argument(
             "--output-format",
-            "--output_format",
             dest="output_format",
             action="append",
             default=None,

@@ -35,10 +35,11 @@ import numpy as np
 import SimpleITK as sitk
 import tqdm
 from filelock import FileLock
+from konfai.utils.budget import host_limit_lifted
 from konfai.utils.dataset import as_affine
 from konfai.utils.vram import device_out_of_memory
 
-from .elastix import generate_impact_parameter_map, has_impact_block, sampled_spatial_samples
+from .elastix import _RANDOM_SAMPLERS, generate_impact_parameter_map, has_impact_block, sampled_spatial_samples
 from .elastix_install import (
     GITHUB_TAG,
     cuda_upgrade_available,
@@ -137,7 +138,7 @@ def _extent_hint(captured: list[str], maps: list[Path], image: sitk.Image) -> st
             patches = re.search(rf"^\(ImpactPatchSize{level}((?:\s+\d+)+)\)", text, re.MULTILINE)
             voxels = [float(v) for v in values.split()]
             sizes = [int(v) for v in patches.group(1).split()] if patches else [0] * len(voxels)
-            for start in range(0, len(voxels) - dim + 1, dim):  # one voxel size (and patch) per model
+            for start in range(0, len(voxels) - dim + 1, dim):  # one pixel size (and patch) per model
                 voxel, patch = voxels[start : start + dim], sizes[start : start + dim]
                 if coarsest is None or max(voxel) > max(coarsest[0]):
                     coarsest = (voxel, patch, level)
@@ -156,10 +157,6 @@ def _extent_hint(captured: list[str], maps: list[Path], image: sitk.Image) -> st
         "(a crop, a few hundred voxels) registers on its intensities (Elastix#rigid_bspline, FireANTs#syn), or on features at "
         "a finer grid, with a smaller voxel_size for each of the preset's models."
     )
-
-
-#: The elastix image samplers that draw ``NumberOfSpatialSamples`` points; Full and Grid read no count.
-_COUNTED_SAMPLERS = {"Random", "RandomCoordinate", "RandomSparseMask", "MultiInputRandomCoordinate"}
 
 
 class ElastixEngine:
@@ -195,7 +192,7 @@ class ElastixEngine:
         # The parameter-map .txt files are per-preset config staged into the run's working directory (KonfAIApp
         # chdir's into the app workspace before building the model), so resolve them against cwd, not this
         # module's directory, which is the installed package, not next to the .txt.
-        # An absolute path to a map of one's own is honoured.
+        # An absolute path to a map of one's own is honored.
         self._bundle_dir = Path.cwd()
         self._parameter_maps = [
             Path(p) if Path(p).is_absolute() and Path(p).is_file() else self._bundle_dir / Path(p).name
@@ -367,7 +364,7 @@ class ElastixEngine:
         # A sampler that draws a count of points reads it at every resolution, elastix's 5000 when the map leaves it
         # out: spatial_samples is that count, which the map then takes.
         count = per_token.get("NumberOfSpatialSamples")
-        if count is not None and "NumberOfSpatialSamples" not in seen and samplers & _COUNTED_SAMPLERS:
+        if count is not None and "NumberOfSpatialSamples" not in seen and samplers.intersection(_RANDOM_SAMPLERS):
             if "NumberOfSpatialSamples" not in {key for key, _ in exact}:
                 lines.append(f"(NumberOfSpatialSamples {count})")
                 seen.add("NumberOfSpatialSamples")
@@ -454,7 +451,7 @@ class ElastixEngine:
 
         Optional ``fixed_mask`` / ``moving_mask`` restrict the similarity metric to a region (elastix
         ``-fMask`` / ``-mMask``); a mask covering the whole image is equivalent to passing none, and a
-        fixed mask with no voxel in it leaves nothing to register, so the field is zero.
+        fixed mask with no pixel in it leaves nothing to register, so the field is zero.
         """
         if fixed_mask is not None and not sitk.GetArrayViewFromImage(fixed_mask).any():
             # Nothing to register: in a tiled run, a patch the tissue does not reach.
@@ -468,12 +465,12 @@ class ElastixEngine:
             )
         if self._feature_models:
             self._check_models()
-            # IMPACT's features are computed along each image's voxel axes: both images go in with their voxel axes
+            # IMPACT's features are computed along each image's pixel axes: both images go in with their pixel axes
             # in LPS order, the transform comes back physical. A residual oblique rotation is sampled physically by
             # elastix-IMPACT, which is built on ITKIMPACT.
             fixed, moving, fixed_mask, moving_mask = world_aligned_pair(fixed, moving, fixed_mask, moving_mask)
         else:
-            # Grey values alone, compared through mutual information: a few hot voxels no longer squeeze the tissue
+            # Gray values alone, compared through mutual information: a few hot pixels no longer squeeze the tissue
             # into one bin. IMPACT's models read the intensities they were trained on, so an IMPACT run keeps them.
             fixed, moving = winsorized(fixed), winsorized(moving)
         shift = None
@@ -495,9 +492,9 @@ class ElastixEngine:
             for mask, name in ((fixed_mask, "FixedMask.mha"), (moving_mask, "MovingMask.mha")):
                 masks.append(work / name if is_partial_mask(mask) else None)
                 if masks[-1] is not None:
-                    # Binarised: a cast would truncate a soft mask and wrap labels.
+                    # Binarized: a cast would truncate a soft mask and wrap labels.
                     sitk.WriteImage(sitk.Cast(mask != 0, sitk.sitkUInt8), str(masks[-1]))
-            # voxel_sampling counts the voxels the sampler draws from: the fixed mask's, when there is one.
+            # voxel_sampling counts the pixels the sampler draws from: the fixed mask's, when there is one.
             voxels = math.prod(fixed.GetSize())
             if masks[0] is not None:
                 voxels = int(np.count_nonzero(sitk.GetArrayViewFromImage(fixed_mask)))
@@ -545,7 +542,7 @@ class ElastixEngine:
         masks binary), every image of the run kept in files of ``work`` (``-out-of-core``) and paged by the system: the
         pair, its pyramid levels and the interpolators' coefficients stay out of the memory, and the samples of an
         iteration bring in the pages they read. Returns the transform, physical, fixed to moving. ``voxels`` counts
-        the voxels the sampler draws from; the images go in as they are (their voxel axes in LPS order for an IMPACT
+        the pixels the sampler draws from; the images go in as they are (their pixel axes in LPS order for an IMPACT
         map, which the caller checks)."""
         self._check_models()
         shutil.rmtree(work, ignore_errors=True)  # the transform is read back by its file name
@@ -586,15 +583,17 @@ class ElastixEngine:
         # environment, which every copy of ITK in the process reads: the published elastix links ITK statically
         # into the IMPACT plugin too, and its -threads crashes that plugin.
         env["ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS"] = str(sitk.ProcessObject.GetGlobalDefaultNumberOfThreads())
-        proc = subprocess.Popen(  # nosec B603
-            args,
-            cwd=str(work),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            env=env,
-        )
+        # elastix cannot shrink its work: it takes what the machine has free, not the budget the rank is held to.
+        with host_limit_lifted(to_free=True):
+            proc = subprocess.Popen(  # nosec B603
+                args,
+                cwd=str(work),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=env,
+            )
         # Drive a tqdm bar over elastix's iteration lines so SlicerKonfAI (which parses the "N% done"
         # progress line) shows real progress. The description mirrors KonfAI's bars: resolution level + the
         # metric value.

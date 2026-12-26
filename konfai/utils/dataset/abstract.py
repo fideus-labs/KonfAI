@@ -22,18 +22,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from konfai.utils import uri
 
-try:
-    import SimpleITK as sitk
-except ImportError:
-    sitk = None  # type: ignore[assignment]
-from typing import TYPE_CHECKING
-
 if TYPE_CHECKING:
+    import SimpleITK as sitk
+
     from konfai.utils.dataset.attribute import Attribute
     from konfai.utils.dataset.stream import DataStream
 
@@ -114,13 +111,11 @@ class AbstractFile(ABC):
         del file_format, attributes
         return False
 
-    @abstractmethod
     def __enter__(self):
-        pass
+        return self
 
-    @abstractmethod
     def __exit__(self, exc_type, value, traceback):
-        pass
+        return None
 
     @abstractmethod
     def file_to_data(self, group: str, name: str) -> tuple[np.ndarray, Attribute]:

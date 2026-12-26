@@ -127,7 +127,18 @@ FAKE_FIDOPT = """#!/usr/bin/env python3
 import json, sys
 from pathlib import Path
 args = sys.argv[1:]
-if args[:2] == ["table", "NOPE"]:
+AMOS = {"name": "AMOS_CTCT", "task": "registration", "anatomy": "abdomen", "cases": 2}
+LIVER = {"name": "WAWTACE", "task": "segmentation", "anatomy": "liver", "cases": 1}
+DEEDS = {"name": "me/Apps:Deeds#fast", "task": "registration", "summary": "discrete", "device": "cpu"}
+CATALOG = {  # what fidopt catalog prints, by its arguments
+    "": {"datasets": [AMOS, LIVER], "methods": [DEEDS]},
+    "--task registration": {"datasets": [AMOS], "methods": [DEEDS]},
+    "--task segmentation": {"datasets": [LIVER], "methods": []},
+    "AMOS_CTCT": {"dataset": {**AMOS, "cases": ["a", "b"]}, "methods": [DEEDS["name"]]},
+}
+if args[:1] == ["catalog"]:
+    print(json.dumps({**CATALOG[" ".join(args[1:])], "corpus": {"path": "/corpus", "datasets_present": ["AMOS_CTCT"]}}))
+elif args[:2] == ["table", "NOPE"]:
     sys.exit("usage: fidopt table [DATASET ...]\\nfidopt table: error: no dataset 'NOPE': fidopt datasets lists them")
 elif args[:1] == ["table"]:
     print(json.dumps({args[1]: [{"method": "identity", "machine": "none", "dice": 0.5}]}))
@@ -139,44 +150,14 @@ else:
     print("deeds, 3D: error in mm as written 0.07\\nOK")
 """
 
-FAKE_CORPUS = """
-import json
-from pathlib import Path
-REPOSITORY = Path(__file__).resolve().parent / "repo"
-def datasets():
-    return ["AMOS_CTCT", "WAWTACE"]
-def descriptor(name):
-    return {"AMOS_CTCT": {"title": "Abdomen", "modalities": ["ct"], "anatomy": "abdomen", "cases": ["a", "b"],
-                          "development": ["c"], "spdx": "CC-BY-4.0", "use": "open"},
-            "WAWTACE": {"title": "Liver", "task": "segmentation", "modalities": ["ct"], "anatomy": "liver", "cases": ["x"],
-                        "spdx": "CC-BY-4.0"}}[name]
-def task(info):
-    return info.get("task", "registration")
-"""
-
 
 @pytest.fixture
 def fake_fidopt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    package = tmp_path / "fakepkg" / "fidopt"
-    package.mkdir(parents=True)
-    (package / "__init__.py").write_text("")
-    (package / "corpus.py").write_text(FAKE_CORPUS)
-    (package / "repo" / "methods" / "deeds").mkdir(parents=True)
-    (package / "repo" / "methods" / "deeds" / "method.json").write_text(
-        json.dumps(
-            {"title": "deeds", "summary": "discrete", "licence": "BSD-3-Clause", "version": "1", "variants": {"v2": {}}}
-        )
-    )
     executable = tmp_path / "bin" / "fidopt"
     executable.parent.mkdir()
     executable.write_text(FAKE_FIDOPT)
     executable.chmod(executable.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("KONFAI_MCP_FIDOPT", str(executable))
-    monkeypatch.setenv("KONFAI_MCP_FIDOPT_PYTHON", sys.executable)
-    corpus = tmp_path / "corpus"  # what fidopt_catalog lists as built
-    (corpus / "AMOS_CTCT").mkdir(parents=True)
-    monkeypatch.setenv("FIDOPT_DATA", str(corpus))
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fakepkg"))
     return executable
 
 
@@ -189,24 +170,26 @@ def test_fidopt_is_read_through_its_own_code_and_run_only_when_allowed(
     datasets = _call(server, "fidopt_catalog")
     assert isinstance(datasets, dict) and [d["name"] for d in datasets["datasets"]] == ["AMOS_CTCT", "WAWTACE"]
     assert datasets["datasets"][0]["cases"] == 2 and datasets["datasets"][1]["task"] == "segmentation"
-    assert datasets["method_names"] == {"registration": ["deeds"]}  # two tasks in play: names are enough
+    assert datasets["method_names"] == {"registration": ["me/Apps:Deeds#fast"]}  # two tasks in play: names are enough
+    assert datasets["corpus"] == {"path": "/corpus", "datasets_present": ["AMOS_CTCT"]}
     only = _call(server, "fidopt_catalog", task="segmentation")
     assert isinstance(only, dict) and [d["name"] for d in only["datasets"]] == ["WAWTACE"] and only["methods"] == []
     methods = _call(server, "fidopt_catalog", task="registration")["methods"]
-    assert methods[0]["name"] == "deeds" and methods[0]["variants"] == ["v2"] and methods[0]["summary"] == "discrete"
+    assert methods == [{"name": "me/Apps:Deeds#fast", "task": "registration", "summary": "discrete", "device": "cpu"}]
     described = _call(server, "fidopt_catalog", dataset="AMOS_CTCT")
     assert (
         isinstance(described, dict)
         and described["dataset"]["anatomy"] == "abdomen"
         and described["dataset"]["task"] == "registration"
         and described["dataset"]["cases"] == ["a", "b"]
+        and described["methods"] == ["me/Apps:Deeds#fast"]
     )
     # a catalogue too long to read is counted, not listed, and a descriptor's long lists are cut
     monkeypatch.setattr(server, "_FIDOPT_LISTED", 1)
     overview = _call(server, "fidopt_catalog")
     assert isinstance(overview, dict) and "datasets" not in overview and overview["matching"] == 2
     assert overview["tasks"] == {
-        "registration": {"datasets": 1, "anatomies": {"abdomen": 1}, "methods": ["deeds"]},
+        "registration": {"datasets": 1, "anatomies": {"abdomen": 1}, "methods": ["me/Apps:Deeds#fast"]},
         "segmentation": {"datasets": 1, "anatomies": {"liver": 1}, "methods": []},
     }
     assert "datasets" in _call(server, "fidopt_catalog", anatomy="LIVER")
@@ -221,6 +204,11 @@ def test_fidopt_is_read_through_its_own_code_and_run_only_when_allowed(
         _call(server, "fidopt_catalog", dataset="../x")
     with pytest.raises(ToolError, match="not a method"):
         _call(server, "fidopt_run", operation="check", method="identity")
+    with pytest.raises(ToolError, match="check.*run"):  # FidOpt has no tune: the operations there are, by name
+        _call(server, "fidopt_run", operation="tune", method="deeds", dataset="AMOS_CTCT")
+    for cases in (None, ["a", "b"]):  # check --on DATASET CASE
+        with pytest.raises(ToolError, match="takes one of its cases"):
+            _call(server, "fidopt_run", operation="check", method="deeds", dataset="AMOS_CTCT", cases=cases)
     payload = _call(
         server, "fidopt_run", operation="check", method="deeds", dataset="AMOS_CTCT", cases=["a"], scout="mock"
     )
@@ -238,11 +226,15 @@ def test_fidopt_is_read_through_its_own_code_and_run_only_when_allowed(
     for bad in (["--out=/tmp/x"], ["/etc/passwd"], ["../../x"], ["--machine", ".."]):
         with pytest.raises(ValueError, match="no paths"):
             server.FIDOPT.prepare_run("check", "deeds", "", None, None, False, bad)
-    spec = server.FIDOPT.prepare_run("check", "deeds", "", None, None, False, ["--try", "a=b,c=1", "--family=f"])
-    assert spec["kwargs"]["args"] == ["check", "deeds", "--try", "a=b,c=1", "--family=f"]
+    # a method is named as the catalogue names it; a name is never read as an option of the command
+    spec = server.FIDOPT.prepare_run("check", "me/Apps:Deeds#fast", "", None, None, False, ["--set", "a=1.5"])
+    assert spec["kwargs"]["args"] == ["check", "me/Apps:Deeds#fast", "--set", "a=1.5"]
+    for name in ("--gpu", "-x", "#fast", ":Deeds"):
+        with pytest.raises(ValueError, match="method: letters"):
+            server.FIDOPT.prepare_run("check", name, "", None, None, False, None)
 
 
-def test_the_adapter_says_when_fidopt_is_not_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_adapter_says_when_fidopt_is_not_there_or_too_old(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from konfai_mcp.server_scout import FidoptAdapter
     from konfai_mcp.workspace import WorkspaceLayout
 
@@ -251,7 +243,13 @@ def test_the_adapter_says_when_fidopt_is_not_there(tmp_path: Path, monkeypatch: 
     adapter = FidoptAdapter(WorkspaceLayout(tmp_path))
     assert adapter.allowed == ("check",)
     with pytest.raises(ValueError, match="KONFAI_MCP_FIDOPT"):
-        adapter.list_datasets()
+        adapter.catalog()
+    old = tmp_path / "fidopt"  # a FidOpt from before the command: argparse's own refusal
+    old.write_text("#!/bin/sh\necho \"fidopt: error: argument command: invalid choice: 'catalog'\" >&2\nexit 2\n")
+    old.chmod(old.stat().st_mode | stat.S_IEXEC)
+    adapter.executable = str(old)
+    with pytest.raises(ValueError, match="has no catalog command: fidopt_catalog needs FidOpt 0.1.1 or later"):
+        adapter.catalog()
 
 
 @pytest.mark.usefixtures("workspace_root")

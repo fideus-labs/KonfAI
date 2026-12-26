@@ -26,13 +26,16 @@ import numpy as np
 import pytest
 from konfai.data.reduction import Mean, Reduction
 from konfai.predictor import Predictor
+from konfai.utils.errors import DatasetManagerError
 from konfai.utils.utils import concretize_patch_size, get_patch_slices_from_shape
 from konfai.utils.vram import (
     VramAutoPatchMixin,
     balanced_patch,
     measured_batch,
     next_patch_candidate,
+    replan_after_oom,
     usable_vram,
+    whole_image_out_of_memory,
 )
 
 
@@ -289,3 +292,60 @@ def test_resident_weights_take_what_a_measured_batch_leaves_of_the_usable_vram(m
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1000, 4000))
     assert resident_room(torch.device("cuda", 0)) == usable_vram(1000) * (1 - BATCH_SHARE)
     assert resident_room(torch.device("cpu")) == 0.0
+
+
+def test_a_re_plan_the_dataset_refuses_ends_the_run_on_the_memory_error(capsys):
+    """Groups that do not cut together refuse the smaller patch: the run ends on the memory error, the refusal
+    its cause, and no restart is announced."""
+    import torch
+
+    out_of_memory = torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    def refuse() -> None:
+        raise DatasetManagerError("Destination groups 'Input' and 'Prompt' disagree on the patch grid.")
+
+    with pytest.raises(torch.cuda.OutOfMemoryError) as raised:
+        replan_after_oom(refuse, out_of_memory, 1)
+    assert raised.value is out_of_memory
+    assert isinstance(raised.value.__cause__, DatasetManagerError)
+    assert "rank 1 cannot re-plan the free patch axes:" in capsys.readouterr().out
+
+    replan_after_oom(lambda: None, out_of_memory, 1)  # a cut the dataset takes raises nothing
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("asked", "machine", "said"),
+    [
+        (
+            "Tried to allocate 4.43 GiB.",
+            64,
+            "it needs at least 9.8 GiB on the card for this image, where 9.2 GiB were free."
+            " Run it on the processor with --cpu 1, or crop the image to the region of interest.",
+        ),
+        (
+            "Tried to allocate 4.43 GiB.",
+            16,
+            "it needs at least 9.8 GiB on the card for this image, where 9.2 GiB were free."
+            " Crop the image to the region of interest.",
+        ),
+        (
+            "out of device memory",
+            16,
+            "this image does not fit on the card, where 9.2 GiB were free. Crop the image to the region of interest.",
+        ),
+    ],
+)
+def test_a_whole_image_the_card_cannot_hold_says_what_it_needs_and_what_to_do(monkeypatch, asked, machine, said):
+    """SynthSeg on a 10 GB card: 5.33 GiB held, 3.92 free. The processor is offered only where its memory holds the
+    run, and no figure is given when the error names no size."""
+    import torch
+    from konfai.utils import vram
+    from konfai.utils.budget import MemoryBudget
+
+    gib = 2**30
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: int(5.33 * gib))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (int(3.92 * gib), 10 * gib))
+    monkeypatch.setattr(vram, "resolve_memory_budget", lambda declared: MemoryBudget(machine * gib, "", True))
+    error = whole_image_out_of_memory(torch.cuda.OutOfMemoryError(f"CUDA out of memory. {asked}"), 0)
+    assert str(error) == f"this network reads the whole image at once, and {said}"

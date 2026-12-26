@@ -19,7 +19,6 @@
 """The IMPACT feature criteria over TorchScript extractors."""
 
 import contextlib
-import importlib.metadata
 import json
 import math
 import os
@@ -64,37 +63,6 @@ def no_texpr_fuser() -> Iterator[None]:
         yield
     finally:
         torch._C._jit_set_texpr_fuser_enabled(previous)
-
-
-def _release_tag() -> str | None:
-    """``v<konfai version>`` for a released konfai, the tag its models are published under; ``None``
-    for a development build, which follows ``main``."""
-    try:
-        version = importlib.metadata.version("konfai")
-    except importlib.metadata.PackageNotFoundError:
-        return None
-    return None if ".dev" in version or "+" in version else f"v{version}"
-
-
-def _download_model(criterion: str, repo_id: str, filename: str) -> tuple[str, str]:
-    """``filename`` of the Hugging Face ``repo_id`` at the tag of this konfai release when the
-    repository carries it, else at ``main``, and the file at the commit resolved, ``<repo>@<commit>:<filename>``,
-    which a portable program names it by. The commit is printed, so a run says which weights it scored with."""
-    download = _hf_hub_download(criterion)
-    errors = _require_optional("huggingface_hub", criterion=criterion, extra="all").errors
-    tag = _release_tag()
-    path = None
-    if tag is not None:
-        try:
-            path = download(repo_id=repo_id, filename=filename, repo_type="model", revision=tag)  # nosec B615
-        except (errors.RevisionNotFoundError, errors.LocalEntryNotFoundError):
-            tag = None  # not published under this release (or not downloaded, offline): main
-    if path is None:
-        path = download(repo_id=repo_id, filename=filename, repo_type="model", revision=None)  # nosec B615
-    # <cache>/models--<owner>--<name>/snapshots/<commit>/<filename>
-    commit = Path(path).parts[-len(Path(filename).parts) - 1]
-    print(f"[KonfAI] {criterion}: {repo_id}/{filename} at {tag or 'main'}, commit {commit}.", flush=True)
-    return path, f"{repo_id}@{commit}:{filename}"
 
 
 def _load_frozen(model_path: str, device: torch.device) -> torch.nn.Module:
@@ -173,7 +141,10 @@ MODELS_REPO = "VBoussot/impact-torchscript-models"
 
 #: The models and their registry are read at this revision of ``MODELS_REPO``, so a re-export on the Hub cannot change
 #: a result silently. A ref names another revision with ``repo@revision:path``.
-MODELS_REVISION = "e8613ea6c29388a3297af1a201830b3d244699bd"
+MODELS_REVISION = "d67725f812b622d345ed83b835fb508f063dee67"
+
+#: The repository of the weights ``SAM_Perceptual`` scores with, and the revision they are read at.
+_TUNED_SAM_REPO = "VBoussot/ImpactSynth@4da7b7b2a80a4cbafbad55f15b1e30fc949e1f72"
 
 
 def _is_local_ref(ref: str) -> bool:
@@ -181,16 +152,17 @@ def _is_local_ref(ref: str) -> bool:
     return ":" not in ref or bool(re.match(r"^[A-Za-z]:[\\/]", ref))
 
 
-def split_model_ref(ref: str) -> tuple[str, str, str]:
-    """``repo[@revision]:path`` -> ``(repo, revision, path)``, the revision defaulting to ``MODELS_REVISION``."""
+def split_model_ref(ref: str) -> tuple[str, str | None, str]:
+    """``repo[@revision]:path`` -> ``(repo, revision, path)``, the revision defaulting to ``MODELS_REVISION`` for
+    ``MODELS_REPO`` and to the repository's own default (``None``) for another."""
     repo, filename = ref.split(":", 1)
     repo, _, revision = repo.partition("@")
-    return repo, revision or MODELS_REVISION, filename
+    return repo, revision or (MODELS_REVISION if repo == MODELS_REPO else None), filename
 
 
 def fetch_model(ref: str) -> Path:
-    """The file of a model ref: a local path, which must exist, or a Hugging Face ``repo[@revision]:path`` fetched at
-    its pinned revision."""
+    """The file of a model ref: a local path, which must exist, or a Hugging Face ``repo[@revision]:path``
+    (``split_model_ref``)."""
     if _is_local_ref(ref):
         local = Path(ref).expanduser().resolve()
         if not local.is_file():
@@ -198,12 +170,23 @@ def fetch_model(ref: str) -> Path:
         return local
     repo, revision, filename = split_model_ref(ref)
     download = _hf_hub_download("IMPACT")
-    return Path(download(repo_id=repo, filename=filename, revision=revision, repo_type="model"))  # nosec B615
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    try:
+        return Path(download(repo_id=repo, filename=filename, revision=revision, repo_type="model"))  # nosec B615
+    except LocalEntryNotFoundError:  # offline, or the Hub did not answer: it says so itself
+        raise
+    except EntryNotFoundError as error:
+        raise MeasureError(
+            f"'{repo}' has no '{filename}' at revision {revision or 'main'}.",
+            f"Name a revision that holds it, such as the latest: {repo}@main:{filename}",
+        ) from error
 
 
 def models_registry() -> dict:
     """``models.json``: per model, its ``dimension``, input ``numberofchannels``, per-layer receptive field ``fov``
-    (null for a model that sees whole images only) and, when its input must divide by some size, that ``multiple``.
+    (null for a model that sees whole images only), when its input must divide by some size, that ``multiple``, and
+    when its input has a smallest side, that ``minimum``.
     ``KONFAI_IMPACT_MODELS_REGISTRY`` names a local registry instead, for local models or offline."""
     local = os.environ.get("KONFAI_IMPACT_MODELS_REGISTRY", "")
     path = Path(local) if local else fetch_model(f"{MODELS_REPO}:models.json")
@@ -216,10 +199,10 @@ def model_key(ref: str) -> str:
 
 
 #: The IMPACT distances, as itk-impact defines them, on feature maps ``[B, C, *spatial]`` (channel axis 1), averaged
-#: over the voxels a mask ``[B, 1, *spatial]`` weighs (all without one). Each is 0 at a perfect match but Dice, which is
+#: over the pixels a mask ``[B, 1, *spatial]`` weighs (all without one). Each is 0 at a perfect match but Dice, which is
 #: 0 there only on binary maps: identical soft maps of 0.5 score 0.5, and raw features can take it below 0.
 #: L1 and L2 average the channels, as itk-impact's metric does (``updateValue``); its dense ``forwardValue`` sums them,
-#: C times larger, to balance ConvexAdam's diffusion regulariser.
+#: C times larger, to balance ConvexAdam's diffusion regularizer.
 DISTANCES = ("L1", "L2", "Dice", "Cosine", "L1Cosine", "NCC", "LNCC")
 _EPS = 1e-6
 #: itk-impact's L1Cosine: the cosine damped by exp(-lambda |f - m|) per channel.
@@ -229,20 +212,20 @@ _LNCC_VARIANCE_FLOOR = 1e-5
 
 
 def _masked_mean(values: torch.Tensor, mask: torch.Tensor | None) -> torch.Tensor:
-    """The mean of ``values`` [B, K, *spatial] over its K maps and the voxels ``mask`` [B, 1, *spatial] weighs."""
+    """The mean of ``values`` [B, K, *spatial] over its K maps and the pixels ``mask`` [B, 1, *spatial] weighs."""
     if mask is None:
         return values.mean()
     return (values * mask).sum() / (mask.sum() * values.shape[1]).clamp_min(1.0)
 
 
 def _lncc_piece(moved: torch.Tensor, fixed: torch.Tensor, mask: torch.Tensor | None, kernel: int) -> torch.Tensor:
-    """1 - the squared local correlation of each channel over a window of ``kernel`` voxels a side, averaged."""
+    """1 - the squared local correlation of each channel over a window of ``kernel`` pixels a side, averaged."""
     pool = F.avg_pool3d if moved.dim() == 5 else F.avg_pool2d
     axes = moved.dim() - 2
 
     def mean(t: torch.Tensor) -> torch.Tensor:
         # The window's mean one axis at a time: the same value (a window cut by the border is cut along each axis),
-        # for 3 x kernel readings a voxel in place of kernel ** 3.
+        # for 3 x kernel readings a pixel in place of kernel ** 3.
         for axis in range(axes):
             size, padding = [1] * axes, [0] * axes
             size[axis], padding[axis] = kernel, kernel // 2
@@ -253,7 +236,8 @@ def _lncc_piece(moved: torch.Tensor, fixed: torch.Tensor, mask: torch.Tensor | N
     covariance = mean(moved * fixed) - moved_mean * fixed_mean
     moved_var = (mean(moved * moved) - moved_mean * moved_mean).clamp_min(_LNCC_VARIANCE_FLOOR)
     fixed_var = (mean(fixed * fixed) - fixed_mean * fixed_mean).clamp_min(_LNCC_VARIANCE_FLOOR)
-    return 1.0 - _masked_mean(covariance * covariance / (moved_var * fixed_var), mask)
+    # Bounded as a squared correlation is: where single precision loses a variance to its floor, the ratio is not one.
+    return 1.0 - _masked_mean((covariance * covariance / (moved_var * fixed_var)).clamp_max(1.0), mask)
 
 
 def _lncc(moved: torch.Tensor, fixed: torch.Tensor, mask: torch.Tensor | None, kernel: int, chunk: int) -> torch.Tensor:
@@ -276,14 +260,14 @@ def _lncc(moved: torch.Tensor, fixed: torch.Tensor, mask: torch.Tensor | None, k
 
 def ncc_sums(moved: torch.Tensor, fixed: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
     """What an NCC over the pieces of a level adds up, each channel's weighed sums ``[w, w m, w f, w m^2, w f^2,
-    w m f]`` (``[6, C]``) over a piece's voxels, in double: ``ncc_of_sums`` reads ``distance('NCC')`` off them."""
+    w m f]`` (``[6, C]``) over a piece's pixels, in double: ``ncc_of_sums`` reads ``distance('NCC')`` off them."""
     axes = [0, *range(2, moved.dim())]
     m, f, w = moved.double(), fixed.double(), weight.double()
     return torch.stack([(w * torch.ones_like(m)).sum(axes), *((w * t).sum(axes) for t in (m, f, m * m, f * f, m * f))])
 
 
 def ncc_of_sums(sums: torch.Tensor) -> torch.Tensor:
-    """``distance('NCC')`` of the voxels whose ``ncc_sums`` are ``sums``: 1 - each channel's correlation, averaged."""
+    """``distance('NCC')`` of the pixels whose ``ncc_sums`` are ``sums``: 1 - each channel's correlation, averaged."""
     count, moved, fixed, moved_moved, fixed_fixed, moved_fixed = sums
     count = count.clamp_min(1.0)
     covariance = moved_fixed - moved * fixed / count
@@ -306,7 +290,7 @@ def distance(
     kernel: int = 5,
     chunk: int = 0,
 ) -> torch.Tensor:
-    """One layer's IMPACT distance between two feature maps, ``mask`` weighing their voxels (its channel axis 1)."""
+    """One layer's IMPACT distance between two feature maps, ``mask`` weighing their pixels (its channel axis 1)."""
     # Unmasked, L1 and L2 keep no map of the differences for the backward. torch.dist sums in the maps' type, which
     # half precision overflows: half maps take the mean.
     if name == "L1":
@@ -324,13 +308,13 @@ def distance(
             return 1.0 - _masked_mean(cosine, mask)
         return 1.0 - _masked_mean(cosine * torch.exp(-_L1COSINE_LAMBDA * (moved - fixed).abs()), mask)
     if name == "Dice":
-        # Soft, on the raw activations: a voxel with no activation on either side counts as a match.
+        # Soft, on the raw activations: a pixel with no activation on either side counts as a match.
         intersection, union = (moved * fixed).sum(1, keepdim=True), (moved + fixed).sum(1, keepdim=True)
         empty = union == 0
         overlap = torch.where(empty, torch.ones_like(union), 2 * intersection / torch.where(empty, 1.0, union))
         return 1.0 - _masked_mean(overlap, mask)
     if name == "NCC":
-        # Each channel's correlation over every weighed voxel, averaged over the channels.
+        # Each channel's correlation over every weighed pixel, averaged over the channels.
         axes = [0, *range(2, moved.dim())]
         weight = torch.ones_like(moved[:, :1]) if mask is None else mask
         count = weight.sum(axes, keepdim=True).clamp_min(1.0)
@@ -344,7 +328,7 @@ def distance(
 
 
 class Distance(torch.nn.Module):
-    """An IMPACT distance as a loss module: a mask weighs the voxels of both maps, nearest-resampled to them."""
+    """An IMPACT distance as a loss module: a mask weighs the pixels of both maps, nearest-resampled to them."""
 
     def __init__(self, name: str, kernel: int = 5) -> None:
         super().__init__()
@@ -359,8 +343,8 @@ class Distance(torch.nn.Module):
 
 
 def _feature_mask(mask: torch.Tensor, feature: torch.Tensor) -> torch.Tensor:
-    """The voxels of one sample's feature map a mask keeps (its non-zero voxels): the mask nearest-resampled to the map's
-    spatial size, flattened to one boolean per voxel."""
+    """The pixels of one sample's feature map a mask keeps (its non-zero pixels): the mask nearest-resampled to the map's
+    spatial size, flattened to one boolean per pixel."""
     return F.interpolate(mask.float(), mode="nearest", size=tuple(feature.shape[2:])).reshape(-1) != 0
 
 
@@ -402,7 +386,7 @@ def _patch_feature_loss(
             continue
         if project is not None:
             output_feature, target_feature = project(output_feature, target_feature)
-        if isinstance(loss_function, Distance):  # the mask weighs the voxels of each layer
+        if isinstance(loss_function, Distance):  # the mask weighs the pixels of each layer
             layer_loss = weight * loss_function(output_feature.float(), target_feature.float(), mask_patch)
             if not layer_loss.isnan():
                 loss = loss + layer_loss
@@ -411,7 +395,7 @@ def _patch_feature_loss(
             selection = _feature_mask(mask_patch, output_feature)
             if not torch.any(selection):
                 continue
-            # Voxels are selected, not elements: the features stay [1, C, voxels], so a distance that reduces
+            # Pixels are selected, not elements: the features stay [1, C, pixels], so a distance that reduces
             # over the channel axis (cosine, Dice, per-channel NCC) still finds it.
             output_feature = output_feature.flatten(2)[..., selection]
             target_feature = target_feature.flatten(2)[..., selection]
@@ -435,7 +419,7 @@ def _masked_feature_loss(
     """Weighted per-layer feature distance between two preprocessed inputs, tiled and masked.
 
     ``output`` / ``target`` are ``[tensor, nb_layer, stats]`` triples as fed to an IMPACT TorchScript
-    extractor. A patch without a mask voxel is skipped; a layer whose resampled mask vanishes, or whose
+    extractor. A patch without a mask pixel is skipped; a layer whose resampled mask vanishes, or whose
     loss is NaN, contributes nothing. Returns the summed loss and the number of scored patches: the
     caller divides. With ``checkpoint``, each patch keeps only its inputs until the backward, which
     recomputes its activations: a registration that differentiates through the network holds one
@@ -471,7 +455,7 @@ def _feature_loss_mean(slices: Iterable[tuple[torch.Tensor, int]]) -> tuple[torc
 
 def grid_size(extent: list[float] | None, voxel_size: list[float], shape: tuple[int, ...]) -> tuple[int, ...]:
     """The tensor shape ``[S, P, L]`` of the grid at ``voxel_size`` (mm, ITK order x y z) over ``extent`` (mm along L,
-    P, S), rounded as itk-impact's ImageToTensorFilter rounds it; the voxels' own shape stands in for a missing
+    P, S), rounded as itk-impact's ImageToTensorFilter rounds it; the pixels' own shape stands in for a missing
     extent."""
     extent = extent if extent is not None else [float(size) for size in reversed(shape)]
     return tuple(
@@ -483,9 +467,9 @@ def resampled(
     tensor: torch.Tensor, size: tuple[int, ...], mode: str = "bilinear", padding: str = "zeros"
 ) -> torch.Tensor:
     """``tensor`` ``[B, C, *spatial]`` on a grid of ``size`` over the same extent, as itk-impact resamples an image for a
-    model (ImageToTensorFilter): new voxel i of an axis at old continuous index i * old / new, the first voxels aligned,
+    model (ImageToTensorFilter): new pixel i of an axis at old continuous index i * old / new, the first pixels aligned,
     linearly interpolated and not smoothed; differentiable. The same mapping brings a model's features back onto the
-    image (``padding`` "border" there, past the last feature voxel)."""
+    image (``padding`` "border" there, past the last feature pixel)."""
     if tuple(tensor.shape[2:]) == tuple(size):
         return tensor
     old_sizes = tensor.shape[2:]
@@ -515,7 +499,7 @@ PCA_SLICES = 32
 
 
 def _pca_transform(feature: torch.Tensor, basis: torch.Tensor) -> torch.Tensor:
-    """Project a feature map ``[B, C, spatial...]`` onto a PCA basis ``[C, K]`` -> ``[B, K, spatial...]``, centring the
+    """Project a feature map ``[B, C, spatial...]`` onto a PCA basis ``[C, K]`` -> ``[B, K, spatial...]``, centering the
     input by its own per-channel mean first (itk-impact ``pca_transform``)."""
     shape = feature.shape
     flat = feature.reshape(shape[0], shape[1], -1)
@@ -530,7 +514,7 @@ def pca_project(
     """Both feature maps reduced to their top ``components`` principal components, fitted on the TARGET for every batch
     sample (a batch mixes unrelated cases): a channel-covariance eigendecomposition, as itk-impact's per-image
     ``pca_fit``. A 3-D model's basis is fitted on the whole map; a 2-D model's on ``PCA_SLICES`` slices spread along
-    the first spatial axis of the target, and each image is centred by its own mean over as many slices of its own."""
+    the first spatial axis of the target, and each image is centered by its own mean over as many slices of its own."""
     channels = target_feature.shape[1]
     k = min(components, channels)
     if dimension == 3 or target_feature.dim() < 5:  # sampled points: every point, as itk-impact
@@ -640,7 +624,7 @@ class _HalfNetwork(torch.nn.Module):
     def __init__(self, network: torch.nn.Module) -> None:
         super().__init__()
         self.network = network
-        if hasattr(network, "norm_count"):  # its normalisations, read in float16 as the network runs them
+        if hasattr(network, "norm_count"):  # its normalizations, read in float16 as the network runs them
             norm_input = cast(Callable[..., torch.Tensor], network.norm_input)
             self.norm_count = network.norm_count
             self.norm_input = lambda tensor, *rest: norm_input(tensor.half(), *rest).float()
@@ -654,8 +638,8 @@ class _HalfNetwork(torch.nn.Module):
 
 
 class _PlaneLift(torch.nn.Module):
-    """A 3-D network handed a plane ``[B, C, H, W]``: the plane lifted to a volume one voxel thick, as a run on the
-    whole pair lifts a 2-D pair, each output layer brought back to a plane; its normalisations (``norm_count``,
+    """A 3-D network handed a plane ``[B, C, H, W]``: the plane lifted to a volume one pixel thick, as a run on the
+    whole pair lifts a 2-D pair, each output layer brought back to a plane; its normalizations (``norm_count``,
     ``norm_input``) likewise, the network having them."""
 
     def __init__(self, network: torch.nn.Module) -> None:
@@ -703,12 +687,12 @@ def _denormalized(tensor: torch.Tensor, attributes: list[Attribute]) -> torch.Te
 
 #: The smallest tile, per axis, a feature pass is cut into when the whole image does not fit the card.
 MIN_TILE = 16
-#: Input voxels one batch of a sampled pass feeds the network (patches x patch volume); halved when it does not fit.
+#: Input pixels one batch of a sampled pass feeds the network (patches x patch volume); halved when it does not fit.
 PATCH_BUDGET = 1 << 22
 
 
 def normalized_features(features: torch.Tensor, mode: str) -> torch.Tensor:
-    """Each voxel's feature vector scaled as itk-impact's NormalizeFeatureChannels: 'l2' to unit length,
+    """Each pixel's feature vector scaled as itk-impact's NormalizeFeatureChannels: 'l2' to unit length,
     'standardized' to zero mean and unit (unbiased) deviation over its channels, anything else as it is. A one-channel
     feature has no deviation to standardize by, and is refused."""
     if mode == "l2":
@@ -741,12 +725,12 @@ def draw_centres(
     generator: torch.Generator,
     device: torch.device,
 ) -> tuple[torch.Tensor | None, float]:
-    """The points one sampled evaluation reads, as [N, 3] voxel indices drawn anew with ``generator``: ``fraction`` of
-    the voxels a ``patch`` cube around the point keeps inside the image (elastix's SampleCheck; a patch of 1 is every
-    voxel), and of those the mask keeps, as many as that fraction holds on average: a piece of an image evaluated by
+    """The points one sampled evaluation reads, as [N, 3] pixel indices drawn anew with ``generator``: ``fraction`` of
+    the pixels a ``patch`` cube around the point keeps inside the image (elastix's SampleCheck; a patch of 1 is every
+    pixel), and of those the mask keeps, as many as that fraction holds on average: a piece of an image evaluated by
     pieces draws its share of the whole draw, none when it falls elsewhere. None when the mask keeps none. With the
     points, how many the draw holds on average: a sum over the points divided by it is the piece's mean over its
-    voxels on average, an empty draw's 0 included, however the image is cut into pieces."""
+    pixels on average, an empty draw's 0 included, however the image is cut into pieces."""
 
     def count(available: int) -> int:  # rounded up with the probability of the fraction left: exact on average
         expected = fraction * available
@@ -787,7 +771,7 @@ def _patches(image: torch.Tensor, centres: torch.Tensor, patch: int) -> torch.Te
 
 
 def _spacing(shape: tuple[int, ...], extent: list[float] | None) -> tuple[torch.Tensor, torch.Tensor]:
-    """The voxels' count and side in mm along (L, P, S), a missing ``extent`` counting one mm a voxel."""
+    """The pixels' count and side in mm along (L, P, S), a missing ``extent`` counting one mm a pixel."""
     size = torch.tensor(list(reversed(shape)), dtype=torch.float64)
     return size, torch.tensor(extent, dtype=torch.float64) / size if extent is not None else torch.ones(
         len(shape)
@@ -807,8 +791,8 @@ def _plane_grids(
 
     elastix's metric draws each point's plane from three angles uniform in [0, 2 pi), the first two columns of Rz Ry
     Rx (itk-impact's PatchPlane), so that the network sees the anatomy in every orientation. The square is laid out in
-    mm, one step ``steps`` along each of the plane's two axes, or the finest voxel side without them: ``extent`` is
-    the image's size in mm along (L, P, S), the voxels' shape standing in when None."""
+    mm, one step ``steps`` along each of the plane's two axes, or the finest pixel side without them: ``extent`` is
+    the image's size in mm along (L, P, S), the pixels' shape standing in when None."""
     size, spacing = _spacing(shape, extent)
     a, b, c = (
         torch.rand(3, len(centres), generator=torch.Generator().manual_seed(seed), dtype=torch.float64) * 2 * math.pi
@@ -840,9 +824,9 @@ def _cube_grids(
     resolution."""
     size, spacing = _spacing(shape, extent)
     ticks = torch.arange(patch, dtype=torch.float64) - (patch - 1) / 2
-    step = torch.tensor(voxel_size, dtype=torch.float64) / spacing  # voxels of the image per model voxel, ITK order
+    step = torch.tensor(voxel_size, dtype=torch.float64) / spacing  # pixels of the image per model pixel, ITK order
     along = torch.meshgrid(*(ticks * step[axis] for axis in reversed(range(len(shape)))), indexing="ij")
-    offsets = torch.stack(along[::-1], dim=-1)  # [patch, ..., dims] in voxels, ITK order
+    offsets = torch.stack(along[::-1], dim=-1)  # [patch, ..., dims] in pixels, ITK order
     index = centres.detach().cpu().flip(1).double()[(slice(None), *[None] * len(shape))] + offsets[None]
     return (2 * index / (size - 1) - 1).float().to(centres.device)
 
@@ -869,8 +853,8 @@ def _centre_features(
     fixed_rest: list[torch.Tensor],
     grids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, ...]:
-    """Each kept layer's feature vector at the centre of the patch around each point, [n, C], moved layers then fixed
-    ones: the network runs on the patches, and a layer the network downsamples keeps its middle voxel, as itk-impact's
+    """Each kept layer's feature vector at the center of the patch around each point, [n, C], moved layers then fixed
+    ones: the network runs on the patches, and a layer the network downsamples keeps its middle pixel, as itk-impact's
     GetCentersIndexLayers does. With ``grids``, each patch is sampled on its point's grid: a square on a random plane
     for a 2D network (``_plane_grids``), a cube at the model's voxel_size for a 3D one (``_cube_grids``)."""
     features = []
@@ -895,9 +879,9 @@ def block_region(
     stride: int = 1,
     least: int = 1,
 ) -> tuple[list[int], list[int], tuple[slice, ...]]:
-    """The voxels ``[low, high)`` a block ``[start, stop)`` of an image of ``shape`` is read over, ``halo`` before it
-    and at least as many after it, widened inside the image to ``least`` voxels along an axis where it has them, and
-    the slices of its own voxels in them. A block that starts on a multiple of ``stride`` ends as far from the image's
+    """The pixels ``[low, high)`` a block ``[start, stop)`` of an image of ``shape`` is read over, ``halo`` before it
+    and at least as many after it, widened inside the image to ``least`` pixels along an axis where it has them, and
+    the slices of its own pixels in them. A block that starts on a multiple of ``stride`` ends as far from the image's
     end as a whole number of it: a network that anchors a layer's cells at the end of what it is handed (one that
     flips an axis, as TotalSegmentator's reorientation does) then meets the whole image's cells, as one that anchors
     them at the start does."""
@@ -915,8 +899,8 @@ def block_region(
 def _blocks(
     image: torch.Tensor, block: int, halo: int, stride: int = 1
 ) -> Iterator[tuple[torch.Tensor, tuple[slice, ...]]]:
-    """``image``'s blocks of ``block`` voxels a side, each read with ``halo`` around it (``block_region``), and the
-    slices of its own voxels in it: the partition ``ImpactFeatureModel.norms`` sums over."""
+    """``image``'s blocks of ``block`` pixels a side, each read with ``halo`` around it (``block_region``), and the
+    slices of its own pixels in it: the partition ``ImpactFeatureModel.norms`` sums over."""
     shape = list(image.shape[2:])
     for target in _sweep_targets(shape, [block] * len(shape)):
         start, stop = [axis.start for axis in target], [axis.stop for axis in target]
@@ -925,9 +909,9 @@ def _blocks(
 
 
 def own_cells(own: Sequence[slice], strides: Sequence[int]) -> tuple[slice, ...]:
-    """The cells of a layer ``[B, C, *cells]`` of ``strides`` voxels along each axis (``ImpactFeatureModel.layer_strides``)
-    a network computed on a block that cover the block's own voxels ``own``: a cell counted in the block that holds its
-    first voxel, so that blocks starting on a multiple of the stride count every cell of the image once."""
+    """The cells of a layer ``[B, C, *cells]`` of ``strides`` pixels along each axis (``ImpactFeatureModel.layer_strides``)
+    a network computed on a block that cover the block's own pixels ``own``: a cell counted in the block that holds its
+    first pixel, so that blocks starting on a multiple of the stride count every cell of the image once."""
     return (
         slice(None),
         slice(None),
@@ -936,14 +920,19 @@ def own_cells(own: Sequence[slice], strides: Sequence[int]) -> tuple[slice, ...]
 
 
 def _feature_grid(
-    shape: tuple[int, ...], patch: int, overlap: float, multiple: int, pad_value: float | None = None
+    shape: tuple[int, ...],
+    patch: int,
+    overlap: float,
+    multiple: int,
+    pad_value: float | None = None,
+    minimum: int = 0,
 ) -> ModelPatch:
     """The grid one extraction runs on, cut as the predictor cuts a network's input: ``patch`` 0, or an axis no longer
     than it, is one tile spanning that axis (a cube wider than the axis would pad it up to the tile); the tiles share
     ``overlap`` of their width under a raised-cosine window that sums to one; a free axis rounds up to ``multiple``
     (an encoder-decoder's skip connections), cropped back off at blend time, padded with ``pad_value`` (a tile's own
-    minimum when None)."""
-    size = [int(patch) if 0 < patch < extent else 0 for extent in shape]
+    minimum when None); an axis shorter than the network's smallest input ``minimum`` is one tile padded up to it."""
+    size = [int(patch) if 0 < patch < extent else (minimum if extent < minimum else 0) for extent in shape]
     share: float | int = float(overlap) if patch > 0 else 0
     grid = ModelPatch(size, share, pad_value=pad_value)
     if multiple > 1:
@@ -998,7 +987,7 @@ def _layer_accumulator(
 
 
 def _cells_read(start: int, stop: int, size: int, extent: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """The two cells of a layer of ``size`` along an image axis of ``extent`` that each voxel of ``[start, stop)``
+    """The two cells of a layer of ``size`` along an image axis of ``extent`` that each pixel of ``[start, stop)``
     reads (``onto_image_grid``), and the weight of the second."""
     at = torch.arange(start, stop, dtype=torch.float64) * (size / extent)
     low = at.floor().long()
@@ -1006,7 +995,7 @@ def _cells_read(start: int, stop: int, size: int, extent: int) -> tuple[torch.Te
 
 
 def layer_window(box: Sequence[tuple[int, int]], grid: Sequence[int], shape: Sequence[int]) -> list[tuple[int, int]]:
-    """The cells of a layer of ``grid`` that ``onto_image_grid`` reads for the voxels ``box`` (``(start, stop)`` along
+    """The cells of a layer of ``grid`` that ``onto_image_grid`` reads for the pixels ``box`` (``(start, stop)`` along
     each axis) of an image of ``shape``."""
     window = []
     for (start, stop), size, extent in zip(box, grid, shape, strict=True):
@@ -1025,9 +1014,9 @@ def onto_image_grid(
     grid: Sequence[int] | None = None,
 ) -> torch.Tensor:
     """A layer ``[B, C, *grid]`` brought linearly onto the image grid ``shape`` it was extracted from, placed as
-    itk-impact places a feature map (``AllocateFeatureImage``): its first voxel on the image's, its spacing the image's
-    extent over its own size, a point past its last voxel reading that voxel (ITK's linear interpolator). With
-    ``box`` (``(start, stop)`` along each axis), the voxels of that box alone, ``layer`` then the cells of a layer of
+    itk-impact places a feature map (``AllocateFeatureImage``): its first pixel on the image's, its spacing the image's
+    extent over its own size, a point past its last pixel reading that pixel (ITK's linear interpolator). With
+    ``box`` (``(start, stop)`` along each axis), the pixels of that box alone, ``layer`` then the cells of a layer of
     ``grid`` that ``layer_window`` gives for it."""
     # ponytail: one axis at a time holds two gathered copies of the map, a slab loop if a layer ever outgrows that.
     grid = grid or layer.shape[2:]
@@ -1066,16 +1055,18 @@ class ImpactFeatureModel:
         self.shape = shape
         self.dim = dim
         self.denormalize = denormalize
-        # The registry's per-layer receptive field (None: whole images only) and input multiple (0: any size).
+        # The registry's per-layer receptive field (None: whole images only), input multiple (0: any size) and smallest
+        # input side (0: any).
         self.fov: list[int] | None = None
         self.multiple = 0
+        self.minimum = 0
         # The direction of the images it is fed, handed to the network, which reorients them as it was trained (None:
         # as given); the grid it sees them on, in mm (ITK order; a 2-D network's two plane axes; None: as given);
         # and float16 on a GPU.
         self.direction: torch.Tensor | None = None
         self.voxel_size: list[float] | None = None
         self.half = False
-        # Handed planes (a 2-D pair): a 3-D network lifts them to volumes one voxel thick (``_PlaneLift``), as a run on
+        # Handed planes (a 2-D pair): a 3-D network lifts them to volumes one pixel thick (``_PlaneLift``), as a run on
         # the whole pair lifts a 2-D pair, and a 2-D one reads them as they are; otherwise it sweeps a volume's slices.
         self.planes = False
         # Each tile under a checkpoint (see _masked_feature_loss): for a caller that differentiates through
@@ -1085,7 +1076,7 @@ class ImpactFeatureModel:
         self.batch = 0
         self.model: torch.nn.Module | None = None
         self._mapped: torch.device | None = None  # where _on mapped the file; None for a network handed in
-        # Each weighted layer's and normalisation's stride along every axis, measured once (``_measure_strides``).
+        # Each weighted layer's and normalization's stride along every axis, measured once (``_measure_strides``).
         self._layer_strides: list[tuple[int, ...]] | None = None
         self._norm_strides: list[tuple[int, ...]] | None = None
 
@@ -1096,12 +1087,13 @@ class ImpactFeatureModel:
         in_channels: int,
         weights: list[float],
         shape: list[int],
-        repo_id: str = "VBoussot/impact-torchscript-models",
+        repo_id: str = MODELS_REPO,
         denormalize: bool = False,
     ) -> "ImpactFeatureModel":
-        """The model ``filename`` of the HuggingFace ``repo_id``, probed once on the CPU. ``shape`` is the
-        tile, its length the dimension; an entry ``<= 0`` scores the whole tensor instead."""
-        model_path, _ = _download_model("IMPACT", repo_id, filename)
+        """The model ``filename`` of the Hugging Face ``repo_id`` (``repo[@revision]``), or the one ``filename`` names
+        when it is a whole ref (``fetch_model``), probed once on the CPU. ``shape`` is the tile, its length the
+        dimension; an entry ``<= 0`` scores the whole tensor instead."""
+        model_path = str(fetch_model(filename if ":" in filename else f"{repo_id}:{filename}"))
         tile = shape if all(s > 0 for s in shape) else None
         _check_feature_model(model_path, in_channels, tile or [224] * len(shape), weights)
         return cls(model_path, in_channels, weights, tile, len(shape), denormalize)
@@ -1116,16 +1108,17 @@ class ImpactFeatureModel:
         entry = {} if local else models_registry().get(model_key(ref), {})
         model = cls(path, int(entry.get("numberofchannels", 1)), weights, None, int(entry.get("dimension", 3)))
         model.fov, model.multiple = entry.get("fov"), int(entry.get("multiple", 0))
+        model.minimum = int(entry.get("minimum", 0))
         return model
 
     def check(self, gradient: bool = False) -> None:
-        """Probe the model once on the CPU, 64 voxels a side: one output per weight, and with ``gradient`` a gradient
-        through every weighted layer, for a loss differentiated through the network."""
-        _check_feature_model(self.model_path, self.in_channels, [64] * self.dim, self.weights, gradient)
+        """Probe the model once on the CPU, ``_probe_side`` a side: one output per weight, and with ``gradient`` a
+        gradient through every weighted layer, for a loss differentiated through the network."""
+        _check_feature_model(self.model_path, self.in_channels, [self._probe_side()] * self.dim, self.weights, gradient)
 
     @property
     def receptive_field(self) -> int:
-        """The receptive field, in voxels, of the deepest weighted layer: the patch a point needs around it."""
+        """The receptive field, in pixels, of the deepest weighted layer: the patch a point needs around it."""
         if self.fov is None:
             raise MeasureError(f"The registry gives '{self.model_path}' no receptive field: it sees whole images only.")
         deepest = max(index for index, weight in enumerate(self.weights) if weight)
@@ -1140,20 +1133,20 @@ class ImpactFeatureModel:
         return field
 
     def _probe_side(self) -> int:
-        """64 voxels, rounded up to the input multiple."""
+        """64 pixels, at least the input minimum, rounded up to the input multiple."""
         multiple = max(1, self.multiple)
-        return -(-64 // multiple) * multiple
+        return -(-max(64, self.minimum) // multiple) * multiple
 
     def _probe(self, device: torch.device | str, side: int) -> list:
-        """The network's inputs for a probe of ``side`` voxels a side, of what it is handed."""
+        """The network's inputs for a probe of ``side`` pixels a side, of what it is handed."""
         dims = 2 if self.planes else 3
-        probe = torch.rand((1, self.in_channels, *[side] * dims), device=device)  # a spread to normalise
+        probe = torch.rand((1, self.in_channels, *[side] * dims), device=device)  # a spread to normalize
         return self.inputs(probe, _statistics(probe)[0])
 
     @torch.no_grad()
     def _probed_layers(self, device: torch.device | str, side: int) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
-        """The weighted layers and the normalisations' inputs (each fed the probe's own statistics of the ones before
-        it) of a probe of ``side`` voxels a side."""
+        """The weighted layers and the normalizations' inputs (each fed the probe's own statistics of the ones before
+        it) of a probe of ``side`` pixels a side."""
         inputs = self._probe(device, side)
         network = self.network(inputs[0].device)
         norm_count = cast(Callable[[int], int] | None, getattr(network, "norm_count", None))
@@ -1171,8 +1164,8 @@ class ImpactFeatureModel:
         return [outputs[index] for index in self.kept], norms
 
     def _measure_strides(self, device: torch.device | str) -> None:
-        """Each weighted layer's and each normalisation's stride along every axis, from its cells on two probes,
-        ``_probe_side`` and twice it a side: the voxels added over the cells added, whatever cells a layer's padding
+        """Each weighted layer's and each normalization's stride along every axis, from its cells on two probes,
+        ``_probe_side`` and twice it a side: the pixels added over the cells added, whatever cells a layer's padding
         or rounding adds or drops at its ends. Measured once."""
         side = self._probe_side()
         small, large = self._probed_layers(device, side), self._probed_layers(device, 2 * side)
@@ -1194,25 +1187,25 @@ class ImpactFeatureModel:
         self._layer_strides, self._norm_strides = strides(small[0], large[0]), strides(small[1], large[1])
 
     def layer_strides(self, device: torch.device | str) -> list[tuple[int, ...]]:
-        """Each weighted layer's stride along every axis, in the image's voxels (``_measure_strides``)."""
+        """Each weighted layer's stride along every axis, in the image's pixels (``_measure_strides``)."""
         if self._layer_strides is None:
             self._measure_strides(device)
         return cast(list[tuple[int, ...]], self._layer_strides)
 
     def norm_strides(self, device: torch.device | str) -> list[tuple[int, ...]]:
-        """Each normalisation's stride along every axis, in the image's voxels (``_measure_strides``)."""
+        """Each normalization's stride along every axis, in the image's pixels (``_measure_strides``)."""
         if self._norm_strides is None:
             self._measure_strides(device)
         return cast(list[tuple[int, ...]], self._norm_strides)
 
     def norm_stride(self, device: torch.device | str) -> int:
-        """The stride every normalisation ``norms`` gathers meets the image's voxels on (1 for a network with none):
+        """The stride every normalization ``norms`` gathers meets the image's pixels on (1 for a network with none):
         blocks whose origins and halos are whole multiples of it meet their cells where the whole image does."""
         return math.lcm(1, *(stride for strides in self.norm_strides(device) for stride in strides))
 
     def block_stride(self, device: torch.device | str) -> int:
         """The stride a block of the image must start on to own whole cells of every weighted layer and of every
-        normalisation (``norm_stride``), as the whole image's: the least common multiple of their strides."""
+        normalization (``norm_stride``), as the whole image's: the least common multiple of their strides."""
         layers = (stride for strides in self.layer_strides(device) for stride in strides)
         return math.lcm(self.norm_stride(device), *layers)
 
@@ -1256,7 +1249,7 @@ class ImpactFeatureModel:
         """The ``[tensor, nb_layer, stats(, direction)(, norms)]`` inputs the extractor takes, for ONE sample: the flat
         ``[ImageMin, ImageMax, ImageMean, ImageStd]`` itk-impact passes, which a model reads only when
         ``stats.numel() == 4`` and otherwise replaces with statistics of the tensor it is handed; and ``norms``, the
-        statistics of its normalisations over the whole image (``norms``), for a tensor that is a region of it."""
+        statistics of its normalizations over the whole image (``norms``), for a tensor that is a region of it."""
         if tensor.shape[1] != self.in_channels:
             tensor = tensor.repeat(1, self.in_channels, *([1] * (tensor.dim() - 2)))
         if self.denormalize:
@@ -1274,11 +1267,11 @@ class ImpactFeatureModel:
     def norms(
         self, boxes: Callable[[], Iterable[tuple[torch.Tensor, tuple[slice, ...]]]], statistics: Attribute
     ) -> list[torch.Tensor]:
-        """The statistics over the whole image of the normalisations the network applies by its input's own (TS's
-        instance normalisation, MIND's bound on its variance), up to its deepest weighted layer: what makes a region
+        """The statistics over the whole image of the normalizations the network applies by its input's own (TS's
+        instance normalization, MIND's bound on its variance), up to its deepest weighted layer: what makes a region
         of the image read as it does in the whole image, handed to ``inputs`` and ``volume``. One pass over the image
-        a normalisation: ``boxes()`` yields each block of it read with the receptive field around it and the slices
-        of the block's own voxels in it, the blocks covering the image once. Empty for a network without them."""
+        a normalization: ``boxes()`` yields each block of it read with the receptive field around it and the slices
+        of the block's own pixels in it, the blocks covering the image once. Empty for a network without them."""
         gathered: list[torch.Tensor] = []
         first = next(iter(boxes()), None)
         if first is None:
@@ -1292,8 +1285,10 @@ class ImpactFeatureModel:
             total: torch.Tensor | None = None
             count = 0
             for box, own in boxes():
-                # Padded as ``volume`` pads a tile, up to the input multiple after the block's own voxels.
-                grid = _feature_grid(tuple(box.shape[2:]), 0, 0.0, self.multiple, float(statistics["ImageMin"]))
+                # Padded as ``volume`` pads a tile, up to the input multiple after the block's own pixels.
+                grid = _feature_grid(
+                    tuple(box.shape[2:]), 0, 0.0, self.multiple, float(statistics["ImageMin"]), self.minimum
+                )
                 (box,) = next(iter(grid.disassemble(box)))
                 tensor, _, stats, *direction = self.inputs(box, statistics)
                 layer = norm_input(tensor, stats, direction[0] if direction else torch.tensor([]), gathered)
@@ -1322,20 +1317,22 @@ class ImpactFeatureModel:
         statistics: Attribute | None = None,
         norms: Sequence[torch.Tensor] | None = None,
     ) -> list[torch.Tensor]:
-        """Each weighted layer's features over ``image`` ``[1, C, *spatial]``, normalised (``normalized_features``) on the
+        """Each weighted layer's features over ``image`` ``[1, C, *spatial]``, normalized (``normalized_features``) on the
         layer's own grid (``onto_image_grid`` brings it onto the image's), in one pass: tiles of ``patch`` a side (0:
         the whole image) sharing ``overlap`` of their width, blended by a cosine window. ``statistics``: the
-        ``ImageMin``/``ImageMax``/``ImageMean``/``ImageStd`` the network normalises its input by, when ``image`` is a
-        block of a larger image (``image``'s own otherwise); ``norms``, its normalisations' (``norms``, gathered over
-        the image when not given), so every tile is normalised as the whole image. Each layer is blended on its own
-        grid, a segmentation network's deeper ones coarser, and normalised there, as itk-impact's ImageToFeaturesMap
+        ``ImageMin``/``ImageMax``/``ImageMean``/``ImageStd`` the network normalizes its input by, when ``image`` is a
+        block of a larger image (``image``'s own otherwise); ``norms``, its normalizations' (``norms``, gathered over
+        the image when not given), so every tile is normalized as the whole image. Each layer is blended on its own
+        grid, a segmentation network's deeper ones coarser, and normalized there, as itk-impact's ImageToFeaturesMap
         does."""
         network = self.network(image.device)
         statistics = statistics if statistics is not None else _statistics(image)[0]
         # Padded with the image's minimum: a block of a larger image as the whole image is.
-        grid = _feature_grid(tuple(image.shape[2:]), patch, overlap, self.multiple, float(statistics["ImageMin"]))
+        grid = _feature_grid(
+            tuple(image.shape[2:]), patch, overlap, self.multiple, float(statistics["ImageMin"]), self.minimum
+        )
         if norms is None and 0 < patch < max(image.shape[2:]) and self.fov is not None:
-            # Blocks and halos (half the receptive field) on the normalisations' stride and the input multiple, so
+            # Blocks and halos (half the receptive field) on the normalizations' stride and the input multiple, so
             # that each meets their cells, and is padded at the image's end, as the whole image is.
             stride = math.lcm(self.norm_stride(image.device), max(self.multiple, 1))
             block = -(-patch // stride) * stride
@@ -1344,10 +1341,9 @@ class ImpactFeatureModel:
         elif (
             norms is None
             and not 0 < patch < max(image.shape[2:])
-            and self.multiple > 1
-            and any(extent % self.multiple for extent in image.shape[2:])
+            and any(extent < self.minimum or extent % max(self.multiple, 1) for extent in image.shape[2:])
         ):
-            # One pass, padded up to the input multiple: normalised over the image's own cells, as its blocks are.
+            # One pass, padded: normalized over the image's own cells, as its blocks are.
             whole = tuple(slice(0, extent) for extent in image.shape[2:])
             norms = self.norms(lambda: [(image, whole)], statistics)
         accumulators: list[Accumulator] = []
@@ -1375,7 +1371,7 @@ class ImpactFeatureModel:
     ) -> list[tuple[torch.Tensor, torch.Tensor]]:
         """Each weighted layer's moved and fixed features at ``centres`` [N, 3], as [1, C, N] maps, elastix's Jacobian
         scheme: the network runs on the ``patch`` cube around each point, a batch of patches at a time under a
-        checkpoint, and only each layer's centre voxel is kept. A 2D network runs on the square around each point on a
+        checkpoint, and only each layer's center pixel is kept. A 2D network runs on the square around each point on a
         plane drawn at random for it (``_plane_grids``, from ``seed``); a model with a ``voxel_size`` sees its patch at
         that resolution (``_cube_grids``), laid out in mm over ``extent`` (L, P, S). A batch that does not fit the card
         is halved, and ``batch`` keeps it."""
@@ -1392,7 +1388,7 @@ class ImpactFeatureModel:
         self.batch = self.batch or max(1, PATCH_BUDGET // patch ** (moved.dim() - 2))
 
         def run() -> list[tuple[torch.Tensor, ...]]:
-            # No early stop: the centre features are the last tensors the recomputation saves, inside the TorchScript
+            # No early stop: the center features are the last tensors the recomputation saves, inside the TorchScript
             # network, which turns the checkpoint's internal stop into an empty RuntimeError.
             with torch.utils.checkpoint.set_checkpoint_early_stop(False):
                 return [
@@ -1414,7 +1410,7 @@ class ImpactFeatureModel:
 
         with no_texpr_fuser():
             pieces = halve_on_oom(run, self.narrow_batch, moved.is_cuda)
-        # [1, C, N]: the points stand for a map's voxels, which every point-wise distance reads alike.
+        # [1, C, N]: the points stand for a map's pixels, which every point-wise distance reads alike.
         return [
             tuple(  # type: ignore[misc]
                 normalized_features(torch.cat([piece[side + index] for piece in pieces]).t()[None], normalization)
@@ -1467,7 +1463,7 @@ class ImpactFeatureModel:
 class IMPACTReg(CriterionWithAttribute):
     """The IMPACT loss: each weighted layer of a feature model compared between the output and the target, the weighted
     layers summed. ``distance`` compares every layer with an itk-impact distance (``DISTANCES``), a mask weighing its
-    voxels; left unset, ``loss`` (a classpath) compares the voxels a mask keeps. Plain torch as well: without
+    pixels; left unset, ``loss`` (a classpath) compares the pixels a mask keeps. Plain torch as well: without
     attributes each image is normalized by its own statistics."""
 
     batch_mean = True
@@ -1601,12 +1597,8 @@ class SAM_Perceptual(CriterionWithAttribute):
     ) -> None:
         super().__init__()
         self.loss = torch.nn.L1Loss()
-        model_path, _ = _download_model("SAM_Perceptual", MODELS_REPO, f"SAM2.1/{model_name}")
-        name = published_checkpoint(model_name)
-        self.model_ref = f"{MODELS_REPO}:SAM2.1/{model_name}" if train else f"VBoussot/ImpactSynth:{name}"
-        tuned, checkpoint = (None, None) if train else _download_model("SAM_Perceptual", "VBoussot/ImpactSynth", name)
-        # Where the metric-tuned weights were read: ``<repo>@<commit>:<file>``.
-        self.checkpoint = checkpoint
+        model_path = str(fetch_model(f"{MODELS_REPO}:SAM2.1/{model_name}"))
+        tuned = None if train else str(fetch_model(f"{_TUNED_SAM_REPO}:{published_checkpoint(model_name)}"))
         layer_weights = [1.0] * 4 if weights is None else weights
         self.model = ImpactFeatureModel(model_path, 3, layer_weights, [512, 512], 2, tuned=tuned)
 

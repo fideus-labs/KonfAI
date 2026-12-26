@@ -23,6 +23,7 @@ import multiprocessing
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -52,7 +53,7 @@ from konfai.data.data_manager import (
 from konfai.data.data_manager import samples as samples_module
 from konfai.data.data_manager.samples import _cache_worker_count
 from konfai.data.patching import DatasetManager, DatasetPatch
-from konfai.data.transform import Gradient, Resample, Standardize, TensorCast, Transform, TransformLoader
+from konfai.data.transform import Clip, Gradient, Resample, Standardize, TensorCast, Transform, TransformLoader
 from konfai.utils.clock import restart_startup_clock
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import DatasetManagerError, TransformError
@@ -68,7 +69,7 @@ from torch.utils.data._utils.pin_memory import pin_memory as torch_pin_memory
 
 @pytest.mark.parametrize("state", [State.TRAIN, State.RESUME])
 def test_train_split_equalises_indivisible_shards(monkeypatch: pytest.MonkeyPatch, state: State) -> None:
-    # DDP(static_graph=True) needs every rank to run the same number of backward all-reduces per epoch,
+    # The ranks average their gradients at every step, so each must run the same number per epoch,
     # so shards must be equal length. They are equalised by PADDING (wrapping the shard's own head), not
     # truncating: 7 patches over 3 ranks -> [3, 3, 3]. Every original sample still trains (truncation
     # would permanently drop the tail sample, which _split runs once so no epoch shuffle recovers it).
@@ -1144,8 +1145,8 @@ def test_windowed_sampler_keeps_a_bounded_set_of_cases_resident() -> None:
 def test_windowed_sampler_epoch_length_is_equal_across_ddp_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every rank must run the same number of batches, whatever cases its shard happens to hold.
 
-    ``Data._split`` pads the shards to equal length precisely because DDP(static_graph=True) hangs
-    when the ranks disagree on the batch count. A length read from the per-rank case-to-worker
+    ``Data._split`` pads the shards to equal length precisely because the averaging of the gradients
+    hangs when the ranks disagree on the batch count. A length read from the per-rank case-to-worker
     partition undoes that: the shards carry the same NUMBER of patches but different cases, so the
     partitions (and the epoch) come out different sizes.
     """
@@ -1459,7 +1460,7 @@ def test_a_window_keeps_a_worker_reading_each_volume_once() -> None:
 
 @pytest.mark.parametrize("entries, world_size", [(8, 4), (4, 4), (3, 4), (1, 4)])
 def test_every_rank_gets_a_shard_of_the_same_length(entries: int, world_size: int, monkeypatch) -> None:
-    # DDP(static_graph=True) needs every rank to run the same number of backward all-reduces. A shard
+    # The ranks average their gradients at every step, so each must run the same number. A shard
     # fills itself from its own head, and one holding nothing has no head: fewer entries than ranks
     # left it empty, and an empty rank runs no backward at all: the hang this equalises against.
     monkeypatch.setenv("KONFAI_STATE", "TRAIN")
@@ -1522,6 +1523,7 @@ def _prepared_prediction(
     file_format: str,
     shapes: tuple[tuple[int, ...], ...] = ((8, 8), (8, 8)),
     multiple: list[int] | None = None,
+    stages: tuple[Transform, ...] = (),
     **kwargs,
 ) -> DataPrediction:
     """A prediction over cases of ``shapes`` (two 8x8 ones) stored in ``file_format``, its managers built."""
@@ -1531,9 +1533,11 @@ def _prepared_prediction(
         store.write("CT", f"CASE_{index:03d}", np.zeros((1, *shape), np.float32), attributes)
     kwargs.setdefault("patch", DatasetPatch(patch_size=[4, 4], overlap=None))
     kwargs.setdefault("augmentations", None)
+    chain = {str(rank): SimpleNamespace(get_transform=lambda *_, s=s, **__: s) for rank, s in enumerate(stages)}
+    group = GroupTransform(transforms=cast("dict[str, TransformLoader]", chain), patch_transforms=None)
     dataset = DataPrediction(
         dataset_filenames=[f"{root}:{file_format}"],
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
+        groups_src={"CT": Group(groups_dest={"CT": group})},
         subset=PredictionSubset(),
         **kwargs,
     )
@@ -1584,6 +1588,56 @@ def test_a_one_pass_reader_loads_a_tta_case_that_fits_the_budget_whole(
     samples[0]
 
     assert samples.data["CT"][0].loaded is loaded
+
+
+@pytest.mark.parametrize(("fits", "workers"), [(True, False), (True, True), (False, False)])
+def test_a_one_pass_reader_measures_a_statistic_ahead_only_for_a_case_it_does_not_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fits: bool, workers: bool
+) -> None:
+    """A percentile of a clipped input. Where the budget holds the case whole, its load measures as it serves: one
+    pass. Where it does not, the percentile is measured by regions, and the patches are read as regions too. Workers
+    would each load it: it is measured once before them, and they read its patches as regions."""
+    pytest.importorskip("SimpleITK")
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40 if fits else 1000)
+    monkeypatch.setattr(samples_module, "_said_why_a_case_is_materialized", False)
+    measured = []
+    received = DatasetManager.received_blocks
+    monkeypatch.setattr(DatasetManager, "received_blocks", lambda *args: measured.append(1) or received(*args))
+    stages = (Clip(-1, 1), Clip("min", "percentile:90"))
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "mha", "mha", stages=stages).get_data(1)
+    samples = loaders[0].dataset
+    if workers:
+        samples.read_order.share()
+    samples.load("Prediction")
+
+    patches = [samples[index]["CT"].tensor for index in range(4)]
+
+    assert bool(measured) is not fits
+    assert samples.data["CT"][0].loaded is (fits and not workers)
+    assert not any(patch.any() for patch in patches)
+    assert "cannot be read as a region" not in capsys.readouterr().out
+
+
+def test_the_cases_are_priced_before_the_threads_that_warm_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A price walks the plans of every group of its case, which a thread may be warming for another group."""
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40)
+    priced = []
+    price = samples_module.CaseMaterializer.load_bytes
+
+    def spied(self, copies):
+        priced.append(threading.current_thread())
+        return price(self, copies)
+
+    monkeypatch.setattr(samples_module.CaseMaterializer, "load_bytes", spied)
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "h5", "h5").get_data(1)
+    loaders[0].dataset.load("Prediction")
+    assert priced and set(priced) == {threading.current_thread()}
 
 
 def test_a_case_that_cannot_stream_is_explained_after_one_loaded_for_fitting_the_budget(
@@ -2164,6 +2218,8 @@ def test_split_path_spec_supports_windows_paths_without_breaking_drive_letters()
     assert split_path_spec(r"C:\Dataset") == (r"C:\Dataset", None, "mha")
     assert split_path_spec(r"C:\Dataset:mha") == (r"C:\Dataset", None, "mha")
     assert split_path_spec(r"C:\Dataset:a:mha", allowed_flags={"a", "i"}) == (r"C:\Dataset", "a", "mha")
+    assert split_path_spec(r"C:\out:omezarr@2") == (r"C:\out", None, "omezarr@2")
+    assert split_path_spec("C:/out:nii.gz") == ("C:/out", None, "nii.gz")
 
 
 def test_split_path_spec_keeps_a_uri_whole_including_its_level_suffix() -> None:
@@ -2173,6 +2229,9 @@ def test_split_path_spec_keeps_a_uri_whole_including_its_level_suffix() -> None:
     assert split_path_spec("s3://bucket") == ("s3://bucket", None, "mha")
     assert split_path_spec("s3://bucket:omezarr") == ("s3://bucket", None, "omezarr")
     assert split_path_spec("s3://bucket/cohort:omezarr@3") == ("s3://bucket/cohort", None, "omezarr@3")
+    # a level does not make a format unknown: the colon left of it stays the path's
+    assert split_path_spec("./x:y:omezarr@2") == ("./x:y", None, "omezarr@2")
+    assert split_path_spec("./x:a:omezarr@2", allowed_flags={"a", "i"}) == ("./x", "a", "omezarr@2")
     assert split_path_spec("memory://cohort:i:omezarr", allowed_flags={"a", "i"}) == (
         "memory://cohort",
         "i",

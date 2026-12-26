@@ -27,7 +27,7 @@ import pytest
 fastmcp = pytest.importorskip("fastmcp")
 TestClient = pytest.importorskip("starlette.testclient").TestClient
 
-from mcp_test_helpers import install_fake_konfai_runtime, yaml_dump  # noqa: E402
+from mcp_test_helpers import install_fake_konfai_runtime, metric_json, yaml_dump  # noqa: E402
 
 MINIMAL_TRAIN = """
 Trainer:
@@ -74,15 +74,6 @@ MINIMAL_EVALUATION = """
 Evaluator:
   train_name: MCP_TRAIN
 """.strip()
-
-
-def _metric_json(metric_name: str, value: float) -> str:
-    return json.dumps(
-        {
-            "case": {metric_name: {"CASE_000": value}},
-            "aggregates": {metric_name: {"mean": value, "min": value, "max": value, "std": 0.0, "count": 1.0}},
-        }
-    )
 
 
 def test_mcp_server_session_loop(
@@ -243,7 +234,7 @@ def test_sessions_create_switch_and_cross_session_metrics(
             workspace = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir())
             metrics = workspace / "Evaluations" / "RUN_B" / "Metric_TRAIN.json"
             metrics.parent.mkdir(parents=True, exist_ok=True)
-            metrics.write_text(_metric_json("PRED:SEG:Dice", 0.9), encoding="utf-8")
+            metrics.write_text(metric_json("PRED:SEG:Dice", {"CASE_000": 0.9}), encoding="utf-8")
 
             switched = await client.call_tool("session", {"action": "switch", "name": "default"})
             assert switched.structured_content["session"] == "default"
@@ -345,13 +336,12 @@ def test_run_train_accepts_single_gpu_int(
 
 @pytest.mark.usefixtures("workspace_root")
 def test_run_train_config_file_and_cluster(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.05")
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
 
     async def scenario() -> None:
         async with fastmcp.Client(mcp_server.mcp) as client:
@@ -388,6 +378,7 @@ def test_run_train_config_file_and_cluster(
             slurm_job = await client.call_tool("run_train", {"cluster": cluster, "overwrite": True})
             slurm_payload = slurm_job.structured_content
             assert slurm_payload["devices"] == ["slurm:gpu-queue"]
+            assert slurm_payload["command"][-2:] == ["--cluster", "gpu-queue"]
             await client.call_tool(
                 "get_job_status",
                 {"wait": True, "job_id": slurm_payload["job_id"], "timeout_s": 60.0, "poll_interval_s": 0.1},
@@ -395,6 +386,11 @@ def test_run_train_config_file_and_cluster(
             manifest = await client.read_resource(f"job://{slurm_payload['job_id']}/manifest")
             manifest_data = json.loads(manifest[0].text)
             assert manifest_data["manifest"]["cluster"] == cluster
+
+            diff = await client.call_tool(
+                "diff_run_configs", {"job_id_a": payload["job_id"], "job_id_b": slurm_payload["job_id"]}
+            )
+            assert "GAN_RUN" in diff.structured_content["diff"] and "BASE" in diff.structured_content["diff"]
 
     asyncio.run(scenario())
 
@@ -425,7 +421,6 @@ def test_http_bearer_token_protects_http_transports(
 def test_a_loopback_server_without_a_token_answers_only_loopback_hosts(
     monkeypatch: pytest.MonkeyPatch, load_mcp_server: Callable[[], ModuleType], bearer_token: str | None
 ) -> None:
-    monkeypatch.delenv("KONFAI_MCP_BEARER_TOKEN", raising=False)
     mcp_server = load_mcp_server()
     captured: dict[str, Any] = {}
     monkeypatch.setattr(mcp_server.mcp, "run", lambda transport, **kwargs: captured.update(kwargs))

@@ -45,10 +45,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from konfai_mcp.config_io import load_yaml, schema_mistakes, validate_yaml_content
+from konfai_mcp.config_io import load_yaml, schema_mistakes, validate_yaml_content, yaml_dump_content
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .server_support import WorkspaceLayout
+    from .workspace import WorkspaceLayout
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent / "apps_catalog.json"
 
@@ -75,6 +75,15 @@ def _manifest_info(ref: str, force_update: bool) -> Any:
     else:
         info.use_preset(preset)
     return info
+
+
+def _through_impact_reg(info: Any) -> bool:
+    """Whether the local app ``info`` names runs through impact-reg-konfai: a registration app, but one whose
+    ``app.json`` declares two-dimensional images only (``"dimensions": [2]``). ``register`` takes volumes of one
+    channel; an app that matches keypoints on photographs runs as any other app."""
+    if info.get_task() != "registration":
+        return False
+    return json.loads(info.app_file("app.json").read_text(encoding="utf-8")).get("dimensions") != [2]
 
 
 def _source_of(info: Any) -> str:
@@ -375,7 +384,7 @@ class AppService:
             # A remote app server keeps its code and data on the user's own machine: the MCP does not run
             # it, so route to discovery rather than to tools that would refuse the reference.
             next_actions.append("list_apps")
-        elif info.get_task() == "registration":
+        elif _through_impact_reg(info):
             # Registered through impact-reg-konfai (see _registration_preset): scored through the transform.
             next_actions.extend(["run_app", "describe_app", "run_registration_evaluate"])
         else:
@@ -600,7 +609,7 @@ class AppService:
         return run
 
     def _registration_preset(self, ref: str) -> tuple[str, str] | None:
-        """``(repo, preset)`` when ``ref`` is a registration app (``task: registration``), else None.
+        """``(repo, preset)`` when ``ref`` is a registration app of volumes (:func:`_through_impact_reg`), else None.
 
         A registration app writes its displacement field only: the moved image, the grid a pair is registered
         on, a pair too large for the device and the evaluation through the field are impact-reg-konfai's, so
@@ -608,9 +617,7 @@ class AppService:
         ``KONFAI_IMPACTREG_REPO`` takes: the folder holding a local app, else the Hugging Face repository (with
         its revision) of ``repo:app``. Reads the manifest only, as describe_app does.
         """
-        if self._is_remote(ref):
-            return None
-        if _manifest_info(ref, False).get_task() != "registration":
+        if self._is_remote(ref) or not _through_impact_reg(_manifest_info(ref, False)):
             return None
         base, chosen = _import_app_repository().split_preset(ref)
         suffix = f"#{chosen}" if chosen else ""  # impact-reg-konfai takes the app's preset as APP#PRESET
@@ -827,26 +834,32 @@ class AppService:
             "output": resolved_output,
         }
 
-    def _prepare_action(
+    def prepare_action(
         self,
-        *,
         action: str,
-        kind: str,
-        label_prefix: str,
-        output_subdir: str,
+        *,
         ref: str,
         inputs: list[list[str]],
-        output: str | None,
-        allow_untrusted_code: bool,
-        force_update: bool,
+        extra: dict[str, Any],
+        output: str | None = None,
+        allow_untrusted_code: bool = False,
+        force_update: bool = False,
         gt: list[list[str]] | None = None,
         mask: list[list[str]] | None = None,
-        needs_gt: bool = False,
         gpu: list[int] | None = None,
         cpu: int | None = None,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Shared spec builder for app actions run through ``runner.run_app_action_api``."""
+        """Build the job spec of an app action run through ``runner.run_app_action_api``.
+
+        ``evaluate`` scores predictions against a ground truth, ``uncertainty`` reads multi-channel inference
+        stacks, ``pipeline`` runs infer, then evaluate when gt is given, then uncertainty. ``extra`` holds the
+        arguments of that action alone.
+        """
+        label_prefix, output_subdir = {
+            "evaluate": ("eval", "AppEvaluations"),
+            "uncertainty": ("uncertainty", "AppUncertainties"),
+            "pipeline": ("pipeline", "AppPipelines"),
+        }[action]
         normalized_inputs = self._normalize_input_groups(inputs)
         ref = self._require_local_app(ref, "Running", allow_untrusted_code)
         if self._registration_preset(ref) is not None:
@@ -857,7 +870,7 @@ class AppService:
             )
 
         normalized_gt = self._normalize_input_groups(gt, "gt") if gt is not None else None
-        if needs_gt and not normalized_gt:
+        if action == "evaluate" and not normalized_gt:
             raise ValueError(f"{action} requires ground-truth volumes: pass gt as a list of groups.")
         normalized_mask = self._normalize_input_groups(mask, "mask") if mask is not None else None
 
@@ -870,7 +883,7 @@ class AppService:
 
         if cpu is not None and gpu is None:
             gpu = []
-        merged_extra: dict[str, Any] = dict(extra or {})
+        merged_extra: dict[str, Any] = dict(extra)
         if gpu is not None:
             merged_extra["gpu"] = gpu
         if cpu is not None:
@@ -891,45 +904,13 @@ class AppService:
             "force_update": force_update,
         }
         return {
-            "kind": kind,
+            "kind": action,
             "run_name": label,
             "target": "konfai_mcp.runner:run_app_action_api",
             "command": ["konfai_mcp.runner:run_app_action_api", action, ref, "->", resolved_output],
             "kwargs": kwargs,
             "output": resolved_output,
         }
-
-    def prepare_evaluate(
-        self,
-        ref: str,
-        inputs: list[list[str]],
-        gt: list[list[str]],
-        output: str | None = None,
-        mask: list[list[str]] | None = None,
-        evaluation_file: str = "Evaluation.yml",
-        gpu: list[int] | None = None,
-        cpu: int | None = None,
-        allow_untrusted_code: bool = False,
-        force_update: bool = False,
-    ) -> dict[str, Any]:
-        """Build the job spec for an app's declared Evaluation.yml (predictions vs ground truth -> metrics)."""
-        return self._prepare_action(
-            action="evaluate",
-            kind="evaluate",
-            label_prefix="eval",
-            output_subdir="AppEvaluations",
-            ref=ref,
-            inputs=inputs,
-            output=output,
-            allow_untrusted_code=allow_untrusted_code,
-            force_update=force_update,
-            gt=gt,
-            mask=mask,
-            needs_gt=True,
-            gpu=gpu,
-            cpu=cpu,
-            extra={"evaluation_file": evaluation_file},
-        )
 
     def prepare_registration_evaluate(
         self,
@@ -986,81 +967,6 @@ class AppService:
             "kwargs": kwargs,
             "output": resolved_output,
         }
-
-    def prepare_uncertainty(
-        self,
-        ref: str,
-        inputs: list[list[str]],
-        output: str | None = None,
-        uncertainty_file: str = "Uncertainty.yml",
-        gpu: list[int] | None = None,
-        cpu: int | None = None,
-        allow_untrusted_code: bool = False,
-        force_update: bool = False,
-    ) -> dict[str, Any]:
-        """Build the job spec for standalone uncertainty estimation from multi-channel inference stacks."""
-        return self._prepare_action(
-            action="uncertainty",
-            kind="uncertainty",
-            label_prefix="uncertainty",
-            output_subdir="AppUncertainties",
-            ref=ref,
-            inputs=inputs,
-            output=output,
-            allow_untrusted_code=allow_untrusted_code,
-            force_update=force_update,
-            gpu=gpu,
-            cpu=cpu,
-            extra={"uncertainty_file": uncertainty_file},
-        )
-
-    def prepare_pipeline(
-        self,
-        ref: str,
-        inputs: list[list[str]],
-        gt: list[list[str]] | None = None,
-        output: str | None = None,
-        mask: list[list[str]] | None = None,
-        tta: int = 0,
-        ensemble: int = 0,
-        ensemble_models: list[str] | None = None,
-        patch_size: list[int] | None = None,
-        batch_size: int | None = None,
-        config_overrides: list[str] | None = None,
-        uncertainty: bool = True,
-        gpu: list[int] | None = None,
-        cpu: int | None = None,
-        allow_untrusted_code: bool = False,
-        force_update: bool = False,
-    ) -> dict[str, Any]:
-        """Build the job spec for a one-shot infer -> evaluate (if gt) -> uncertainty pipeline."""
-        extra: dict[str, Any] = {
-            "tta": tta,
-            "ensemble": ensemble,
-            "ensemble_models": ensemble_models or [],
-            "patch_size": patch_size,
-            "batch_size": batch_size,
-            "uncertainty": uncertainty,
-        }
-        if config_overrides:
-            extra["config_overrides"] = config_overrides
-        return self._prepare_action(
-            action="pipeline",
-            kind="pipeline",
-            label_prefix="pipeline",
-            output_subdir="AppPipelines",
-            ref=ref,
-            inputs=inputs,
-            output=output,
-            allow_untrusted_code=allow_untrusted_code,
-            force_update=force_update,
-            gt=gt,
-            mask=mask,
-            needs_gt=False,
-            gpu=gpu,
-            cpu=cpu,
-            extra=extra,
-        )
 
     def prepare_finetune(
         self,
@@ -1196,6 +1102,39 @@ class AppService:
         if outputs:
             metadata["outputs"] = outputs
 
+        exported: list[str] = []
+
+        def finish(update: Path) -> None:
+            """The graph export, then the configs on the published dataset, on the bundle the update makes: one refused
+            leaves the bundle as it was."""
+            if onnx:
+                # The ONNX export instantiates and traces the packaged model: it imports the bundle's
+                # Model.py, runs a forward pass, and may init CUDA. That must never run in the long-lived
+                # server process, so route it through the spawn subprocess like every other code-executing
+                # step. The graph holds the first packaged checkpoint's weights, as the bundle ships them (a run's
+                # .pt published as .safetensors). A model naming sub-networks is called on the session's cases, which
+                # the bundled config names until it is rewritten below.
+                from . import runner as mcp_runner
+
+                written = mcp_runner.run_api_in_subprocess(
+                    "konfai_apps.bundle:export_graph_into_bundle",
+                    {
+                        "bundle": str(update),
+                        "patch_size": onnx_patch_size,
+                        "in_channels": onnx_in_channels,
+                        "checkpoints": json.loads((update / "app.json").read_text(encoding="utf-8"))["models"],
+                        "data": str(session_dir),
+                    },
+                )
+                exported.append(Path(str(written)).name)
+            renames = self._normalize_bundled_prediction_configs(update, resolved_configs)
+            if onnx:
+                path = update / "manifest.json"
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+                for read in [manifest["input"], *manifest.get("reads", [])]:
+                    read["group"] = renames.get(read["group"], read["group"])
+                path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
         handle, tmp_app_json = tempfile.mkstemp(suffix="_app.json")
         try:
             with os.fdopen(handle, "w", encoding="utf-8") as file:
@@ -1212,11 +1151,10 @@ class AppService:
                     name: source.relative_to(session_dir).as_posix() for name, source in planned_support.items()
                 },
                 support_root=session_dir,
+                finish=finish,
             )
         finally:
             Path(tmp_app_json).unlink(missing_ok=True)
-
-        self._normalize_bundled_prediction_configs(bundle_path, resolved_configs)
 
         result: dict[str, Any] = {
             "bundle_path": str(bundle_path),
@@ -1234,24 +1172,7 @@ class AppService:
                 "as the packaged checkpoints (fine_tune_app will train with it)."
             ]
         if onnx:
-            # The ONNX export instantiates and traces the packaged model: it imports the bundle's
-            # Model.py, runs a forward pass, and may init CUDA. That must never run in the long-lived
-            # server process, so route it through the spawn subprocess like every other code-executing
-            # step. Every packaged checkpoint is exported, from the weights the bundle ships (a run's .pt
-            # published as .safetensors): konfai runs them as an ensemble, and so does the program the export
-            # writes.
-            from . import runner as mcp_runner
-
-            onnx_path = mcp_runner.run_api_in_subprocess(
-                "konfai_apps.bundle:export_portable_into_bundle",
-                {
-                    "bundle": str(bundle_path),
-                    "patch_size": onnx_patch_size,
-                    "in_channels": onnx_in_channels,
-                    "checkpoints": list(result["checkpoints"]),
-                },
-            )
-            result["onnx"] = str(onnx_path)
+            result["onnx"] = str(bundle_path / exported[0])
         # The session's own model: it joins the catalogue, so list_apps finds it and run_app asks nothing.
         self.add_source(self._workspace_catalog_path(), str(bundle_path.resolve()))
         return result
@@ -1264,18 +1185,10 @@ class AppService:
                 if checkpoints_dir.exists()
                 else []
             )
-            if run_dirs:
-                # Default to the NEWEST run only: a session often holds several runs, and sweeping
-                # them all silently ships foreign experiments' checkpoints in one bundle.
-                checkpoints = sorted(
-                    str(path) for path in run_dirs[-1].rglob("*.pt") if path.name != "resume_latest.pt"
-                )
-            else:
-                checkpoints = (
-                    sorted(str(path) for path in checkpoints_dir.rglob("*.pt") if path.name != "resume_latest.pt")
-                    if checkpoints_dir.exists()
-                    else []
-                )
+            # Default to the NEWEST run only: a session often holds several runs, and sweeping
+            # them all silently ships foreign experiments' checkpoints in one bundle.
+            source = run_dirs[-1] if run_dirs else checkpoints_dir
+            checkpoints = sorted(str(path) for path in source.rglob("*.pt") if path.name != "resume_latest.pt")
         resolved = [str(Path(path).expanduser()) for path in checkpoints]
         if not resolved:
             raise ValueError(
@@ -1328,6 +1241,8 @@ class AppService:
 
     def _derive_app_io(self, config_paths: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
         """Derive app.json inputs/outputs from a config: inputs = is_input groups, outputs = produced groups."""
+        from .server_support import input_source_groups
+
         inputs: dict[str, Any] = {}
         outputs: dict[str, Any] = {}
         # Prefer the prediction config (it declares outputs_dataset); fall back to the train config for inputs.
@@ -1339,7 +1254,8 @@ class AppService:
             return inputs, outputs
         dataset = body.get("Dataset")
         groups_src = dataset.get("groups_src") if isinstance(dataset, dict) else None
-        for group, spec in (groups_src or {}).items() if isinstance(groups_src, dict) else []:
+        input_groups, _ = input_source_groups(groups_src)
+        for group in groups_src if isinstance(groups_src, dict) else []:
             slot = {"display_name": group, "volume_type": self._volume_type_for(group), "required": True}
             if prediction is not None:
                 # Every source group a prediction reads is a file the app must be given: a companion
@@ -1347,7 +1263,7 @@ class AppService:
                 # Only a Prediction.yml makes the bundle runnable: app.json inputs drive
                 # has_capabilities.inference, so a train-only bundle must not advertise them.
                 inputs[group] = slot
-            elif not self._spec_is_input(spec):
+            elif group not in input_groups:
                 # A non-input group in a train/eval config is the produced target (what a from-scratch model makes).
                 outputs.setdefault(group, slot)
         outputs_dataset = body.get("outputs_dataset")
@@ -1362,27 +1278,19 @@ class AppService:
                 }
         return inputs, outputs
 
-    @staticmethod
-    def _spec_is_input(spec: Any) -> bool:
-        """True if any groups_dest entry marks this source group as a model input (KonfAI default: True)."""
-        dests = spec.get("groups_dest") if isinstance(spec, dict) else None
-        if not isinstance(dests, dict):
-            return False
-        return any(d.get("is_input", True) if isinstance(d, dict) else True for d in dests.values())
-
-    def _normalize_bundled_prediction_configs(self, bundle_path: Path, config_paths: list[str]) -> None:
+    def _normalize_bundled_prediction_configs(self, bundle_path: Path, config_paths: list[str]) -> dict[str, str]:
         """Rewrite the bundle's prediction config(s) onto the published-app dataset contract.
 
         konfai_apps stages inference inputs at ``./Dataset/P{idx}/Volume_{i}.<ext>`` in a temp workspace,
         so a runnable bundle must read group ``Volume_i`` from ``./Dataset``. A session Prediction.yml
         instead points at the session's absolute dataset path with the session's group names: packaged
         as-is it silently predicts on the TRAINING data. Only the bundle copy is rewritten (idempotent on
-        already-conformant configs), never the session file.
+        already-conformant configs), never the session file. Returns the new name of each group of
+        ``Prediction.yml``, the config the graph is exported from.
         """
         from konfai.utils.utils import split_path_spec
 
-        from .server_support import yaml_dump_content
-
+        exported: dict[str, str] = {}
         for config_path in config_paths:
             bundled = bundle_path / Path(config_path).name
             if not bundled.exists():
@@ -1402,6 +1310,8 @@ class AppService:
                 dataset["groups_src"] = {renames[group]: spec for group, spec in groups_src.items()}
                 for spec in dataset["groups_src"].values():
                     self._rename_group_references(spec, renames)
+            if bundled.name == "Prediction.yml":
+                exported = renames
             filenames = dataset.get("dataset_filenames")
             if isinstance(filenames, list) and filenames:
                 # Keep each entry's accessor/format token (staging symlinks inputs with their original
@@ -1425,6 +1335,7 @@ class AppService:
                     if src in renames:
                         output["same_as_group"] = renames[src] + sep + dest
             bundled.write_text(yaml_dump_content(data), encoding="utf-8")
+        return exported
 
     #: Stage parameters that name a companion source group: what a rename of the groups must follow.
     _GROUP_REFERENCE_KEYS = ("mask", "path", "reference_group", "field_group")

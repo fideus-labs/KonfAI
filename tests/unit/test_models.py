@@ -23,7 +23,8 @@ from typing import cast
 
 import pytest
 import torch
-from konfai.models.python.classification.convNeXt import ConvNeXt, LayerScaler
+import torch.nn.functional as F
+from konfai.models.python.classification.convNeXt import ConvNeXt, LayerNorm, LayerScaler
 from konfai.models.python.classification.resnet import ResNet
 from konfai.models.python.features.mind import MIND
 from konfai.models.python.generation import cStyleGan, diffusionGan, gan
@@ -36,9 +37,11 @@ from konfai.models.python.segmentation.residualencoderunet import ResidualEncode
 from konfai.models.python.segmentation.UNet import UNet
 from konfai.models.python.segmentation.unetplusplus import UNetPlusPlus
 from konfai.network.network import Measure, ModelLoader
+from konfai.utils.config import strict_config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError
 from konfai.utils.runtime import State
+from konfai.utils.runtime.environment import safe_torch_load, save_weights
 
 # --------------------------------------------------------------------------------------
 # UNet
@@ -187,6 +190,17 @@ def test_voxelmorph_warps_in_two_and_three_dimensions(dim: int, rigid: bool) -> 
     assert moved.shape == (1, 1, *shape)
 
 
+def test_a_voxelmorph_training_starts_from_a_displacement_near_zero() -> None:
+    # The initialisation of the model (Network.load) draws every convolution at init_gain, and the head of the
+    # displacement field must stay near zero under it.
+    model = VoxelMorph(dim=2, shape=[32, 32])
+    model.load({}, init=True, ema=False)
+
+    head = model["Flow"]["Head"]
+    assert 0 < float(head.weight.detach().abs().max()) < 1e-4
+    assert not head.bias.any()
+
+
 def test_voxelmorph_rejects_a_shape_that_contradicts_dim() -> None:
     with pytest.raises(ConfigError, match="spatial dimensions"):
         VoxelMorph(dim=2, shape=[192, 192, 192])
@@ -218,6 +232,108 @@ def test_rigid_head_regresses_a_rotation_not_only_a_translation() -> None:
     moved = _run_graph(model, torch.zeros(1, 3, 32, 32), moving)
 
     assert not torch.allclose(moved, moving, atol=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("classpath", "generator", "discriminator"),
+    [
+        ("gan.Gan", "Generator", "Discriminator"),
+        ("diffusionGan.DiffusionGan", "GeneratorV1", "DiscriminatorADA"),
+        ("diffusionGan.DiffusionGanV2", "GeneratorV2", "Discriminator"),
+        ("diffusionGan.DiffusionCycleGan", "CycleGanGeneratorV3", "CycleGanDiscriminator"),
+    ],
+)
+def test_each_network_of_a_gan_reads_its_own_block(
+    classpath: str, generator: str, discriminator: str, write_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network's arguments are read where its optimizer and its criteria are: ``<Model block>.<network name>``."""
+    block = classpath.rsplit(".", 1)[-1]
+    write_config(f"Trainer: {{Model: {{{block}: {{{generator}: {{dim: 2}}, {discriminator}: {{dim: 1}}}}}}}}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+
+    networks = ModelLoader(f"generation.{classpath}").get_model(train=True).get_networks()
+
+    dims = {name.rsplit(".", 1)[-1]: network.dim for name, network in networks.items()}
+    assert (dims[generator], dims[discriminator]) == (2, 1)
+
+    # Beside the two names, where both read them until 1.9.1: refused, saying where they go, and so is one that an
+    # earlier KonfAI completed, whose blocks hold a value of their own.
+    path = write_config(f"Trainer: {{Model: {{{block}: {{dim: 2, {generator}: {{dim: 3}}}}}}}}\n")
+    before = path.read_text(encoding="utf-8")
+    with pytest.raises(ConfigError) as refused, strict_config("Trainer", refuse=False):
+        ModelLoader(f"generation.{classpath}").get_model(train=True)
+    homes = " and ".join(f"'Trainer.Model.{block}.{name}.dim'" for name in sorted((generator, discriminator)))
+    assert f"'Trainer.Model.{block}.dim': move it to {homes}." in str(refused.value)
+    assert path.read_text(encoding="utf-8") == before
+
+
+def _gan_after_one_step(write_config, discriminator_lr: float) -> dict[str, torch.Tensor]:
+    """The weights of a ``Gan`` after one training step under SGD, its generator's rate at 0.5."""
+
+    def towards(value: int) -> str:
+        return f"{{targets_criterions: {{B: {{criterions_loader: {{PatchGanLoss: {{is_loss: true, target: {value}}}}}}}}}}}"
+
+    write_config(
+        f"""
+Trainer:
+  Model:
+    Gan:
+      Generator:
+        dim: 2
+        nb_batch_per_step: 1
+        ModelPatch: None
+        optimizer: {{name: SGD, lr: 0.5}}
+        outputs_criterions: {{"Discriminator_pB:Head:Flatten": {towards(1)}}}
+      Discriminator:
+        dim: 2
+        nb_batch_per_step: 1
+        optimizer: {{name: SGD, lr: {discriminator_lr}}}
+        outputs_criterions:
+          "Discriminator_B:Head:Flatten": {towards(1)}
+          "Discriminator_pB_detach:Head:Flatten": {towards(0)}
+"""
+    )
+    torch.manual_seed(0)
+    model = ModelLoader("generation.gan.Gan").get_model(train=True)
+    model.bind(False, State.TRAIN, ["A", "B"])
+    batch = {
+        group: SimpleNamespace(tensor=torch.randn(2, 1, 32, 32), is_input=True, attribute=[Attribute()])
+        for group in ("A", "B")
+    }
+    model.forward(batch)
+    model.backward(model)
+    return {name: parameter.detach().clone() for name, parameter in model.named_parameters()}
+
+
+def test_a_gan_step_moves_both_networks_from_the_weights_of_its_forward(
+    write_config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The discriminator moves, though the generator's branch freezes it last; the generator's gradient goes back
+    through the weights the forward read, whatever step the discriminator, declared first, takes."""
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    held, moved = (_gan_after_one_step(write_config, rate) for rate in (0.0, 0.25))
+
+    still = {name.split(".")[0] for name in held if torch.equal(held[name], moved[name])}
+    assert still == {"Generator_A_to_B"}
+    assert not any(torch.equal(held[name], moved[name]) for name in held if name.startswith("Discriminator_B"))
+
+
+def test_the_time_table_of_a_diffusion_discriminator_stays_fixed() -> None:
+    """A GAN sets every flag of its discriminator: the table takes no gradient whatever its own says."""
+    table = diffusionGan.DiscriminatorADA.TimeEmbedding().requires_grad_(True)
+
+    assert not table(torch.zeros(2, 1), torch.zeros(1)).requires_grad
+
+
+def test_a_gan_reloads_from_the_safetensors_it_was_saved_to(tmp_path: Path) -> None:
+    """The model itself holds no weight, only its two networks do, and the file has no entry for it."""
+    saved, loaded = (gan.Gan(gan.Generator(dim=2), gan.Discriminator(dim=2)) for _ in range(2))
+    save_weights({"Model": saved.network_states()}, str(tmp_path / "gan.safetensors"))
+
+    loaded.load(safe_torch_load(str(tmp_path / "gan.safetensors"), torch.device("cpu")), init=False)
+
+    expected = dict(saved.named_parameters())
+    assert all(torch.equal(parameter, expected[name]) for name, parameter in loaded.named_parameters())
 
 
 def test_nested_unet_refuses_attention_it_does_not_have() -> None:
@@ -282,6 +398,10 @@ DOCUMENTED_MODEL_SPECS: dict = {
             diffusionGan.GeneratorV2(dim=2, channels=_SMALL), diffusionGan.Discriminator(dim=2)
         ),
         [(1, 1, 32, 32), (1, 1, 32, 32)],
+    ),
+    "GeneratorV3": (
+        lambda: diffusionGan.GeneratorV3(dim=2, channels=_SMALL),
+        [(1, 1, 32, 32)],
     ),
     "DiffusionCycleGan": (
         lambda: diffusionGan.DiffusionCycleGan(
@@ -356,6 +476,40 @@ def test_documented_model_takes_a_training_step(model_name: str) -> None:
     torch.stack([output.float().mean() for output in outputs]).sum().backward()
 
     assert all(p.grad is not None and bool(torch.isfinite(p.grad).all()) for p in parameters)
+
+
+@pytest.mark.parametrize("dim", [1, 2, 3])
+@pytest.mark.parametrize("transposed", [False, True])
+def test_a_modulated_convolution_equals_one_convolution_per_sample(dim: int, transposed: bool) -> None:
+    """The batch goes through one grouped convolution: each sample must get the kernel its own style scales
+    along the input channels, brought to unit norm."""
+    torch.manual_seed(0)
+    layer = getattr(torch.nn, f"Conv{'Transpose' if transposed else ''}{dim}d")(3, 4, 3, stride=2, padding=1)
+    modulated = cStyleGan.ModulatedConv(5, layer)
+    inner = modulated.convs[0]
+    tensor, styles = torch.randn(2, 3, *[9] * dim), torch.randn(2, 5)
+
+    convolve = getattr(F, f"conv{'_transpose' if transposed else ''}{dim}d")
+    expected = []
+    for sample, style in zip(tensor, inner.affine(styles), strict=True):
+        channel_axis = (-1, 1) if transposed else (1, -1)
+        kernel = inner.weight * (style.view(*channel_axis, *[1] * dim) + 1)
+        kernel = kernel / (kernel.pow(2).sum(dim=tuple(range(1, kernel.ndim)), keepdim=True) + 1e-8).sqrt()
+        expected.append(convolve(sample[None], kernel, stride=2, padding=1))
+
+    torch.testing.assert_close(modulated(tensor, styles), torch.cat(expected))
+
+
+@pytest.mark.parametrize("dim", [1, 2, 3])
+def test_the_channels_first_layer_norm_equals_torch_over_the_channel_axis(dim: int) -> None:
+    torch.manual_seed(0)
+    layer = LayerNorm(4, data_format="channels_first")
+    layer.weight.data.normal_()
+    layer.bias.data.normal_()
+    tensor = torch.randn(2, 4, *[5] * dim)
+
+    expected = F.layer_norm(tensor.movedim(1, -1), (4,), layer.weight, layer.bias, layer.eps).movedim(-1, 1)
+    torch.testing.assert_close(layer(tensor), expected)
 
 
 def test_gan_default_builds_fresh_unshared_subnetworks() -> None:

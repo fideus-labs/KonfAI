@@ -132,8 +132,10 @@ class ScoutConfig:
 
     @staticmethod
     def from_dict(data: dict[str, object]) -> ScoutConfig:
-        known = {k: v for k, v in data.items() if k in ScoutConfig.__dataclass_fields__}
-        return ScoutConfig(**known)  # type: ignore[arg-type]
+        valid = ScoutConfig.__dataclass_fields__
+        if unknown := ", ".join(repr(key) for key in data if key not in valid):
+            raise ValueError(f"unknown setting {unknown}; a Scout config holds: {', '.join(valid)}")
+        return ScoutConfig(**data)  # type: ignore[arg-type]
 
     @staticmethod
     def load(path: Path | str) -> ScoutConfig:

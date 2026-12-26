@@ -17,6 +17,9 @@
 
 """Training workflow entrypoints and orchestration for KonfAI."""
 
+import copy
+import functools
+import json
 import math
 import os
 import random
@@ -27,6 +30,7 @@ import threading
 import warnings
 from collections.abc import Callable
 from contextlib import suppress
+from itertools import takewhile
 from pathlib import Path
 from typing import Any, cast
 
@@ -34,15 +38,8 @@ import numpy as np
 import torch
 import torch.distributed as dist
 import tqdm
-from ruamel.yaml import YAML
-from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader
-
-try:
-    from torch.utils.tensorboard.writer import SummaryWriter
-except ImportError:
-    SummaryWriter = None  # type: ignore[assignment,misc]
 
 from konfai import (
     checkpoints_directory,
@@ -54,16 +51,27 @@ from konfai import (
 )
 from konfai.data.data_manager import BatchSample, DatasetIter, DataTrain
 from konfai.data.data_manager.subset import case_list_encoding
-from konfai.network.network import Measure, Model, ModelLoader, NetState, Network, place_graph
+from konfai.network.network import Measure, Model, ModelLoader, NetState, Network, load_checkpoint, place_graph
+from konfai.network.network.loaders import CriterionsAttr
 from konfai.utils import vram
+from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import SweepClock, startup_clock
-from konfai.utils.config import apply_config, config, snapshot, strict_config
+from konfai.utils.config import (
+    _load_tree,
+    _record_tree,
+    _write_tree,
+    amended,
+    apply_config,
+    config,
+    snapshot,
+    strict_config,
+    value_at,
+)
 from konfai.utils.errors import ConfigError, KonfAIWarning, TrainerError
-from konfai.utils.live_control import LiveControl
+from konfai.utils.live_control import SETTING, LiveControl
 from konfai.utils.runtime import (
     DataLog,
     DistributedObject,
-    NullSummaryWriter,
     ProgressBar,
     State,
     checkpoint_source,
@@ -76,24 +84,25 @@ from konfai.utils.runtime import (
     seed_all,
     synchronize_data,
 )
+from konfai.utils.runtime.logging import draw_data_log, summary_writer
+
+#: The resume cursor of a checkpoint saved inside an epoch.
+_EPOCH_NOT_COMPLETED = {
+    "version": 1,
+    "kind": "unavailable",
+    "reason": "The epoch has not completed; its sample cursor and pending gradients were not saved.",
+}
 
 
-def _checkpoint_score(path: Path, default: float) -> float:
-    """Read only the score, releasing mapped storages before BEST prunes files."""
+def _checkpoint_score(path: Path, default: float) -> tuple[float, dict[str, str] | None]:
+    """Read only the score and the criteria it sums, releasing mapped storages before BEST prunes files."""
     state = safe_torch_load(path, torch.device("cpu"), mmap=True)
-    return float(state.get("loss", default))
+    return float(state.get("loss", default)), state.get("scored")
 
 
-def _ddp_kwargs(model: Network, local_rank: int, size: int) -> dict[str, Any]:
-    """DDP options for the graph's gradient accumulation cadence: an accumulating network needs the
-    ordinary reducer, a graph stepping every batch keeps the static-graph fast path."""
-    accumulates = any(
-        network.optimizer is not None and network.nb_batch_per_step > 1 for network in model.get_networks().values()
-    )
-    options: dict[str, Any] = {"static_graph": not accumulates}
-    if len(cuda_visible_devices()) and size == 1:
-        options.update({"device_ids": [local_rank], "output_device": local_rank})
-    return options
+def _ema_rule(decay: float, averaged: Any, current: Any, updates: Any) -> None:
+    """torch's rule, which it returns as a closure: the copy goes pickled to the ranks a run spawns."""
+    get_ema_multi_avg_fn(decay)(averaged, current, updates)
 
 
 def _checkpoint_rng() -> dict[str, Any]:
@@ -127,12 +136,11 @@ class EarlyStoppingBase:
 
     def __init__(self):
         self.early_stop = False
+        #: The criteria the scores seen sum (``_Trainer._scored``): those of others do not compare with them.
+        self.scored: dict[str, str] | None = None
 
     def is_stopped(self) -> bool:
         return self.early_stop
-
-    def get_score(self, values: dict[str, float]):
-        return sum(list(values.values()))
 
     def is_better(self, score: float, reference: float) -> bool:
         """True if `score` is strictly better than `reference` under this monitor's direction."""
@@ -148,6 +156,10 @@ class EarlyStoppingBase:
 
     def stop(self) -> None:
         self.early_stop = True
+
+    def restart(self, scored: dict[str, str]) -> None:
+        """Forget the scores seen: the next one is the first, and sums ``scored``."""
+        self.scored = scored
 
 
 @config()
@@ -189,37 +201,27 @@ class EarlyStopping(EarlyStoppingBase):
         self.stopped_otherwise = self.stopped_otherwise or not self.early_stop
         super().stop()
 
+    def restart(self, scored: dict[str, str]) -> None:
+        super().restart(scored)
+        self.counter = 0
+        self.best_score = None
+
     def restore(self, state: dict[str, Any]) -> None:
         """Take back a RESUME cursor's state. A stop the patience made is decided again under this
         patience, so a RESUME with a larger one trains on; a stop for another reason stands."""
         self.counter = state["counter"]
         self.best_score = state["best_score"]
+        self.scored = state.get("scored")
         # A cursor that does not record why it stopped keeps its stop.
         self.stopped_otherwise = state.get("stopped_otherwise", state["early_stop"])
         self.early_stop = self.stopped_otherwise or (state["early_stop"] and self.counter >= self.patience)
-
-    def get_score(self, values: dict[str, float]):
-        if len(self.monitor) == 0:
-            return super().get_score(values)
-        for v in self.monitor:
-            if v not in values.keys():
-                raise TrainerError(
-                    f"Metric '{v}' specified in EarlyStopping.monitor not found in logged values. "
-                    f"Available keys: {sorted(values.keys())}. Please check your configuration."
-                )
-        return sum([i for v, i in values.items() if v in self.monitor])
 
     def __call__(self, current_score: float) -> bool:
         if self.best_score is None:
             self.best_score = current_score
             return False
 
-        if self.mode == "min":
-            improvement = self.best_score - current_score
-        elif self.mode == "max":
-            improvement = current_score - self.best_score
-        else:
-            raise TrainerError("Mode must be 'min' or 'max'.")
+        improvement = self.best_score - current_score if self.mode == "min" else current_score - self.best_score
 
         if improvement > self.min_delta:
             self.best_score = current_score
@@ -254,7 +256,7 @@ def _dataset(loader: DataLoader) -> DatasetIter:
 
 
 class _CheckpointWriter:
-    """Serialises one checkpoint at a time on a thread of its own: ``submit`` joins the previous write,
+    """Serializes one checkpoint at a time on a thread of its own: ``submit`` joins the previous write,
     and a failure on the thread is raised by the next ``join`` on the training thread."""
 
     def __init__(self) -> None:
@@ -293,33 +295,36 @@ def _ema_network(model_ema: AveragedModel) -> Network:
     return cast(Network, model_ema.module)
 
 
-def _traced_interventions(snapshot: Path) -> list[Any]:
-    """The ``Interventions`` trace of a run's config snapshot, empty when it holds none."""
-    data = YAML().load(snapshot.read_text(encoding="utf-8")) if snapshot.is_file() else None
-    trace = data.get("Interventions") if isinstance(data, dict) else None
-    return list(trace) if isinstance(trace, list) else []
+def _on_every_rank(work: Callable[[], Any]) -> Any:
+    """What ``work`` returns, unless it fails on a rank: the error is then raised on all, and none goes on alone."""
+    failure: Exception | None = None
+    try:
+        done = work()
+    except Exception as error:
+        failure = error
+    if dist.is_initialized():
+        failures: list[str | None] = [None] * dist.get_world_size()
+        dist.all_gather_object(failures, None if failure is None else str(failure) or repr(failure))
+        failure = failure or next((TrainerError(met) for met in failures if met is not None), None)
+    if failure is not None:
+        raise failure
+    return done
 
 
-def _record_interventions(snapshot: Path, entries: list[Any], it_validation: int | None = None) -> None:
-    """Append ``entries`` to the snapshot's ``Interventions`` trace, once per iteration and key, and
-    record ``it_validation`` under ``Trainer`` when given. Atomic."""
-    if not snapshot.is_file():
-        return
-    yaml = YAML()
-    with open(snapshot, encoding="utf-8") as file:
-        data = yaml.load(file)
-    if not isinstance(data, dict):
-        return
-    existing = data.get("Interventions")
-    existing = list(existing) if isinstance(existing, list) else []
-    seen = {(e.get("it"), e.get("key")) for e in existing if isinstance(e, dict)}
-    data["Interventions"] = existing + [e for e in entries if (e.get("it"), e.get("key")) not in seen]
-    if it_validation is not None and isinstance(data.get("Trainer"), dict):
-        data["Trainer"]["it_validation"] = it_validation
-    tmp = snapshot.with_name(f"{snapshot.name}.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as file:
-        yaml.dump(data, file)
-    os.replace(tmp, snapshot)
+def _amend(
+    filename: Path, config: dict[str, Any], changes: list[tuple[str, Any]], models: list[Network], refuse: bool
+) -> tuple[dict[str, Any], list[dict[str, Measure | None]]]:
+    """The ``config`` of a run, read from ``filename``, with ``changes`` made to it, and the measures its ``models``
+    then train on, none when no criterion changes. A change that cannot be made raises, as does, where ``refuse``, a
+    key nothing reads. Neither the file nor a model is changed."""
+
+    def build() -> list[dict[str, Measure | None]]:
+        with strict_config("Trainer", refuse=refuse):
+            return [model.measures_of(config, after) for model in models]
+
+    with amended(filename, config, changes) as after:
+        measures = _on_every_rank(build) if any(".outputs_criterions" in key for key, _ in changes) else []
+    return after, measures
 
 
 class _Trainer:
@@ -329,8 +334,8 @@ class _Trainer:
     Used as a context manager (``with _Trainer(...) as trainer:``) inside :class:`Trainer`.
     """
 
-    # Poll cadence (iterations), rank-aligned, shared by the validation-request and live-tunable
-    # pollers and by the progress bar's description refresh.
+    # Cadence (iterations) of the progress bar's description, and of the live requests on several ranks: each
+    # poll is a collective there, which waits for the device. One rank polls at every iteration.
     _LIVE_POLL_INTERVAL = 20
 
     def __init__(
@@ -375,11 +380,7 @@ class _Trainer:
         self._resume_state = resume_state
         self._epoch_complete = False
         self._deferred_score: float | None = None
-        self._resume_cursor: dict[str, Any] = {
-            "version": 1,
-            "kind": "unavailable",
-            "reason": "The epoch has not completed; its sample cursor and pending gradients were not saved.",
-        }
+        self._resume_cursor: dict[str, Any] = _EPOCH_NOT_COMPLETED
         if resume_state is not None:
             if resume_state["batches_per_epoch"] != len(dataloader_training):
                 raise TrainerError("RESUME requires the same number of training batches per epoch.")
@@ -393,20 +394,9 @@ class _Trainer:
         # Live steering: control.json in the run dir; each new revision is applied at a DDP poll
         # boundary and recorded in the run's config snapshot.
         self._config_snapshot = config_snapshot
+        self._config: dict[str, Any] = _load_tree(config_snapshot) if config_snapshot.is_file() else {}
         self._live_control = LiveControl(statistics_directory() / self.train_name / "control.json")
-        self._interventions: list[dict[str, Any]] = []
-        if SummaryWriter is None:
-            # A missing logger never refuses the run: only the curves are lost.
-            if self.global_rank == 0:
-                print(
-                    "[KonfAI] TensorBoard is not installed: no curves or images will be logged"
-                    " (pip install konfai[tensorboard] to keep them)."
-                )
-            self.tb: Any = NullSummaryWriter()
-        elif self.global_rank != 0:
-            self.tb = NullSummaryWriter()  # rank 0 alone writes the curves
-        else:
-            self.tb = SummaryWriter(log_dir=statistics_directory() / self.train_name / "tb")
+        self.tb: Any = summary_writer(statistics_directory() / self.train_name / "tb", self.global_rank)
         self._best_checkpoint_path: Path | None = None
         self._best_checkpoint_loss: float | None = None
         self._checkpoint_writer = _CheckpointWriter()
@@ -415,6 +405,8 @@ class _Trainer:
         #: The iteration of the last save: an exit at the same iteration has nothing new to record.
         self._saved_at_it = it
         self._loss_score: dict[str, float] = {}
+        if self.early_stopping.scored is None:  # a new run, or a checkpoint that does not say
+            self.early_stopping.scored = self._scored()
         if self.global_rank == 0 and self.save_checkpoint_mode == "BEST":
             self._initialize_best_checkpoint_state()
         self.data_log = DataLog.parse(data_log)
@@ -447,15 +439,69 @@ class _Trainer:
             if self._previous_sigusr1 is not None:
                 signal.signal(signal.SIGUSR1, self._previous_sigusr1)
 
+    def _models(self) -> list[Network]:
+        """The model, then its EMA copy when there is one."""
+        return [self.model.module] + ([_ema_network(self.model_ema)] if self.model_ema is not None else [])
+
     def _measures(self) -> list[Measure]:
         """Every measure the logs read: the model's networks', then the EMA copy's."""
-        models = [self.model.module] + ([_ema_network(self.model_ema)] if self.model_ema is not None else [])
         return [
             network.measure
-            for model in models
+            for model in self._models()
             for network in model.get_networks().values()
             if network.measure is not None
         ]
+
+    def _monitored(self) -> list[str]:
+        """The names early stopping monitors, none when the score sums the losses."""
+        return self.early_stopping.monitor if isinstance(self.early_stopping, EarlyStopping) else []
+
+    def _scored_at(self, network: Network) -> int:
+        """The iteration a score reads ``network``'s criteria at: the last step's, or the one after it, which a
+        validation pass runs at."""
+        return network._it - (self.dataloader_validation is None)
+
+    def _scored(self) -> dict[str, str]:
+        """The criteria a score sums now, the losses or those early stopping monitors, one not started or finished left
+        out: the name of each, and its own arguments. Only scores of the same ones compare."""
+        criteria = {
+            attr.name: (attr, attr.runs(self._scored_at(network)))
+            for network in self.model.module.get_networks().values()
+            if network.measure is not None
+            for _, attr in network.measure.criteria()
+        }
+        monitored = self._monitored()
+        if unknown := sorted(set(monitored) - criteria.keys()):
+            raise TrainerError(
+                f"EarlyStopping.monitor names {unknown}, which this training does not measure.",
+                f"Available names: {sorted(criteria)}.",
+            )
+        return {
+            name: json.dumps(CriterionsAttr.own_arguments(value_at(self._config, attr.key)), default=str)
+            for name, (attr, runs) in criteria.items()
+            if runs and (name in monitored if monitored else attr.is_loss)
+        }
+
+    def _score(self, values: dict[str, float]) -> float | None:
+        """The score of the window logged last, which logged ``values``: the sum of the losses, or of what early
+        stopping monitors, in the direction of its mode. ``None`` before the first of them starts, and while one
+        fills its first window. Once it sums other criteria, early stopping starts over and the best is looked for
+        again."""
+        scored = self._scored()
+        window = self.it_validation if self.dataloader_validation is None else len(self.dataloader_validation)
+        filling = any(
+            scored.keys() & network.measure.filling(window, self._scored_at(network))
+            for network in self.model.module.get_networks().values()
+            if network.measure is not None
+        )
+        if not scored or filling:
+            return None
+        if scored != self.early_stopping.scored:
+            self._checkpoint_writer.join()  # the write under way may name the best
+            self.early_stopping.restart(scored)
+            self._best_checkpoint_path = self._best_checkpoint_loss = None
+        logged = values if self._monitored() else self._loss_score
+        return sum(logged[name] for name in scored)
 
     def _declare_measure_window(self) -> None:
         """The widest window the logs read from a criterion's history: the training window or the
@@ -477,10 +523,14 @@ class _Trainer:
         all_checkpoints = sorted(
             p for p in path.glob("*.pt") if not p.name.startswith("crash_") and p.name != "resume_latest.pt"
         )
+        # A checkpoint scored on other losses, before a live change of them, is neither a contender nor pruned.
+        scores = {path: _checkpoint_score(path, self.early_stopping.worst_score) for path in all_checkpoints}
+        scored = self._scored()
+        all_checkpoints = [path for path in all_checkpoints if scores[path][1] in (None, scored)]
         best_loss = self.early_stopping.worst_score
         best_ckpt: Path | None = None
         for checkpoint_path in all_checkpoints:
-            checkpoint_loss = _checkpoint_score(checkpoint_path, self.early_stopping.worst_score)
+            checkpoint_loss = scores[checkpoint_path][0]
             if not math.isfinite(checkpoint_loss):
                 checkpoint_loss = self.early_stopping.worst_score
             if self.early_stopping.is_better(checkpoint_loss, best_loss):
@@ -523,9 +573,9 @@ class _Trainer:
         if self._resume_state is not None:
             if self.model_ema is not None:
                 for name, network in _ema_network(self.model_ema).get_networks().items():
-                    if name in self._resume_state.get("ema_iterations", {}):
+                    if name in self._resume_state["ema_iterations"]:
                         network._it = self._resume_state["ema_iterations"][name]
-            limits = self._resume_state.get("replay_limits", []) + self._replay_limits()
+            limits = self._resume_state["replay_limits"] + self._replay_limits()
             if limits and self.global_rank == 0:
                 warnings.warn(
                     "RESUME continues at next_epoch, but exact stochastic replay is not guaranteed: "
@@ -533,19 +583,17 @@ class _Trainer:
                     RuntimeWarning,
                     stacklevel=2,
                 )
-            measure_states = self._resume_state.get("measure_by_rank")
-            if measure_states is not None:
-                for kind, networks in measure_states[self.global_rank].items():
-                    model = (
-                        self.model.module
-                        if kind == "Model"
-                        else (_ema_network(self.model_ema) if self.model_ema is not None else None)
-                    )
-                    if model is None:
-                        continue
-                    for name, network in model.get_networks().items():
-                        if network.measure is not None and name in networks:
-                            network.measure.load_checkpoint_state(networks[name])
+            for kind, networks in self._resume_state["measure_by_rank"][self.global_rank].items():
+                model = (
+                    self.model.module
+                    if kind == "Model"
+                    else (_ema_network(self.model_ema) if self.model_ema is not None else None)
+                )
+                if model is None:
+                    continue
+                for name, network in model.get_networks().items():
+                    if network.measure is not None and name in networks:
+                        network.measure.load_checkpoint_state(networks[name])
             _restore_checkpoint_rng(self._resume_state["rng_by_rank"][self.global_rank])
 
         if self.early_stopping.is_stopped():
@@ -648,7 +696,7 @@ class _Trainer:
                 "early_stopping": (
                     {
                         key: getattr(self.early_stopping, key)
-                        for key in ("counter", "best_score", "early_stop", "stopped_otherwise")
+                        for key in ("counter", "best_score", "early_stop", "stopped_otherwise", "scored")
                     }
                     if isinstance(self.early_stopping, EarlyStopping)
                     else None
@@ -657,18 +705,13 @@ class _Trainer:
         self.checkpoint_save(self._deferred_score)
 
     def train(self) -> None:
-        """One training epoch: autocast, DDP or CPU, EMA, logging, checkpoints, validation at ``it_validation``."""
+        """One training epoch: autocast, EMA, logging, checkpoints, validation at ``it_validation``."""
         self._epoch_complete = False
         self._deferred_score = None
-        self._resume_cursor = {
-            "version": 1,
-            "kind": "unavailable",
-            "reason": "The epoch has not completed; its sample cursor and pending gradients were not saved.",
-        }
+        self._resume_cursor = _EPOCH_NOT_COMPLETED
         self.model.train()
         self.model.module.set_state(NetState.TRAIN)
         if self.model_ema is not None:
-            self.model_ema.eval()
             _ema_network(self.model_ema).set_state(NetState.TRAIN)
 
         clock = SweepClock()
@@ -684,13 +727,10 @@ class _Trainer:
         ):
             for batch_index, batch_sample in batch_iter:
                 with torch.amp.autocast("cuda", enabled=self.autocast):
-                    # Forward and backward under one DDP context: a micro-batch that steps no
-                    # optimizer accumulates locally, the one that closes the window reduces.
-                    with self.model.module.accumulation_sync(self.model):
-                        with clock.phase("forward"):
-                            self.model(batch_sample, clock=clock)
-                        with clock.phase("backward+step"):
-                            self.model.module.backward(self.model)
+                    with clock.phase("forward"):
+                        self.model(batch_sample, clock=clock)
+                    with clock.phase("backward+step"):
+                        self.model.module.backward(self.model)
                     if self.model_ema is not None:
                         with clock.phase("ema"):
                             self.model_ema.update_parameters(self.model.module)
@@ -724,13 +764,8 @@ class _Trainer:
 
                         stop = False
                         if self.global_rank == 0:
-                            # Default selection scores the losses only (lower is better); an explicit
-                            # monitor reads the full dict with the direction of EarlyStopping.mode.
-                            if isinstance(self.early_stopping, EarlyStopping) and self.early_stopping.monitor:
-                                score = self.early_stopping.get_score(loss)
-                            else:
-                                score = self.early_stopping.get_score(self._loss_score)
-                            stop = self.early_stopping(score)
+                            score = self._score(loss)
+                            stop = score is not None and self.early_stopping(score)
 
                             if batch_index + 1 == len(self.dataloader_training):
                                 self._deferred_score = score
@@ -738,9 +773,7 @@ class _Trainer:
                                 with clock.phase("checkpoint"):
                                     self.checkpoint_save(score)
 
-                            # Stop once the schedulers have decayed the learning rate to zero.
-                            optimizer = self.model.module.optimizer
-                            if not stop and optimizer is not None and optimizer.param_groups[0]["lr"] <= 0:
+                            if not stop and self._learning_rates_spent():
                                 self.early_stopping.stop()
                                 stop = True
                             if not stop and stalled:
@@ -798,6 +831,12 @@ class _Trainer:
         self.model.module.set_state(NetState.PREDICTION)
         if self.model_ema is not None:
             _ema_network(self.model_ema).set_state(NetState.PREDICTION)
+        if dist.is_initialized():
+            # The batch statistics are each rank's own: what is scored is the model rank 0 saves.
+            ema = [] if self.model_ema is None else [_ema_network(self.model_ema)]
+            for module in (self.model.module, *ema):
+                for buffer in module.buffers():
+                    dist.broadcast(buffer, 0)
 
         batch_sample: BatchSample = {}
         # A rank's padding is its last batch (``Data._split_validation``): run, so every rank runs as
@@ -865,9 +904,9 @@ class _Trainer:
         return value
 
     def _poll_live_requests(self) -> tuple[bool, dict[str, Any] | None]:
-        """Rank 0's pending requests at the poll cadence, in one broadcast: an on-demand validation
-        (SIGUSR1) and the control file's new tunables."""
-        if self.it % self._LIVE_POLL_INTERVAL != 0:
+        """Rank 0's pending requests, in one broadcast on several ranks: an on-demand validation
+        (SIGUSR1) and what the control file newly asks."""
+        if self.world_size > 1 and self.it % self._LIVE_POLL_INTERVAL != 0:
             return False, None
         requested, pending = self._poll_from_rank0(lambda: (self._validate_now, self._live_control.take()))
         if requested:
@@ -875,60 +914,93 @@ class _Trainer:
         return bool(requested), pending
 
     def _apply_live_tunables(self, pending: dict[str, Any]) -> None:
-        """Apply the tunables rank 0 polled. Rank 0 answers the request with one line of the log, what changed or
-        why nothing did, and records the changes into the run's config snapshot, each with the request that
-        caused it and who sent it."""
+        """Make the changes rank 0 polled. Rank 0 answers the request with one line of the log: what changed, or why
+        nothing did."""
         applied: list[dict[str, Any]] = []
         refusal = None
         try:
             applied = self._apply_tunables(pending)
-        except (TypeError, ValueError) as error:  # a request no rank can read changes nothing on any of them
-            refusal = str(error)
+        except Exception as error:  # a criterion can fail to build in any way, and a request never stops a run
+            refusal = " ".join(str(error).split())
         if self.global_rank == 0:
             tqdm.tqdm.write(self._live_control.answer(self.it, applied, refusal, pending))
-            if applied:
-                source = pending.get("source")
-                cause = {"revision": self._live_control.revision} | ({"source": source} if source else {})
-                self._interventions.extend(change | cause for change in applied)
-                self._record_interventions()
 
     def _apply_tunables(self, pending: dict[str, Any]) -> list[dict[str, Any]]:
-        """Apply the pending tunables to this rank's live state; return one audit entry per change. A value that
-        cannot be one is refused (``ValueError``) before anything is applied."""
-        new_lr = float(pending["lr"]) if "lr" in pending else None
-        interval = int(pending["it_validation"]) if "it_validation" in pending else None
-        if new_lr is not None and not new_lr > 0:
-            raise ValueError(f"lr must be positive, not {new_lr}")
-        applied: list[dict[str, Any]] = []
-        if new_lr is not None:
-            applied.append({"it": self.it, "key": "lr", "from": self._current_lr(), "to": new_lr})
-            self.model.module.rebase_lr(new_lr)
-        if interval is not None:
-            old = self.it_validation
-            self.it_validation = max(1, interval)
-            self._declare_measure_window()
-            applied.append({"it": self.it, "key": "it_validation", "from": old, "to": self.it_validation})
-        if pending.get("stop_after_epoch") and self.epochs > self.epoch + 1:
-            # The epoch under way is the last: it ends on its own validation, checkpoint and resume point.
-            applied.append({"it": self.it, "key": "epochs", "from": self.epochs, "to": self.epoch + 1})
-            self.epochs = self.epoch + 1
+        """Amend the run's config as ``pending`` asks, take what it then declares, and return one trace entry per
+        change, with the request that caused it and who sent it. A request that cannot be met raises before anything
+        is changed."""
+        model = self.model.module
+        networks = {
+            model.config_block(name): net for name, net in model.get_networks().items() if net.optimizer is not None
+        }
+        changes: dict[str, Any] = {}
+        if "lr" in pending:
+            changes = {f"Trainer.Model.{name}.optimizer.lr": pending["lr"] for name in networks}
+        if "it_validation" in pending:
+            changes["Trainer.it_validation"] = pending["it_validation"]
+        changes |= pending.get("set_parameters") or {}
+        rates: dict[str, float] = {}
+        for key, value in changes.items():
+            setting = SETTING.fullmatch(key)
+            if setting is None or (setting["lr"] and setting["network"] not in networks):
+                raise ConfigError(f"'{key}' is not a live setting: change it in the config file and RESUME.")
+            if value is None and value_at(self._config, key) is None:
+                raise ConfigError(f"'{key}' is not in the run's config: there is nothing to remove.")
+            if not setting["criteria"]:
+                changes[key] = number = float(value or 0) if setting["lr"] else int(value or 0)
+                if not 0 < number < math.inf:
+                    raise ConfigError(f"'{key}' must be positive, not {value}.")
+                if setting["lr"]:
+                    rates[setting["network"]] = number
+        events = [(key, value_at(self._config, key), value) for key, value in changes.items()]
+        # The epoch under way is the last: it ends on its own validation, checkpoint and resume point. The config
+        # keeps its epochs, which a RESUME goes on to.
+        last = self.epoch + 1 if pending.get("stop_after_epoch") else self.epochs
+        if last < self.epochs:
+            events.append(("epochs", self.epochs, last))
+        if not events:
+            return []
+        source = pending.get("source")
+        cause = {"revision": self._live_control.revision} | ({"source": source} if source else {})
+        applied = [{"it": self.it, "key": key, "from": old, "to": new} | cause for key, old, new in events]
+        config, measures = _amend(self._config_snapshot, self._config, list(changes.items()), self._models(), True)
+        config["Interventions"] = [*(self._config.get("Interventions") or []), *applied]
+        if measures:
+            before, after = (
+                {(attr.name, attr.key) for measure in held if measure is not None for _, attr in measure.criteria()}
+                for held in ([net.measure for net in model.get_networks().values()], measures[0].values())
+            )
+            lost = sorted(name for name, _ in before - after if name in self._monitored())
+            if lost:
+                raise ConfigError(f"Early stopping monitors {lost}, which would no longer be measured.")
+        _on_every_rank(lambda: _write_tree(self._config_snapshot, config) if self.global_rank == 0 else None)
+        self._config = config
+        for changed, measured in zip(self._models(), measures, strict=False):  # none when no criterion changes
+            changed.take_measures(measured)
+        for name, rate in rates.items():
+            networks[name].rebase_lr(rate)
+        self.it_validation = changes.get("Trainer.it_validation", self.it_validation)
+        self.epochs = last
+        self._declare_measure_window()
         return applied
 
-    def _current_lr(self) -> float | None:
-        """The learning rate of the first network that owns an optimizer, for the audit trail."""
-        for network in self.model.module.get_networks().values():
-            if network.optimizer is not None:
-                return float(network.optimizer.param_groups[0]["lr"])
-        return None
+    def _learning_rates(self) -> list[float]:
+        """The learning rate of every network that owns an optimizer: a composite's root owns none."""
+        return [
+            float(network.optimizer.param_groups[0]["lr"])
+            for network in self.model.module.get_networks().values()
+            if network.optimizer is not None
+        ]
 
-    def _record_interventions(self) -> None:
-        """Append the intervention audit trail and the current it_validation to the config snapshot. Rank 0."""
-        _record_interventions(self._config_snapshot, self._interventions, self.it_validation)
+    def _learning_rates_spent(self) -> bool:
+        """Whether the schedulers have decayed every learning rate to zero: nothing is left to train."""
+        rates = self._learning_rates()
+        return bool(rates) and max(rates) <= 0
 
     def checkpoint_save(self, loss: float | None, crash: bool = False) -> None:
         """Save model and optimizer states, keeping all checkpoints or only the best one.
 
-        The training thread copies the states into host memory; serialisation, publish and BEST
+        The training thread copies the states into host memory; serialization, publish and BEST
         pruning run on the writer's thread, joined before the next save and at exit.
 
         Args:
@@ -957,6 +1029,8 @@ class _Trainer:
             "epoch": self.epoch,
             "it": self.it,
             "loss": checkpoint_loss,
+            "scored": self._scored(),
+            "Interventions": json.dumps(self._config.get("Interventions") or []),
             "Model": self.model.module.network_states(),
             "resume": self._resume_cursor,
         }
@@ -965,34 +1039,12 @@ class _Trainer:
             save_dict["Model_EMA"] = _ema_network(self.model_ema).network_states()
             save_dict["Model_EMA_n_averaged"] = int(self.model_ema.n_averaged)
 
-        save_dict.update(
-            {
-                f"{name}_optimizer_state_dict": network.optimizer.state_dict()
-                for name, network in self.model.module.get_networks().items()
-                if network.optimizer is not None
-            }
-        )
-        save_dict.update(
-            {
-                f"{name}_it": network._it
-                for name, network in self.model.module.get_networks().items()
-                if network.optimizer is not None
-            }
-        )
-        save_dict.update(
-            {
-                f"{name}_nb_lr_update": network._nb_lr_update
-                for name, network in self.model.module.get_networks().items()
-                if network.optimizer is not None
-            }
-        )
-        save_dict.update(
-            {
-                f"{name}_schedulers_state_dict": network.schedule_states()
-                for name, network in self.model.module.get_networks().items()
-                if network.optimizer is not None
-            }
-        )
+        for name, network in self.model.module.get_networks().items():
+            if network.optimizer is not None:
+                save_dict[f"{name}_optimizer_state_dict"] = network.optimizer.state_dict()
+                save_dict[f"{name}_it"] = network._it
+                save_dict[f"{name}_nb_lr_update"] = network._nb_lr_update
+                save_dict[f"{name}_schedulers_state_dict"] = network.schedule_states()
 
         snapshot = _on_host(save_dict)
 
@@ -1051,19 +1103,6 @@ class _Trainer:
         if self.global_rank != 0:
             return {}
 
-        images_log = []
-        if len(self.data_log):
-            for name, data_type in self.data_log.items():
-                if name in batch_sample:
-                    data_type[0](
-                        self.tb,
-                        f"{type_log}/{name}",
-                        batch_sample[name].tensor[: self.data_log[name][1]].detach().cpu().numpy(),
-                        self.it,
-                    )
-                else:
-                    images_log.append(name.replace(":", "."))
-
         for label, model in models.items():
             for name, network in model.get_networks().items():
                 # EMA has no training forward: its first window may be empty, and the collector omits it.
@@ -1083,18 +1122,7 @@ class _Trainer:
                         self.it,
                     )
 
-            if len(images_log):
-                # get_layers is model-scoped: run it once per model, not once per network.
-                for name, layer, _ in model.get_layers(
-                    [v.tensor for v in batch_sample.values() if v.is_input],
-                    images_log,
-                ):
-                    self.data_log[name][0](
-                        self.tb,
-                        f"{type_log}/{name}{label}",
-                        layer[: self.data_log[name][1]].detach().cpu().numpy(),
-                        self.it,
-                    )
+        draw_data_log(self.data_log, self.tb, type_log, batch_sample, models, self.it)
 
         if type_log == "Training":
             for name, network in self.model.module.get_networks().items():
@@ -1136,7 +1164,7 @@ def _agreed_patch(gathered: list, template: list[int]) -> list[int] | None:
         return None
     if any(
         not isinstance(proposal, list)
-        or len(proposal) != len(template)
+        or len(proposal) != len(template or proposal)
         or not all(isinstance(size, int) for size in proposal)
         for proposal in proposals
     ):
@@ -1234,10 +1262,12 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
 
         state = State[konfai_state()]
         # The model's downsampling multiple is final before init(); each case's free axis rounds up to it.
-        self.dataset.set_free_axis_multiple(self.model.downsampling_factor())
+        self.dataset.set_free_axis_multiple(self.model.downsampling_factor(), self.model.convolved_axes())
         # The split is drawn on the launcher before spawn, from the run's seed: an unseeded split would be
         # redrawn on RESUME and leak validation cases into training.
         seed_all(self.drawn_seed)
+        # Before prepare(), where a handed Crop reads its case, whole or by regions as the budget holds it.
+        set_per_rank_budget(self.dataset.resolved_budget().per_rank_bytes(node_local_ranks()))
         self.dataset.prepare()
         self.model.bind(
             self.autocast, state, self.dataset.get_groups_dest(), self.gradient_checkpoints, self.gpu_checkpoints
@@ -1288,7 +1318,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
             elif statistics_path.exists():
                 statistics_path.unlink()
 
-        state_dict = {}
+        state_dict, amended_config = {}, None
         with startup_clock().phase("checkpoint"):
             if state != State.TRAIN:
                 state_dict = self._load()
@@ -1299,19 +1329,22 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                         f" written by {self._resume_state['world_size']}, this run has {world_size // self.size}.",
                         f"Relaunch RESUME on {self._resume_state['world_size']} training rank(s).",
                     )
-            self.model.load(state_dict, init=True, ema=False, override_lr=self.override_lr)
+                amended_config = self._meet_checkpoint(state_dict)
+                load_checkpoint(self.model, state_dict, self.path_to_model, TrainerError, override_lr=self.override_lr)
+            else:
+                self.model.load(state_dict, override_lr=self.override_lr)
             if self.ema_decay > 0:
-                self.model_ema = AveragedModel(self.model, **self._ema_update())
+                self.model_ema = AveragedModel(self.model, **self._ema_update()).eval()
                 _ema_network(self.model_ema).load(state_dict, init=False, ema=True)
                 if "Model_EMA_n_averaged" in state_dict:
                     self.model_ema.n_averaged.fill_(cast(int, state_dict["Model_EMA_n_averaged"]))
 
         (statistics_directory() / self.name).mkdir(exist_ok=True)
-        # The snapshot traces the run's live changes, which a RESUME continues: the trace outlives the copy.
-        traced = _traced_interventions(self.config_namefile) if state == State.RESUME else []
-        snapshot(self.config_path_src, self.config_namefile)
-        if traced:
-            _record_interventions(self.config_namefile, traced)
+        record = self.config_namefile
+        if amended_config is None:
+            snapshot(self.config_path_src, record)
+        else:
+            _write_tree(record, amended_config)
 
         self.dataloader, train_names, validation_names = self.dataset.get_data(world_size // self.size)
         # A checkpoint of weights alone (no cursor, iteration 0) starts a new training: no split to keep.
@@ -1323,6 +1356,34 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
             path.write_text("".join(f"{name}\n" for name in names), encoding=case_list_encoding())
         # The run's seed, where _resolve_seed reads it on RESUME; written after the clearing above.
         (statistics_directory() / self.name / "Seed.txt").write_text(f"{self.drawn_seed}\n")
+
+    def _meet_checkpoint(self, state_dict: dict[str, Any]) -> dict[str, Any] | None:
+        """Bring the run to the live changes its checkpoint was trained under. The checkpoint and the config each list
+        the ones they hold, from the first config on, which lists none: those the config alone holds are undone, then
+        those the checkpoint alone holds made. The learning rates are the checkpoint's own. Returns the config the run
+        records, ``None`` when it is the file as it stands."""
+        if "Interventions" not in state_dict:
+            return None
+        config, _ = _record_tree(self.config_path_src, self.config_path_src)
+        held, made = config.get("Interventions") or [], json.loads(state_dict["Interventions"])
+        if held == made:
+            return None
+        shared = sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(held, made, strict=False)))
+        undone = [(entry["key"], entry["from"]) for entry in reversed(held[shared:])]
+        changes = undone + [(entry["key"], entry["to"]) for entry in made[shared:]]
+        changes = [(key, value) for key, value in changes if SETTING.fullmatch(key)]
+        config, measures = _amend(self.config_path_src, config, changes, [self.model], False)
+        for measured in measures:  # none when no criterion changes
+            self.model.take_measures(measured)
+        config["Interventions"] = made
+        self._take_interval(config)
+        print(f"[KonfAI] RESUME: brought to the {len(made)} live change(s) of its checkpoint.", flush=True)
+        return config
+
+    def _take_interval(self, config: dict[str, Any]) -> None:
+        """The validation interval a run's ``config`` holds, ``None`` for one validation an epoch."""
+        it_validation = value_at(config, "Trainer.it_validation")
+        self.it_validation = it_validation if isinstance(it_validation, int) else None
 
     def _report_split_drift(self, train_names: list[str], validation_names: list[str]) -> None:
         """Warn when the split RESUME redrew is not the one the run recorded last.
@@ -1405,7 +1466,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
 
     def _ema_update(self) -> dict[str, Any]:
         """The EMA rule for AveragedModel: torch's fused ``multi_avg_fn``."""
-        return {"multi_avg_fn": get_ema_multi_avg_fn(self.ema_decay)}
+        return {"multi_avg_fn": functools.partial(_ema_rule, self.ema_decay)}
 
     def run_process(
         self,
@@ -1414,7 +1475,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
         local_rank: int,
         dataloaders: list[DataLoader],
     ):
-        """Launch the training via ``_Trainer``: wrap the model with DDP or the CPU fallback, attach EMA.
+        """Launch the training via ``_Trainer``: place the model and its EMA copy on this rank.
 
         Args:
             world_size (int): Number of model replicas sharding the data: the spawned process count
@@ -1423,18 +1484,22 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
             local_rank (int): Local rank within the node.
             dataloaders (list[DataLoader]): Training and validation dataloaders.
         """
-        model = place_graph(self.model, local_rank * self.size) if len(cuda_visible_devices()) else self.model
+        if len(cuda_visible_devices()):
+            model = place_graph(self.model, local_rank * self.size)
+        else:
+            if dist.is_initialized():
+                # The ranks of a machine are handed the same memory: each steps on weights of its own.
+                self.model, self.model_ema = copy.deepcopy((self.model, self.model_ema))
+            model = self.model
         if self.channels_last:
             Network.set_channels_last(model)
         if self.torch_compile:
             eager = self.model.compile_walk()
             if eager is not None and global_rank == 0:
                 print(f"[KonfAI] torch_compile is set, but the graph walk stays eager: {eager}.", flush=True)
-        if dist.is_initialized():
-            model = DDP(model, **_ddp_kwargs(model, local_rank, self.size))
-        else:
-            model = Model(model)
         if self.model_ema is not None:
+            # Left on the host, where the ranks of a machine are handed the same memory: each counts its own.
+            self.model_ema.n_averaged = self.model_ema.n_averaged.clone()
             self.model_ema.module = place_graph(_ema_network(self.model_ema), local_rank * self.size)
             if self.channels_last:
                 Network.set_channels_last(_ema_network(self.model_ema))
@@ -1458,7 +1523,7 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                     self.it_validation,
                     self.it_lr_update,
                     self.it,
-                    cast(Model, model),  # DDP stands in for Model: the same module/train/eval/call surface
+                    Model(model),
                     self.model_ema,
                     self.config_namefile,
                     dataloaders[0],
@@ -1468,11 +1533,14 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                 ) as t:
                     t.run()
                 return
-            except torch.cuda.OutOfMemoryError:
+            except torch.cuda.OutOfMemoryError as out_of_memory:
                 if self._vram_patch_template is None:
                     raise  # no free axis declared: not auto-patched
+                if t.it > self.it:  # a loss started or added since: the run goes on from there, as it was changed
+                    self.it, self.epoch, self.epochs, self._resume_state = t.it, t.epoch, t.epochs, None
+                    self._take_interval(_load_tree(self.config_namefile))
                 # The step that just OOMed measured its transient. Drop its gradients before reading free
-                # VRAM. The OOM fires on the first batch's forward, before any optimizer.step(); a mid-step
+                # VRAM. The OOM fires on a batch's forward, before any optimizer.step(); a mid-step
                 # OOM leaves a one-batch partial update in place, which the restart continues from.
                 measured = vram.transient_at_oom(device)
                 self.model.zero_grad(set_to_none=True)
@@ -1490,11 +1558,12 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                 )
                 if agreed is None:
                     raise
+                replan = functools.partial(self._adopt_patch_candidate, agreed)
+                vram.replan_after_oom(replan, out_of_memory, global_rank)
                 print(
                     f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> "
                     f"re-planning the free patch axes to {agreed} and restarting the training run."
                 )
-                self._adopt_patch_candidate(agreed)
                 vram.reset_peak(device)
                 dataloaders = self.dataset.get_data(world_size)[0][global_rank]
 

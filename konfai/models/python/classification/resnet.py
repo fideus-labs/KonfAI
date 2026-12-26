@@ -142,25 +142,7 @@ class ResNetStage(network.ModuleArgsDict):
 class ResNetStem(network.ModuleArgsDict):
     def __init__(self, in_channels: int, out_features: int, dim: int):
         super().__init__()
-        self.add_module(
-            "ConvBlock",
-            blocks.ConvBlock(
-                in_channels,
-                out_features,
-                [
-                    blocks.BlockConfig(
-                        kernel_size=7,
-                        stride=2,
-                        padding=3,
-                        bias=False,
-                        activation="ReLU",
-                        norm_mode=blocks.NormMode.BATCH.name,
-                    )
-                ],
-                dim=dim,
-                alias=[["conv1"], ["bn1"], []],
-            ),
-        )
+        self.add_module("ConvBlock", _conv(in_channels, out_features, 7, 2, "ReLU", dim, [["conv1"], ["bn1"], []]))
         self.add_module(
             "MaxPool",
             blocks.get_torch_module("MaxPool", dim)(kernel_size=3, stride=2, padding=1),

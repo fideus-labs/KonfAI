@@ -49,7 +49,7 @@ from konfai.data.transform import (  # noqa: E402
 )
 from konfai.metric.measure import MAE, Dice  # noqa: E402
 from konfai.predictor import OutputDataset  # noqa: E402
-from konfai.utils.errors import ConfigError, KonfAIError  # noqa: E402
+from konfai.utils.errors import ConfigError, DatasetManagerError, KonfAIError  # noqa: E402
 
 # --------------------------------------------------------------------------- recording and trees
 
@@ -775,26 +775,26 @@ def test_a_config_tree_must_hold_the_workflow_root() -> None:
 
 def test_list_components_names_the_config_vocabulary() -> None:
     """The catalog answers with the exact spelling a YAML config references each component by."""
-    transforms = {component.name: component for component in api.list_components("transforms")}
+    transforms = {component.name: component for component in api.list_components("transform")}
     assert transforms["Resample"].config_reference == "Resample" and transforms["Resample"].doc
 
-    assert {"Dice", "MAE"} <= {component.name for component in api.list_components("criteria")}
-    assert "Median" in {component.name for component in api.list_components("reductions")}
-    assert "CosineAnnealing" in {component.name for component in api.list_components("schedulers")}
-    assert "Flip" in {component.name for component in api.list_components("augmentations")}
-    assert "Conv" in {component.name for component in api.list_components("blocks")}
+    assert {"Dice", "MAE"} <= {component.name for component in api.list_components("criterion")}
+    assert "Median" in {component.name for component in api.list_components("reduction")}
+    assert "CosineAnnealing" in {component.name for component in api.list_components("scheduler")}
+    assert "Flip" in {component.name for component in api.list_components("augmentation")}
+    assert "Conv" in {component.name for component in api.list_components("block")}
 
-    models = {component.config_reference for component in api.list_components("models")}
+    models = {component.config_reference for component in api.list_components("model")}
     assert "default|UNet.yml" in models  # the declarative catalog
     assert "segmentation.UNet.UNet" in models  # the Python catalog, in Model.classpath spelling
 
 
 def test_a_declarative_model_is_listed_with_the_summary_of_its_header() -> None:
-    """``konfai list models`` prints one line per model: a declarative file's summary is its header's
+    """``konfai list model`` prints one line per model: a declarative file's summary is its header's
     first paragraph, not the whole header (up to 67 comment lines)."""
     docs = {
         component.config_reference: component.doc
-        for component in api.list_components("models")
+        for component in api.list_components("model")
         if component.config_reference.startswith("default|")
     }
     assert docs["default|DynUNet.yml"] == "Declarative KonfAI DynUNet (nnU-Net-style dynamic U-Net)."
@@ -805,9 +805,10 @@ def test_a_declarative_model_is_listed_with_the_summary_of_its_header() -> None:
     assert all(doc and len(doc) < 400 for doc in docs.values()), docs
 
 
-def test_list_components_refuses_an_unknown_kind() -> None:
-    with pytest.raises(ConfigError, match="component kind"):
-        api.list_components("optimizers")
+@pytest.mark.parametrize("kind", ["optimizer", "transforms", "loss"])
+def test_list_components_refuses_a_name_that_is_no_kind(kind: str) -> None:
+    with pytest.raises(ConfigError, match="Expected one of: transform, augmentation, criterion"):
+        api.list_components(kind)
 
 
 # ------------------------------------------------------------- a model YAML named by a relative path
@@ -1367,6 +1368,47 @@ def test_a_prediction_session_sizes_its_patch_afresh_for_each_run(
                 values, _ = session.run({case: {"CT": image_to_data(image)}})[case]["PRED"]
                 expected = sitk.GetArrayFromImage(sitk.ReadImage(str(workspace / "Pred" / case / "PRED.mha")))
                 np.testing.assert_allclose(np.moveaxis(values, 0, -1), expected, rtol=0, atol=1e-6, err_msg=case)
+
+
+@pytest.mark.parametrize(("shape", "patch"), [((8, 8), None), ((8, 8), ()), ((8, 8), (0, 0)), ((4, 8, 8), (1, 0, 0))])
+def test_an_image_of_fewer_axes_than_the_network_convolves_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: tuple[int, ...], patch: tuple[int, ...] | None
+) -> None:
+    """torch reads the batch of a 2-D image as one volume without a batch: the prediction was written, and wrong."""
+    monkeypatch.chdir(tmp_path)
+    image = np.zeros((1, *shape), dtype=np.float32), {}
+    model = torch.nn.Sequential(torch.nn.Conv3d(1, 2, 3, padding=1))
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        tree = _session_tree(token, patch=patch or ())
+        if patch is None:
+            tree["Predictor"]["Dataset"]["Patch"] = "None"
+        with (
+            pytest.raises(DatasetManagerError, match=r"convolves 3 axes, and case 'FLAT.*' gives it 2"),
+            api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session,
+        ):
+            session.run({"FLAT": {"CT": image}})
+
+
+def test_an_empty_patch_size_is_the_whole_case_whatever_its_axes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``patch_size: []`` declares no axis: one session runs a 2-D case then a 3-D one, whole, or cut under a cap."""
+    monkeypatch.chdir(tmp_path)
+    model, seen = torch.nn.Sequential(torch.nn.LeakyReLU()), []
+    model.register_forward_pre_hook(lambda _module, inputs: seen.append(tuple(inputs[0].shape[2:])))
+    with api._registered_live_model(model) as token:
+        checkpoint = api._live_checkpoint(model, tmp_path)
+        for cap, windows in ((None, [(9, 8), (5, 9, 8)]), (200, [(9, 8), (5, 5, 8), (5, 5, 8)])):
+            tree = _session_tree(token, patch=())
+            tree["Predictor"]["Dataset"]["Patch"].update(max_voxels=cap, overlap=0)
+            seen.clear()
+            with api.PredictionSession([checkpoint], tree, predictions_dir=tmp_path / "Session") as session:
+                for shape in ((9, 8), (5, 9, 8)):
+                    image = np.ones((1, *shape), dtype=np.float32), {}
+                    values, _ = session.run({"P": {"CT": image}})["P"]["PRED"]
+                    np.testing.assert_array_equal(values, image[0])
+            assert seen == windows
 
 
 def test_a_session_s_forward_draws_the_seed_of_the_case_it_is_handed_on_every_run(

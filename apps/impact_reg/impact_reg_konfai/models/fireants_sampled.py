@@ -18,23 +18,23 @@
 """FireANTs' rigid and affine registrations over boxes of the images, read as they are needed.
 
 FireANTs' linear stages warp the whole moving image onto the whole fixed grid at every iteration (``rigid.py``,
-``affine.py``: ``affine_grid`` + ``grid_sample`` over the fixed shape, then the loss). Here the same parametrisation,
+``affine.py``: ``affine_grid`` + ``grid_sample`` over the fixed shape, then the loss). Here the same parametrization,
 optimizer, pyramid and losses run on boxes of the fixed grid: a box's normalized coordinates are a linear map of the
 whole image's (``-1 + 2 i / (N - 1)``, align_corners), so the moving box a fixed box reads is the affine image of its
-corners widened by a voxel, and the interpolation inside it is the whole image's to the bit. Every box of the level
+corners widened by a pixel, and the interpolation inside it is the whole image's to the bit. Every box of the level
 makes an iteration, FireANTs' own; the boxes go by packets, each scored and forgotten; local cross-correlation takes
-each box with its window's halo. With samples, an iteration reads that many voxels drawn anew, as elastix draws its
+each box with its window's halo. With samples, an iteration reads that many pixels drawn anew, as elastix draws its
 points. The pyramid levels are FireANTs' (:func:`~impact_reg_konfai.ooc.build_level`), built by blocks to a
 memmap.
 
 Nothing of FireANTs is changed: the linear classes below override ``optimize`` alone.
 
 FireANTs' deformable stages (greedy and SyN, compositive, Adam) hold the warp, its Adam moments and both images on
-the device and step every voxel at every iteration. :func:`sampled_deformable_class` runs the same iteration on
+the device and step every pixel at every iteration. :func:`sampled_deformable_class` runs the same iteration on
 boxes of the warp, which lives off the device with its moments when the device cannot hold them: a box is read with
-a halo wide enough for what the iteration reads around a voxel (the loss window, the gradient and warp smoothing),
+a halo wide enough for what the iteration reads around a pixel (the loss window, the gradient and warp smoothing),
 the images under it are read where the box's warp sends it, and the step is FireANTs' own (smoothed gradient, Adam
-direction, normalisation by the largest step, composition, smoothing). Every box steps at every iteration: the
+direction, normalization by the largest step, composition, smoothing). Every box steps at every iteration: the
 stage is FireANTs' on the whole image, whatever the boxes.
 """
 
@@ -81,7 +81,7 @@ from ..ooc import (
 
 def _box_to_global(start: Sequence[int], stop: Sequence[int], shape: Sequence[int], device, dtype) -> torch.Tensor:
     """The homogeneous map from a box's normalized coordinates to the whole image's, (x, y, z) order: along an axis
-    of ``N`` voxels, voxel ``i`` sits at ``-1 + 2 i / (N - 1)``, and the box ``[i0, i1)`` spans ``b = i1 - i0``."""
+    of ``N`` pixels, pixel ``i`` sits at ``-1 + 2 i / (N - 1)``, and the box ``[i0, i1)`` spans ``b = i1 - i0``."""
     matrix = np.eye(len(shape) + 1)  # filled on the host: one copy to the device, not a launch an entry
     for axis, (i0, i1, extent) in enumerate(zip(reversed(start), reversed(stop), reversed(shape), strict=True)):
         b = i1 - i0
@@ -94,13 +94,13 @@ def _box_to_global(start: Sequence[int], stop: Sequence[int], shape: Sequence[in
 
 
 def _box_coordinates(low: Sequence[int], high: Sequence[int], shape: Sequence[int], device, dtype) -> torch.Tensor:
-    """The normalized coordinates on a ``shape`` grid of the voxels of its box ``[low, high)``, ``[1, *size, 3]``."""
+    """The normalized coordinates on a ``shape`` grid of the pixels of its box ``[low, high)``, ``[1, *size, 3]``."""
     theta = _box_to_global(low, high, shape, device, dtype)[:-1].unsqueeze(0)
     return F.affine_grid(theta, (1, 1, *(b - a for a, b in zip(low, high, strict=True))), align_corners=True)
 
 
 def _held_voxels(level: RegionSource, masked: bool, listed: bool = False) -> tuple[int, torch.Tensor | None]:
-    """The voxels of ``level`` its points are drawn from, those its mask (the last channel) keeps when masked: how
+    """The pixels of ``level`` its points are drawn from, those its mask (the last channel) keeps when masked: how
     many, and with ``listed`` their flat indices while they number _TOGETHER at most (None past that)."""
     total = math.prod(level.shape)
     if not masked:
@@ -132,9 +132,9 @@ def _draw(
     distinct: bool = False,
     listed: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """``count`` voxels of ``level`` drawn uniformly, anew, as flat indices. Masked, of the ``held`` voxels (at least
-    one) its mask keeps: voxels drawn over the level and those inside it taken, as elastix's random sampler draws in a
-    mask, ``_TOGETHER`` proposals at most a round. ``distinct``: ``count`` different voxels (at most ``held``), a
+    """``count`` pixels of ``level`` drawn uniformly, anew, as flat indices. Masked, of the ``held`` pixels (at least
+    one) its mask keeps: pixels drawn over the level and those inside it taken, as elastix's random sampler draws in a
+    mask, ``_TOGETHER`` proposals at most a round. ``distinct``: ``count`` different pixels (at most ``held``), a
     repeat drawn again, or picked among ``listed`` (``_held_voxels``), which proposes none in vain however few the
     mask holds or however many are asked."""
     if distinct and listed is not None:
@@ -142,13 +142,13 @@ def _draw(
     total = math.prod(level.shape)
     flats, found = [], 0
     while found < count:
-        left = held - found if distinct else held  # the voxels a proposal can still add
+        left = held - found if distinct else held  # the pixels a proposal can still add
         flat = torch.as_tensor(
             draws.integers(total, size=min(_TOGETHER, math.ceil(1.25 * (count - found) * total / max(left, 1))))
         )
         if masked:
             flat = flat[(level.points(flat)[0, -1] >= 0.5).cpu()]
-        if distinct:  # the new voxels, in random order: the first ones are a uniform pick among them
+        if distinct:  # the new pixels, in random order: the first ones are a uniform pick among them
             flat = torch.unique(flat)
             flat = flat[~torch.isin(flat, torch.cat(flats))] if flats else flat
             flat = flat[torch.as_tensor(draws.permutation(len(flat)))]
@@ -159,14 +159,14 @@ def _draw(
 
 def _moved_at(flat: torch.Tensor, shape: Sequence[int], moving: RegionSource, matrix: torch.Tensor) -> torch.Tensor:
     """The moving level where ``matrix`` (normalized coordinates of a ``shape`` grid to the moving level's) sends
-    the voxels ``flat`` of that grid, ``[1, C, N]``: linear in its 2^D neighbours, zero outside it, as ``grid_sample``
+    the pixels ``flat`` of that grid, ``[1, C, N]``: linear in its 2^D neighbors, zero outside it, as ``grid_sample``
     reads it with ``align_corners``, its gradient going to ``matrix``."""
     device, dtype = matrix.device, matrix.dtype
     voxels = torch.stack(torch.unravel_index(flat.to(device), tuple(shape)), -1).flip(-1).to(dtype)  # (x, y, z)
     step = torch.tensor([2.0 / (n - 1) if n > 1 else 0.0 for n in reversed(shape)], device=device, dtype=dtype)
     at = (voxels * step - (step > 0).to(dtype)) @ matrix[:-1, :-1].T + matrix[:-1, -1]
     extents = torch.tensor(moving.shape, device=device)
-    position = ((at + 1) * (extents.flip(0) - 1) / 2).flip(-1)  # voxels of the moving level, numpy order
+    position = ((at + 1) * (extents.flip(0) - 1) / 2).flip(-1)  # pixels of the moving level, numpy order
     low = position.floor()
     fraction, low = position - low, low.long()
     strides = torch.tensor([math.prod(moving.shape[axis + 1 :]) for axis in range(len(shape))], device=device)
@@ -182,9 +182,9 @@ def _moved_at(flat: torch.Tensor, shape: Sequence[int], moving: RegionSource, ma
 
 
 def _points_packets(flat: torch.Tensor, fixed: RegionSource, moving: RegionSource, matrix, together: int):
-    """A draw of points by packets of ``together``: the moving level where ``matrix`` sends the voxels ``flat`` of
+    """A draw of points by packets of ``together``: the moving level where ``matrix`` sends the pixels ``flat`` of
     the fixed level (``_moved_at``), and the fixed level there, ``[1, C, N, 1, ...]``: a packet of the level's rank,
-    which a correlation's window of one voxel reads too."""
+    which a correlation's window of one pixel reads too."""
     spatial = (1,) * (len(fixed.shape) - 1)
     for start in range(0, len(flat), together):
         piece = flat[start : start + together]
@@ -192,7 +192,7 @@ def _points_packets(flat: torch.Tensor, fixed: RegionSource, moving: RegionSourc
         yield moved.reshape(*moved.shape, *spatial), target.reshape(*target.shape, *spatial), None
 
 
-#: The voxels a packet of boxes holds at most, unless told: what is scored at once, then forgotten.
+#: The pixels a packet of boxes holds at most, unless told: what is scored at once, then forgotten.
 _TOGETHER = 8 * 64**3
 #: elastix's gain sequence a / (A + k + 1)^alpha, with the constants its documentation recommends (Spall).
 _GAIN_A, _GAIN_ALPHA = 50.0, 0.602
@@ -200,10 +200,10 @@ _GAIN_A, _GAIN_ALPHA = 50.0, 0.602
 
 def _moved_and_fixed(tiles, halo: int, fixed_level: RegionSource, moving_level: RegionSource, matrix, together):
     """The moving image through ``matrix`` (normalized coordinates of the fixed level to the moving one's) and the
-    fixed image over ``tiles`` read with ``halo`` voxels around them, by packets of ``[K, C, *size]`` each, and the
-    voxels of each packet that are a tile's own (``[K, 1, *size]`` of ones and zeros; None without a halo, where
+    fixed image over ``tiles`` read with ``halo`` pixels around them, by packets of ``[K, C, *size]`` each, and the
+    pixels of each packet that are a tile's own (``[K, 1, *size]`` of ones and zeros; None without a halo, where
     all are). Levels in files are read a tile at a time. Levels on the device give the tiles of one size together,
-    ``together`` voxels at most, in one sampling of the moving level: a draw of many small boxes then costs a few
+    ``together`` pixels at most, in one sampling of the moving level: a draw of many small boxes then costs a few
     calls."""
     shape = fixed_level.shape
 
@@ -225,7 +225,7 @@ def _moved_and_fixed(tiles, halo: int, fixed_level: RegionSource, moving_level: 
     by_size: dict[tuple[int, ...], list] = {}
     for low, high, voxels in regions:
         by_size.setdefault(tuple(b - a for a, b in zip(low, high, strict=True)), []).append((voxels, low))
-    # A voxel further along an axis is 2 / (N - 1) further in normalized coordinates, (x, y, z) order.
+    # A pixel further along an axis is 2 / (N - 1) further in normalized coordinates, (x, y, z) order.
     step = torch.tensor([2.0 / (n - 1) if n > 1 else 0.0 for n in reversed(shape)], device=matrix.device)
     moving = moving_level.tensor[None].float()
     for size, boxes in by_size.items():
@@ -260,8 +260,8 @@ def _counted(
     loss, moved: torch.Tensor, fixed: torch.Tensor, region: torch.Tensor | None
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """The intensities FireANTs' mutual information counts in a packet of boxes ``[K, C, *size]``, every element a
-    point: over the voxels ``region`` (``[K, 1, *size]``) holds, when given (a box's own, its halo being another
-    box's), and the voxels both masks keep, when masked; divided by the packet's largest when it passes 1."""
+    point: over the pixels ``region`` (``[K, 1, *size]``) holds, when given (a box's own, its halo being another
+    box's), and the pixels both masks keep, when masked; divided by the packet's largest when it passes 1."""
     moved, fixed = moved.flatten(2), fixed.flatten(2)
     mask = None
     if loss.masked:
@@ -272,7 +272,7 @@ def _counted(
     if region is not None:
         held = region.flatten(1) >= 0.5
         mask = held if mask is None else mask & held
-    largest = max(moved.max(), fixed.max())  # over the packet, whatever voxels a call counts
+    largest = max(moved.max(), fixed.max())  # over the packet, whatever pixels a call counts
     if mask is not None:  # the points counted alone, as FireANTs' masked loss takes them: the windows cost a point
         moved, fixed = (values.transpose(0, 1)[:, mask] for values in (moved, fixed))
     if largest > 1:
@@ -299,7 +299,7 @@ def _slopes(values, other, side, centers, preterm) -> torch.Tensor:
     offsets = values.clamp(0, 1) - centers
     windows = torch.exp(-preterm * offsets**2)
     total = windows.sum(0)
-    slopes = -2 * preterm * offsets * windows  # of the unnormalised windows
+    slopes = -2 * preterm * offsets * windows  # of the unnormalized windows
     derivative = ((slopes - windows / total * slopes.sum(0)) / total * weights).sum(0)
     return torch.where((values >= 0) & (values <= 1), derivative, 0)
 
@@ -327,7 +327,7 @@ def _fused(function, values: torch.Tensor):
 
 
 def _parzen(loss, values: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """The bin centres ``[bins, 1]`` and the Gaussian's ``preterm`` of FireANTs' mutual information ``loss``."""
+    """The bin centers ``[bins, 1]`` and the Gaussian's ``preterm`` of FireANTs' mutual information ``loss``."""
     if loss.kernel_type != "gaussian":
         raise ValueError(f"the sampled routes count FireANTs' Gaussian windows, not '{loss.kernel_type}' ones.")
     return loss.bin_centers.to(values).reshape(-1, 1), loss.preterm.to(values)
@@ -365,7 +365,7 @@ def _information_term(
 
 
 def _level_counts(loss, pieces, keep: bool = False) -> tuple[torch.Tensor | None, float, list]:
-    """The joint counts of ``pieces`` (moved, fixed, the voxels counted) summed, the points they hold, and with
+    """The joint counts of ``pieces`` (moved, fixed, the pixels counted) summed, the points they hold, and with
     ``keep`` the pieces themselves, their graph kept for a gradient."""
     joint, points, kept = None, 0.0, []
     with torch.set_grad_enabled(keep):
@@ -413,9 +413,9 @@ class SampledLinearMixin:
 
     ``sample(fixed, moving, box, points, halo, seed)`` sets the sources and the schedule before ``optimize``:
     ``fixed`` and ``moving`` are :class:`RegionSource` of the native images (their mask as a last channel in masked
-    mode), ``box`` the side of a box in voxels of a level, ``points`` how many voxels an iteration draws, anew at each
-    one (see ``optimize``; unset, every box of the level), ``halo`` the voxels read around a box or a point for a
-    local loss, ``together`` the voxels scored at once: the boxes go by packets of that many, each scored and
+    mode), ``box`` the side of a box in pixels of a level, ``points`` how many pixels an iteration draws, anew at each
+    one (see ``optimize``; unset, every box of the level), ``halo`` the pixels read around a box or a point for a
+    local loss, ``together`` the pixels scored at once: the boxes go by packets of that many, each scored and
     forgotten. The levels above the finest are built once per scale, as FireANTs computes them."""
 
     def sample(
@@ -465,8 +465,8 @@ class SampledLinearMixin:
         return self._levels[scale]
 
     def _sums(self, moved, fixed, cores, masked: bool) -> tuple[torch.Tensor, torch.Tensor]:
-        """What a packet adds to the loss's mean: the sum of the loss over its own voxels (``cores``), and how many
-        they are, as the loss counts them (its channels unmasked, the voxels both masks keep when masked)."""
+        """What a packet adds to the loss's mean: the sum of the loss over its own pixels (``cores``), and how many
+        they are, as the loss counts them (its channels unmasked, the pixels both masks keep when masked)."""
         mask = cores
         if masked:
             from fireants.losses.maskedutils import get_tensors_and_mask
@@ -513,8 +513,8 @@ class SampledLinearMixin:
             information = type(self.loss_fn) is GlobalMutualInformationLoss
             masked = bool(getattr(self.loss_fn, "masked", False))
             if not information:
-                self.loss_fn.reduction = "none"  # the loss at each voxel: its mean is taken here, over the packets
-            # A box and its halo are in voxels of the level: the coarse levels fit in a few boxes, read whole.
+                self.loss_fn.reduction = "none"  # the loss at each pixel: its mean is taken here, over the packets
+            # A box and its halo are in pixels of the level: the coarse levels fit in a few boxes, read whole.
             boxes = tiles(fixed_shape, self._box)
             held = 0 if self._points is None else _held_voxels(fixed_level, masked)[0]
             whole = self._points is None or self._points >= held  # FireANTs' iteration, its step and its stop
@@ -543,7 +543,7 @@ class SampledLinearMixin:
                     flat = _draw(fixed_level, self._points, held, masked, self._draws)
                     voxels = len(flat)
                     packets = partial(_points_packets, flat, fixed_level, moving_level, gathered[0], self._together)
-                    if self._halo:  # a local loss reads a window around a point: a box of one voxel and its halo
+                    if self._halo:  # a local loss reads a window around a point: a box of one pixel and its halo
                         lows = torch.stack(torch.unravel_index(flat, fixed_shape), -1).tolist()
                         packets = partial(_moved_and_fixed, [(low, [a + 1 for a in low]) for low in lows], *read)
                 self._keeps_draw = voxels <= self._together
@@ -551,8 +551,8 @@ class SampledLinearMixin:
                     cur_loss = self._information_step(packets, 1.0 if whole else self._points / held)
                     gradient = gathered.grad
                 else:
-                    # The loss is a mean over the level's voxels (those both masks keep, when masked): a sum over
-                    # them, divided by how many they are. Each packet adds its own voxels to both and its gradient
+                    # The loss is a mean over the level's pixels (those both masks keep, when masked): a sum over
+                    # them, divided by how many they are. Each packet adds its own pixels to both and its gradient
                     # to theirs; the quotient is taken once.
                     sums, gradients = [0.0, 0.0], [torch.zeros_like(gathered), torch.zeros_like(gathered)]
                     for moved, fixed_boxes, cores in packets():
@@ -728,7 +728,7 @@ class _Warp:
             path.unlink(missing_ok=True)
 
     def settle(self) -> None:
-        """The warp alone from now on: its moments let go, their files deleted, once the optimisation is over (a warp
+        """The warp alone from now on: its moments let go, their files deleted, once the optimization is over (a warp
         read through, or resized, holds them no more)."""
         for kind in ("mean", "square"):
             self.arrays.pop(kind, None)
@@ -816,18 +816,18 @@ def _interpolate(box: torch.Tensor, low, high, shape, coordinates: torch.Tensor)
     return F.grid_sample(box, coordinates * scale + offset, mode="bilinear", padding_mode="zeros", align_corners=True)
 
 
-#: The most voxels of a source one read takes per coordinate it samples: SyN's moving level stays at the image's own
+#: The most pixels of a source one read takes per coordinate it samples: SyN's moving level stays at the image's own
 #: resolution, 64 times the coordinates of a box at scale 4.
 _FOOTPRINT = 512
 
 
 def _sample_region(source: RegionSource, coordinates: torch.Tensor) -> torch.Tensor:
     """``source`` read by trilinear interpolation at ``coordinates`` (``[1, *size, 3]``, normalized to the source's
-    grid, (x, y, z) last), zero outside it: the voxels under the coordinates are read as one box, or, where it would
+    grid, (x, y, z) last), zero outside it: the pixels under the coordinates are read as one box, or, where it would
     hold over ``_FOOTPRINT`` of them a coordinate (a source far finer than the grid of the coordinates), the
     coordinates halved along their longest axis, each half by itself."""
     dims = len(source.shape)
-    # The voxels under the coordinates, (x, y, z) last; their bounds on every axis come back in one trip.
+    # The pixels under the coordinates, (x, y, z) last; their bounds on every axis come back in one trip.
     extents = torch.tensor([extent - 1 for extent in reversed(source.shape)], device=coordinates.device)
     voxels = (coordinates.detach().reshape(-1, dims) + 1.0) * 0.5 * extents
     lowest, highest = voxels.amin(0).tolist(), voxels.amax(0).tolist()
@@ -838,7 +838,7 @@ def _sample_region(source: RegionSource, coordinates: torch.Tensor) -> torch.Ten
     if any(b <= a for a, b in zip(low, high, strict=True)):
         return torch.zeros((1, source.channels, *coordinates.shape[1:-1]), device=coordinates.device)
     for axis, extent in enumerate(source.shape):
-        # Two voxels at least: on an axis of one, grid_sample reads that voxel wherever the coordinate lies, where the
+        # Two pixels at least: on an axis of one, grid_sample reads that pixel wherever the coordinate lies, where the
         # whole grid blends it with the zero beyond the image.
         if high[axis] - low[axis] < 2:
             low[axis], high[axis] = (
@@ -871,11 +871,11 @@ def read_through(
     block: int = 64,
     nearest: bool = False,
 ) -> None:
-    """``source`` (its voxels on ``source_geometry``) read at ``x + u(x)`` for every voxel ``x`` of the grid of
+    """``source`` (its pixels on ``source_geometry``) read at ``x + u(x)`` for every pixel ``x`` of the grid of
     ``geometry``, ``u`` the physical displacement ``field`` (``[*grid, dims]``, (x, y, z) components) on that grid,
     zero outside the source, written block by block to ``out`` (``[C, *grid]``): linearly, as SimpleITK's resampler
-    reads an image, or at the nearest voxel, as it reads a mask (``nearest``); a point within half a voxel past the
-    source's last reads that voxel, as ITK's interpolators read the buffer's edge. The field is never held whole."""
+    reads an image, or at the nearest pixel, as it reads a mask (``nearest``); a point within half a pixel past the
+    source's last reads that pixel, as ITK's interpolators read the buffer's edge. The field is never held whole."""
     grid = field.shape[:-1]
     dims = len(grid)
     to_world, origin = voxel_frame(geometry)
@@ -885,7 +885,7 @@ def read_through(
     for start, stop in tiles(grid, block):
         box = tuple(slice(a, b) for a, b in zip(start, stop, strict=True))
         index = np.stack(np.meshgrid(*(np.arange(a, b) for a, b in zip(start, stop, strict=True)), indexing="ij"))
-        index = index[::-1].reshape(dims, -1).astype(np.float64)  # (x, y, z) rows, one column a voxel
+        index = index[::-1].reshape(dims, -1).astype(np.float64)  # (x, y, z) rows, one column a pixel
         world = to_world @ index + origin[:, None] + np.asarray(field[box], dtype=np.float64).reshape(-1, dims).T
         voxel = to_source @ (world - source_origin[:, None])
         inside = ((voxel >= -0.5) & (voxel < extents[:, None] - 0.5)).all(0)
@@ -911,12 +911,12 @@ def static_feature_sources(
     segmentation is into memmaps of ``directory``: every model's kept layers over the fixed and the moving image,
     concatenated along the channels as ``ImpactFeatureLoss.extract`` lays them out. Each block is read with half the
     model's receptive field around it (as much of it as the device holds with a block) and run through the network,
-    which normalises it by the whole image's statistics (its intensities', its normalisations'); each layer keeps the cells of its own grid the
+    which normalizes it by the whole image's statistics (its intensities', its normalizations'); each layer keeps the cells of its own grid the
     block owns, assembled on that grid as the whole image's layer. A PCA is then fitted on the fixed image's layer and
-    each image centred by its own mean, and every layer brought onto the image's voxels, block by block, as the whole
+    each image centered by its own mean, and every layer brought onto the image's pixels, block by block, as the whole
     image's is (``onto_image_grid``). The network runs in float16 where the preset asks for it (``mixed_precision``,
     on a GPU), as the whole run does, and the blocks are as large as half the free memory holds them with their
-    halos, ``block`` voxels a side at least: halved, and the side done again, when one does not fit."""
+    halos, ``block`` pixels a side at least: halved, and the side done again, when one does not fit."""
     from konfai.metric.measure.impact import (
         SWEEP_BATCH,
         block_region,
@@ -939,7 +939,7 @@ def static_feature_sources(
         return Attribute({f"Image{key.capitalize()}": found[key] for key in ("min", "max", "mean", "std")})
 
     def read_block(source: RegionSource, tile, blocks: list[int], halo: int, stride: int, slabs: bool):
-        """The block ``tile`` read with ``halo`` around it (``block_region``), and the slices of its own voxels in it.
+        """The block ``tile`` read with ``halo`` around it (``block_region``), and the slices of its own pixels in it.
         The last block of an axis, short of ``blocks[0]``, is read back to a whole one, as a prediction's last patch
         is, its start kept on ``stride``; a slab of slices (``slabs``) is read as it is."""
         start, stop = tile
@@ -951,9 +951,9 @@ def static_feature_sources(
         return source.read(low, high)[:, :1], own
 
     def boxes_of(core, shape: Sequence[int], blocks: list[int]) -> list:
-        """The blocks a source of ``shape`` is predicted by: cubes of ``blocks[0]`` voxels a side, or, for a 2-D network
+        """The blocks a source of ``shape`` is predicted by: cubes of ``blocks[0]`` pixels a side, or, for a 2-D network
         swept over a volume's slices, which reads each slice alone, slabs of whole slices as many as a block holds,
-        a whole number of the sweep's batches (whose slices a network may normalise together)."""
+        a whole number of the sweep's batches (whose slices a network may normalize together)."""
         if core.dimension >= len(shape):
             return tiles(shape, blocks[0])
         plane = math.prod(shape[1:])
@@ -964,7 +964,7 @@ def static_feature_sources(
         core, box: torch.Tensor, own, statistics: Attribute, norms
     ) -> list[tuple[list[int], torch.Tensor]]:
         """The layers of ``box``, each on its own grid, its stride along every axis and its cells covering ``own``
-        (slices of the block's voxels)."""
+        (slices of the block's pixels)."""
         layers = core.model.volume(box, core.normalization, 0, 0.0, statistics, norms)
         strides = core.model.layer_strides(box.device)
         return [
@@ -972,7 +972,7 @@ def static_feature_sources(
         ]
 
     def block_cost(core, statistics: Attribute) -> float:
-        """The device bytes a voxel of a block takes through the network, measured on a probe of 64 voxels a side."""
+        """The device bytes a pixel of a block takes through the network, measured on a probe of 64 pixels a side."""
         side = max(64, core.model.multiple)
         probe = torch.zeros((1, 1, *[side] * len(fixed.shape)), device=fixed.device)
         own = (slice(0, side),) * len(fixed.shape)
@@ -1003,11 +1003,11 @@ def static_feature_sources(
         stride: int,
         bases,
     ):
-        """``source``'s features of ``core`` by blocks of ``blocks[0]`` voxels a side, written to memmaps of
+        """``source``'s features of ``core`` by blocks of ``blocks[0]`` pixels a side, written to memmaps of
         ``directory``, and the PCA bases that project both sides, fitted on the fixed one's (``bases`` otherwise)."""
         boxes = boxes_of(core, source.shape, blocks)
         slabs = core.dimension < len(source.shape)  # a 2-D network swept over a volume's slices
-        # The network's normalisations by the whole image's statistics, one pass over the blocks each.
+        # The network's normalizations by the whole image's statistics, one pass over the blocks each.
         norms = core.model.norms(
             lambda: (read_block(source, tile, blocks, halo, stride, slabs) for tile in boxes), stats
         )
@@ -1034,7 +1034,7 @@ def static_feature_sources(
             array[(slice(None), *(slice(0, end) for end in reach))] for array, reach in zip(cells, ends, strict=True)
         ]
         means: list[torch.Tensor] = []
-        if core.pca > 0:  # fitted on the fixed image's layer, on its own grid, each side centred by its own mean
+        if core.pca > 0:  # fitted on the fixed image's layer, on its own grid, each side centered by its own mean
             fitted = [basis_of(array, blocks[0], core.pca) for array in cells]
             means = [mean for mean, _ in fitted]
             bases = [basis for _, basis in fitted] if side == "fixed" else bases
@@ -1049,9 +1049,9 @@ def static_feature_sources(
         return arrays, bases
 
     def onto_image(array: np.ndarray, shape: Sequence[int], path: Path, boxes, projection=None) -> np.ndarray:
-        """Features on a model's grid brought onto the image's voxels over ``boxes``, as a run on the whole pair
+        """Features on a model's grid brought onto the image's pixels over ``boxes``, as a run on the whole pair
         brings them (``resampled`` with the border past the last feature, which ``onto_image_grid`` is), each
-        centred by the ``projection``'s mean and projected on its basis when given."""
+        centered by the ``projection``'s mean and projected on its basis when given."""
         channels = array.shape[0] if projection is None else projection[1].shape[1]
         placed = new_array(path, (channels, *shape))
         grid = tuple(array.shape[1:])
@@ -1084,8 +1084,8 @@ def static_feature_sources(
     with torch.no_grad():
         for index, core in enumerate(loss.cores):
             # A model with a voxel_size reads each image on a grid at it over the image's extent, as a run on the
-            # whole pair resamples it (``resampled``), normalised by that image's statistics; its features come back
-            # onto the image's voxels as the whole run brings them (``onto_image``).
+            # whole pair resamples it (``resampled``), normalized by that image's statistics; its features come back
+            # onto the image's pixels as the whole run brings them (``onto_image``).
             read, read_statistics = sources, statistics
             if core.model.voxel_size is not None:
                 read = {
@@ -1097,7 +1097,7 @@ def static_feature_sources(
             bases: list[torch.Tensor] = []
             widths: list[int] = []
             try:
-                # Blocks and halos on the input multiple and on the stride of the layers and normalisations gathered
+                # Blocks and halos on the input multiple and on the stride of the layers and normalizations gathered
                 # over them, so that a block owns whole cells of each.
                 stride = math.lcm(max(1, int(core.model.multiple)), core.model.block_stride(fixed.device))
                 blocks = [math.ceil(block / stride) * stride]
@@ -1159,21 +1159,21 @@ def sampled_deformable_class():
     class SampledDeformableRegistration(AbstractRegistration):
         """``symmetric`` picks SyN (a forward and a reverse warp meeting halfway) over greedy (one warp). ``fixed``
         and ``moving`` are :class:`RegionSource` of the native images (their mask as a last channel in masked mode);
-        ``fixed_images`` and ``moving_images`` their :class:`HeaderImages`. ``box`` is the side of a box in voxels of
+        ``fixed_images`` and ``moving_images`` their :class:`HeaderImages`. ``box`` is the side of a box in pixels of
         a level, at least (``_fitting_box``).
-        ``loss_halo`` is how far around a voxel the loss reads to give its gradient (twice the window's radius for
+        ``loss_halo`` is how far around a pixel the loss reads to give its gradient (twice the window's radius for
         a local correlation). A box's region holds at least, along an axis, the patch a sampled Jacobian loss runs
         its network on around each point it draws in it.
 
         Every iteration steps every box, as large as the device holds: FireANTs' iteration on the whole grid,
-        whatever the boxes. With ``samples``, the metric reads that many voxels of the grid at each iteration, drawn
+        whatever the boxes. With ``samples``, the metric reads that many pixels of the grid at each iteration, drawn
         anew (in the fixed mask, when masked) as elastix draws its points: a noisy estimate of the grid's gradient,
-        smoothed and stepped at every voxel over the scale's ``iterations``.
+        smoothed and stepped at every pixel over the scale's ``iterations``.
 
         Each scale keeps the warps and their Adam moments on the device when they fit three quarters of its free
         memory, otherwise in host memory while this rank's budget holds them, in files of ``scratch`` beyond; the
-        sources join them there while that room lasts at the finest scale. ``resident`` tells whether they were on the
-        device at the finest scale."""
+        sources join them there while that room lasts at the finest scale (a stage without a dense warp gives the bytes
+        it keeps there instead, ``beside``). ``resident`` tells whether they were on the device at the finest scale."""
 
         def __init__(
             self,
@@ -1198,6 +1198,7 @@ def sampled_deformable_class():
             box: int = 64,
             samples: int | None = None,
             seed: int = 0,
+            beside: int | None = None,
         ) -> None:
             super().__init__(
                 scales=scales,
@@ -1211,7 +1212,7 @@ def sampled_deformable_class():
                 progress_bar=False,
             )
             self._scratch, self._symmetric = Path(scratch), symmetric
-            # An unmasked FireANTs metric at each voxel: a box's share of the level's mean is its own voxels' sum.
+            # An unmasked FireANTs metric at each pixel: a box's share of the level's mean is its own pixels' sum.
             self._voxelwise = loss_type in ("mse", "cc", "fusedcc")
             if self._voxelwise:
                 self.loss_fn.reduction = "none"
@@ -1220,7 +1221,7 @@ def sampled_deformable_class():
             # writes, then the two sources; the rest is the boxes' work (``_fitting_box``). What does not fit stays in
             # files, where each step moves it through the host.
             room = free_bytes(fixed.device) * 3 / 4
-            needed = 4 * len(fixed.shape) * 4 * math.prod(fixed.shape) * (2 if symmetric else 1)
+            needed = beside or 4 * len(fixed.shape) * 4 * math.prod(fixed.shape) * (2 if symmetric else 1)
             resident = needed <= room
             self._sources = tuple(held((fixed, moving), room - needed if resident else room))
             self.resident = bool(resident)
@@ -1241,8 +1242,8 @@ def sampled_deformable_class():
             )
             if loss_halo is None:
                 loss_halo = 2 * ((cc_kernel_size - 1) // 2) if loss_type.endswith("cc") else 0
-            # What the two halves of a step read around a voxel: the loss and the smoothing of its gradient; then the
-            # smoothing of the warp, and for the composition how far a step moves a voxel, half the rate in voxels at
+            # What the two halves of a step read around a pixel: the loss and the smoothing of its gradient; then the
+            # smoothing of the warp, and for the composition how far a step moves a pixel, half the rate in pixels at
             # most (``_step``).
             self._reach = int(loss_halo) + grad_tail
             self._align(custom_loss)
@@ -1306,7 +1307,8 @@ def sampled_deformable_class():
             resident = (self.resident and measured) or fits
             return resident, not resident and voxels <= (max_voxels(None, a_voxel, None) or 0)
 
-        def _set_grid(self, grid: Sequence[int]) -> None:
+        def _set_grid(self, grid: Sequence[int], scale: float = 1) -> None:
+            """The warps on the level of ``scale`` (``grid``); a dense warp is resampled onto it whatever the scale."""
             names = ("fwd", "rev") if self._symmetric else ("fwd",)
             resident, host = self._placement(grid, len(names))
             for name in names:
@@ -1349,14 +1351,14 @@ def sampled_deformable_class():
 
         def _boxes(self, boxes, grid, levels):
             """Each of ``boxes`` read with the loss's halo, at the warps as they are: the two images the loss compares
-            over it, and ones on the box's own voxels."""
+            over it, and ones on the box's own pixels."""
             for tile in boxes:
                 low, high, core = self._region(tile, grid, self._halo)
                 drawn = self._drawn_in(low, high)
                 if drawn is not None and not bool(drawn[(slice(None), slice(None), *core)].any()):
-                    continue  # the draw owns no voxel of it: nothing to add, nothing to read
+                    continue  # the draw owns no pixel of it: nothing to add, nothing to read
                 self._place(low, high, grid)
-                warps = {name: warp.read("warp", low, high) for name, warp in self._warps.items()}
+                warps = self._read_warps(low, high)
                 identity = _box_coordinates(low, high, grid, self.device, self.dtype)
                 with torch.no_grad():
                     moved, target = self._warped(low, high, identity, levels, warps)
@@ -1364,9 +1366,13 @@ def sampled_deformable_class():
                 region[(slice(None), slice(None), *core)] = 1
                 yield moved, target, region if drawn is None else region * drawn
 
+        def _read_warps(self, low, high) -> dict[str, torch.Tensor]:
+            """Each warp over the region ``[low, high)``, ``[1, *size, D]``, as ``_warped`` adds it."""
+            return {name: warp.read("warp", low, high) for name, warp in self._warps.items()}
+
         def _drawn_in(self, low, high) -> torch.Tensor | None:
             """The iteration's points inside the region ``[low, high)``, as ones on ``[1, 1, *size]``; None when the
-            iteration reads every voxel."""
+            iteration reads every pixel."""
             if self._drawn is None:
                 return None
             size = torch.tensor([b - a for a, b in zip(low, high, strict=True)], device=self._drawn.device)
@@ -1383,8 +1389,8 @@ def sampled_deformable_class():
                 place(low, high, grid)
 
         def _support(self, moved: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-            """The voxels a masked loss averages over, weighed as it weighs them: FireANTs' metrics take the product
-            of the two masks, which moves with the warp; IMPACT's the voxels both masks keep."""
+            """The pixels a masked loss averages over, weighed as it weighs them: FireANTs' metrics take the product
+            of the two masks, which moves with the warp; IMPACT's the pixels both masks keep."""
             if hasattr(self.loss_fn, "forward_util"):
                 from fireants.losses.maskedutils import get_tensors_and_mask
 
@@ -1392,7 +1398,7 @@ def sampled_deformable_class():
             return (moved[:, -1:] * target[:, -1:] >= 0.5).to(moved.dtype)
 
         def _information_weight(self, boxes, grid, levels, share: float) -> _Information:
-            """Mutual information over the voxels of ``boxes`` (each counted once, in its own box), a draw holding
+            """Mutual information over the pixels of ``boxes`` (each counted once, in its own box), a draw holding
             ``share`` of the level: the level's joint histogram is tracked from draw to draw, each moving it by its
             share (every box drawn: the level's own), and the information and its derivative are read off it, as the
             linear stages read theirs (``SampledLinearMixin._information_step``)."""
@@ -1405,8 +1411,8 @@ def sampled_deformable_class():
             return information
 
         def _level_totals(self, boxes, grid, levels) -> tuple[float, float]:
-            """A masked loss over the voxels of ``boxes`` (each counted once, in its own box): its support, and its
-            mean where the loss gives its value at each voxel (FireANTs' metrics), 0 otherwise."""
+            """A masked loss over the pixels of ``boxes`` (each counted once, in its own box): its support, and its
+            mean where the loss gives its value at each pixel (FireANTs' metrics), 0 otherwise."""
             support = total = 0.0
             for moved, target, region in self._boxes(boxes, grid, levels):
                 with torch.no_grad():
@@ -1425,20 +1431,20 @@ def sampled_deformable_class():
             masked loss's support and mean over the level (``_level_totals``)."""
             low, high, core = self._region(tile, grid, self._halo)
             self._place(low, high, grid)
-            warps = [warp.read("warp", low, high).requires_grad_() for warp in self._warps.values()]
+            warps = {name: warp.requires_grad_() for name, warp in self._read_warps(low, high).items()}
             drawn = self._drawn_in(low, high)  # the iteration's points in the box, its halo's included
             if drawn is not None and (self._voxelwise or totals is not None) and not bool(drawn.any()):
                 # A metric read at the points alone: a box and halo the draw misses add no term and no gradient.
-                return 0.0, [torch.zeros_like(warp[(slice(None), *core)]) for warp in warps]
+                return 0.0, [torch.zeros_like(warp[(slice(None), *core)]) for warp in warps.values()]
             identity = _box_coordinates(low, high, grid, self.device, self.dtype)
-            moved, target = self._warped(low, high, identity, levels, dict(zip(self._warps, warps, strict=True)))
-            # The loss reported counts the box's own voxels alone, its halo being another box's: summed over the
+            moved, target = self._warped(low, high, identity, levels, warps)
+            # The loss reported counts the box's own pixels alone, its halo being another box's: summed over the
             # boxes, the grid's.
             owned = (slice(None), slice(None), *core)
             if isinstance(totals, _Information):
-                # Mutual information is a function of the level's joint histogram: a voxel's counts weighed by the
-                # information's derivative there have its gradient, every voxel of the box, its halo included (which
-                # the gradient's smoothing reads); the box reports its own voxels' share of the information.
+                # Mutual information is a function of the level's joint histogram: a pixel's counts weighed by the
+                # information's derivative there have its gradient, every pixel of the box, its halo included (which
+                # the gradient's smoothing reads); the box reports its own pixels' share of the information.
                 loss = _information_term(self.loss_fn, moved, target, drawn, totals.weight) / totals.points
                 region = torch.zeros_like(moved[:, :1])
                 region[owned] = 1
@@ -1446,7 +1452,7 @@ def sampled_deformable_class():
                     counted = _joint_counts(self.loss_fn, moved, target, region if drawn is None else region * drawn)[1]
                 reported = torch.tensor(totals.value * counted / totals.points)
             elif totals is None and self._voxelwise:
-                # The box's halo holds the terms its voxels' gradient reads; its own voxels are its share.
+                # The box's halo holds the terms its pixels' gradient reads; its own pixels are its share.
                 voxels = self.loss_fn(moved, target)
                 count = voxels.shape[1] * math.prod(grid)
                 if drawn is not None:  # the mean over the points: the terms at the box's ones
@@ -1464,23 +1470,24 @@ def sampled_deformable_class():
                 # box holds what the loss reads, the support moving with the warp as it does on the whole grid.
                 if drawn is None:
                     value, mask = self.loss_fn(moved, target), self._support(moved, target)
-                else:  # FireANTs' masked metric at the points, each weighed as it weighs a voxel
+                else:  # FireANTs' masked metric at the points, each weighed as it weighs a pixel
                     from fireants.losses.maskedutils import get_tensors_and_mask
 
                     images, targets, mask = get_tensors_and_mask(moved, target, self.loss_fn.mask_mode)
                     mask = mask * drawn
                     value = (self.loss_fn.forward_util(images, targets) * mask).sum() / mask.sum().clamp(min=1e-8)
                 support, mean = totals
-                # A draw the masks miss (its boxes outside them) holds no voxel of the loss: no gradient.
+                # A draw the masks miss (its boxes outside them) holds no pixel of the loss: no gradient.
                 weight = mask.sum() if support > 0 else value * 0.0
                 support = support if support > 0 else 1.0
                 loss, reported = weight * (value - mean) / support, value * mask[owned].sum().detach() / support
             inner = (slice(None), *core)
             # A box the warp sends wholly outside an image reads zeros there, which hold no gradient.
-            raw = torch.autograd.grad(loss, warps, allow_unused=True) if loss.requires_grad else [None] * len(warps)
+            leaves = list(warps.values())
+            raw = torch.autograd.grad(loss, leaves, allow_unused=True) if loss.requires_grad else [None] * len(leaves)
             gradients = [
                 _smooth(torch.zeros_like(warp) if gradient is None else gradient, self._grad_gaussians)[inner]
-                for warp, gradient in zip(warps, raw, strict=True)
+                for warp, gradient in zip(leaves, raw, strict=True)
             ]
             return float(reported.detach()), gradients
 
@@ -1507,7 +1514,7 @@ def sampled_deformable_class():
 
         def _measured_side(self, grid, least: int, halo: int, region, work) -> int:
             """The side of a scale's boxes: ``least`` at least, and as large as half the device's free memory holds.
-            ``work`` is run on a small box to tell what a voxel of its ``region`` (box, halo included) takes; the
+            ``work`` is run on a small box to tell what a pixel of its ``region`` (box, halo included) takes; the
             larger the boxes, the less of their work goes to their ``halo``. The result does not depend on them."""
             if torch.device(self.device).type != "cuda" or least >= max(grid):
                 return least
@@ -1529,11 +1536,12 @@ def sampled_deformable_class():
                 lambda tile: self._loss_gradients(tile, grid, levels),
             )
 
-        def _steps(self, boxes, grid, largest: dict[str, float], steps: int) -> None:
-            """Every box's step, written into its warp in place. FireANTs steps every voxel from the iteration's warp,
+        def _steps(self, boxes, grid, largest: dict[str, float], steps: int) -> float | None:
+            """Every box's step, written into its warp in place. FireANTs steps every pixel from the iteration's warp,
             which a box's region reads around the box. Boxes run in C order (``tiles``): a box reads an earlier one
             near that one's faces towards the later boxes alone, no further than a region reaches before its box.
-            Those bands keep the iteration's values, which a region reads in place of the stepped ones."""
+            Those bands keep the iteration's values, which a region reads in place of the stepped ones. A stage whose
+            objective has a term of its own beside the boxes' losses returns it."""
             # How far a region reaches before its box, along any axis.
             lows = [self._region(box, grid, self._step_halo, aligned=False)[0] for box in boxes]
             pairs = (zip(start, low, strict=True) for (start, _), low in zip(boxes, lows, strict=True))
@@ -1553,11 +1561,12 @@ def sampled_deformable_class():
             bands = (*bounds, {name: store.bands(spans) for name, store in self._warps.items()})
             for box in boxes:
                 self._step(box, grid, largest, steps, bands)
+            return None
 
         def _step(self, tile, grid, largest: dict[str, float], steps: int, bands) -> None:
-            """The second half: FireANTs' compositive update of each warp from Adam's direction, normalised by the
+            """The second half: FireANTs' compositive update of each warp from Adam's direction, normalized by the
             largest of the grid, then smoothed, read from the iteration's warp (``bands``: see ``_steps``) and written
-            into the warp over the box. The smoothing reads the update around the box: each voxel's direction is its
+            into the warp over the box. The smoothing reads the update around the box: each pixel's direction is its
             box's, after the ``steps`` every box has taken at the scale (each steps once an iteration)."""
             half_resolution = 1.0 / (max(grid) - 1)
             low, high, core = self._region(tile, grid, self._step_halo, aligned=False)
@@ -1567,7 +1576,7 @@ def sampled_deformable_class():
             for name, store in self._warps.items():
                 update = self._direction(store.read("mean", low, high), store.read("square", low, high), steps)
                 update = update / max(largest[name] + self._eps, 1.0) * half_resolution * (-self._lr)
-                # The warp read where the update sends each voxel, as the iteration left it.
+                # The warp read where the update sends each pixel, as the iteration left it.
                 warp = store.read("warp", low, high)
                 for index in met:
                     start, values = starts[index], copies[name][index]
@@ -1594,7 +1603,7 @@ def sampled_deformable_class():
                 self.convergence_monitor.reset()
                 grid = fireants_level_sizes(fixed.shape, scale)
                 levels = self._level_sources(scale)
-                self._set_grid(grid)
+                self._set_grid(grid, scale)
                 masks = bool(getattr(self.loss_fn, "masked", getattr(self.loss_fn, "_masked", False)))
                 # SyN warps its fixed side too, its mask with it: its points are drawn over the grid, where the
                 # masked metric then weighs them; greedy's fixed mask stays where it is.
@@ -1603,13 +1612,13 @@ def sampled_deformable_class():
                 if self._samples is not None:
                     held, listed = _held_voxels(levels[0], drawn_in_mask, listed=True)
                 # Fewer samples than the level holds: drawn anew at each iteration, by this stage for FireANTs'
-                # metrics, by an IMPACT loss itself, which takes them before it normalises itself on the level.
+                # metrics, by an IMPACT loss itself, which takes them before it normalizes itself on the level.
                 noisy = self._samples is not None and self._samples < held
                 if self._samples is not None and hasattr(self.loss_fn, "sample"):
                     self.loss_fn.sample(min(1.0, self._samples / max(held, 1)))
                     self._align(self.loss_fn)
                 # An IMPACT loss's level sums (its NCC layers', Jacobian mode's intensities), read over the boxes'
-                # own voxels however many there are: a box read with its halo is more than the level it holds.
+                # own pixels however many there are: a box read with its halo is more than the level it holds.
                 pools = bool(getattr(self.loss_fn, "pools", False))
                 if pools:  # a level scored whole by boxes, a masked greedy one known only now its mask is counted
                     self.loss_fn.check_whole_by_boxes()
@@ -1617,7 +1626,7 @@ def sampled_deformable_class():
                 self._least = max([1, *getattr(self.loss_fn, "_patch", [])])
                 draw = getattr(self.loss_fn, "draw", None)  # one draw an evaluation of the level, as FireANTs makes
                 if hasattr(self.loss_fn, "latch"):
-                    # A loss that normalises itself on its first evaluation of a scale is given every box of the
+                    # A loss that normalizes itself on its first evaluation of a scale is given every box of the
                     # scale, one at a time: what the whole grid would give it.
                     if draw is not None:
                         draw()
@@ -1625,9 +1634,9 @@ def sampled_deformable_class():
                         self.loss_fn.pool(functools.partial(self._boxes, tiles(grid, self._box), grid, levels))
                     self.loss_fn.latch(self._boxes(tiles(grid, self._box), grid, levels))
                 # Every box at every iteration, as large as the device holds them: FireANTs' iteration on the whole
-                # grid, whatever the boxes. With ``samples``, its metric reads that many voxels of the grid, drawn
+                # grid, whatever the boxes. With ``samples``, its metric reads that many pixels of the grid, drawn
                 # anew at each iteration (in the fixed mask, when masked) as elastix draws its points, and every
-                # voxel steps; an IMPACT loss draws its own (``voxel_sampling``).
+                # pixel steps; an IMPACT loss draws its own (``voxel_sampling``).
                 side = self._fitting_box(grid, levels)
                 side = max(self._stride, side - side % self._stride)
                 boxes = tiles(grid, side)
@@ -1661,7 +1670,7 @@ def sampled_deformable_class():
                         for name, peak in self._moments(box, gradients, iteration + 1).items():
                             largest[name] = max(largest[name], peak)
                     # Every box steps from the warps of the iteration.
-                    self._steps(boxes, grid, largest, iteration + 1)
+                    added = self._steps(boxes, grid, largest, iteration + 1)
                     # The level's loss: a masked metric's mean over the level where the pass gave it, the boxes'
                     # shares otherwise.
                     if isinstance(totals, _Information):
@@ -1670,6 +1679,7 @@ def sampled_deformable_class():
                         level = (
                             totals[1] if isinstance(totals, tuple) and hasattr(self.loss_fn, "forward_util") else total
                         )
+                    level += added or 0.0
                     self.losses.append(level)
                     # FireANTs leaves a scale once its loss stops falling, which a draw's loss is too noisy to tell.
                     if not noisy and self.convergence_monitor.converged(level):
@@ -1679,16 +1689,16 @@ def sampled_deformable_class():
         # ------------------------------------------------------------------ the transform
 
         def _consistency(self, tile, grid, reference: RegionSource, halo, margins) -> tuple[float, torch.Tensor]:
-            """One box's share of the loss ``compositive_warp_inverse`` minimises, ``InverseConsistencyOperator``'s: the
+            """One box's share of the loss ``compositive_warp_inverse`` minimizes, ``InverseConsistencyOperator``'s: the
             mean over the reference's grid of u(y + r(y)) + r(y) squared, plus the mean over u's grid of r(x + u(x)) +
             u(x) squared. Every term of the box's window counts, ``halo`` covering how far r sends a term and
-            ``margins`` (normalized, an axis) how far u does: the gradient over the box's own voxels is the whole
+            ``margins`` (normalized, an axis) how far u does: the gradient over the box's own pixels is the whole
             grid's. Returns the terms the box owns and that gradient."""
             low, high, core = box_region(tile, halo, grid)
             inverse = self._warps["inv"].read("warp", low, high).requires_grad_()
             shape, dims = reference.shape, len(grid)
             x = _box_coordinates(low, high, grid, self.device, self.dtype)
-            # r read where u sends the window's voxels, from the reference's nodes around them.
+            # r read where u sends the window's pixels, from the reference's nodes around them.
             span = [(r - 1) / max(g - 1, 1) for g, r in zip(grid, shape, strict=True)]
             qlow = [
                 max(0, math.floor(a * k - m * 0.5 * (r - 1)) - 1)
@@ -1700,7 +1710,7 @@ def sampled_deformable_class():
             ]
             second = _interpolate(reference.read(qlow, qhigh), qlow, qhigh, shape, x + inverse).movedim(1, -1) + inverse
             total = (second**2).sum() / (dims * math.prod(grid))
-            # u read where r sends the reference's nodes in the window, which each box owns from its first voxel on.
+            # u read where r sends the reference's nodes in the window, which each box owns from its first pixel on.
             nodes = [
                 (_nodes_from(a, g, r), _nodes_from(b, g, r)) for a, b, g, r in zip(low, high, grid, shape, strict=True)
             ]
@@ -1724,7 +1734,7 @@ def sampled_deformable_class():
 
         def _consistency_box(self, grid, reference: RegionSource, halo, margins, block: int) -> int:
             """The side of the inverse's boxes at a scale (``_measured_side``): ``block`` at least, their halos
-            reaching as far as the reverse warp sends a voxel."""
+            reaching as far as the reverse warp sends a pixel."""
             return self._measured_side(
                 grid,
                 block,
@@ -1737,12 +1747,12 @@ def sampled_deformable_class():
             """The reverse warp's inverse as FireANTs computes it (``compositive_warp_inverse``), through which its SyN
             field reads the forward warp: a greedy registration of a warp alone from minus the reverse one, at the
             stage's scales and iterations, Adam at a rate of 0.5 with nothing smoothed and no image compared, its loss
-            the two warps' inverse consistency. Both of its means are sums over voxels, which each box adds its own to
+            the two warps' inverse consistency. Both of its means are sums over pixels, which each box adds its own to
             (``_consistency``): an iteration over every box is the whole grid's."""
             fixed, _ = self._sources
             full, dims = list(fixed.shape), len(fixed.shape)
             # On its own grid, the last scale's, as SyN hands it over (``rev_warp.get_warp()``): an axis under 32
-            # voxels, or a last scale above 1, keeps it off the fixed grid.
+            # pixels, or a last scale above 1, keeps it off the fixed grid.
             reverse = self._warps["rev"]
             last = list(reverse.grid)
             inverse = _Warp(self._scratch, "inv", last, self.device, *self._placement(last, 1, measured=False))
@@ -1812,7 +1822,7 @@ def sampled_deformable_class():
             fixed_t2p = self.fixed_images.get_torch2phy().to(self.dtype)[0]
             moving_t2p = self.moving_images.get_torch2phy().to(self.dtype)[0]
             linear = moving_t2p @ self._matrix() - fixed_t2p
-            for warp in self._warps.values():  # the optimisation is over: the warps alone from now on
+            for warp in self._warps.values():  # the optimization is over: the warps alone from now on
                 warp.settle()
             with torch.enable_grad():  # the reverse warp on its own grid, before the forward one goes to the fixed grid
                 inverse = self._inverse(block) if self._symmetric else None

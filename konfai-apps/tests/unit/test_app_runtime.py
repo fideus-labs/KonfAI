@@ -16,6 +16,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import errno
+import itertools
 import json
 import os
 import shutil
@@ -36,8 +37,10 @@ from konfai_apps.app_repository import (
     VolumeType,
     _parse_input_default,
     _parse_needs,
+    inputs_taken,
 )
-from konfai_apps.errors import AppMetadataError
+from konfai_apps.ensemble import infer_references
+from konfai_apps.errors import AppMetadataError, AppRepositoryError
 from multipart_support import decode_multipart
 
 
@@ -80,6 +83,50 @@ def test_an_app_does_not_read_the_model_py_of_the_app_before_it(tmp_path: Path) 
     run(tmp_path / "first", "first", seen)
     run(tmp_path / "second", "second", seen)
     assert seen == ["first", "second"]
+
+
+def test_an_app_run_holds_the_working_directory_against_another_thread(tmp_path: Path) -> None:
+    """Two runs on two threads would change the process's working directory under each other: the second is refused,
+    and so is a session, while a run nested in the first, on its thread, goes through."""
+    import threading
+
+    from konfai.utils.errors import ConfigError
+
+    inside, release, refused = threading.Event(), threading.Event(), []
+
+    @app_module.run_distributed_app
+    def nested(tmp_dir: Path) -> None:
+        pass
+
+    @app_module.run_distributed_app
+    def first(tmp_dir: Path) -> None:
+        nested(tmp_dir=tmp_path / "nested")
+        inside.set()
+        release.wait(30)
+
+    @app_module.run_distributed_app
+    def second(tmp_dir: Path) -> None:
+        pass
+
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "nested").mkdir()
+    app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
+    app.app_repository = types.SimpleNamespace(held=nullcontext, get_needs=dict)  # type: ignore[attr-defined]
+    thread = threading.Thread(target=first, kwargs={"tmp_dir": tmp_path / "a"})
+    thread.start()
+    try:
+        assert inside.wait(30)
+        for start in (lambda: second(tmp_dir=tmp_path / "b"), lambda: app.session(gpu=[]).__enter__()):
+            try:
+                start()
+            except ConfigError as error:
+                refused.append(error)
+    finally:
+        release.set()
+        thread.join(30)
+    assert len(refused) == 2
+    second(tmp_dir=tmp_path / "b")  # free again once the first returned
 
 
 def test_run_distributed_app_cleans_auto_created_temporary_workspace(
@@ -263,8 +310,8 @@ def test_run_distributed_app_refuses_an_unknown_keyword(tmp_path: Path) -> None:
         ("volume.nii", ".nii"),
     ],
 )
-def test_supported_suffix_handles_multi_dot_names(name: str, expected: str) -> None:
-    assert app_module.KonfAIApp._supported_suffix(Path(name)) == expected
+def test_storage_form_handles_multi_dot_names(name: str, expected: str) -> None:
+    assert app_module.storage_form(Path(name)) == expected
 
 
 def test_dataset_writer_preserves_registered_extension_for_multidot_names(
@@ -365,7 +412,9 @@ def _write_volume(path: Path, shape: tuple[int, int, int] = (4, 5, 6), value: in
 
 def _app_with_inputs(inputs: dict[str, DataEntry]) -> "app_module.KonfAIApp":
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
-    app.app_repository = types.SimpleNamespace(get_inputs=lambda: inputs)  # type: ignore[attr-defined]
+    app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
+        held=nullcontext, get_inputs=lambda: inputs, get_name=lambda: "demo"
+    )
     return app
 
 
@@ -401,7 +450,9 @@ def test_fill_optional_inputs_generates_declared_defaults(
         assert np.array_equal(arr, np.full_like(arr, expected))
 
 
-def test_optional_defaults_leave_out_a_case_whose_header_cannot_be_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_optional_defaults_leave_out_a_case_whose_header_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     # the run sets such a case aside and names it: preparing defaults does not stop the others first
     data = tmp_path / "data"
     data.mkdir()
@@ -622,6 +673,15 @@ def test_dataset_entry_reads_the_entry_of_any_workflow_section(monkeypatch: pyte
     assert app_module.KonfAIApp._dataset_entry(str(config), Path("Elsewhere")) == ("mha", 0)
 
 
+def test_dataset_entry_reads_an_included_dataset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "dataset.yml").write_text("dataset_filenames:\n- ./Dataset/:omezarr@2\n", encoding="utf-8")
+    config = tmp_path / "Evaluation.yml"
+    config.write_text("Evaluator:\n  Dataset: !include dataset.yml\n", encoding="utf-8")
+
+    assert app_module.KonfAIApp._dataset_entry(str(config), Path("Dataset")) == ("omezarr", 2)
+
+
 def test_a_default_mask_is_sized_at_the_level_the_evaluation_reads(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -754,7 +814,7 @@ def test_default_mask_of_a_three_channel_volume_takes_its_grid(monkeypatch: pyte
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app._write_inputs_to_dataset([[data / "pred.mha"]])
-    app._write_gt_to_dataset([[data / "ref.mha"]])
+    app._stage_groups([[data / "ref.mha"]], "Reference")
     app._write_mask_or_default(None, "Evaluation.yml")
 
     mask = sitk.ReadImage(str(tmp_path / "Dataset" / "P000" / "Mask_0.mha"))
@@ -827,7 +887,7 @@ def _case_name(link: Path) -> str:
     return Path(os.readlink(link)).name.split(".")[0]
 
 
-def test_list_supported_files_returns_directory_scan_in_sorted_order(
+def test_list_input_units_returns_directory_scan_in_sorted_order(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -837,18 +897,18 @@ def test_list_supported_files_returns_directory_scan_in_sorted_order(
         (data_dir / f"{name}.nii.gz").write_bytes(b"volume")
     _scramble_directory_scans(monkeypatch, {"data"})
 
-    files = app_module.KonfAIApp._list_supported_files([data_dir])
+    files = [file for file, _ in app_module.KonfAIApp._list_input_units([data_dir])]
 
     assert [f.name for f in files] == ["case_a.nii.gz", "case_b.nii.gz", "case_c.nii.gz"]
 
 
-def test_list_supported_files_preserves_explicit_file_order(tmp_path: Path) -> None:
+def test_list_input_units_preserves_explicit_file_order(tmp_path: Path) -> None:
     first = tmp_path / "case_b.nii.gz"
     second = tmp_path / "case_a.nii.gz"
     first.write_bytes(b"volume")
     second.write_bytes(b"volume")
 
-    files = app_module.KonfAIApp._list_supported_files([first, second])
+    files = [file for file, _ in app_module.KonfAIApp._list_input_units([first, second])]
 
     assert files == [first, second]
 
@@ -869,7 +929,7 @@ def test_dataset_writers_pair_cases_by_sorted_name_across_directories(
 
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app._write_inputs_to_dataset([[preds]])
-    app._write_gt_to_dataset([[refs]])
+    app._stage_groups([[refs]], "Reference")
     app._write_mask_or_default([[masks]], "Evaluation.yml")
 
     cases = sorted(path for path in (tmp_path / "Dataset").iterdir() if path.is_dir())
@@ -1029,12 +1089,14 @@ def test_run_remote_job_encodes_empty_gpu_selection_as_empty_string(
 
     client.infer(inputs=[[volume]], output=tmp_path / "out")
 
+    # No explicit GPU selection encodes as an empty string (auto mode on the server).
+    assert captured["data"]["gpu"] == ""
+
 
 def test_run_remote_job_packs_dataset_directory_as_single_zip(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import io
     import zipfile
 
     dataset = tmp_path / "cohort"
@@ -1042,56 +1104,19 @@ def test_run_remote_job_packs_dataset_directory_as_single_zip(
     (dataset / "P000" / "Volume_0.mha").write_bytes(b"v0")
     (dataset / "P000" / "Volume_1.mha").write_bytes(b"v1")
 
-    captured: dict = {}
-
-    class _Resp:
-        status_code = 200
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return {"job_id": "job-1"}
-
-        def __enter__(self) -> "_Resp":
-            return self
-
-        def __exit__(self, *exc: object) -> bool:
-            return False
-
-    def fake_post(url, data, headers, timeout, verify=True):  # type: ignore[no-untyped-def]
-        files, form = decode_multipart(data)
-        captured["files"] = [(field, name, handle.read()) for field, (name, handle) in files]
-        captured["data"] = form
-        return _Resp()
-
-    monkeypatch.setattr(app_module.requests, "post", fake_post)
-    monkeypatch.setattr(app_module.KonfAIAppClient, "stream_logs", lambda self, job_id: None)
-    monkeypatch.setattr(app_module.KonfAIAppClient, "download_result", lambda self, job_id, output: None)
-
-    client = app_module.KonfAIAppClient.__new__(app_module.KonfAIAppClient)
-    client.app = "demo"  # type: ignore[attr-defined]
-    client.remote_server = types.SimpleNamespace(  # type: ignore[attr-defined]
-        get_url=lambda: "http://server",
-        get_headers=lambda: {},
-        verify=True,
-    )
-
-    client.fine_tune(dataset=dataset, output=tmp_path / "out")
+    captured = _stub_remote_submission(monkeypatch)
+    captured["client"].fine_tune(dataset=dataset, output=tmp_path / "out")
 
     # The dataset directory travels as exactly one zip file field, never as text.
-    dataset_fields = [entry for entry in captured["files"] if entry[0] == "dataset"]
+    dataset_fields = [entry for field, entry in captured["files"] if field == "dataset"]
     assert len(dataset_fields) == 1
-    _, filename, payload = dataset_fields[0]
+    filename, payload = dataset_fields[0]
     assert filename == "dataset.zip"
-    with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+    with zipfile.ZipFile(payload) as zf:
         names = set(zf.namelist())
     assert {"P000/Volume_0.mha", "P000/Volume_1.mha"} <= names
     assert "dataset" not in captured["data"]
     assert "inputs_groups" not in captured["data"]
-
-    # No explicit GPU selection encodes as an empty string (auto mode on the server).
-    assert captured["data"]["gpu"] == ""
 
 
 def test_a_caller_owned_workspace_hands_over_the_maps_a_criterion_saves(tmp_path: Path, monkeypatch) -> None:
@@ -1176,6 +1201,7 @@ def test_an_app_runs_the_app_it_needs_first_and_reads_its_output_as_a_group(
     monkeypatch.setattr(app_module, "KonfAIApp", _needed(infer))
 
     assert app._run_needs(inputs, ["P000", "P001"], [], 1, True) is (refusal if refused else None)
+    assert refusal.__traceback__ is None  # it would hold the needed app's run, network included, while this one runs
     assert ran == [("/apps/Total6mm", [[data / "a.mha", data / "b.mha"]])]
     staged = [tmp_path / "Dataset" / f"P00{i}" / "total.mha" for i in range(2)]
     assert (sitk.GetArrayFromImage(sitk.ReadImage(str(staged[0]))) == 1).all()
@@ -1384,13 +1410,120 @@ def test_parse_needs_refuses_what_is_not_a_group_to_app_map(needs: object) -> No
         _parse_needs(needs)
 
 
-def test_a_run_s_volumes_include_a_case_held_whole_in_one_file(tmp_path: Path) -> None:
-    for path in ("Out/P000/Seg.mha", "Out/P000/P002.mha", "Out/P001.h5", "Out/other/P002.nii.gz"):
+def test_an_unreadable_header_of_an_earlier_run_does_not_stop_the_listing_of_this_one_s(tmp_path: Path) -> None:
+    for path in ("P000/Seg.mha", "P999/Seg.mhd"):
+        (tmp_path / path).parent.mkdir()
+        (tmp_path / path).touch()
+    assert app_module.case_volumes(tmp_path, 1) == {"P000": [tmp_path / "P000" / "Seg.mha"]}
+
+
+def test_a_run_s_volumes_are_its_files_its_stores_whole_and_a_case_held_in_one_file(tmp_path: Path) -> None:
+    files = (
+        "Out/P000/Seg.mha",
+        "Out/P000/P002.mha",
+        "Out/P000/Field.ome.zarr/zarr.json",
+        "Out/P000/Field.ome.zarr/0/c/0",
+    )
+    for path in (*files, "Out/P001.h5", "Out/P002/A.hdr", "Out/P002/A.img", "Out/other/P002.nii.gz"):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).touch()
-    found = app_module.KonfAIApp._case_volumes(tmp_path / "Out", ["P000", "P001", "P002"])
+    found = app_module.case_volumes(tmp_path / "Out", 3)
     assert {case: [path.name for path in paths] for case, paths in found.items()} == {
-        "P000": ["P002.mha", "Seg.mha"],  # an output group named as another case stays its case's
+        "P000": ["Field.ome.zarr", "P002.mha", "Seg.mha"],  # an output group named as another case stays its case's
         "P001": ["P001.h5"],
-        "P002": ["P002.nii.gz"],
+        "P002": ["A.hdr", "P002.nii.gz"],  # an Analyze pair is one volume
     }
+    assert app_module.case_volumes(tmp_path / "Out" / "P000", 1)["P000"] == found["P000"]  # a case's own folder
+    (tmp_path / "P000" / "P001").mkdir(parents=True)
+    (tmp_path / "P000" / "P001" / "Seg.mha").touch()  # an output folder named after a case holds the others'
+    assert app_module.case_volumes(tmp_path / "P000", 2) == {
+        "P000": [],
+        "P001": [tmp_path / "P000" / "P001" / "Seg.mha"],
+    }
+
+
+def test_results_reach_an_output_folder_of_another_user_and_leave_it_its_permissions(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A folder another user owns takes files, not a mode nor a date."""
+    (output := tmp_path / "out").mkdir(mode=0o700)
+    (tmp_path / "Predictions" / "Out" / "P000").mkdir(parents=True)
+    (tmp_path / "Predictions" / "Out" / "P000" / "a.mha").write_bytes(b"map")
+    (tmp_path / "Predictions" / "a.json").write_bytes(b"{}")
+    mode = output.stat().st_mode
+    monkeypatch.chdir(tmp_path)
+
+    def refused(source, target, **_: object) -> None:
+        raise PermissionError(1, "Operation not permitted", str(target))
+
+    monkeypatch.setattr(app_module.shutil, "copystat", refused)
+    app_module.KonfAIApp._collect_result(output, None, "Predictions")
+
+    assert (output / "Out" / "P000" / "a.mha").read_bytes() == b"map" and (output / "a.json").read_bytes() == b"{}"
+    assert output.stat().st_mode == mode
+
+
+def test_a_run_is_refused_before_it_starts_when_its_output_or_its_inputs_cannot_serve(
+    tmp_path: Path, monkeypatch
+) -> None:
+    volume = [tmp_path / "a.mha"]
+    app = _app_with_inputs(
+        {name: DataEntry(name, VolumeType.VOLUME, name != "Mask") for name in ("Fixed", "Moving", "Mask")}
+    )
+    for given in ([volume * 2], [volume] * 4):
+        with pytest.raises(
+            AppRepositoryError, match=r"inputs were given, and 'demo' takes Fixed, Moving, Mask \(optional\)"
+        ):
+            app.infer(given, output=tmp_path / "out")
+
+    client = app_module.KonfAIAppClient.__new__(app_module.KonfAIAppClient)
+    runs = [
+        lambda output: app.infer([volume] * 2, output=output),
+        lambda output: client.infer([volume] * 2, output=output),
+        lambda output: infer_references([], None, output, "Mean", False, None, inputs=[volume] * 2),
+    ]
+    (tmp_path / "file").touch()
+    for run in runs:
+        with pytest.raises(AppRepositoryError, match="cannot be written to"):
+            run(tmp_path / "file")
+    monkeypatch.setattr(app_module.os, "access", lambda path, mode: mode == os.W_OK)  # one that cannot be entered
+    (tmp_path / "locked").mkdir(mode=0)
+    for run, output in itertools.product(runs, (tmp_path / "out", tmp_path / "locked" / "out")):
+        with pytest.raises(AppRepositoryError, match="cannot be written to"):
+            run(output)
+    (tmp_path / "locked").chmod(0o700)
+
+
+def test_an_ensemble_gives_each_app_the_inputs_it_takes_and_is_refused_before_its_first_run(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    assert inputs_taken({}, 2) == {}
+    registration = {"Fixed": True, "Moving": True, "FixedMask": False, "MovingMask": False}
+    apps = {"masked": registration, "bare": {"Fixed": True, "Moving": True}, "unknown": {}}
+    assert inputs_taken(apps, 4) == {"masked": 4, "bare": 2, "unknown": 4}
+    assert capsys.readouterr().out == "[KonfAI-Apps] 'bare' takes the first 2 of the 4 inputs.\n"
+    assert inputs_taken(apps, 2) == {"masked": 2, "bare": 2, "unknown": 2}
+    with pytest.raises(AppRepositoryError, match="1 inputs were given, and 'masked' takes Fixed"):
+        inputs_taken(apps, 1)
+    del apps["unknown"]
+    with pytest.raises(AppRepositoryError, match="5 inputs were given, and 'masked' takes Fixed"):
+        inputs_taken(apps, 5)
+    # the inputs are taken in the order declared: one given fills the optional first, not the required second
+    with pytest.raises(AppRepositoryError, match=r"1 inputs were given, and 'late' takes Mask \(optional\), Image"):
+        inputs_taken({"late": {"Mask": False, "Image": True}}, 1)
+
+
+def test_a_session_refuses_the_inputs_its_app_does_not_take() -> None:
+    session = app_module.AppSession.__new__(app_module.AppSession)
+    session._core = types.SimpleNamespace(from_output={"Volume_2": "Mask"})
+    session._name = "demo"
+    session._declared = {name: DataEntry(name, VolumeType.VOLUME, True) for name in ("Image", "Points", "Previous")}
+    for given in (1, 4):  # the last input is read from the output held
+        with pytest.raises(AppRepositoryError, match=f"{given} inputs were given, and 'demo' takes Image, Points"):
+            session._groups([None] * given, "case")
+
+
+def test_an_unreachable_server_is_named_in_one_sentence_after_its_error(monkeypatch) -> None:
+    monkeypatch.setattr(app_module, "check_server", lambda server: (False, "Connection refused"))
+    with pytest.raises(app_module.KonfAIAppClientError, match=r"Connection refused\. Unable to connect"):
+        app_module.KonfAIAppClient("demo", None)

@@ -247,7 +247,7 @@ MISSING_OUTPUTS = Diagnosis(
 def diagnose(text: str, *, status: str = "error") -> Diagnosis:
     """Read a failure from a log tail or an error string. Never returns None: an unmatched failure is
     still a failure, and saying "read the log" beats saying nothing."""
-    if status in {"killed", "cancelled"}:
+    if status == "killed":
         return CANCELLED
     lowered = (text or "").lower()
     for diagnosis, needles in DIAGNOSES:
@@ -256,8 +256,8 @@ def diagnose(text: str, *, status: str = "error") -> Diagnosis:
     return UNKNOWN
 
 
-ACTIVE_STATUS = frozenset({"queued", "running", "waiting"})
-FAILED_STATUS = frozenset({"error", "killed", "cancelled"})
+ACTIVE_STATUS = frozenset({"queued", "running"})
+FAILED_STATUS = frozenset({"error", "killed"})
 
 # A finished job of this kind leaves the experiment at this stage: the successor step, not "done".
 _JOB_KIND_STAGE: dict[str, str] = {
@@ -516,9 +516,8 @@ def collect_facts(
     if not dataset:
         train_config = workspace / WORKFLOW_CONFIG_FILES.get("train", "Config.yml")
         dataset, config_groups = _dataset_from_config(train_config)
-        # A config writes the dataset for the cwd the job runs in, which is the workspace ("./Dataset").
-        # Kept relative it resolves against whoever is asking instead: the scan below found nothing, so
-        # the state reported 0 cases, and the path it handed on opened for no tool that received it.
+        # A config writes the dataset for the cwd the job runs in, which is the workspace ("./Dataset"):
+        # kept relative, it would resolve against the cwd of whoever asks.
         if dataset and not is_uri(dataset) and not Path(dataset).expanduser().is_absolute():
             dataset = str((workspace / dataset).resolve())
         groups = groups or config_groups

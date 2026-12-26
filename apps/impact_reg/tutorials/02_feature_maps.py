@@ -39,7 +39,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import SimpleITK as sitk
 import torch
-from huggingface_hub import hf_hub_download
+from konfai.metric.measure.impact import MODELS_REPO, fetch_model
 
 DATA = Path(sys.argv[1] if len(sys.argv) > 1 else "data")
 OUT = Path("out")
@@ -78,7 +78,7 @@ body = ct > -500  # the agreement is averaged inside the body: the air around it
 
 rows = [("CT / MRI intensities", np.stack([ct]), np.stack([mr]))]
 for title, filename, layers, index in LAYERS:
-    model = torch.jit.load(hf_hub_download("VBoussot/impact-torchscript-models", filename), map_location="cpu").eval()
+    model = torch.jit.load(fetch_model(f"{MODELS_REPO}:{filename}"), map_location="cpu").eval()
     rows.append((title, features(model, ct, layers, index), features(model, mr, layers, index)))
 
 

@@ -14,9 +14,8 @@ import { useJson } from "./useJson";
 import { jobState } from "./status";
 import { ChevronIcon, FileIcon, FlaskIcon, MenuIcon, TerminalIcon } from "./icons";
 
-// The deployment pane (ONNX Runtime) and the terminal (xterm) load when first shown: their bundles
-// are not part of what a chat session pays to start.
-const Deploy = lazyWithRetry(() => import("./Deploy"));
+// The terminal (xterm) and the other panes load when first shown: their bundles are not part of what a
+// chat session pays to start.
 const Console = lazyWithRetry(() => import("./Console"));
 const FidLab = lazyWithRetry(() => import("./FidLab"));
 const ScoutPage = lazyWithRetry(() => import("./Scout").then((m) => ({ default: m.ScoutPage })));
@@ -309,7 +308,6 @@ function Studio({ remote }: { remote: boolean }) {
   const [appsLoading, setAppsLoading] = useState(true);
   const [appsError, setAppsError] = useState(""); // a failed read of the catalogue, not an empty one
   const [zooOpen, setZooOpen] = useState(false);
-  const [deployApp, setDeployApp] = useState<StudioApp | null>(null);
   const [terminalRequested, setTerminalRequested] = useState(false);
 
   const appsSeq = useRef(0); // only the latest catalogue read answers
@@ -394,7 +392,8 @@ function Studio({ remote }: { remote: boolean }) {
       .then((d) => {
         if (d.sessions?.length) {
           setSessions(d.sessions);
-          if (!asked) setActive(d.sessions[0]); // land on the most recent experiment (its Live), not an empty draft
+          // land on the most recent experiment (its Live), not an empty draft; one being written stays
+          if (!document.querySelector("textarea")?.value) setActive(d.sessions[0]);
         }
         setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
         setUi((u) => replaceSessionField(u, "dataset", d.datasets ?? {}));
@@ -1190,17 +1189,7 @@ function Studio({ remote }: { remote: boolean }) {
           onAdd={addApp}
           onRemove={removeApp}
           onClose={() => setZooOpen(false)}
-          onDeploy={(app) => {
-            setZooOpen(false);
-            setDeployApp(app);
-          }}
         />
-      )}
-
-      {deployApp && (
-        <Suspense fallback={null}>
-          <Deploy app={deployApp} onClose={() => setDeployApp(null)} />
-        </Suspense>
       )}
 
       {toast && (

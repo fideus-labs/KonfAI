@@ -21,9 +21,10 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .app import AbstractKonfAIApp, KonfAIApp, KonfAIAppClient, run_distributed_app, run_remote_job
+    from .app import AbstractKonfAIApp, KonfAIApp, KonfAIAppClient, case_volumes, run_distributed_app, run_remote_job
     from .cli import add_common_konfai_apps, main_apps, main_apps_server
-    from .transforms import DEFAULT_INFERENCE_MODEL_NAME, DEFAULT_INFERENCE_REPO_ID, KonfAIInference
+    from .ensemble import entry_of, is_stack
+    from .transforms import KonfAIInference
 
 # Resolved on first access: importing a submodule (Slicer imports ``konfai_apps.app_repository``) must not
 # load torch and SimpleITK through ``app`` and ``transforms``.
@@ -31,13 +32,14 @@ _EXPORTS = {
     "AbstractKonfAIApp": "app",
     "KonfAIApp": "app",
     "KonfAIAppClient": "app",
+    "case_volumes": "app",
     "run_distributed_app": "app",
     "run_remote_job": "app",
     "add_common_konfai_apps": "cli",
     "main_apps": "cli",
     "main_apps_server": "cli",
-    "DEFAULT_INFERENCE_MODEL_NAME": "transforms",
-    "DEFAULT_INFERENCE_REPO_ID": "transforms",
+    "entry_of": "ensemble",
+    "is_stack": "ensemble",
     "KonfAIInference": "transforms",
 }
 
@@ -53,13 +55,14 @@ def __dir__() -> list[str]:
 
 
 __all__ = [
-    "DEFAULT_INFERENCE_MODEL_NAME",
-    "DEFAULT_INFERENCE_REPO_ID",
     "AbstractKonfAIApp",
     "KonfAIApp",
     "KonfAIAppClient",
     "KonfAIInference",
     "add_common_konfai_apps",
+    "case_volumes",
+    "entry_of",
+    "is_stack",
     "main_apps",
     "main_apps_server",
     "run_distributed_app",

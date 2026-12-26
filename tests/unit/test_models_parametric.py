@@ -624,3 +624,25 @@ def test_load_does_not_reinitialise_weights(model_name: str) -> None:
 
     for name, param in net.named_parameters():
         assert torch.equal(param, snapshot[name]), f"parameter {name} was re-initialised by load(init=True)"
+
+
+def test_plainconvunet_builds_only_the_finest_head_without_deep_supervision() -> None:
+    settings = {"dim": 2, "n_stages": 4, "features_per_stage": [4, 8, 8, 8], "strides": [1, 2, 2, 2], "num_classes": 3}
+    one, every = PlainConvUNet(**settings, deep_supervision=False), PlainConvUNet(**settings)
+    heads = [name for name in every._modules if name.startswith("SegHead_")]
+    assert len(heads) == 3
+    assert [name for name in one._modules if name.startswith("SegHead_")] == [heads[-1]]
+    # the weights of the head that stays, and of all the rest, keep their names
+    one.load_state_dict({k: v for k, v in every.state_dict().items() if k in one.state_dict()})
+    x = seeded_input(1, 1, 32, 32)
+    assert torch.equal(dict(one.eval().named_forward(x))[heads[-1]], dict(every.eval().named_forward(x))[heads[-1]])
+
+
+def test_residualencoderunet_norm_mode_reaches_every_block() -> None:
+    settings = {"dim": 2, "n_stages": 3, "features_per_stage": [4, 8, 8], "strides": [1, 2, 2]}
+    settings |= {"n_blocks_per_stage": [1, 2, 2]}
+    instance, batch = ResidualEncoderUNet(**settings), ResidualEncoderUNet(**settings, norm_mode="BATCH")
+    norms = [sum(isinstance(m, torch.nn.InstanceNorm2d) for m in net.modules()) for net in (instance, batch)]
+    assert norms[0] > 0
+    assert norms[1] == 0
+    assert sum(isinstance(m, torch.nn.BatchNorm2d) for m in batch.modules()) == norms[0]

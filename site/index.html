@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>KonfAI</title>
-<meta name="description" content="KonfAI: a declarative medical-imaging execution engine and its family: published apps for the command line, 3D Slicer and Hugging Face, KonfAI Edge in the browser, Studio and MCP for conversations and agents, Scout to inspect results and FidOpt to score them on 415 datasets.">
+<meta name="description" content="KonfAI: a declarative medical-imaging execution engine and its family: published apps for the command line, 3D Slicer and Hugging Face, KonfAI Edge in the browser, Studio and MCP for conversations and agents, Scout to inspect results and FidOpt to score them on 355 datasets.">
 <meta name="theme-color" content="#080b12">
 <link rel="stylesheet" href="design/fonts.css">
 <link rel="stylesheet" href="design/tokens.css">
@@ -45,9 +45,9 @@
   <nav class="tools" aria-label="The applications">
     <a class="k-card tool hue-edge" href="edge.html" data-edge=""><span class="tag">Soon</span><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Edge</b><p>Run an app in your browser tab.</p><span class="go" data-live="Open KonfAI Edge →">Choose an app →</span></a>
     <a class="k-card tool hue-studio" href="studio.html#try" data-studio=""><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Studio</b><p>Ask in plain words, on your machine.</p><span class="go">Open my Studio →</span></a>
-    <a class="k-card tool hue-scout" href="scout.html#try" data-studio="?app=scout"><b><img src="assets/konfai-scout-logo-night.webp" alt="KonfAI Scout" width="90" height="26"></b><p>Inspect a result, error by error.</p><span class="go">Open my Scout →</span></a>
-    <a class="k-card tool hue-mcp" href="fidlab.html" data-studio="?app=fidlab"><span class="tag">Soon</span><b><img src="assets/fidlab-logo.png" alt="FidLab" width="76" height="28"></b><p>An agent improves your method, round by round.</p><span class="go">Watch a run →</span></a>
-    <a class="k-card tool hue-mcp" href="https://fidopt.io/"><b><img src="assets/fidopt-mark.webp" alt="" width="28" height="28"> FidOpt</b><p>Compare methods on public data.</p><span class="go">Open FidOpt ↗</span></a>
+    <a class="k-card tool hue-scout" href="scout.html#try" data-studio="?app=scout"><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Scout</b><p>Inspect a result, error by error.</p><span class="go">Open my Scout →</span></a>
+    <a class="k-card tool hue-mcp" href="fidlab.html" data-studio="?app=fidlab"><span class="tag">Soon</span><b><img src="assets/fidlab-logo.svg" alt="FidLab" width="91" height="30"></b><p>An agent improves your method, round by round.</p><span class="go">Watch a run →</span></a>
+    <a class="k-card tool hue-mcp" href="https://fidopt.io/"><b><img src="assets/fidopt-logo.svg" alt="FidOpt" width="80" height="30"></b><p>Compare methods on public data.</p><span class="go">Open FidOpt ↗</span></a>
   </nav>
 </section>
 
@@ -91,23 +91,16 @@
 <div class="tale wrap" id="tale">
   <span class="thread" aria-hidden="true"><i></i></span>
   <section class="ch hue-engine" id="build" aria-labelledby="build-t">
-    <div class="tell k-reveal"><span class="k-kicker">Build</span><h2 id="build-t">One file describes the whole method</h2><p>Model, data, losses and training are one YAML file. KonfAI builds the objects from it and writes the resolved file back. The file is the experiment.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">How a config reads ↗</a></p></div>
-    <div class="show k-reveal">
+    <div class="tell k-reveal"><span class="k-kicker">Build</span><h2 id="build-t">One file describes the whole method</h2><p>Model, data, losses and training are one YAML file. KonfAI builds the objects from it and writes the resolved file back. The file is the experiment.</p><p>Or bring your own model: PyTorch or MONAI, it trains and predicts in two calls.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">How a config reads ↗</a><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html">Bring your model ↗</a></p></div>
+    <div class="show two k-reveal">
       <div class="viz yaml" role="img" aria-label="A Config.yml typed line by line: its model, losses, optimizer, data and training loop are built from it, and the defaults it left out are written back."><span style="--i:0">Trainer:</span><i style="--i:0"></i><span style="--i:1">  Model:</span><i style="--i:1"></i><span style="--i:2">    classpath: UNet.yml</span><i style="--i:2">UNet graph</i><span style="--i:3">    UNet:</span><i style="--i:3"></i><span style="--i:4">      outputs_criterions: …</span><i style="--i:4">two losses</i><span style="--i:5">      optimizer:</span><i style="--i:5"></i><span style="--i:6">        name: AdamW</span><i style="--i:6">AdamW</i><span style="--i:7" class="wb">        eps: 1e-08</span><i style="--i:7" class="wb">written back</i><span style="--i:8">  Dataset:</span><i style="--i:8"></i><span style="--i:9">    groups_src: …</span><i style="--i:9">CT · SEG</i><span style="--i:10">    Patch: …</span><i style="--i:10">lazy patches</i><span style="--i:11">  epochs: 5</span><i style="--i:11">training loop</i></div>
-      <div class="also">
-        <figure><svg class="viz graph" viewBox="0 0 340 208" role="img" aria-label="The model of a real run as a graph: four encoder stages, a bottleneck, four decoder stages and a head. A signal passes through each named module, then cross entropy attaches to Head:Conv and Dice to Head:Softmax."><path class="skip" d="M30 43H276"/><path class="skip" d="M62 53H244"/><path class="skip" d="M94 63H212"/><path class="skip" d="M126 72H180"/><path class="skip" d="M296 86H312"/><g style="--i:0"><rect x="10" y="36" width="20" height="100" rx="5"/><text class="cap" x="2" y="14">Encoder0 · 32 features</text></g><g style="--i:1"><rect x="42" y="46" width="20" height="80" rx="5"/><text class="cap" x="2" y="14">Encoder1 · 64 features</text></g><g style="--i:2"><rect x="74" y="56" width="20" height="60" rx="5"/><text class="cap" x="2" y="14">Encoder2 · 128 features</text></g><g style="--i:3"><rect x="106" y="65" width="20" height="42" rx="5"/><text class="cap" x="2" y="14">Encoder3 · 256 features</text></g><g style="--i:4"><rect x="143" y="73" width="20" height="26" rx="5"/><text class="cap" x="2" y="14">Bottleneck · 320 features</text></g><g style="--i:5"><rect x="180" y="65" width="20" height="42" rx="5"/><text class="cap" x="2" y="14">Decoder0 · 256 features</text></g><g style="--i:6"><rect x="212" y="56" width="20" height="60" rx="5"/><text class="cap" x="2" y="14">Decoder1 · 128 features</text></g><g style="--i:7"><rect x="244" y="46" width="20" height="80" rx="5"/><text class="cap" x="2" y="14">Decoder2 · 64 features</text></g><g style="--i:8"><rect x="276" y="36" width="20" height="100" rx="5"/><text class="cap" x="2" y="14">Decoder3 · 32 features</text></g><g style="--i:9"><rect x="312" y="66" width="18" height="18" rx="4"/><text class="cap" x="2" y="14">Head:Conv · 41 classes</text></g><g style="--i:10"><rect x="312" y="88" width="18" height="18" rx="4"/><text class="cap" x="2" y="14">Head:Softmax</text></g><text class="loss" style="--i:9" x="336" y="176"><tspan>Head:Conv</tspan> ← CrossEntropyLoss</text><text class="loss" style="--i:10" x="336" y="196"><tspan>Head:Softmax</tspan> ← Dice</text></svg><figcaption><b>Every layer has a name.</b> A loss, a metric or a saved output attaches to any module. <a class="go" href="https://konfai.readthedocs.io/en/latest/reference/components/models.html">The model catalogue ↗</a></figcaption></figure>
-        <figure><div class="viz slot" role="img" aria-label="The engine's stages around a model you bring: patches are read, your model runs, overlaps are blended, the output is written by region and the run is recorded. The model can be a MONAI network, a PyTorch module, a MONAI Bundle, a network started from nnU-Net weights or a YAML model.">
-        <span>read patches</span>
-        <b><small class="k-kicker">your model</small><i style="--i:0">monai.networks.nets:UNet</i><i style="--i:1">a torch.nn.Module</i><i style="--i:2">a MONAI Bundle</i><i style="--i:3">nnU-Net weights</i><i style="--i:4">UNet.yml</i></b>
-        <div><span>blend</span><span>streamed write</span><span>run record</span></div>
-      </div><figcaption><b>Or bring your own model.</b> PyTorch or MONAI, it trains and predicts in two calls. <a class="go" href="https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html">Bring your model ↗</a></figcaption></figure>
-      </div>
+      <figure><svg class="viz graph" viewBox="0 0 340 208" role="img" aria-label="The model of a real run as a graph: four encoder stages, a bottleneck, four decoder stages and a head. A signal passes through each named module, then cross entropy attaches to Head:Conv and Dice to Head:Softmax."><path class="skip" d="M30 43H276"/><path class="skip" d="M62 53H244"/><path class="skip" d="M94 63H212"/><path class="skip" d="M126 72H180"/><path class="skip" d="M296 86H312"/><g style="--i:0"><rect x="10" y="36" width="20" height="100" rx="5"/><text class="cap" x="2" y="14">Encoder0 · 32 features</text></g><g style="--i:1"><rect x="42" y="46" width="20" height="80" rx="5"/><text class="cap" x="2" y="14">Encoder1 · 64 features</text></g><g style="--i:2"><rect x="74" y="56" width="20" height="60" rx="5"/><text class="cap" x="2" y="14">Encoder2 · 128 features</text></g><g style="--i:3"><rect x="106" y="65" width="20" height="42" rx="5"/><text class="cap" x="2" y="14">Encoder3 · 256 features</text></g><g style="--i:4"><rect x="143" y="73" width="20" height="26" rx="5"/><text class="cap" x="2" y="14">Bottleneck · 320 features</text></g><g style="--i:5"><rect x="180" y="65" width="20" height="42" rx="5"/><text class="cap" x="2" y="14">Decoder0 · 256 features</text></g><g style="--i:6"><rect x="212" y="56" width="20" height="60" rx="5"/><text class="cap" x="2" y="14">Decoder1 · 128 features</text></g><g style="--i:7"><rect x="244" y="46" width="20" height="80" rx="5"/><text class="cap" x="2" y="14">Decoder2 · 64 features</text></g><g style="--i:8"><rect x="276" y="36" width="20" height="100" rx="5"/><text class="cap" x="2" y="14">Decoder3 · 32 features</text></g><g style="--i:9"><rect x="312" y="66" width="18" height="18" rx="4"/><text class="cap" x="2" y="14">Head:Conv · 41 classes</text></g><g style="--i:10"><rect x="312" y="88" width="18" height="18" rx="4"/><text class="cap" x="2" y="14">Head:Softmax</text></g><text class="loss" style="--i:9" x="336" y="176"><tspan>Head:Conv</tspan> ← CrossEntropyLoss</text><text class="loss" style="--i:10" x="336" y="196"><tspan>Head:Softmax</tspan> ← Dice</text></svg><figcaption><b>Every layer has a name.</b> A loss, a metric or a saved output attaches to any module. <a class="go" href="https://konfai.readthedocs.io/en/latest/reference/components/models.html">The model catalogue ↗</a></figcaption></figure>
     </div>
   </section>
   <section class="ch hue-studio" id="train" aria-labelledby="train-t">
     <div class="tell k-reveal"><span class="k-kicker">Run</span><h2 id="train-t">Train a network. Run any method.</h2><p><code>TRAIN</code> fits a network, and you can still change its course: lower the learning rate or shorten the run without restarting it. <code>PREDICTION</code> turns inputs into outputs with any method, a network or an algorithm that needs no training.</p><p class="links"><a class="go" href="https://konfai.readthedocs.io/en/latest/usage/studio.html">Follow a run in Studio ↗</a></p></div>
     <div class="show k-reveal">
-      <svg class="viz steer" viewBox="0 0 340 208" role="img" aria-label="The training loss of a real run over its 156 iterations. At iteration 60 the learning rate is lowered from 0.01 to 0.001 from the panel, at iteration 120 the run is shortened from 60 epochs to 3, and the run goes on without restarting."><path class="tick" d="M130.7 22V148"/><path class="tick" d="M231.3 22V148"/><path class="tick" d="M332.0 22V148"/><text x="2" y="50.5">loss</text><text x="2" y="138">lr</text><g class="plot"><path class="curve" d="M68.7 55.5H107.4V40.3H130.7V103.6H146.2V36.7H184.9V76.6H223.6V88.7H231.3V89.7H262.3V96.9H301.0V75.0H332.0"/><path class="curve lr" d="M30.0 128H146.2V142H332.0"/><g class="mark"><path d="M146.2 22V148"/><circle cx="146.2" cy="128" r="3.5"/><text x="152.2" y="32">lr 0.01 → 0.001</text></g><g class="mark"><path d="M262.3 22V148"/><circle cx="262.3" cy="96.9" r="3.5"/><text x="268.3" y="124">3 epochs</text></g></g><text class="rec r1" x="2" y="176">#1 · panel · iteration 60 · lr 0.01 → 0.001</text><text class="rec r2" x="2" y="196">#2 · panel · iteration 120 · epochs 60 → 3</text></svg>
+      <svg class="viz steer" viewBox="0 12 626 146" preserveAspectRatio="xMinYMid slice" role="img" aria-label="The training loss of a real run over its 156 iterations. At iteration 60 the learning rate is lowered from 0.01 to 0.001 from the panel, at iteration 120 the run is shortened from 60 epochs to 3, and the run goes on without restarting."><path class="tick" d="M130.7 22V148"/><path class="tick" d="M231.3 22V148"/><path class="tick" d="M332.0 22V148"/><text x="2" y="50.5">loss</text><text x="2" y="138">lr</text><g class="plot"><path class="curve" d="M68.7 55.5H107.4V40.3H130.7V103.6H146.2V36.7H184.9V76.6H223.6V88.7H231.3V89.7H262.3V96.9H301.0V75.0H332.0"/><path class="curve lr" d="M30.0 128H146.2V142H332.0"/><g class="mark"><path d="M146.2 22V148"/><circle cx="146.2" cy="128" r="3.5"/><text x="152.2" y="32">lr 0.01 → 0.001</text></g><g class="mark"><path d="M262.3 22V148"/><circle cx="262.3" cy="96.9" r="3.5"/><text x="268.3" y="124">3 epochs</text></g></g><text class="rec r1" x="352" y="80">#1 · panel · iteration 60 · lr 0.01 → 0.001</text><text class="rec r2" x="352" y="100">#2 · panel · iteration 120 · epochs 60 → 3</text></svg>
       <figure class="steps"><ol class="viz flow">
         <li style="--i:0"><code>konfai TRANSFORM</code><b>Prepare</b><p>Read a dataset, run a chain on each case, write the result by region.</p><span>Transform.yml<i>your dataset</i></span></li>
         <li style="--i:1"><code>konfai TRAIN · RESUME</code><b>Train</b><p>The model, its losses and its data, built from one file. RESUME goes on from a checkpoint.</p><span>Config.yml<i>Checkpoints/</i></span></li>
@@ -128,11 +121,12 @@
   <section class="ch hue-mcp" id="score" aria-labelledby="score-t">
     <div class="tell k-reveal"><span class="k-kicker">Score</span><h2 id="score-t">Is it better than the others?</h2><p>FidOpt gives every method the same test cases and the same scoring. One score can be gamed, so it reads several, on many datasets, and <a href="scout.html">Scout</a> looks at what none of them says. Not better yet? <a href="#build">Build it again</a>, or soon let FidLab's agent do it.</p><p class="links"><a class="go" href="https://fidopt.io/">FidOpt ↗</a><a class="go" href="fidlab.html">FidLab →</a></p></div>
     <div class="show k-reveal">
-      <div class="viz corpus">
-        <p><b data-count="415">415</b> datasets, one dot each</p>
-        <div><svg viewBox="0 0 779 209" aria-hidden="true"><path class="seg" d="M10 10h760.1M10 29h760.1M10 48h760.1M10 67h760.1M10 86h760.1M10 105h95.1"/><path class="reg" d="M124 105h646.1M10 124h760.1M10 143h760.1M10 162h494.1"/><path class="syn" d="M523 162h247.1M10 181h760.1M10 200h76.1"/></svg></div>
-        <ul><li class="seg">Segmentation <b>211</b></li><li class="reg">Registration <b>144</b></li><li class="syn">Synthesis <b>60</b></li></ul>
-      </div>
+      <figure class="viz board">
+        <figcaption><a href="https://fidopt.io/dataset/IXI_TransMorph/"><b>IXI</b></a> · 102 brain MRs, each registered to the same atlas · the first five of 12 methods by overlap, then the smoothest</figcaption>
+        <div><table><thead><tr><th scope="col">Method</th><th scope="col">Overlap<small>Dice ↑</small></th><th scope="col">Contours<small>HD95 px ↓</small></th><th scope="col">Smoothness<small>SD log J ↓</small></th></tr></thead><tbody><tr><th scope="row"><small>1</small>Greedy</th><td class="top">0.763</td><td class="top">2.96</td><td>0.068</td></tr><tr><th scope="row"><small>2</small>ANTs SyN</th><td>0.758</td><td>3.20</td><td>0.074</td></tr><tr><th scope="row"><small>3</small>MultiGradICON</th><td>0.755</td><td>3.21</td><td>0.067</td></tr><tr><th scope="row"><small>4</small>FireANTs greedy</th><td>0.749</td><td>3.18</td><td>0.067</td></tr><tr><th scope="row"><small>5</small>UniGradICON</th><td>0.747</td><td>3.35</td><td>0.073</td></tr><tr><th scope="row"><small>10</small>Warpfield</th><td>0.683</td><td>3.68</td><td class="top">0.025</td></tr><tr class="none"><th scope="row"><small></small>No registration</th><td>0.406</td><td>6.73</td><td>0</td></tr></tbody></table></div>
+        <p>Greedy leads on overlap and on contours. The smoothest deformation, Warpfield's, comes tenth on overlap.</p>
+        <p class="all"><b data-count="355">355</b> datasets: segmentation <b>185</b>, registration <b>112</b>, synthesis <b>58</b></p>
+      </figure>
     </div>
   </section>
   <section class="ch hue-apps full" id="ship" aria-labelledby="ship-t">
@@ -150,7 +144,7 @@
       </div>
     </div>
   </section>
-  <p class="credit">Model, loss and changes: one run on the public demo dataset. Inspection: a recorded Scout report on that dataset. Datasets: fidopt.io on 2026-12-01. Deployment: the app's output on one CT of the demo dataset.</p>
+  <p class="credit">Model, loss and changes: one run on the public demo dataset. Inspection: a recorded Scout report on that dataset. Scores and datasets: fidopt.io on 2026-12-25, a score being the mean of IXI's 102 test subjects. Deployment: the app's output on one CT of the demo dataset.</p>
 </div>
 
 <section class="sec hue-apps" id="see" aria-labelledby="see-t">
@@ -195,114 +189,141 @@
 
 <section class="sec wrap hue-apps" id="impact" aria-labelledby="impact-t">
   <div class="head k-reveal"><h2 id="impact-t">Home of IMPACT<small>Reasoning on anatomy, not on intensities, for three tasks.</small></h2><a href="apps.html">The IMPACT apps →</a></div>
-  <p class="idea k-reveal">A network trained to segment builds internal representations of anatomy. Its first layers stay close to the image. Its deep layers hold structures and their borders, whatever the modality. IMPACT works in that space.</p>
-  <p class="chips case k-reveal" role="group" aria-label="The scan the pictures are drawn from"><small>Shown on</small><button type="button" aria-pressed="true" data-case="head">Head</button><button type="button" aria-pressed="false" data-case="pelvis" data-says="The two scans, before the network|Layer 1 · 32 features every 2 mm · CT to MR distance 0.80|Layer 2 · 64 features every 4 mm · CT to MR distance 0.92 · the presets' layer for CT and CBCT|Layer 3 · 128 features every 8 mm · CT to MR distance 0.78|Layer 4 · 256 features every 16 mm · CT to MR distance 0.71|Layer 5 · 320 features every 32 mm · CT to MR distance 0.36|Layer 6 · 320 features every 64 mm · CT to MR distance 0.08|Layer 7, decoder · 32 features every 2 mm · CT to MR distance 0.35 · the presets' layer for MR and CT" data-curves="0,54.3 5,57.9 10,61.6 15,65.9 20,69.7 25,73.3 30,76.8 35,80.7 40,83.7 45,85.9 50,87.0 55,86.4 60,84.3 65,81.5 70,78.3 75,75.0 80,71.5 85,67.7 90,64.0 95,60.8 100,57.3;0,86.7 5,86.9 10,87.0 15,87.0 20,87.0 25,87.4 30,87.8 35,88.3 40,88.3 45,87.4 50,87.0 55,87.8 60,88.8 65,88.5 70,87.7 75,87.1 80,87.0 85,87.0 90,87.1 95,87.1 100,87.1;0,95.7 5,95.7 10,95.7 15,95.2 20,94.4 25,93.5 30,92.2 35,90.7 40,89.3 45,87.8 50,87.0 55,87.5 60,88.9 65,90.1 70,91.1 75,92.0 80,92.7 85,93.4 90,94.2 95,95.0 100,95.5">Pelvis</button></p>
-  <div class="cards inside">
-    <article class="k-card k-reveal" style="--i: 7">
-      <div class="viz maps">
-        <div role="img" aria-label="One slice of the scan chosen, in CT and in MR. Each place takes the colour of what the chosen layer of a segmentation network makes of it. Under each scan, four of that layer's features.">
-          <b>CT</b><b>MR</b><i></i><i></i>
-          <p><i style="--c: 0"></i><i style="--c: 1"></i><i style="--c: 2"></i><i style="--c: 3"></i></p>
-          <p><i style="--c: 0"></i><i style="--c: 1"></i><i style="--c: 2"></i><i style="--c: 3"></i></p>
+  <div class="facets k-card k-reveal">
+    <div class="pick">
+      <div role="tablist" aria-label="IMPACT, one part at a time"><button type="button" role="tab" id="t-representations" aria-selected="true">Representations</button><button type="button" role="tab" id="t-registration" aria-selected="false" tabindex="-1">Registration</button><button type="button" role="tab" id="t-synthesis" aria-selected="false" tabindex="-1">Synthesis</button><button type="button" role="tab" id="t-segmentation" aria-selected="false" tabindex="-1">Segmentation</button><button type="button" role="tab" id="t-large-pairs" aria-selected="false" tabindex="-1">Large pairs</button></div>
+      <p class="chips case" role="group" aria-label="The scan the pictures are drawn from"><small>Shown on</small><button type="button" aria-pressed="true" data-case="head">Head</button><button type="button" aria-pressed="false" data-case="pelvis" data-says="The two scans, before the network|Layer 1 · 32 features every 2 mm · CT to MR distance 0.80|Layer 2 · 64 features every 4 mm · CT to MR distance 0.92 · the presets' layer for CT and CBCT|Layer 3 · 128 features every 8 mm · CT to MR distance 0.78|Layer 4 · 256 features every 16 mm · CT to MR distance 0.71|Layer 5 · 320 features every 32 mm · CT to MR distance 0.36|Layer 6 · 320 features every 64 mm · CT to MR distance 0.08|Layer 7, decoder · 32 features every 2 mm · CT to MR distance 0.35 · the presets' layer for MR and CT" data-curves="0,54.3 5,57.9 10,61.6 15,65.9 20,69.7 25,73.3 30,76.8 35,80.7 40,83.7 45,85.9 50,87.0 55,86.4 60,84.3 65,81.5 70,78.3 75,75.0 80,71.5 85,67.7 90,64.0 95,60.8 100,57.3;0,86.7 5,86.9 10,87.0 15,87.0 20,87.0 25,87.4 30,87.8 35,88.3 40,88.3 45,87.4 50,87.0 55,87.8 60,88.8 65,88.5 70,87.7 75,87.1 80,87.0 85,87.0 90,87.1 95,87.1 100,87.1;0,95.7 5,95.7 10,95.7 15,95.2 20,94.4 25,93.5 30,92.2 35,90.7 40,89.3 45,87.8 50,87.0 55,87.5 60,88.9 65,90.1 70,91.1 75,92.0 80,92.7 85,93.4 90,94.2 95,95.0 100,95.5">Pelvis</button></p>
+    </div>
+    <div role="tabpanel" id="representations" aria-labelledby="t-representations">
+      <article class="facet" style="--i: 7">
+        <div class="tell">
+          <h3>A network learns the anatomy</h3>
+          <p>A network trained to segment builds internal representations of anatomy. Its first layers stay close to the image. Its deep layers hold structures and their borders, whatever the modality. IMPACT works in that space.</p>
+          <p>Two places drawn alike are represented alike. Walk from the image to the deep layers, and the CT and the MR of one patient become the same picture.</p>
+          <p class="credit">TotalSegmentator's MR network on one head of the public demo dataset and one pelvis of SynthRAD2023, CC BY-NC 4.0.</p>
         </div>
-        <div class="walk">
-          <span><i style="--s: 0"></i>Image</span><span><i style="--s: 1"></i>1</span><span><i style="--s: 2"></i>2</span><span><i style="--s: 3"></i>3</span><span><i style="--s: 4"></i>4</span><span><i style="--s: 5"></i>5</span><span><i style="--s: 6"></i>6</span><span><i style="--s: 7"></i>7</span>
-          <small>Encoder, coarser at each layer</small><small>Decoder</small>
-          <input type="range" min="0" max="7" value="7" aria-label="Layer of the network" data-says="The two scans, before the network|Layer 1 · 32 features every 1 mm · CT to MR distance 0.48|Layer 2 · 64 features every 2 mm · CT to MR distance 0.68 · the presets' layer for CT and CBCT|Layer 3 · 128 features every 4 mm · CT to MR distance 0.69|Layer 4 · 256 features every 8 mm · CT to MR distance 0.71|Layer 5 · 320 features every 16 mm · CT to MR distance 0.35|Layer 6 · 320 features every 32 mm · CT to MR distance 0.13|Layer 7, decoder · 32 features every 1 mm · CT to MR distance 0.33 · the presets' layer for MR and CT">
+        <div class="show">
+          <div class="viz maps">
+            <div role="img" aria-label="One slice of the scan chosen, in CT and in MR. Each place takes the colour of what the chosen layer of a segmentation network makes of it. Under each scan, four of that layer's features.">
+              <b>CT</b><b>MR</b><i></i><i></i>
+              <p><i style="--c: 0"></i><i style="--c: 1"></i><i style="--c: 2"></i><i style="--c: 3"></i></p>
+              <p><i style="--c: 0"></i><i style="--c: 1"></i><i style="--c: 2"></i><i style="--c: 3"></i></p>
+            </div>
+            <div class="walk">
+              <span><i style="--s: 0"></i>Image</span><span><i style="--s: 1"></i>1</span><span><i style="--s: 2"></i>2</span><span><i style="--s: 3"></i>3</span><span><i style="--s: 4"></i>4</span><span><i style="--s: 5"></i>5</span><span><i style="--s: 6"></i>6</span><span><i style="--s: 7"></i>7</span>
+              <small>Encoder, coarser at each layer</small><small>Decoder</small>
+              <input type="range" min="0" max="7" value="7" aria-label="Layer of the network" data-says="The two scans, before the network|Layer 1 · 32 features every 1 mm · CT to MR distance 0.48|Layer 2 · 64 features every 2 mm · CT to MR distance 0.68 · the presets' layer for CT and CBCT|Layer 3 · 128 features every 4 mm · CT to MR distance 0.69|Layer 4 · 256 features every 8 mm · CT to MR distance 0.71|Layer 5 · 320 features every 16 mm · CT to MR distance 0.35|Layer 6 · 320 features every 32 mm · CT to MR distance 0.13|Layer 7, decoder · 32 features every 1 mm · CT to MR distance 0.33 · the presets' layer for MR and CT">
+            </div>
+          </div>
+          <p class="says">Layer 7, decoder · 32 features every 1 mm · CT to MR distance 0.33 · the presets' layer for MR and CT</p>
         </div>
-      </div>
-      <p class="says">Layer 7, decoder · 32 features every 1 mm · CT to MR distance 0.33 · the presets' layer for MR and CT</p>
-      <span class="k-kicker">Representations</span>
-      <h3>A network learns the anatomy</h3>
-      <p>A colour is what a layer makes of a place: two places drawn alike are represented alike. Walk from the image to the deep layers, and the CT and the MR of one patient become the same picture.</p>
-    </article>
-    <article class="k-card k-reveal" style="--mm: 8">
-      <div class="viz pair">
-        <div role="img" aria-label="Left, the CT in orange and the MR in blue, one over the other: they add up to grey where they line up. Right, where the features of the two differ at layer 7, brighter as the MR moves away.">
-          <b>CT + MR <span>+8 mm</span></b><b>Distance, layer 7</b>
-          <div class="fuse"><i></i><i></i></div><i class="differ"></i>
+      </article>
+    </div>
+    <div role="tabpanel" id="registration" aria-labelledby="t-registration" hidden="until-found">
+      <article class="facet" style="--mm: 8">
+        <div class="tell">
+          <h3>Features say when the anatomy lines up</h3>
+          <p>Slide the MR over the CT. In the last layer, the distance between their features rises on every side of the right place, from far. An early layer and the difference of intensities point to it less, or not at all. That distance is the loss IMPACT optimises.</p>
+          <p class="cite"><a href="https://arxiv.org/abs/2503.24121">IMPACT: A Generic Semantic Loss for Multimodal Medical Image Registration ↗</a><br>V. Boussot, C. Hémon, J.-C. Nunes, J. Dowling, S. Rouzé, C. Lafond, A. Barateau, J.-L. Dillenseger. arXiv 2503.24121, 2025.</p>
+          <p class="credit">Distances measured with the network and on the scans of the first tab.</p>
         </div>
-        <div class="valley">
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <defs><linearGradient id="fall" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0.3"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
-            <polygon points="0,59.7 5,62.5 10,65.0 15,67.2 20,72.3 25,77.7 30,80.3 35,83.7 40,85.8 45,88.3 50,87.0 55,82.9 60,74.3 65,67.4 70,62.2 75,55.4 80,45.2 85,37.5 90,31.0 95,25.5 100,17.0 100,100 0,100"/>
-            <path d="M0 87H100M50 0V100"/>
-            <polyline points="0,59.7 5,62.5 10,65.0 15,67.2 20,72.3 25,77.7 30,80.3 35,83.7 40,85.8 45,88.3 50,87.0 55,82.9 60,74.3 65,67.4 70,62.2 75,55.4 80,45.2 85,37.5 90,31.0 95,25.5 100,17.0"/>
-            <polyline points="0,66.6 5,67.4 10,68.3 15,69.2 20,70.2 25,71.2 30,72.7 35,74.1 40,77.0 45,82.7 50,87.0 55,82.3 60,77.0 65,74.5 70,72.6 75,71.0 80,70.1 85,69.2 90,68.3 95,67.3 100,66.5"/>
-            <polyline points="0,79.7 5,80.9 10,81.7 15,82.9 20,85.0 25,87.6 30,89.7 35,90.1 40,88.8 45,87.7 50,87.0 55,87.5 60,88.0 65,89.0 70,87.8 75,84.4 80,81.7 85,80.1 90,78.6 95,76.9 100,75.6"/>
-          </svg>
-          <i></i><i></i><i></i>
-          <input type="range" min="-20" max="20" step="2" value="8" aria-label="Where the MR sits against the CT">
+        <div class="show">
+          <div class="viz pair">
+            <div role="img" aria-label="Left, the CT in orange and the MR in blue, one over the other: they add up to grey where they line up. Right, where the features of the two differ at layer 7, brighter as the MR moves away.">
+              <b>CT + MR <span>+8 mm</span></b><b>Distance, layer 7</b>
+              <div class="fuse"><i></i><i></i></div><i class="differ"></i>
+            </div>
+            <div class="valley">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <defs><linearGradient id="fall" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0.3"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+                <polygon points="0,59.7 5,62.5 10,65.0 15,67.2 20,72.3 25,77.7 30,80.3 35,83.7 40,85.8 45,88.3 50,87.0 55,82.9 60,74.3 65,67.4 70,62.2 75,55.4 80,45.2 85,37.5 90,31.0 95,25.5 100,17.0 100,100 0,100"/>
+                <path d="M0 87H100M50 0V100"/>
+                <polyline points="0,59.7 5,62.5 10,65.0 15,67.2 20,72.3 25,77.7 30,80.3 35,83.7 40,85.8 45,88.3 50,87.0 55,82.9 60,74.3 65,67.4 70,62.2 75,55.4 80,45.2 85,37.5 90,31.0 95,25.5 100,17.0"/>
+                <polyline points="0,66.6 5,67.4 10,68.3 15,69.2 20,70.2 25,71.2 30,72.7 35,74.1 40,77.0 45,82.7 50,87.0 55,82.3 60,77.0 65,74.5 70,72.6 75,71.0 80,70.1 85,69.2 90,68.3 95,67.3 100,66.5"/>
+                <polyline points="0,79.7 5,80.9 10,81.7 15,82.9 20,85.0 25,87.6 30,89.7 35,90.1 40,88.8 45,87.7 50,87.0 55,87.5 60,88.0 65,89.0 70,87.8 75,84.4 80,81.7 85,80.1 90,78.6 95,76.9 100,75.6"/>
+              </svg>
+              <i></i><i></i><i></i>
+              <input type="range" min="-20" max="20" step="2" value="8" aria-label="Where the MR sits against the CT">
+            </div>
+            <p class="axis"><span>−20 mm</span><span>MR in place</span><span>+20 mm</span></p>
+          </div>
+          <p class="keys"><span>Layer 7 <b>×1.28</b></span><span>Layer 2 <b>×1.17</b></span><span>Intensities <b>×0.99</b></span></p>
         </div>
-        <p class="axis"><span>−20 mm</span><span>MR in place</span><span>+20 mm</span></p>
-      </div>
-      <p class="keys"><span>Layer 7 <b>×1.28</b></span><span>Layer 2 <b>×1.17</b></span><span>Intensities <b>×0.99</b></span></p>
-      <span class="k-kicker">From features to a loss</span>
-      <h3>Features say when the anatomy lines up</h3>
-      <p>Slide the MR over the CT. In the last layer, the distance between their features rises on every side of the right place, from far. An early layer and the difference of intensities point to it less, or not at all. That distance is the loss IMPACT optimises.</p>
-    </article>
+      </article>
+    </div>
+    <div role="tabpanel" id="synthesis" aria-labelledby="t-synthesis" hidden="until-found">
+      <article class="facet">
+        <div class="tell">
+          <h3>The anatomy stays, the look changes</h3>
+          <p>An MR or a CBCT becomes a synthetic CT. Those representations hold the patient's anatomy while the appearance moves to CT.</p>
+          <p class="cite"><a href="https://arxiv.org/abs/2609.29387">When Misalignment Becomes Supervision: Structured Label Noise in Supervised Synthetic CT Generation ↗</a><br>V. Boussot, C. Hémon, C. Lafond, J.-C. Nunes, J.-L. Dillenseger. arXiv 2609.29387, 2026.</p>
+          <p class="credit">IMPACT-Synth on a head of the public demo dataset, computed in a browser tab by KonfAI Edge.</p>
+        </div>
+        <div class="show">
+          <div class="viz scan both" style="--r: 0.611"><i><img src="assets/impact/synth.webp" alt="A head cut down the middle: the CT IMPACT-Synth made from its MR, with the bones in 3D behind the cut." width="550" height="900" loading="lazy" decoding="async"><img src="assets/impact/synth-mr.webp" alt="" width="550" height="900" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the MR to the CT"></i><b>Synthetic CT</b><b>MR</b></div>
+          <p class="chips" role="group" aria-label="Beside the MR">
+            <button type="button" aria-pressed="true" data-src="assets/impact/synth.webp">Synthetic CT</button>
+            <button type="button" aria-pressed="false" data-src="assets/impact/synth-ref.webp">Reference CT</button>
+          </p>
+        </div>
+      </article>
+    </div>
+    <div role="tabpanel" id="segmentation" aria-labelledby="t-segmentation" hidden="until-found">
+      <article class="facet">
+        <div class="tell">
+          <h3>One network, every modality</h3>
+          <p>The network behind those representations also names them: 126 structures on CT, CBCT and MR. This pelvis's CT and MR were segmented apart, and the outlines meet at the plane.</p>
+          <p class="cite"><a href="https://arxiv.org/abs/2611.32903">IMPACT-Seg: Consistent Anatomical Segmentation and Representation Learning Across CT, CBCT, and MRI ↗</a><br>C. Hémon, V. Boussot, M. McCormick, L. Zimmermann, C. Kurz, G. Landry. arXiv 2611.32903, 2026.</p>
+          <p class="credit">IMPACT-Seg's fine-3d app on one pelvis of SynthRAD2023, CC BY-NC 4.0, run on its CT and on its MR alone.</p>
+        </div>
+        <div class="show">
+          <div class="viz scan both wide" style="--r: 1.655"><i><img src="assets/impact/impactseg-ct.webp" alt="One plane of a pelvis: the structures IMPACT-Seg found on the CT, left of the plane of light, and on the MR, right of it." width="1092" height="660" loading="lazy" decoding="async"><img src="assets/impact/impactseg-mr.webp" alt="" width="1092" height="660" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the CT to the MR"></i><b>CT</b><b>MR</b></div>
+        </div>
+      </article>
+    </div>
+    <div role="tabpanel" id="large-pairs" aria-labelledby="t-large-pairs" hidden="until-found">
+      <article class="facet three">
+        <div class="tell">
+          <h3>Registration, out of core</h3>
+          <p>A pair of any size, at native resolution, by one of three routes.</p>
+          <p class="links"><a class="go" href="https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/large-images.md">Large images ↗</a></p>
+          <p class="credit">Shown on the scans of the first tab. The sampled loss is computed by this page on their measured feature distances, along one axis. The whole and tiled passes are drawn.</p>
+        </div>
+        <div class="show">
+          <div class="cards routes">
+            <article>
+              <div class="viz whole" role="img" aria-label="The MR, in blue, slides onto the CT, in orange, in one pass over the whole pair.">
+                <div><div class="fuse"><i></i><i></i></div><i></i></div>
+                <p><span>One pass over the native pair</span><i></i></p>
+              </div>
+              <span class="k-kicker">Route · whole</span>
+              <h3>The pair fits the device</h3>
+              <p>The preset runs in one piece. Nothing to set: this is the route of a pair that fits.</p>
+            </article>
+            <article>
+              <div class="viz tiled" role="img" aria-label="A first pass over a coarse copy of the pair brings the MR over the CT, still bent out of place here and there. Then six tiles that overlap are refined in turn, and the MR falls into place tile after tile.">
+                <svg width="0" height="0"><filter id="bent" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.014" seed="7" result="field"/><feDisplacementMap in="SourceGraphic" in2="field" scale="64" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+                <div><div class="fuse"><i></i><i></i></div><div class="fuse"><i></i><i></i></div><i></i><i style="--k: 0; --c: 0; --r: 0"></i><i style="--k: 1; --c: 1; --r: 0"></i><i style="--k: 2; --c: 2; --r: 0"></i><i style="--k: 3; --c: 0; --r: 1"></i><i style="--k: 4; --c: 1; --r: 1"></i><i style="--k: 5; --c: 2; --r: 1"></i></div>
+                <p><span>A coarse pass, then 6 native tiles</span><span><i></i><i style="--k: 0"></i><i style="--k: 1"></i><i style="--k: 2"></i><i style="--k: 3"></i><i style="--k: 4"></i><i style="--k: 5"></i></span></p>
+              </div>
+              <span class="k-kicker">Route · tiled</span>
+              <h3>A coarse pass, then tiles that deform</h3>
+              <p>The whole preset on a copy coarse enough to fit brings the pair together. Its deformable stage then refines each native tile, 20 % shared with the next and blended.</p>
+            </article>
+            <article>
+              <div class="viz sampled" role="img" aria-label="At each iteration 64 places are drawn anew over the pair, the loss is read there alone, and the MR moves: it slides into place while the loss falls.">
+                <div><div class="fuse"><i></i><i></i></div><canvas width="640" height="640"></canvas></div>
+                <p><span>Iteration <b>0</b> · 64 places</span><span>loss <b>0.650</b></span><svg viewBox="0 0 60 100" preserveAspectRatio="none"><defs><linearGradient id="fall-sampled" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0.3"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><polygon/><polyline/><polyline/></svg></p>
+              </div>
+              <span class="k-kicker">Route · sampled</span>
+              <h3>One pass, a few places at a time</h3>
+              <p>Native resolution, never resampled, never held whole. An iteration reads places drawn anew, and the loss still falls. This is the route of a pair that does not fit.</p>
+            </article>
+          </div>
+        </div>
+      </article>
+    </div>
   </div>
-  <div class="cards impact">
-    <article class="k-card k-reveal">
-      <div class="viz scan both wide" style="--r: 1.655"><i><img src="assets/impact/impactseg-ct.webp" alt="One plane of a pelvis: the structures IMPACT-Seg found on the CT, left of the plane of light, and on the MR, right of it." width="1092" height="660" loading="lazy" decoding="async"><img src="assets/impact/impactseg-mr.webp" alt="" width="1092" height="660" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the CT to the MR"></i><b>CT</b><b>MR</b></div>
-      <span class="k-kicker">Segmentation · IMPACT-Seg</span>
-      <h3>One network, every modality</h3>
-      <p>The network behind those representations also names them: 126 structures on CT, CBCT and MR. This pelvis's CT and MR were segmented apart, and the outlines meet at the plane.</p>
-    </article>
-    <article class="k-card k-reveal">
-      <div class="viz scan both" style="--r: 0.611"><i><img src="assets/impact/synth.webp" alt="A head cut down the middle: the CT IMPACT-Synth made from its MR, with the bones in 3D behind the cut." width="550" height="900" loading="lazy" decoding="async"><img src="assets/impact/synth-mr.webp" alt="" width="550" height="900" loading="lazy" decoding="async"><input type="range" min="0" max="100" value="56" aria-label="Move the plane of light from the MR to the CT"></i><b>Synthetic CT</b><b>MR</b></div>
-      <p class="chips" role="group" aria-label="Beside the MR">
-        <button type="button" aria-pressed="true" data-src="assets/impact/synth.webp">Synthetic CT</button>
-        <button type="button" aria-pressed="false" data-src="assets/impact/synth-ref.webp">Reference CT</button>
-      </p>
-      <span class="k-kicker">Synthesis · IMPACT-Synth</span>
-      <h3>The anatomy stays, the look changes</h3>
-      <p>An MR or a CBCT becomes a synthetic CT. Those representations hold the patient's anatomy while the appearance moves to CT.</p>
-    </article>
-    <article class="k-card papers k-reveal" aria-label="The papers">
-      <ul>
-        <li><span class="k-kicker">IMPACT-Reg · arXiv 2503.24121, 2025</span><h3><a href="https://arxiv.org/abs/2503.24121">IMPACT: A Generic Semantic Loss for Multimodal Medical Image Registration ↗</a></h3><p>V. Boussot, C. Hémon, J.-C. Nunes, J. Dowling, S. Rouzé, C. Lafond, A. Barateau, J.-L. Dillenseger.</p></li>
-        <li><span class="k-kicker">IMPACT-Synth · arXiv 2609.29387, 2026</span><h3><a href="https://arxiv.org/abs/2609.29387">When Misalignment Becomes Supervision: Structured Label Noise in Supervised Synthetic CT Generation ↗</a></h3><p>V. Boussot, C. Hémon, C. Lafond, J.-C. Nunes, J.-L. Dillenseger.</p></li>
-        <li><span class="k-kicker">IMPACT-Seg · arXiv 2611.32903, 2026</span><h3><a href="https://arxiv.org/abs/2611.32903">IMPACT-Seg: Consistent Anatomical Segmentation and Representation Learning Across CT, CBCT, and MRI ↗</a></h3><p>C. Hémon, V. Boussot, M. McCormick, L. Zimmermann, C. Kurz, G. Landry.</p></li>
-      </ul>
-    </article>
-  </div>
-  <p class="credit">Features and distances: TotalSegmentator's MR network on one head of the public demo dataset and one pelvis of SynthRAD2023. Segmentation: IMPACT-Seg's fine-3d app on that pelvis, run on its CT and on its MR alone. Synthesis: the app's output on another head of that dataset, computed in a browser tab by KonfAI Edge. The pelvis is CC BY-NC 4.0.</p>
-</section>
-
-<section class="sec wrap hue-apps" id="large-pairs" aria-labelledby="large-pairs-t">
-  <div class="head k-reveal"><h2 id="large-pairs-t">Registration, out of core<small>A pair of any size, at native resolution, by one of three routes.</small></h2><a href="https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/large-images.md">Large images ↗</a></div>
-  <div class="cards routes">
-    <article class="k-card k-reveal">
-      <div class="viz whole" role="img" aria-label="The MR, in blue, slides onto the CT, in orange, in one pass over the whole pair.">
-        <div><div class="fuse"><i></i><i></i></div><i></i></div>
-        <p><span>One pass over the native pair</span><i></i></p>
-      </div>
-      <span class="k-kicker">Route · whole</span>
-      <h3>The pair fits the device</h3>
-      <p>The preset runs in one piece. Nothing to set: this is the route of a pair that fits.</p>
-    </article>
-    <article class="k-card k-reveal">
-      <div class="viz tiled" role="img" aria-label="A first pass over a coarse copy of the pair brings the MR over the CT, still bent out of place here and there. Then six tiles that overlap are refined in turn, and the MR falls into place tile after tile.">
-        <svg width="0" height="0"><filter id="bent" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.014" seed="7" result="field"/><feDisplacementMap in="SourceGraphic" in2="field" scale="64" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
-        <div><div class="fuse"><i></i><i></i></div><div class="fuse"><i></i><i></i></div><i></i><i style="--k: 0; --c: 0; --r: 0"></i><i style="--k: 1; --c: 1; --r: 0"></i><i style="--k: 2; --c: 2; --r: 0"></i><i style="--k: 3; --c: 0; --r: 1"></i><i style="--k: 4; --c: 1; --r: 1"></i><i style="--k: 5; --c: 2; --r: 1"></i></div>
-        <p><span>A coarse pass, then 6 native tiles</span><span><i></i><i style="--k: 0"></i><i style="--k: 1"></i><i style="--k: 2"></i><i style="--k: 3"></i><i style="--k: 4"></i><i style="--k: 5"></i></span></p>
-      </div>
-      <span class="k-kicker">Route · tiled</span>
-      <h3>A coarse pass, then tiles that deform</h3>
-      <p>The whole preset on a copy coarse enough to fit brings the pair together. Its deformable stage then refines each native tile, 20 % shared with the next and blended.</p>
-    </article>
-    <article class="k-card k-reveal">
-      <div class="viz sampled" role="img" aria-label="At each iteration 64 places are drawn anew over the pair, the loss is read there alone, and the MR moves: it slides into place while the loss falls.">
-        <div><div class="fuse"><i></i><i></i></div><canvas width="640" height="640"></canvas></div>
-        <p><span>Iteration <b>0</b> · 64 places</span><span>loss <b>0.650</b></span><svg viewBox="0 0 60 100" preserveAspectRatio="none"><polygon/><polyline/><polyline/></svg></p>
-      </div>
-      <span class="k-kicker">Route · sampled</span>
-      <h3>One pass, a few places at a time</h3>
-      <p>Native resolution, never resampled, never held whole. An iteration reads places drawn anew, and the loss still falls. This is the route of a pair that does not fit.</p>
-    </article>
-  </div>
-  <p class="credit">The routes are shown on the scan chosen above, small enough to follow. The sampled loss is computed by this page on its measured feature distances, along one axis. The whole and tiled passes are drawn.</p>
 </section>
 
 </main>

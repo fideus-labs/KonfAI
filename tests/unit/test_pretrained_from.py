@@ -29,6 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+import yaml
 from konfai.data.patching import ModelPatch
 from konfai.network.blocks import Concat
 from konfai.network.network import ModelLoader, Network
@@ -333,3 +334,43 @@ def test_a_tiling_model_patch_is_lifted_for_the_check(
         source.seed(net)
         assert torch.equal(branches["A"].weight, reference.a.weight)
     assert branches.patch is patch
+
+
+@pytest.mark.parametrize("seeded", [True, False])
+def test_an_export_without_a_checkpoint_holds_what_a_train_starts_from(tmp_path, monkeypatch, seeded) -> None:
+    """KonfAI Edge starts a training from the graphs' own weights: those of ``pretrained_from``, else a draw of the
+    network's ``init_type``, never torch's."""
+    onnx = pytest.importorskip("onnx")
+    pytest.importorskip("onnxscript")
+    from konfai.export import export_prediction
+
+    reference = torch.nn.Conv2d(1, 2, 3, padding=1)
+    torch.save(reference.state_dict(), tmp_path / "ref.pt")
+    (tmp_path / "Net.yml").write_text(
+        "network: {dim: 2, in_channels: 1, init_gain: 0}\nmodules:\n  - {name: Conv, type: Conv, "
+        "args: {dim: 2, in_channels: 1, out_channels: 2, kernel_size: 3, padding: 1}}\n"
+    )
+    args = {"in_channels": 1, "out_channels": 2, "kernel_size": 3, "padding": 1}
+    source = {"checkpoint": str(tmp_path / "ref.pt"), "builder": "torch.nn:Conv2d", "args": args}
+    group = {"transforms": None, "patch_transforms": None, "is_input": True}
+    config = {
+        "Model": {"classpath": "Net.yml", "Net": {}},
+        "Dataset": {"groups_src": {"CT": {"groups_dest": {"CT": group}}}, "Patch": {"patch_size": [1, 8, 8]}},
+    }
+    (tmp_path / "Prediction.yml").write_text(yaml.safe_dump({"Predictor": config}))
+    config["Model"] = {**config["Model"], "pretrained_from": source if seeded else None}
+    (tmp_path / "Config.yml").write_text(yaml.safe_dump({"Trainer": config}))
+    monkeypatch.chdir(tmp_path)
+
+    given = {"in_channels": 1, "output_module": "Conv", "training_file": "Config.yml"}
+    _, manifest = export_prediction("Prediction.yml", "out", **given)
+
+    assert manifest["initial"] is True
+    for graph in ("model", *manifest["trained"]):
+        held = {value.name: value for value in onnx.load(str(tmp_path / "out" / f"{graph}.onnx")).graph.initializer}
+        weight = torch.from_numpy(onnx.numpy_helper.to_array(held["net.Conv.weight"]).copy())
+        assert torch.equal(weight, reference.weight if seeded else torch.zeros_like(reference.weight))
+
+    torch.save({"Model": {"Net": {f"Conv.{name}": held for name, held in reference.state_dict().items()}}}, "last.pt")
+    _, manifest = export_prediction("Prediction.yml", "tuned", checkpoint="last.pt", **given)
+    assert "initial" not in manifest

@@ -30,10 +30,13 @@ from konfai.data.transform import (
     Clip,
     Crop,
     Dilate,
+    Flatten,
     Flip,
+    Gaussian,
     InferenceStack,
     LocalityKind,
     Mask,
+    Mean,
     Norm,
     Normalize,
     OneHot,
@@ -52,6 +55,7 @@ from konfai.data.transform import (
     TensorCast,
     ThresholdLabels,
     Transform,
+    UnNormalize,
     Variance,
     WorldCoordinates,
 )
@@ -80,13 +84,25 @@ def test_onehot_refuses_a_label_map_of_several_channels() -> None:
 
 
 @pytest.mark.parametrize(
-    "stage", [Argmax(0), Argmax(1), Argmax(-1), Sum(0), Sum(2), Sum(-3)], ids=lambda s: f"{type(s).__name__}({s.dim})"
+    "stage",
+    [Argmax(0), Argmax(1), Argmax(-1), Sum(0), Sum(2), Sum(-3), Mean(0), Mean(2)],
+    ids=lambda s: f"{type(s).__name__}({s.dim})",
 )
-def test_an_axis_reduction_predicts_the_spatial_shape_it_leaves(stage: Transform) -> None:
-    tensor = torch.rand(3, 4, 5, 6)
+def test_an_axis_reduction_predicts_the_shape_it_leaves(stage: Transform) -> None:
+    out = stage("case", torch.rand(3, 4, 5, 6), Attribute())
     # A reduction over the channels leaves the spatial extent: the stripped channel axis is folded.
-    expected = [4, 5, 6] if stage.dim == 0 else list(stage("case", tensor, Attribute()).shape[1:])
+    expected = [4, 5, 6] if stage.dim == 0 else list(out.shape[1:])
     assert stage.transform_shape("group", "case", [4, 5, 6], Attribute()) == expected
+    assert stage.output_channels(3) == out.shape[0]
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+def test_mean_over_the_channels_is_the_grey_numpy_gives(dtype) -> None:
+    # Cellpose's grey image: pixels.mean(axis=-1) of the float32 [y, x, c] image
+    colour = np.random.default_rng(0).integers(0, 256, (3, 64, 80)).astype(dtype)
+    grey = Mean()("case", torch.from_numpy(colour), Attribute())
+    assert grey.dtype == torch.float32 and grey.shape == (1, 64, 80)
+    np.testing.assert_allclose(grey[0].numpy(), colour.transpose(1, 2, 0).astype(np.float32).mean(axis=-1), rtol=2e-7)
 
 
 @pytest.mark.parametrize("cls", [Variance, StandardDeviation])
@@ -131,6 +147,48 @@ def test_clip_fixed_numeric_bounds() -> None:
 
     assert out.min().item() == pytest.approx(-10.0)
     assert out.max().item() == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize("dtype", [torch.uint16, torch.uint32])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        Clip(),
+        Clip(100.5, 500),
+        Clip("min", "max", save_clip_min=True, save_clip_max=True),
+        Clip("percentile:5", "percentile:95"),
+        Normalize(),
+        Normalize(channels=[1]),
+        Normalize(percentiles=[5, 95]),
+        Standardize(),
+        Standardize(nonzero=True, inverse=False),
+        UnNormalize(),
+        Gaussian(),
+        Statistics(),
+    ],
+    ids=lambda stage: type(stage).__name__,
+)
+def test_an_intensity_stage_takes_an_unsigned_volume(stage: Transform, dtype: torch.dtype) -> None:
+    """torch has no extremum, addition or fill for uint16 and uint32, which an MR is often stored as: the result is
+    the int32 volume's, in the type of the volume where the stage keeps it."""
+    volume = torch.arange(2 * 4 * 8 * 8, dtype=torch.int32).reshape(2, 4, 8, 8) * 5
+    expected = stage("case", volume.clone(), Attribute())
+    out = stage("case", volume.to(dtype), Attribute())
+    assert out.dtype == (dtype if expected.dtype == torch.int32 else expected.dtype)
+    assert torch.equal(out.double(), expected.double())
+
+
+def test_clip_reads_an_unsigned_volume_under_its_mask(monkeypatch: pytest.MonkeyPatch) -> None:
+    volume = torch.arange(64).reshape(1, 4, 4, 4)
+    clip = Clip("min", "max", mask="Body")
+    monkeypatch.setattr(clip, "read_companion", lambda group, name: ((volume > 9) & (volume < 31)).numpy())
+    assert torch.equal(clip("case", volume.to(torch.uint16), Attribute()), volume.clamp(10, 30).to(torch.uint16))
+
+
+@pytest.mark.parametrize(("bounds", "expected"), [((-1024, 1024), [0, 7, 255]), ((5, 1e6), [5, 7, 255])])
+def test_clip_takes_a_bound_the_type_of_the_volume_does_not_hold(bounds: tuple, expected: list[int]) -> None:
+    out = Clip(*bounds)("case", torch.tensor([[0, 7, 255]], dtype=torch.uint8), Attribute())
+    assert out.dtype == torch.uint8 and out.tolist() == [expected]
 
 
 # --------------------------------------------------------------------------------------
@@ -224,6 +282,11 @@ def test_norm_transform_shape_drops_trailing_axis() -> None:
 # --------------------------------------------------------------------------------------
 
 
+def test_flatten_keeps_the_channel_axis_its_planned_shape_counts_on() -> None:
+    assert Flatten().transform_shape("group", "case", [4, 5, 6], Attribute()) == [120]
+    assert list(Flatten()("case", torch.zeros(2, 4, 5, 6), Attribute()).shape) == [2, 120]
+
+
 def test_squeeze_channel_axis_leaves_spatial_shape_untouched() -> None:
     # ``shape`` is the channel-stripped spatial shape, so the runtime tensor is [C, 4, 5, 6] and
     # dim 0 squeezes the channel: the spatial grid the patches tile is unchanged.
@@ -298,6 +361,17 @@ def test_canonical_refuses_a_header_of_another_rank_as_the_case_is_planned() -> 
     # The plan reads the shape first, and the remap stopped on an IndexError before the stage was called.
     with pytest.raises(TransformError, match="does not describe a 2-dimensional grid: got 3 value"):
         Canonical().transform_shape("group", "case", [5, 6], _geometry())
+
+
+def test_canonical_leaves_a_2d_case_as_its_plan_says() -> None:
+    attribute = Attribute()
+    attribute["Origin"] = np.zeros(2)
+    attribute["Spacing"] = np.ones(2)
+    attribute["Direction"] = np.eye(2).reshape(-1)
+    image, stage = torch.arange(30.0).reshape(1, 5, 6), Canonical()
+    assert stage.transform_shape("group", "case", [5, 6], attribute) == [5, 6]
+    assert torch.equal(stage("case", image, attribute), image)
+    assert torch.equal(stage.inverse("case", image, attribute), image)
 
 
 @pytest.mark.parametrize("file_format", ["mha", "h5"])
@@ -383,7 +457,7 @@ def test_a_handed_crop_measures_its_box_on_the_volume_the_stages_before_leave(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``handed`` replays the stages before the Crop once on the stored volume and crops to the box it finds
-    there, as the portable runtime crops the volume it is handed: behind a Resample, the resampled volume's
+    there: behind a Resample, the resampled volume's
     box, which the stored-box Crop refuses. With ``nonzero`` the box is that of the voxels other than 0 (a
     face of zeros is cut), where the 5th-percentile rule would
     keep a voxel of 0.5 as foreground."""
@@ -510,11 +584,6 @@ def test_a_crop_to_a_shape_is_mri_synthsegs_crop_then_pad_from_the_header_alone(
     assert torch.equal(back[:, 1:5], volume[:, 1:5]) and not back[:, [0, 5, 6]].any()
     with pytest.raises(TransformError, match="shape"):
         Crop(shape=[4, 4, 4], source="BODY")
-    # A second crop of the chain would read the first's box.
-    again = Crop(shape=[2, 0, 0])
-    again.preceding = [crop]
-    with pytest.raises(TransformError, match="earlier 'Crop'"):
-        again.transform_shape("CT", "case", [4, 5, 9], Attribute())
 
 
 @pytest.mark.parametrize("fill", [0.0, None])
@@ -662,7 +731,7 @@ def test_standardize_nonzero_standardizes_each_channel_over_its_non_zero_voxels_
     out = Standardize(nonzero=True, inverse=False)("c", volume.clone(), attribute)
     expected = volume.to(torch.float32, copy=True)
     seed = nonzero_statistics([volume.numpy()])
-    for channel, mean, std in zip(expected, seed["mean_per_channel"], seed["std_per_channel"], strict=True):
+    for channel, mean, std in zip(expected, *seed.values(), strict=True):
         values = channel[channel != 0]
         channel[channel != 0] = (values - mean) / std
     assert out.dtype is torch.float32
@@ -905,8 +974,9 @@ def test_resample_to_shape_inverse_pops_pushed_spacing():
 
 
 def test_inference_stack_super_init_enables_dataset_fallback():
-    """InferenceStack must inherit Transform's 'datasets' list for the fallback write path."""
-    stack = InferenceStack(dataset="", name="pred", mode="mean")
+    """InferenceStack must inherit Transform's 'datasets' list for the fallback write path, and writes its stack under
+    the group its `name` gives."""
+    stack = InferenceStack(dataset="", name="Members", mode="mean")
     assert stack.datasets == []
 
     written: dict[str, object] = {}
@@ -927,7 +997,7 @@ def test_inference_stack_super_init_enables_dataset_fallback():
     )  # shape [2, 1, 2, 2]: two stacked predictions
     out = stack("pred", tensors, Attribute())
 
-    assert written["group"] == "InferenceStack"
+    assert written["group"] == "Members"
     assert written["name"] == "pred"
     assert written["shape"] == (2, 2, 2)
     # 'mean' mode averages the two predictions element-wise.
@@ -1602,8 +1672,7 @@ def test_a_streamed_mha_mask_is_read_by_region_and_never_held_whole(tmp_path: Pa
 
 @pytest.mark.parametrize("dtype", [torch.uint16, torch.bool, torch.uint8, torch.int16, torch.float16])
 def test_inference_stack_median_picks_the_same_element_whatever_the_dtype(dtype: torch.dtype) -> None:
-    """torch has no median kernel for uint16, uint32, uint64 or bool: the stack is widened for those
-    alone, and the element picked is the one the widened median picks."""
+    """The median of an odd count is one of its members, in the members' dtype, whatever that dtype."""
     stack = torch.tensor([[7, 1], [3, 5], [9, 0]]).to(dtype)
     expected = torch.median(stack.float(), dim=0).values.to(dtype)
     reduced = InferenceStack(dataset="", name="pred", mode="median")._reduce(stack)
@@ -1613,8 +1682,8 @@ def test_inference_stack_median_picks_the_same_element_whatever_the_dtype(dtype:
 
 @pytest.mark.parametrize("mode", ["Median", "max", "seg"])
 def test_inference_stack_refuses_a_mode_it_does_not_know(mode: str) -> None:
-    """Any mode other than 'median' and 'Seg' reduced by the mean: 'Median' averaged in silence."""
-    with pytest.raises(TransformError, match="'mean', 'median' or 'Seg'"):
+    """Any mode other than 'median', 'Seg' and 'Labels' reduced by the mean: 'Median' averaged in silence."""
+    with pytest.raises(TransformError, match="'mean', 'median', 'Seg' or 'Labels'"):
         InferenceStack(dataset="", name="pred", mode=mode)
 
 
@@ -1859,9 +1928,9 @@ def test_keep_largest_component_keeps_scipys_largest_label_whatever_the_slabs(
 
     assert torch.equal(kept, torch.where(torch.from_numpy(wanted), labels, 0))
     # Without per_label, one component whatever the values it holds.
-    from konfai.data.transform.labels import largest_component
+    from konfai.data.transform.labels import kept_components
 
-    assert largest_component(np.array([[1, 0, 2], [1, 0, 0]]), rows).tolist() == [[True, False, False]] * 2
+    assert kept_components(np.array([[1, 0, 2], [1, 0, 0]]), rows).tolist() == [[True, False, False]] * 2
     with pytest.raises(TransformError, match="from -2 to 1"):  # never wrapped onto channel 0
         KeepLargestComponent(mask=2, rows=rows)("case", tensor, Attribute())
     pair = np.zeros((1, 2, 2), dtype=bool)
@@ -1882,7 +1951,7 @@ def test_keep_largest_component_numbers_a_slab_in_itks_uint32() -> None:
     pytest.importorskip("SimpleITK")
     import tracemalloc
 
-    from konfai.data.transform.labels import largest_component
+    from konfai.data.transform.labels import kept_components
 
     foreground = np.zeros((32, 64, 64), dtype=bool)
     foreground[4:28, 8:56, 8:56] = True
@@ -1890,7 +1959,7 @@ def test_keep_largest_component_numbers_a_slab_in_itks_uint32() -> None:
     try:
         before = tracemalloc.get_traced_memory()[0]
         tracemalloc.reset_peak()
-        largest_component(foreground, 64)
+        kept_components(foreground, 64)
         held = tracemalloc.get_traced_memory()[1] - before
     finally:
         tracemalloc.stop()
@@ -1931,7 +2000,7 @@ def test_keep_largest_component_holds_what_it_declares_on_the_most_broken_map(
     pytest.importorskip("SimpleITK")
     from konfai.data.patching.budget import CASE_ELEMENT_BYTES
     from konfai.data.transform import KeepLargestComponent
-    from konfai.data.transform.labels import largest_component
+    from konfai.data.transform.labels import kept_components
 
     z, y, x = np.indices((32, 32, 32))
     if per_label:
@@ -1942,7 +2011,7 @@ def test_keep_largest_component_holds_what_it_declares_on_the_most_broken_map(
     tracemalloc.start()
     try:
         for rows in (stage.rows, 4):
-            largest_component(labels, rows, per_label, stage.full)
+            kept_components(labels, rows, per_label, stage.full)
         held = tracemalloc.get_traced_memory()[1] / (labels.size * CASE_ELEMENT_BYTES)
     finally:
         tracemalloc.stop()
@@ -1980,6 +2049,182 @@ def test_keep_largest_component_keeps_an_unsigned_map_bit_for_bit(dtype: type) -
         "case", torch.from_numpy(np.array([[[[top, top // 2 + 1, 0, 1]]]], dtype)), Attribute()
     )
     assert kept.numpy().dtype == dtype and kept.numpy().tolist() == [[[[top, top // 2 + 1, 0, 0]]]]
+
+
+def test_normalize_between_percentiles_is_cellposes_normalize99_and_instansegs_percentile_normalize() -> None:
+    rng = np.random.default_rng(0)
+    image = (rng.gamma(2.0, 400.0, size=(3, 96, 120))).astype(np.float32)
+
+    # The published Cellpose app's normalize99 of its grey channel.
+    grey = image[:1].copy()
+    x01, x99 = np.percentile(grey, 1), np.percentile(grey, 99)
+    wanted = (grey - x01) / (x99 - x01)
+    stage, case = Normalize(percentiles=[1, 99], min_value=0, max_value=1), Attribute()
+    assert stage.transform_shape("I", "case", [96, 120], Attribute()) == [96, 120]
+    got = stage("case", torch.from_numpy(grey), case)
+    np.testing.assert_allclose(got.numpy(), wanted, rtol=0, atol=2e-6)
+    assert got.min() < 0 and got.max() > 1  # nothing is clipped
+    np.testing.assert_allclose(stage.inverse("case", got.clone(), case).numpy(), grey, rtol=0, atol=1e-3)
+
+    # The published InstanSeg app's percentile_normalize: each channel by its own, one stage a channel.
+    wanted = image.copy()
+    for c in range(3):
+        p_min, p_max = np.percentile(wanted[c], [0.1, 99.9])
+        wanted[c] = (wanted[c] - p_min) / max(1e-3, p_max - p_min)
+    got, case = torch.from_numpy(image.copy()), Attribute()
+    stages = [Normalize(percentiles=[0.1, 99.9], channels=[c], min_value=0, max_value=1) for c in range(3)]
+    for stage in stages:
+        got = stage("case", got, case)
+    np.testing.assert_allclose(got.numpy(), wanted, rtol=0, atol=2e-6)
+    for stage in reversed(stages):
+        got = stage.inverse("case", got, case)
+    np.testing.assert_allclose(got.numpy(), image, rtol=0, atol=1e-3)
+    with pytest.raises(TransformError, match="percentiles"):
+        Normalize(percentiles=[99, 1])
+    with pytest.raises(TransformError, match="lazy and percentiles"):
+        Normalize(percentiles=[1, 99], lazy=True)
+
+
+def _speckled_mask(seed: int, shape: tuple[int, ...] = (160, 200)) -> np.ndarray:
+    """Blobs with small holes in them and small objects between them: a smooth field thresholded, then speckled."""
+    ndimage = pytest.importorskip("scipy.ndimage")
+    rng = np.random.default_rng(seed)
+    blobs = ndimage.gaussian_filter(rng.normal(size=shape), 12 / len(shape)) > 0
+    return blobs ^ (ndimage.gaussian_filter(rng.normal(size=shape), 2.4 / len(shape)) > 0.45)
+
+
+def _small(region: torch.Tensor, size: int) -> torch.Tensor:
+    """The published Otsu_Nuclei app's ``_small``: the pixels of ``region`` [H, W] whose 4-connected component holds
+    ``size`` pixels or fewer, each pixel taking the least id of its component by ``size`` steps of its neighbours'."""
+
+    def shifts(values: torch.Tensor, fill: float) -> list[torch.Tensor]:
+        return [
+            F.pad(values[1:], (0, 0, 0, 1), value=fill),
+            F.pad(values[:-1], (0, 0, 1, 0), value=fill),
+            F.pad(values[:, 1:], (0, 1), value=fill),
+            F.pad(values[:, :-1], (1, 0), value=fill),
+        ]
+
+    height, width = region.shape
+    outside = float(height * width + 1)
+    ids = torch.arange(1, height * width + 1, dtype=torch.float32).reshape(height, width)
+    labels = torch.where(region, ids, outside)
+    for _ in range(size):
+        least = labels
+        for neighbour in shifts(labels, outside):
+            least = torch.minimum(least, neighbour)
+        labels = torch.where(region, least, outside)
+    opened = torch.zeros_like(region)
+    for neighbour in shifts(labels, outside):
+        opened = opened | (region & (neighbour != outside) & (neighbour != labels))
+    index = labels.reshape(-1).long()
+    counts = torch.zeros(height * width + 2).scatter_add(0, index, region.reshape(-1).float())
+    still_open = torch.zeros(height * width + 2).scatter_reduce(0, index, opened.reshape(-1).float(), reduce="amax")
+    return region & (counts[index] <= size).reshape(height, width) & (still_open[index] == 0).reshape(height, width)
+
+
+@pytest.mark.parametrize("rows", [7, 64])
+def test_keep_largest_component_with_a_min_size_removes_the_small_objects_of_a_mask(rows: int) -> None:
+    pytest.importorskip("skimage", minversion="0.26")  # max_size
+    morphology = pytest.importorskip("skimage.morphology")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import KeepLargestComponent
+
+    mask = _speckled_mask(0)
+    stage = KeepLargestComponent(rows=rows, min_size=65)
+    assert stage.transform_shape("M", "case", [160, 200], Attribute()) == [160, 200]
+    got = stage("case", torch.from_numpy(mask)[None], Attribute())[0]
+    wanted = torch.from_numpy(mask) & ~_small(torch.from_numpy(mask), 64)  # Otsu_Nuclei's remove_small_objects
+    assert 0 < int(got.sum()) < int(mask.sum()) and torch.equal(got, wanted)
+    assert np.array_equal(got.numpy(), morphology.remove_small_objects(mask, max_size=64, connectivity=1))
+    # Every touching pixel joined, in a volume.
+    volume = np.random.default_rng(1).random((9, 20, 21)) < 0.12
+    got = KeepLargestComponent(rows=rows, connectivity=26, min_size=4)(
+        "case", torch.from_numpy(volume)[None], Attribute()
+    )
+    assert np.array_equal(got[0].numpy(), morphology.remove_small_objects(volume, max_size=3, connectivity=3))
+
+
+def test_keep_largest_component_per_label_with_a_min_size_removes_the_small_labels() -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import KeepLargestComponent
+
+    masks = ndimage.label(_speckled_mask(2))[0].astype(np.int32)  # instances, each in one piece
+    got = KeepLargestComponent(per_label=True, min_size=15)("case", torch.from_numpy(masks)[None], Attribute())[0]
+    # The published Cellpose app's filter (fill_holes_and_remove_small_masks, min_size 15).
+    counts = np.unique(masks, return_counts=True)[1][1:]
+    wanted = masks.copy()
+    wanted[np.isin(masks, np.nonzero(counts < 15)[0] + 1)] = 0
+    assert 0 < len(np.unique(wanted)) < len(np.unique(masks)) and np.array_equal(got.numpy(), wanted)
+
+
+@pytest.mark.parametrize("connectivity", [4, 8, 6, 26])
+def test_fill_holes_is_scipys_binary_fill_holes(connectivity: int) -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import FillHoles
+
+    shape = (160, 200) if connectivity in (4, 8) else (12, 40, 44)
+    mask = _speckled_mask(3, shape)
+    structure = np.ones((3,) * len(shape)) if connectivity in (8, 26) else None
+    wanted = ndimage.binary_fill_holes(mask, structure=structure)
+    stage = FillHoles(connectivity=connectivity)
+    assert stage.transform_shape("M", "case", list(shape), Attribute()) == list(shape)
+    # Each channel is a foreground of its own, filled with 1 in its dtype.
+    pair = torch.from_numpy(np.stack([mask, ~mask]).astype(np.int16)) * 7
+    got = stage("case", pair, Attribute())
+    assert wanted.sum() > mask.sum() and np.array_equal(got[0].numpy() != 0, wanted)
+    assert np.array_equal(got[1].numpy() != 0, ndimage.binary_fill_holes(~mask, structure=structure))
+    assert sorted(got.unique().tolist()) == [0, 1, 7]
+    # A wide unsigned label map, which torch 2.12 fills by no mask, is filled the same.
+    wide = stage("case", pair.to(torch.uint16), Attribute())
+    assert wide.dtype is torch.uint16 and torch.equal(wide.to(torch.int16), got)
+
+
+def test_fill_holes_up_to_a_size_is_scikit_images_remove_small_holes() -> None:
+    pytest.importorskip("skimage", minversion="0.26")  # max_size
+    morphology = pytest.importorskip("skimage.morphology")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import FillHoles
+
+    mask = _speckled_mask(0)
+    got = FillHoles(max_size=64)("case", torch.from_numpy(mask)[None], Attribute())[0]
+    wanted = torch.from_numpy(mask) | _small(torch.from_numpy(~mask), 64)  # Otsu_Nuclei's remove_small_holes
+    assert int(got.sum()) > int(mask.sum()) and torch.equal(got, wanted)
+    assert np.array_equal(got.numpy(), morphology.remove_small_holes(mask, max_size=64, connectivity=1))
+    with pytest.raises(TransformError, match="per_label"):
+        FillHoles(per_label=True, max_size=64)
+
+
+@pytest.mark.parametrize("flood", [0, 1 << 15])
+def test_fill_holes_per_label_is_cellposes_fill_of_each_mask(flood: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    ndimage = pytest.importorskip("scipy.ndimage")
+    pytest.importorskip("SimpleITK")
+    from konfai.data.transform import FillHoles, labels
+
+    monkeypatch.setattr(labels, "_FLOOD", flood)  # every box numbered by ITK, then flooded
+
+    def cellpose(masks: np.ndarray) -> np.ndarray:
+        # The published Cellpose app's fill_holes_and_remove_small_masks, its two filters by size aside.
+        masks = masks.copy()
+        for i, slc in enumerate(ndimage.find_objects(masks.astype(np.int32))):
+            if slc is not None:
+                masks[slc][ndimage.binary_fill_holes(masks[slc] == (i + 1))] = i + 1
+        return masks
+
+    stage = FillHoles(per_label=True)
+    masks = ndimage.label(_speckled_mask(4))[0].astype(np.int32)  # instances, each in one piece
+    # A ring around an instance, numbered after it and before it: the instance is the ring's either way.
+    for ring, inside in ((masks.max() + 1, 3), (masks.max() + 1, masks.max() + 2)):
+        masks[10:21, 10:21], masks[12:19, 12:19], masks[14:17, 14:17] = ring, 0, inside
+        got = stage("case", torch.from_numpy(masks)[None], Attribute())[0].numpy()
+        assert (got[10:21, 10:21] == ring).all() and (got != masks).sum() > 49 and np.array_equal(got, cellpose(masks))
+    volume = ndimage.label(_speckled_mask(5, (10, 40, 44)))[0].astype(np.float32)
+    got = stage("case", torch.from_numpy(volume)[None], Attribute())[0].numpy()
+    assert (got != volume).any() and np.array_equal(got, cellpose(volume))
+    with pytest.raises(TransformError, match="no integers"):  # ITK would number 2.5 as 2 and fill nothing
+        stage("case", torch.from_numpy(volume + 0.5)[None], Attribute())
 
 
 @pytest.mark.parametrize("rows", [1, 64])

@@ -5,7 +5,7 @@
 KonfAI Studio is a **chatbot** specialized for medical imaging that drives `konfai-mcp` end to
 end. Point it at your own dataset and, from the conversation alone, you onboard the data, write
 or reuse a model, train, predict, view the results, compare runs, keep and reproduce
-experiments, then deploy the frozen model privately (on-prem or 100% in the browser).
+experiments, then package the frozen model as an app.
 
 KonfAI jobs run on the machine hosting Studio. Chat messages and tool results are sent to the
 language-model endpoint you select, so use a local endpoint when those exchanges must stay

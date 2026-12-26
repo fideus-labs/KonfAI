@@ -114,7 +114,7 @@ def test_a_destination_s_own_name_is_its_own_in_any_case(tmp_path, held: str, as
     ],
 )
 def test_a_destination_is_nothing_or_a_file_of_its_own(tmp_path, planted: str, refused: str | None) -> None:
-    # What a compile or a bundle's update writes it writes whole, into nothing it would write into or through.
+    # What an export or a bundle's update writes it writes whole, into nothing it would write into or through.
     import os
 
     from konfai.utils.errors import ConfigError

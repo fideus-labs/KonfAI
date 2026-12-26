@@ -67,7 +67,7 @@ def split_preset(app_id: str) -> tuple[str, str | None]:
     if not base or not PRESET_NAME.fullmatch(name):
         raise AppRepositoryError(
             f"'{app_id}' names no preset: '{name}' is not a preset name.",
-            "Name one as APP#PRESET, the preset in letters, digits, '_' and '-' (ConvexAdam#composite).",
+            "Name one as APP#PRESET, the preset in letters, digits, '_' and '-' (MyApp#fast).",
         )
     return base + bar + token, name
 

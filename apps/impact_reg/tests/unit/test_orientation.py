@@ -16,7 +16,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import numpy as np
-import pytest
 import SimpleITK as sitk
 from impact_reg_konfai.models.orientation import world_aligned, world_aligned_pair
 
@@ -69,11 +68,3 @@ def test_a_mask_gets_the_same_voxel_order_as_its_image_despite_a_rounded_header(
     mask.SetDirection([v + 1e-7 for v in mask.GetDirection()])  # the rounding of KonfAI's Attribute round-trip
     fixed, _, fixed_mask, moving_mask = world_aligned_pair(image, image, mask, None)
     assert fixed_mask.GetSize() == fixed.GetSize() and moving_mask is None
-
-
-@pytest.mark.parametrize("module_name", ["elastix_engine", "fireants"])
-def test_the_feature_engines_use_it(module_name: str) -> None:
-    import importlib
-
-    module = importlib.import_module(f"impact_reg_konfai.models.{module_name}")
-    assert module.world_aligned_pair is world_aligned_pair

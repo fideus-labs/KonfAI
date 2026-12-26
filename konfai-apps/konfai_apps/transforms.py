@@ -28,13 +28,9 @@ import torch
 from konfai import cuda_visible_devices
 from konfai.data.transform import LocalityKind, PatchLocality, Transform
 from konfai.utils.budget import host_limit_lifted
-from konfai.utils.dataset import Attribute, data_to_image, image_to_data
+from konfai.utils.dataset import Attribute, data_to_image
 
 from .cli import _exit_on_refusal
-
-# Published app used by KonfAIInference when the configuration leaves repo/model unset.
-DEFAULT_INFERENCE_REPO_ID = "VBoussot/MRSegmentator-KonfAI"
-DEFAULT_INFERENCE_MODEL_NAME = "MRSegmentator"
 
 
 class KonfAIInference(Transform):
@@ -51,9 +47,9 @@ class KonfAIInference(Transform):
 
     def __init__(
         self,
-        repo_id: str = DEFAULT_INFERENCE_REPO_ID,
-        model_name: str = DEFAULT_INFERENCE_MODEL_NAME,
-        checkpoints_name: list[str] = ["fold_0"],
+        repo_id: str,
+        model_name: str,
+        checkpoints_name: list[str],
         number_of_tta: int = 0,
         number_of_mc: int = 0,
         per_channel: bool = False,
@@ -102,7 +98,7 @@ class KonfAIInference(Transform):
                 0,
                 self.checkpoints_name,
                 self.number_of_tta,
-                mc=0,
+                mc=self.number_of_mc,
                 config_overrides=self.config_overrides,
                 uncertainty=False,
                 gpu=gpu,
@@ -152,12 +148,18 @@ class KonfAIInference(Transform):
             if p.exitcode != 0:
                 raise RuntimeError("Inference process failed")
 
-            return self._reassemble_output(Path(tmpdir) / "Output")
+            return self._reassemble_output(Path(tmpdir) / "Output", len(tensor) if self.per_channel else 1)
 
     @staticmethod
-    def _reassemble_output(output_dir: Path) -> torch.Tensor:
+    def _reassemble_output(output_dir: Path, cases: int) -> torch.Tensor:
+        """The volumes the nested run wrote, its stacks aside, case after case, in whatever format it wrote them."""
+        from .app import case_volumes
+        from .ensemble import entry_of, is_stack
+
         result = []
-        for file in sorted(output_dir.rglob("*.mha")):
-            if file.name != "InferenceStack.mha":
-                result.append(torch.from_numpy(image_to_data(sitk.ReadImage(str(file)))[0]))
+        for volumes in case_volumes(output_dir, cases).values():
+            for volume in volumes:
+                if not is_stack(volume):
+                    dataset, group, case = entry_of(volume)
+                    result.append(torch.from_numpy(dataset.read_data(group, case)[0]))
         return torch.stack(result, dim=1).squeeze(0)

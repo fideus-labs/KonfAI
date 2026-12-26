@@ -19,11 +19,13 @@
 """The transform contract: locality, regions, the base classes and the loader."""
 
 import importlib
+import math
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any, TypeVar, cast
 
 import numpy as np
 import torch
@@ -32,31 +34,34 @@ try:
     import SimpleITK as sitk
 except ImportError:
     sitk = None  # type: ignore[assignment]
+from konfai.utils.budget import rank_budget_bytes
 from konfai.utils.config import _escape_key_component, apply_config, record_given_arguments
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import KonfAIWarning, TransformError
 from konfai.utils.runtime import NeedDevice
 from konfai.utils.utils import get_module
 
+_Measured = TypeVar("_Measured")
+
 
 class LocalityKind(Enum):
-    """How a transform's output at one voxel depends on its input: its patch-locality contract.
+    """How a transform's output at one pixel depends on its input: its patch-locality contract.
 
     A transform declares it via :meth:`Transform.patch_locality`; the patch-streaming dispatcher
     (``konfai.data.patching``) then reads only the source region a target patch needs.
 
-    - ``POINTWISE``: the output voxel depends only on the same voxel and its channels: the exact patch.
-    - ``HALO``: a bounded neighbourhood: the patch enlarged by ``halo`` per axis, cropped after.
+    - ``POINTWISE``: the output pixel depends only on the same pixel and its channels: the exact patch.
+    - ``HALO``: a bounded neighborhood: the patch enlarged by ``halo`` per axis, cropped after.
     - ``ORIENTATION``: flip/permute: the index-remapped source region.
     - ``CROP``: the source region is the target region translated, so the stage is not re-applied
-      to it. It drops voxels, so the stored volume's statistics are not its output's.
+      to it. It drops pixels, so the stored volume's statistics are not its output's.
     - ``GLOBAL_STAT``: needs whole-volume statistics (``stat_keys``, a subset of Min/Max/Mean/Std or their PerChannel forms,
       a ``Percentile:<p>``, or a ``Statistic:`` key the stage measures itself), read once from disk and cached: the
       exact patch plus the cached statistic.
     - ``REGRID``: resample onto another grid, possibly through a map. The stage owns both halves:
       the source region a target region pulls (:meth:`Transform.stream_region_source`) and the
       interpolation (:meth:`Transform.stream_region`).
-    - ``SLAB``: a per-voxel value map plus a side effect needing the written OUTPUT's slabs in
+    - ``SLAB``: a per-pixel value map plus a side effect needing the written OUTPUT's slabs in
       order: the streamed-write dispatcher runs :meth:`Transform.stream_slab`; the read dispatcher
       treats it as ``WHOLE_VOLUME``. A stage that only needs to know where its region sits is
       ``POINTWISE`` and reads the place from :meth:`Transform.stream_region`.
@@ -84,7 +89,7 @@ class LocalityKind(Enum):
     def preserves_statistics(self) -> bool:
         """Whether this kind leaves the whole-volume statistics of its values untouched.
 
-        Only a reorientation does: a flip or a permute is a bijection on the voxels. This decides
+        Only a reorientation does: a flip or a permute is a bijection on the pixels. This decides
         whether the stored volume's statistics are still a later transform's own input's
         (:func:`stat_seed_valid`, which keeps a ``Statistic:`` one out).
         """
@@ -131,7 +136,7 @@ _RANK_CHANGE = "it changes the tensor's rank, and regions are cut on the grid of
 class PatchLocality:
     """A transform's declared patch-locality contract (see :class:`LocalityKind`).
 
-    ``halo`` is the per-spatial-axis neighbourhood radius in array order (Z, Y, X); a length-1
+    ``halo`` is the per-spatial-axis neighborhood radius in array order (Z, Y, X); a length-1
     tuple broadcasts to every axis. ``stat_keys`` are the ``Attribute`` keys a ``GLOBAL_STAT``
     transform reads before running (a subset of ``Min``/``Max``/``Mean``/``Std``, or their ``PerChannel`` forms, a
     ``Percentile:<p>``, or a ``Statistic:`` key with its :attr:`measure`). ``stat_channels``
@@ -155,9 +160,9 @@ class PatchLocality:
     #: would not have left: ``Statistics`` records under other names, a ``Clip`` bound it does not
     #: save is recorded nowhere.
     records: frozenset[str] | None = None
-    #: Whether the whole-volume call takes a statistic already in the scope over measuring its own
-    #: (``Normalize``, ``Standardize``): behind a stage that records it, the streamed route needs no seed.
-    takes_present: bool = False
+    #: The statistics the stage takes from the scope, where a stage before it left them (``Normalize`` behind a saving
+    #: ``Clip``), in place of measuring them: none of its ``stat_keys``.
+    takes: frozenset[str] = frozenset()
     #: How the stage's own ``Statistic:`` key is measured on the stored volume by bounded passes,
     #: ``(dataset, group, entry) -> value`` (``CaseStatistic``): what the store seeding calls for it.
     measure: Callable[[Dataset, str, str], float] | None = None
@@ -212,7 +217,7 @@ class Transform(NeedDevice, ABC):
     - **Tier 0**: implement ``__call__`` alone. The stage runs on the whole volume (the default
       declaration is ``WHOLE_VOLUME``) and keeps its shape and channels.
     - **Tier 1**: set the :attr:`locality` class attribute (plus :attr:`halo` for a bounded
-      neighbourhood); override :meth:`transform_shape` / :meth:`output_channels` only if the stage
+      neighborhood); override :meth:`transform_shape` / :meth:`output_channels` only if the stage
       changes the spatial shape or the channel count.
     - **Tier 2**: the method overrides, where the answer depends on the case (:meth:`patch_locality`)
       or the stage owns a region's geometry or reads beside it (:meth:`stream_region_source`,
@@ -237,7 +242,7 @@ class Transform(NeedDevice, ABC):
     #: Every sizing route reads it: the sweep prices a region with it, a reduction charges the member
     #: chain by it, the whole-volume fallback is sized against it.
     #:
-    #: Two for a stage that declares nothing: a store serves int16 or uint8, so a stage materialises
+    #: Two for a stage that declares nothing: a store serves int16 or uint8, so a stage materializes
     #: a float copy first and holds its own working copy on top. A stage that holds nothing declares
     #: 0.0; over-declaring costs a shorter region, under-declaring costs the run.
     working_multiple: float = 2.0
@@ -249,9 +254,9 @@ class Transform(NeedDevice, ABC):
         """
         return float(self.working_multiple)
 
-    #: Whether the stage changes the values it is handed. A stage that returns its input untouched
-    #: (Statistics, Save) declares False: the portable compiler gives it no step.
-    alters_values: bool = True
+    #: Whether the stage may write into the tensor it is handed (``Clip``, ``Mask``): as a patch transform it is then
+    #: handed a copy, where the patch of a loaded case is a view later patches read again.
+    writes_input: bool = True
 
     #: Whether the stage must run in the main process. A stage that spawns processes of its own
     #: (``KonfAIInference``) cannot run inside a daemonic DataLoader worker, so a bound stage that
@@ -275,9 +280,9 @@ class Transform(NeedDevice, ABC):
     #: cannot say what a region holds from its input alone.
     reads_input_only: bool = False
 
-    #: The stages before this one in the group chain it was bound in (``GroupTransform.prepare``), for a
-    #: stage whose plan-time fact is of the volume as they leave it (``Crop(handed=True)``); ``None`` outside
-    #: a chain.
+    #: The stages before this one in the group chain it was bound in (``GroupTransform.prepare``; the case's then the
+    #: patch's, for a patch transform), for a stage whose plan-time fact is of the volume as they leave it
+    #: (``Crop(handed=True)``) or that takes a statistic they leave it (``Normalize``); ``None`` outside a chain.
     preceding: "list[Transform] | None" = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
@@ -306,6 +311,83 @@ class Transform(NeedDevice, ABC):
             "Check the group name against the datasets the run reads.",
         )
 
+    def measure_handed(
+        self,
+        what: str,
+        measure: Callable[[Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
+        holder: Dataset,
+        group: str,
+        name: str,
+        shape: Sequence[int],
+        in_order: bool = False,
+    ) -> _Measured:
+        """What ``measure`` finds in the volume the stages before this one leave of ``holder``'s entry, handed at
+        spatial ``shape``: for a stage that needs a fact of its input as its case is planned (``Crop(handed=True)``'s
+        box), from its :meth:`transform_shape`. ``measure`` is given a factory of passes over the volume, each block
+        with its place: one block where the memory budget holds its whole replay, else the regions those stages serve,
+        one held at a time, whole planes along the first axis if ``in_order``. The answer is kept on ``holder`` for the
+        case, under ``what`` it is, so the folds of a plan replay the stages once; it is shared, and not to be written
+        into."""
+        if self.preceding is None:
+            raise TransformError(
+                f"'{type(self).__name__}' measures the volume it is handed, and this stage was not bound in a group's"
+                " chain, so the stages before it are unknown.",
+                "Put it in a group's transforms.",
+            )
+        memo = holder.case_facts.setdefault((group, name), {})
+        # The stages themselves, not their names: two chains of one group (CT_1mm, CT_2mm) name the same classes. By
+        # identity (a stage may compare equal to another, or not hash), and kept beside their answer, so a freed chain's
+        # ids are never another chain's while the answer is remembered.
+        stages = tuple(self.preceding)
+        key = (what, tuple(id(stage) for stage in stages), tuple(shape))
+        if key not in memo:
+            memo[key] = (stages, self._measured(measure, holder, group, name, shape, in_order))
+        return memo[key][1]
+
+    def _measured(
+        self,
+        measure: Callable[[Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]], _Measured],
+        holder: Dataset,
+        group: str,
+        name: str,
+        shape: Sequence[int],
+        in_order: bool,
+    ) -> _Measured:
+        from konfai.data.patching import DatasetManager  # it imports this module
+
+        case = DatasetManager(0, group, group, name, holder, None, [], [])
+        attribute, stages, stored = case.stored_attributes, cast("list[Any]", self.preceding), case.spatial_shape
+        # Priced before the volume is read, as no plan has priced it yet: in float32 at the larger of its stored and
+        # handed extents (a Resample may enlarge it), with the most any stage before this one holds.
+        working = max((stage.case_working_multiple(name) for stage in stages), default=1.0)
+        needed = 4 * (1 + working) * case.base_shape[0] * max(math.prod(stored), math.prod(shape))
+        budget = rank_budget_bytes()
+        if needed > budget:
+            passes = case.received_blocks(0, stages, holder, group, name, attribute, stored, in_order)
+            if passes is None:
+                raise TransformError(
+                    f"'{type(self).__name__}' measures the volume the stages before it leave of '{group}/{name}', and"
+                    f" they serve no region of it the memory budget holds. Whole, it holds {needed / 2**30:.1f} GiB, over"
+                    f" this rank's budget of {budget / 2**30:.1f} GiB.",
+                    "Raise the memory budget, or measure the volume as stored or another group.",
+                )
+            measured = measure(passes)
+            case.release_case()
+            return measured
+        tensor = torch.from_numpy(holder.read_data(group, name)[0])
+        for stage in stages:
+            stage.transform_shape(group, name, list(tensor.shape[1:]), attribute)
+            tensor = stage(name, tensor, attribute)
+        if list(tensor.shape[1:]) != [int(extent) for extent in shape]:
+            raise TransformError(
+                f"'{type(self).__name__}' replayed the stages before it on '{group}/{name}' and got"
+                f" {list(tensor.shape[1:])} where the plan hands it {list(shape)}.",
+                "Report this: a stage's transform_shape disagrees with its call.",
+            )
+        values = tensor.detach().cpu().numpy()
+        place = tuple(slice(0, extent) for extent in values.shape[1:])
+        return measure(lambda: iter([(place, values)]))
+
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         return shape
 
@@ -330,7 +412,7 @@ class Transform(NeedDevice, ABC):
 
         - **READ-ONLY.** Never write to ``cache_attribute``: the dispatcher hands over a private
           copy, so a write is lost.
-        - **NO I/O.** Read the attribute in hand, nothing else. Whether the outside world can honour
+        - **NO I/O.** Read the attribute in hand, nothing else. Whether the outside world can honor
           the declaration is the dispatcher's call.
         - **TOTAL.** Answer for ANY case: the config-time checks probe with an empty ``Attribute``,
           so a missing key must return ``WHOLE_VOLUME``, never raise.
@@ -470,7 +552,7 @@ class TransformInverse(Transform, ABC):
 
     def inverse_window(self, cache_attribute: Attribute) -> list[int] | None:
         """Where ``inverse`` puts what it is handed, when it writes a value that depends on nothing else everywhere
-        around it (a constant): the index, per spatial axis of its output, at which the first voxel it is handed lands,
+        around it (a constant): the index, per spatial axis of its output, at which the first pixel it is handed lands,
         the window running the handed extent from there, clipped to the output. ``None``, the default: no such promise.
 
         Under :meth:`patch_locality`'s three rules. Outside the window two predictions write the same, so an incremental
@@ -491,7 +573,7 @@ class TransformInverse(Transform, ABC):
         """State the attribute transition ``inverse`` makes, instead of performing it.
 
         The write mirror of :meth:`write_stream_cache_attribute`: the streamed-write dispatcher plans
-        a pipe on a one-voxel probe, on which an inverse restoring a whole volume cannot run. The
+        a pipe on a one-pixel probe, on which an inverse restoring a whole volume cannot run. The
         base is a no-op.
         """
 
@@ -533,9 +615,6 @@ class TransformInverse(Transform, ABC):
 
 class TransformLoader:
     """Resolve and instantiate transform classes from KonfAI configuration."""
-
-    def __init__(self) -> None:
-        pass
 
     def get_transform(self, classpath: str, konfai_args: str, prefer_augmentation: bool = False) -> Transform:
         """Build the stage ``classpath`` names. A bare name resolves in ``konfai.data.transform``,

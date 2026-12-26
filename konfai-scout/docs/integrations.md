@@ -73,7 +73,7 @@ The Scout tools and the FidOpt tools are in `konfai_mcp/server_scout.py`:
   under the session (`Scout/<name>/`). `allow_cloud_images` must be passed to use a cloud provider.
 - `read_scout_report(name)`: the report's summary and observations (no image). `read_scout_report()` lists the
   session's inspections.
-- `fidopt_catalog`, `fidopt_table`: read-only, through FidOpt's own CLI and Python (`KONFAI_MCP_FIDOPT` names the
+- `fidopt_catalog`, `fidopt_table`: read-only, through FidOpt's own CLI (`KONFAI_MCP_FIDOPT` names the
   `fidopt` executable).
 - `fidopt_run(method, dataset, cases, scout)`: `fidopt run` as a tracked job, allowed only for the operations
   listed in `KONFAI_MCP_FIDOPT_ALLOWED` (default: `check`).
@@ -87,7 +87,7 @@ already shows. The server routes are `/api/scout/reports`, `/api/scout/report` a
 ## FidOpt
 
 `fidopt run METHOD DATASET --scout PROVIDER[:MODEL] [--scout-mode fixed|active] [--scout-allow-cloud]` inspects the
-cases a run scored, and `fidopt tune` takes the same flags. After the rows are scored, each case is staged (the
+cases a run scored. After the rows are scored, each case is staged (the
 images as `.mha`, the field, the truth the dataset gives) and inspected. The reports land beside the rows under
 `results/<machine>/<method>/<dataset>.scout/<case>/` with a `summary.json`. The rows and the published scores do
 not change: the reports are a complementary evaluation. Images of a test case leave the machine only under

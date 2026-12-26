@@ -18,7 +18,6 @@
 """Reusable network blocks and tensor graph helpers for KonfAI models."""
 
 import ast
-import importlib
 import math
 from collections.abc import Callable
 from enum import Enum
@@ -72,10 +71,7 @@ class DownsampleMode(Enum):
 
 def get_torch_module(name_fonction: str, dim: int | None = None) -> torch.nn.Module:
     """Return a dimensional PyTorch module class such as ``Conv2d`` or ``Conv3d``."""
-    return getattr(
-        importlib.import_module("torch.nn"),
-        f"{name_fonction}" + (f"{dim}d" if dim is not None else ""),
-    )
+    return getattr(torch.nn, name_fonction + (f"{dim}d" if dim is not None else ""))
 
 
 @config()
@@ -599,14 +595,8 @@ def upsample(
             stride=stride,
             padding=0,
         )
-    else:
-        if dim == 3:
-            upsample_method = "trilinear"
-        if dim == 2:
-            upsample_method = "bilinear"
-        if dim == 1:
-            upsample_method = "linear"
-        return torch.nn.Upsample(scale_factor=2, mode=upsample_method.lower(), align_corners=False)
+    mode = {1: "linear", 2: "bilinear", 3: "trilinear"}[dim]
+    return torch.nn.Upsample(scale_factor=2, mode=mode, align_corners=False)
 
 
 class Unsqueeze(torch.nn.Module):

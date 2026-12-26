@@ -18,6 +18,7 @@
 """Fine-tuning must fail fast on a loss-less config instead of running an expensive no-op RESUME."""
 
 import types
+from contextlib import nullcontext
 from pathlib import Path
 
 import konfai_apps.app as app_module
@@ -161,7 +162,7 @@ def _drive_fine_tune(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, config_bod
     monkeypatch.setattr(app_module, "symlink", lambda *a, **k: None)
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
-        install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
+        held=nullcontext, install_fine_tune=lambda *a, **k: [("CV_0.pt", str(src_ckpt))]
     )
     app.fine_tune(
         dataset=tmp_path / "Dataset",

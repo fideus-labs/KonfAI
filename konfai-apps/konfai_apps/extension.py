@@ -3,37 +3,93 @@
 
 An app's own classes run from its ``.py`` files under konfai and from its extension, a WebAssembly module, under
 KonfAI Edge, each under the classpath the app's configs name it by. :func:`check_extension` runs both on the same
-random voxels and refuses an extension that returns something else. It needs ``wasmtime`` (the ``extension``
+random pixels and refuses an extension that returns something else. It needs ``wasmtime`` (the ``extension``
 extra).
 """
 
 from __future__ import annotations
 
+import functools
 import inspect
 import json
 import math
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any
+
+from konfai.export import _clean
+from konfai.network.network import ModelLoader
 
 from .errors import AppMetadataError
 
 #: The kinds an extension opens a class as, numbered as the extension numbers them.
-PATCH_COMBINE, TRANSFORM, REDUCTION, CRITERION, VOLUME_TRANSFORM, FORWARD = range(6)
+PATCH_COMBINE, TRANSFORM, REDUCTION, CRITERION, FORWARD = range(5)
 #: The dtypes a grid's code names, in the order of their codes, as KonfAI Edge lists them.
 _DTYPES = "bool uint8 int8 uint16 int16 uint32 int32 uint64 int64 float16 float32 float64".split()
+#: The flags of a grid handed to a module: its geometry follows its extents, then the code of a dtype.
+_PLACED, _TYPED = 1, 2
 #: The interface KonfAI Edge calls a module by (konfai-edge-ext's ``ABI``): a module built against another is
 #: refused there, so here, before a bundle carries it.
 _ABI = 1
-#: What KonfAI Edge lends a forward (konfai-edge-ext's imports past ``read`` and ``write``), with its count of i32
-#: arguments: a sub-network's run, a case's interactions and their drawing. No check runs a forward, so each answers
-#: nothing.
-_FORWARD_IMPORTS = {"graph": 6, "interactions": 4, "draw": 8}
+#: What KonfAI Edge lends a module (konfai-edge-ext's imports), each called with four i32: the words of its arguments,
+#: their count, where its answer is written and the bytes there are; it returns the count of what it answers, -1 where it
+#: refuses. Past ``read`` and ``write`` (a sub-network's run, the tensors a class computes with, what it reads and
+#: records on the case), nothing here lends them: a class that calls one is opened and not compared.
+_LENT = (
+    "read",
+    "write",
+    "tensor",
+    "graph_outputs",
+    "op",
+    "values",
+    "release",
+    "interactions",
+    "prompts_on",
+    "geometry",
+    "attribute_of",
+    "set_attribute",
+    "generator",
+    "largest_buffer",
+)
 #: The spatial extents of the volumes compared, the last ones for a case of fewer axes.
 _EXTENTS = (3, 4, 5)
 #: The instructions one opened class may run on those volumes, its module's start included: a class that never
 #: returns is refused instead of holding the bundle command.
 _FUEL = 10**10
+#: The arguments of konfai's ``Network`` that training reads, the ones the export leaves out of its manifest: no part
+#: of what an extension's forward is built with.
+_TRAINING_ARGUMENTS = {
+    *inspect.signature(ModelLoader.get_model).parameters["konfai_without"].default,
+    "outputs_criterions",
+}
+
+
+class _NotLent(AppMetadataError):
+    """The class computes with what KonfAI Edge alone lends it (:data:`_LENT`): there is nothing to compare here."""
+
+
+def _mapping(value: Any) -> dict[str, Any]:
+    """``value`` when it is a mapping, else ``{}``."""
+    return value if isinstance(value, dict) else {}
+
+
+def _own_class(classpath: str) -> bool:
+    """Whether a classpath names a class of the caller's own, in a module outside konfai: what an app's extension
+    of KonfAI Edge implements under the same name."""
+    module = classpath.split("#", 1)[0].rpartition(":")[0]
+    return bool(module) and module.replace(":", ".").split(".")[0] not in ("konfai", "konfai_apps")
+
+
+def _model_block(config: dict[str, Any], root: str) -> tuple[str, dict[str, Any]]:
+    """The model's classpath and its block as ``config`` binds it, without what training alone reads."""
+    from konfai.utils.config import _unescape_key_component
+
+    model = _mapping(_mapping(config.get(root)).get("Model"))
+    classpath = str(model.get("classpath", ""))
+    block = model
+    for key in ModelLoader(classpath).block_name().split("."):  # a dotted key names nested blocks, as konfai binds it
+        block = _mapping(block.get(_unescape_key_component(key)))
+    return classpath, {key: _clean(value) for key, value in block.items() if key not in _TRAINING_ARGUMENTS}
 
 
 class _Opened:
@@ -54,22 +110,22 @@ class _Opened:
             module = wasmtime.Module.from_file(engine, str(extension))
         except wasmtime.WasmtimeError as error:
             raise AppMetadataError(f"The extension {extension.name} is no WebAssembly module: {error}") from error
-        # The functions a class reading by regions is lent, over the volumes `lent` holds for the call.
+        # The volumes `read` and `write` serve a transform's call.
         self.lent: tuple[list[Any], Any] | None = None
         linker = wasmtime.Linker(engine)
         word = wasmtime.ValType.i32()
-        read, write = wasmtime.FuncType([word] * 5, [word]), wasmtime.FuncType([word] * 4, [word])
-        linker.define_func("konfai", "read", read, self._read, access_caller=True)
-        linker.define_func("konfai", "write", write, self._write, access_caller=True)
-        for imported, count in _FORWARD_IMPORTS.items():
-            linker.define_func("konfai", imported, wasmtime.FuncType([word] * count, [word]), lambda *_: 0)
+        lending: dict[str, Callable[..., int]] = {"read": self._read, "write": self._write}
+        for lent in _LENT:
+            answers = lending.get(lent, functools.partial(self._not_lent, lent))
+            linker.define_func("konfai-edge", lent, wasmtime.FuncType([word] * 4, [word]), answers, access_caller=True)
         self.name = name
         try:
             self.exports: Any = linker.instantiate(self.store, module).exports(self.store)
         except (wasmtime.Trap, wasmtime.WasmtimeError) as trap:  # its start traps, or it imports what nothing gives
-            lent = ", ".join(f"konfai.{name}" for name in ("read", "write", *_FORWARD_IMPORTS))
+            known = ", ".join(_LENT)
             raise AppMetadataError(
-                f"The extension {extension.name} does not start: {trap}", f"KonfAI Edge lends a module {lent}."
+                f"The extension {extension.name} does not start: {trap}",
+                f"KonfAI Edge lends a module {known}, all of konfai-edge.",
             ) from trap
         # The interface is an `() -> i32` it answers: no other function's value read as one.
         abi = self.exports.get("ext_abi")
@@ -91,6 +147,8 @@ class _Opened:
     def call(self, name: str, *arguments: int) -> int:
         import wasmtime
 
+        if self.exports.get(name) is None:
+            raise AppMetadataError(f"The extension exports no {name}: build it again against today's konfai-edge-ext.")
         try:
             return int(self.exports[name](self.store, *arguments) or 0)
         except wasmtime.Trap as trap:
@@ -106,43 +164,47 @@ class _Opened:
         told = bytes(self.exports["memory"].read(self.store, at, at + length)).decode(errors="replace")
         return told or None
 
-    def _box(self, caller: Any, start: int, extents: int, rank: int) -> tuple[slice, ...]:
-        """The box at the addresses `start` and `extents` of the caller's memory, as slices."""
+    def _not_lent(self, lent: str, *_: Any) -> int:
+        raise _NotLent(f"The extension's '{self.name}' calls konfai-edge.{lent}, which KonfAI Edge alone lends it.")
+
+    def _asked(self, caller: Any, at: int, count: int) -> tuple[int, int, tuple[slice, ...]]:
+        """The `count` words at `at` of the caller's memory: two numbers, then the start of a box and its extents."""
         import numpy as np
 
-        memory = caller.get("memory")
-        read = [
-            np.frombuffer(bytes(memory.read(caller, at & 0xFFFFFFFF, (at & 0xFFFFFFFF) + 4 * rank)), np.uint32)
-            for at in (start, extents)
-        ]
-        return tuple(slice(int(first), int(first) + int(extent)) for first, extent in zip(*read, strict=True))
+        at &= 0xFFFFFFFF
+        words = np.frombuffer(bytes(caller.get("memory").read(caller, at, at + 4 * count)), np.uint32)
+        first, second, *placed = (int(word) for word in words)
+        rank = len(placed) // 2
+        starts, extents = placed[:rank], placed[rank:]
+        box = tuple(slice(start, start + extent) for start, extent in zip(starts, extents, strict=True))
+        return first, second, box
 
-    def _read(self, caller: Any, source: int, channel: int, start: int, extents: int, out: int) -> int:
+    def _read(self, caller: Any, at: int, count: int, out: int, capacity: int) -> int:
+        """Channel `channel` of a box of volume `source`, written at `out`."""
         import numpy as np
 
-        sources, _ = self.lent or ([], None)
-        if not 0 <= source < len(sources) or not 0 <= channel < sources[source].shape[0]:
-            return 0
-        volume = sources[source]
-        box = self._box(caller, start, extents, volume.ndim - 1)
-        values = np.ascontiguousarray(volume[(channel, *box)], np.float32)
-        if values.shape != tuple(part.stop - part.start for part in box):
-            return 0
+        sources = self.lent[0] if self.lent else []
+        source, channel, box = self._asked(caller, at, count)
+        if source >= len(sources) or channel >= sources[source].shape[0]:
+            return -1
+        values = np.ascontiguousarray(sources[source][(channel, *box)], np.float32)
+        if values.shape != tuple(part.stop - part.start for part in box) or values.nbytes > capacity:
+            return -1
         caller.get("memory").write(caller, values.tobytes(), out & 0xFFFFFFFF)
         return 1
 
-    def _write(self, caller: Any, channel: int, start: int, extents: int, at: int) -> int:
+    def _write(self, caller: Any, at: int, count: int, *_: int) -> int:
+        """The values at `values` of the caller's memory, written over a box of channel `channel` of the output."""
         import numpy as np
 
-        _, output = self.lent or ([], None)
-        if output is None or not 0 <= channel < output.shape[0]:
-            return 0
-        box = self._box(caller, start, extents, output.ndim - 1)
+        output = self.lent[1] if self.lent else None
+        channel, values, box = self._asked(caller, at, count)
         shape = tuple(part.stop - part.start for part in box)
-        if output[(channel, *box)].shape != shape:
-            return 0
-        at &= 0xFFFFFFFF
-        read = bytes(caller.get("memory").read(caller, at, at + 4 * math.prod(shape)))
+        if output is None or channel >= output.shape[0] or output[(channel, *box)].shape != shape:
+            return -1
+        read = bytes(caller.get("memory").read(caller, values, values + 4 * math.prod(shape)))
+        if len(read) != 4 * math.prod(shape):  # past the module's memory, where the read is cut short
+            return -1
         output[(channel, *box)] = np.frombuffer(read, np.float32).reshape(shape)
         return 1
 
@@ -176,17 +238,15 @@ class _Opened:
 def own_classes(config: Any) -> Iterator[tuple[str, dict[str, Any]]]:
     """Every classpath outside konfai a config names, with the mapping it is bound from: its own for a key
     (a transform, a criterion, a draw), the one that holds it for a value (a ``patch_combine``, a ``reduction``)."""
-    from konfai.portable import own_class
-
     if isinstance(config, list):
         for item in config:
             yield from own_classes(item)
     if not isinstance(config, dict):
         return
     for key, value in config.items():
-        if isinstance(key, str) and own_class(key):
+        if isinstance(key, str) and _own_class(key):
             yield key.split("#", 1)[0], value if isinstance(value, dict) else {}
-        elif isinstance(value, str) and own_class(value):
+        elif isinstance(value, str) and _own_class(value):
             bound = config.get(value)
             yield value, bound if isinstance(bound, dict) else config
         yield from own_classes(value)
@@ -194,8 +254,7 @@ def own_classes(config: Any) -> Iterator[tuple[str, dict[str, Any]]]:
 
 def _bound(classpath: str, given: dict[str, Any]) -> tuple[Any, inspect.BoundArguments, dict[str, Any]] | None:
     """The class a classpath names, its constructor's arguments bound from the keys of ``given`` it takes, and every
-    argument it is bound with, defaults included: what the compiler hands the extension. ``None`` for no class."""
-    from konfai.portable import clean
+    argument it is bound with, defaults included: what KonfAI Edge hands the extension. ``None`` for no class."""
     from konfai.utils.errors import ConfigError
     from konfai.utils.utils import get_module
 
@@ -207,7 +266,9 @@ def _bound(classpath: str, given: dict[str, Any]) -> tuple[Any, inspect.BoundArg
         raise AppMetadataError(f"'{classpath}' does not import, so the extension is not checked: {error}") from error
     except (ConfigError, AttributeError, TypeError, ValueError):  # a path, a format, a module's output: no class
         return None
-    bound = signature.bind_partial(**{key: clean(value) for key, value in given.items() if key in signature.parameters})
+    bound = signature.bind_partial(
+        **{key: _clean(value) for key, value in given.items() if key in signature.parameters}
+    )
     bound.apply_defaults()
     # A `*args` or `**options` is no parameter konfai binds: it takes nothing, and the extension is handed none.
     variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
@@ -288,50 +349,51 @@ def _geometry(rank: int) -> tuple[dict[str, Any], Any]:
     return geometry, attribute
 
 
-def _check_volume_transform(extension: Path, name: str, stage: Any, params: dict[str, Any], volume: Any) -> None:
-    """A class that reads past the voxel: the extension is handed the volume with its grid, and says the grid it
-    writes, where konfai's class records it in the attribute."""
+def _check_transform(extension: Path, name: str, stage: Any, params: dict[str, Any], shape: tuple[int, ...]) -> None:
+    """The extension is handed the volume with its grid, and says the grid it writes, where konfai's class records it
+    in the attribute."""
     import numpy as np
-    from konfai.data.transform import TransformInverse
+    from konfai.data.transform import LocalityKind, TransformInverse
 
-    channels, *shape = volume.shape
+    stage, volume = _taken(name, stage, params, shape)
+    channels = volume.shape[0]
     rank = len(shape)
     geometry, attribute = _geometry(rank)
     # Its plan-time facts first, as konfai settles them, then the class.
     stage.datasets[0].own(volume)
+    # How it reads the case it is handed: the grid it leaves may have it read otherwise.
+    reads = stage.patch_locality(attribute).kind
     stage.transform_shape("check", "check", list(shape), attribute)
     transformed = stage("check", volume.clone(), attribute)
 
     def grid(shape: Any, read: Any) -> Any:
         return np.concatenate([np.asarray(shape, float), *(np.asarray(read(key), float).flatten() for key in geometry)])
 
-    opened = _Opened(extension, VOLUME_TRANSFORM, name, params)
+    opened = _Opened(extension, TRANSFORM, name, params)
     source = grid(shape, geometry.__getitem__)
-    _check_halo(opened, name, stage, source, rank, attribute)
+    _check_locality(opened, name, stage, rank)
+    _check_described(opened, name, params, stage, volume, transformed)
+
+    def typed(values: Any) -> tuple[int, int]:
+        """The grid compared with the code of the dtype of ``values`` after it, and the flags saying both follow."""
+        return opened.put(np.append(source, _DTYPES.index(_dtype(values))), "float64"), _PLACED | _TYPED
 
     def stated(notes: int = 0, count: int = 0) -> Any:
         """The grid the extension states for the grid compared, given the ``count`` notes at ``notes``."""
-        at = opened.put(source, "float64")
-        opened.call("ext_output_grid", at, rank, 1, notes, count)
+        at, flags = typed(volume)
+        opened.call("ext_output_grid", at, rank, flags, notes, count)
         return opened.get(at, (source.size,), "float64")
 
-    # The groups of the case the class read, in that order, each in a buffer listed with its channels.
+    # The groups of the case the class read, in that order.
     served = stage.datasets[0]
     groups = [served.volumes[group] for group in served.read]
     # The forward into the grid stated before the values are read, which bounds one the values settle.
     bound = stated()
 
-    def typed(values: Any) -> tuple[int, int]:
-        """The grid compared with the code of the dtype of ``values`` after it, and the flags saying both follow."""
-        code = _DTYPES.index(str(values.dtype).removeprefix("torch."))
-        return opened.put(np.append(source, code), "float64"), 1 | 2
-
-    at, flags = typed(volume)
-    regions = opened.call("ext_reads_regions") == 1
-
-    def by_regions(sources: list[Any], output: Any, at: int, flags: int, noted: tuple[int, int], inverse: int) -> int:
+    def applied(sources: list[Any], output: Any, noted: tuple[int, int], inverse: int) -> int:
         """``ext_apply_regions`` on ``sources`` (the volume, then the groups), held here and lent to the call with
         ``output``, which it writes."""
+        at, flags = typed(sources[0])
         opened.lent = (sources, output)
         counts = opened.put(np.array([source.shape[0] for source in sources], np.uint32), "uint32")
         try:
@@ -339,15 +401,8 @@ def _check_volume_transform(extension: Path, name: str, stage: Any, params: dict
         finally:
             opened.lent = None
 
-    if regions:
-        held = np.zeros((transformed.shape[0], *(int(extent) for extent in bound[:rank])), np.float32)
-        by_regions([volume.numpy(), *groups], held, at, flags, (0, 0), 0)
-    else:
-        # The volume and what the class writes in its own memory, the groups listed with their channels.
-        out = opened.buffer(transformed.shape[0] * math.prod(int(extent) for extent in bound[:rank]))
-        listed = [[opened.put(group), group.shape[0]] for group in groups]
-        table = opened.put(np.array(listed, np.uint32), "uint32") if groups else 0
-        opened.call("ext_apply_volume", opened.put(volume), channels, at, rank, flags, table, len(groups), 0, 0, out, 0)
+    held = np.zeros((transformed.shape[0], *(int(extent) for extent in bound[:rank])), np.float32)
+    applied([volume.numpy(), *groups], held, (0, 0), 0)
     # What it measured on the volume, and the grid it settled on.
     count = opened.call("ext_notes_len")
     notes = opened.buffer(2 * count)
@@ -355,56 +410,102 @@ def _check_volume_transform(extension: Path, name: str, stage: Any, params: dict
         opened.call("ext_notes", notes)
     written = stated(notes, count)
     _close(name, "write the grid", grid(transformed.shape[1:], attribute.get_np_array), written.astype(np.float32))
-    # By regions, the grid the values settle is the first box of the one bounding it.
-    landed = (
-        held[(slice(None), *(slice(0, int(extent)) for extent in written[:rank]))]
-        if regions
-        else opened.get(out, tuple(transformed.shape))
-    )
+    # The grid the values settle is the first box of the one bounding it.
+    landed = held[(slice(None), *(slice(0, int(extent)) for extent in written[:rank]))]
     _close(name, "transform a volume", transformed, landed)
-    if isinstance(stage, TransformInverse) and stage.apply_inverse:
+    # KonfAI Edge lays what it streams by blocks on the grid it read, and hands its inverse nothing measured.
+    if reads in (LocalityKind.POINTWISE, LocalityKind.HALO):
+        if not np.allclose(written, source):
+            raise AppMetadataError(
+                f"'{name}' reads the pixel alone or a halo and writes another grid than the one it reads.",
+                "KonfAI Edge refuses it: only a class that reads the whole volume may leave the grid it reads.",
+            )
+        notes = count = 0
+    # KonfAI Edge undoes no class that changes the channels.
+    if isinstance(stage, TransformInverse) and stage.apply_inverse and transformed.shape[0] == channels:
         undone = stage.inverse("check", transformed.clone(), attribute)
-        at, flags = typed(transformed)
-        if regions:
-            got = np.zeros((channels, *shape), np.float32)
-            done = by_regions([transformed.numpy()], got, at, flags, (notes, count), 1)
-        else:
-            back = opened.buffer(channels * math.prod(shape))
-            read = (opened.put(transformed), transformed.shape[0], at, rank, flags)
-            done = opened.call("ext_apply_volume", *read, 0, 0, notes, count, back, 1)
-            got = opened.get(back, (channels, *shape))
-        if not done:
+        got = np.zeros((channels, *shape), np.float32)
+        if not applied([transformed.numpy()], got, (notes, count), 1):
             raise AppMetadataError(f"The extension's '{name}' has no inverse, and the Python class is undone.")
         _close(name, "undo itself", undone, got)
 
 
-def _check_halo(opened: _Opened, name: str, stage: Any, source: Any, rank: int, attribute: Any) -> None:
-    """A class that reads its neighbours: the halo the extension states for the grid compared, or, where it states
-    none, one the class keeps whatever the grid (the halo its step states)."""
+def _dtype(values: Any) -> str:
+    """The name of the dtype of ``values``, a tensor or an array, as KonfAI Edge names it."""
+    return str(values.dtype).removeprefix("torch.")
+
+
+def _check_locality(opened: _Opened, name: str, stage: Any, rank: int) -> None:
+    """What the extension says it reads around the pixel it writes, against the class's ``patch_locality``, each asked
+    as KonfAI Edge asks it: on a grid of one pixel, placed as the case is, and on three axes placed nowhere for a case
+    that states no geometry."""
+    import numpy as np
     from konfai.data.transform import LocalityKind
-    from konfai.portable import _probe_attribute
+    from konfai.utils.dataset import Attribute
 
-    locality = stage.patch_locality(attribute)
-    if locality.kind is not LocalityKind.HALO:
-        return
-    halo = max(locality.halo or (0,))
-    # An int32 to wasmtime: `None`, the class's u32::MAX, is -1.
-    stated = opened.call("ext_halo", opened.put(source, "float64"), rank, 1)
-    if stated == -1:
-        identity = stage.patch_locality(_probe_attribute(rank))
-        if max(identity.halo or (0,)) != halo:
+    def reads(stated: int) -> str:
+        return {0: "the pixel alone", -1: "the whole volume"}.get(stated, f"a halo of {stated - 1}")
+
+    geometry, placed = _geometry(rank)
+    for attribute, axes, values in (
+        (placed, rank, [value.flatten() for value in geometry.values()]),
+        (Attribute(), 3, []),
+    ):
+        locality = stage.patch_locality(attribute)
+        # As the extension numbers it, its u32::MAX an int32 to wasmtime. KonfAI Edge streams these two kinds only: a
+        # class of any other reads the whole volume there.
+        numbered = {LocalityKind.POINTWISE: 0, LocalityKind.HALO: 1 + max(locality.halo or (0,))}
+        expected = numbered.get(locality.kind, -1)
+        grid = np.concatenate([np.ones(axes), *values, [_DTYPES.index("float32")]])
+        flags = _TYPED | (_PLACED if values else 0)
+        stated = opened.call("ext_locality", opened.put(grid, "float64"), axes, flags)
+        if stated != expected:
+            case = "" if values else " of a case that states no geometry"
             raise AppMetadataError(
-                f"'{name}' reads {halo} pixels around each on the grid compared and another count on another grid,"
-                " and its extension states no halo for the grid (VolumeTransform::halo)."
+                f"The extension's '{name}' reads {reads(stated)}{case}, the Python class {reads(expected)}."
             )
-    elif stated != halo:
-        raise AppMetadataError(f"The extension's '{name}' reads {stated} pixels around each, the Python class {halo}.")
 
 
-def _taken(name: str, stage: Any, shape: tuple[int, ...]) -> Any:
-    """A random volume of ``shape`` holding the first count of channels, up to 1024, the class takes, in float32 or,
-    where it takes none, in int64 labels (past an Argmax): what its place in a chain hands it, which no config
-    states."""
+def _check_described(
+    opened: _Opened, name: str, params: dict[str, Any], stage: Any, volume: Any, transformed: Any
+) -> None:
+    """What the extension states of the class, which KonfAI Edge plans the case by (konfai-edge-ext's ``describe``),
+    against what the Python class does: the groups it reads beside the volume, in order, and the dtype and the channels
+    it writes."""
+    length = opened.call("ext_describe", *opened._text(name), *opened._text(json.dumps(params))) & 0xFFFFFFFF
+    at = opened.call("ext_described") & 0xFFFFFFFF
+    described = json.loads(bytes(opened.exports["memory"].read(opened.store, at, at + length)))
+    # What it records and does not state is measured again; what it states and does not record is missing.
+    recorded = stage.patch_locality(_geometry(volume.dim() - 1)[1]).leaves
+    if unrecorded := set(described.get("records", [])) - recorded:
+        raise AppMetadataError(
+            f"The extension's '{name}' declares that it records {sorted(unrecorded)} on the case, the Python class's"
+            f" patch_locality declares {sorted(recorded)}."
+        )
+    plans = described.get("plans")
+    groups, stated = list(stage.datasets[0].read), described.get("groups", [])
+    if stated != groups and not plans:
+        raise AppMetadataError(
+            f"The extension's '{name}' reads the groups {stated} beside the volume, the Python class {groups}."
+        )
+    # A class that states no dtype writes the one it is handed.
+    written = described.get("dtype") or _dtype(volume)
+    if written != _dtype(transformed):
+        raise AppMetadataError(f"The extension's '{name}' writes {written}, the Python class {_dtype(transformed)}.")
+    channels = opened.call("ext_output", volume.shape[0], 1)
+    if channels != transformed.shape[0]:
+        raise AppMetadataError(
+            f"The extension's '{name}' writes {channels} channels of {volume.shape[0]}, the Python class"
+            f" {transformed.shape[0]}."
+        )
+    if plans:
+        raise _NotLent(f"The extension's '{name}' plans on groups of the case, which KonfAI Edge alone lends it.")
+
+
+def _taken(name: str, stage: Any, params: dict[str, Any], shape: tuple[int, ...]) -> tuple[Any, Any]:
+    """``stage``, new after a try it refused, and a random volume of ``shape`` holding the first count of channels, up
+    to 1024, the class takes, in float32 or, where it takes none, in int64 labels (past an Argmax): what its place in
+    a chain hands it, which no config states."""
     import torch
 
     generator = torch.Generator().manual_seed(0)
@@ -415,47 +516,20 @@ def _taken(name: str, stage: Any, shape: tuple[int, ...]) -> Any:
         for axis in range(1, volume.dim()):
             volume.narrow(axis, 0, 1).zero_()
         attribute = _geometry(len(shape))[1]
+        stage.set_datasets([_Served(shape)])
         try:
             stage.datasets[0].own(volume)
             stage.transform_shape("check", "check", list(shape), attribute)
             stage("check", volume.clone(), attribute)
         except Exception as error:  # a count the class refuses is not the one its chain hands it
             refused = refused or error
+            stage = type(stage)(**params)  # what the refused try read or kept is not what the class reads
             continue
-        return volume
+        return stage, volume
     raise AppMetadataError(
         f"'{name}' takes no volume of 1 to 1024 channels over {list(shape)}, in float32 or int64, so it is not"
         f" checked: {refused}"
     )
-
-
-def _check_transform(extension: Path, name: str, stage: Any, params: dict[str, Any], shape: tuple[int, ...]) -> None:
-    from konfai.data.transform import LocalityKind, TransformInverse
-    from konfai.utils.dataset import Attribute
-
-    stage.set_datasets([_Served(shape)])
-    volume = _taken(name, stage, shape)
-    pixels = math.prod(shape)
-    if stage.patch_locality(Attribute()).kind is not LocalityKind.POINTWISE:
-        _check_volume_transform(extension, name, stage, params, volume)
-        return
-    opened = _Opened(extension, TRANSFORM, name, params)
-
-    def run(values: Any, inverse: bool) -> Any:
-        channels = opened.call("ext_output", values.shape[0], 1)
-        out = opened.buffer(channels * pixels)
-        if not opened.call("ext_apply", opened.put(values), values.shape[0], out, pixels, int(inverse)):
-            raise AppMetadataError(f"The extension's '{name}' has no inverse, and the Python class is undone.")
-        return opened.get(out, (channels, *shape))
-
-    # The case planned as konfai plans it, one attribute for both ways: a stage may record on it what its call and its
-    # inverse read back.
-    attribute = _geometry(len(shape))[1]
-    stage.transform_shape("check", "check", list(shape), attribute)
-    transformed = stage("check", volume.clone(), attribute)
-    _close(name, "transform a volume", transformed, run(volume, False))
-    if isinstance(stage, TransformInverse) and stage.apply_inverse and transformed.shape == volume.shape:
-        _close(name, "undo itself", stage.inverse("check", transformed.clone(), attribute), run(transformed, True))
 
 
 def _check_reduction(extension: Path, name: str, fold: Any, params: dict[str, Any], shape: tuple[int, ...]) -> None:
@@ -527,26 +601,27 @@ def _check_criterion(
     _close(name, "score a case", [float(scored)], measured.astype(np.float32))
 
 
-def check_extension(
-    extension: str | Path, configs: Collection[str | Path], runs: dict[str, list[dict[str, Any]] | None] | None = None
-) -> list[str]:
+def check_extension(extension: str | Path, configs: Collection[str | Path]) -> list[str]:
     """Run every class of the app's own that ``configs`` name, in Python and from ``extension``, on the same random
-    voxels: a transform and its inverse, a reduction, a ``patch_combine`` and a criterion. Returns the classpaths
+    pixels: a transform and its inverse, a reduction, a ``patch_combine`` and a criterion. Returns the classpaths
     checked. A test-time draw is opened and not compared: the extension draws from the seed its step carries,
     where konfai draws from torch's generator. So is a model whose forward is the app's own (``Model.graphs``):
-    its sub-networks are graphs the program carries. ``runs``, the classes a compiled program runs by the extension
-    (:func:`classes_run`), leaves out those it folds into a graph.
+    its sub-networks are graphs of their own. So is a class that computes with what KonfAI Edge alone lends it: its
+    tensors, the case's attribute, the groups it plans on; it is said when it happens.
+
+    A transform is compared on the first count of channels it takes: an extension that keeps the channels a class folds
+    (an argmax) is not told apart where the class takes a single one.
 
     Raises ``AppMetadataError`` when the extension is no module KonfAI Edge calls, whatever class the configs name,
-    when it lacks a class, or returns other values than the Python class.
+    when it lacks a class, returns other values than the Python class, or states of a transform another way of reading
+    (the pixel alone, a halo, the whole volume), other groups, dtype or channels than the Python class.
     """
-    import yaml
     from konfai.data.augmentation import DataAugmentation
     from konfai.data.patching import Fold
     from konfai.data.reduction import Reduction
     from konfai.data.transform import Transform
     from konfai.metric.measure import Criterion
-    from konfai.portable import TRAINING_ARGUMENTS, clean, inference_patch, model_block
+    from konfai.utils.config import _load_tree
 
     checks = {
         Fold: _check_fold,
@@ -562,58 +637,37 @@ def check_extension(
     _Opened(extension)  # the module, whatever class the configs name
     checked: dict[tuple[str, str], None] = {}
     for config in configs:
-        loaded = yaml.safe_load(Path(config).read_text(encoding="utf-8"))
+        loaded = _load_tree(config)
         # The axes of the config's patch, which are the case's.
         root = next(iter(loaded or {}), "")
-        rank = len(inference_patch(loaded, root).get("patch_size") or []) if isinstance(loaded, dict) else 0
+        patch = (
+            _mapping(_mapping(_mapping(loaded.get(root)).get("Dataset")).get("Patch"))
+            if isinstance(loaded, dict)
+            else {}
+        )
+        rank = len(patch.get("patch_size") or [])
         shape = _EXTENTS[-(rank or 3) :]
-        if isinstance(loaded, dict) and clean(((loaded.get(root) or {}).get("Model") or {}).get("graphs")):
-            # Opened with the arguments the compile hands it, defaults included and training's left out, and the seed
-            # the runtime adds; the model is not built.
-            name, params = model_block(loaded, root)
+        if isinstance(loaded, dict) and _clean(((loaded.get(root) or {}).get("Model") or {}).get("graphs")):
+            # Opened with the arguments KonfAI Edge builds it with, defaults included and training's left out, and the
+            # seed the runtime adds; the model is not built.
+            name, params = _model_block(loaded, root)
             if (found := _bound(name, params)) is not None:
-                params = {key: value for key, value in found[2].items() if key not in TRAINING_ARGUMENTS}
+                params = {key: value for key, value in found[2].items() if key not in _TRAINING_ARGUMENTS}
             _Opened(extension, FORWARD, name, params | {"seed": 0})
             checked[name, json.dumps(params, sort_keys=True, default=str)] = None
         for name, given in own_classes(loaded):
             if (built := _built(name, given, tuple(checks))) is None:
                 continue
             instance, params = built
-            # A class, or a binding of it, the program does not run by the extension.
-            if runs is not None:
-                bindings = runs.get(name, [])
-                if bindings is not None and {k: clean(v) for k, v in given.items()} not in bindings:
-                    continue
             # A class bound twice with other parameters is two things to check.
             bound = (name, json.dumps(params, sort_keys=True, default=str))
             if bound in checked:
                 continue
-            next(check for base, check in checks.items() if isinstance(instance, base))(
-                extension, name, instance, params, shape
-            )
+            try:
+                next(check for base, check in checks.items() if isinstance(instance, base))(
+                    extension, name, instance, params, shape
+                )
+            except _NotLent as lent:
+                print(f"[KonfAI-Apps] Opened, not compared with the Python class. {lent.args[0]}")
             checked[bound] = None
     return list(dict.fromkeys(name for name, _ in checked))
-
-
-def classes_run(program: Any) -> dict[str, list[dict[str, Any]] | None]:
-    """The classes of the app's own a compiled program (a prediction or an evaluation program, a manifest) runs by its
-    extension, each with the parameters each of its transform steps binds it with, or ``None`` for a class run with the
-    parameters its config binds: a draw, a reduction, a manifest's ``blend``, a criterion."""
-    from konfai.portable import own_class
-
-    found: dict[str, list[dict[str, Any]] | None] = {}
-
-    def walk(node: Any) -> None:
-        for value in node if isinstance(node, list) else []:
-            walk(value)
-        for key, value in node.items() if isinstance(node, dict) else []:
-            if key in ("class", "blend") and isinstance(value, str) and own_class(value):
-                # A draw's step carries its own seed and no `prob`: any binding of it.
-                params = node.get("params") or {}
-                step = key == "class" and node.get("op") == "extension" and "seed" not in params
-                bound = found.get(value, [])
-                found[value] = [*bound, params] if step and bound is not None else None
-            walk(value)
-
-    walk(program)
-    return found

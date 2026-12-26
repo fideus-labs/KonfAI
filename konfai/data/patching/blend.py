@@ -41,7 +41,7 @@ class PathCombine(ABC):
 
     #: A floor under the patch's whole weight, the product of its per-axis windows (``Gaussian``: 1e-3), applied on a
     #: grid placed ``end`` only. The weight is then no longer a product of one vector per axis, and ``Accumulator``
-    #: normalises it voxel by voxel.
+    #: normalizes it pixel by pixel.
     min_weight: float | None = None
 
     def __init__(self) -> None:
@@ -56,14 +56,14 @@ class PathCombine(ABC):
         self.overlap = max(overlaps)
         self.overlaps = overlaps
         # The per-patch weight is the outer product of one 1-D window per axis, each axis tapering over its
-        # own overlap. The factors are kept: Accumulator normalises by a per-axis sum (_weight_geometry). Built
+        # own overlap. The factors are kept: Accumulator normalizes by a per-axis sum (_weight_geometry). Built
         # on a zero overlap too: a grid placed ``end`` or ``spread`` overlaps where the stride does not, and a
         # Gaussian weighs that band as any other.
         self.windows_1d = [self._window_1d(size, o) for size, o in zip(patch_size, overlaps, strict=True)]
 
     @property
     def data(self) -> torch.Tensor:
-        """The per-voxel window: the outer product of the per-axis factors.
+        """The per-pixel window: the outer product of the per-axis factors.
 
         Derived, not stored: the object is pickled to every rank, and assembly goes through the factors
         themselves (``Accumulator._weight_geometry``). :meth:`weight` caches what it builds per device and dtype.
@@ -72,7 +72,7 @@ class PathCombine(ABC):
 
     @property
     def selects(self) -> bool:
-        """Whether the window picks ONE patch per voxel (values 0 or 1) rather than weighting several.
+        """Whether the window picks ONE patch per pixel (values 0 or 1) rather than weighting several.
 
         A selection is a partition of the volume: assembly writes each region instead of accumulating
         a weighted sum (``Accumulator._blend``).
@@ -80,10 +80,10 @@ class PathCombine(ABC):
         return False
 
     def weight(self, tensor: torch.Tensor) -> torch.Tensor:
-        """The raw per-voxel window on ``tensor``'s device and dtype (cached per pair), unnormalised.
+        """The raw per-pixel window on ``tensor``'s device and dtype (cached per pair), unnormalized.
 
         Assembly does not go through it: Accumulator divides each window by the total over the patches
-        covering a voxel, so what it multiplies by is always in [0, 1].
+        covering a pixel, so what it multiplies by is always in [0, 1].
         """
         key = (tensor.device, tensor.dtype)
         if key not in self._data_per_device:
@@ -100,7 +100,7 @@ class PathCombine(ABC):
 
     @abstractmethod
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
-        """Return the 1-D blend weight along one axis (length ``size``, ``overlap`` voxels tapered per side)."""
+        """Return the 1-D blend weight along one axis (length ``size``, ``overlap`` pixels tapered per side)."""
 
 
 def blend_axes(patch_size: list[int]) -> list[int]:
@@ -115,7 +115,7 @@ def blend_axes(patch_size: list[int]) -> list[int]:
 def blend_overlap(overlap: "int | float | str | list[int | float | str]", patch_size: list[int]) -> list[int]:
     """Per-axis blend overlap for a concrete ``patch_size`` (int broadcast, ``%``/fraction resolved).
 
-    Every axis whose patch is longer than one voxel is treated as tiled, so an int is the same voxel
+    Every axis whose patch is longer than one pixel is treated as tiled, so an int is the same pixel
     overlap on every such axis.
     """
     if isinstance(overlap, int):
@@ -129,7 +129,7 @@ def blend_overlap(overlap: "int | float | str | list[int | float | str]", patch_
 
 
 class Mean(PathCombine):
-    """Uniform weighting: overlapping patches are plain-averaged by the assembly normalisation."""
+    """Uniform weighting: overlapping patches are plain-averaged by the assembly normalization."""
 
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         return torch.ones(size)
@@ -140,7 +140,7 @@ class Cosinus(PathCombine):
 
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         window = torch.ones(size)
-        # sin**2 ramp over the overlap; the neighbouring patch's cos**2 ramp is its complement, so the two
+        # sin**2 ramp over the overlap; the neighboring patch's cos**2 ramp is its complement, so the two
         # sum to one. The +0.5 phase keeps the very edge > 0.
         ramp = torch.sin((torch.arange(overlap, dtype=torch.float32) + 0.5) / overlap * (torch.pi / 2)) ** 2
         window[:overlap] = ramp
@@ -149,9 +149,9 @@ class Cosinus(PathCombine):
 
 
 class Trim(PathCombine):
-    """Selection instead of weighting: each voxel comes from the patch that holds it most centrally.
+    """Selection instead of weighting: each pixel comes from the patch that holds it most centrally.
 
-    The accumulator keeps each patch up to halfway between its centre and each neighbour's
+    The accumulator keeps each patch up to halfway between its center and each neighbor's
     (``Accumulator._kept_span``), so the kept bands tile the axis exactly however the patches sit: an
     interior patch of an even grid keeps its central ``patch - overlap`` band (the window below), the
     first and last patch of an axis open to the volume edge. The values are 0 or 1, so the patch is
@@ -173,11 +173,11 @@ class Trim(PathCombine):
 
 
 class Fold(PathCombine):
-    """A ``patch_combine`` that is no weighted sum: each voxel holds what :meth:`fold` returns, patch after patch.
+    """A ``patch_combine`` that is no weighted sum: each pixel holds what :meth:`fold` returns, patch after patch.
 
-    A patch enters as :meth:`enter` returns it, ``[S, ...]``. The accumulator holds as much for each voxel, zeros
-    before any patch, folds each patch into the voxels it covers in the order they arrive, and writes
-    :meth:`leave` of what is held. The three read one voxel at a time, which is what lets the output stream, and
+    A patch enters as :meth:`enter` returns it, ``[S, ...]``. The accumulator holds as much for each pixel, zeros
+    before any patch, folds each patch into the pixels it covers in the order they arrive, and writes
+    :meth:`leave` of what is held. The three read one pixel at a time, which is what lets the output stream, and
     the output takes its channels and its dtype from :meth:`leave` whatever the grid, a lone patch included.
 
     An app writes its own in a module of its bundle and names it by classpath. KonfAI Edge runs the patch combine
@@ -189,13 +189,16 @@ class Fold(PathCombine):
     #: folds one model at a time, runs such an ensemble.
     per_model = False
 
+    #: The models side by side in the patch :meth:`enter` is handed, which the predictor sets on a ``per_model`` fold.
+    models = 1
+
     def enter(self, patch: torch.Tensor) -> torch.Tensor:
         """What a patch ``[C, ...]`` of the model's output is folded as."""
         return patch
 
     @abstractmethod
     def fold(self, held: torch.Tensor, patch: torch.Tensor) -> torch.Tensor:
-        """What the voxels holding ``held`` hold once ``patch`` covers them, both ``[S, ...]``."""
+        """What the pixels holding ``held`` hold once ``patch`` covers them, both ``[S, ...]``."""
 
     def leave(self, held: torch.Tensor) -> torch.Tensor:
         """What is written of ``held``."""
@@ -203,6 +206,42 @@ class Fold(PathCombine):
 
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         return torch.ones(size)
+
+
+class MostConfident(Fold):
+    """Each pixel keeps the class of the patch surest of it, as a label map.
+
+    A patch of class probabilities enters as its highest class and that class's probability, each held on 8 bits
+    (256 classes at most). Where patches overlap, the class with the highest probability stays, the later patch's
+    at a tie. ``ignore_classes`` enter with a probability of 0: one is kept only where no other class reaches 1/510,
+    what 8 bits tell from 0.
+    Several models side by side (``combine: Concat``), of as many classes each, leave a label map each.
+    """
+
+    per_model = True
+
+    def __init__(self, ignore_classes: list[int] | None = None) -> None:
+        super().__init__()
+        self.ignore_classes = list(ignore_classes or [])
+
+    def enter(self, patch: torch.Tensor) -> torch.Tensor:
+        patch = patch.unflatten(0, (self.models, -1))
+        if patch.shape[1] > 256:
+            raise ConfigError(
+                f"'MostConfident' was handed {patch.shape[1]} classes and holds a label on 8 bits.",
+                "It folds 256 classes at most: blend the probabilities (Mean, Gaussian) and take their Argmax.",
+            )
+        if self.ignore_classes:
+            patch = patch.index_fill(1, torch.tensor(self.ignore_classes, device=patch.device), 0)
+        confidence, labels = patch.max(1)
+        return torch.cat((labels.to(torch.uint8), torch.round(confidence * 255.0).to(torch.uint8)))
+
+    def fold(self, held: torch.Tensor, patch: torch.Tensor) -> torch.Tensor:
+        surer = patch[len(patch) // 2 :] >= held[len(held) // 2 :]
+        return torch.where(torch.cat((surer, surer)), patch, held)
+
+    def leave(self, held: torch.Tensor) -> torch.Tensor:
+        return held[: len(held) // 2]
 
 
 class Gaussian(PathCombine):
@@ -229,7 +268,7 @@ class Gaussian(PathCombine):
         sigma = max(size * self.sigma_scale, 1e-6)
         center = (size - 1) / 2
         coords = torch.arange(size, dtype=torch.float32)
-        # Floored at the smallest normal: a narrow window's tail underflows to 0, and a voxel only zero
+        # Floored at the smallest normal: a narrow window's tail underflows to 0, and a pixel only zero
         # weights cover would take a share of 0 / 0.
         window = torch.exp(-((coords - center) ** 2) / (2.0 * sigma**2))
         return window.clamp(min=torch.finfo(torch.float32).tiny)
@@ -241,7 +280,7 @@ class GaussianFloat16(Gaussian):
     are decided by that rounding: a logit near 64 moves by 0.06.
 
     The window is scipy's ``gaussian_filter`` of the impulse at ``size // 2`` (``sigma_scale`` of each extent, mode
-    constant), scaled to ten at its centre, its zeros raised to its smallest other value. It is not a product of one
+    constant), scaled to ten at its center, its zeros raised to its smallest other value. It is not a product of one
     vector per axis once rounded, so the accumulator takes it whole.
     """
 
@@ -261,13 +300,13 @@ class GaussianFloat16(Gaussian):
         return self._weights[key]
 
     def _compute_weights(self, shape: list[int]) -> torch.Tensor:
-        # scipy's ``gaussian_filter`` of the centred impulse (mode constant): one product per axis and no sum, so
+        # scipy's ``gaussian_filter`` of the centered impulse (mode constant): one product per axis and no sum, so
         # the outer product of scipy's truncated kernels, cut at the window's edges, is it to the bit.
-        from konfai.data.transform.antialias import _kernel
+        from konfai.data.transform.antialias import gaussian_kernel
 
         window = np.ones(())
         for size in shape:
-            half = _kernel(size * self.sigma_scale).numpy()
+            half = gaussian_kernel(size * self.sigma_scale).numpy()
             kernel, radius, centre = np.concatenate([half[::-1], half[1:]]), half.size - 1, size // 2
             axis = np.zeros(size)
             first, last = max(0, centre - radius), min(size, centre + radius + 1)

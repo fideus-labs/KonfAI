@@ -42,11 +42,10 @@ from oracle_support import (
     ROUTES,
     Route,
     StageCase,
-    assert_same,
+    assert_swept_equals_whole,
     identify,
     oracle_matrix,
     sweep,
-    whole_volume,
 )
 
 pytest.importorskip("SimpleITK")
@@ -59,21 +58,7 @@ def test_a_swept_case_equals_the_whole_volume_case(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The matrix: one built-in, one decomposition, both routes, the same bytes.
-
-    The route is asserted before the values, so a stage that quietly stopped streaming fails here
-    rather than passing on a whole-volume comparison with itself.
-    """
-    geometry, case, route = entry
-    dataset = oracle_cases[geometry]
-    streamed = sweep(dataset, case.group, case.transform, tmp_path / "streamed", route, monkeypatch)
-    whole = whole_volume(dataset, case.group, case.transform, tmp_path / "whole")
-
-    assert streamed.verdict is Verdict.STREAM
-    # One row per region on a case of 16 rows or more is at least two regions: without this the row
-    # would pass on a sweep that never decomposed anything.
-    assert streamed.regions >= (2 if route.height == 0.0 else 1)
-    assert_same(streamed, whole, case.atol, case.rtol)
+    assert_swept_equals_whole(entry, oracle_cases, tmp_path, monkeypatch)
 
 
 def test_the_budget_is_what_decides_how_many_regions_a_sweep_cuts(

@@ -26,21 +26,11 @@ The whole-volume result is the reference here, as everywhere on this path: strea
 optimisation of memory, never of meaning.
 """
 
-import numpy as np
 import pytest
 import torch
 from konfai.data.transform import Clip, Save, Standardize
 from konfai.utils.dataset import Attribute, Dataset
-from konfai.utils.ome_zarr import write_ome_zarr
-from oracle_support import manager
-
-
-def _source(tmp_path):
-    volume = np.arange(1 * 8 * 8 * 8, dtype=np.float32).reshape(1, 8, 8, 8) - 200.0
-    store = tmp_path / "src" / "CASE_000" / "CT.ome.zarr"
-    store.parent.mkdir(parents=True)
-    write_ome_zarr(store, volume, spacing=(1.0, 1.0, 1.0), origin=(0.0, 0.0, 0.0))
-    return volume
+from oracle_support import ct_store, manager
 
 
 def _manager(tmp_path, transforms):
@@ -54,7 +44,7 @@ def test_a_region_read_through_an_unwritten_save_matches_the_whole_volume(tmp_pa
     so without the Save the chain refuses. With it, the cache becomes the source the statistic reads,
     and the region path has to sweep that cache before it can serve anything.
     """
-    volume = _source(tmp_path)
+    volume = ct_store(tmp_path)
     chain = [
         Clip(min_value=-50.0, max_value=50.0),
         Save(dataset=f"{tmp_path / 'work'}:h5"),
@@ -77,7 +67,7 @@ def test_a_region_read_through_an_unwritten_save_matches_the_whole_volume(tmp_pa
 def test_the_swept_cache_is_written_where_the_save_named_it(tmp_path):
     """The sweep is not a private detail: it leaves the cache on disk, which is the point of a Save --
     a second read resolves from the boundary instead of replaying the prefix."""
-    _source(tmp_path)
+    ct_store(tmp_path)
     manager = _manager(
         tmp_path,
         [Clip(min_value=-50.0, max_value=50.0), Save(dataset=f"{tmp_path / 'work'}:h5"), Standardize()],
@@ -92,7 +82,7 @@ def test_a_sweep_failure_does_not_survive_the_flip_to_rewriting_saves(tmp_path, 
     Kept across the flip it condemns every Save of the new mode to the whole-volume path: the one
     path a case too large to assemble cannot take.
     """
-    _source(tmp_path)
+    ct_store(tmp_path)
     chain = [
         Clip(min_value=-50.0, max_value=50.0),
         Save(dataset=f"{tmp_path / 'work'}:h5"),

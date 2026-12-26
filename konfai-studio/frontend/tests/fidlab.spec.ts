@@ -101,12 +101,17 @@ test("FidLab and Scout open on a page of their own, and Studio links to them", a
   await expect(page.locator(".titlebar")).toHaveCount(0);
 
   // Studio links to FidLab from its title bar.
+  let list = () => {};
+  const typed = new Promise<void>((resolve) => (list = resolve));
+  await page.route("**/api/sessions", (route) => typed.then(() => route.fallback()));
   await open("");
   await expect(page.getByRole("link", { name: "FidLab" })).toHaveAttribute("href", "?app=fidlab");
 
   // Same tab, and Studio stays alive behind: what was typed is still there on the way back, by the link or by Back.
-  const draft = page.locator("textarea").first();
+  const draft = page.locator("textarea:visible");
   await draft.fill("half a question");
+  list(); // the experiments, listed after the first words: the draft is not left for the latest one
+  await expect(page.getByRole("button", { name: "Lung study" })).toBeVisible();
   await page.getByRole("link", { name: "FidLab" }).click();
   await expect(page.locator(".zoo.lab")).toBeVisible();
   await expect(draft).toBeHidden();

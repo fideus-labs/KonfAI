@@ -11,6 +11,8 @@ import pytest
 
 fastmcp = pytest.importorskip("fastmcp")
 
+from mcp_test_helpers import metric_json  # noqa: E402
+
 
 def test_the_first_tqdm_line_of_a_stage_carries_no_metric() -> None:
     from konfai_mcp.live_parse import parse_live_metric_line
@@ -222,9 +224,8 @@ def test_fidopt_run_leaves_the_corpus_to_fidopt_and_holds_its_default_gpu(
     first = mcp_server.FIDOPT.prepare_run("check", "lungmask", "", None, None, False, None)
     second = mcp_server.FIDOPT.prepare_run("check", "lungmask", "", None, None, False, ["--gpu", "1"])
     assert first["run_name"] != second["run_name"]  # one folder per launch
-    assert first["gpu"] == [] and second["gpu"] == [1]
-    # run without --gpu holds FidOpt's own default: GPU 0, or none when CUDA_VISIBLE_DEVICES hides every GPU
-    assert derived["gpu"] == [0]
+    # without --gpu a job holds FidOpt's own default: GPU 0, or none when CUDA_VISIBLE_DEVICES hides every GPU
+    assert first["gpu"] == [0] and second["gpu"] == [1] and derived["gpu"] == [0]
     assert (
         mcp_server.FIDOPT.prepare_run("run", "lungmask", "LCTSC_Seg", None, None, False, ["--gpu", "cpu"])["gpu"] == []
     )
@@ -236,8 +237,6 @@ def test_fidopt_run_leaves_the_corpus_to_fidopt_and_holds_its_default_gpu(
 def test_compare_runs_pairs_a_metric_under_two_names_and_cases_by_recorded_input(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
-    from test_mcp_server_run_records import _metric_json
-
     mcp_server = load_mcp_server()
 
     async def scenario() -> dict:
@@ -251,7 +250,7 @@ def test_compare_runs_pairs_a_metric_under_two_names_and_cases_by_recorded_input
             ):
                 metrics = workspace / "AppEvaluations" / run / "Metric_TRAIN.json"
                 metrics.parent.mkdir(parents=True, exist_ok=True)
-                payload = json.loads(_metric_json(name, values))
+                payload = json.loads(metric_json(name, values))
                 if run != "EXPERIMENT":  # only the app run declares a direction, under its own name
                     payload["directions"] = {name: "max"}
                 metrics.write_text(json.dumps(payload), encoding="utf-8")

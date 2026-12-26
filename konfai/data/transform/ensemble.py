@@ -26,7 +26,7 @@ from typing import Any, cast
 import numpy as np
 import torch
 
-from konfai.data.reduction import Vote
+from konfai.data.reduction import Median, Vote
 from konfai.data.transform.base import _RANK_CHANGE, STACKED, LocalityKind, PatchLocality, Transform
 from konfai.utils.dataset import (
     AFFINE_ATTRIBUTE,
@@ -173,15 +173,12 @@ def _stack_attributes(cache_attribute: Attribute, members: int, dataset: Dataset
 
 
 class _MemberSpread(Transform):
-    """A per-voxel spread across the leading member axis (no spatial neighbour); one member spreads 0."""
+    """A per-pixel spread across the leading member axis (no spatial neighbor); one member spreads 0."""
 
     working_multiple = 2.0
     _spread: Callable[[torch.Tensor, int], torch.Tensor]
 
     locality = LocalityKind.POINTWISE
-
-    def __init__(self) -> None:
-        super().__init__()
 
     def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         members = stack_members(tensors, cache_attribute)
@@ -202,7 +199,7 @@ class StandardDeviation(_MemberSpread):
 class SegmentationDisagreement(Transform):
     working_multiple = 24.5
 
-    # Per-voxel majority disagreement across the members.
+    # Per-pixel majority disagreement across the members.
     locality = LocalityKind.POINTWISE
 
     def __init__(self, ignore_background: bool = False) -> None:
@@ -210,7 +207,7 @@ class SegmentationDisagreement(Transform):
         self.ignore_background = ignore_background
 
     def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        # tensors shape: [N, ...] with N segmentations and integer labels per voxel
+        # tensors shape: [N, ...] with N segmentations and integer labels per pixel
         tensors = stack_members(tensors, cache_attribute)[:, 0]
         if tensors.shape[0] <= 1:
             return torch.zeros_like(tensors[0], dtype=torch.float32).unsqueeze(0)
@@ -224,7 +221,7 @@ class SegmentationDisagreement(Transform):
 
         disagreement = torch.zeros_like(tensors[0], dtype=torch.float32)
 
-        # per-voxel disagreement = 1 - (majority label count / number of valid segmentations)
+        # per-pixel disagreement = 1 - (majority label count / number of valid segmentations)
         # A running maximum over the labels: one count is held at a time, whatever the label count.
         labels = torch.unique(tensors)
         max_count = torch.zeros_like(tensors[0])
@@ -261,9 +258,6 @@ class Magnitude(Transform):
 
     locality = LocalityKind.POINTWISE
 
-    def __init__(self) -> None:
-        super().__init__()
-
     def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         _no_field(cache_attribute)  # a field's magnitude is an image, in its unit: a reader must not take it for one
         return torch.linalg.norm(tensors.float(), dim=0, keepdim=True)
@@ -278,9 +272,6 @@ class Norm(Transform):
     """
 
     working_multiple = 2.0
-
-    def __init__(self) -> None:
-        super().__init__()
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         return PatchLocality(LocalityKind.WHOLE_VOLUME, reason=_RANK_CHANGE)
@@ -305,20 +296,21 @@ class InferenceStack(Transform):
 
     def __init__(self, dataset: str | None = None, name: str | None = None, mode: str = "mean"):
         super().__init__()
-        if mode not in ("mean", "median", "Seg"):
+        if mode not in ("mean", "median", "Seg", "Labels"):
             raise TransformError(
-                f"InferenceStack mode '{mode}' is unknown.", "Set mode to 'mean', 'median' or 'Seg' (spelled so)."
+                f"InferenceStack mode '{mode}' is unknown.",
+                "Set mode to 'mean', 'median', 'Seg' or 'Labels' (spelled so).",
             )
         self.dataset = None
         if dataset:
             filename, _, file_format = split_path_spec(dataset)
             self.dataset = Dataset(filename, file_format)
-        self.name = name
+        self.name = name or "InferenceStack"  # the group the stack is written under
         self.mode = mode
         self._stack_sinks: dict[str, DataStream] = {}
         self._stack_buffers: dict[str, list[np.ndarray]] = {}
 
-    # The member reduction is per-voxel; the per-member stack write needs the slab's place in the
+    # The member reduction is per-pixel; the per-member stack write needs the slab's place in the
     # volume, which is what SLAB declares.
     locality = LocalityKind.SLAB
 
@@ -330,10 +322,21 @@ class InferenceStack(Transform):
         output = self.datasets[-1]
         return output if holds_stack(output.file_format) else Dataset(output.filename, "mha")
 
+    def case_working_multiple(self, name: str) -> float:
+        return Vote.working_multiple if self.mode == "Labels" else self.working_multiple
+
+    def _members(self, tensors: torch.Tensor) -> torch.Tensor:
+        """The members ``[M, C, *spatial]``; in ``Labels`` mode each channel is a label map of its own, a member:
+        ``[M x C, 1, *spatial]``, member-major (a fold that leaves one label map per checkpoint)."""
+        return tensors.flatten(0, 1).unsqueeze(1) if self.mode == "Labels" else tensors
+
     def _votes(self, tensors: torch.Tensor) -> bool:
-        """Whether the members ``[M, C, *spatial]`` of a ``Seg`` stack are label maps already, which vote: one channel of
-        integers each, as an app's own ``Fold`` leaves that picks the label while it blends the patches."""
-        return self.mode == "Seg" and tensors.shape[1] == 1 and not tensors.is_floating_point()
+        """Whether the members ``[M, C, *spatial]`` are label maps already, which vote: every member in ``Labels`` mode;
+        in ``Seg`` mode one channel of integers each, as an app's own ``Fold`` leaves that picks the label while it
+        blends the patches."""
+        return self.mode == "Labels" or (
+            self.mode == "Seg" and tensors.shape[1] == 1 and not tensors.is_floating_point()
+        )
 
     def _stack(self, tensors: torch.Tensor) -> np.ndarray:
         """The members ``[M, C, *spatial]`` as a stack: member-major channels ``[M x C, *spatial]``; a label map per
@@ -341,28 +344,26 @@ class InferenceStack(Transform):
         if self._votes(tensors):
             return tensors[:, 0].cpu().numpy()
         if self.mode == "Seg":  # a softmax keeps the order it is taken of
-            return torch.argmax(tensors, dim=1).to(torch.uint8).cpu().numpy()
+            held = torch.uint8 if tensors.shape[1] <= 256 else torch.int16
+            return torch.argmax(tensors, dim=1).to(held).cpu().numpy()
         return tensors.reshape(tensors.shape[0] * tensors.shape[1], *tensors.shape[2:]).float().cpu().numpy()
 
     def _reduce(self, tensors: torch.Tensor) -> torch.Tensor:
         if self._votes(tensors):  # labels have no mean: the one most members hold
             return Vote()(list(tensors.unbind(0)))
-        if self.mode != "median":
-            return tensors.mean(0, dtype=torch.float32).to(tensors.dtype)
-        # A median selects, so the stack is widened only where torch has no median kernel.
-        try:
-            return torch.median(tensors, dim=0).values
-        except NotImplementedError:
-            return torch.median(tensors.float(), dim=0).values.to(tensors.dtype)
+        if self.mode == "median":
+            return Median()(list(tensors.unbind(0))).to(tensors.dtype)
+        return tensors.mean(0, dtype=torch.float32).to(tensors.dtype)
 
     def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        tensors = self._members(tensors)
         if tensors.shape[0] == 1:
             return tensors.squeeze(0)
         dataset = self._destination()
         stack = self._stack(tensors)
         members = tensors.shape[0]
         dataset.write(
-            "InferenceStack", name, stack, _stack_attributes(cache_attribute, members, dataset, len(stack) // members)
+            self.name, name, stack, _stack_attributes(cache_attribute, members, dataset, len(stack) // members)
         )
         return self._reduce(tensors)
 
@@ -405,7 +406,7 @@ class InferenceStack(Transform):
                     if count * members.shape[0] > 1:
                         shape = [count * len(stack), *stack.shape[1:]]
                         header = _stack_attributes(cache_attribute, count * members.shape[0], dataset, channels)
-                        sink = dataset.open_data_stream("InferenceStack", name, shape, stack.dtype, header)
+                        sink = dataset.open_data_stream(self.name, name, shape, stack.dtype, header, list(stack.shape))
                 else:
                     total.add_(members.sum(0, dtype=torch.float32))
                 if sink is None:
@@ -423,7 +424,7 @@ class InferenceStack(Transform):
             sink.close()
         elif total_members > 1:
             dataset.write(
-                "InferenceStack",
+                self.name,
                 name,
                 np.concatenate(rows),
                 _stack_attributes(cache_attribute, total_members, dataset, channels),
@@ -438,9 +439,10 @@ class InferenceStack(Transform):
         spatial_shape: list[int],
         cache_attribute: Attribute,
     ) -> torch.Tensor:
-        """The whole-volume call, region by region: reduce the members per voxel and write the slab's
+        """The whole-volume call, region by region: reduce the members per pixel and write the slab's
         rows of the per-member stack into a region sink opened at the first slab. A destination that
         cannot serve region writes buffers until the last slab."""
+        tensor = self._members(tensor)
         if tensor.shape[0] == 1:
             return tensor.squeeze(0)
         stack = self._stack(tensor)
@@ -448,7 +450,7 @@ class InferenceStack(Transform):
         header = _stack_attributes(cache_attribute, tensor.shape[0], dataset, len(stack) // tensor.shape[0])
         if name not in self._stack_sinks and name not in self._stack_buffers:
             sink = dataset.open_data_stream(
-                "InferenceStack", name, [stack.shape[0], *spatial_shape], stack.dtype, header
+                self.name, name, [stack.shape[0], *spatial_shape], stack.dtype, header, list(stack.shape)
             )
             if sink is None:
                 self._stack_buffers[name] = []
@@ -458,7 +460,7 @@ class InferenceStack(Transform):
             self._stack_buffers[name].append(stack)
             if region.stop == spatial_shape[0]:
                 whole = np.concatenate(self._stack_buffers.pop(name), axis=1)
-                dataset.write("InferenceStack", name, whole, header)
+                dataset.write(self.name, name, whole, header)
         else:
             target = (slice(0, stack.shape[0]), region, *(slice(0, extent) for extent in spatial_shape[1:]))
             self._stack_sinks[name].write_slice(target, stack)

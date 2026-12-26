@@ -94,8 +94,8 @@ give case names.
 
 ### The streaming regime still uses memory proportional to a case
 
-A stage in the chain needs the whole volume: percentile `Clip`, `HistogramMatching`, `Canonical` on an
-oblique volume, a statistic after a stage that changes values, or a custom transform that declares nothing.
+A stage in the chain needs the whole volume: a percentile `Clip` under a mask, `HistogramMatching`, `Canonical` on
+an oblique volume, or a custom transform that declares nothing.
 {doc}`usage/large-images` lists which stages stream. Remove stages one at a time to find it, or run the
 expensive part once with `Save` and stream from the saved copy.
 

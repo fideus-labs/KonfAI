@@ -28,7 +28,6 @@ report the Dice the transform actually achieves over the case's own label maps.
 from __future__ import annotations
 
 import argparse
-import json
 import re
 from pathlib import Path
 
@@ -97,12 +96,6 @@ def save(rgb: np.ndarray, name: str) -> Path:
     canvas.save(path, optimize=True)
     print(f"  {path.relative_to(ROOT)}")
     return path
-
-
-def dice_scores(report: Path) -> np.ndarray:
-    """Every label's Dice, as the evaluation recorded it."""
-    aggregates = json.loads(report.read_text(encoding="utf-8"))["aggregates"]
-    return np.array([entry["mean"] for key, entry in aggregates.items() if "Dice" in key])
 
 
 def segmentation_panels(example: Path) -> None:

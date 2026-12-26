@@ -35,7 +35,7 @@ The {doc}`gallery <../examples/visual-gallery>` shows other completed app runs.
 
 ## Choose another app
 
-21 apps are published, in six Hugging Face repositories:
+90 apps are published, in ten Hugging Face repositories:
 
 | Repository | Apps | What they do |
 | --- | --- | --- |
@@ -45,6 +45,10 @@ The {doc}`gallery <../examples/visual-gallery>` shows other completed app runs.
 | `HCedric/IMPACTSeg` | `fine-3d`, `fine-2.5d`, `coarse-3d`, `coarse-2.5d` | 126 structures, or 11 body regions, of a CT, an MR or a CBCT |
 | `VBoussot/ImpactSynth` | `MR`, `CBCT`, `MR_CBCT`, `Finetune` | Synthetic CT from an MR or a CBCT |
 | `VBoussot/ImpactReg` | `Elastix`, `ConvexAdam`, `FireANTs` | Registration of a pair, see {doc}`registration` |
+| `HCedric/IMPACT-Seg-Lesion` | `IMPACT-Seg-Lesion` | One lesion of a CT, an MR or a PET, from clicks or a box |
+| `fideus-labs/fidopt-segmentation` | 35 apps: `SynthSeg`, `MedSAM2`, `nnInteractive`, ... | Published segmentation methods, ported to run in KonfAI |
+| `fideus-labs/fidopt-registration` | 21 apps: `NiftyReg`, `UniGradICON`, `RoMa`, ... | Published registration methods, ported to run in KonfAI |
+| `fideus-labs/fidopt-synthesis` | 12 apps: `SynthSR`, `nnsyn_MR_AB`, ... | Published synthesis and denoising methods, ported to run in KonfAI |
 
 `konfai-apps list VBoussot/ImpactSynth` names the apps of a repository, and `konfai-apps show` says what one needs.
 

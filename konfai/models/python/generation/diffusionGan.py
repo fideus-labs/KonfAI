@@ -15,9 +15,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import itertools
 from functools import partial
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import torch
@@ -26,10 +25,12 @@ from konfai.data.patching import ModelPatch
 from konfai.models.python.generation import gan
 from konfai.models.python.segmentation import NestedUNet, UNet
 from konfai.network import blocks, network
+from konfai.utils.config import config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError
 
 
+@config()
 class Discriminator(network.Network):
     # The blocks this family shares with the plain GAN are that module's, under the nested classpaths
     # published configs spell; the ones that differ (the head's pooling, the time embedding) stay here.
@@ -87,6 +88,7 @@ class Discriminator(network.Network):
         )
 
 
+@config()
 class DiscriminatorADA(network.Network):
     class TimeEmbedding(torch.nn.Module):
         """A frozen sinusoidal embedding of the diffusion step, looked up from the ADA probability."""
@@ -106,7 +108,8 @@ class DiscriminatorADA(network.Network):
             self.noise_step = noise_step
 
         def forward(self, tensor: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
-            return self.time_embed((p * self.noise_step).long().repeat(tensor.shape[0]))
+            # Detached too: a GAN sets every flag of its discriminator, this one with them.
+            return self.time_embed((p * self.noise_step).long().repeat(tensor.shape[0])).detach()
 
     class DDPMTE(torch.nn.Module):
         def __init__(self, in_channels: int, out_channels: int) -> None:
@@ -189,39 +192,28 @@ class DiscriminatorADA(network.Network):
         def __init__(self, dim: int):
             super().__init__()
 
-            self.data_augmentations: dict[augmentation.DataAugmentation, float] = {}
-            pixel_blitting = {
+            self.data_augmentations: dict[augmentation.DataAugmentation, float] = {
+                # Pixel blitting
                 augmentation.Flip([1 / 3] * 3 if dim == 3 else [1 / 2] * 2): 0,
                 augmentation.Rotate(a_min=0, a_max=360, is_quarter=True): 0,
                 augmentation.Translate(-5, 5, is_int=True): 0,
-            }
-
-            self.data_augmentations.update(
-                {cast(augmentation.DataAugmentation, k): v for k, v in pixel_blitting.items()}
-            )
-            geometric = {
+                # Geometric
                 augmentation.Scale(0.2): 0,
                 augmentation.Rotate(a_min=0, a_max=360): 0,
                 augmentation.Scale(0.2): 0,
                 augmentation.Rotate(a_min=0, a_max=360): 0,
                 augmentation.Translate(-5, 5): 0,
                 augmentation.Elastix(16, 16): 0.5,
-            }
-            self.data_augmentations.update({cast(augmentation.DataAugmentation, k): v for k, v in geometric.items()})
-            color = {
+                # Color
                 augmentation.Brightness(0.2): 0.0,
                 augmentation.Contrast(0.5): 0.0,
                 augmentation.Saturation(1): 0.0,
                 augmentation.HUE(1): 0.0,
                 augmentation.LumaFlip(): 0.0,
-            }
-            self.data_augmentations.update({cast(augmentation.DataAugmentation, k): v for k, v in color.items()})
-
-            corruptions = {
+                # Corruptions
                 augmentation.Noise(1): 1,
                 augmentation.CutOUT(0.5, 1): 0.3,
             }
-            self.data_augmentations.update({cast(augmentation.DataAugmentation, k): v for k, v in corruptions.items()})
 
         def _set_p(self, prob: float):
             for aug, p in self.data_augmentations.items():
@@ -299,6 +291,7 @@ class DiscriminatorADA(network.Network):
         )
 
 
+@config()
 class GeneratorV1(network.Network):
     GeneratorStem = gan.Generator.GeneratorStem
 
@@ -308,14 +301,9 @@ class GeneratorV1(network.Network):
 
     GeneratorUpSample = gan.Generator.GeneratorUpSample
 
-    class GeneratorEncoder(network.ModuleArgsDict):
-        def __init__(self, channels: list[int], dim: int) -> None:
-            super().__init__()
-            for i, (in_channels, out_channels) in enumerate(itertools.pairwise(channels)):
-                self.add_module(
-                    f"DownSample_{i}",
-                    GeneratorV1.GeneratorDownSample(in_channels=in_channels, out_channels=out_channels, dim=dim),
-                )
+    GeneratorEncoder = gan.Generator.GeneratorEncoder
+
+    GeneratorDecoder = gan.Generator.GeneratorDecoder
 
     class GeneratorResnetBlock(network.ModuleArgsDict):
         def __init__(self, channels: int, dim: int):
@@ -341,17 +329,6 @@ class GeneratorV1(network.Network):
                 self.add_module(
                     f"ResnetBlock_{i}",
                     GeneratorV1.GeneratorResnetBlock(channels=channels, dim=dim),
-                )
-
-    class GeneratorDecoder(network.ModuleArgsDict):
-        def __init__(self, channels: list[int], dim: int) -> None:
-            super().__init__()
-            for i, (in_channels, out_channels) in enumerate(
-                zip(reversed(channels), reversed(channels[:-1]), strict=False)
-            ):
-                self.add_module(
-                    f"UpSample_{i}",
-                    GeneratorV1.GeneratorUpSample(in_channels=in_channels, out_channels=out_channels, dim=dim),
                 )
 
     class GeneratorAutoEncoder(network.ModuleArgsDict):
@@ -396,7 +373,10 @@ class GeneratorV1(network.Network):
         self.add_module("GeneratorModel", GeneratorV1.GeneratorBlock(32, dim))
 
 
+@config()
 class GeneratorV2(network.Network):
+    out_branch: tuple[int | str, ...] = (0,)
+
     class NestedUNetHead(network.ModuleArgsDict):
         def __init__(self, in_channels: list[int], dim: int) -> None:
             super().__init__()
@@ -475,7 +455,7 @@ class GeneratorV2(network.Network):
         )
         self.add_module(
             "GeneratorModel",
-            GeneratorV2.GeneratorBlock(
+            self.GeneratorBlock(
                 channels,
                 block_config,
                 nb_conv_per_stage,
@@ -485,11 +465,13 @@ class GeneratorV2(network.Network):
                 block_type,
                 dim,
             ),
+            out_branch=self.out_branch,
         )
 
 
-class GeneratorV3(network.Network):
-    NestedUNetHead = GeneratorV2.NestedUNetHead
+@config()
+class GeneratorV3(GeneratorV2):
+    out_branch: tuple[int | str, ...] = ("pB",)
 
     class GeneratorBlock(network.ModuleArgsDict):
         def __init__(
@@ -525,46 +507,6 @@ class GeneratorV3(network.Network):
                 "Head",
                 GeneratorV3.NestedUNetHead(channels[:2], dim=dim),
             )
-
-    def __init__(
-        self,
-        optimizer: network.OptimizerLoader = network.OptimizerLoader(),
-        schedulers: dict[str, network.LRSchedulersLoader] = {
-            "default|ReduceLROnPlateau": network.LRSchedulersLoader(0)
-        },
-        outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
-        patch: ModelPatch | None = None,
-        channels: list[int] = [1, 64, 128, 256, 512, 1024],
-        block_config: blocks.BlockConfig = blocks.BlockConfig(),
-        nb_conv_per_stage: int = 2,
-        downsample_mode: str = "MAXPOOL",
-        upsample_mode: str = "CONV_TRANSPOSE",
-        attention: bool = False,
-        block_type: Literal["Conv", "Res"] = "Conv",
-        dim: int = 3,
-    ) -> None:
-        super().__init__(
-            in_channels=channels[0],
-            optimizer=optimizer,
-            schedulers=schedulers,
-            outputs_criterions=outputs_criterions,
-            patch=patch,
-            dim=dim,
-        )
-        self.add_module(
-            "GeneratorModel",
-            GeneratorV3.GeneratorBlock(
-                channels,
-                block_config,
-                nb_conv_per_stage,
-                downsample_mode,
-                upsample_mode,
-                attention,
-                block_type,
-                dim,
-            ),
-            out_branch=["pB"],
-        )
 
 
 def _wire_adversarial(gan: network.Network, generator: network.Network, discriminator: network.Network) -> None:
@@ -626,6 +568,7 @@ class DiffusionGanV2(network.Network):
         )
 
 
+@config()
 class CycleGanDiscriminator(network.Network):
     def __init__(
         self,
@@ -661,6 +604,7 @@ class CycleGanDiscriminator(network.Network):
         )
 
 
+@config()
 class CycleGanGeneratorV1(network.Network):
     def __init__(
         self,
@@ -695,7 +639,10 @@ class CycleGanGeneratorV1(network.Network):
         )
 
 
+@config()
 class CycleGanGeneratorV2(network.Network):
+    GeneratorBlock: type[Any] = GeneratorV2.GeneratorBlock
+
     def __init__(
         self,
         optimizer: network.OptimizerLoader = network.OptimizerLoader(),
@@ -723,7 +670,7 @@ class CycleGanGeneratorV2(network.Network):
         )
         self.add_module(
             "Generator_A_to_B",
-            GeneratorV2.GeneratorBlock(
+            self.GeneratorBlock(
                 channels,
                 block_config,
                 nb_conv_per_stage,
@@ -738,7 +685,7 @@ class CycleGanGeneratorV2(network.Network):
         )
         self.add_module(
             "Generator_B_to_A",
-            GeneratorV2.GeneratorBlock(
+            self.GeneratorBlock(
                 channels,
                 block_config,
                 nb_conv_per_stage,
@@ -754,63 +701,9 @@ class CycleGanGeneratorV2(network.Network):
         )
 
 
-class CycleGanGeneratorV3(network.Network):
-    def __init__(
-        self,
-        optimizer: network.OptimizerLoader = network.OptimizerLoader(),
-        schedulers: dict[str, network.LRSchedulersLoader] = {
-            "default|ReduceLROnPlateau": network.LRSchedulersLoader(0)
-        },
-        outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
-        patch: ModelPatch | None = None,
-        channels: list[int] = [1, 64, 128, 256, 512, 1024],
-        block_config: blocks.BlockConfig = blocks.BlockConfig(),
-        nb_conv_per_stage: int = 2,
-        downsample_mode: str = "MAXPOOL",
-        upsample_mode: str = "CONV_TRANSPOSE",
-        attention: bool = False,
-        block_type: Literal["Conv", "Res"] = "Conv",
-        dim: int = 3,
-    ) -> None:
-        super().__init__(
-            in_channels=1,
-            optimizer=optimizer,
-            schedulers=schedulers,
-            outputs_criterions=outputs_criterions,
-            patch=patch,
-            dim=dim,
-        )
-        self.add_module(
-            "Generator_A_to_B",
-            GeneratorV3.GeneratorBlock(
-                channels,
-                block_config,
-                nb_conv_per_stage,
-                downsample_mode,
-                upsample_mode,
-                attention,
-                block_type,
-                dim,
-            ),
-            in_branch=[0],
-            out_branch=["pB"],
-        )
-        self.add_module(
-            "Generator_B_to_A",
-            GeneratorV3.GeneratorBlock(
-                channels,
-                block_config,
-                nb_conv_per_stage,
-                downsample_mode,
-                upsample_mode,
-                attention,
-                block_type,
-                dim,
-            ),
-            in_branch=[1],
-            out_branch=["pA"],
-            training=True,  # B to A closes the cycle in training; a prediction translates A to B
-        )
+@config()
+class CycleGanGeneratorV3(CycleGanGeneratorV2):
+    GeneratorBlock = GeneratorV3.GeneratorBlock
 
 
 class DiffusionCycleGan(network.Network):

@@ -56,6 +56,7 @@ from konfai.data.transform import (
 )
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import PatchError
+from oracle_support import chain_sizer
 
 
 @pytest.fixture
@@ -385,9 +386,9 @@ def _one_row_budget(manager: DatasetManager) -> float:
     """The smallest budget this chain sweeps under: what one row of its landing holds, priced by the
     production rule rather than restated here."""
     segment = (manager.sweep_segments(0) or [])[-1]
-    tile = manager._sweep_shape(segment.landing, segment.plans, 1)
+    tile = chain_sizer(manager, segment.landing, 1, segment.plans).sweep_shape(1)
     depth = sweep_module._sweep_pipeline_depth()
-    return float(manager.sweep_block_bytes(segment.landing, segment.channels, segment.plans, tile, depth))
+    return float(chain_sizer(manager, segment.landing, segment.channels, segment.plans).sweep_block_bytes(tile, depth))
 
 
 def test_the_predicted_read_factor_prices_the_route_not_the_answer(streaming_dataset_stub) -> None:

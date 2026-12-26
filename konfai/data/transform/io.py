@@ -31,7 +31,7 @@ class Save(Transform):
 
     ``scale_factors`` writes an OME-NGFF pyramid instead of a single level: ``[4]`` adds a level 1 at
     a quarter of the extent per axis, ``[4, 4]`` a level 2 at a sixteenth, ``auto`` halves each entry's grid down to
-    about 256 voxels along its longest axis. A pyramid is indexed by
+    about 256 pixels along its longest axis. A pyramid is indexed by
     position (``:omezarr@1`` is the second entry), 0 finest. ``downsample_method`` names how the
     coarse levels are derived, each from the one above it over aligned windows of the factor. Left
     unnamed, a label dtype (uint8, int64, bool) takes the majority of each window, the smallest value
@@ -40,8 +40,6 @@ class Save(Transform):
     """
 
     working_multiple = 0.0
-
-    alters_values = False
 
     def __init__(
         self,

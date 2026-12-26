@@ -15,6 +15,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
+import copy
 import json
 import sys
 from pathlib import Path
@@ -50,13 +52,9 @@ def test_get_app_repository_info_rejects_missing_required_metadata_keys(tmp_path
         encoding="utf-8",
     )
 
-    try:
+    with pytest.raises(AppMetadataError, match=r"Missing keys in app\.json") as refused:
         app_repository_module.get_app_repository_info(str(app_dir), False)
-    except AppMetadataError as exc:
-        assert "Missing keys in app.json" in str(exc)
-        assert "description" in str(exc)
-    else:
-        raise AssertionError("Expected invalid app metadata to raise AppMetadataError")
+    assert "description" in str(refused.value)
 
 
 def test_an_app_json_output_names_a_group_its_prediction_writes(tmp_path: Path) -> None:
@@ -308,6 +306,22 @@ def test_an_hf_catalogue_lists_every_app_of_the_hub_and_downloads_their_files_bu
     assert (snapshot / "MR" / "app.json").is_file() and not (snapshot / "MR" / "model.safetensors").exists()
 
 
+def test_a_file_of_an_app_is_found_when_the_cache_holds_its_manifest_only(hub) -> None:
+    _demo_hub(hub, _HUB_FILES, ["CBCT/app.json"])
+    app = app_repository_module.LocalAppRepositoryFromHF("org/demo", "CBCT", False)
+
+    assert (found := app.app_file("Prediction.yml")) is not None and found.is_file()
+    assert app.app_file("Evaluation.yml") is None
+
+
+def test_an_hf_catalog_fetches_the_readme_and_no_file_named_after_it(hub) -> None:
+    snapshot = _demo_hub(hub, [*_HUB_FILES, "README.md", "README.md.backup"], [])
+
+    app_repository_module.get_available_apps_on_hf_repo("org/demo")
+
+    assert (snapshot / "README.md").is_file() and not (snapshot / "README.md.backup").exists()
+
+
 def test_a_repository_that_moved_is_read_again_and_keeps_the_checkpoints_it_did_not_change(hub) -> None:
     """Only the manifests changed: the list follows them, and an app that ran offline keeps its checkpoint."""
     files = ["CT/app.json", "CT/model.safetensors", "CT/small.pt", "MR/app.json", "MR/model.safetensors"]
@@ -319,13 +333,45 @@ def test_a_repository_that_moved_is_read_again_and_keeps_the_checkpoints_it_did_
         (old / app / "model.safetensors").symlink_to(blob)
         (hub.root / "org/demo" / app / "app.json").write_text('{"legacy": true}', encoding="utf-8")
     (old.parents[1] / "blobs" / "CT-small.pt").write_text("x", encoding="utf-8")  # held by git, not by LFS
-    hub.COMMIT = "4567cdef"
+    hub.COMMIT = "4567cdef" * 5
     hub.sha256 = {"CT/model.safetensors": "sha-CT", "MR/model.safetensors": "another"}
 
     assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == []
-    new = old.parent / "4567cdef"
+    new = old.parent / ("4567cdef" * 5)
     assert (new / "CT" / "model.safetensors").exists() and (new / "CT" / "small.pt").exists()
     assert not (new / "MR" / "model.safetensors").exists()
+
+
+def test_a_current_cache_links_a_checkpoint_it_holds_and_does_not_show(hub) -> None:
+    """The cache holds the checkpoint's content but not its link (a link that failed): the listing links it."""
+    snapshot = _demo_hub(hub, _HUB_FILES, ["CBCT/app.json", "CBCT/Prediction.yml", "MR/app.json"])
+    hub.sha256 = {"MR/model.safetensors": "sha-MR"}
+    (snapshot.parents[1] / "blobs").mkdir()
+    (snapshot.parents[1] / "blobs" / "sha-MR").write_text("x", encoding="utf-8")
+
+    app_repository_module.get_available_apps_on_hf_repo("org/demo")
+
+    assert (snapshot / "MR" / "model.safetensors").is_file()
+
+
+def test_a_refresh_cut_short_leaves_the_cache_on_the_commit_it_had(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    """The ref moves to the listed commit once its files are all there: until then, an offline read keeps the old."""
+    old = _demo_hub(hub, _HUB_FILES, ["CBCT/app.json", "CBCT/Prediction.yml", "MR/app.json"])
+    hub.COMMIT = "4567cdef" * 5
+    fetch = hub.fetch
+
+    def cut(repo_id: str, filename: str, revision: str | None = None) -> str:
+        if filename == "MR/app.json":  # the last file fetched
+            raise OSError("connection lost")
+        return fetch(repo_id, filename, revision)
+
+    monkeypatch.setattr(hub, "fetch", cut)
+    assert app_repository_module.get_available_apps_on_hf_repo("org/demo") == ["CBCT", "MR"]
+    assert (old.parents[1] / "refs" / "main").read_text(encoding="utf-8") == old.name
+
+    monkeypatch.setattr(hub, "fetch", fetch)
+    app_repository_module.get_available_apps_on_hf_repo("org/demo")
+    assert (old.parents[1] / "refs" / "main").read_text(encoding="utf-8") == hub.COMMIT
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -400,7 +446,7 @@ def test_a_whole_hf_app_includes_the_files_its_cache_lacks(
     snapshot = _demo_hub(hub, _HUB_FILES, ["MR/app.json"])
     fetched: list[str] = []
 
-    def download(repo_id: str, filename: str, force_update: bool) -> Path:
+    def download(repo_id: str, filename: str, force_update: bool, app_name=None, listed=None) -> Path:
         fetched.append(filename)
         path = snapshot / filename
         if not path.exists():
@@ -432,7 +478,7 @@ def test_an_hf_app_names_its_files_relative_to_its_folder(monkeypatch: pytest.Mo
     snapshot = _demo_hub(hub, ["coarse/app.json", *(f"coarse/{name}" for name in names)], ["coarse/app.json"])
     fetched: list[str] = []
 
-    def download(repo_id: str, filename: str, force_update: bool) -> Path:
+    def download(repo_id: str, filename: str, force_update: bool, app_name=None, listed=None) -> Path:
         fetched.append(filename)
         return snapshot / filename
 
@@ -446,24 +492,203 @@ def test_an_hf_app_names_its_files_relative_to_its_folder(monkeypatch: pytest.Mo
     assert fetched == ["coarse/coarse.safetensors", "coarse/coarse.safetensors", "coarse/coarse/w.safetensors"]
 
 
-def test_an_hf_app_leaves_its_web_folder_to_konfai_edge(monkeypatch: pytest.MonkeyPatch, hub) -> None:
-    """web/ holds KonfAI Edge's programs, engine and weights: listing the repository's apps, resolving one and
-    reading its configs fetch none of it."""
-    snapshot = _demo_hub(hub, [*_HUB_FILES, "MR/web/prediction.json", "MR/web/MR_model.bpk"], ["MR/app.json"])
+def test_a_nested_hf_app_syncs_its_own_folder(hub) -> None:
+    snapshot = _demo_hub(hub, ["a/b/app.json", "a/b/z.yml", "a/other.yml"], [])
+
+    app_repository_module.LocalAppRepositoryFromHF("org/demo", "a/b", True)._download("app.json")
+
+    assert (snapshot / "a" / "b" / "z.yml").is_file() and not (snapshot / "a" / "other.yml").exists()
+
+
+def test_an_hf_app_leaves_what_only_konfai_edge_reads(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    """web/ holds KonfAI Edge's programs, engine and weights, and an export its graphs, as heavy as the weights: listing
+    the repository's apps, resolving one and reading its configs fetch none of it. A graph the export's manifest does
+    not name is the app's own, and so is every graph beside a manifest that is no export's."""
+    edge = ["web/prediction.json", "web/MR_model.bpk", "model.onnx", "model_1.onnx", "model_1.onnx.data"]
+    edge = [f"MR/{name}" for name in [*edge, "model.Net.step.onnx"]]
+    own = ["MR/manifest.json", "MR/models/prior.onnx", "MR/model_prior.onnx", "CBCT/manifest.json", "CBCT/model.onnx"]
+    snapshot = _demo_hub(hub, ["MR/app.json", "CBCT/app.json", *edge, *own], ["MR/app.json"])
+    manifest = {"model": "model.onnx", "members": {"b.pt": "model_1"}, "forward": {"graphs": {"Net": "model.Net.step"}}}
+    (hub.root / "org/demo/MR/manifest.json").write_text(json.dumps({"konfai_edge_manifest": 1, **manifest}))
+    (hub.root / "org/demo/CBCT/manifest.json").write_text(json.dumps({"model": "model.onnx"}))
+    download = app_repository_module.LocalAppRepositoryFromHF.download
     fetched: list[str] = []
+    monkeypatch.setattr(
+        app_repository_module.LocalAppRepositoryFromHF,
+        "download",
+        staticmethod(lambda *args: fetched.append(args[1]) or download(*args)),
+    )
 
-    def download(repo_id: str, filename: str, force_update: bool) -> Path:
-        fetched.append(filename)
-        (snapshot / filename).parent.mkdir(parents=True, exist_ok=True)
-        (snapshot / filename).write_text(_DEMO_APP_JSON, encoding="utf-8")
-        return snapshot / filename
+    for app in ("MR", "CBCT"):  # each resolved from the Hub first, then listed with the others
+        app_repository_module.LocalAppRepositoryFromHF("org/demo", app, True).download_config_file()
+        app_repository_module.get_available_apps_on_hf_repo("org/demo", force_update=True)
 
-    app_repository_module.get_available_apps_on_hf_repo("org/demo", force_update=True)
-    monkeypatch.setattr(app_repository_module.LocalAppRepositoryFromHF, "download", staticmethod(download))
-    app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", True).download_config_file()
+    assert not set(fetched) & set(edge) and set(own) <= set(fetched)
+    assert not [name for name in edge if (snapshot / name).exists()]
+    assert all((snapshot / name).is_file() for name in own)
 
-    assert fetched and not [name for name in fetched if "/web/" in name]
-    assert not (snapshot / "MR" / "web").exists()
+
+def test_a_local_app_leaves_out_the_graphs_its_app_json_declares_alone(tmp_path: Path) -> None:
+    """A folder is the app's author's: the graph beside its export's manifest may be read by its code."""
+    app_root = _write_app_with_two_checkpoints(tmp_path, declare=True)
+    (app_root / "manifest.json").write_text(json.dumps({"konfai_edge_manifest": 1, "model": "model.onnx"}))
+    (app_root / "model.onnx").write_bytes(b"onnx")
+    repo = app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name)
+
+    assert {"manifest.json", "model.onnx"} <= {path.name for path in repo.download_config_file()}
+
+
+@pytest.mark.parametrize("force_update", [False, True])
+def test_an_hf_app_is_listed_once_a_resolution_and_never_offline(
+    monkeypatch: pytest.MonkeyPatch, hub, force_update: bool
+) -> None:
+    """The reads of a run share one listing of the Hub, ``force_update`` too (each file it refreshed took its own);
+    offline, the cache is all there is and the Hub is not asked."""
+    _demo_hub(hub, ["MR/app.json", "MR/params.txt", "MR/model.safetensors", "MR/pre.py"], ["MR/app.json"])
+    listed = []
+    get_filenames = app_repository_module.LocalAppRepositoryFromHF.get_filenames
+    monkeypatch.setattr(
+        app_repository_module.LocalAppRepositoryFromHF,
+        "get_filenames",
+        staticmethod(lambda *a: listed.append(a[2]) or get_filenames(*a)),
+    )
+    repo = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", force_update)
+
+    for _ in range(2):
+        repo.download_config_file()
+        repo.download_files(["params.txt", "model.safetensors", "pre.py"], force_update)
+    assert listed.count(True) == 1
+
+    listed.clear()
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_OFFLINE", True)
+    offline = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", False)
+    offline.download_config_file()
+    offline.download_files(["params.txt", "model.safetensors", "pre.py"], False)
+    assert True not in listed
+
+
+@pytest.mark.parametrize("force_update", [False, True])
+def test_an_hf_app_kept_open_moves_to_another_commit_as_a_whole_a_minute_on(
+    monkeypatch: pytest.MonkeyPatch, hub, force_update: bool
+) -> None:
+    """For a minute its reads are of one commit, whatever moves. Then an app under ``force_update`` follows the Hub,
+    and another one the cache, once a reader has refreshed it: it downloads no update unasked."""
+    files = ["MR/app.json", "MR/README.md"]
+    _demo_hub(hub, files, files)
+    now = [0.0]
+    monkeypatch.setattr(app_repository_module, "time", SimpleNamespace(time=lambda: now[0]))
+    repo = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", force_update)
+    first, hub.COMMIT = hub.COMMIT, "4567cdef" * 5
+    (hub.root / "org/demo/MR/README.md").write_text("moved", encoding="utf-8")
+    manifest = {**json.loads(_DEMO_APP_JSON), "display_name": "Moved"}
+    (hub.root / "org/demo/MR/app.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def read(seconds: int) -> tuple:
+        now[0] += seconds
+        repo.download_config_file()
+        return repo.get_revision(), repo._download("README.md").read_text(encoding="utf-8"), repo.get_display_name()
+
+    before, after = (first, "x", json.loads(_DEMO_APP_JSON)["display_name"]), (hub.COMMIT, "moved", "Moved")
+    assert read(0) == before
+    if not force_update:
+        assert read(61) == before
+        app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", True)
+        assert read(0) == before
+    assert read(61) == after
+    assert repo.get_name() == "org/demo:MR"
+
+
+def test_every_stage_of_a_pipeline_reads_one_commit(monkeypatch: pytest.MonkeyPatch, hub, tmp_path: Path) -> None:
+    import konfai_apps.app as app_module
+    from konfai_apps.interactive import journal_run
+
+    _demo_hub(hub, ["MR/app.json"], [])
+    now = [0.0]
+    monkeypatch.setattr(app_repository_module, "time", SimpleNamespace(time=lambda: now[0]))
+    read: list[str | None] = []
+
+    class App(app_module.KonfAIApp):
+        def __init__(self) -> None:
+            self.app_repository = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", True)
+
+        def infer(self, **kwargs) -> None:
+            self.evaluate()
+            hub.COMMIT, now[0] = "4567cdef" * 5, 61.0  # the inference lasts, the repository moves
+            journal_run(kwargs["output"], {}, kwargs["inputs"], [])  # what a run leaves, and the pipeline reads
+
+        def evaluate(self, *args) -> None:
+            with self.app_repository.held():
+                read.append(self.app_repository.get_revision())
+
+    (tmp_path / "ct.mha").touch()
+    App().pipeline([[tmp_path / "ct.mha"]], [[tmp_path / "ct.mha"]], tmp_path / "out", uncertainty=False, gpu=[])
+    assert len(read) == 2 and len(set(read)) == 1
+
+
+def test_an_hf_app_whose_next_commit_does_not_load_stays_at_its_own(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    _demo_hub(hub, ["MR/app.json"], [])
+    now = [0.0]
+    monkeypatch.setattr(app_repository_module, "time", SimpleNamespace(time=lambda: now[0]))
+    repo = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", True)
+    first, hub.COMMIT, now[0] = hub.COMMIT, "4567cdef" * 5, 61.0
+    (hub.root / "org/demo/MR/app.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(AppMetadataError, match="does not load"):
+        repo.download_config_file()
+
+    assert repo.get_revision() == first
+
+
+def test_an_hf_app_longer_than_a_minute_to_download_opens(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    _demo_hub(hub, ["MR/app.json"], [])
+    now = [0.0]
+    monkeypatch.setattr(app_repository_module, "time", SimpleNamespace(time=lambda: now[0]))
+    fetch = hub.fetch
+
+    def slow(*args) -> str:
+        now[0] += 61
+        return fetch(*args)
+
+    monkeypatch.setattr(hub, "fetch", slow)
+
+    assert app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", False).get_revision() == hub.COMMIT
+
+
+def test_an_hf_app_named_at_a_commit_stays_at_it(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    _demo_hub(hub, ["MR/app.json"], [])
+    now = [0.0]
+    monkeypatch.setattr(app_repository_module, "time", SimpleNamespace(time=lambda: now[0]))
+    first = hub.COMMIT
+    repo = app_repository_module.LocalAppRepositoryFromHF(f"org/demo@{first}", "MR", True)
+    hub.COMMIT, now[0] = "4567cdef" * 5, 61.0
+
+    repo.download_config_file()
+
+    assert repo.get_revision() == first
+
+
+def test_a_run_reads_its_app_at_one_commit_however_long_it_takes(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    from konfai_apps import app as app_module
+
+    _demo_hub(hub, ["MR/app.json"], [])
+    now = [0.0]
+    monkeypatch.setattr(app_repository_module, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.setattr(app_module, "MinimalLog", contextlib.nullcontext)
+    first = hub.COMMIT
+
+    class App:
+        app_repository = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", True)
+
+        @app_module.run_distributed_app
+        def infer(self, tmp_dir: Path | None = None) -> None:
+            hub.COMMIT, now[0] = "4567cdef" * 5, 61.0
+            self.app_repository.download_config_file()
+            assert self.app_repository.get_revision() == first
+
+    App().infer()
+
+    App.app_repository.download_config_file()
+    assert App.app_repository.get_revision() == hub.COMMIT
 
 
 def test_an_hf_app_whose_cache_holds_only_its_manifest_still_gives_its_configs(hub) -> None:
@@ -474,6 +699,47 @@ def test_an_hf_app_whose_cache_holds_only_its_manifest_still_gives_its_configs(h
     configs = app_repository_module.LocalAppRepositoryFromHF("org/demo", "CBCT", False).download_config_file()
 
     assert sorted(path.name for path in configs) == ["Prediction.yml", "app.json"]
+
+
+@pytest.mark.parametrize("entry", ["listing", "download"])
+def test_a_sync_cut_short_leaves_no_manifest_over_partial_files(
+    monkeypatch: pytest.MonkeyPatch, hub, entry: str
+) -> None:
+    """A cache-first read takes a cached app.json for the whole app: it lands after the files beside it."""
+    snapshot = _demo_hub(hub, ["MR/app.json", "MR/z.yml"], [])
+    fetch = hub.fetch
+
+    def cut(repo_id: str, filename: str, revision: str | None = None) -> str:
+        if filename == "MR/z.yml":
+            raise OSError("connection lost")
+        return fetch(repo_id, filename, revision)
+
+    monkeypatch.setattr(hub, "fetch", cut)
+    with pytest.raises(AppRepositoryError):
+        if entry == "listing":
+            app_repository_module.get_available_apps_on_hf_repo("org/demo")
+        else:
+            app_repository_module.LocalAppRepositoryFromHF.download("org/demo", "MR/app.json", True)
+
+    assert not (snapshot / "MR" / "app.json").exists()
+
+
+def test_a_snapshot_the_hub_did_not_complete_moves_no_ref(monkeypatch: pytest.MonkeyPatch, hub) -> None:
+    """Out of reach once it has listed, the Hub leaves huggingface_hub to answer with what the cache holds of the
+    commit: the cache stays on the one it had."""
+    old = _demo_hub(hub, ["MR/app.json", "MR/z.yml"], ["MR/app.json", "MR/z.yml"])
+    hub.COMMIT = "4567cdef" * 5
+    fetch = hub.fetch
+    monkeypatch.setattr(
+        hub, "fetch", lambda repo, name, commit: name.endswith("app.json") and fetch(repo, name, commit)
+    )
+    monkeypatch.setattr(app_repository_module.LocalAppRepositoryFromHF, "get_filenames", lambda *args: ["z.yml"])
+
+    with pytest.raises(AppRepositoryError, match="did not give"):
+        app_repository_module.LocalAppRepositoryFromHF.download("org/demo", "MR/app.json", True)
+
+    assert (old.parents[1] / "refs" / "main").read_text(encoding="utf-8") == old.name
+    assert not (hub.snapshot("org/demo") / "MR" / "app.json").exists()
 
 
 def test_local_hf_download_syncs_non_model_files_for_current_revision(
@@ -513,10 +779,17 @@ def test_local_hf_download_syncs_non_model_files_for_current_revision(
     )
 
     def fake_snapshot_download(**kwargs):
-        calls["snapshot"] = kwargs
+        calls.setdefault("snapshot", []).append(kwargs)
+        for name in kwargs["allow_patterns"]:
+            (snapshot_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (snapshot_dir / name).touch()
         return str(snapshot_dir)
 
     monkeypatch.setattr(app_repository_module, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(
+        app_repository_module, "_commit_of", lambda repo_id, revision: {"refs/pr/1": "4567cdef"}[revision]
+    )
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path / "cache"))
 
     result = app_repository_module.LocalAppRepositoryFromHF.download(
         "org/demo@refs/pr/1",
@@ -526,16 +799,16 @@ def test_local_hf_download_syncs_non_model_files_for_current_revision(
 
     assert result == snapshot_dir / "demo_app" / "Inference.yml"
     assert "removed" not in calls
-    assert calls["snapshot"] == {
-        "repo_id": "org/demo",
-        "repo_type": "model",
-        "revision": "refs/pr/1",
-        "allow_patterns": [
-            "demo_app/Inference.yml",
-            "demo_app/app.json",
-            "demo_app/assets/preprocess.py",
-        ],
-    }
+    assert calls["snapshot"] == [
+        {
+            "repo_id": "org/demo",
+            "repo_type": "model",
+            "revision": "4567cdef",
+            "allow_patterns": patterns,
+        }
+        for patterns in (["demo_app/Inference.yml", "demo_app/assets/preprocess.py"], ["demo_app/app.json"])
+    ]
+    assert (tmp_path / "cache/models--org--demo/refs/refs/pr/1").read_text() == "4567cdef"
 
 
 def test_local_hf_initial_model_availability_comes_from_cache(
@@ -570,7 +843,7 @@ def test_local_hf_initial_model_availability_comes_from_cache(
         staticmethod(lambda repo_id, app_name: ["Inference.yml", "app.json"]),
     )
 
-    def fake_download(repo_id: str, filename: str, force_update: bool) -> Path:
+    def fake_download(repo_id: str, filename: str, force_update: bool, app_name=None, listed=None) -> Path:
         if filename.endswith("app.json"):
             return app_json
         if filename.endswith("Inference.yml"):
@@ -631,7 +904,7 @@ def test_local_hf_nested_cached_model_is_reported_available(
     monkeypatch.setattr(
         app_repository_module.LocalAppRepositoryFromHF,
         "download",
-        staticmethod(lambda repo_id, filename, force_update: app_json),
+        staticmethod(lambda repo_id, filename, force_update, app_name=None, listed=None: app_json),
     )
 
     repo = app_repository_module.LocalAppRepositoryFromHF("org/demo", "demo_app", True)
@@ -679,7 +952,7 @@ def test_local_hf_download_inference_refreshes_selected_remote_model(
         staticmethod(lambda repo_id, app_name: ["Inference.yml", "app.json"]),
     )
 
-    def fake_download(repo_id: str, filename: str, force_update: bool) -> Path:
+    def fake_download(repo_id: str, filename: str, force_update: bool, app_name=None, listed=None) -> Path:
         if filename.endswith("app.json"):
             return app_json
         if filename.endswith("Inference.yml"):
@@ -701,7 +974,7 @@ def test_local_hf_download_inference_refreshes_selected_remote_model(
     # download_inference must stage every non-model bundle file (so assets like elastix parameter maps
     # are available in the run workspace, as the apps docs promise).
     assert codes_path == [("Inference.yml", inference_yml), ("app.json", app_json)]
-    assert get_filenames_calls == [False, False, True]
+    assert get_filenames_calls == [True]  # the cache read first, the Hub listed once for the missing model
 
 
 @pytest.mark.parametrize(
@@ -829,7 +1102,8 @@ def test_install_uncertainty_stages_non_python_assets(tmp_path: Path, monkeypatc
         ),
         encoding="utf-8",
     )
-    (app_root / "Uncertainty.yml").write_text("Predictor: {}\n", encoding="utf-8")
+    (app_root / "configs").mkdir()  # nothing else lies there: the install makes the folder
+    (app_root / "configs" / "Uncertainty.yml").write_text("Predictor: {}\n", encoding="utf-8")
     (app_root / "lookup.json").write_text("{}\n", encoding="utf-8")
     (app_root / "model.safetensors").write_text("weights", encoding="utf-8")
 
@@ -838,9 +1112,9 @@ def test_install_uncertainty_stages_non_python_assets(tmp_path: Path, monkeypatc
     workspace.mkdir()
     monkeypatch.chdir(workspace)
 
-    repo.install_uncertainty("Uncertainty.yml")
+    repo.install_uncertainty("configs/Uncertainty.yml")
 
-    assert (workspace / "Uncertainty.yml").exists()
+    assert (workspace / "configs" / "Uncertainty.yml").exists()
     assert (workspace / "lookup.json").exists()
     assert not (workspace / "model.safetensors").exists()
 
@@ -889,6 +1163,48 @@ def _install_fine_tune(
     )
 
 
+def test_install_fine_tune_sets_the_epochs_of_an_included_trainer(tmp_path: Path) -> None:
+    app_root = tmp_path / "repo" / "demo_app"
+    _write_two_checkpoint_app(app_root)
+    (app_root / "trainer.yml").write_text(
+        (app_root / "Config.yml").read_text().replace("Trainer:\n  ", "").replace("\n  ", "\n")
+    )
+    (app_root / "Config.yml").write_text("Trainer: !include trainer.yml\n", encoding="utf-8")
+
+    _install_fine_tune(app_root, tmp_path / "workspace", [])
+
+    from konfai.utils.config import _load_tree
+
+    trainer = _load_tree(tmp_path / "workspace" / "Config.yml")["Trainer"]
+    assert (trainer["epochs"], trainer["it_validation"], trainer["train_name"]) == (3, 5, "FT_0")
+
+
+def test_install_fine_tune_keeps_the_app_s_own_config_and_the_caller_s(tmp_path: Path) -> None:
+    app_root = tmp_path / "repo" / "demo_app"
+    _write_two_checkpoint_app(app_root)
+    config, mine = (app_root / "Config.yml").read_text(encoding="utf-8"), tmp_path / "mine.yml"
+    mine.write_text(config, encoding="utf-8")
+
+    with pytest.raises(AppRepositoryError, match="leaves the run's workspace"):
+        app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name).install_fine_tune(
+            str(mine), tmp_path / "workspace", "FT", 3, 5, []
+        )
+    with pytest.raises(AppRepositoryError, match="the app's own config"):
+        app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name).install_fine_tune(
+            "Config.yml", app_root, "FT", 3, 5, []
+        )
+
+    assert (app_root / "Config.yml").read_text(encoding="utf-8") == config == mine.read_text(encoding="utf-8")
+
+
+def test_a_config_is_not_copied_onto_itself(tmp_path: Path) -> None:
+    config = tmp_path / "Prediction.yml"
+    config.write_text("Predictor: {}\n", encoding="utf-8")
+    with pytest.raises(AppRepositoryError, match="the app's own config"):
+        app_repository_module._copy_config(config, config)
+    assert config.read_text(encoding="utf-8") == "Predictor: {}\n"
+
+
 def test_install_fine_tune_never_falls_back_past_the_first_declared_weights(tmp_path: Path) -> None:
     app_root = tmp_path / "repo" / "demo_app"
     _write_two_checkpoint_app(app_root)
@@ -910,8 +1226,6 @@ def test_install_fine_tune_prefers_safetensors_and_reads_a_pt(tmp_path: Path) ->
 
 
 def test_install_fine_tune_defaults_to_first_checkpoint(tmp_path: Path) -> None:
-    from ruamel.yaml import YAML
-
     app_root = tmp_path / "repo" / "demo_app"
     _write_two_checkpoint_app(app_root)
     workspace = tmp_path / "workspace"
@@ -952,8 +1266,6 @@ def test_install_fine_tune_keeps_what_the_app_needs_reachable(tmp_path: Path) ->
 
 def test_install_fine_tune_applies_model_and_dotted_overrides(tmp_path: Path) -> None:
     """A bare ``--set`` resolves into ``Trainer.Model.<Class>``; a dotted one hits the config root."""
-    from ruamel.yaml import YAML
-
     app_root = tmp_path / "repo" / "demo_app"
     _write_two_checkpoint_app(app_root)
     # A training config with a model block, so a bare-name override has a Trainer.Model.<Class> to land in.
@@ -986,8 +1298,6 @@ def test_install_fine_tune_applies_model_and_dotted_overrides(tmp_path: Path) ->
 def test_install_fine_tune_writes_the_batch_size_beside_epochs(tmp_path: Path) -> None:
     """The batch size is a training knob like epochs, not a model tunable: it is first-class, and it
     lands under Trainer.Dataset where the trainer reads it."""
-    from ruamel.yaml import YAML
-
     app_root = tmp_path / "repo" / "demo_app"
     _write_two_checkpoint_app(app_root)
     (app_root / "Config.yml").write_text(
@@ -1117,6 +1427,25 @@ def test_a_clipped_tta_request_is_said(tmp_path: Path, capsys: pytest.CaptureFix
     assert YAML().load(config)["Predictor"]["Dataset"]["augmentations"] == {}
 
 
+def test_a_config_is_edited_in_utf_8_whatever_the_locale(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    _write_app_with_requirements(tmp_path / "repo" / "demo_app", "")
+    config = tmp_path / "Prediction.yml"
+    config.write_text("Predictor:\n  Dataset:  # coupe étudiée\n    batch_size: 1\n", encoding="utf-8")
+    edit = (
+        "import sys; from pathlib import Path; from konfai_apps.app_repository import LocalAppRepositoryFromDirectory;"
+        "LocalAppRepositoryFromDirectory(Path(sys.argv[1]), 'demo_app')"
+        "._set_patch_size_and_batch_size(sys.argv[2], batch_size=4)"
+    )
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    subprocess.run([sys.executable, "-c", edit, str(tmp_path / "repo"), str(config)], env=env, check=True)
+    assert config.read_text(encoding="utf-8").replace("batch_size: 4", "batch_size: 1") == (
+        "Predictor:\n  Dataset:  # coupe étudiée\n    batch_size: 1\n"
+    )
+
+
 def _capture_pip(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """Replace the pip subprocess by one that records its command and succeeds."""
     captured: list[list[str]] = []
@@ -1213,7 +1542,7 @@ def test_install_requirements_skips_protected_and_non_pep508_lines(
                 "--extra-index-url https://example.com/simple",
                 "git+https://github.com/foo/bar.git#egg=bar",
                 "torch==1.0.0",
-                "konfai==0.0.1",
+                "konfai>=0.0",
                 "konfai-nonexistent-xyz==1.2.3",
             ]
         )
@@ -1230,7 +1559,7 @@ def test_install_requirements_skips_protected_and_non_pep508_lines(
     cmd = captured[0]
     assert cmd[6:] == ["konfai-nonexistent-xyz==1.2.3"]
     assert "torch==1.0.0" not in cmd
-    assert "konfai==0.0.1" not in cmd
+    assert "konfai>=0.0" not in cmd
 
 
 def test_install_requirements_protects_against_non_canonical_spellings(
@@ -1242,7 +1571,7 @@ def test_install_requirements_protects_against_non_canonical_spellings(
     app_root = tmp_path / "repo" / "demo_app"
     _write_app_with_requirements(
         app_root,
-        "\n".join(["konfai_apps==0.0.1", "Torch==1.0.0", "konfai-nonexistent-xyz==1.2.3"]) + "\n",
+        "\n".join(["konfai_apps>=0.0", "Torch==1.0.0", "konfai-nonexistent-xyz==1.2.3"]) + "\n",
     )
     repo = app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name)
 
@@ -1255,10 +1584,31 @@ def test_install_requirements_protects_against_non_canonical_spellings(
     assert captured[0][6:] == ["konfai-nonexistent-xyz==1.2.3"]
 
 
+def test_an_app_that_needs_another_konfai_is_refused_with_the_version_it_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app_root = tmp_path / "repo" / "demo_app"
+    installed = [SimpleNamespace(metadata={"Name": name}, version="1.9.2.dev5") for name in ("konfai", "konfai_apps")]
+    monkeypatch.setattr(app_repository_module.importlib.metadata, "distributions", lambda: installed)
+    monkeypatch.delenv("KONFAI_APPS_INSTALL_REQUIREMENTS", raising=False)
+    captured = _capture_pip(monkeypatch)
+
+    # A working tree's build meets the floor of the release it leads to, and a line that is met prints nothing.
+    _write_app_with_requirements(app_root, "konfai>=1.9.2\nKonfai_Apps>=1.9.2\n")
+    repo = app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name)
+    repo._install_requirements(repo._get_filenames())
+    assert captured == [] and "Skipping" not in capsys.readouterr().out
+
+    _write_app_with_requirements(app_root, "konfai-apps>=1.9.3\n")
+    with pytest.raises(AppRepositoryError, match=r"requires 'konfai-apps>=1\.9\.3', and konfai-apps 1\.9\.2\.dev5"):
+        repo._install_requirements(repo._get_filenames())
+    assert captured == []
+
+
 def test_install_requirements_refuses_a_dependency_that_would_replace_torch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # itk-impact pins torch==2.12.* for its C++ ABI: resolving it next to another torch made pip swap
+    # itk-impact pins torch==2.14.* for its C++ ABI: resolving it next to another torch made pip swap
     # the torch the process had already imported. A real pip run, offline, on a local wheel that pins
     # torch the same way: the constraint on the installed torch turns the swap into a refusal naming it.
     import importlib.metadata
@@ -1309,6 +1659,13 @@ def _local_repo_with_config(tmp_path: Path, config: str) -> tuple[object, Path]:
     return repo, prediction
 
 
+def test_the_patch_size_hint_reads_an_included_dataset(tmp_path: Path) -> None:
+    repo, prediction = _local_repo_with_config(tmp_path, "Predictor:\n  Dataset: !include dataset.yml\n")
+    (prediction.parent / "dataset.yml").write_text("Patch:\n  patch_size: [32, 48, 64]\n", encoding="utf-8")
+
+    assert repo.get_patch_size() == [32, 48, 64]
+
+
 def test_the_prediction_gets_the_cost_app_json_declares_for_its_patch_mode(tmp_path: Path) -> None:
     """Run in tiles, the prediction takes the tiling figures, else the app's own; an explicit value in the config
     stays, and tiling holds nothing else."""
@@ -1316,11 +1673,13 @@ def test_the_prediction_gets_the_cost_app_json_declares_for_its_patch_mode(tmp_p
     assert app_repository_module.pass_cost(manifest) == {"vram": 1150.0, "ram": 900.0}
     assert app_repository_module.pass_cost(manifest, tiled=True) == {"vram": 620.0, "ram": 900.0}
     assert app_repository_module.pass_cost({}, tiled=True) == {}
+    nulled = {**manifest, "tiling": {"vram_bytes_per_voxel": None}}
+    assert app_repository_module.pass_cost(nulled, tiled=True) == {"vram": 1150.0, "ram": 900.0}
     with pytest.raises(AppRepositoryError, match=r"'tiling' in app\.json holds"):
         app_repository_module.pass_cost({"tiling": {"vram": 620}})
 
     for mode, vram in (("resample", 1150), ("tile", 620), (None, 620)):  # a Patch without mode runs in tiles
-        repo, prediction = _local_repo_with_config(
+        _, prediction = _local_repo_with_config(
             tmp_path / str(mode),
             "Predictor:\n  Dataset:\n    Patch:\n"
             + ("" if mode is None else f"      mode: {mode}\n")
@@ -1328,6 +1687,7 @@ def test_the_prediction_gets_the_cost_app_json_declares_for_its_patch_mode(tmp_p
         )
         app_json = prediction.with_name("app.json")
         app_json.write_text(json.dumps({**json.loads(app_json.read_text()), **manifest}), encoding="utf-8")
+        repo = app_repository_module.LocalAppRepositoryFromDirectory(prediction.parent.parent, prediction.parent.name)
         repo._set_pass_cost(str(prediction))
         patch = YAML().load(prediction.read_text())["Predictor"]["Dataset"]["Patch"]
         assert patch["vram_bytes_per_voxel"] == vram and patch["ram_bytes_per_voxel"] == 10
@@ -1368,8 +1728,6 @@ _CONFIG = (
 
 
 def test_apply_config_overrides_patches_typed_values(tmp_path: Path) -> None:
-    from ruamel.yaml import YAML
-
     repo, prediction = _local_repo_with_config(tmp_path, _CONFIG)
     repo._apply_config_overrides(
         str(prediction),
@@ -1389,8 +1747,6 @@ def test_apply_config_overrides_patches_typed_values(tmp_path: Path) -> None:
 
 def test_apply_config_overrides_keeps_a_bitmask_string_with_leading_zeros(tmp_path: Path) -> None:
     # YAML reads '01' as 1: layers_mask=01 silently selected feature layer 0 instead of layer 1.
-    from ruamel.yaml import YAML
-
     repo, prediction = _local_repo_with_config(tmp_path, _CONFIG + "      layers_mask: '1'\n      name: x\n")
     repo._apply_config_overrides(str(prediction), ["layers_mask=0000001", "name=10", "iterations=0300"])
 
@@ -1440,8 +1796,8 @@ _MODEL_CONFIG = (
     "      num_channels: 1\n"  # int -> tunable (config exposes it; hardcode in Model.py to hide it)
     "      channels: [1, 32, 64]\n"  # list[int] -> tunable (idem: hardcode the architecture to hide it)
     "      layers_mask: [true, false]\n"  # list[bool] -> tunable (which model layers to use)
-    "      outputs_criterions: None\n"  # structural + KonfAI None string -> excluded
-    "      disabled_option: None\n"  # KonfAI None string -> excluded
+    "      outputs_criterions: None\n"  # structural -> excluded
+    "      disabled_option: None\n"  # KonfAI None string -> kept as written: only structural keys are excluded
     "      optimizer:\n"  # structural nested mapping -> excluded
     "        AdamW: {}\n"
 )
@@ -1490,6 +1846,14 @@ def test_get_parameters_values_are_the_clean_model_block(tmp_path: Path) -> None
         assert structural not in values
     # No typed Model.py present -> constraints degrade to empty (an optional UI hint, never fatal).
     assert result["constraints"] == {}
+
+
+def test_get_parameters_reads_a_model_an_included_block_holds(tmp_path: Path) -> None:
+    repo, prediction = _local_repo_with_config(tmp_path, "Predictor:\n  Model: !include model.yml\n")
+    model = _MODEL_CONFIG.replace("Predictor:\n  Model:\n", "").replace("\n  ", "\n")
+    (prediction.parent / "model.yml").write_text(model.removeprefix("  "), encoding="utf-8")
+
+    assert repo.get_parameters()["values"]["iterations"] == 150
 
 
 def test_get_parameters_constraints_read_from_model_types(tmp_path: Path) -> None:
@@ -1812,8 +2176,6 @@ def test_get_parameters_constraints_from_an_installed_package_classpath(tmp_path
 
 
 def test_save_default_parameters_persists_to_local_config(tmp_path: Path) -> None:
-    from ruamel.yaml import YAML
-
     repo, prediction = _local_repo_with_config(tmp_path, _MODEL_CONFIG)
     repo.save_default_parameters(["iterations=999"])  # bare model-parameter name
     data = YAML().load(prediction.read_text())
@@ -1855,6 +2217,20 @@ def test_export_app_materialises_local_copy_with_overrides(tmp_path: Path) -> No
     assert exported.get_parameters()["values"]["iterations"] == 777
 
 
+def test_the_tuned_values_reach_an_included_model_in_a_copy_and_are_refused_in_place(tmp_path: Path) -> None:
+    repo, config = _local_repo_with_config(tmp_path, "Predictor:\n  Model: !include model.yml\n")
+    block = config.with_name("model.yml")
+    block.write_text("classpath: torch.nn:Dropout\nDropout:\n  p: 0.5\n", encoding="utf-8")
+
+    repo.export_app(tmp_path / "copy", config_overrides=["p=0.25"])
+    with pytest.raises(AppRepositoryError, match="includes a block of another file"):
+        repo.save_default_parameters(["p=0.25"])
+
+    exported = YAML().load(tmp_path / "copy" / "Prediction.yml")
+    assert exported["Predictor"]["Model"]["Dropout"]["p"] == 0.25
+    assert "!include model.yml" in config.read_text(encoding="utf-8") and "p: 0.5" in block.read_text(encoding="utf-8")
+
+
 def test_export_app_keeps_to_the_checkpoints_asked(tmp_path: Path) -> None:
     # A nested export reads one fold: another, which the Hub may not serve, is not fetched.
     repo, prediction = _local_repo_with_config(tmp_path, _MODEL_CONFIG)
@@ -1890,6 +2266,9 @@ def _remote_info_payload(**overrides) -> dict:
         "inputs": {"Volume_0": {"display_name": "MR", "volume_type": "VOLUME", "required": True}},
         "outputs": {"sCT": {"display_name": "sCT", "volume_type": "VOLUME", "required": True}},
         "inputs_evaluations": {},
+        "inputs_uncertainties": {},
+        "task": None,
+        "finetunable": True,
     }
     payload.update(overrides)
     return payload
@@ -1920,7 +2299,7 @@ def _remote_repo_from_payload(monkeypatch: pytest.MonkeyPatch, payload: dict):
 
 def test_remote_repository_reads_the_uncertainty_tabs(monkeypatch: pytest.MonkeyPatch) -> None:
     """The uncertainty tabs come as the evaluation tabs do: by tab and config, the references each takes beside the
-    stack. A server that predates them sends none, which reads as no tab."""
+    stack."""
     tabs = {
         "Map": {"Uncertainty.yml": {}},
         "Landmarks": {
@@ -1935,7 +2314,24 @@ def test_remote_repository_reads_the_uncertainty_tabs(monkeypatch: pytest.Monkey
     fid = got[("Landmarks", "Uncertainty_with_fid.yml")]["FixedFid"]
     assert fid.volume_type == app_repository_module.VolumeType.FIDUCIALS and fid.required
 
-    assert _remote_repo_from_payload(monkeypatch, _remote_info_payload()).get_uncertainties_inputs() == {}
+
+@pytest.mark.parametrize("task", ["registration", None])
+def test_remote_repository_relays_the_task(monkeypatch: pytest.MonkeyPatch, task: str | None) -> None:
+    """The task as the server sends it; None from an app that declares none."""
+    assert _remote_repo_from_payload(monkeypatch, _remote_info_payload(task=task)).get_task() == task
+
+
+def test_a_server_older_than_the_client_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = _remote_info_payload()
+    del payload["task"], payload["finetunable"]
+    with pytest.raises(AppRepositoryError, match="sends no finetunable, task for app 'demo/app'"):
+        _remote_repo_from_payload(monkeypatch, payload)
+
+
+@pytest.mark.parametrize("sent", [{"patch_size": [96, 96, 96]}, {"patch_size": None}, {}])
+def test_remote_repository_relays_the_patch_size(monkeypatch: pytest.MonkeyPatch, sent: dict) -> None:
+    repo = _remote_repo_from_payload(monkeypatch, _remote_info_payload(**sent))
+    assert repo.get_patch_size() == sent.get("patch_size")
 
 
 def test_remote_repository_relays_the_server_reported_finetunable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1946,20 +2342,6 @@ def test_remote_repository_relays_the_server_reported_finetunable(monkeypatch: p
 
     repo = _remote_repo_from_payload(monkeypatch, _remote_info_payload(finetunable=True))
     assert repo.is_finetunable() is True
-
-
-def test_remote_repository_finetunable_falls_back_to_inference_for_older_servers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A server predating the 'finetunable' field omits it; fall back to the inference capability
-    # (fine-tune offered for any inference-capable app).
-    repo = _remote_repo_from_payload(monkeypatch, _remote_info_payload())
-    assert repo.is_finetunable() is True
-
-    payload = _remote_info_payload()
-    payload["has_capabilities"] = [False, False, False]
-    repo = _remote_repo_from_payload(monkeypatch, payload)
-    assert repo.is_finetunable() is False
 
 
 def test_local_finetunable_requires_a_root_level_config_yml(tmp_path: Path) -> None:
@@ -2055,6 +2437,24 @@ def test_default_inference_takes_the_checkpoints_app_json_declares(tmp_path: Pat
         repo.download_inference(2, [], "Prediction.yml")
 
 
+def test_a_run_of_fewer_checkpoints_fetches_only_those(tmp_path: Path, monkeypatch) -> None:
+    """A declared checkpoint the run does not ask for is not looked for: offline, its absence fails nothing."""
+    monkeypatch.setenv("KONFAI_APPS_INSTALL_REQUIREMENTS", "0")
+    app_root = _write_app_with_two_checkpoints(tmp_path, declare=True)
+    manifest = json.loads((app_root / "app.json").read_text())
+    (app_root / "app.json").write_text(json.dumps({**manifest, "models": ["new.safetensors", "absent.safetensors"]}))
+    repo = app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name)
+
+    def offline() -> None:
+        raise AppRepositoryError("offline")
+
+    monkeypatch.setattr(repo, "_refreshed_filenames", offline)
+
+    models_path, _prediction, _codes = repo.download_inference(1, [], "Prediction.yml")
+
+    assert [path.name for path in models_path] == ["new.safetensors"]
+
+
 def test_legacy_metadata_without_models_still_enumerates_the_checkpoints(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("KONFAI_APPS_INSTALL_REQUIREMENTS", "0")
     app_root = _write_app_with_two_checkpoints(tmp_path, declare=False)
@@ -2083,6 +2483,18 @@ def test_native_inference_leaves_the_declared_portable_assets_in_the_repository(
     _models, _prediction, assets = repo.download_inference(1, [], "Prediction.yml")
     names = {name for name, _path in assets}
     assert "lookup.json" in names and not names & {"model.onnx", "model.onnx.data"}
+
+    # an evaluation, an uncertainty and a client fetch the same files
+    (app_root / "Evaluation.yml").write_text("Evaluator: {}\n")
+    (app_root / "Uncertainty.yml").write_text("Evaluator: {}\n")
+    fetched = {path.name for path in repo.download_config_file()}
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    repo.install_evaluation("Evaluation.yml")
+    repo.install_uncertainty("Uncertainty.yml")
+    fetched |= {path.name for path in workspace.iterdir()}
+    assert "lookup.json" in fetched and not fetched & {"model.onnx", "model.onnx.data"}
 
 
 def test_a_bundle_with_a_declared_helper_package_imports_it_from_a_fresh_workspace(tmp_path: Path) -> None:
@@ -2175,8 +2587,6 @@ def test_install_inference_selects_the_uncertainty_config_only_for_a_default_unc
 def test_disabling_uncertainty_drops_the_replaced_reduction_block(tmp_path: Path) -> None:
     """Uncertainty off swaps the output reduction to Mean: the old operator's argument block goes with
     it, else the run warns of a key nothing reads (`OutputDataset.Concat`)."""
-    from ruamel.yaml import YAML
-
     prediction = tmp_path / "Prediction.yml"
     prediction.write_text(
         "Predictor:\n"
@@ -2199,11 +2609,43 @@ def test_disabling_uncertainty_drops_the_replaced_reduction_block(tmp_path: Path
     assert "InferenceStack" not in output["after_reduction_transforms"]
 
 
+def test_disabling_uncertainty_leaves_a_config_without_outputs(tmp_path: Path) -> None:
+    """A run measuring a network output only declares no outputs_dataset: nothing to disable."""
+    prediction = tmp_path / "Prediction.yml"
+    prediction.write_text("Predictor:\n  train_name: run\n")
+    app_repository_module.LocalAppRepository._disable_uncertainty(None, str(prediction))  # type: ignore[arg-type]
+    assert prediction.read_text() == "Predictor:\n  train_name: run\n"
+
+
+def test_uncertainty_off_leaves_out_a_stack_an_included_chain_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "Prediction.yml": "Predictor:\n  Dataset:\n    batch_size: 1\n  outputs_dataset:\n    Tanh:\n      OutputDataset:\n"
+        "        after_reduction_transforms: !include stages.yml\n",
+        "stages.yml": "InferenceStack:\n  mode: mean\n",
+    }
+    workspace = _installed(tmp_path, monkeypatch, files, uncertainty=False)
+    from konfai.utils.config import _load_tree
+
+    output = _load_tree(workspace / "Prediction.yml")["Predictor"]["outputs_dataset"]["Tanh"]["OutputDataset"]
+    assert "InferenceStack" not in (output.get("after_reduction_transforms") or {})
+
+
+def test_a_preset_tunes_a_model_an_included_block_holds(tmp_path: Path) -> None:
+    repo, prediction = _local_repo_with_config(tmp_path, "Predictor:\n  Model: !include model.yml\n")
+    model = _TYPED_MODEL_CONFIG.replace("Predictor:\n  Model:\n", "").replace("\n  ", "\n")
+    (prediction.parent / "model.yml").write_text(model.removeprefix("  "), encoding="utf-8")
+    (prediction.parent / "Model.py").write_text(_TYPED_MODEL_PY, encoding="utf-8")
+
+    repo._check(["note=tuned"], "preset 'p'")
+    with pytest.raises(AppRepositoryError):  # a typo is still refused
+        repo._check(["nte=tuned"], "preset 'p'")
+
+
 def test_a_model_argument_the_preset_leaves_out_is_still_tunable(tmp_path: Path) -> None:
     # A preset's YAML lists the knobs it sets; the others keep their defaults and must stay reachable by --set
     # and shown by get_parameters (FireANTs' moments_init, linear_method, mode... are absent from its presets).
-    from ruamel.yaml import YAML
-
     config = _TYPED_MODEL_CONFIG.replace("      note: hello\n", "")
     repo, prediction = _local_repo_with_config(tmp_path, config)
     (prediction.parent / "Model.py").write_text(_TYPED_MODEL_PY, encoding="utf-8")
@@ -2247,6 +2689,15 @@ def test_max_voxels_lands_in_the_prediction_patch(tmp_path: Path) -> None:
     assert collect_remote_options("infer", {"max_voxels": 5000}) == {"max_voxels": 5000}
 
 
+@pytest.mark.parametrize("budget", [{"max_voxels": 5000}, {"patch_size": [96]}])
+def test_a_budget_over_a_patch_that_is_no_mapping_is_refused(tmp_path: Path, budget: dict) -> None:
+    config = tmp_path / "Prediction.yml"
+    config.write_text("Predictor:\n  Dataset:\n    Patch: None\n    batch_size: 1\n")
+
+    with pytest.raises(AppRepositoryError, match=f"no mapping to hold '{next(iter(budget))}'"):
+        app_repository_module.LocalAppRepository._set_patch_size_and_batch_size(None, str(config), **budget)
+
+
 @pytest.mark.parametrize(
     ("app_id", "url", "verify"),
     [
@@ -2269,3 +2720,323 @@ def test_a_remote_identifier_names_its_scheme(monkeypatch: pytest.MonkeyPatch, a
 
     remote = seen["remote"]
     assert (remote.get_url(), remote.verify, remote.token, seen["name"]) == (url, verify, "tok", "demo")
+
+
+def _installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str], manifest: dict | None = None, **kwargs
+) -> Path:
+    """A weightless app holding ``files``, installed by ``install_inference`` into a workspace it returns."""
+    app_root = tmp_path / "repo" / "demo_app"
+    for name, text in files.items():
+        (app_root / name).parent.mkdir(parents=True, exist_ok=True)
+        (app_root / name).write_text(text, encoding="utf-8")
+    base = {
+        "display_name": "Demo",
+        "description": "Demo",
+        "short_description": "Demo",
+        "tta": 0,
+        "mc_dropout": 0,
+        "models": [],
+    }
+    (app_root / "app.json").write_text(json.dumps({**base, **(manifest or {})}), encoding="utf-8")
+    repo = app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    arguments = {
+        "number_of_augmentation": 0,
+        "number_of_model": 0,
+        "name_of_models": [],
+        "number_of_mc_dropout": 0,
+        "uncertainty": True,
+        "prediction_file": "Prediction.yml",
+    }
+    repo.install_inference(**{**arguments, **kwargs})
+    return workspace
+
+
+def test_a_set_replacing_the_whole_patch_keeps_the_app_costs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = "Predictor:\n  Dataset:\n    augmentations: {}\n    Patch:\n      mode: resample\n"
+    workspace = _installed(
+        tmp_path,
+        monkeypatch,
+        {"Prediction.yml": config},
+        {"vram_bytes_per_voxel": 1150, "tiling": {"vram_bytes_per_voxel": 620}},
+        config_overrides=["Predictor.Dataset.Patch={mode: tile, patch_size: [8, 8, 8]}"],
+    )
+    patch = YAML().load(workspace / "Prediction.yml")["Predictor"]["Dataset"]["Patch"]
+    assert patch == {"mode": "tile", "patch_size": [8, 8, 8], "vram_bytes_per_voxel": 620}
+
+
+def test_the_copy_count_is_set_on_a_list_of_augmentation_groups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = (
+        "Predictor:\n  Dataset:\n    augmentations:\n      - DataAugmentation_0:\n"
+        "          data_augmentations: {Flip: {}}\n          nb: 1\n"
+    )
+    workspace = _installed(tmp_path, monkeypatch, {"Prediction.yml": config}, {"tta": 4}, number_of_augmentation=3)
+    augmentations = YAML().load(workspace / "Prediction.yml")["Predictor"]["Dataset"]["augmentations"]
+    assert augmentations[0]["DataAugmentation_0"]["nb"] == 3
+
+
+def test_an_included_dataset_without_augmentations_runs_without_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"Prediction.yml": "Predictor:\n  Dataset: !include dataset.yml\n", "dataset.yml": "batch_size: 1\n"}
+    workspace = _installed(tmp_path, monkeypatch, files)
+    from konfai.utils.config import _load_tree
+
+    assert dict(_load_tree(workspace / "Prediction.yml")["Predictor"]["Dataset"]) == {"batch_size": 1}
+
+
+@pytest.mark.parametrize(
+    "prediction_file", ["/nonexistent-konfai/Prediction.yml", "../Prediction.yml", "a/../../Prediction.yml"]
+)
+def test_an_install_refuses_a_config_path_out_of_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prediction_file: str
+) -> None:
+    with pytest.raises(AppRepositoryError, match="leaves the run's workspace"):
+        _installed(tmp_path, monkeypatch, {"Prediction.yml": "Predictor: {}\n"}, prediction_file=prediction_file)
+
+
+def test_a_read_only_app_installs_twice_and_takes_its_edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import stat
+
+    app = tmp_path / "repo" / "demo_app"
+    workspace = _installed(
+        tmp_path,
+        monkeypatch,
+        {
+            "Prediction.yml": "Predictor:\n  Dataset:\n    batch_size: 1\n",
+            "Evaluation.yml": "Evaluator: {}\n",
+            "stage.py": "",
+        },
+    )
+    for name in ("Prediction.yml", "stage.py"):  # what the first install wrote, writable then
+        (workspace / name).unlink()
+    for file in app.iterdir():
+        os.chmod(file, stat.S_IRUSR)
+    try:
+        repo = app_repository_module.LocalAppRepositoryFromDirectory(app.parent, "demo_app")
+        for _ in range(2):
+            repo.install_evaluation("Evaluation.yml")
+            repo.install_inference(0, 0, [], 0, True, "Prediction.yml", forced_batch_size=4)
+    finally:
+        for file in app.iterdir():
+            os.chmod(file, stat.S_IRUSR | stat.S_IWUSR)
+    assert YAML().load(workspace / "Prediction.yml")["Predictor"]["Dataset"]["batch_size"] == 4
+
+
+def test_an_install_reaches_a_block_the_config_includes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The workspace copy holds its included blocks in place: a forced batch size lands in the included Dataset."""
+    files = {
+        "Prediction.yml": "Predictor:\n  Dataset: !include dataset.yml\n",
+        "dataset.yml": "batch_size: 3\nPatch:\n  patch_size: [8, 8, 8]\n",
+    }
+    workspace = _installed(tmp_path, monkeypatch, files, forced_batch_size=5)
+    from konfai.utils.config import _load_tree
+
+    assert _load_tree(workspace / "Prediction.yml")["Predictor"]["Dataset"]["batch_size"] == 5
+    assert (workspace / "dataset.yml").read_text(encoding="utf-8").startswith("batch_size: 3")
+
+
+def test_a_remote_app_s_configs_come_in_a_folder_of_their_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Two reads of the same app (two clients) unpack apart, and nothing another left in a shared folder joins them."""
+    import io
+    import zipfile
+
+    repo = _remote_repo_from_payload(monkeypatch, _remote_info_payload())
+    repo._remote_server.host, repo._remote_server.port = "127.0.0.1", 1
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("Prediction.yml", "Predictor: {}\n")
+
+    class _Zip:
+        content = archive.getvalue()
+
+        def raise_for_status(self) -> None:
+            pass
+
+    monkeypatch.setattr(app_repository_module.requests, "get", lambda *args, **kwargs: _Zip())
+    monkeypatch.setattr(app_repository_module.tempfile, "tempdir", str(tmp_path))
+    (tmp_path / "stale.yml").write_text("x")  # what a shared folder would carry
+
+    first, second = repo.download_config_file(), repo.download_config_file()
+
+    assert [path.name for path in first] == ["Prediction.yml"] == [path.name for path in second]
+    assert first[0].parent != second[0].parent
+
+
+def test_a_config_found_in_a_subfolder_keeps_its_includes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {
+        "configs/Prediction.yml": "Predictor:\n  Dataset: !include dataset.yml\n",
+        "configs/dataset.yml": "batch_size: 3\n",
+    }
+    workspace = _installed(tmp_path, monkeypatch, files)
+    from konfai.utils.config import _yaml
+
+    with open(workspace / "Prediction.yml") as file:
+        assert _yaml().load(file)["Predictor"]["Dataset"]["batch_size"] == 3
+
+
+def test_a_string_annotation_is_resolved_and_its_value_checked_before_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A class whose module writes `from __future__ import annotations` annotates as text: the --set checks its values
+    # and get_parameters reads its constraints as the binder, which resolves the text, binds them.
+    (tmp_path / "textual_net.py").write_text(
+        "from __future__ import annotations\n\nfrom typing import Annotated, Literal\n\n"
+        "from konfai.utils.config import Range\n\n\nclass TextualNet:\n"
+        "    def __init__(self, mode: Literal['a', 'b'] = 'a', size: Annotated[int, Range(1, 8)] = 2) -> None:\n"
+        "        pass\n\n\nclass Node:\n"
+        "    def __init__(self, kind: Literal['x', 'y'] = 'x', children: dict[str, Node] = {}) -> None:\n"
+        "        pass\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    from textual_net import Node, TextualNet
+
+    def config() -> dict:
+        return {"Predictor": {"Model": {"classpath": "textual_net:TextualNet", "TextualNet": {"mode": "a"}}}}
+
+    with pytest.raises(AppRepositoryError, match="'c' is not one of"):
+        app_repository_module.apply_overrides(config(), ["mode=c"], lambda config: TextualNet)
+    with pytest.raises(AppRepositoryError, match="9 is outside its range"):
+        app_repository_module.apply_overrides(config(), ["size=9"], lambda config: TextualNet)
+    data = config()
+    app_repository_module.apply_overrides(data, ["mode=b", "size=3"], lambda config: TextualNet)
+    assert data["Predictor"]["Model"]["TextualNet"] == {"mode": "b", "size": 3}
+    assert app_repository_module._constraints_of_class(TextualNet) == {
+        "mode": {"choices": ["a", "b"]},
+        "size": {"min": 1, "max": 8},
+    }
+    # resolved, a recursive config names itself: read once, not without end
+    assert app_repository_module._constraints_of_class(Node) == {"kind": {"choices": ["x", "y"]}}
+
+
+_SERVED = {
+    "Predictor": {
+        "Model": {
+            "classpath": "module:Net",
+            "Net": {
+                "iterations": 10,
+                "loss": "torch:nn:L1Loss",
+                "models": {"0": {"ref": "Owner/features:MIND/R1.pt"}},
+                "page": "https://example.org/features",
+            },
+        },
+        "Dataset": {"Patch": {"mode": "resample"}},
+        "outputs_dataset": {"out": {"OutputDataset": {"dataset_filename": "./Predictions/Out:mha"}}},
+    }
+}
+#: Its app.json: the model files the app fetches on its first run.
+_MANIFEST = {"model_files": [{"repo_id": "Owner/more-features", "revision": "0a1b", "filename": "TS/M730.pt"}]}
+
+
+def test_a_server_takes_the_model_s_parameters_and_what_the_run_options_stand_for() -> None:
+    app_repository_module.check_client_overrides(
+        _SERVED,
+        [
+            "Predictor.manual_seed=3",
+            "Predictor.Dataset.Patch.mode=tile",
+            "Predictor.outputs_dataset.out.OutputDataset.dataset_filename=./Predictions/Out:nii.gz",
+            "iterations=300",
+            "models.0.layers_mask=01",
+            "resolutions={0: {iterations: 3}}",
+            "loss=torch:nn:L1Loss",
+            "criteria.torch:nn:L1Loss.weight=1",
+            "models.0.ref=Owner/features:TS/M730.pt",
+            'models={"0": {"ref": "Owner/more-features:TS/M730.pt", "layers_mask": "01"}}',
+            "parameter_maps=[Parameters_Rigid.txt, ParameterMap_Static.txt]",
+            """parameter_overrides=['Interpolator="BSplineInterpolatorFloat"']""",
+        ],
+        _MANIFEST,
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "Predictor.Dataset.batch_size=2",
+        ".Predictor.Dataset.batch_size=2",
+        "Predictor.Model.classpath=other:Net",
+        "Predictor.manual_seed={a: 1}",
+        "Predictor.outputs_dataset.out.OutputDataset.group=Field",
+        "Predictor.outputs_dataset.out.OutputDataset.dataset_filename=/elsewhere/Out:mha",
+        "Predictor.outputs_dataset.other.OutputDataset.dataset_filename=./Predictions/Out:mha",
+    ],
+)
+def test_a_server_refuses_a_set_by_a_path_from_the_config_root(override: str) -> None:
+    with pytest.raises(AppRepositoryError, match="path from the config root"):
+        app_repository_module.check_client_overrides(_SERVED, [override], _MANIFEST)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "models.0.ref=Other/features:TS/M730.pt",  # another repository
+        "models.0.ref=Owner/features@main:TS/M730.pt",  # a revision the app does not name
+        "models.0.ref=Owner/features:../other/model.pt",
+        "models.0.ref=Owner/features:/srv/models/model.pt",
+        "models.0.ref=https://elsewhere.example/model.pt",  # the config names "https", and no address but its own
+        'models={"0": {"ref": "Other/features:TS/M730.pt"}}',  # in a mapping
+        "loss=os:system",  # another module
+        "loss=torch:os:system",
+        "loss=torch:nn:MSELoss",  # another class of a module the config names
+        "loss=module:Other",
+        'criteria={"os:system": {}}',  # a key is a classpath too
+        "criteria.os:system.weight=1",  # and so is a component of the name
+        "models.0.ref=/srv/models/model.pt",
+        "models.0.ref=Input/inputs/g0/model.pt",  # where a job keeps what its client uploaded
+        r"models.0.ref=Input\inputs\g0\model.pt",
+        r"models.0.ref=C:\models\model.pt",
+        "models.0.ref=..",
+        "models.0.ref=~root",
+        "models.0.ref=!!binary L3Nydi9tb2RlbC5wdA==",  # /srv/model.pt, as bytes
+        "parameter_maps=!!set {/srv/Parameters.txt: null}",  # a collection that is no list
+        "parameter_maps=[Parameters_Rigid.txt, /srv/Parameters.txt]",  # in a list
+        """parameter_overrides=['ImpactModelsPath0="/srv/models/model.pt"']""",
+    ],
+)
+def test_a_server_refuses_a_set_that_names_what_the_app_does_not_ship(override: str) -> None:
+    with pytest.raises(AppRepositoryError, match="does not ship"):
+        app_repository_module.check_client_overrides(_SERVED, [override], _MANIFEST)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        # get_module, as konfai.metric.measure.impact imports it, called with the client's own arguments
+        'outputs_criterions={out: {targets_criterions: {t: {criterions_loader: {"impact.get_module":'
+        " {classpath: x, default_classpath: smtplib}}}}}}",
+        "outputs_criterions.out.targets_criterions.t.criterions_loader.IMPACTReg.loss=impact.get_module",
+        "generator={outputs_criterions: {}}",
+    ],
+)
+def test_a_server_s_prediction_takes_no_criterion_of_a_client(override: str) -> None:
+    with pytest.raises(AppRepositoryError, match="no 'outputs_criterions' in a prediction"):
+        app_repository_module.check_client_overrides(_SERVED, [override], _MANIFEST)
+
+
+def test_what_a_server_refuses_stays_a_set_of_this_machine() -> None:
+    """What a server refuses of a client, the resolver of every local ``--set`` applies: an app's own ``set``, a
+    session's ``config_overrides``, ``infer --set``."""
+    elsewhere = "Predictor.outputs_dataset.out.OutputDataset.dataset_filename=/elsewhere/Out:mha"
+    refused = [elsewhere, "loss=os:system", "models.0.ref=/srv/models/model.pt"]
+    for override in refused:
+        with pytest.raises(AppRepositoryError):
+            app_repository_module.check_client_overrides(_SERVED, [override], _MANIFEST)
+    data = copy.deepcopy(_SERVED)
+    app_repository_module.apply_overrides(data, refused, lambda config: None)
+    assert data["Predictor"]["outputs_dataset"]["out"]["OutputDataset"]["dataset_filename"] == "/elsewhere/Out:mha"
+    assert data["Predictor"]["Model"]["Net"]["loss"] == "os:system"
+    assert data["Predictor"]["Model"]["Net"]["models"]["0"]["ref"] == "/srv/models/model.pt"
+
+
+def test_a_server_s_fine_tune_takes_no_mapping() -> None:
+    data = {"Trainer": {"Model": {"classpath": "module:Net", "Net": {"outputs_criterions": {}}}}}
+    app_repository_module.check_client_overrides(data, ["lr=0.1", "channels=[1, 2]"], {}, training=True)
+    for override in ("outputs_criterions={out: {}}", "schedulers=[{Cosine: {}}]", ".={}"):
+        with pytest.raises(AppRepositoryError, match="no mapping"):
+            app_repository_module.check_client_overrides(data, [override], {}, training=True)

@@ -71,10 +71,12 @@ from konfai.utils.config import config
 class PlainConvUNet(network.Network):
     """nnU-Net PlainConvUNet of arbitrary depth as a KonfAI model (2D or 3D).
 
-    ``load`` never re-initialises: an nnU-Net checkpoint is meant to be transferred in through
+    ``load`` never re-initializes: an nnU-Net checkpoint is meant to be transferred in through
     the execution-order bridge, and the trainer's ``load(init=True)`` would silently destroy
     those weights with ``init_type`` noise. Checkpoint loading is unaffected.
     """
+
+    owns_initialisation = True  # an nnU-Net checkpoint is transferred in
 
     def __init__(
         self,
@@ -94,6 +96,7 @@ class PlainConvUNet(network.Network):
         n_conv_per_stage: int | list[int] = 2,
         n_conv_per_stage_decoder: int | list[int] = 2,
         num_classes: int = 2,
+        deep_supervision: bool = True,
     ) -> None:
         validate_topology("PlainConvUNet", dim, n_stages, features_per_stage, strides)
         kernel_list = as_kernel_list(kernel_sizes, n_stages)
@@ -135,7 +138,8 @@ class PlainConvUNet(network.Network):
 
         # ----- Decoder (expanding path) ----------------------------------------------------- #
         # nnU-Net shares ``UNetDecoder`` between its backbones; every head is built (native deep
-        # supervision), which is what makes the parameter count match the reference exactly.
+        # supervision), which is what makes the parameter count match the reference exactly. With
+        # ``deep_supervision=False`` only the finest is, for weights that carry no other.
         build_unet_decoder(
             self,
             n_stages=n_stages,
@@ -147,15 +151,5 @@ class PlainConvUNet(network.Network):
             dim=dim,
             conv_bias=True,
             block_config=conv_block_config,
-            build_head=lambda j: True,
+            build_head=lambda j: deep_supervision or j == n_stages - 2,
         )
-
-    def load(
-        self,
-        state_dict: dict,
-        init: bool = True,
-        ema: bool = False,
-        override_lr: float | None = None,
-    ) -> None:
-        del init  # an nnU-Net checkpoint is transferred in; never re-initialise loaded weights
-        super().load(state_dict, init=False, ema=ema, override_lr=override_lr)

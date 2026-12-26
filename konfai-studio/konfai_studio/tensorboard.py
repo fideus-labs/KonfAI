@@ -11,6 +11,7 @@ import subprocess  # nosec B404
 import sys
 import time
 from contextlib import suppress
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -50,16 +51,22 @@ def _tb_image_dir(session: str, base: str = "") -> Path | None:
     return tb_dirs[0] if tb_dirs else None
 
 
+@lru_cache(maxsize=8)
+def _event_accumulator(tb_dir: Path, history: int) -> Any:
+    from tensorboard.backend.event_processing.event_accumulator import IMAGES, EventAccumulator
+
+    return EventAccumulator(str(tb_dir), size_guidance={IMAGES: history})
+
+
 def _tb_accumulator(tb_dir: Path, history: int) -> Any | None:
+    """The accumulator of a run, kept between calls: ``Reload`` reads only what was written since the last."""
     try:
-        from tensorboard.backend.event_processing.event_accumulator import IMAGES, EventAccumulator
-    except Exception:
-        return None
-    try:
-        acc = EventAccumulator(str(tb_dir), size_guidance={IMAGES: history})
+        acc = _event_accumulator(tb_dir, history)
         acc.Reload()
         return acc
     except Exception:
+        # The run was deleted or written again under it: the next call reads the folder afresh.
+        _event_accumulator.cache_clear()
         return None
 
 

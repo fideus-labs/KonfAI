@@ -26,7 +26,8 @@ import os
 import sys
 from typing import Any
 
-from konfai.utils import State
+from konfai.utils import State, _command_imports, _refuse_underscored_options
+from konfai.utils.catalog import COMPONENT_KINDS, list_components
 
 _cwd = os.getcwd()
 if _cwd not in sys.path:
@@ -51,21 +52,29 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
-def _add_common_args(parser: argparse.ArgumentParser, command: State, tensorboard: bool = True) -> None:
-    """The arguments TRAIN / RESUME / PREDICTION / EVALUATION share; TRANSFORM declares its own set.
+def _add_common_args(
+    parser: argparse.ArgumentParser,
+    command: State,
+    *,
+    tensorboard: bool = True,
+    overwrite: str = "Overwrite existing outputs (checkpoints, logs, predictions) without prompting.",
+    gpu: str = "GPU device ids to use, space separated: --gpu 0, or --gpu 0 1 2. If omitted runs on CPU.",
+    cpu: str = "Number of CPU worker processes when no --gpu is given; the run stays on CPU unless --gpu is passed.",
+) -> None:
+    """The arguments every workflow takes, and what ``-y``, ``--gpu`` and ``--cpu`` say of themselves.
     ``tensorboard=False`` leaves ``-tb`` out: a workflow that writes no events has nothing to show."""
     parser.add_argument(
         "-c",
         "--config",
         type=str,
         default=None,
-        help=f"Path to the configuration file (YAML). If omitted, {_INIT_TARGETS[str(command)][0]} is used.",
+        help=f"Path to the configuration file (YAML). If omitted, {_COMMANDS[str(command)][3]} is used.",
     )
     parser.add_argument(
         "-y",
         "--overwrite",
         action="store_true",
-        help="Overwrite existing outputs (checkpoints, logs, predictions) without prompting.",
+        help=overwrite,
     )
     device_group = parser.add_mutually_exclusive_group()
     device_group.add_argument(
@@ -73,13 +82,13 @@ def _add_common_args(parser: argparse.ArgumentParser, command: State, tensorboar
         type=int,
         nargs="+",
         default=[],
-        help="GPU device ids to use, space separated: --gpu 0, or --gpu 0 1 2. If omitted runs on CPU.",
+        help=gpu,
     )
     device_group.add_argument(
         "--cpu",
         type=_positive_int,
         default=None,
-        help="Number of CPU worker processes when no --gpu is given; the run stays on CPU unless --gpu is passed.",
+        help=cpu,
     )
     parser.add_argument("-q", "--quiet", action="store_true", help="Suppress console output for a quieter execution")
     if tensorboard:
@@ -108,11 +117,10 @@ def _add_config_actions(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_dir_argument(parser: argparse.ArgumentParser, name: str, help_text: str) -> None:
-    """A workspace-directory flag in the house style: ``--<name>-dir``/``--<name>_dir``, default ``./<Name>/``."""
+    """A workspace-directory flag in the house style: ``--<name>-dir``, default ``./<Name>/``."""
     default = f"./{name.capitalize()}/"
     parser.add_argument(
         f"--{name}-dir",
-        f"--{name}_dir",
         type=str,
         default=default,
         help=f"{help_text} (default: {default}).",
@@ -165,36 +173,15 @@ def _add_transform(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         str(State.TRANSFORM), help="Prepare a dataset: apply a transform chain to every case and write the result."
     )
-    # Deliberately NOT _add_common_args: -tb has no scalar to show, so it is a parse error here.
-    parser.add_argument(
-        "-c",
-        "--config",
-        type=str,
-        default=None,
-        help="Path to the configuration file (YAML). If omitted, Transform.yml is used.",
-    )
-    parser.add_argument(
-        "-y",
-        "--overwrite",
-        action="store_true",
-        help="Rewrite outputs that already exist. Without it, a case whose output exists is skipped.",
-    )
-    device_group = parser.add_mutually_exclusive_group()
-    device_group.add_argument(
-        "--gpu",
-        type=int,
-        nargs="+",
-        default=[],
-        help="GPU device ids the chain runs on: every stage, the streamed replays and the folds "
+    _add_common_args(
+        parser,
+        State.TRANSFORM,
+        tensorboard=False,
+        overwrite="Rewrite outputs that already exist. Without it, a case whose output exists is skipped.",
+        gpu="GPU device ids the chain runs on: every stage, the streamed replays and the folds "
         "included, executes on the rank's device. If omitted the run stays on CPU.",
+        cpu="Shard the cases over N worker processes (default: 1).",
     )
-    device_group.add_argument(
-        "--cpu",
-        type=_positive_int,
-        default=None,
-        help="Shard the cases over N worker processes (default: 1).",
-    )
-    parser.add_argument("-q", "--quiet", action="store_true", help="Suppress console output for a quieter execution")
     parser.add_argument(
         "--plan",
         action="store_true",
@@ -203,53 +190,37 @@ def _add_transform(subparsers: argparse._SubParsersAction) -> None:
         " takes back what the probe created (the entry, and the store when it did not exist). The"
         " plan is printed even with -q.",
     )
-    _add_config_actions(parser)
     _add_dir_argument(
         parser, "transforms", "Directory where run logs are written; --plan prints and writes nothing there"
     )
-
-
-#: The component families `konfai list` prints, spelled as the CLI takes them.
-_LIST_KINDS = ("transforms", "augmentations", "criteria", "reductions", "schedulers", "models", "blocks")
 
 
 def _add_list(subparsers: argparse._SubParsersAction) -> None:
     parser = subparsers.add_parser(
         "list", help="List the components a YAML config can reference (name and one-line doc)."
     )
-    parser.add_argument("kind", choices=_LIST_KINDS, help="Component family to list.")
+    parser.add_argument("kind", choices=COMPONENT_KINDS, help="Component family to list.")
 
 
 def _run_list(kind: str) -> None:
-    # Lazy: the catalog imports the component families (torch included), which --help must not pay for.
-    from konfai.utils.catalog import list_components
-
     components = list_components(kind)
     width = max((len(component.config_reference) for component in components), default=0)
     for component in components:
         print(f"{component.config_reference:<{width}}  {component.doc or ''}".rstrip())
 
 
-# Command -> (implementation module, entrypoint, the kwarg the config path travels under).
-_COMMANDS: dict[str, tuple[str, str, str]] = {
-    str(State.TRAIN): ("konfai.trainer", "train", "config"),
-    str(State.RESUME): ("konfai.trainer", "train", "config"),
-    str(State.PREDICTION): ("konfai.predictor", "predict", "prediction_file"),
-    str(State.EVALUATION): ("konfai.evaluator", "evaluate", "evaluations_file"),
-    str(State.TRANSFORM): ("konfai.transformer", "transform", "transform_file"),
+# Command -> (implementation module, entrypoint, the kwarg the config path travels under, default config filename,
+# pure build function beside the entrypoint).
+_COMMANDS: dict[str, tuple[str, str, str, str, str]] = {
+    str(State.TRAIN): ("konfai.trainer", "train", "config", "Config.yml", "build_train"),
+    str(State.RESUME): ("konfai.trainer", "train", "config", "Config.yml", "build_train"),
+    str(State.PREDICTION): ("konfai.predictor", "predict", "prediction_file", "Prediction.yml", "build_predict"),
+    str(State.EVALUATION): ("konfai.evaluator", "evaluate", "evaluations_file", "Evaluation.yml", "build_evaluate"),
+    str(State.TRANSFORM): ("konfai.transformer", "transform", "transform_file", "Transform.yml", "build_transform"),
 }
 
 # Command -> the checkpoint flag its run needs; --init loads no weights, so it runs without it.
 _CHECKPOINT_FLAGS: dict[str, str] = {str(State.RESUME): "model", str(State.PREDICTION): "models"}
-
-# Command -> (default config filename, root key, pure build function beside the entrypoint).
-_INIT_TARGETS: dict[str, tuple[str, str, str]] = {
-    str(State.TRAIN): ("Config.yml", "Trainer", "build_train"),
-    str(State.RESUME): ("Config.yml", "Trainer", "build_train"),
-    str(State.PREDICTION): ("Prediction.yml", "Predictor", "build_predict"),
-    str(State.EVALUATION): ("Evaluation.yml", "Evaluator", "build_evaluate"),
-    str(State.TRANSFORM): ("Transform.yml", "Transformer", "build_transform"),
-}
 
 
 def _file_identity(path: "os.PathLike[str]") -> tuple[int, int]:
@@ -268,12 +239,12 @@ def _run_init(args: dict[str, Any]) -> None:
     import inspect
     from pathlib import Path
 
+    from konfai.config_schema import WORKFLOWS
     from konfai.utils.config import initializing
     from konfai.utils.errors import KonfAIError
 
-    command = args["command"]
-    module_name, _, config_key = _COMMANDS[command]
-    default_name, root, builder_name = _INIT_TARGETS[command]
+    module_name, _, config_key, default_name, builder_name = _COMMANDS[args["command"]]
+    root = WORKFLOWS[default_name][0]
     config_path = Path(args.get(config_key) or args.get("config") or default_name)
     if not config_path.exists():
         config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -318,8 +289,8 @@ def _run_check(args: dict[str, Any]) -> None:
     from konfai.utils.errors import KonfAIError
 
     command = args["command"]
-    default_name = _INIT_TARGETS[command][0]
-    config_path = Path(args.get(_COMMANDS[command][2]) or args.get("config") or default_name)
+    _, _, config_key, default_name, _ = _COMMANDS[command]
+    config_path = Path(args.get(config_key) or args.get("config") or default_name)
     if not config_path.is_file():
         print(f"[KonfAI] '{config_path}' does not exist: 'konfai {command} --init' writes it.", file=sys.stderr)
         sys.exit(1)
@@ -379,7 +350,7 @@ def _dispatch(parser: argparse.ArgumentParser, args: dict[str, Any]) -> None:
         _run_check(args)
         return
     _check_gpu_ids(parser, args["gpu"])
-    module_name, function_name, config_key = _COMMANDS[args["command"]]
+    module_name, function_name, config_key, *_ = _COMMANDS[args["command"]]
     if args["config"] is None:
         del args["config"]  # the entrypoint's own default config filename applies
     elif config_key != "config":
@@ -403,7 +374,8 @@ def _dispatch(parser: argparse.ArgumentParser, args: dict[str, Any]) -> None:
     from konfai.utils.runtime.logging import konfai_warnings
     from konfai.utils.utils import env_flag
 
-    entrypoint = getattr(importlib.import_module(module_name), function_name)
+    with _command_imports():
+        entrypoint = getattr(importlib.import_module(module_name), function_name)
     # The build warns of the keys it did not read before the run's Log sets this format.
     with konfai_warnings():
         try:
@@ -433,6 +405,7 @@ def _run(parser: argparse.ArgumentParser) -> None:
     _add_transform(subparsers)
     _add_list(subparsers)
     parser.add_argument("--version", action=_VersionAction, help="Print KonfAI version and exit.")
+    _refuse_underscored_options(parser)
     _dispatch(parser, vars(parser.parse_args()))
 
 
@@ -450,11 +423,10 @@ def cluster():
     parser = argparse.ArgumentParser(prog="konfai-cluster", description=_DESCRIPTION, allow_abbrev=False)
     cluster_args = parser.add_argument_group("Cluster manager arguments")
     cluster_args.add_argument("--name", type=str, help="Task name", required=True)
-    cluster_args.add_argument("--num-nodes", "--num_nodes", default=1, type=int, help="Number of nodes")
+    cluster_args.add_argument("--num-nodes", default=1, type=int, help="Number of nodes")
     cluster_args.add_argument("--memory", type=int, default=16, help="Amount of memory per node")
     cluster_args.add_argument(
         "--time-limit",
-        "--time_limit",
         type=int,
         default=1440,
         help="Job time limit in minute",

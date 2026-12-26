@@ -18,7 +18,7 @@
 
 Adding a workflow kind means: one ``WorkflowSpec`` entry here, extending the two ``Literal``
 aliases below (a static ``Literal`` cannot be derived from data), and nothing else, every other
-map (config filename, root key, runner command, capabilities class, retry tool) is derived from
+map (config filename, root key, runner command, retry tool) is derived from
 this table. ``test_workflow_registry_drift`` pins the aliases to the table.
 """
 
@@ -33,11 +33,9 @@ class WorkflowSpec:
     kind: str  # canonical agent-facing name
     config_file: str  # session YAML filename
     root_key: str  # config root key
-    module: str  # konfai module holding the workflow class
-    class_name: str
     command: str  # KonfAI CLI command
     retry_tool: str  # MCP tool that relaunches this kind
-    aliases: tuple[str, ...]  # accepted alternative spellings
+    log_dir: str  # workspace folder of its runs' logs
 
 
 WORKFLOW_SPECS: dict[str, WorkflowSpec] = {
@@ -47,41 +45,33 @@ WORKFLOW_SPECS: dict[str, WorkflowSpec] = {
             "train",
             "Config.yml",
             "Trainer",
-            "konfai.trainer",
-            "Trainer",
             "TRAIN",
             "run_train",
-            ("trainer", "training"),
+            "Statistics",
         ),
         WorkflowSpec(
             "prediction",
             "Prediction.yml",
             "Predictor",
-            "konfai.predictor",
-            "Predictor",
             "PREDICTION",
             "run_prediction",
-            ("predict", "predictor"),
+            "Predictions",
         ),
         WorkflowSpec(
             "evaluation",
             "Evaluation.yml",
             "Evaluator",
-            "konfai.evaluator",
-            "Evaluator",
             "EVALUATION",
             "run_evaluation",
-            ("eval", "evaluate", "evaluator"),
+            "Evaluations",
         ),
         WorkflowSpec(
             "transform",
             "Transform.yml",
             "Transformer",
-            "konfai.transformer",
-            "Transformer",
             "TRANSFORM",
             "run_transform",
-            ("transformer", "process"),
+            "Transforms",
         ),
     )
 }

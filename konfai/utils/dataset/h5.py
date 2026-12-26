@@ -26,7 +26,7 @@ import threading
 import time
 import warnings
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -51,6 +51,20 @@ from konfai.utils.dataset.staging import (
 )
 from konfai.utils.dataset.stream import DataStream
 from konfai.utils.errors import DatasetManagerError, KonfAIWarning
+
+
+def require_h5py(form: str) -> Any:
+    """h5py, tried again where it was missing: an app's requirements are installed after KonfAI is imported."""
+    global h5py
+    if h5py is None:
+        try:
+            import h5py
+        except ImportError as error:
+            raise DatasetManagerError(
+                f"An ':{form}' dataset needs h5py.",
+                "Install it with: pip install konfai[hdf5]",
+            ) from error
+    return h5py
 
 
 def _open_h5(path: str, mode: str, **kwargs: Any) -> Any:
@@ -254,11 +268,7 @@ class H5File(AbstractFile):
         return max(1, int(share) // _H5ReadPool._MAX)
 
     def __init__(self, filename: str, read: bool) -> None:
-        if h5py is None:
-            raise DatasetManagerError(
-                "An ':h5' dataset needs h5py.",
-                "Install it with: pip install konfai[hdf5]",
-            )
+        require_h5py("h5")
         self.h5: h5py.File | None = None
         self.filename = filename
         if not self.filename.endswith(".h5"):
@@ -269,7 +279,7 @@ class H5File(AbstractFile):
         self._datasets: dict[str, Any] | None = None  # the pooled handle's, on a read open
 
     def __enter__(self):
-        # The open/use/close sequence is serialised per file: two writers must never race between
+        # The open/use/close sequence is serialized per file: two writers must never race between
         # the existence check and the "w"/"r+" open.
         self._lock = _get_h5_file_lock(self.filename)
         self._lock.acquire()
@@ -354,8 +364,6 @@ class H5File(AbstractFile):
         data: sitk.Image | sitk.Transform | np.ndarray,
         attributes: Attribute | None = None,
     ) -> None:
-        if self.h5 is None:
-            return
         if attributes is None:
             attributes = Attribute()
         if sitk is not None and isinstance(data, sitk.Image):
@@ -386,7 +394,11 @@ class H5File(AbstractFile):
 
     def _resolve_group(self, name: str) -> tuple[h5py.Group, str]:
         """The (created) parent group a slash-qualified entry name writes into, and its leaf name."""
-        h5 = cast(h5py.File, self.h5)
+        h5 = self.h5
+        if h5 is None:
+            raise DatasetManagerError(
+                f"'{self.filename}' is written before it is opened.", "Write inside the `with` block that opens it."
+            )
         h5_group: h5py.Group = h5
         if len(name.split("/")) > 1:
             group = "/".join(name.split("/")[:-1])
@@ -403,8 +415,6 @@ class H5File(AbstractFile):
         attributes: Attribute,
         region_shape: list[int] | None = None,
     ) -> DataStream | None:
-        if self.h5 is None:
-            return None
         h5_group, name = self._resolve_group(name)
         temporary_name = f"{name}.{DataStream.temporary_suffix()}"
         dataset = self._create_entry(h5_group, temporary_name, attributes, shape=tuple(shape), dtype=dtype)
@@ -489,26 +499,17 @@ class H5File(AbstractFile):
     def _get_dataset(self, groups: str, name: str, h5_group: h5py.Group = None) -> h5py.Dataset | None:
         if h5_group is None:
             h5_group = self.h5
-        if groups != "":
-            group = groups.split("/")[0]
-        else:
-            group = ""
-        result = None
+        group, _, rest = groups.partition("/")
         if group == "":
             key = self._recovered_key(h5_group, name)
-            if key is not None:
-                result = self._open_entry(h5_group, key)
-        elif group == "*":
-            for k in h5_group.keys():
-                if isinstance(h5_group[k], h5py.Group):
-                    result_tmp = self._get_dataset("/".join(groups.split("/")[1:]), name, h5_group[k])
-                    if result_tmp is not None:
-                        result = result_tmp
-        else:
-            if group in h5_group:
-                result_tmp = self._get_dataset("/".join(groups.split("/")[1:]), name, h5_group[group])
-                if result_tmp is not None:
-                    result = result_tmp
+            return None if key is None else self._open_entry(h5_group, key)
+        if group != "*":
+            return self._get_dataset(rest, name, h5_group[group]) if group in h5_group else None
+        result = None
+        for key in h5_group.keys():
+            if isinstance(h5_group[key], h5py.Group):
+                found = self._get_dataset(rest, name, h5_group[key])
+                result = result if found is None else found
         return result
 
     def _open_entry(self, h5_group: h5py.Group, key: str) -> Any:

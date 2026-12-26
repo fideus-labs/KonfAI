@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from harness import prepare_experiment_dir, replace_once, run_workflow
+from harness import case_names, prediction_path, prepare_experiment_dir, replace_once, run_workflow
 
 pytestmark = pytest.mark.integration
 
@@ -42,7 +42,7 @@ import konfai.predictor.loop as predictor_loop
 import konfai.predictor.workflow as predictor_workflow
 import konfai.utils.vram as vram_module
 from konfai.predictor import build_predict, predict
-from konfai.trainer import train
+from harness import train_once
 
 SHAPES = []
 
@@ -72,9 +72,7 @@ def run(config: str, out: str, checkpoint: Path) -> None:
 
 def main() -> None:
     root = Path.cwd()
-    train(overwrite=True, gpu=[], cpu=1, quiet=True, tensorboard=False, config=root / "Config.yml",
-          checkpoints_dir=root / "Checkpoints", statistics_dir=root / "Statistics")
-    checkpoint = sorted((root / "Checkpoints" / "__TRAIN_NAME__").glob("*.pt"))[-1]
+    checkpoint = train_once(root, "__TRAIN_NAME__")
     predict(models=[checkpoint], overwrite=True, gpu=[], cpu=1, quiet=True, tensorboard=False,
             prediction_file=root / "Prediction.yml", predictions_dir=root / "Predictions_reference")
     os.environ["KONFAI_OVERWRITE"] = "True"
@@ -112,9 +110,7 @@ def resample_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
 
 
 def _read(experiment_dir: Path, predictions: str, case: str):
-    path = experiment_dir / predictions / TRAIN_NAME / "Dataset" / case / "sCT.mha"
-    assert path.exists(), f"missing prediction output: {path}"
-    return SimpleITK.ReadImage(str(path))
+    return SimpleITK.ReadImage(str(prediction_path(experiment_dir / predictions, TRAIN_NAME, case)))
 
 
 def test_the_case_runs_coarse_and_whole_and_comes_back_on_its_own_grid(resample_experiment) -> None:
@@ -127,9 +123,8 @@ def test_the_case_runs_coarse_and_whole_and_comes_back_on_its_own_grid(resample_
     # and the plan the run finished on is the one it records, not the one it started with
     plan = json.loads((resample_experiment["dir"] / "Predictions_oom" / TRAIN_NAME / "Plan.json").read_text())
     assert plan["rank"] == 0 and plan["out_of_memory_restarts"] == 1 and plan["resample_voxels"] <= 768 // 2
-    cases = sorted(path.name for path in resample_experiment["dataset_dir"].iterdir() if path.is_dir())
     for predictions in ("Predictions_budget", "Predictions_oom"):
-        for case in cases:
+        for case in case_names(resample_experiment["dataset_dir"]):
             reference = _read(resample_experiment["dir"], "Predictions_reference", case)
             image = _read(resample_experiment["dir"], predictions, case)
             assert image.GetSize() == reference.GetSize(), case

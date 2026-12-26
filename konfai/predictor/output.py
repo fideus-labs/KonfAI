@@ -42,6 +42,7 @@ from konfai.data.data_manager import (
 from konfai.data.patching import (
     Accumulator,
     Fold,
+    MostConfident,
     PathCombine,
     SlabAligner,
     SlabRegionStream,
@@ -49,10 +50,10 @@ from konfai.data.patching import (
     blend_axes,
     blend_overlap,
 )
-from konfai.data.patching.budget import _STREAM_STATS
+from konfai.data.patching.accumulate import SLAB_VALUES
 from konfai.data.patching.stage import _halo_radii, _HaloPull, _RemapPull
 from konfai.data.reduction import Concat, Reduction
-from konfai.data.spline import SLAB_VOXELS
+from konfai.data.spline import SLAB_VOXELS, value_range
 from konfai.data.transform import (
     Crop,
     InferenceStack,
@@ -64,14 +65,13 @@ from konfai.data.transform import (
     TransformLoader,
 )
 from konfai.data.transform.base import STACKED
-from konfai.data.transform.resample import RANGE_KEYS, _host_array
+from konfai.data.transform.resample import RANGE_KEYS
 from konfai.data.transform.shape import foreground_spans
 from konfai.utils.budget import format_bytes, node_local_ranks, resolve_memory_budget
 from konfai.utils.clock import SweepClock
 from konfai.utils.config import _escape_key_component, apply_config, config
 from konfai.utils.dataset import DENSE_TRANSFORMS_ENV, Attribute, Dataset, DataStream, drop_native_form
 from konfai.utils.dataset.memory_file import bounding
-from konfai.utils.dataset.statistics import data_statistics
 from konfai.utils.errors import KonfAIWarning, PredictorError
 from konfai.utils.runtime import (
     NeedDevice,
@@ -142,7 +142,7 @@ class _AsyncWriter:
 
 
 def _corner_context(shape: list[int]) -> RegionContext:
-    """The one-voxel corner a pipe's planning probe stands for, as a region of ``shape``."""
+    """The one-pixel corner a pipe's planning probe stands for, as a region of ``shape``."""
     corner = tuple(slice(0, 1) for _ in shape)
     return RegionContext(corner, corner, tuple(int(extent) for extent in shape))
 
@@ -241,7 +241,7 @@ class _RegionState:
     """
 
     shapes: list[list[int]]
-    #: The most values a voxel holds between two stages of the pipe: a block's widest form, channels included.
+    #: The most values a pixel holds between two stages of the pipe: a block's widest form, channels included.
     widest: int
     #: A region of the written image to the region of each space it is computed from, ``shapes`` for shapes: the
     #: pipe's input first, the region itself last.
@@ -269,7 +269,7 @@ class _RegionState:
     def support(self, changed: tuple[slice, ...], tile: int, level: int) -> tuple[slice, ...] | None:
         """The box of the written image that reads ``changed``, a box of the space ``level`` (``shapes[level]``, 0 the
         pipe's input), ``None`` when nothing reads it: outside the box, the image is the same whatever
-        ``changed`` holds. Each axis is searched alone, in slabs of ``tile`` voxels that span the other axes: a slab
+        ``changed`` holds. Each axis is searched alone, in slabs of ``tile`` pixels that span the other axes: a slab
         reads what every region of it reads, so the box holds every reader, and is the smallest on the tiles' grid
         when each stage maps an axis to an axis. The cost follows the axes' lengths, not the volume."""
         whole = [slice(0, extent) for extent in self.shapes[-1]]
@@ -307,7 +307,7 @@ _COMPARED_ROWS = 8
 
 
 def _changed(old: np.ndarray, new: np.ndarray) -> tuple[slice, ...] | None:
-    """The box of the spatial axes (all but the first) holding every voxel where ``new`` is not ``old`` bit for bit,
+    """The box of the spatial axes (all but the first) holding every pixel where ``new`` is not ``old`` bit for bit,
     ``None`` where none differs."""
     boxes = []
     # A few rows at a time: a map of the whole volume takes longer to allocate than its values to compare.
@@ -327,12 +327,6 @@ def _changed(old: np.ndarray, new: np.ndarray) -> tuple[slice, ...] | None:
 # Below this fraction of allocatable memory, the case takes the whole-volume path.
 # KONFAI_STREAM_WORTH_THRESHOLD overrides the fraction.
 _STREAM_WORTH_MIN_FRACTION = 0.05
-
-
-def _has_its_statistics(locality: PatchLocality, attribute: Attribute) -> bool:
-    """Whether a stage holds the statistics it reads: none, or ones it takes as present (``Normalize`` behind a
-    ``Clip`` that records its bounds). A stage measuring its own input finds no slab that holds it."""
-    return not locality.stat_keys or (locality.takes_present and all(key in attribute for key in locality.stat_keys))
 
 
 def _records_oom(method: Callable[..., Any]) -> Callable[..., Any]:
@@ -393,10 +387,12 @@ class OutputDataset(Dataset, NeedDevice):
         attributes: list[str] | None = None,
         state: bool = False,
         box_fill: float | None = None,
+        exact_format: bool = False,
     ) -> None:
         filename, _, file_format = split_path_spec(dataset_filename)
-        super().__init__(filename, file_format)
-        # ``Dataset.__init__`` does not forward ``super().__init__()``: initialise ``NeedDevice`` here.
+        # Not rebased yet: an output named as the inputs' folder (``./Dataset``) takes the store form they have.
+        super().__init__(filename, file_format, detect=not exact_format)
+        # ``Dataset.__init__`` does not forward ``super().__init__()``: initialize ``NeedDevice`` here.
         NeedDevice.__init__(self)
         self.group = group
         #: A state: an output a prediction session keeps for the case's next prediction (``GroupPrediction``'s
@@ -497,16 +493,6 @@ class OutputDataset(Dataset, NeedDevice):
     # Pinned staging pays off only above this size.
     _PINNED_OFFLOAD_MIN_BYTES = 64 * 1024 * 1024
 
-    def _offload_to_cpu(self, layer: torch.Tensor) -> torch.Tensor:
-        """Return a CPU patch whose storage is independent of the reusable offload buffer. Large CUDA
-        patches stage through pinned memory, then copy into owned pageable storage."""
-        with self._borrow_cpu_patch(layer) as patch:
-            if patch is not self._pin_buffer:
-                return patch
-            out = torch.empty(patch.shape, dtype=patch.dtype)
-            out.copy_(patch)
-            return out
-
     @contextmanager
     def _borrow_cpu_patch(self, layer: torch.Tensor) -> Iterator[torch.Tensor]:
         """Lend one CPU patch until this context exits, for synchronous accumulation only.
@@ -536,21 +522,32 @@ class OutputDataset(Dataset, NeedDevice):
     def prepare(self, name_layer: str) -> None:
         konfai_args = f"{konfai_root()}.outputs_dataset.{name_layer}.OutputDataset"
 
-        def build(name: str, loaders: dict[str, TransformLoader] | None) -> list[Transform]:
+        def build(
+            name: str, loaders: dict[str, TransformLoader] | None, before: list[Transform] | None = None
+        ) -> list[Transform]:
             transforms = [
                 loader.get_transform(classpath, konfai_args=f"{konfai_args}.{name}")
                 for classpath, loader in (loaders or {}).items()
             ]
             # Nothing inverts an output's stages (`_inverses` reads the input group's), so none may record an inverse
             # the input's own inverse would pop from the case's stack.
-            for transform in transforms:
+            for position, transform in enumerate(transforms):
+                if before is not None:  # a statistic is the output's, none the input or its file left in the scope
+                    transform.preceding = [*before, *transforms[:position]]
+                if isinstance(transform, Crop):
+                    raise PredictorError(
+                        f"{konfai_args}.{name}: 'Crop' finds its box as an input is planned, and crops no output.",
+                        "Crop the input group, with 'inverse: false' to write the output cropped, or crop the written"
+                        " output in a TRANSFORM run.",
+                    )
                 if isinstance(transform, TransformInverse):
                     transform.apply_inverse = False
             return transforms
 
-        self.before_reduction_transforms = build("before_reduction_transforms", self._before_reduction_transforms)
+        self.before_reduction_transforms = build("before_reduction_transforms", self._before_reduction_transforms, [])
+        # Ahead of the input's inverses, which pop the scope: a statistic it holds is taken, no other recorded over it.
         self.after_reduction_transforms = build("after_reduction_transforms", self._after_reduction_transforms)
-        self.final_transforms = build("final_transforms", self._final_transforms)
+        self.final_transforms = build("final_transforms", self._final_transforms, self.after_reduction_transforms)
 
         # The overlap needs an owner whether or not a combine is declared: Trim keeps each patch's
         # central band and never averages.
@@ -563,11 +560,11 @@ class OutputDataset(Dataset, NeedDevice):
         self.reduction = apply_config(subtree)(module_attribute(module, name))()
 
     def set_datasets(self, datasets: list[Dataset]) -> None:
-        for transform in self.before_reduction_transforms:
-            transform.set_datasets([*datasets, self])
-        for transform in self.after_reduction_transforms:
-            transform.set_datasets([*datasets, self])
-        for transform in self.final_transforms:
+        for transform in (
+            *self.before_reduction_transforms,
+            *self.after_reduction_transforms,
+            *self.final_transforms,
+        ):
             transform.set_datasets([*datasets, self])
 
     def set_patch_config(
@@ -680,8 +677,19 @@ class OutputDataset(Dataset, NeedDevice):
     ):
         with PREDICTION_CLOCK.phase("blend"):
             fold = self.patch_combine if isinstance(self.patch_combine, Fold) else None
+            if fold is not None:
+                models = number_of_channels_per_model or []
+                # Several models side by side, not their mean: the Fold leaves as many channels of each.
+                apart = len(models) if fold.per_model and layer.shape[0] == sum(models) else 1
+                if apart > 1 and len(set(models)) > 1 and isinstance(fold, MostConfident):  # it splits them evenly
+                    raise PredictorError(
+                        f"'{type(fold).__name__}' folds several models side by side when they have as many classes each:"
+                        f" these have {models}.",
+                        "Blend their probabilities (Mean, Gaussian) and take each model's Argmax, or predict them apart.",
+                    )
+                self._models_apart = fold.models = apart
             # The case opens on what the fold holds, on the patch's grid; a patch inverse keeps the patch's shape, so
-            # one voxel of the first patch entered as it came sizes it, a copy (an enter may work in place, and the
+            # one pixel of the first patch entered as it came sizes it, a copy (an enter may work in place, and the
             # patch enters once) spread over the patch's grid.
             opening = index_augmentation not in self.output_layer_accumulator.get(index_dataset, {})
             self._ensure_case_state(
@@ -702,18 +710,28 @@ class OutputDataset(Dataset, NeedDevice):
             for transform in self._inverses(dataset, patch=True):  # the model's output, undone before the fold
                 layer = transform.inverse(self.names[index_dataset], layer, attributes[index_patch])
             if fold is not None:
-                models = number_of_channels_per_model or []
-                # Several models side by side, not their mean: the Fold leaves as many channels of each.
-                self._models_apart = len(models) if fold.per_model and layer.shape[0] == sum(models) else 1
                 layer = fold.enter(layer)
             accumulator = self.output_layer_accumulator[index_dataset][index_augmentation]
-            slabs = self._blend_patch(index_dataset, index_patch, layer, accumulator)
-        if not self._stream_plans.get(index_dataset):
-            return
-        with PREDICTION_CLOCK.phase("finalize(stream)"):
-            self._advance_stream(
-                index_dataset, index_augmentation, accumulator, slabs, number_of_channels_per_model, dataset
-            )
+        streams = bool(self._stream_plans.get(index_dataset))
+        if streams:  # the rows the patch finalizes leave before it is blended
+            with PREDICTION_CLOCK.phase("finalize(stream)"):
+                self._advance_stream(
+                    index_dataset, index_augmentation, index_patch, number_of_channels_per_model, dataset
+                )
+        with PREDICTION_CLOCK.phase("blend"):
+            self._blend_patch(index_dataset, index_patch, layer, accumulator)
+        if streams and accumulator.is_full():
+            with PREDICTION_CLOCK.phase("finalize(stream)"):
+                self._advance_stream(index_dataset, index_augmentation, None, number_of_channels_per_model, dataset)
+
+    def _declare_attributes(self, header: Attribute) -> None:
+        """Apply the declared attributes over the inherited ones; an empty value drops a key."""
+        for key, value in self._attributes.items():
+            if value == "":
+                while key in header:  # the whole stack: an earlier entry must not resurface
+                    header.pop(key)
+            else:
+                header[key] = value
 
     def _ensure_case_state(
         self,
@@ -735,13 +753,7 @@ class OutputDataset(Dataset, NeedDevice):
         source_attribute = (
             Attribute(attribute) if attribute is not None else Attribute(input_dataset.cache_attributes[0])
         )
-        # The declared attributes are applied over the inherited ones; an empty value drops a key.
-        for key, value in self._attributes.items():
-            if value == "":
-                while key in source_attribute:  # the whole stack: an earlier entry must not resurface
-                    source_attribute.pop(key)
-            else:
-                source_attribute[key] = value
+        self._declare_attributes(source_attribute)
         slots, patch_size = input_dataset.patch.get_patch_slices(index_augmentation), input_dataset.patch.patch_size
         if len(slots) > 1:
             # The first patch's native form: the case assembled from several patches is that transform nowhere.
@@ -846,10 +858,8 @@ class OutputDataset(Dataset, NeedDevice):
             ),
         ]
 
-    def _blend_patch(
-        self, index_dataset: int, index_patch: int, layer: torch.Tensor, accumulator: Accumulator
-    ) -> list[tuple[slice, torch.Tensor]]:
-        """Blend one patch on the case's accumulate device and return the slabs it released."""
+    def _blend_patch(self, index_dataset: int, index_patch: int, layer: torch.Tensor, accumulator: Accumulator) -> None:
+        """Blend one patch on the case's accumulate device."""
         if index_dataset not in self._accum_device:
             self._accum_device[index_dataset] = self._accumulate_device(layer, accumulator)
             if layer.device.type != "cpu" and self._accum_device[index_dataset].type == "cpu":
@@ -864,11 +874,12 @@ class OutputDataset(Dataset, NeedDevice):
             accumulator.device = target
             if layer.device.type != "cpu" and len(accumulator.patch_slices) > 1:
                 with self._borrow_cpu_patch(layer) as cpu_patch:
-                    return accumulator.add_layer(index_patch, cpu_patch) or []
+                    accumulator.add_layer(index_patch, cpu_patch)
+                return
         elif str(layer.device) != str(target):
             layer = layer.to(target)
         try:
-            return accumulator.add_layer(index_patch, layer) or []
+            accumulator.add_layer(index_patch, layer)
         except torch.cuda.OutOfMemoryError:
             # Nothing is blended yet, so the rest of the case blends on the CPU; a mid-blend OOM is fatal.
             if layer.device.type == "cpu" or not accumulator.is_empty():
@@ -876,27 +887,33 @@ class OutputDataset(Dataset, NeedDevice):
             self._accum_device[index_dataset] = torch.device("cpu")
             torch.cuda.empty_cache()
             with self._borrow_cpu_patch(layer) as cpu_patch:
-                return accumulator.add_layer(index_patch, cpu_patch) or []
+                accumulator.add_layer(index_patch, cpu_patch)
 
     def _advance_stream(
         self,
         index_dataset: int,
         index_augmentation: int,
-        accumulator: Accumulator,
-        slabs: list[tuple[slice, torch.Tensor]],
+        index_patch: int | None,
         number_of_channels_per_model: list[int] | None,
         dataset: DatasetIter,
     ) -> None:
-        """Push the released slabs through the aligner and the finalize chain; on any error, abort
-        the sink and every slab stage before re-raising."""
-        copy_finished = accumulator.is_full()
-        if copy_finished:
-            slabs = slabs + cast(StreamingAccumulator, accumulator).finalize()
+        """Push the slabs ``index_patch`` releases, or every one left when None (the copy is whole), through the
+        aligner and the finalize chain, one at a time; on any error, abort the sink and every slab stage before
+        re-raising."""
+        accumulator = cast(StreamingAccumulator, self.output_layer_accumulator[index_dataset][index_augmentation])
         try:
             axis = cast(_StreamPlan, self._stream_plans[index_dataset]).axis
             aligner = self._aligners.setdefault(index_dataset, SlabAligner(self.nb_data_augmentation, axis=axis))
-            joint = aligner.push(index_augmentation, slabs, copy_finished)
-            self._consume_slabs(index_dataset, joint, number_of_channels_per_model, dataset)
+
+            def joint() -> Iterator[tuple[slice, dict[int, torch.Tensor]]]:
+                for slab in accumulator.release(index_patch):
+                    yield from aligner.push(index_augmentation, [slab])
+                    del slab  # before the next one is cut
+
+            self._consume_slabs(index_dataset, joint(), number_of_channels_per_model, dataset)
+            if index_patch is None:
+                accumulator.finalize()
+                aligner.push(index_augmentation, [], finished=True)
             finished = aligner.complete
             if finished:
                 self._finish_stream(index_dataset)
@@ -909,26 +926,22 @@ class OutputDataset(Dataset, NeedDevice):
 
             with suppress(Exception):
                 self._submit_write(abort)
-            plan = self._stream_plans.get(index_dataset)
-            if plan is not None:
-                for position in plan.slab_stages:
-                    with suppress(Exception):
-                        plan.stages[position].transform.stream_abort(self.names[index_dataset])
+            self._abort_slab_stages(index_dataset)
             raise
         if finished:
             self._close_stream(index_dataset)
 
     @staticmethod
     def _voxel_local(locality: PatchLocality, attribute: Attribute) -> bool:
-        """POINTWISE, or GLOBAL_STAT whose statistic the case attribute already carries and the stage takes: one
-        taking what is present (``takes_present``), or any once the statistics are seeded (``StatisticsSeeded``); a
-        ``Clip`` bound recorded by an earlier stage is otherwise measured again, on what the stage is handed."""
+        """POINTWISE, or GLOBAL_STAT whose statistic the case attribute carries once the statistics are seeded
+        (``StatisticsSeeded``); a ``Clip`` bound recorded by an earlier stage is otherwise measured again, on what the
+        stage is handed."""
         if locality.kind is LocalityKind.POINTWISE:
             return True
         return (
             locality.kind is LocalityKind.GLOBAL_STAT
             and all(key in attribute for key in locality.stat_keys)
-            and (not locality.stat_keys or locality.takes_present or "StatisticsSeeded" in attribute)
+            and (not locality.stat_keys or "StatisticsSeeded" in attribute)
         )
 
     def _report_once(self, key: str, message: str) -> None:
@@ -1010,7 +1023,7 @@ class OutputDataset(Dataset, NeedDevice):
         """The streaming plan for this case, its slabs cut along ``axis``, or ``None`` for the whole-volume path.
 
         The streamed part of the finalize chain is ``[pointwise*][region and pointwise stages]``. What
-        streaming cannot honour becomes a whole-volume TAIL run once on a post-reduction buffer, as does
+        streaming cannot honor becomes a whole-volume TAIL run once on a post-reduction buffer, as does
         a destination that cannot serve region writes. Refused outright: a reduction that is not
         voxel-local, a non-voxel-local before-reduction transform, a TTA copy whose un-augment does not
         act slab by slab (``_tta_streamable``), or a case too light to pay (``_worth_streaming``): see
@@ -1035,7 +1048,7 @@ class OutputDataset(Dataset, NeedDevice):
                 continue
             # A region stage measuring its own input (a B-spline's range) waits in the tail, seeded from the buffer: a
             # statistic present in the case's attribute describes another tensor.
-            if locality.kind.is_region and _has_its_statistics(locality, attribute):
+            if locality.kind.is_region and not locality.stat_keys:
                 if pipe_start is None:
                     pipe_start = position
                 continue
@@ -1108,31 +1121,48 @@ class OutputDataset(Dataset, NeedDevice):
     def _consume_slabs(
         self,
         index: int,
-        slabs: list[tuple[slice, dict[int, torch.Tensor]]],
+        slabs: Iterator[tuple[slice, dict[int, torch.Tensor]]],
         number_of_channels_per_model: list[int] | None,
         dataset: DatasetIter,
     ) -> None:
-        """Run each jointly finalized slab through the plan: prefix per slab, then sink, region
-        stream, or buffer. The first slab fixes the case's state (see ``_init_stream_state``)."""
-        plan = cast(_StreamPlan, self._stream_plans[index])
+        """Run each jointly finalized slab through the plan's prefix, and hand on what it leaves in blocks of a slab's
+        bytes at most: an Argmax leaves one channel of many, and the store takes its chunks from the first block."""
+        held: list[tuple[slice, torch.Tensor]] = []
         for region, copies in slabs:
+            plan = cast(_StreamPlan, self._stream_plans[index])
             block, attribute, stacked = self._finalize_slab(
                 index, copies, number_of_channels_per_model, plan, dataset, region
             )
-            if index not in self._post_prefix_attributes:
-                plan = self._init_stream_state(index, replace(plan, stacked=stacked), block, attribute)
-            state = self._region_states.get(index)
-            if state is not None:
-                for target, emitted in cast(SlabRegionStream, state.stream).push(region, block):
-                    self._write_stream_block(index, target, emitted, cast(Attribute, state.attribute))
-            elif plan.to_sink:
-                target = _slab(region, self.output_layer_accumulator[index][0].shape, plan.axis)
-                self._write_stream_block(index, target, block, attribute)
-            else:
-                buffer = self._stream_buffers[index]
-                spatial = self.output_layer_accumulator[index][0].shape
-                lead = (slice(None),) * (block.dim() - len(spatial))
-                buffer[(*lead, *_slab(region, spatial, plan.axis))] = block.to(buffer.device)
+            held.append((region, block))
+            full = (len(held) + 1) * block.nbytes > 2 * SLAB_VALUES
+            del copies, block  # before the next slab is cut
+            if full:
+                self._land_slabs(index, held, attribute, stacked)
+        if held:
+            self._land_slabs(index, held, attribute, stacked)
+
+    def _land_slabs(
+        self, index: int, held: list[tuple[slice, torch.Tensor]], attribute: Attribute, stacked: bool
+    ) -> None:
+        """Hand the prefix's blocks on as one, to the region stream, the sink or the buffer, and empty ``held``. The
+        first fixes the case's state (see ``_init_stream_state``)."""
+        plan = cast(_StreamPlan, self._stream_plans[index])
+        spatial = self.output_layer_accumulator[index][0].shape
+        region = slice(held[0][0].start, held[-1][0].stop)
+        lead = held[0][1].dim() - len(spatial)
+        block = held[0][1] if len(held) == 1 else torch.cat([block for _, block in held], dim=lead + plan.axis)
+        held.clear()
+        if index not in self._post_prefix_attributes:
+            plan = self._init_stream_state(index, replace(plan, stacked=stacked), block, attribute)
+        state = self._region_states.get(index)
+        if state is not None:
+            for target, emitted in cast(SlabRegionStream, state.stream).push(region, block):
+                self._write_stream_block(index, target, emitted, cast(Attribute, state.attribute))
+        elif plan.to_sink:
+            self._write_stream_block(index, _slab(region, spatial, plan.axis), block, attribute)
+        else:
+            buffer = self._stream_buffers[index]
+            buffer[(*(slice(None),) * lead, *_slab(region, spatial, plan.axis))] = block.to(buffer.device)
 
     def _init_stream_state(
         self, index: int, plan: _StreamPlan, block: torch.Tensor, attribute: Attribute
@@ -1200,7 +1230,7 @@ class OutputDataset(Dataset, NeedDevice):
 
         The pull map folds each stage's declaration backward from the written region down to the
         accumulator; ``produce`` walks the pipe forward over the pulled window. The fold is planned
-        by walking a one-voxel corner of ``block`` through the pipe with one evolving attribute (from ``attr0``,
+        by walking a one-pixel corner of ``block`` through the pipe with one evolving attribute (from ``attr0``,
         the case's attributes where the pipe starts),
         and ``produce`` replays the same transitions on a fresh copy per region. ``seed`` is the
         first stage's statistics, pushed right before it runs and taken back after it.
@@ -1222,7 +1252,7 @@ class OutputDataset(Dataset, NeedDevice):
                 for key, value in seed if position == 0 else ():
                     judged[key] = value
                 locality = stage.locality(judged)
-                if locality.kind.is_region and not ((position == 0 and seed) or _has_its_statistics(locality, judged)):
+                if locality.kind.is_region and locality.stat_keys and not (position == 0 and seed):
                     # A statistic of the stage's own input, which no slab holds: only the first stage is seeded.
                     raise PredictorError(f"{type(stage.transform).__name__} needs {sorted(locality.stat_keys)}")
                 kinds.append(locality.kind)
@@ -1232,29 +1262,24 @@ class OutputDataset(Dataset, NeedDevice):
                     pull_fns.append(_HaloPull(_halo_radii(locality.halo, len(shape)), shape))
                     shapes.append(list(shape))
                     probe = stage.stream_region(name, probe, _corner_context(shape), walking)
-                elif locality.kind is LocalityKind.REGRID:
-                    # A regrid states its transition instead of performing it: the one-voxel probe
-                    # cannot run through its inverse.
+                elif locality.kind.is_region:
                     transform = stage.transform
                     if stage.inverted:
-                        remapper = cast(TransformInverse, transform)
-                        pull_fns.append(_RemapPull(remapper.stream_region_target, shape, snapshot, name))
-                        out = remapper.inverse_transform_shape(list(shape), Attribute(walking))
-                        remapper.inverse_stream_cache_attribute(walking, shape)
+                        transform = cast(TransformInverse, transform)
+                        pull_fns.append(_RemapPull(transform.stream_region_target, shape, snapshot, name))
+                        out = transform.inverse_transform_shape(list(shape), Attribute(walking))
                     else:
                         pull_fns.append(_RemapPull(transform.stream_region_source, shape, snapshot, name))
                         out = transform.transform_shape(self.group_src, name, list(shape), Attribute(walking))
-                        transform.write_stream_cache_attribute(walking, shape, name)
                     shapes.append([int(extent) for extent in out])
-                elif locality.kind.is_region:
-                    if stage.inverted:
-                        remapper = cast(TransformInverse, stage.transform)
-                        pull_fns.append(_RemapPull(remapper.stream_region_target, shape, snapshot, name))
-                        out = remapper.inverse_transform_shape(list(shape), Attribute(walking))
-                    else:
-                        pull_fns.append(_RemapPull(stage.transform.stream_region_source, shape, snapshot, name))
-                        out = stage.transform.transform_shape(self.group_src, name, list(shape), Attribute(walking))
-                    shapes.append([int(extent) for extent in out])
+                    if locality.kind is LocalityKind.REGRID:
+                        # A regrid states its transition instead of performing it: the one-pixel probe
+                        # cannot run through its inverse.
+                        if stage.inverted:
+                            cast(TransformInverse, transform).inverse_stream_cache_attribute(walking, shape)
+                        else:
+                            transform.write_stream_cache_attribute(walking, shape, name)
+                        continue
                     # The stage's attribute transition on the probe: a crop's tensor answer is dropped, its pops kept.
                     result = (
                         _oriented(stage, name, probe, walking, shape)
@@ -1308,7 +1333,7 @@ class OutputDataset(Dataset, NeedDevice):
         state = _RegionState(shapes, widest, spans_for, produce, walks)  # named: ``produce`` records its attribute
         return state
 
-    #: The grain of a window's support, in voxels per axis of the written image.
+    #: The grain of a window's support, in pixels per axis of the written image.
     _SUPPORT_TILE = 64
 
     def _finalize_region(self, index: int, result: torch.Tensor, dataset: DatasetIter, spatial: list[int]) -> bool:
@@ -1435,7 +1460,9 @@ class OutputDataset(Dataset, NeedDevice):
             array = block.detach().cpu().numpy()
             sink = self._stream_sinks.get(index)
             if sink is None:
-                sink = self.open_data_stream(self.group, name, [array.shape[0], *spatial], array.dtype, attribute)
+                sink = self.open_data_stream(
+                    self.group, name, [array.shape[0], *spatial], array.dtype, attribute, list(array.shape)
+                )
                 if sink is None:
                     raise PredictorError(
                         f"Streamed write refused by the '{self.file_format}' backend for dtype"
@@ -1480,7 +1507,7 @@ class OutputDataset(Dataset, NeedDevice):
         whole_in_one_block: bool = False,
     ) -> bool:
         """Stream the tail from the buffer, on the accumulator's ``spatial`` grid, into the sink when its stages are region
-        or per-voxel ones and all it waited for is the buffer: whole along the slab axis (the faces grid resampling another
+        or per-pixel ones and all it waited for is the buffer: whole along the slab axis (the faces grid resampling another
         axis apart), or its range per channel, which its first stage clips to (a B-spline), measured on the buffer and
         seeded for that stage alone.
         The tail runs as a region pipe along the first axis it streams along, the slab axis first, and the finalized
@@ -1496,22 +1523,14 @@ class OutputDataset(Dataset, NeedDevice):
             return False
         seed: tuple[tuple[str, np.ndarray], ...] = ()
         if localities[0].stat_keys:
-            # Each channel's range, NaN left out, folded slab by slab as the store's statistics are: only the slab in
-            # hand is moved to the host or widened.
-            extent = spatial[plan.axis]
-            rows = max(1, SLAB_VOXELS // max(1, buffer.numel() // extent))
-            slabs = (
-                _host_array(buffer.narrow(plan.axis + 1, first, min(rows, extent - first)))
-                for first in range(0, extent, rows)
-            )
-            stats = data_statistics(slabs, keys=[_STREAM_STATS[key] for key in RANGE_KEYS])
-            seed = tuple((key, np.asarray(stats[_STREAM_STATS[key]], np.float64)) for key in RANGE_KEYS)
+            ranges = zip(RANGE_KEYS, value_range(buffer), strict=True)
+            seed = tuple((key, bound.double().cpu().numpy()) for key, bound in ranges)
         tail = replace(plan, pipe_start=plan.tail_start, tail_start=len(plan.stages), to_sink=True)
         for axis in sorted(range(len(spatial)), key=lambda axis: axis != plan.axis):
             state = self._make_pipe_state(index, replace(tail, axis=axis), spatial, buffer, seed)
             if state is not None:
                 break
-        if state is None:  # no axis streams (a one-voxel input): the buffer, whole, put back block by block
+        if state is None:  # no axis streams (a one-pixel input): the buffer, whole, put back block by block
             axis, state = plan.axis, self._make_pipe_state(index, tail, spatial, buffer, seed, whole=True)
         if state is None:
             return False
@@ -1575,7 +1594,7 @@ class OutputDataset(Dataset, NeedDevice):
     ) -> torch.Tensor:
         """One copy's slab through the per-copy head of ``_get_output``: un-augment it, split the model
         chunks, run before_reduction on each, and stack to the copy's ``[1, M, C, ...]`` block. A
-        per-voxel before-reduction transform is told where the slab sits (``stream_region``); a SLAB
+        per-pixel before-reduction transform is told where the slab sits (``stream_region``); a SLAB
         one goes through ``stream_slab``."""
         layer = self._unaugment(dataset, index, index_augmentation, layer)
         attribute = Attribute(self.attributes[index][index_augmentation][0])
@@ -1583,11 +1602,12 @@ class OutputDataset(Dataset, NeedDevice):
         context = _slab_context(region, spatial, axis)
         results = []
         for chunk in chunks:
+            scope = Attribute(attribute)  # the chunk's own: what a stage leaves reaches the next one
             for transform in self.before_reduction_transforms:
-                if transform.patch_locality(Attribute(attribute)).kind is LocalityKind.SLAB:
-                    chunk = transform.stream_slab(self.names[index], chunk, region, spatial, Attribute(attribute))
+                if transform.patch_locality(Attribute(scope)).kind is LocalityKind.SLAB:
+                    chunk = transform.stream_slab(self.names[index], chunk, region, spatial, scope)
                 else:
-                    chunk = transform.stream_region(self.names[index], chunk, context, Attribute(attribute))
+                    chunk = transform.stream_region(self.names[index], chunk, context, scope)
             results.append(chunk)
         # Chunks no transform touched stack as a view of the slab: torch.stack would copy it once per slab of the case.
         if len(results) == 1:
@@ -1631,6 +1651,20 @@ class OutputDataset(Dataset, NeedDevice):
                     result = stage.stream_region(self.names[index], result, context, attribute)
         return result, attribute, stacked
 
+    def _case_state(self) -> tuple[dict[int, Any], ...]:
+        """What is kept of each case until its last write, its name and its open sink apart."""
+        return (
+            self._stream_plans,
+            self._region_states,
+            self._stream_buffers,
+            self._post_prefix_attributes,
+            self._aligners,
+            self.output_layer_accumulator,
+            self.attributes,
+            self._accum_device,
+            self._reduce_device,
+        )
+
     def reset(self) -> None:
         """Drop every in-flight accumulation (the OOM-restart path re-runs the rank's cases from scratch)."""
         # A forward that ran out of memory beside this output's blend or reduction on the device (a whole case's
@@ -1645,30 +1679,27 @@ class OutputDataset(Dataset, NeedDevice):
             except Exception:  # nosec B110 - one sink failing to abort must not leak the others
                 pass
         self._stream_sinks.clear()
-        self._stream_plans.clear()
-        self._region_states.clear()
-        self._stream_buffers.clear()
-        self._post_prefix_attributes.clear()
-        self._aligners.clear()
-        self.output_layer_accumulator.clear()
-        self.attributes.clear()
         self.names.clear()
-        self._accum_device.clear()
-        self._reduce_device.clear()
+        for state in self._case_state():
+            state.clear()
         self._pin_buffer = None
         for revision in (self.revisions or {}).values():  # the restart writes them again
             revision.writes = revision.support = None
+
+    def _abort_slab_stages(self, index: int) -> None:
+        """Let go of what the case's slab-writing stages opened."""
+        plan = self._stream_plans.get(index)
+        if plan is not None:
+            for position in plan.slab_stages:
+                with suppress(Exception):
+                    plan.stages[position].transform.stream_abort(self.names[index])
 
     def discard(self, index: int) -> None:
         """Drop a case set aside before its last patch: its accumulation, and the streamed entry it
         began, which the backend removes, so no partial output is left for a rerun to skip."""
         if index not in self.output_layer_accumulator:
             return
-        plan = self._stream_plans.get(index)
-        if plan is not None:
-            for position in plan.slab_stages:
-                with suppress(Exception):
-                    plan.stages[position].transform.stream_abort(self.names[index])
+        self._abort_slab_stages(index)
         self._close_stream(index, PredictorError(f"case '{self.names[index]}' set aside"))
         self.names.pop(index, None)
 
@@ -1684,15 +1715,8 @@ class OutputDataset(Dataset, NeedDevice):
                 sink.abort(error)
 
         self._submit_write(operation)
-        self._stream_plans.pop(index, None)
-        self._region_states.pop(index, None)
-        self._stream_buffers.pop(index, None)
-        self._post_prefix_attributes.pop(index, None)
-        self._aligners.pop(index, None)
-        self.output_layer_accumulator.pop(index, None)
-        self.attributes.pop(index, None)
-        self._accum_device.pop(index, None)
-        self._reduce_device.pop(index, None)
+        for state in self._case_state():
+            state.pop(index, None)
 
     def setup(self, datasets: list[Dataset], groups: dict[str, list[str]]):
         self.set_datasets(datasets)
@@ -1737,7 +1761,7 @@ class OutputDataset(Dataset, NeedDevice):
         base_attr = self.attributes[index][index_augmentation][0]
         chunks = self._split_model_chunks(layer, number_of_channels_per_model, base_attr)
 
-        # The per-model channel reduction materialises a working volume on top of the resident
+        # The per-model channel reduction materializes a working volume on top of the resident
         # accumulator. Decided once per case whether it fits free VRAM; per augmentation would let the
         # device flip mid-case and hand the reduction a mixed-device list.
         if index not in self._reduce_device:
@@ -1746,11 +1770,11 @@ class OutputDataset(Dataset, NeedDevice):
             )
         reduce_device = self._reduce_device[index]
         results = []
-        for i, layer in enumerate(chunks):
-            attr = base_attr if (i == len(chunks) - 1) else Attribute(base_attr)
+        for layer in chunks:
+            scope = Attribute(base_attr)  # the chunk's own, as on a slab
             layer = layer.to(reduce_device)
             for transform in self.before_reduction_transforms:
-                layer = transform(self.names[index], layer, Attribute(attr))
+                layer = transform(self.names[index], layer, scope)
             # The chunk stays on its current device; ``get_output`` runs the finalize where the volume is.
             results.append(layer)
 
@@ -1764,8 +1788,7 @@ class OutputDataset(Dataset, NeedDevice):
         """Device for the channel-reduction transforms of case ``name``: this dataset's CUDA device when every chunk
         (plus working headroom, what each transform declares for the case) fits free VRAM, else CPU (the
         memory-safe fallback)."""
-        # NeedDevice stores a CUDA ordinal (int) on GPU and a torch.device on CPU; normalise to a device.
-        device = torch.device("cuda", self.device) if isinstance(self.device, int) else self.device
+        device = self._torch_device()
         if device.type != "cuda" or self._host_only:
             return torch.device("cpu")
         # Every copy parks its transformed chunks here until the cross-copy fold, which then holds its
@@ -1803,34 +1826,38 @@ class OutputDataset(Dataset, NeedDevice):
         self._host_only = self._host_only or changed
         return changed
 
+    def _accumulation_bytes(self, layer: torch.Tensor, accumulator: Accumulator) -> float:
+        """What blending a case's patches takes on their device, a forward aside."""
+        voxels = int(np.prod(accumulator.footprint_shape))
+        # result [C, volume] + weight_sum [volume] at the patch dtype, for EVERY augmentation: all of
+        # a case's accumulators are resident simultaneously.
+        needed = (layer.shape[0] + 1) * voxels * layer.element_size() * max(1, self.nb_data_augmentation)
+        # The channel reduction's working volume is budgeted separately by ``_reduction_device``.
+        if not isinstance(accumulator, StreamingAccumulator):
+            return needed
+        # Beside the window: the weighted patch, the slab in hand, three of its size while the finalize chain turns
+        # it, and up to ``_AsyncWriter._CAPACITY`` emitted ones awaiting their copy. Two windows bound the slabs of a
+        # window of few rows.
+        needed += layer.numel() * layer.element_size()
+        rows = accumulator.footprint_shape[accumulator.sweep_axis]
+        windows = min(2.0, (4 + _AsyncWriter._CAPACITY) * accumulator.slab_rows(layer.shape[0]) / rows)
+        if self.nb_data_augmentation > 1:
+            # Slab-aligned TTA holds pending slabs per copy and reduces through a float32
+            # accumulate: one window per copy plus one more for the reduction's transients.
+            windows = self.nb_data_augmentation + 4
+        return needed + windows * layer.shape[0] * voxels * layer.element_size()
+
     def _accumulate_device(self, layer: torch.Tensor, accumulator: Accumulator) -> torch.device:
         """Device on which to blend a case's patches: the GPU when the accumulator fits alongside the
         memory a forward needs, decided once per case at the first patch; else the CPU."""
-        device = torch.device("cuda", self.device) if isinstance(self.device, int) else self.device
+        device = self._torch_device()
         if device.type != "cuda" or layer.device.type != "cuda" or self._host_only:
             return torch.device("cpu")
         try:
             # A forward's transient footprint above the resident set, from the batch that just ran;
             # ``max_memory_allocated`` is a high-water mark, so the gate errs toward the CPU.
             transient = torch.cuda.max_memory_allocated(device) - torch.cuda.memory_allocated(device)
-        except Exception:  # nosec B110 - any CUDA query failure keeps the blend on CPU
-            return torch.device("cpu")
-        voxels = int(np.prod(accumulator.footprint_shape))
-        # result [C, volume] + weight_sum [volume] at the patch dtype, for EVERY augmentation: all of
-        # a case's accumulators are resident simultaneously.
-        accumulator_bytes = (layer.shape[0] + 1) * voxels * layer.element_size() * max(1, self.nb_data_augmentation)
-        # The channel reduction's working volume is budgeted separately by ``_reduction_device``.
-        needed = accumulator_bytes + transient
-        if isinstance(accumulator, StreamingAccumulator):
-            # Transients on top of the resident window: the advance clone, the emission slab and its
-            # weight clamp, and up to ``_AsyncWriter._CAPACITY`` emitted blocks awaiting their copy.
-            # Two window footprints bound the sum.
-            needed += 2 * layer.shape[0] * voxels * layer.element_size()
-            if self.nb_data_augmentation > 1:
-                # Slab-aligned TTA holds pending slabs per copy and reduces through a float32
-                # accumulate: one window per copy plus one more for the reduction's transients.
-                needed += (self.nb_data_augmentation + 2) * layer.shape[0] * voxels * layer.element_size()
-        try:
+            needed = self._accumulation_bytes(layer, accumulator) + transient
             free = _free_vram(device, needed / self._ACCUMULATE_MARGIN)
         except Exception:  # nosec B110 - any CUDA query failure keeps the blend on CPU
             return torch.device("cpu")
@@ -1895,7 +1922,7 @@ class OutputDataset(Dataset, NeedDevice):
 class OutputLayerDataset(OutputDataset):
     """Writes a model output as it comes out, on its own grid: an intermediate layer at another resolution than
     the input (features, a bottleneck) included. It is tied to no input group: no input transform is inverted.
-    The output keeps the case's origin, its first voxel on the input's first as a strided convolution places it,
+    The output keeps the case's origin, its first pixel on the input's first as a strided convolution places it,
     with the spacing scaled to the layer's size. Overlapping patches are blended by ``patch_combine``, rescaled
     to the layer's grid. The layer is assembled whole, within the memory budget."""
 
@@ -1910,6 +1937,7 @@ class OutputLayerDataset(OutputDataset):
         reduction: str = "Mean",
         attributes: list[str] | None = None,
         state: bool = False,
+        exact_format: bool = False,
     ) -> None:
         super().__init__(
             dataset_filename=dataset_filename,
@@ -1921,6 +1949,7 @@ class OutputLayerDataset(OutputDataset):
             reduction=reduction,
             attributes=attributes,
             state=state,
+            exact_format=exact_format,
         )
         self._streaming_enabled = False
 
@@ -1959,12 +1988,7 @@ class OutputLayerDataset(OutputDataset):
             ) from None
         header = Attribute(attribute) if attribute is not None else Attribute(input_dataset.cache_attributes[0])
         _scale_geometry(header, ratio)
-        for key, value in self._attributes.items():
-            if value == "":
-                while key in header:  # the whole stack: the case's own spacing must not resurface
-                    header.pop(key)
-            else:
-                header[key] = value
+        self._declare_attributes(header)
         if index_dataset not in self.output_layer_accumulator:
             # Every copy's accumulator is held until the case is written: its result and weight, per copy.
             voxels = int(np.prod([max(slot[axis].stop for slot in scaled) for axis in range(len(scaled[0]))]))
@@ -1992,12 +2016,13 @@ class OutputLayerDataset(OutputDataset):
             [int(size) for size in layer.shape[1:]],
             window,
             batch=False,
+            sweep_axis=input_dataset.patch.get_sweep_axis(index_augmentation),
             placement=input_dataset.patch.placement,
         )
 
 
 def _scaled(window: slice, ratio: Fraction) -> slice:
-    """``window`` of the input grid on a grid ``ratio`` times as large; refused unless it lands on whole voxels."""
+    """``window`` of the input grid on a grid ``ratio`` times as large; refused unless it lands on whole pixels."""
     start, stop = window.start * ratio, window.stop * ratio
     if start.denominator != 1 or stop.denominator != 1:
         raise ValueError(f"the patch at {window.start}:{window.stop} lands at {float(start)}:{float(stop)}")
@@ -2005,7 +2030,7 @@ def _scaled(window: slice, ratio: Fraction) -> slice:
 
 
 def _scale_geometry(header: Attribute, ratio: list[Fraction]) -> None:
-    """Rescale the case's spacing by ``ratio`` (array order); the origin stays, the layer's first voxel on the
+    """Rescale the case's spacing by ``ratio`` (array order); the origin stays, the layer's first pixel on the
     input's first."""
     if "Spacing" not in header:
         return

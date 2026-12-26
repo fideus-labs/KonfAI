@@ -39,7 +39,8 @@ konfai PREDICTION -y --gpu 0 --config Prediction.yml --models ckpt_a.pt ckpt_b.p
 - **Precision.** Members are combined in float16, which halves the memory of a many-class ensemble. Values
   above 65,504 overflow: keep model outputs in a normalised range and restore the scale in the output
   transforms.
-- **Resume.** A case whose outputs are all written is skipped; `-y` predicts everything again.
+- **Resume.** A case whose outputs are all written is skipped; `-y` predicts everything again. With another
+  `Prediction.yml` or other checkpoints the run is refused, and the message says what differs.
 - **Unreadable inputs.** A case whose file cannot be read (truncated, empty, corrupt) is set aside with a
   warning, and the others are predicted. Once they are written, the run fails naming the cases set aside.
   Those get no output, so a rerun predicts them once their files are fixed. Only read errors are set aside: a
@@ -94,7 +95,7 @@ includes the batch KonfAI sizes itself, which depends on the free VRAM. See
 
 | `Patch` field | Default | Effect |
 | --- | --- | --- |
-| `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis. |
+| `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis; `[]` is the whole case, 2-D or 3-D. |
 | `overlap` | `null` | Voxels (`16`), a fraction (`0.2`), `"20%"`, or one per axis. `null`: 20%. |
 | `pad_value` | `null` | What pads a patch past the volume (after it under `placement: pad`, half before and half after otherwise). `null`: the data's minimum; `edge`: the volume's edge voxel. |
 | `placement` | `pad` | Where the patches of an axis sit. `pad`: every `patch - overlap` voxels, the last one cut at the volume's end and padded. `end`: the same step, the last one moved back to end on the last voxel. `spread`: the fewest patches that cover the axis at that step, spread evenly from its first voxel to its last. Under `end` and `spread` only an axis shorter than the patch is padded. |
@@ -139,7 +140,8 @@ The key is the model output to save ({doc}`../reference/components/models`).
 | --- | --- |
 | `name_class` | The writer class (`OutputDataset`). |
 | `group` | The name of the written group. |
-| `dataset_filename` | Where to write, and in which format. |
+| `dataset_filename` | Where to write, and in which format. An output named as the inputs' folder (`./Dataset`) is written as a store when they are stores (OME-Zarr, DICOM). |
+| `exact_format` | `false` by default. `true`: the output keeps the format `dataset_filename` names, whatever the inputs'. `konfai-apps --output-format` sets it. |
 | `same_as_group` | `source:destination` groups whose geometry the output takes. |
 | `before_reduction_transforms` | Transforms applied to each copy before the copies are merged. |
 | `reduction` | How the test-time augmentation copies are merged (`Mean`, `Vote` for labels, …). |
@@ -148,7 +150,7 @@ The key is the model output to save ({doc}`../reference/components/models`).
 | `attributes` | Header values to set, as `key=value` (`key=` removes one). |
 | `state` | `false` by default. `true`: a prediction session keeps this output for the case's next prediction (`from_output`) and does not hand it back; a batch prediction writes it as any other. |
 | `box_fill` | Unset by default. A value: the network answers with a box of its case and not the case, and records the box on it (`konfai.network.prompted.boxed`); the output is the answer put back in the case, this value around it. The case is one patch, without test-time copies. |
-| `patch_combine` | How overlapping patches are blended: `Trim` (default), `Mean`, `Cosinus`, `Gaussian` (`sigma_scale`, default `0.125`; under `placement: end` a patch's weight is floored at `0.001`). Label maps take only `Trim`. |
+| `patch_combine` | How overlapping patches are blended: `Trim` (default), `Mean`, `Cosinus`, `Gaussian` (`sigma_scale`, default `0.125`; under `placement: end` a patch's weight is floored at `0.001`). Label maps take only `Trim`. `MostConfident` (`ignore_classes`) blends nothing: a patch of class probabilities leaves a label map, each voxel the class of the patch surest of it, and several models under `combine: Concat` leave one each. |
 
 `GaussianFloat16` is a `patch_combine` too: a Gaussian window (`sigma_scale`, default `0.125`) whose sums are
 kept in float16. Give the model `full_precision_outputs` so nothing rounds before it.

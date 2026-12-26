@@ -820,6 +820,23 @@ _EXPAND_CHAIN = """\
 """
 
 
+def test_a_run_s_config_copy_holds_the_blocks_it_included(tmp_path: Path) -> None:
+    _write_source(tmp_path, cases=1)
+    config = _write_config(tmp_path, _STREAMABLE.format(out=tmp_path / "out"))
+    text = config.read_text(encoding="utf-8")
+    head, clip, tail = text.partition(
+        "              Clip:\n                min_value: 0.0\n                max_value: 50.0\n"
+    )
+    assert clip
+    config.write_text(head + "              Clip: !include clip.yml\n" + tail, encoding="utf-8")
+    (tmp_path / "clip.yml").write_text("min_value: 0.0\nmax_value: 50.0\n", encoding="utf-8")
+
+    _build(tmp_path).setup(1)
+
+    record = (tmp_path / "Transforms" / "TEST" / config.name).read_text(encoding="utf-8")
+    assert "!include" not in record and "max_value: 50.0" in record
+
+
 def test_the_run_seed_reaches_the_draws_through_the_real_config(tmp_path: Path) -> None:
     """``manual_seed`` is declared on the workflow and consumed by the draws, four layers down.
 

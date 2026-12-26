@@ -29,11 +29,12 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import psutil
 import pytest
 
 pytest.importorskip("fastapi")
@@ -47,9 +48,10 @@ def job_record(session: Path, **fields: Any) -> None:
     (job_dir / "job.json").write_text(json.dumps({**payload, **fields}), encoding="utf-8")
 
 
-def feed_events(session: Path, monkeypatch: pytest.MonkeyPatch, root: Path) -> list[dict[str, Any]]:
-    """Everything the live generator emits for a session in one pass."""
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(root))
+def feed_events(
+    session: Path, done: Callable[[list[dict[str, Any]]], bool] = lambda events: len(events) > 6, timeout: float = 2
+) -> list[dict[str, Any]]:
+    """What the live generator emits for a session until ``done`` says so of the events read, or ``timeout``."""
     from konfai_studio.jobs import live
 
     async def collect() -> list[dict[str, Any]]:
@@ -63,11 +65,11 @@ def feed_events(session: Path, monkeypatch: pytest.MonkeyPatch, root: Path) -> l
                 for line in text.splitlines():
                     if line.startswith("data: "):
                         events.append(json.loads(line[6:]))
-                if len(events) > 6:
+                if done(events):
                     break
 
         try:
-            await asyncio.wait_for(drain(), timeout=2)
+            await asyncio.wait_for(drain(), timeout=timeout)
         except (TimeoutError, asyncio.CancelledError):
             pass
         finally:
@@ -77,24 +79,24 @@ def feed_events(session: Path, monkeypatch: pytest.MonkeyPatch, root: Path) -> l
     return asyncio.run(collect())
 
 
-def announced_runs(session: Path, monkeypatch: pytest.MonkeyPatch, root: Path) -> list[dict[str, Any]]:
+def announced_runs(session: Path) -> list[dict[str, Any]]:
     """The `run` events the feed emits for a session."""
-    return [event for event in feed_events(session, monkeypatch, root) if event.get("type") == "run"]
+    return [event for event in feed_events(session) if event.get("type") == "run"]
 
 
-def test_a_workflow_job_gets_its_tab_before_it_writes_anything(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_workflow_job_gets_its_tab_before_it_writes_anything(tmp_path: Path) -> None:
     """A training names its own runtime log, so its run is known at launch: the tab exists through the
     warm-up, and even if it dies before its first iteration."""
     session = tmp_path / "sessions" / "exp"
     session.mkdir(parents=True)
     job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(session / "Statistics/MR2CT/log_0.txt"))
 
-    runs = announced_runs(session, monkeypatch, tmp_path)
+    runs = announced_runs(session)
 
     assert [(run["run"], run["kind"]) for run in runs] == [("MR2CT", "train")]
 
 
-def test_a_transform_run_carries_where_its_data_went(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_transform_run_carries_where_its_data_went(tmp_path: Path) -> None:
     """A transform's run directory holds a log, a plan and a config copy, never the volumes.
 
     They land wherever each `Write:` pointed, which the run records in `outputs.json`. Without the
@@ -119,19 +121,17 @@ def test_a_transform_run_carries_where_its_data_went(tmp_path: Path, monkeypatch
         encoding="utf-8",
     )
 
-    runs = announced_runs(session, monkeypatch, tmp_path)
+    runs = announced_runs(session)
 
     assert [(run["run"], run["kind"], run["data"]) for run in runs] == [("CT_PREP", "transform", "Prepared")]
 
 
-def test_a_transform_with_several_chains_carries_every_destination(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_transform_with_several_chains_carries_every_destination(tmp_path: Path) -> None:
     """One transform, three chains, three `Write:` destinations. `data` still names the first (the
     single-chain panel keeps its one Browse), and `outputs` carries every chain with the run's own `path`
     (the `.h5` file for an h5 store, the directory otherwise), session-relative when the destination is
-    inside the session, as recorded when it is not. A manifest entry from before 1.9 has no `path`: its
-    `dataset` stands in."""
+    inside the session, as recorded when it is not. An entry without a `dataset` or a `path` that is a
+    string is not one."""
     session = tmp_path / "sessions" / "exp"
     run = session / "Transforms" / "PREP"
     run.mkdir(parents=True)
@@ -160,19 +160,18 @@ def test_a_transform_with_several_chains_carries_every_destination(
                     "group_src": "MR",
                     "group_dest": "MR_prep",
                     "dataset": str(elsewhere),
+                    "path": str(elsewhere),
                     "group": "MR_prep",
                     "format": "mha",
                 },
                 {"group_dest": "broken"},
-                # A path that is not a string is not one: the entry falls back to its dataset rather
-                # than stopping the feed on Path(list).
                 {"group_src": "MR", "group_dest": "MR_odd", "dataset": str(elsewhere), "path": ["not", "a", "path"]},
             ]
         ),
         encoding="utf-8",
     )
 
-    [announced] = announced_runs(session, monkeypatch, tmp_path)
+    [announced] = announced_runs(session)
 
     assert announced["data"] == "Prepared"
     assert announced["outputs"] == [
@@ -197,14 +196,6 @@ def test_a_transform_with_several_chains_carries_every_destination(
             "group_dest": "MR_prep",
             "group": "MR_prep",
             "format": "mha",
-            "dataset": str(elsewhere),
-            "path": str(elsewhere),
-        },
-        {
-            "group_src": "MR",
-            "group_dest": "MR_odd",
-            "group": "",
-            "format": "",
             "dataset": str(elsewhere),
             "path": str(elsewhere),
         },
@@ -233,30 +224,26 @@ def test_a_transform_run_log_yields_its_counter_and_never_a_curve_from_its_last_
         assert _runtime_events(closing, "PREP", "transform", 0) == ([], 0)
 
 
-def test_a_run_whose_data_is_its_own_directory_carries_no_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_run_whose_data_is_its_own_directory_carries_no_override(tmp_path: Path) -> None:
     """Every other kind writes under its run directory, and the client keeps its usual path."""
     session = tmp_path / "sessions" / "exp"
     session.mkdir(parents=True)
     job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(session / "Statistics/MR2CT/log_0.txt"))
 
-    assert all(run["data"] == "" for run in announced_runs(session, monkeypatch, tmp_path))
+    assert all(run["data"] == "" for run in announced_runs(session))
 
 
-def test_an_app_job_is_not_announced_under_a_name_it_will_not_keep(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_an_app_job_is_not_announced_under_a_name_it_will_not_keep(tmp_path: Path) -> None:
     """An app job is `app_MR` but its log lands in `ImpactSynth/`. Announcing it would give one run two
     tabs, and every metric would arrive in the other one."""
     session = tmp_path / "sessions" / "exp"
     session.mkdir(parents=True)
     job_record(session, kind="infer", run_name="app_MR", output_path=str(session / "AppOutputs/app_MR-a1b2"))
 
-    assert announced_runs(session, monkeypatch, tmp_path) == []
+    assert announced_runs(session) == []
 
 
-def test_an_app_run_appears_once_it_has_written_its_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_app_run_appears_once_it_has_written_its_log(tmp_path: Path) -> None:
     """...and it appears under the name it actually has, the moment there is something to follow.
 
     Its kind arrives in the workflow vocabulary (`infer` runs a prediction): announced as `infer`,
@@ -267,12 +254,12 @@ def test_an_app_run_appears_once_it_has_written_its_log(tmp_path: Path, monkeypa
     (output / "log_0.txt").write_text("Prediction : 0% 0/13 [00:00<?, ?it/s]\n", encoding="utf-8")
     job_record(session, kind="infer", run_name="app_MR", output_path=str(session / "AppOutputs/app_MR-a1b2"))
 
-    runs = announced_runs(session, monkeypatch, tmp_path)
+    runs = announced_runs(session)
 
     assert [(run["run"], run["kind"]) for run in runs] == [("ImpactSynth", "prediction")]
 
 
-def test_an_app_evaluation_is_announced_as_an_evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_app_evaluation_is_announced_as_an_evaluation(tmp_path: Path) -> None:
     """The evaluation table is gated on kind == "evaluation": an app `evaluate` run announced under the
     app vocabulary showed a tab with no scores under it."""
     session = tmp_path / "sessions" / "exp"
@@ -281,12 +268,12 @@ def test_an_app_evaluation_is_announced_as_an_evaluation(tmp_path: Path, monkeyp
     (output / "log_0.txt").write_text("Metric TRAIN : 0% 0/8 [00:00<?, ?it/s]\n", encoding="utf-8")
     job_record(session, kind="evaluate", run_name="eval_MR", output_path=str(session / "AppEvaluations/eval_MR-a1b2"))
 
-    runs = announced_runs(session, monkeypatch, tmp_path)
+    runs = announced_runs(session)
 
     assert [(run["run"], run["kind"]) for run in runs] == [("ImpactSynth", "evaluation")]
 
 
-def test_an_app_prediction_says_where_its_volumes_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_app_prediction_says_where_its_volumes_are(tmp_path: Path) -> None:
     """An app prediction writes its volumes under `<run>/Output`, not the `Predictions/<run>/Dataset`
     layout the client knows: without the `data` field, Browse would open the run's YAML config."""
     session = tmp_path / "sessions" / "exp"
@@ -295,14 +282,12 @@ def test_an_app_prediction_says_where_its_volumes_are(tmp_path: Path, monkeypatc
     (run / "log_0.txt").write_text("Prediction : 0% 0/13 [00:00<?, ?it/s]\n", encoding="utf-8")
     job_record(session, kind="infer", run_name="app_MR", output_path=str(session / "AppOutputs/app_MR-a1b2"))
 
-    runs = announced_runs(session, monkeypatch, tmp_path)
+    runs = announced_runs(session)
 
     assert [run["data"] for run in runs] == ["AppOutputs/app_MR-a1b2/ImpactSynth/Output"]
 
 
-def test_a_run_that_died_says_so_even_though_it_was_announced_first(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_run_that_died_says_so_even_though_it_was_announced_first(tmp_path: Path) -> None:
     """A workflow run is announced at launch AND followed through its log. When two blocks each marked
     the transition as seen, the first won and the terminal `status` never went out. Stop stayed on
     screen over a finished run, and every panel keyed on it stopped refreshing."""
@@ -312,7 +297,7 @@ def test_a_run_that_died_says_so_even_though_it_was_announced_first(
     log.write_text("Train : 0% 0/75 [00:00<?, ?it/s]\n", encoding="utf-8")
     job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(log), status="error", returncode=1)
 
-    events = feed_events(session, monkeypatch, tmp_path)
+    events = feed_events(session)
 
     terminal = [event for event in events if event.get("type") == "status"]
     assert [(event["run"], event["status"]) for event in terminal] == [("MR2CT", "error")]
@@ -347,9 +332,7 @@ def test_on_windows_a_job_whose_process_is_gone_reads_as_error(monkeypatch: pyte
         live.wait()
 
 
-def test_a_run_relaunched_outside_studio_reads_as_live_not_as_the_job_that_ended(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_run_relaunched_outside_studio_reads_as_live_not_as_the_job_that_ended(tmp_path: Path) -> None:
     """Studio offers a terminal, so a run is often relaunched outside it, appending to the same log.
     The old job record still claims that log, and taken at its word it painted a green 'done' over a
     progress bar at 30%, with no Stop control."""
@@ -367,10 +350,10 @@ def test_a_run_relaunched_outside_studio_reads_as_live_not_as_the_job_that_ended
         finished_at=1100.0,  # long over; the log above was written just now
     )
 
-    assert {run["status"] for run in announced_runs(session, monkeypatch, tmp_path)} == {"running"}
+    assert {run["status"] for run in announced_runs(session)} == {"running"}
 
 
-def test_a_job_that_just_finished_still_reads_as_finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_job_that_just_finished_still_reads_as_finished(tmp_path: Path) -> None:
     """The mirror case, and the one that must not regress: a run ends, its last line lands, and the
     record is stamped at that moment. Rewarming it on mtime alone would flip every finished run back
     to 'running' for the next few seconds."""
@@ -388,12 +371,10 @@ def test_a_job_that_just_finished_still_reads_as_finished(tmp_path: Path, monkey
         finished_at=time.time(),
     )
 
-    assert {run["status"] for run in announced_runs(session, monkeypatch, tmp_path)} == {"done"}
+    assert {run["status"] for run in announced_runs(session)} == {"done"}
 
 
-def test_the_console_keeps_a_workflows_milestones_and_drops_its_startup_chatter(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_console_keeps_a_workflows_milestones_and_drops_its_startup_chatter(tmp_path: Path) -> None:
     """Every workflow speaks as [KonfAI], so the console filter is what decides which of those lines
     a watcher sees: memory pressure and a workflow's own milestones, never the startup decisions."""
     session = tmp_path / "sessions" / "exp"
@@ -409,7 +390,7 @@ def test_the_console_keeps_a_workflows_milestones_and_drops_its_startup_chatter(
     )
     job_record(session, kind="transform", run_name="CT", log_path=str(log))
 
-    shown = [event["line"] for event in feed_events(session, monkeypatch, tmp_path) if event.get("type") == "log"]
+    shown = [event["line"] for event in feed_events(session) if event.get("type") == "log"]
 
     assert [line.split(":")[0] for line in shown] == [
         "[KonfAI] plan over 1 rank(s) | 75 entr(ies)",
@@ -640,7 +621,7 @@ def test_a_run_input_can_be_half_of_the_comparison_that_follows(tmp_path: Path) 
     assert (events[-1]["path"], events[-1]["compare"]) == (str(moved), str(ct))
 
 
-def test_a_run_launched_from_studio_still_says_where_it_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_run_launched_from_studio_still_says_where_it_writes(tmp_path: Path) -> None:
     """A workflow job is announced before its log exists, with no base yet; the discovery pass that knows
     the base came second and was swallowed as a duplicate status. The client kept an empty base, so
     Browse opened a config instead of the volumes and Delete hid itself."""
@@ -650,20 +631,15 @@ def test_a_run_launched_from_studio_still_says_where_it_writes(tmp_path: Path, m
     log.write_text("Training : 0% 0/75 [00:00<?, ?it/s]\n", encoding="utf-8")
     job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(log), status="running")
 
-    bases = [run["base"] for run in announced_runs(session, monkeypatch, tmp_path)]
+    bases = [run["base"] for run in announced_runs(session)]
 
     assert "Statistics/MR2CT" in bases, bases
 
 
-def test_a_status_change_re_announces_the_job_without_wiping_its_console(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_status_change_re_announces_the_job_without_wiping_its_console(tmp_path: Path) -> None:
     """The client gates its Stop control on the `job` event, so the feed re-sends it when the status
     moves. That second event must not carry a console reset: the run turning red is exactly when its
     traceback is on screen, and clearing it would leave the user with a red tab and nothing to read."""
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
-    from konfai_studio.jobs import live
-
     session = tmp_path / "sessions" / "exp"
     log = session / "Statistics" / "MR2CT" / "log_0.txt"
     log.parent.mkdir(parents=True)
@@ -671,37 +647,20 @@ def test_a_status_change_re_announces_the_job_without_wiping_its_console(
     running = {"kind": "train", "run_name": "MR2CT", "log_path": str(log), "runtime_log_path": str(log)}
     job_record(session, **running, status="running")
 
-    async def collect() -> list[dict[str, Any]]:
-        response = await live(session="exp")
-        stream = response.body_iterator
-        announcements: list[dict[str, Any]] = []
+    def dead_once_announced(events: list[dict[str, Any]]) -> bool:
+        announced = sum(event.get("type") == "job" for event in events)
+        if announced == 1:  # the run dies, on the log the console is already following
+            job_record(
+                session,
+                **running,
+                status="error",
+                finished_at=time.time(),
+                error="[Config] 'Trainer.Dataset' is empty.",
+            )
+        return announced >= 2
 
-        async def drain() -> None:
-            async for chunk in stream:
-                text = chunk if isinstance(chunk, str) else chunk.decode()
-                for line in text.splitlines():
-                    if line.startswith("data: ") and json.loads(line[6:]).get("type") == "job":
-                        announcements.append(json.loads(line[6:]))
-                if len(announcements) == 1:  # the run dies, on the log the console is already following
-                    job_record(
-                        session,
-                        **running,
-                        status="error",
-                        finished_at=time.time(),
-                        error="[Config] 'Trainer.Dataset' is empty.",
-                    )
-                elif len(announcements) >= 2:
-                    break
-
-        try:
-            await asyncio.wait_for(drain(), timeout=3)
-        except (TimeoutError, asyncio.CancelledError):
-            pass
-        finally:
-            await stream.aclose()
-        return announcements
-
-    announcements = asyncio.run(collect())
+    events = feed_events(session, dead_once_announced, timeout=3)
+    announcements = [event for event in events if event.get("type") == "job"]
 
     assert [event["status"] for event in announcements] == ["running", "error"]
     assert [event["console_reset"] for event in announcements] == [True, False]
@@ -712,7 +671,7 @@ def test_a_status_change_re_announces_the_job_without_wiping_its_console(
     assert {"kind", "summary", "fix"} <= set(announcements[1]["diagnosis"])
 
 
-def test_a_metric_that_is_not_a_number_still_leaves_valid_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_metric_that_is_not_a_number_still_leaves_valid_json(tmp_path: Path) -> None:
     """A NaN metric is ordinary: Dice against an empty prediction is 0/0. `json.dumps` writes it as the
     bare token NaN, which JSON does not define, so the browser throws on that frame AND on every frame
     behind it: one undefined Dice took the whole live feed down until the page was reloaded."""
@@ -726,7 +685,7 @@ def test_a_metric_that_is_not_a_number_still_leaves_valid_json(tmp_path: Path, m
     )
     job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(log), status="running")
 
-    events = feed_events(session, monkeypatch, tmp_path)  # parsed as strict JSON by the helper
+    events = feed_events(session)  # parsed as strict JSON by the helper
 
     values = [event["values"] for event in events if event.get("type") == "metric"]
     assert values, "the training line produced no metric event"
@@ -734,9 +693,7 @@ def test_a_metric_that_is_not_a_number_still_leaves_valid_json(tmp_path: Path, m
     assert any(v.get("UNet:CrossEntropyLoss") == 3.703673 for v in values), values
 
 
-def test_a_value_is_dated_by_its_log_not_by_the_page_that_reads_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_value_is_dated_by_its_log_not_by_the_page_that_reads_it(tmp_path: Path) -> None:
     """A run opened after it ended shows when it ran: every value carries its log's last write."""
     session = tmp_path / "sessions" / "exp"
     log = session / "Statistics" / "MR2CT" / "log_0.txt"
@@ -750,14 +707,12 @@ def test_a_value_is_dated_by_its_log_not_by_the_page_that_reads_it(
     os.utime(log, (ended, ended))
     job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(log), status="done")
 
-    events = feed_events(session, monkeypatch, tmp_path)
+    events = feed_events(session)
 
     assert [event["at"] for event in events if event.get("type") == "metric"] == [ended * 1000]
 
 
-def test_the_trainers_answer_to_a_live_request_reaches_the_feed_in_the_order_of_the_log(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_trainers_answer_to_a_live_request_reaches_the_feed_in_the_order_of_the_log(tmp_path: Path) -> None:
     """The page marks a change where the curves stood when it took effect: the answer is one event of the feed,
     between the values logged before it and those logged after. It is dated by its request, not by the log's last
     write as a value is: a run opened after it ended shows when each change was sent."""
@@ -783,7 +738,7 @@ def test_the_trainers_answer_to_a_live_request_reaches_the_feed_in_the_order_of_
     job_record(session, kind="train", run_name="MR2CT", runtime_log_path=str(log), status="done")
 
     events = [
-        event for event in feed_events(session, monkeypatch, tmp_path) if event.get("type") in ("metric", "control")
+        event for event in feed_events(session) if event.get("type") in ("metric", "control")
     ]
 
     assert [event["type"] for event in events] == ["metric", "control", "metric"]
@@ -866,7 +821,6 @@ def test_many_runtime_logs_share_a_budget_and_all_eventually_advance(tmp_path, m
         log.parent.mkdir(parents=True)
         log.write_text("x" * jobs._TICK_BYTES)
         runs.append((log, str(index), "train", "running", ""))
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
     monkeypatch.setattr(jobs, "_all_jobs", lambda name: [])
     monkeypatch.setattr(jobs, "_discover_session_runs", lambda name, records: runs)
     original = jobs._tail_lines
@@ -910,9 +864,19 @@ def test_a_just_exited_process_is_not_painted_failed_at_once(monkeypatch) -> Non
     """The MCP monitor flips a finished job to 'done' moments after its process exits: the feed waits."""
     from konfai_studio import jobs
 
-    monkeypatch.setattr(jobs, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(jobs, "job_process_alive", lambda *_: False)
     jobs._DEAD_SINCE.clear()
     job = {"job_id": "j-scout", "status": "running", "pid": 424242}
     assert jobs._live_status(job) == "running"  # first sighting: grace
     jobs._DEAD_SINCE["j-scout"] -= jobs._DEAD_GRACE_S + 1
     assert jobs._live_status(job) == "error"  # still gone after the grace: a dead run
+
+
+def test_a_process_that_reused_a_dead_job_s_pid_is_not_that_job(monkeypatch) -> None:
+    from konfai_studio import jobs
+
+    monkeypatch.setattr(jobs, "_DEAD_GRACE_S", 0.0)
+    created = psutil.Process().create_time()
+    job = {"job_id": "j-reused", "status": "running", "pid": os.getpid()}
+    assert jobs._live_status({**job, "proc_create_time": created + 2}) == "running"  # the clock stepped meanwhile
+    assert jobs._live_status({**job, "proc_create_time": created - 60}) == "error"

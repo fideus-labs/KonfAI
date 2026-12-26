@@ -18,7 +18,6 @@
 are not. The image goes through as a volume one plane thick, ``EngineRegistration`` hands the engine the plane itself,
 and the transform, a field or an affine, is brought back to 2-D at the end, for the moved image and every later use."""
 
-import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -26,7 +25,7 @@ from pathlib import Path
 import numpy as np
 import SimpleITK as sitk
 from konfai.utils.dataset import as_affine, image_to_data
-from konfai.utils.dataset.staging import publish
+from konfai.utils.dataset.staging import staged_entry
 from konfai.utils.errors import KonfAIError
 from konfai.utils.ITK import read_displacement_field
 from konfai.utils.ome_zarr import (
@@ -146,14 +145,9 @@ def _lifted_affine(transform: sitk.Transform) -> sitk.AffineTransform:
 def _write_store(path: Path, write: Callable[[Path], None]) -> None:
     """``write`` the store ``path``, staged beside it and published once complete: ``path`` may hold the only copy of
     the plane being rewritten."""
-    staging = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
+    with staged_entry(path) as staging:
         write(staging)
-        publish(staging, path)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    clear_ome_zarr_cache(path)  # the reader memoises a store by its path
+    clear_ome_zarr_cache(path)  # the reader memoizes a store by its path
 
 
 def _project_store(path: Path) -> None:

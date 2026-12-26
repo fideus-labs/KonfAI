@@ -21,8 +21,10 @@ from functools import partial
 import torch
 from konfai.data.patching import ModelPatch
 from konfai.network import blocks, network
+from konfai.utils.config import config
 
 
+@config()
 class Discriminator(network.Network):
     class DiscriminatorNLayers(network.ModuleArgsDict):
         def __init__(self, channels: list[int], strides: list[int], dim: int) -> None:
@@ -84,6 +86,7 @@ class Discriminator(network.Network):
         self.add_module("Head", Discriminator.DiscriminatorHead(channels[-1], dim))
 
 
+@config()
 class Generator(network.Network):
     class GeneratorStem(network.ModuleArgsDict):
         def __init__(self, in_channels: int, out_channels: int, dim: int) -> None:

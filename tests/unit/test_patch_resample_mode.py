@@ -82,6 +82,8 @@ def test_the_patch_mode_is_tile_or_resample() -> None:
         DatasetPatch([0, 0, 0], mode="shrink")
     with pytest.raises(ConfigError):
         DatasetPatch([0, 0, 0], max_voxels=0)
+    with pytest.raises(ConfigError, match="no axis to cut"):  # it was ignored
+        DatasetPatch(None, max_voxels=1000)
 
 
 def test_an_unset_max_voxels_is_the_tighter_of_the_gpu_and_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,6 +123,16 @@ def test_a_label_thinner_than_the_coarse_spacing_survives_the_coarsening() -> No
     assert coarse[..., 0].all() and not coarse[..., 1:].any()
     image = torch.rand(1, 16, 16, 16)
     assert dilate(_CASE, image, attribute) is image  # an image is not a label map
+
+
+def test_a_case_that_fits_is_not_dilated_by_a_larger_one() -> None:
+    attribute = Attribute(geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+    dilate = CoarseLabelDilate(64)
+    dilate.transform_shape("Volume", "LARGE", [16, 16, 16], attribute)
+    dilate.transform_shape("Volume", "SMALL", [4, 4, 4], attribute)
+    label = torch.zeros(1, 4, 4, 4, dtype=torch.uint8)
+    label[0, 0, 0, 0] = 1
+    assert dilate("SMALL", label, attribute).sum() == 1
 
 
 def test_a_store_of_one_level_is_read_at_it(tmp_path: Path) -> None:

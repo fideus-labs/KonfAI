@@ -81,11 +81,11 @@ _ONE_PASS_STATES = (str(State.PREDICTION), str(State.EVALUATION), str(State.TRAN
 def _patch_misplacement(reference: DatasetManager, manager: DatasetManager, a: int) -> str | None:
     """Why the patches of copy ``a`` of ``manager`` do not cover what those of ``reference`` cover, or None.
 
-    Patch k is read at the same index from every group, each cut from voxel 0 of its own grid, and handed on with its
-    case's geometry. It covers one place only when it starts at the same voxel in both groups (their sweep axes may
+    Patch k is read at the same index from every group, each cut from pixel 0 of its own grid, and handed on with its
+    case's geometry. It covers one place only when it starts at the same pixel in both groups (their sweep axes may
     order the patches differently) and both grids put every corner of it at the same physical point, within a tenth
-    of a voxel: header noise passes, a resampling or a swap of axes does not. Two affine grids drift apart most at a
-    corner, so the corners cover the patch. A group without a geometry is taken at its voxels.
+    of a pixel: header noise passes, a resampling or a swap of axes does not. Two affine grids drift apart most at a
+    corner, so the corners cover the patch. A group without a geometry is taken at its pixels.
     """
     slots = [group.patch.get_patch_slices(a) for group in (reference, manager)]
     for index, (first, second) in enumerate(zip(*slots, strict=True)):
@@ -132,11 +132,13 @@ class DataSources(ABC):
         figure twice, which is the honest answer for a workflow whose every step reads a volume: no
         room, no pinning.
         """
-        managers = [manager for group in (self._managers or {}).values() for manager in group]
-        if not managers:
-            return 0, 0
-        volume = min(int(np.prod(manager.base_shape, dtype=np.int64)) for manager in managers) * CASE_ELEMENT_BYTES
+        volumes = (int(np.prod(manager.base_shape, dtype=np.int64)) for manager in self._every_manager())
+        volume = min(volumes, default=0) * CASE_ELEMENT_BYTES
         return volume, volume
+
+    def _every_manager(self) -> list[DatasetManager]:
+        """The managers whose cases a step may read."""
+        return [manager for group in (self._managers or {}).values() for manager in group]
 
     @abstractmethod
     def __init__(
@@ -171,11 +173,7 @@ class DataSources(ABC):
         return resolve_memory_budget(self.memory_budget)
 
     def get_groups_dest(self):
-        groups_dest = []
-        for group_src in self.groups_src:
-            for group_dest in self.groups_src[group_src]:
-                groups_dest.append(group_dest)
-        return groups_dest
+        return [group_dest for groups_dest in self.groups_src.values() for group_dest in groups_dest]
 
     def _check_destination_groups_are_unique(self) -> None:
         """A destination group names ONE chain, whatever source group it reads. It is the key
@@ -511,6 +509,8 @@ class Data(DataSources):
     ) -> None:
         super().__init__(dataset_filenames, groups_src, subset, memory_budget)
         self.patch = patch
+        #: The axes the network's convolutions work on (:meth:`set_free_axis_multiple`).
+        self.convolved_axes = 0
         self.validation = validation
         self.validation_augmentations = validation_augmentations
         self.data_augmentations_list = data_augmentations_list or {}
@@ -625,23 +625,13 @@ class Data(DataSources):
         # The managers are what says how each case is read, which is what the worker default turns on.
         self._configure_data_loading(self.use_cache)
 
-    def _estimate_cached_bytes(self) -> int:
-        """Raw in-RAM size of the whole prepared dataset, from headers alone (no voxel read). Sums
-        ``prod(shape) x 4`` over every case of every source group, once per COPY the cache holds (see
-        ``CASE_ELEMENT_BYTES``): the base tensor plus one per augmentation draw, which validation
-        only makes when ``validation_augmentations``. It ignores the allocator's arenas, which settle
-        about a third higher than the tensors counted here.
-
-        The LANDED shape, which is what a cache holds: :meth:`DatasetManager._load` appends the
-        chain's output, not its input. Measured on a 3 mm resample of a 1 mm case, per case held for
-        the life of the run: 2.4 MiB against the 2.5 counted here
-        (:func:`~konfai.utils.runtime.bound_allocator_growth` is what makes the two agree; without it
-        the volume a read frees stays in the heap and the process holds 6.5). The channel count stays
-        the stored one, which no fold tracks."""
-        return self._estimate_bytes()[1]
-
     def _estimate_bytes(self) -> tuple[int, int]:
-        """What the cases weigh as stored, and what the chain lands them at.
+        """What the cases weigh as stored, and what the chain lands them at, from headers alone (no pixel read).
+
+        Sums ``prod(shape) x 4`` (:data:`CASE_ELEMENT_BYTES`) over every case of every source group, once per COPY
+        the cache holds: the base tensor plus one per augmentation draw, which validation only makes when
+        ``validation_augmentations``. It ignores the allocator's arenas, which settle about a third higher than the
+        tensors counted here (:func:`~konfai.utils.runtime.bound_allocator_growth` returns a freed volume).
 
         The cache holds, and is charged, the landed figure. The stored one is reported beside it,
         because a chain that shrinks its cases makes the two differ by a large factor and the reader
@@ -669,11 +659,7 @@ class Data(DataSources):
         The pair :func:`~konfai.utils.runtime.bound_allocator_growth` needs: a threshold between
         them keeps a freed volume out of the heap without charging the step. A step here is a
         batch of patches, and a read brings in one case of one group, as stored: the smallest one."""
-        managers = self._every_manager()
-        if not managers:
-            return 0, self._step_bytes()
-        volume = min(int(np.prod(manager.base_shape, dtype=np.int64)) for manager in managers) * CASE_ELEMENT_BYTES
-        return volume, self._step_bytes()
+        return super().allocation_scales()[0], self._step_bytes()
 
     def _every_manager(self) -> list[DatasetManager]:
         """The training and the validation cases' managers: a step reads either."""
@@ -698,7 +684,7 @@ class Data(DataSources):
             voxels = max(
                 (int(np.prod(manager.spatial_shape, dtype=np.int64)) for manager in self._every_manager()), default=0
             )
-        # A 2.5D stack carries its neighbours as channels, so a patch is that many times its extent.
+        # A 2.5D stack carries its neighbors as channels, so a patch is that many times its extent.
         stacked = 1 if self.patch is None else max(1, self.patch.extend_slice + 1)
         channels = max((int(manager.landed_channels) for manager in self._every_manager()), default=1)
         # Twice a batch: the loader prefetches one while the step holds another, and pinning copies it.
@@ -810,6 +796,23 @@ class Data(DataSources):
         if managers is not None and (self.case_names, self._validation_names) != (names[:split], names[split:]):
             managers = None  # not a cut of the run order: the built indices would not follow the partitions
         self._build_partitions(dataset_name, managers)
+        self._refuse_flat_cases()
+
+    def _refuse_flat_cases(self) -> None:
+        """Refuse a case that gives the network fewer axes than its every convolution works on. torch would take the
+        batch for one volume, a channel or a case for an axis of it, and write a wrong result."""
+        squeezed = self.patch.patch_size.count(1) if self.patch is not None and self.patch.patch_size else 0
+        axes: dict[str, int] = {}
+        for prepared in (self._managers, self._validation_managers):
+            for manager in (manager for managers in (prepared or {}).values() for manager in managers):
+                axes[manager.name] = max(axes.get(manager.name, 0), len(manager.shapes[0]) - squeezed)
+        for name, given in axes.items():
+            if given < self.convolved_axes:
+                raise DatasetManagerError(
+                    f"The network convolves {self.convolved_axes} axes, and case '{name}' gives it {given}.",
+                    f"Give it an image of {self.convolved_axes} axes"
+                    + (", or a patch_size without a 1." if squeezed else "."),
+                )
 
     def _readable(
         self, names: list[str], dataset_name: dict[str, dict[str, list[str]]], set_aside: dict[str, str]
@@ -882,14 +885,15 @@ class Data(DataSources):
         return [max(int(shape[axis]) for shape in shapes if len(shape) == rank) for axis in range(rank)]
 
     def worst_case_voxels(self) -> int:
-        """The most voxels one group of a prepared case or copy holds: what a case taken whole holds. The product of
+        """The most pixels one group of a prepared case or copy holds: what a case taken whole holds. The product of
         ``worst_case_shape`` overstates it when the grids differ per axis (a long thin volume beside a wide flat one)."""
         return max((math.prod(int(n) for n in shape) for shape in self._prepared_shapes()), default=0)
 
-    def set_free_axis_multiple(self, multiple: list[int] | None) -> None:
-        """Record the model's per-axis downsampling factor on the shared patch BEFORE ``prepare()``
-        cuts the grids, so every case's free (``0``) axis rounds up to a valid model input. A no-op
-        without a patch (evaluation) or without a free axis."""
+    def set_free_axis_multiple(self, multiple: list[int] | None, convolved_axes: int = 0) -> None:
+        """Record what the model asks of its input BEFORE ``prepare()``: its per-axis downsampling factor, on the
+        shared patch, so every case's free (``0``) axis rounds up to a valid size (a no-op without a patch or a free
+        axis), and the axes its convolutions work on, which each case must have (:meth:`_refuse_flat_cases`)."""
+        self.convolved_axes = convolved_axes
         if self.patch is not None:
             self.patch.free_axis_multiple = multiple
 
@@ -931,7 +935,7 @@ class Data(DataSources):
         grouped = list(managers.items())
         if len(grouped) < 2:
             return
-        # An evaluation pairs the same voxels whole or in patches and warns of another geometry itself.
+        # An evaluation pairs the same pixels whole or in patches and warns of another geometry itself.
         placed = os.environ.get("KONFAI_STATE") != str(State.EVALUATION)
         reference_group, reference_managers = grouped[0]
         for group, group_managers in grouped[1:]:
@@ -1075,12 +1079,18 @@ class Data(DataSources):
         return managers, mapping
 
     @staticmethod
+    def _contiguous(mapping: list[tuple[int, int, int]], world_size: int) -> list[list[tuple[int, int, int]]]:
+        """``world_size`` contiguous shards of ``mapping``, whose lengths differ by one entry at most."""
+        size = len(mapping)
+        return [mapping[(size * rank) // world_size : (size * (rank + 1)) // world_size] for rank in range(world_size)]
+
+    @staticmethod
     def _split(mapping: list[tuple[int, int, int]], world_size: int) -> list[list[tuple[int, int, int]]]:
         if len(mapping) == 0:
             return [[] for _ in range(world_size)]
 
         mappings: list[list[tuple[int, int, int]]] = []
-        # One-pass workflows shard by CASE; the TRAIN branch below pads duplicates for DDP, which
+        # One-pass workflows shard by CASE; the TRAIN branch below pads duplicates, which
         # would hand the same case to two ranks, two concurrent writers of one per-case output.
         if konfai_state() in _ONE_PASS_STATES:
             mapping_by_index: dict[int, list[tuple[int, int, int]]] = {}
@@ -1094,13 +1104,9 @@ class Data(DataSources):
             for shard in _balanced_case_partitions(case_loads, world_size):
                 mappings.append([entry for case in sorted(shard) for entry in mapping_by_index[case]])
         else:
-            size = len(mapping)
-            for rank in range(world_size):
-                start = (size * rank) // world_size
-                end = (size * (rank + 1)) // world_size
-                mappings.append(mapping[start:end])
-            # TRAIN/RESUME wraps the model in DDP(static_graph=True): every rank must run the same
-            # number of backward all-reduces per epoch, so the shards are equalised in length. PAD
+            mappings = Data._contiguous(mapping, world_size)
+            # TRAIN/RESUME averages the gradients of the ranks at every step: each must run the same
+            # number of steps per epoch, so the shards are equalized in length. PAD
             # the shorter shards (wrapping their own head) rather than truncating, which would
             # permanently drop the tail sample of the longer shards. A shard that holds nothing has
             # no head to fill from and takes the mapping's head. world_size == 1 is a no-op.
@@ -1113,16 +1119,13 @@ class Data(DataSources):
         mapping: list[tuple[int, int, int]], world_size: int, batch_size: int
     ) -> list[tuple[list[tuple[int, int, int]], int]]:
         """Contiguous shards, each with the padding it ends with: every entry is scored once, on one
-        rank. DDP needs the same number of forwards on every rank, and the shards differ by one entry
+        rank. The ranks train and validate in step, and the shards differ by one entry
         at most, so a shard a batch short (its length a multiple of the batch) takes one entry more,
         its head or the mapping's: a batch of its own at the end, run and never scored. A one-pass
-        workflow runs no DDP and scores a case from all its patches: its shards are ``_split``'s."""
+        workflow has no step to share and scores a case from all its patches: its shards are ``_split``'s."""
         if konfai_state() in _ONE_PASS_STATES:
             return [(shard, 0) for shard in Data._split(mapping, world_size)]
-        size = len(mapping)
-        shards = [
-            mapping[(size * rank) // world_size : (size * (rank + 1)) // world_size] for rank in range(world_size)
-        ]
+        shards = Data._contiguous(mapping, world_size)
         batch_size = max(1, batch_size)
         batches = max(-(-len(shard) // batch_size) for shard in shards)
         return [
@@ -1133,17 +1136,9 @@ class Data(DataSources):
     @staticmethod
     def _remap_dataset_indices(mapping_tmp: list[tuple[int, int, int]]) -> tuple[list[int], list[tuple[int, int, int]]]:
         """Compress sparse dataset indices into local contiguous indices for one loader shard."""
-        local_indices: list[int] = []
-        index_map: dict[int, int] = {}
-        remapped_mapping: list[tuple[int, int, int]] = []
-        for dataset_index, augmentation_index, patch_index in mapping_tmp:
-            local_index = index_map.get(dataset_index)
-            if local_index is None:
-                local_index = len(local_indices)
-                local_indices.append(dataset_index)
-                index_map[dataset_index] = local_index
-            remapped_mapping.append((local_index, augmentation_index, patch_index))
-        return local_indices, remapped_mapping
+        local_indices = list(dict.fromkeys(dataset_index for dataset_index, _, _ in mapping_tmp))
+        index_map = {dataset_index: local_index for local_index, dataset_index in enumerate(local_indices)}
+        return local_indices, [(index_map[index], augmentation, patch) for index, augmentation, patch in mapping_tmp]
 
     def get_data(self, world_size: int) -> tuple[list[list[DataLoader]], list[str], list[str]]:
         if self._managers is None:
@@ -1376,7 +1371,7 @@ class DataMetric(Data):
             return
         requested = self.subset.required_names()
         sources = self._resolve_dataset_sources(requested)
-        # Header-only scan: each case's resident bytes per spatial voxel is the sum of its groups'
+        # Header-only scan: each case's resident bytes per spatial pixel is the sum of its groups'
         # channels; the WORST case sizes the one patch every case then shares.
         channels_by_name: dict[str, int] = {}
         spatial_by_name: dict[str, list[int]] = {}
@@ -1430,7 +1425,7 @@ class DataMetric(Data):
             return  # every case fits whole: the exact whole-volume path
         core = [size - 2 * halo if size < axis else size for size, axis in zip(sized, extent, strict=True)]
         patch = DatasetPatch(patch_size=core, overlap=0)
-        patch.pad_to_patch = False  # reduced, not modelled: only in-volume voxels may reach the sums
+        patch.pad_to_patch = False  # reduced, not modeled: only in-volume pixels may reach the sums
         patch.halo = halo
         self.patch = patch
         read = f" read with a halo of {halo} ({sized} resident)" if halo else ""

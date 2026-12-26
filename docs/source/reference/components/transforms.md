@@ -31,9 +31,10 @@ loaded whole.
 | Name | Purpose | Key arguments (defaults) | Shape | Inv | Stream |
 | --- | --- | --- | --- | --- | --- |
 | `Clip` | Clamp to a range. A bound is a number, `"min"`/`"max"`, or `"percentile:<p>"` (numpy's percentile). | `min_value=-1024, max_value=1024, save_clip_min=False, save_clip_max=False, mask=None` | no | no | yes, except with a percentile under a `mask` |
-| `Normalize` | Map linearly to `[min, max]`. | `min_value=-1, max_value=1, channels=None, lazy=False, inverse=True` | no | yes | yes |
+| `Normalize` | Map linearly to `[min, max]`: the volume's extrema, or with `percentiles` two of its percentiles (`[1, 99]`), what lies outside them not clipped. Behind a `Clip` that saves its bounds, or a `Normalize` with `lazy`, it maps those instead. | `min_value=-1, max_value=1, channels=None, lazy=False, inverse=True, percentiles=None` | no | yes | yes |
 | `UnNormalize` | Map `[-1, 1]` to `[min, max]`. | `min_value=-1024, max_value=3071` | no | no | yes |
-| `Standardize` | Zero mean and unit standard deviation, measured on the volume or under a mask, or given. `nonzero` standardizes each channel over its voxels that are not 0 (population deviation) and keeps the zeros; it needs `inverse: false`. | `mean=None, std=None, mask=None, nonzero=False, lazy=False, inverse=True` | no | yes (not with `nonzero`) | yes |
+| `Standardize` | Zero mean and unit standard deviation, given, measured on the volume or under a mask, or left by a `Standardize` with `lazy` before it. `nonzero` standardizes each channel over its pixels that are not 0 (population deviation) and keeps the zeros; it needs `inverse: false`. | `mean=None, std=None, mask=None, nonzero=False, lazy=False, inverse=True` | no | yes (not with `nonzero`) | yes |
+| `Gaussian` | Blur by a Gaussian, as scipy's `gaussian_filter`. `sigma` counts voxels, or with `mm` the unit of the spacing. `border` is what is read past the volume: `mirror`, `reflect`, `nearest` or `constant` (zeros). `recursive` blurs as ITK's recursive Gaussian (`SmoothingRecursiveGaussian` with `mm` and `border: nearest`). | `sigma=1.0, mm=False, border="mirror", truncate=4.0, recursive=False` | no | no | yes |
 | `HistogramMatching` | Match the histogram of a reference group. | `reference_group` | no | no | no |
 | `CaseStatistic` | One float32 channel holding a statistic of the whole volume, computed by the class `statistic` names (`model:NoiseSigma`): its `partial` of each region, read with `halo` neighbours, summed, then its `finish`. The stage's other keys go to that class (`coils: 0`). | `statistic` | channels | no | yes |
 
@@ -41,18 +42,18 @@ loaded whole.
 
 | Name | Purpose | Key arguments (defaults) | Shape | Inv | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None` ([values](#resample-options)) | yes | yes (the grid change) | yes |
+| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `scale`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0` ([values](#resample-options)) | yes | yes (the grid change) | yes |
 | `TransformPoints` | Push landmarks (`[N, 3]`, LPS) through stored transforms. This is the map a `Resample` with the same `transforms` pulls an image back through, so fixed landmarks land in the moving image (a registration's TRE). | `transforms` | no | no | no |
 | `Displace` | Move landmarks by the case's displacement field: `TransformPoints` of that one group. | `field_group="DVF"` | no | no | no |
 | `TransformToField` | A case's transform as a displacement field, so the metrics of a field can read it. A stored field is kept as it is. An affine, a B-spline or their composite is sampled on the grid of `reference_group` (the fixed image). | `group="Volume_0", reference_group="Reference_0"` | grid, channels | no | a stored field |
 | `WorldCoordinates` | Replace the case by its voxels' world coordinates, one channel per axis. Resampled through a map and its inverse, it lets `PointDistance` read the round trip's error. | | channels | no | no |
 | `Padding` | Pad; `mode` accepts `"constant:<value>"`, `reflect`, `replicate`, `circular`. | `padding=[0,0,0,0,0,0], mode="constant", inverse=True` | yes | yes | yes |
 | `Crop` | Crop to the bounding box of a foreground, or to a fixed `shape` ([options](#crop-options)). | `source=None, labels=None, margin_mm=0.0, fill=None, nonzero=False, handed=False, empty="refuse", inverse=True, shape=None, points=None, onto=None` | yes | yes | yes |
-| `Canonical` | Reorient to RAS (3-D), or to `orientation` (`LPS` for a model trained on arrays in DICOM order). An oblique volume is resampled onto the nearest axis-aligned grid. With `resample=False`, it is only permuted and flipped onto the nearest axes (for RAS, nibabel's `as_closest_canonical`). | `inverse=True, fill=0.0, resample=True, orientation="RAS"` | yes | yes | yes, if not oblique (always with `resample=False`) |
+| `Canonical` | Reorient to RAS (3-D; a 2-D case passes unchanged), or to `orientation` (`LPS` for a model trained on arrays in DICOM order). An oblique volume is resampled onto the nearest axis-aligned grid. With `resample=False`, it is only permuted and flipped onto the nearest axes (for RAS, nibabel's `as_closest_canonical`). | `inverse=True, fill=0.0, resample=True, orientation="RAS"` | yes | yes | yes, if not oblique (always with `resample=False`) |
 | `Permute` | Permute spatial axes (`dims="1\|0\|2"`); the geometry follows. | `dims="1\|0\|2", inverse=True` | yes | yes | yes |
 | `Flip` | Flip spatial axes; the geometry follows. | `dims="1\|0\|2", inverse=True` | no | yes | yes |
 | `Squeeze` | `tensor.squeeze(dim)`; a case's channel axis stays. | `dim`, `inverse=True` | yes | yes | no ‡ |
-| `Flatten` | Flatten to 1-D. | | yes | no | no ‡ |
+| `Flatten` | Flatten the spatial axes into one. | | yes | no | no ‡ |
 
 A transform group holding a stack (an ensemble's members, `InferenceStack`) is applied one member at a time.
 `Resample` returns one result per member, stacked with their count, over the whole volume; `TransformPoints`
@@ -73,7 +74,22 @@ from its header, so a stack of fields spreads per component.
     resampled apart, by nearest neighbour.
   - `zoom`: scipy's `zoom` with its corners aligned (its voxel count and sums, to the bit).
   - `centers`: `round((n - 1) s / s' + 1)` voxels, voxel 0's center kept.
+  - `ceil`: `ceil(n s / s')` voxels of `s'` exactly, the lower outer faces kept (lab2im's `resample_volume`, with
+    `fill: edge`).
+  - `floor`: `floor(n s / s')` voxels, placed as `ceil`'s (torch's `interpolate(scale_factor=...)`, with
+    `fill: edge`).
+
+  `ceil` and `floor` take `n s / s'` for the integer it is within a millionth of itself: a spacing a header stores
+  in float32 (0.8 read back as 0.800000012) keeps the count its decimal gives, 256 for 320 pixels.
+- `scale`: the density by how many times the case's it is, per axis in array order as a `shape` (0 keeps an axis):
+  `scale: [0.5, 0.5]` halves a 2D image. On grid `konfai` it is torch's `interpolate(size=floor(n * scale))`.
 - `antialias`: `triangle` (torchvision/PIL, 2D; it reads the whole image) or `gaussian` (scikit-image).
+- `antialias_border`: what the `gaussian` filter reads past the volume: `mirror` (scikit-image's default), `reflect`,
+  `nearest` or `constant` (zeros).
+- `antialias_sigma`: the `gaussian` filter's sigma, in voxels of the grid written, along each axis the resample does
+  not refine (lab2im's rule, at 0.25). At 0, the default, the sigma is scikit-image's.
+- `tolerance`: a case whose spacing is that close to `spacing` on every axis keeps its grid, neither resampled nor
+  filtered.
 - `precision`: `exact` (the default) holds a displacement field at the precision it is stored in. `fast` holds it
   in float32.
 
@@ -84,13 +100,15 @@ By default, the foreground is the volume's voxels above its 5th percentile.
 - `nonzero`: the foreground is the voxels other than 0.
 - `labels`: the foreground is the voxels holding one of these labels.
 - `source`: measure the box on another group of the case (its non-zero voxels, or its `labels`) and carry it
-  onto this grid through physical space. Without `source`, the box is measured on the stored volume, so `Crop`
+  onto this grid through physical space. With `nonzero` too, what the box and its margin hold of the stored volume
+  is then cropped to its own non-zero voxels. Without `source`, the box is measured on the stored volume, so `Crop`
   must come before any stage that changes the grid.
-- `handed`: measure the box on the volume as the stages before `Crop` leave it, found by replaying them once on
-  the whole volume. `nonzero: true, handed: true, fill: 0` crops the non-zero box of a resampled array.
+- `handed`: measure the box on the volume as the stages before `Crop` leave it, found by running them once more: on
+  the whole volume, or region by region where it does not fit the memory budget, when each of those stages can.
+  `nonzero: true, handed: true, fill: 0` crops the non-zero box of a resampled array.
 - `margin_mm`: grow the box by `int(margin_mm / spacing)` voxels per axis, clipped to the volume.
 - `empty`: a case with no foreground is refused. With `empty: fill`, the box is the near corner voxel grown by
-  the margin, and the inverse writes `fill` over the whole grid.
+  the margin, and the inverse writes `fill` over the whole grid. With `empty: keep`, the volume is kept whole.
 - `shape`: instead of a foreground, make the volume exactly that many voxels per axis, in array order (an axis
   at 0 is kept whole). The stage keeps the centre where the volume is larger and pads with `fill` (the edge
   without it) where it is smaller. The inverse undoes both.
@@ -114,10 +132,12 @@ By default, the foreground is the volume's voxels above its 5th percentile.
 | `ThresholdLabels` | A one-channel uint8 label map from thresholded channels. Channel `c` is on where `sigmoid(x) >= threshold` (`x >= threshold` without `sigmoid`). A voxel takes `labels[c]` of the first channel that is on in `priority` order (channel indices; the channels' own order when unset), else 0. The BraTS rule on TC, WT, ET logits is `labels: [1, 2, 4], priority: [2, 0, 1]`. | `labels, threshold=0.5, priority=None, sigmoid=True` | no † | no | yes |
 | `Mask` | Set voxels outside a mask to `value_outside`. The mask is a group or a file. | `path="./default.mha", value_outside=0` | no | no | yes |
 | `KeepLabels` | Keep the labels another group of the case also holds and set the others to 0, so a label is scored only when both maps hold it. | `group` | no | no | yes |
-| `KeepLargestComponent` | Set every voxel outside the largest component of a foreground to 0. The foreground is the non-zero voxels of channel `mask`, which the output drops, else of any channel. `connectivity` 6 joins voxels by their faces (4 in 2-D), 26 every touching voxel (8 in 2-D). `per_label` keeps the largest component of each label value. The component is found by slabs of `rows` planes. | `mask=None, rows=64, per_label=False, connectivity=6` | no | no | no |
-| `Otsu` | A body mask: 1 above Otsu's threshold of the whole case (ITK's, 128 bins), as one `uint8` channel. A multichannel image is read as the mean of its channels. | | no | no | no |
+| `FillHoles` | Fill the holes of each channel's foreground with 1: the background components that reach no face of the volume, joined by their faces (`connectivity` 6, 4 in 2-D: scipy's `binary_fill_holes`) or by every touching voxel (26, 8 in 2-D). `max_size` fills every background component of at most that many voxels instead (scikit-image's `remove_small_holes`). `per_label` fills the holes of each label value with that value, in ascending order. | `connectivity=6, per_label=False, max_size=0` | no | no | no |
+| `KeepLargestComponent` | Set every voxel outside the largest component of a foreground to 0. The foreground is the non-zero voxels of channel `mask`, which the output drops, else of any channel. `connectivity` 6 joins voxels by their faces (4 in 2-D), 26 every touching voxel (8 in 2-D). `per_label` keeps the largest component of each label value. `min_size` keeps every component of at least that many voxels instead of the largest alone. The component is found by slabs of `rows` planes. | `mask=None, rows=64, per_label=False, connectivity=6, min_size=0` | no | no | no |
+| `Otsu` | A body mask: 1 above Otsu's threshold of the whole case (ITK's), as one `uint8` channel. A multichannel image is read as the mean of its channels. | `bins` (128); `midpoint` takes the middle of the chosen bin, not its upper edge: `bins: 256` with `midpoint: true` is scikit-image's `threshold_otsu` to a hundredth of a bin | no | no | no |
 | `Dilate` | Binary dilation. | `dilate=1` | no | no | yes |
 | `Sum` | Sum over `dim`. Over a case's channels it leaves one channel; over the stack a `Concat` reduction leaves, the axis goes. | `dim=0` | no † | no | yes over channels |
+| `Mean` | Mean over `dim`, as `Sum` reads it: over a case's channels, a colour image as its grey. In float32 unless the input is a float already. | `dim=0` | no † | no | yes over channels |
 | `MergeLabels` | Merge the label maps of a `combine: Concat` ensemble of disjoint tasks into one (a model per group of structures). | | no | no | yes |
 | `Gradient` | Gradient magnitude, or its components. | `per_dim=False` | no † | no | yes |
 
@@ -139,7 +159,7 @@ These work on a stack of ensemble members (prediction post-processing).
 
 | Name | Purpose | Key arguments | Shape | Stream |
 | --- | --- | --- | --- | --- |
-| `InferenceStack` | Write the stack of members; return their mean or median (`mode`: `mean`, `median`, `Seg`). | `dataset=None, name=None, mode="mean"` | no | no |
+| `InferenceStack` | Write the stack of members under the group `name` (`InferenceStack` when none is given); return their mean or median (`mode`: `mean`, `median`, `Seg`), or with `Labels` vote members whose every channel is a label map (one per checkpoint, as a `Fold` leaves them). | `dataset=None, name=None, mode="mean"` | no | no |
 | `Variance`, `StandardDeviation` | Per-voxel variance or standard deviation over the members. | | no † | yes |
 | `SegmentationDisagreement` | Per-voxel disagreement between segmentations. | `ignore_background=False` | no † | yes |
 | `Magnitude` | Vector magnitude over the channels (a displacement field). | | no † | yes |

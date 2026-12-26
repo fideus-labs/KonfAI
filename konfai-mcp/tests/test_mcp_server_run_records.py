@@ -2,7 +2,6 @@
 """Run records: export_run_record, diff_run_configs, compare_runs, and read_training_curves."""
 
 import asyncio
-import json
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -12,36 +11,17 @@ import pytest
 
 fastmcp = pytest.importorskip("fastmcp")
 
-from mcp_test_helpers import install_fake_konfai_runtime, yaml_dump  # noqa: E402
-
-
-def _metric_json(metric_name: str, values: dict[str, float]) -> str:
-    mean = sum(values.values()) / len(values)
-    return json.dumps(
-        {
-            "case": {metric_name: values},
-            "aggregates": {
-                metric_name: {
-                    "mean": mean,
-                    "min": min(values.values()),
-                    "max": max(values.values()),
-                    "std": 0.0,
-                    "count": float(len(values)),
-                }
-            },
-        }
-    )
+from mcp_test_helpers import install_fake_konfai_runtime, metric_json, yaml_dump  # noqa: E402
 
 
 @pytest.mark.usefixtures("workspace_root")
 def test_run_records_diffs_comparison_and_curves(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.05")
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
 
     async def scenario() -> None:
         async with fastmcp.Client(mcp_server.mcp) as client:
@@ -103,7 +83,7 @@ def test_run_records_diffs_comparison_and_curves(
             ):
                 metrics = workspace / "Evaluations" / run / "Metric_TRAIN.json"
                 metrics.parent.mkdir(parents=True, exist_ok=True)
-                metrics.write_text(_metric_json("PRED:SEG:Dice", values), encoding="utf-8")
+                metrics.write_text(metric_json("PRED:SEG:Dice", values), encoding="utf-8")
             compared = await client.call_tool("compare_runs", {"run_a": "RUN_A", "run_b": "RUN_B"})
             comparison = compared.structured_content["metrics"]["PRED:SEG:Dice"]
             assert comparison["direction"] == "max"
@@ -151,3 +131,22 @@ def test_a_recorded_input_keeps_the_dots_of_its_case_name() -> None:
 
     recorded = {"P000": ["/flat/patient.2.nii.gz"], "P001": ["/flat/patient.nii.gz"]}
     assert cases_by_recorded_input(recorded, ["patient", "patient.2"]) == {"P000": "patient.2", "P001": "patient"}
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_two_runs_are_diffed_by_their_names(load_mcp_server: Callable[[], ModuleType]) -> None:
+    """A run copied in, or launched by another server, has no job here: its directory still holds its config."""
+    mcp_server = load_mcp_server()
+    workspace = mcp_server.WORKSPACE_LAYOUT.ensure_session_workspace()
+    for run, epochs in (("RUN_A", 1), ("RUN_B", 2)):
+        config = workspace / "Statistics" / run / "Config_0.yml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"Trainer:\n  epochs: {epochs}\n", encoding="utf-8")
+
+    diff = mcp_server.diff_run_configs(run_a="RUN_A", run_b="RUN_B")
+
+    assert diff["identical"] is False and "+  epochs: 2" in diff["diff"]
+    with pytest.raises(ValueError, match="No config found for run 'RUN_C'"):
+        mcp_server.diff_run_configs(run_a="RUN_A", run_b="RUN_C")
+    with pytest.raises(ValueError, match="one of the two"):
+        mcp_server.diff_run_configs(job_id_a="job", run_a="RUN_A", run_b="RUN_B")

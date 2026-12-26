@@ -34,6 +34,7 @@ import platform
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -45,6 +46,7 @@ from konfai.data.augmentation import DataAugmentation
 from konfai.data.augmentation import Flip as FlipAugmentation
 from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager, DatasetPatch, SweepSegment
+from konfai.data.patching.sizer import SegmentSizer
 from konfai.data.transform import (
     Argmax,
     Canonical,
@@ -55,13 +57,16 @@ from konfai.data.transform import (
     FlatLabel,
     Flip,
     Foreign,
+    Gaussian,
     Gradient,
     HistogramMatching,
     InferenceStack,
     KeepLabels,
     LocalityKind,
     Mask,
+    Mean,
     MergeLabels,
+    Normalize,
     OneHot,
     Padding,
     Percentage,
@@ -148,7 +153,8 @@ def zoom(array: np.ndarray, shape: tuple[int, ...], order: int, corners: bool = 
     """``scipy.ndimage.zoom(array, ..., order=order, mode='nearest', grid_mode=not corners)`` onto ``shape``, in
     float64: :func:`konfai.data.spline.zoom_window` on the whole volume."""
     whole = tuple(slice(0, int(extent)) for extent in shape)
-    return spline.zoom_window(array, [0] * array.ndim, list(array.shape), shape, whole, order, corners)
+    window = torch.from_numpy(array)
+    return spline.zoom_window(window, [0] * array.ndim, list(array.shape), shape, whole, order, corners).numpy()
 
 
 def resize(array: np.ndarray, shape: tuple[int, ...], order: int) -> np.ndarray:
@@ -156,7 +162,7 @@ def resize(array: np.ndarray, shape: tuple[int, ...], order: int) -> np.ndarray:
     extents aligned, then clipped to the input's range."""
     out = zoom(array, shape, order)
     if order > 0:
-        np.clip(out, *spline.value_range(array), out=out)
+        np.clip(out, array.min(), array.max(), out=out)
     return out
 
 
@@ -165,14 +171,12 @@ def resample_faces(data: np.ndarray, shape: tuple[int, ...], order: int, axis: i
     :func:`konfai.data.spline.resample_region` on the whole region, clipped to its range; with ``axis``, every slice
     across it resized alone, then that axis picked by nearest neighbour."""
     whole = tuple(slice(0, int(extent)) for extent in shape)
-    channels = data.astype(np.float64)
+    channels = torch.from_numpy(data.astype(np.float64))
     origin, extents = [0] * (data.ndim - 1), list(data.shape[1:])
     return np.stack(
         [
-            spline.resample_region(
-                channel, origin, extents, shape, whole, order, axis=axis, bounds=spline.value_range(channel)
-            )
-            for channel in channels
+            spline.resample_region(channel, origin, extents, shape, whole, order, axis=axis, bounds=bounds).numpy()
+            for channel, *bounds in zip(channels, *map(torch.Tensor.tolist, spline.value_range(channels)), strict=True)
         ]
     )
 
@@ -416,6 +420,13 @@ def _coarse_field(geometry: Geometry) -> np.ndarray:
     return np.stack([weight * bound * parity for weight in (1.0, -0.7, 0.4)[: geometry.rank]]).astype(np.float32)
 
 
+def bound(transforms: list[Transform]) -> list[Transform]:
+    """The chain as ``GroupTransform.prepare`` binds it: each stage knows the ones before it."""
+    for rank, transform in enumerate(transforms):
+        transform.preceding = transforms[:rank]
+    return transforms
+
+
 def manager(
     dataset: Dataset,
     transforms: list[Transform],
@@ -432,9 +443,16 @@ def manager(
         name=name,
         dataset=dataset,
         patch=patch,
-        transforms=transforms,
+        transforms=bound(transforms),
         data_augmentations_list=[],
     )
+
+
+def chain_sizer(
+    manager: DatasetManager, spatial: Sequence[int], channels: int = 1, plans: Sequence[Any] = ()
+) -> SegmentSizer:
+    """What prices a whole declared chain against the raw source, for a chain without a ``Save`` boundary."""
+    return manager._sizer(spatial, channels, plans, tuple(manager.transforms), manager.read_granularity())
 
 
 def geometry(
@@ -590,6 +608,11 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         # A magnitude is a sum of squares under a square root, and the region's extent decides how
         # the compiler vectorises it: one voxel in 627 differed by 1.6e-07 of its own value between
         # a one-row decomposition and the whole volume on a CI runner.
+        # A halo the fixtures' patches afford (half of one), counted in voxels then in the case's own spacing.
+        "Gaussian": [
+            StageCase(Gaussian(0.5)),
+            StageCase(Gaussian(0.3, mm=True, border="nearest", truncate=2.0)),
+        ],
         "Gradient": [
             StageCase(Gradient(), rtol=VECTORISED_RTOL),
             StageCase(Gradient(per_dim=True), rtol=VECTORISED_RTOL),
@@ -600,7 +623,10 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         "Mask": [StageCase(Mask(path="Labels", value_outside=-7))],
         # The integer volume keeps the values the label map holds, read block by block from the stored group.
         "KeepLabels": [StageCase(KeepLabels(group="Labels"), group="Int16")],
+        "Mean": [StageCase(Mean(0)), StageCase(Mean(0), group="Ensemble")],
         "MergeLabels": [StageCase(MergeLabels(), group="Ensemble")],
+        # Its extrema, then two percentiles of its own, each seeded from the store.
+        "Normalize": [StageCase(Normalize()), StageCase(Normalize(percentiles=[1.0, 99.0]))],
         "OneHot": [StageCase(OneHot(4), group="Labels")],
         # Pads reaching both borders of every axis, asymmetric and wider than the patch, constant,
         # reflect and replicate: the fill, the mirror and the edge all need the source rows the clamp
@@ -894,7 +920,7 @@ def budget_for(manager: DatasetManager, route: Route) -> float | None:
     """The smallest per-rank budget under which the sweep cuts regions of ``route``'s height.
 
     Found by bisecting the production sizing rule rather than by restating it: the test says how
-    tall a region should be, and ``_sweep_tile`` says what budget buys it. Asked with the landing
+    tall a region should be, and ``SegmentSizer.sweep_tile`` says what budget buys it. Asked with the landing
     and the pull maps the sweep itself will use, because that is what the budget is spent on.
     """
     if route.height is None:
@@ -1001,3 +1027,68 @@ def oracle_matrix(geometries: Sequence[str]) -> list[tuple[str, StageCase, Route
 def identify(entry: tuple[str, StageCase, Route]) -> str:
     geometry, case, route = entry
     return f"{type(case.transform).__name__}-{case.group}-{geometry}-{route.name}"
+
+
+def euler_map(image):
+    """A rigid map about the image's centre: rotations on the three axes, a translation in mm."""
+    import SimpleITK as sitk
+
+    transform = sitk.Euler3DTransform()
+    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
+    transform.SetRotation(0.11, -0.2, 0.31)
+    transform.SetTranslation((3.0, -2.0, 1.0))
+    return transform
+
+
+def affine_map(image):
+    """An affine map about the image's centre: scales, shears and a translation in mm."""
+    import SimpleITK as sitk
+
+    transform = sitk.AffineTransform(3)
+    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
+    transform.SetMatrix(np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.07], [0.02, 0.0, 1.2]]).ravel())
+    transform.SetTranslation((4.0, -3.0, 2.0))
+    return transform
+
+
+def ct_source(tmp_path: Path) -> Dataset:
+    """A MetaImage dataset holding one seeded ``CT`` of 12 x 10 x 8 on an anisotropic grid."""
+    rng = np.random.default_rng(0)
+    volume = (rng.random((1, 12, 10, 8)) * 100).astype(np.float32)
+    dataset = Dataset(tmp_path / "source", "mha")
+    dataset.write("CT", "CASE_000", volume, geometry((10.0, 20.0, 30.0), (0.5, 1.5, 2.0)))
+    return dataset
+
+
+def ct_store(tmp_path: Path) -> np.ndarray:
+    """Write one 8 x 8 x 8 ``CT.ome.zarr`` ramp under ``src/CASE_000`` and return its values."""
+    from konfai.utils.ome_zarr import write_ome_zarr
+
+    volume = np.arange(1 * 8 * 8 * 8, dtype=np.float32).reshape(1, 8, 8, 8) - 200.0
+    store = tmp_path / "src" / "CASE_000" / "CT.ome.zarr"
+    store.parent.mkdir(parents=True)
+    write_ome_zarr(store, volume, spacing=(1.0, 1.0, 1.0), origin=(0.0, 0.0, 0.0))
+    return volume
+
+
+def assert_swept_equals_whole(
+    entry: tuple[str, StageCase, Route],
+    oracle_cases: dict[str, Dataset],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One row of the matrix: one built-in, one geometry, one decomposition, both routes, the same bytes.
+
+    The route is asserted before the values, so a stage that quietly stopped streaming fails here
+    rather than passing on a whole-volume comparison with itself.
+    """
+    name, case, route = entry
+    dataset = oracle_cases[name]
+    streamed = sweep(dataset, case.group, case.transform, tmp_path / "streamed", route, monkeypatch)
+    whole = whole_volume(dataset, case.group, case.transform, tmp_path / "whole")
+
+    assert streamed.verdict is Verdict.STREAM
+    # One row per region on a case of 16 rows or more is at least two regions: without this the row
+    # would pass on a sweep that never decomposed anything.
+    assert streamed.regions >= (2 if route.height == 0.0 else 1)
+    assert_same(streamed, whole, case.atol, case.rtol)

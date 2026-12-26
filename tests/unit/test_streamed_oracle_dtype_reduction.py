@@ -72,7 +72,7 @@ def _dtype_cases() -> list[StageCase]:
 
 
 #: What torch has kernels for, of what a store legitimately holds. ``uint16`` is what microscopy
-#: writes and torch implements neither comparison nor arithmetic for it: its refusal is pinned
+#: writes and torch implements little arithmetic for it: its refusal is pinned
 #: below rather than tolerated here, and ``bool`` never reaches a chain because the store refuses to
 #: hold it.
 DTYPES = (np.uint8, np.int16, np.int32, np.float32, np.float64)
@@ -104,14 +104,14 @@ def test_a_swept_case_equals_the_whole_volume_case_on_every_dtype(
 
 
 def test_a_dtype_torch_has_no_kernel_for_refuses_on_both_routes(tmp_path: Path) -> None:
-    """``uint16`` is a store's dtype, not a chain's: torch implements no comparison for it.
+    """``uint16`` is a store's dtype before a chain's: torch implements no subtraction for it, which ``Gradient`` takes.
 
     The sweep gives up on it (a warning naming ``TensorCast``) and the whole-volume fallback then
     raises with the same remedy: a refusal on one route and a result on the other would make the
     decomposition decide whether a case runs at all.
     """
     dataset = build_case(tmp_path / "case", GEOMETRIES[MAIN], np.dtype(np.uint16))
-    case_manager = manager(dataset, [Clip("min", "max"), Save(f"{tmp_path / 'out'}:h5")], group="Intensity")
+    case_manager = manager(dataset, [Gradient(), Save(f"{tmp_path / 'out'}:h5")], group="Intensity")
     with pytest.warns(UserWarning, match="TensorCast"), pytest.raises(TransformError, match="TensorCast"):
         CaseMaterializer(case_manager).materialize()
 

@@ -23,6 +23,7 @@ re-raised), but only when the destination serves disjoint files per entry
 ever written from two threads. Pure ``threading``/``queue``, no fork and no signals, so the behaviour
 is the same on Linux, macOS and Windows."""
 
+import hashlib
 import math
 import time
 from pathlib import Path
@@ -39,7 +40,7 @@ from konfai.network.network import ModuleArgsDict, Network
 from konfai.predictor import PREDICTION_CLOCK, OutputDataset
 from konfai.predictor.loop import _Predictor
 from konfai.predictor.output import _AsyncWriter
-from konfai.predictor.workflow import Predictor, build_predict
+from konfai.predictor.workflow import Predictor, build_predict, weights_identity
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import PredictorError
 from konfai.utils.utils import get_patch_slices_from_shape
@@ -171,6 +172,25 @@ def test_an_output_stage_leaves_the_input_squeeze_its_record(write_config, monke
     squeezed = squeeze("case", torch.zeros(1, 1, 5, 6), attribute)
     (stage,) = output.after_reduction_transforms
     assert squeeze.inverse("case", stage("case", squeezed, attribute), attribute).shape == (1, 1, 5, 6)
+
+
+def test_an_output_stage_measures_the_output_not_the_input_s_header(write_config, monkeypatch) -> None:
+    """A final Normalize mapped the output with the extrema the header of the input file held."""
+    from konfai.data.transform import TransformLoader
+
+    write_config("Predictor:\n  outputs_dataset:\n    L:\n      OutputDataset: {}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    output = OutputDataset(
+        same_as_group="a:b",
+        dataset_filename="./Out:mha",
+        before_reduction_transforms={},
+        after_reduction_transforms={},
+        final_transforms={"Normalize": TransformLoader()},
+    )
+    output.prepare("L")
+    (stage,) = output.final_transforms
+    normalized = stage("case", torch.tensor([[[0.0, 5.0, 10.0]]]), Attribute({"Min_0": "-7", "Max_0": "9000"}))
+    assert normalized.flatten().tolist() == [-1.0, 0.0, 1.0]
 
 
 def _output_dataset(write_config, monkeypatch) -> OutputDataset:
@@ -367,6 +387,84 @@ def test_a_rerun_with_the_same_checkpoint_still_resumes(tmp_path: Path, monkeypa
 
         np.testing.assert_array_equal(_predicted(tmp_path, _CASES[0]), np.full_like(sentinel, 7.0))
         np.testing.assert_array_equal(_predicted(tmp_path, _CASES[1]), expected)
+
+
+def _as_list(chain: dict) -> list:
+    return [{name: parameters} for name, parameters in chain.items()]
+
+
+@pytest.mark.parametrize("spelled", [dict, _as_list], ids=["mapping", "list"])
+def test_a_cohort_resumes_on_its_own_recipe_alone(tmp_path: Path, monkeypatch, spelled) -> None:
+    """A cohort resumes on its unchanged recipe, a stage's parameters in another order included. The same stages in
+    another order are another recipe, and so is a record without a key this run writes: the refusal says what
+    differs."""
+    from konfai import api
+
+    config, model = _tiny_synthesis(tmp_path, monkeypatch), _tiny_checkpoint(tmp_path / "a.pt", 1.0)
+    run = tmp_path / "Predictions" / "RERUN"
+    output = config["Predictor"]["outputs_dataset"]["Head:Tanh"]["OutputDataset"]
+    clip, percentage = {"min_value": 0.0, "max_value": 0.1}, {"baseline": 1000.0}
+
+    def predict(chain: dict, **changed: object) -> None:
+        output.update({"final_transforms": spelled(chain), **changed})
+        api.predict(model, config, cpu=1, quiet=True, predictions_dir=tmp_path / "Predictions")
+
+    predict({"Clip": clip, "Percentage": percentage})
+    (run / "Dataset" / _CASES[1] / "sCT.mha").unlink()
+    predict({"Clip": dict(reversed(clip.items())), "Percentage": percentage})
+    assert (run / "Dataset" / _CASES[1] / "sCT.mha").is_file()
+
+    with pytest.raises(PredictorError, match=r"another(?s:.*)final_transforms(?s:.*)Percentage(?s:.*)Clip"):
+        predict({"Percentage": percentage, "Clip": clip})
+    with pytest.raises(PredictorError, match=r"another(?s:.*)max_value' is 0.2, was 0.1"):
+        predict({"Clip": {**clip, "max_value": 0.2}, "Percentage": percentage})
+    with pytest.raises(PredictorError, match=r"another(?s:.*)exact_format' is True, was False"):
+        predict({"Clip": clip, "Percentage": percentage}, exact_format=True)
+    archived = (run / "Prediction.yml").read_text(encoding="utf-8").splitlines(keepends=True)
+    (run / "Prediction.yml").write_text("".join(line for line in archived if "exact_format" not in line))
+    with pytest.raises(PredictorError, match=r"another(?s:.*)exact_format' is new"):
+        predict({"Clip": clip, "Percentage": percentage}, exact_format=False)
+
+
+def test_weights_of_the_hub_cache_are_known_by_their_blob_name(tmp_path: Path, monkeypatch) -> None:
+    content = b"weights"
+    name = hashlib.sha256(content).hexdigest()
+    (tmp_path / "blobs").mkdir()
+    blob, local = tmp_path / "blobs" / name, tmp_path / "local.safetensors"
+    for path in (blob, local):
+        path.write_bytes(content)
+    assert weights_identity(local) == name
+    monkeypatch.setattr("konfai.predictor.workflow.hashlib", None)  # nothing is hashed
+    assert weights_identity(blob) == name
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "changes"),
+    [
+        # The model takes its inputs in the order of the groups, and an ordered block of its own as written.
+        (
+            "groups_dest: {T1: {}, T2: {}}",
+            "groups_dest: {T2: {}, T1: {}}",
+            ["'groups_dest' is in the order T2, T1, was"],
+        ),
+        (
+            "Model: {Net: {steps: {A: {}, B: {}}}}",
+            "Model: {Net: {steps: {B: {}, A: {}}}}",
+            ["'Model.Net.steps' is in the"],
+        ),
+        ("Model: {Net: {dim: 3, nb: 1}, classpath: N}", "Model: {classpath: N, Net: {nb: 1, dim: 3}}", []),
+        ("Normalize: {}", "Normalize: {percentiles: None}", ["'Normalize.percentiles' is new"]),
+        ("Otsu: {bins: 128}", "Otsu: {}", ["'Otsu.bins' is gone"]),
+        ("exact_format: false", "exact_format: true", ["'exact_format' is True, was False"]),
+        ("Fill: {value: .nan}", "Fill: {value: .nan}", []),
+        ("batch_size: '4'", "batch_size: 4", ["'batch_size' is 4, was '4'"]),
+    ],
+)
+def test_a_recipe_changes_by_what_the_run_reads_of_it(was: str, now: str, changes: list[str]) -> None:
+    from konfai.predictor.workflow import _recipe_changes
+
+    found = list(_recipe_changes(YAML().load(was), YAML().load(now)))
+    assert len(found) == len(changes) and all(map(str.startswith, found, changes)), found
 
 
 class _ArgmaxHead(ModuleArgsDict):

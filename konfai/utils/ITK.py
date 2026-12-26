@@ -33,8 +33,6 @@ except ImportError:
 from konfai.utils.errors import TransformError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from konfai.data.geometry import AffineMap, AffineStage, DisplacementStage, Grid, SpatialStages, WorldBox
     from konfai.utils.dataset import Dataset
 
@@ -77,7 +75,7 @@ def read_displacement_field(path: str | Path) -> sitk.Image:
     return sitk.Cast(field, sitk.sitkVectorFloat64)
 
 
-#: The voxels of one slab a streamed field statistic reads: with its derivatives and determinants, ~200 B each.
+#: The pixels of one slab a streamed field statistic reads: with its derivatives and determinants, ~200 B each.
 FIELD_SLAB_VOXELS = 2**21
 
 
@@ -124,9 +122,9 @@ def field_reach(dataset: Dataset, group: str, name: str) -> float:
 
 
 def field_jacobian_determinant(block: np.ndarray, to_index: np.ndarray) -> np.ndarray:
-    """``det(I + du/dx)`` at every voxel of a field block ``[c, z, y, x]`` (components x, y, z in world units):
+    """``det(I + du/dx)`` at every pixel of a field block ``[c, z, y, x]`` (components x, y, z in world units):
     central differences along the grid's axes (one-sided at the block's faces, as ``np.gradient`` takes them),
-    taken to world axes through ``to_index``, the matrix from a world offset to grid indices. A block one voxel
+    taken to world axes through ``to_index``, the matrix from a world offset to grid indices. A block one pixel
     thick along an axis has no derivative there."""
     by_index = np.stack(
         [np.gradient(block, axis=axis) if block.shape[axis] > 1 else np.zeros_like(block) for axis in (3, 2, 1)],
@@ -136,7 +134,7 @@ def field_jacobian_determinant(block: np.ndarray, to_index: np.ndarray) -> np.nd
     return np.linalg.det(jacobian)
 
 
-#: The sufficient statistics of a field's Jacobian determinant over some voxels: how many, how many folded
+#: The sufficient statistics of a field's Jacobian determinant over some pixels: how many, how many folded
 #: (``det <= 0``), the lowest determinant, then how many logs, their sum and the sum of their squares (the
 #: determinant clipped to ``[1e-9, 1e9]`` first, so a fold counts as a vanishing volume rather than being left out).
 JacobianSums = tuple[int, int, float, int, float, float]
@@ -152,17 +150,17 @@ def field_jacobian_sums(
 ) -> JacobianSums:
     """The :data:`JacobianSums` of a displacement field ``values`` (``[c, z, y, x]``, float64) over its ``core``
     (z, y, x slices), from the determinant of its Jacobian ``J = I + du/dx``; with a ``mask`` (``[z, y, x]``, bool),
-    over the voxels of the core inside it.
+    over the pixels of the core inside it.
 
     ``du/dx`` is in world axes: central differences along the grid's axes (one-sided at the array's faces, as
     ``np.gradient`` takes them) mapped through ``to_index``, the inverse of the grid's direction times its spacing,
-    so an oblique grid reads the same map as an axis-aligned one. The differences run through the voxels around the
-    core: a patch read with one voxel of halo past its slot, clamped at the field's faces, gets the whole field's.
+    so an oblique grid reads the same map as an axis-aligned one. The differences run through the pixels around the
+    core: a patch read with one pixel of halo past its slot, clamped at the field's faces, gets the whole field's.
     Slabs of planes with one plane of halo on each side bound the working set to ``FIELD_SLAB_VOXELS``.
 
-    The logs are of the determinant plus ``offset``, over the voxels at least ``margin`` from the array's faces: a
-    patch read with ``margin`` voxels of halo, clamped at the field's faces, then leaves out the field's own border
-    and nothing inside it, so patches log the voxels the whole field does. An axis one voxel thick (a 2-D field's
+    The logs are of the determinant plus ``offset``, over the pixels at least ``margin`` from the array's faces: a
+    patch read with ``margin`` pixels of halo, clamped at the field's faces, then leaves out the field's own border
+    and nothing inside it, so patches log the pixels the whole field does. An axis one pixel thick (a 2-D field's
     third) has no border; a field no thicker than twice the margin along another has no log.
     """
     spatial = values.shape[1:]
@@ -196,8 +194,8 @@ def field_jacobian_sums(
 
 def jacobian_statistics(sums: Iterable[JacobianSums]) -> dict[str, float]:
     """How regular the map a displacement field stores is, from the :func:`field_jacobian_sums` of the blocks that
-    cover it once: the fraction of voxels where it folds, the lowest determinant, and the standard deviation of the
-    log of the determinant. NaN over no voxel (an empty mask)."""
+    cover it once: the fraction of pixels where it folds, the lowest determinant, and the standard deviation of the
+    log of the determinant. NaN over no pixel (an empty mask)."""
     blocks = list(sums)
     count, folded = sum(block[0] for block in blocks), sum(block[1] for block in blocks)
     logged, log_sum = sum(block[3] for block in blocks), sum(block[4] for block in blocks)
@@ -213,7 +211,7 @@ def field_regularity_statistics(
     read: Callable[[tuple[slice, ...]], np.ndarray], shape: list[int], to_index: np.ndarray
 ) -> dict[str, float]:
     """How smooth and how large the map a displacement field stores is, over the field's grid: its bending energy,
-    the mean over its voxels of every squared second derivative ``d2u_c / dx_i dx_j`` (world axes, so in 1/mm^2
+    the mean over its pixels of every squared second derivative ``d2u_c / dx_i dx_j`` (world axes, so in 1/mm^2
     for a field in mm), and the length of its displacements (mean, 95th percentile, maximum).
 
     ``read``, ``shape`` and ``to_index`` as :func:`open_field` hands them back. The second derivatives are central
@@ -225,7 +223,7 @@ def field_regularity_statistics(
     def along(values: np.ndarray, axis: int) -> np.ndarray:
         return np.gradient(values, axis=axis) if values.shape[axis] > 1 else np.zeros_like(values)
 
-    planes = max(1, _slab_planes(shape) // 3)  # a voxel holds nine second derivatives per component
+    planes = max(1, _slab_planes(shape) // 3)  # a pixel holds nine second derivatives per component
     bending, lengths = 0.0, []
     for first in range(0, shape[1], planes):
         last = min(first + planes, shape[1])
@@ -254,17 +252,17 @@ def field_regularity_statistics(
 
 
 def displace_points(points: np.ndarray, dataset: Dataset, group: str, name: str) -> np.ndarray:
-    """``points`` (``[N, 3]``, LPS) moved by a stored displacement field, read at the voxels around each point
+    """``points`` (``[N, 3]``, LPS) moved by a stored displacement field, read at the pixels around each point
     alone when the store reads a region (whole otherwise): a 2x2x2 block that SimpleITK interpolates where it sits
-    in the field, with the same voxels, weights and outside-the-field rule as ``DisplacementFieldTransform`` on the
+    in the field, with the same pixels, weights and outside-the-field rule as ``DisplacementFieldTransform`` on the
     whole field."""
     _require_simpleitk()
     read, shape, origin, direction, spacing, to_index = open_field(dataset, group, name)
     size = np.array(shape[:0:-1])  # (x, y, z)
     moved = np.array(points, dtype=np.double)
     for point in moved:
-        # The voxel below the point and the next one, pulled inside the field at its faces, where ITK clamps
-        # to the face voxel and returns no displacement beyond it.
+        # The pixel below the point and the next one, pulled inside the field at its faces, where ITK clamps
+        # to the face pixel and returns no displacement beyond it.
         start = np.clip(np.floor(to_index @ (point - origin)).astype(int), 0, np.maximum(size - 2, 0))
         stop = np.minimum(start + 2, size)
         block = read((slice(None), *map(slice, start[::-1], stop[::-1])))
@@ -279,8 +277,8 @@ def displace_points(points: np.ndarray, dataset: Dataset, group: str, name: str)
 def _linear_map(transform: sitk.Transform) -> AffineMap:
     """The exact world map of a linear transform: ``T(p) = M p + T(0)``.
 
-    ``M`` comes from ``GetMatrix`` where the type has one, past the centre/translation
-    parameterisation that differs between Euler, Similarity, Scale and Affine, and from
+    ``M`` comes from ``GetMatrix`` where the type has one, past the center/translation
+    parameterization that differs between Euler, Similarity, Scale and Affine, and from
     ``T(e_k) - T(0)`` otherwise. Probing is sound HERE and nowhere else in this file: for an affine
     map the columns are the map exactly, while for a non-linear one the same arithmetic measures a
     local gradient and under-bounds.
@@ -317,7 +315,7 @@ def physical_point_to_index(grid: Grid) -> np.ndarray:
 
     ITK inverts ``direction @ diag(spacing)`` through a singular value decomposition, whose last bits
     are not the exact inverse's (on a signed permutation, terms of an ulp's order where the exact
-    inverse has zeros); a nearest pick on a half-voxel tie follows them. Read off an image of that
+    inverse has zeros); a nearest pick on a half-pixel tie follows them. Read off an image of that
     geometry at origin zero, where a unit vector's continuous index is the matrix's column exactly.
     Without SimpleITK no route runs ITK, and the exact inverse stands in.
     """

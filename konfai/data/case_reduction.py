@@ -27,6 +27,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 
 import numpy as np
 import torch
@@ -41,7 +42,8 @@ from konfai.data.patching import (
     open_held_meter,
     save_destination,
 )
-from konfai.data.patching.budget import _START_SHARE, CASE_ELEMENT_BYTES, GROWTH_CAP_UNITS, RegionGrowth
+from konfai.data.patching.budget import CASE_ELEMENT_BYTES, GROWTH_CAP_UNITS, RegionGrowth
+from konfai.data.patching.sizer import SegmentSizer, start_rows, tallest_rows
 from konfai.data.reduction import Reduction
 from konfai.data.transform import LocalityKind, PatchLocality, Reduce, Save, Transform, stat_seed_valid
 from konfai.utils.budget import budget_share
@@ -96,7 +98,7 @@ class ReductionPlan:
     #: Zero for a chain whose region is its own source.
     pull_bytes: int = 0
     #: What ONE member's region makes the store decode ABOVE the window it asked for
-    #: (:meth:`~konfai.data.patching.DatasetManager.region_reads`). A chunked backend decodes whole
+    #: (:meth:`~konfai.data.patching.DatasetManager.region_sizer`). A chunked backend decodes whole
     #: blocks, so below one stored block this is the same figure at every height: charged flat,
     #: never divided by the rows.
     read_bytes: int = 0
@@ -289,8 +291,8 @@ def check_post_stages(post: list[Transform], output: str) -> None:
 class CaseReduction:
     """Fold every case of a group into one entry, region by region.
 
-    It uses only the public read side of each case's manager and owns the write side itself, under
-    the output name the chain declared.
+    It reads each case through its manager and owns the write side itself, under the output name
+    the chain declared.
     """
 
     managers: list[DatasetManager]
@@ -353,21 +355,12 @@ class CaseReduction:
     def _start_rows(self, plan: ReductionPlan, allowance: float) -> int:
         """Where the growth starts: the tallest height up to the cap whose PRICED plan fits
         ``_START_SHARE`` of ``allowance``, failing that ``allowance`` itself; one row when nothing
-        fits. Bisected on the price itself: none of what a region costs scales with its rows."""
-        ceiling = self._cap_rows(plan.spatial)
-        for share in (_START_SHARE, 1.0):
-            allowed = allowance * share
-            if self._priced_peak(plan, 1) > allowed:
-                continue
-            low, high = 1, ceiling
-            while low < high:
-                middle = (low + high + 1) // 2
-                if self._priced_peak(plan, middle) <= allowed:
-                    low = middle
-                else:
-                    high = middle - 1
-            return low
-        return 1
+        fits (:func:`~konfai.data.patching.sizer.start_rows`, a sweep's own rule)."""
+        cap = self._cap_rows(plan.spatial)
+        block = max((sizer.block_rows for sizer in self._member_sizers()), default=1)
+        price = partial(self._priced_peak, plan)
+        full = tallest_rows(price, allowance, cap, block)
+        return 1 if full is None else start_rows(price, allowance, cap, block, full)
 
     def _priced_peak(self, plan: ReductionPlan, rows: int) -> int:
         """What ``plan`` prices at ``rows``, leaving the height the sizing is working from alone.
@@ -375,7 +368,7 @@ class CaseReduction:
         held = self.slab_rows
         try:
             self.slab_rows = rows
-            pull_bytes, read_bytes = self._member_read_bytes(int(plan.source_channels))
+            pull_bytes, read_bytes = self._member_read_bytes(int(self.reference.base_shape[0]))
         finally:
             self.slab_rows = held
         return replace(plan, slab_rows=rows, pull_bytes=pull_bytes, read_bytes=read_bytes).peak_bytes
@@ -493,15 +486,17 @@ class CaseReduction:
 
     def plan(self) -> ReductionPlan:
         reference = self.reference
+        # The store is read at its stored count; the fold receives what the member's chain lands on.
         pull_bytes, read_bytes = self._member_read_bytes(int(reference.base_shape[0]))
+        landed = reference.landed_channels
         return ReductionPlan(
             output=self.reduce.output,
             cases=[manager.name for manager in self.managers],
             spatial=reference.spatial_shape,
             # The operator's own channel map: a Concat over N cases writes N times the channels,
             # and the plan must size the shape the run will open.
-            channels=self.operator.output_channels(int(reference.base_shape[0]), len(self.managers)),
-            source_channels=int(reference.base_shape[0]),
+            channels=self.operator.output_channels(landed, len(self.managers)),
+            source_channels=landed,
             slab_rows=self.slab_rows,
             incremental=self.operator.incremental,
             working_multiple=float(self.operator.working_multiple_for(len(self.managers))),
@@ -514,15 +509,18 @@ class CaseReduction:
             refusal=self._first_refusal(),
         )
 
+    def _member_sizers(self) -> list[SegmentSizer]:
+        """The pricing view of each member that streams."""
+        return [sizer for manager in self.managers if (sizer := manager.region_sizer()) is not None]
+
     def _member_read_bytes(self, channels: int) -> tuple[int, int]:
         """What one member's region costs its store at the current height, in bytes: the source
-        window it pulls, and what the store decodes above that window. Both are the widest member's
-        and both are charged once; ``None`` from a manager contributes nothing."""
-        reads = [manager.region_reads(self.slab_rows) for manager in self.managers]
-        present = [read for read in reads if read is not None]
+        window it pulls, none for a chain whose region is its own source, and what the store decodes
+        above that window. Both are the widest member's and both are charged once."""
+        sizers = self._member_sizers()
         element = max(1, channels) * CASE_ELEMENT_BYTES
-        pull = max((read.widest_pull for read in present), default=0)
-        excess = max((read.widest_excess for read in present), default=0)
+        pull = max((sizer.slab_reads(self.slab_rows).widest_pull for sizer in sizers if sizer.plans), default=0)
+        excess = max((sizer.slab_reads(self.slab_rows).widest_excess for sizer in sizers), default=0)
         return int(pull * element), int(excess * element)
 
     # --------------------------------------------------------------- execution
@@ -533,10 +531,11 @@ class CaseReduction:
         written against (:class:`~konfai.data.reduction.Reduction`); the result comes back without it."""
         with SWEEP_CLOCK.phase("chain"):
             self.operator.start()
+        landed: list[int] = []
         for manager in self.managers:
             # No name holds the region past its accumulate: one that did would keep a second member
             # region resident, which the plan does not price.
-            self._accumulate(self._member_region(manager, region))
+            self._accumulate(self._member_region(manager, region, landed))
         with SWEEP_CLOCK.phase("chain"):
             return self.operator.finalize().squeeze(0)
 
@@ -546,10 +545,21 @@ class CaseReduction:
         with SWEEP_CLOCK.phase("chain"):
             self.operator.accumulate(member)
 
-    def _member_region(self, manager: DatasetManager, region: tuple[slice, ...]) -> torch.Tensor:
-        """One member's region, in the stack-axis layout every operator is written against."""
+    def _member_region(self, manager: DatasetManager, region: tuple[slice, ...], landed: list[int]) -> torch.Tensor:
+        """One member's region, in the stack-axis layout every operator is written against.
+
+        ``landed`` takes its channel count, which must be the members' before it: torch would broadcast one channel
+        over several. Counted on what was read, since a stage that narrows the axis may not declare it to the plan."""
         with _awaited("read"):
-            return manager.read_region(region).unsqueeze(0)
+            member = manager.read_region(region).unsqueeze(0)
+        landed.append(int(member.shape[1]))
+        if landed[-1] != landed[0]:
+            raise ReductionError(
+                f"case '{manager.name}' lands on {landed[-1]} channel(s) where '{self.managers[0].name}' lands on"
+                f" {landed[0]}: the reduction into '{self.reduce.output}' cannot fold them.",
+                "Give every case the same channels before the Reduce.",
+            )
+        return member
 
     def _folds(self, spatial: list[int]):
         """Every region's fold, in order, the height following what the regions HOLD: the first is

@@ -19,7 +19,8 @@
 Network.load_state_dict, Measure (loss records, backward, scheduler selection),
 and CriterionsLoader."""
 
-import math
+import gc
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -32,8 +33,8 @@ import torch
 from konfai.metric.measure import Dice
 from konfai.metric.schedulers import Constant, CosineAnnealing, PolyLRScheduler
 from konfai.network.blocks import Add
-from konfai.network.network import CriterionsAttr, Measure, ModuleArgsDict, Network
-from konfai.network.network.network import _channels_last
+from konfai.network.network import CriterionsAttr, Measure, MinimalModel, ModuleArgsDict, Network
+from konfai.network.network.network import _average_gradients, _channels_last
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError, MeasureError
 
@@ -226,6 +227,20 @@ def test_a_checkpoint_of_another_network_is_refused_naming_both() -> None:
     assert "'MyNet'" in message and "'_ResizableNet'" in message
 
 
+def test_a_loaded_checkpoint_is_freed_with_its_last_reference() -> None:
+    """Nothing keeps its tensors until the collector runs."""
+    network = _ResizableNet(fc_out=4)
+    checkpoint = {key: value.clone() for key, value in network.state_dict().items()}
+    held = [weakref.ref(tensor) for tensor in checkpoint.values()]
+    gc.disable()
+    try:
+        network.load_state_dict(checkpoint)
+        del checkpoint
+        assert [tensor() for tensor in held] == [None, None]
+    finally:
+        gc.enable()
+
+
 def test_load_state_dict_shape_mismatch_raises_without_opt_in() -> None:
     """The overlap-copy resize is opt-in (``allow_head_resize``): by default a checkpoint whose
     out-channels disagree with the model fails the load, naming the tensor and both shapes."""
@@ -366,6 +381,27 @@ def test_a_network_a_plain_module_holds_loads_with_its_parent() -> None:
     loaded = Root()
     loaded.load_state_dict(saved)
     assert torch.equal(loaded["Session"]["sub"]["Conv"].weight, saved["Session.sub.Conv.weight"])
+
+
+def test_a_nested_model_that_owns_its_weights_keeps_them_at_a_fresh_training() -> None:
+    """TRAIN's ``load({}, init=True)`` draws a composite's own weights, not those a wrapped model arrived with."""
+
+    class Root(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Body", MinimalModel(cast(Any, torch.nn.Sequential(torch.nn.Conv2d(1, 1, 1)))))
+            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
+
+    net = Root()
+    body, head = (next(net[name].parameters()) for name in ("Body", "Head"))
+    with torch.no_grad():
+        body.fill_(7.0)
+        head.fill_(7.0)
+
+    net.load({}, init=True)
+
+    assert body.item() == 7.0
+    assert head.item() != 7.0
 
 
 # --------------------------------------------------------------------------------------
@@ -540,25 +576,6 @@ def test_the_minimized_value_of_a_loss_is_what_selects_a_checkpoint() -> None:
     assert sum(measure.get_last_losses(0).values()) == pytest.approx(0.3)
 
 
-def test_a_history_without_minimized_losses_restores_none() -> None:
-    # A checkpoint written before the minimized losses were kept has only the reported values, which
-    # are not what a Dice minimizes: the selection starts from the epochs after the resume.
-    dice = Measure.Loss("Dice", "out", "tgt", 0, is_loss=True, accumulation=False)
-    dice.add(1.0, (torch.tensor(0.1), 0.9))
-    measure = _measure_of(dice)
-    assert measure.get_last_losses() == {"Dice": pytest.approx(0.1)}
-    state = measure.checkpoint_state()
-    for entry in state["records"][0].values():
-        del entry["losses"], entry["mean_loss"]
-
-    resumed = _measure_of(Measure.Loss("Dice", "out", "tgt", 0, is_loss=True, accumulation=False))
-    resumed.load_checkpoint_state(state)
-
-    assert resumed.get_last_values() == {"Dice": pytest.approx(0.9)}
-    assert all(math.isnan(loss) for loss in resumed.get_last_losses().values())
-    assert math.isnan(sum(resumed.get_last_losses(0).values()))
-
-
 def _measure_of(*records: Measure.Loss) -> Measure:
     measure = Measure.__new__(Measure)
     measure._loss = {0: {record.name: record for record in records}}
@@ -678,10 +695,11 @@ def test_a_mean_over_batches_weighs_each_by_its_patches() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def _criterion_attr(start: int = 0, accumulation: bool = False) -> CriterionsAttr:
+def _criterion_attr(start: int = 0, accumulation: bool = False, name: str = "") -> CriterionsAttr:
     """A criterion's wiring metadata with its schedulers resolved, as ``CriterionsLoader`` leaves it."""
     attributes = CriterionsAttr(start=start, accumulation=accumulation)
     attributes.schedulers = {Constant(): None}
+    attributes.name = name
     return attributes
 
 
@@ -690,7 +708,7 @@ def _make_accumulating_measure(scaler) -> tuple[Measure, torch.Tensor]:
     measure = Measure.__new__(Measure)
     criterion = torch.nn.MSELoss()
     key = f"out:tgt:{criterion.__class__.__name__}"
-    measure.outputs_criterions = {"out": {"tgt": {criterion: _criterion_attr(accumulation=True)}}}
+    measure.outputs_criterions = {"out": {"tgt": {criterion: _criterion_attr(accumulation=True, name=key)}}}
     measure._loss = {0: {key: Measure.Loss(criterion.__class__.__name__, "out", "tgt", 0, True, True)}}
     measure._targets = {}
     measure.scaler = scaler
@@ -736,12 +754,17 @@ def test_accumulation_backward_not_refired_by_plain_loss_in_same_group() -> None
     plain_crit = torch.nn.L1Loss()
     # The plain loss is a normal, non-accumulation loss in the SAME numeric group.
     measure.outputs_criterions = {
-        "out": {"tgt": {acc_crit: _criterion_attr(accumulation=True), plain_crit: _criterion_attr()}}
+        "out": {
+            "tgt": {
+                acc_crit: _criterion_attr(accumulation=True, name="out:tgt:MSELoss"),
+                plain_crit: _criterion_attr(name="out:tgt:L1Loss"),
+            }
+        }
     }
     measure._loss = {
         0: {
-            f"out:tgt:{acc_crit.__class__.__name__}": Measure.Loss("MSELoss", "out", "tgt", 0, True, True),
-            f"out:tgt:{plain_crit.__class__.__name__}": Measure.Loss("L1Loss", "out", "tgt", 0, True, False),
+            "out:tgt:MSELoss": Measure.Loss("MSELoss", "out", "tgt", 0, True, True),
+            "out:tgt:L1Loss": Measure.Loss("L1Loss", "out", "tgt", 0, True, False),
         }
     }
     measure._targets = {}
@@ -955,6 +978,7 @@ def test_checkpoint_save_round_trip_restores_nested_network_state(tmp_path: Path
     key-convention drift on either side (save or ``Network.load``) breaks the pairing, not just the mirror."""
     import konfai.trainer as trainer_module
     from konfai.network.network import OptimizerLoader
+    from konfai.utils.runtime import NullSummaryWriter
 
     class Sub(Network):
         def __init__(self) -> None:
@@ -979,16 +1003,9 @@ def test_checkpoint_save_round_trip_restores_nested_network_state(tmp_path: Path
     saved_sub._it = 123
     saved_sub._nb_lr_update = 7
 
-    class _NullSummaryWriter:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
-
-        def close(self) -> None:
-            pass
-
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: tmp_path / "Statistics")
-    monkeypatch.setattr(trainer_module, "SummaryWriter", _NullSummaryWriter)
+    monkeypatch.setattr(trainer_module, "summary_writer", lambda *_: NullSummaryWriter())
     monkeypatch.setattr(trainer_module, "current_date", lambda: "ckpt")
     trainer = trainer_module._Trainer(
         world_size=1,
@@ -1122,6 +1139,15 @@ class TestUnknownStringBranch:
         with pytest.raises(ConfigError, match="no earlier module has produced"):
             list(graph.named_forward(torch.zeros(1, 1, 4)))
 
+    def test_the_refusal_names_the_branch_the_typo_missed(self) -> None:
+        """Though the walk let go of it, no later module reading it."""
+        from konfai.utils.errors import ConfigError
+
+        graph = self._graph([0])
+        graph.add_module("Last", torch.nn.Identity(), in_branch=["faet"])
+        with pytest.raises(ConfigError, match="'feat'"):
+            list(graph.named_forward(torch.zeros(1, 1, 4)))
+
     def test_declared_string_label_still_routes(self) -> None:
         graph = self._graph(["feat"])
         outputs = dict(graph.named_forward(torch.zeros(1, 1, 4)))
@@ -1169,6 +1195,40 @@ def test_polylr_fresh_run_unchanged() -> None:
     assert lrs[1] == 0.1 * (1 - 2 / 100) ** 0.9
     assert lrs[2] == 0.1 * (1 - 3 / 100) ** 0.9
     assert scheduler.last_epoch == -1
+
+
+def test_a_model_built_to_train_refuses_a_float16_blend(write_config, monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai.data.patching import ModelPatch
+    from konfai.utils.runtime import State
+
+    write_config("Trainer: {}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    patch = ModelPatch([4, 4], 2, "GaussianFloat16")
+    network = Network(in_channels=1, dim=2, patch=patch)
+    network.init(False, State.PREDICTION, [])
+    with pytest.raises(ConfigError, match="'patch_combine: Gaussian'"):
+        network.init(False, State.TRAIN, [])
+
+
+@pytest.mark.parametrize("marker", ["", ";accu;"])
+def test_a_shared_discriminator_is_thawed_by_its_own_criteria(marker: str) -> None:
+    """The flags are set up to the last module the criteria name: past it, the generator's branch freezes the same
+    weights. A criterion that reads the discriminator patch by patch names the module with a marker."""
+
+    class Discriminator(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
+
+    shared, root = Discriminator(), Network(in_channels=1, dim=2)
+    root.add_module("Real", shared, requires_grad=True)
+    root.add_module("Fake_detach", shared)
+    root.add_module("Fake", shared, requires_grad=False)
+
+    root._requires_grad([f"Real.{marker}Head", f"Fake_detach.{marker}Head"])
+    assert all(parameter.requires_grad for parameter in shared.parameters())
+    root._requires_grad([f"Fake.{marker}Head"])
+    assert not any(parameter.requires_grad for parameter in shared.parameters())
 
 
 def test_composite_criteria_are_scheduled_on_the_owning_networks_counter() -> None:
@@ -1410,6 +1470,30 @@ def test_bind_accepts_a_composite_whose_nested_network_owns_the_optimizer() -> N
     root.bind(False, State.TRAIN, [])
 
 
+def test_a_network_without_weights_trains_no_optimizer_in_a_model_that_has_one(write_config, monkeypatch) -> None:
+    """MIND's kernels are constants: its default optimizer was handed no weight, which torch refuses."""
+    from konfai.models.python.features.mind import MIND
+    from konfai.network.network import OptimizerLoader
+    from konfai.utils.runtime import State
+
+    class Root(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, optimizer=OptimizerLoader(), dim=2)
+            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+            self.add_module("MIND", MIND(dim=2, outputs_criterions={}))
+
+    write_config("Trainer: {}\n")
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    root = Root()
+    _attach_criterion(root, is_loss=True)
+    root.bind(False, State.TRAIN, [])
+    assert root.optimizer is not None and cast(Network, root["MIND"]).optimizer is None
+    # A loss of MIND's own would train nothing: its network steps on it with an optimizer it has not.
+    _attach_criterion(cast(Network, root["MIND"]), is_loss=True)
+    with pytest.raises(ConfigError, match=r"(?s)'MIND' has a training loss and no weight.*network it trains"):
+        root.bind(False, State.TRAIN, [])
+
+
 # ---- a TRAIN whose networks attach no loss ----
 
 
@@ -1460,67 +1544,39 @@ def test_bind_refuses_a_train_whose_optimizer_and_loss_sit_on_different_networks
         root.bind(False, State.TRAIN, [])
 
 
-# ---- DDP synchronisation across an accumulation window ----
+# ---- the optimizer step ----
 
 
-class _NoSyncModel:
-    """A stand-in for the DDP wrapper: records when ``no_sync`` is entered."""
+def test_a_network_no_criterion_has_reached_yet_does_not_step() -> None:
+    """A discriminator that starts at iteration N, under autocast: the scaler refuses a step without a gradient."""
+    network = Network(in_channels=1, dim=2)
+    network.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+    network.optimizer = torch.optim.SGD(network.parameters(), lr=0.1)
+    network.scaler = torch.amp.GradScaler("cpu")
+    network.scaler.scale(torch.ones(1))
+    before = [parameter.detach().clone() for parameter in network.parameters()]
 
-    def __init__(self) -> None:
-        self.entered = 0
+    network._optimizer_step()
 
-    def no_sync(self):
-        from contextlib import contextmanager
-
-        @contextmanager
-        def context():
-            self.entered += 1
-            yield
-
-        return context()
+    assert all(torch.equal(*pair) for pair in zip(before, network.parameters(), strict=True))
 
 
-def test_accumulation_sync_spans_the_step_and_skips_the_reduction_off_the_boundary() -> None:
-    """DDP marks the gradients to reduce in ``forward``: a ``no_sync`` around the backward alone
-    reduced every micro-batch. The context is decided before the forward, and holds only when no
-    network of the graph steps on this batch."""
+def test_a_weight_only_another_rank_has_a_gradient_for_is_averaged_here_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch without a pixel of the mask gives this rank no gradient: skipping the weight would leave the other rank
+    waiting, or pair its reduction with the next weight's."""
+    both, theirs, neither = (torch.nn.Parameter(torch.zeros(1)) for _ in range(3))
+    both.grad = torch.tensor([4.0])
+    sent = [torch.tensor([1, 1, 0]), torch.tensor([1.0, 3.0])]  # the other rank adds: what it holds, then its buffer
 
-    class LeafA(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2, nb_batch_per_step=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+    def all_reduce(tensor: torch.Tensor) -> None:
+        tensor += sent.pop(0)
 
-    class LeafB(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2, nb_batch_per_step=3)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
+    monkeypatch.setattr(torch.distributed, "all_reduce", all_reduce)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda: 2)
+    _average_gradients([both, theirs, neither])
 
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=None, dim=2)
-            self.add_module("A", LeafA())
-            self.add_module("B", LeafB())
-
-    root = Root()
-    a, b = cast(Network, root["A"]), cast(Network, root["B"])
-    for leaf in (a, b):
-        leaf.optimizer = torch.optim.SGD(leaf.parameters(), lr=0.1)
-    ddp = _NoSyncModel()
-
-    entered: list[bool] = []
-    for it in range(6):
-        a._it = b._it = it
-        before = ddp.entered
-        with root.accumulation_sync(ddp):
-            pass
-        entered.append(ddp.entered > before)
-    # A steps on it 1, 3, 5; B on 2, 5: only it 0 and 4 accumulate everywhere, so only they skip.
-    assert entered == [True, False, False, False, True, False]
-
-    untrained = Root()  # no optimizer anywhere: nothing accumulates, the ordinary context
-    with untrained.accumulation_sync(ddp):
-        pass
-    assert ddp.entered == 2
+    assert (both.grad.item(), cast(torch.Tensor, theirs.grad).item(), neither.grad) == (3.0, 3.0, None)
+    assert not sent
 
 
 class _NeverRuns(torch.nn.Module):
@@ -1658,3 +1714,26 @@ def test_a_shipped_gan_predicts_from_one_input(factory: str, monkeypatch: pytest
     with torch.no_grad():
         outputs = dict(net.named_forward(torch.randn(1, 1, 16, 16, 16)))
     assert outputs and not any("Discriminator" in key for key in outputs)
+
+
+def test_a_branch_is_let_go_once_no_module_reads_it() -> None:
+    """A skip lives until the module that reads it, an intermediate output only until the next module."""
+    alive: list[list[bool]] = []
+    made: list[weakref.ref[torch.Tensor]] = []
+
+    class Step(torch.nn.Module):
+        def forward(self, *tensors: torch.Tensor) -> torch.Tensor:
+            alive.append([ref() is not None for ref in made])
+            out = sum(tensors) + 1
+            made.append(weakref.ref(out))
+            return out
+
+    graph = ModuleArgsDict()
+    graph.add_module("skip", Step(), out_branch=["skip"])
+    graph.add_module("a", Step(), in_branch=["skip"], out_branch=["a"])
+    graph.add_module("b", Step(), in_branch=["a"], out_branch=["b"])
+    graph.add_module("c", Step(), in_branch=["b"], out_branch=["c"])
+    graph.add_module("join", Step(), in_branch=["c", "skip"])
+
+    assert float(graph(torch.zeros(1))) == 6.0
+    assert alive == [[], [True], [True, True], [True, False, True], [True, False, False, True]]

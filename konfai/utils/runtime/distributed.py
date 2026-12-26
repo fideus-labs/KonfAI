@@ -65,9 +65,9 @@ from konfai.utils.budget import (
 )
 from konfai.utils.clock import StartupClock, restart_startup_clock, startup_clock
 from konfai.utils.errors import ConfigError, KonfAIError
-from konfai.utils.runtime.environment import ClusterKwargs, nvml_ready
+from konfai.utils.runtime.environment import ClusterKwargs, get_device, nvml_ready
 from konfai.utils.runtime.logging import Log, TensorBoard
-from konfai.utils.utils import env_flag
+from konfai.utils.utils import env_flag, environment_variable
 
 if TYPE_CHECKING:
     from konfai.network.network import Network
@@ -85,8 +85,8 @@ _rank_pool_lock = threading.Lock()
 @contextmanager
 def preserved_rng() -> Iterator[None]:
     """Snapshot random, numpy and torch's CPU generator, plus every CUDA generator when CUDA is already
-    initialised, and put them back on exit. The gate is ``torch.cuda.is_initialized()``, never
-    ``is_available()``: reading the CUDA generators must not initialise CUDA."""
+    initialized, and put them back on exit. The gate is ``torch.cuda.is_initialized()``, never
+    ``is_available()``: reading the CUDA generators must not initialize CUDA."""
     states = (random.getstate(), np.random.get_state(), torch.get_rng_state())
     cuda_states = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
     try:
@@ -101,9 +101,9 @@ def preserved_rng() -> Iterator[None]:
 
 def forget_earlier_workflows() -> None:
     """Forget what an earlier workflow of this process left behind: the DICOM series and OME-Zarr stores
-    it memoised (a workflow reads its inputs as they are when it starts, and another tool may have
+    it memoized (a workflow reads its inputs as they are when it starts, and another tool may have
     rewritten them in place since) and the streaming explanations it gave, which every run gives once."""
-    dicom = sys.modules.get("konfai.utils.dicom")  # a process that never read DICOM memoised none
+    dicom = sys.modules.get("konfai.utils.dicom")  # a process that never read DICOM memoized none
     if dicom is not None:
         dicom.forget_series()
     samples = sys.modules.get("konfai.data.data_manager.samples")  # nor explained a case
@@ -145,15 +145,11 @@ def short_socket_tmpdir() -> Iterator[None]:
             None, shutil.rmtree, args=(home,), kwargs={"ignore_errors": True}, exitpriority=-101
         )
         _SOCKET_LINKS[target] = os.path.join(home, "t")
-    previous = os.environ.get("TMPDIR")
-    os.environ["TMPDIR"], tempfile.tempdir = _SOCKET_LINKS[target], None
     try:
-        yield
+        with environment_variable("TMPDIR", _SOCKET_LINKS[target]):
+            tempfile.tempdir = None
+            yield
     finally:
-        if previous is None:
-            os.environ.pop("TMPDIR", None)
-        else:
-            os.environ["TMPDIR"] = previous
         tempfile.tempdir = None
 
 
@@ -359,9 +355,7 @@ class DistributedObject(ABC):
         self._bound_allocator()
         from konfai.utils.dataset.decompressed import run_scope
 
-        # device_count as well: a CUDA runtime that latched before CUDA_VISIBLE_DEVICES was narrowed
-        # keeps is_available() True while the count reads 0.
-        on_cuda = torch.cuda.is_available() and 0 <= local_rank < torch.cuda.device_count()
+        on_cuda = get_device(local_rank) == local_rank
         # A rank on the host is held to its budget as a device holds one: past it, an allocation fails and the
         # rank is refused by name, where the kernel would end it without a word.
         limit = host_memory_limit(None if on_cuda else per_rank_budget_bytes(), torch.get_num_threads() + itk_threads())
@@ -458,9 +452,7 @@ def run_distributed_app(
         # Build-time sizing runs before the spawn where world_size exists: the per-node rank count is
         # published in the environment for the build and restored after.
         local_ranks = len(list(bound.arguments.get("gpu") or [])) or int(bound.arguments.get("cpu") or 1)
-        previous_local_ranks = os.environ.get("KONFAI_LOCAL_RANKS")
-        os.environ["KONFAI_LOCAL_RANKS"] = str(max(1, local_ranks))
-        try:
+        with environment_variable("KONFAI_LOCAL_RANKS", str(max(1, local_ranks))):
             forget_earlier_workflows()
             with restart_startup_clock().phase("build"):
                 workflow = func(*args, **kwargs_fun)
@@ -483,11 +475,6 @@ def run_distributed_app(
                 ),
             )
             return workflow
-        finally:
-            if previous_local_ranks is None:
-                os.environ.pop("KONFAI_LOCAL_RANKS", None)
-            else:
-                os.environ["KONFAI_LOCAL_RANKS"] = previous_local_ranks
 
     return wrapper
 
@@ -499,6 +486,38 @@ def runs_inline(world_size: int) -> bool:
     if world_size != 1:
         return False
     return env_flag("KONFAI_INLINE_SINGLE_RANK", True)
+
+
+#: The ``CUDA_VISIBLE_DEVICES`` of the first run given a GPU inline: CUDA keeps those devices in this process.
+_inline_gpus: str | None = None
+
+
+def _gpus_reached(asked: int) -> int:
+    """How many of the ``asked`` GPUs ``CUDA_VISIBLE_DEVICES`` names the run's ranks reach. CUDA keeps, in a process,
+    the devices of its first use there: that is what a rank run inline has, and not what a spawned one will. A first
+    use by the caller, before any run, is not seen: its GPUs are then the ones an inline rank runs on."""
+    global _inline_gpus
+    if runs_inline(asked):
+        if torch.cuda.device_count() < asked:
+            return 0  # before CUDA is asked: a GPU this machine has not is none this process keeps
+        _inline_gpus = _inline_gpus or os.environ["CUDA_VISIBLE_DEVICES"]
+        kept = _inline_gpus == os.environ["CUDA_VISIBLE_DEVICES"]
+        return asked if kept and torch.cuda.is_available() else 0
+    if torch.cuda.is_initialized():
+        count = torch.cuda._device_count_nvml()
+        return asked if count < 0 else count  # NVML does not answer: left to the ranks
+    return torch.cuda.device_count()
+
+
+def default_gpus() -> list[int]:
+    """The GPUs an app runs on when its caller names none: the visible ones, or none where this torch's CUDA cannot use
+    them (a driver too old). CUDA then keeps them in this process, whose inline rank is on the first."""
+    global _inline_gpus
+    gpus = cuda_visible_devices()
+    if not torch.cuda.is_available():
+        return []
+    _inline_gpus = _inline_gpus or str(gpus[0])
+    return gpus
 
 
 def execute_distributed_object(
@@ -551,6 +570,14 @@ def execute_distributed_object(
             "A cluster job runs one rank per GPU of each node, and no GPU was given: it would submit zero tasks.",
             "Pass the GPU ids each node uses, e.g. --gpu 0 1 for two GPUs per node.",
         )
+    if cluster_kwargs is not None:
+        try:
+            import submitit
+        except ImportError as error:
+            raise ConfigError(
+                "A cluster job is submitted with submitit, which is not installed.",
+                'Install it with `pip install "konfai[cluster]"`.',
+            ) from error
 
     managed_env = [
         "CUDA_VISIBLE_DEVICES",
@@ -568,6 +595,15 @@ def execute_distributed_object(
     with preserved_rng(), short_socket_tmpdir():
         try:
             os.environ["CUDA_VISIBLE_DEVICES"] = ",".join([str(i) for i in gpu_ids if i >= 0])
+            # else a rank runs on CPU
+            if cluster_kwargs is None and gpu_ids and (here := _gpus_reached(len(gpu_ids))) < len(gpu_ids):
+                raise ConfigError(
+                    f"GPU {gpu_ids} was asked for, and CUDA finds {here} of them on this machine.",
+                    "Name one that `nvidia-smi -L` lists, or run on CPU without --gpu. A process that ran on the CPU or"
+                    " on another GPU first keeps to it: start another"
+                    # a session sets it: its rank reads the stores of this process
+                    + ("." if "KONFAI_INLINE_SINGLE_RANK" in os.environ else ", or set KONFAI_INLINE_SINGLE_RANK=0."),
+                )
             os.environ["KONFAI_OVERWRITE"] = str(overwrite)
             os.environ["KONFAI_CONFIG_MODE"] = "Done"
             if tensorboard:
@@ -591,8 +627,6 @@ def execute_distributed_object(
                             configured_object.setup(len(gpu_ids) * cluster_config["num_nodes"])
                         clock.launch()
                         configured_object.startup_clock = clock
-                        import submitit
-
                         executor = submitit.AutoExecutor(folder="./Cluster/")
                         executor.update_parameters(
                             name=cluster_config["name"],
@@ -769,15 +803,14 @@ def apply_cpu_thread_budget(world_size: int | None = None) -> None:
         sitk.ProcessObject.SetGlobalDefaultNumberOfThreads(itk_share)
     except ImportError:
         pass
-    try:
-        import zarr
-
-        # A third of the share: a pipelined sweep runs the decode, the assembly and the encode of three
-        # regions at once. A share of a few cores keeps them all, up to four.
-        if hasattr(zarr, "config"):  # 2.x has no config object, and no async reader to share the cores with
-            zarr.config.set({"async.concurrency": max(min(cores, 4), cores // 3)})
-    except ImportError:
-        pass
+    # A third of the share: a pipelined sweep runs the decode, the assembly and the encode of three
+    # regions at once. A share of a few cores keeps them all, up to four.
+    concurrency = max(min(cores, 4), cores // 3)
+    zarr = sys.modules.get("zarr")
+    if zarr is None:  # read as zarr is imported, which a run that opens no store never pays
+        os.environ["ZARR_ASYNC__CONCURRENCY"] = str(concurrency)
+    elif hasattr(zarr, "config"):  # 2.x has no config object, and no async reader to share the cores with
+        zarr.config.set({"async.concurrency": concurrency})
     # Marked applied only once it is: a raise above leaves the next call free to retry.
     _cpu_budget_applied = True
 
@@ -889,10 +922,9 @@ def find_free_port():
 def cleanup():
     """Destroy the active torch distributed process group when present.
 
-    A DistributedDataParallel wrapper the run no longer references can still sit in a reference cycle, and its
-    reducer keeps the gloo process group alive past ``destroy_process_group``: the group's threads are then torn
-    down at interpreter exit, where the rank hangs or aborts ("terminate called without an active exception").
-    Collecting first frees the group here, while the interpreter still runs.
+    A reference cycle the run leaves can keep the gloo process group alive past ``destroy_process_group``: the
+    group's threads are then torn down at interpreter exit, where the rank hangs or aborts ("terminate called
+    without an active exception"). Collecting first frees the group here, while the interpreter still runs.
     """
     if dist.is_initialized():
         gc.collect()

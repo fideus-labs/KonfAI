@@ -37,7 +37,9 @@ from konfai.data.patching import SlabRegionStream
 from konfai.data.patching.stage import _halo_radii
 from konfai.data.reduction import Mean, Reduction
 from konfai.data.transform import (
+    Argmax,
     Canonical,
+    Clip,
     Crop,
     Dilate,
     Flip,
@@ -571,12 +573,13 @@ def _drive_prediction(
     final=(),
     sweep_axis=0,
     store=("output.h5", "h5"),
+    patch_rows=1,
 ):
     """Push a whole case patch by patch through add_layer against an h5 sink and read the entry back.
 
     The forward ``transforms`` run once on ``volume`` (chained, stacking the attribute exactly as the
     input pipeline would), and the transformed volume plays the model output: the finalize chain must
-    invert it back. The patches are the planes along ``sweep_axis``, the axis the grid is swept along.
+    invert it back. The patches are ``patch_rows`` planes along ``sweep_axis``, the axis the grid is swept along.
     """
     from konfai.utils.dataset import Dataset
 
@@ -593,12 +596,16 @@ def _drive_prediction(
     spatial = list(model_volume.shape[1:])
     rows = spatial[sweep_axis]
     patch_slices = [
-        tuple(slice(k, k + 1) if axis == sweep_axis else slice(0, extent) for axis, extent in enumerate(spatial))
-        for k in range(rows)
+        tuple(
+            slice(k, k + patch_rows) if axis == sweep_axis else slice(0, extent) for axis, extent in enumerate(spatial)
+        )
+        for k in range(0, rows, patch_rows)
     ]
 
     class DummyPatch:
-        patch_size: ClassVar[list[int]] = [1 if axis == sweep_axis else extent for axis, extent in enumerate(spatial)]
+        patch_size: ClassVar[list[int]] = [
+            patch_rows if axis == sweep_axis else extent for axis, extent in enumerate(spatial)
+        ]
         placement = "pad"
 
         @staticmethod
@@ -639,13 +646,14 @@ def _drive_prediction(
     output_dataset.before_reduction_transforms = list(before)
     output_dataset.final_transforms = list(final)
 
-    for k in range(rows):
+    for k, patch_slice in enumerate(patch_slices):
         # Patch.get_data squeezes size-1 patch axes, so a [1, Y, X] patch reaches add_layer as [C, Y, X].
+        patch = model_volume[(slice(None), *patch_slice)]
         output_dataset.add_layer(
             0,
             0,
             k,
-            model_volume.select(sweep_axis + 1, k).clone(),
+            (patch.squeeze(sweep_axis + 1) if patch_rows == 1 else patch).clone(),
             cast(DatasetIter, DummyDatasetIter()),
             Attribute(attribute),
         )
@@ -667,6 +675,36 @@ def test_add_layer_streams_a_flip_inverse_through_the_region_stage(tmp_path, mon
     reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
     assert torch.equal(streamed, reference)
     assert torch.equal(streamed, volume)
+
+
+def test_a_statistic_left_before_the_reduction_reaches_the_next_stage_on_both_routes(tmp_path, monkeypatch) -> None:
+    volume = torch.from_numpy(np.random.default_rng(1).uniform(-500, 500, (1, 6, 4, 3)).astype(np.float32))
+    for streamed in (True, False):
+        before = [Clip(-1000, 1000, save_clip_min=True, save_clip_max=True), Normalize(min_value=0, max_value=1)]
+        written = _drive_prediction(tmp_path / str(streamed), [], volume, monkeypatch, streamed=streamed, before=before)
+        np.testing.assert_allclose(written.numpy(), (volume.numpy() + 1000) / 2000, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("sweep_axis", [0, 2])
+def test_a_slice_by_slice_prediction_rewrites_an_ome_zarr_chunk_eight_times_at_most(
+    tmp_path, monkeypatch, chunk_writes, sweep_axis: int
+) -> None:
+    # Chunked on the store's own 128 rows, every slice rewrote the whole chunk it lies in.
+    volume = torch.from_numpy(np.random.default_rng(0).standard_normal((1, 24, 20, 24)).astype(np.float32))
+    streamed = _drive_prediction(tmp_path, [], volume, monkeypatch, sweep_axis=sweep_axis, store=("output", "omezarr"))
+    assert torch.equal(streamed, volume)
+    assert max(chunk_writes.values()) == 8 and len(chunk_writes) == 3
+
+
+def test_an_argmax_over_released_slabs_writes_an_ome_zarr_chunk_once(tmp_path, monkeypatch, chunk_writes) -> None:
+    # Released two rows at a time for its eight channels, a patch leaves one label channel: one block of its rows.
+    monkeypatch.setattr("konfai.data.patching.accumulate.SLAB_VALUES", 2 * 8 * 20 * 24)
+    volume = torch.from_numpy(np.random.default_rng(0).standard_normal((8, 24, 20, 24)).astype(np.float32))
+    streamed = _drive_prediction(
+        tmp_path, [], volume, monkeypatch, final=[Argmax()], store=("output", "omezarr"), patch_rows=12
+    )
+    assert torch.equal(streamed, volume.argmax(0, keepdim=True))
+    assert list(chunk_writes.values()) == [1, 1]
 
 
 def test_add_layer_streams_a_stat_inverse_riding_the_pipe(tmp_path, monkeypatch) -> None:
@@ -942,25 +980,6 @@ def test_a_b_spline_inverse_clips_to_its_own_input_whatever_range_the_case_holds
     streamed = _drive_prediction(tmp_path / "streamed", transforms, volume, monkeypatch, streamed=True)
     reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
     assert torch.equal(streamed, reference)
-
-
-def test_a_streamed_tail_measures_its_buffer_by_slabs(tmp_path, monkeypatch) -> None:
-    # The buffer's range is taken a slab at a time: no copy of the whole buffer reaches the host or a wider dtype.
-    import konfai.predictor.output as output_module
-
-    slab = 1280
-    monkeypatch.setattr(output_module, "SLAB_VOXELS", slab)
-    copied: list[int] = []
-    host_array = output_module._host_array
-    monkeypatch.setattr(
-        output_module, "_host_array", lambda tensor: copied.append(tensor.numel()) or host_array(tensor)
-    )
-    volume = torch.from_numpy((np.random.default_rng(11).standard_normal((1, 300, 8, 8)) * 3).astype(np.float32))
-    transforms = [Resample([2.0, 2.0, 2.0], grid="faces", interpolation="bspline", inverse=True)]
-    streamed = _drive_prediction(tmp_path / "streamed", transforms, volume, monkeypatch, streamed=True)
-    assert len(copied) > 1 and max(copied) <= slab
-    reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
-    assert torch.allclose(streamed, reference, rtol=float(np.finfo(np.float32).eps), atol=1e-9)
 
 
 def test_a_buffered_case_with_no_tail_is_written_whole(tmp_path, monkeypatch) -> None:

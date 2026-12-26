@@ -165,10 +165,13 @@ def test_saving_a_preset_of_a_local_app_writes_its_app_json(tmp_path: Path) -> N
     written = info.save_preset("hippo", "Small crops", ["grid_spacing=3", "iterations=150", "grid_spacing=2"])
     assert written == root / "app.json"
     saved = json.loads(written.read_text())["presets"]["hippo"]
-    assert saved == {"description": "Small crops", "set": ["grid_spacing=2", "iterations=150"]}  # the last value, once
+    assert saved == {"description": "Small crops", "set": ["iterations=150", "grid_spacing=2"]}  # the last one, once
     assert _model(root / "Prediction.yml")["grid_spacing"] == 6  # the base config is untouched
     with pytest.raises(AppRepositoryError, match="no_such_knob"):
         info.save_preset("bad", "", ["no_such_knob=1"])
+    # each at its last position: a parent set again after its child is replayed after it
+    written = info.save_preset("order", "", ["iterations=1", "grid_spacing=2", "iterations=3"])
+    assert json.loads(written.read_text())["presets"]["order"]["set"] == ["grid_spacing=2", "iterations=3"]
 
 
 def test_the_preset_save_command_starts_from_another_preset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -294,6 +297,9 @@ def test_a_remote_app_s_preset_travels_encoded_and_the_server_lists_its_presets(
         "inputs": {},
         "outputs": {},
         "inputs_evaluations": {},
+        "inputs_uncertainties": {},
+        "task": "registration",
+        "finetunable": False,
         "presets": _PRESETS,
     }
 
@@ -323,12 +329,16 @@ def test_a_run_records_what_it_ran(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("cache", ["hub", "snapshots/hub"])
-def test_a_hub_app_s_revision_is_the_snapshot_it_runs_from(tmp_path: Path, cache: str) -> None:
+def test_a_hub_app_s_revision_is_the_snapshot_it_runs_from(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache: str
+) -> None:
     # The cache may lie under a folder named snapshots of its own.
-    info = object.__new__(app_repository_module.LocalAppRepositoryFromHF)
-    info._repo_id, info._app_name = "VBoussot/ImpactReg", "ConvexAdam"
+    source = app_repository_module.LocalAppRepositoryFromHF
+    info = object.__new__(source)
+    info._repo_id, info._app_name, info._force_update = "VBoussot/ImpactReg", "ConvexAdam", False
     snapshot = tmp_path / cache / "models--VBoussot--ImpactReg" / "snapshots" / "09d2a191" / "ConvexAdam" / "app.json"
-    info._download = lambda filename: snapshot  # type: ignore[method-assign]
+    monkeypatch.setattr(source, "download", staticmethod(lambda *_: snapshot))
+    info._settle()
     assert info.get_revision() == "09d2a191"
 
 
@@ -360,7 +370,9 @@ def test_a_preset_sets_no_seed_data_or_output(tmp_path: Path, name: str) -> None
 def test_a_preset_may_make_the_model_s_block_before_setting_one_of_its_parameters(tmp_path: Path) -> None:
     """A preset's names resolve against the config its earlier entries leave, as the run applies them."""
     root = _app(tmp_path)
-    (root / "Prediction.yml").write_text("Predictor:\n  Model:\n    classpath: Model:RegistrationNet\n", encoding="utf-8")
+    (root / "Prediction.yml").write_text(
+        "Predictor:\n  Model:\n    classpath: Model:RegistrationNet\n", encoding="utf-8"
+    )
     info = app_repository_module.get_app_repository_info(str(root), False)
     block = "Predictor.Model={classpath: 'Model:RegistrationNet', RegistrationNet: {iterations: 1}}"
     assert info.save_preset("made", "", [block, "iterations=2"]).is_file()

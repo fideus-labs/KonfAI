@@ -27,9 +27,11 @@ from typing import Any
 
 import numpy as np
 
-from konfai.utils.budget import format_bytes, per_rank_budget_bytes
+from konfai.utils.budget import MINIMUM_DECLARED_BUDGET_BYTES, budget_share, format_bytes, per_rank_budget_bytes
 from konfai.utils.errors import DatasetManagerError
 
+#: What an OME-Zarr reader holds beside the blocks it decodes.
+_STORE_READER_BYTES = 48 << 20
 #: Elements a block of ``Dataset.iter_data_blocks`` holds when no budget was declared: the read grain
 #: of a scan (the statistics fold, the quantile scan), whatever the backend.
 _STATISTICS_CHUNK_ELEMENTS = 8_000_000
@@ -47,7 +49,7 @@ _STATISTICS_UPDATE_ELEMENTS = 1 << 18
 
 
 def chunk_hull_voxels(span: Sequence[slice], granularity: Sequence[int], shape: Sequence[int]) -> int:
-    """The voxels a store of ``granularity`` materialises to serve ``span``.
+    """The pixels a store of ``granularity`` materializes to serve ``span``.
 
     A chunked read decodes whole blocks and assembles the window out of them, so what it holds is
     the block-aligned hull of the window, never the window: a span that straddles two planes of the
@@ -80,7 +82,8 @@ def _scan_block_on_the_store_grid(
 
     A chunked store decodes whole blocks, so a scan stepping finer than the store's grain decodes
     the same block again at every step it takes inside it. Where the budget can hold a whole stored
-    block the grain is RAISED to it, which reads each block once; where it cannot, the grain stays
+    block the grain is RAISED to it, which reads each block once; where it cannot, to the largest
+    fraction of it that fits, which decodes it the fewest times. Where none does, the grain stays
     and what the store decodes is CHARGED, so an impossible scan is refused by the plan instead of
     by the kernel. ``companions`` are the entries read at the same steps (a mask), each as its grain
     and its element size: each holds its own blocks and decodes on its own grain, so each is charged.
@@ -97,7 +100,7 @@ def _scan_block_on_the_store_grid(
     sources = [(granularity, element_bytes), *companions]
 
     def decoded(step: int, grain: Sequence[int] | None) -> int:
-        """Rows a store of ``grain`` materialises to serve one step, at the worst place the walk puts it."""
+        """Rows a store of ``grain`` materializes to serve one step, at the worst place the walk puts it."""
         if not grain:
             return step + 2 * halo
         return max(
@@ -116,10 +119,11 @@ def _scan_block_on_the_store_grid(
         )
 
     if block:
-        aligned = max(block, rows // block * block)
-        held = held_for(aligned)
-        if budget is None or held <= budget:
-            return aligned, held
+        whole = range(max(block, rows // block * block), 0, -block)
+        parts = (part for part in range(block // 2, rows, -1) if block % part == 0 and part % piece == 0)
+        for step in (*whole, *parts):
+            if budget is None or held_for(step) <= budget:
+                return step, held_for(step)
     held = held_for(rows)
     if budget is not None and held > budget:
         # Over the budget, a lower whole number of pieces may still fit: what it decodes past it shrinks with it.
@@ -145,7 +149,7 @@ def _block_rows(
     holds ``element_bytes`` an element. An entry shorter than a piece is one block, one piece."""
     if len(shape) < 2:
         return 1
-    piece = min(int(shape[1]), _statistics_chunk_length(shape, 1, _STATISTICS_UPDATE_ELEMENTS))
+    piece = piece_rows(shape)
     if entries:
         return _scan_rows(entries, name, shape, piece, halo, fold_bytes)
     padded = _padded(shape, halo)
@@ -169,7 +173,7 @@ def _block_rows(
 
 
 def _padded(shape: list[int], halo: int) -> list[int]:
-    """``shape`` with ``halo`` voxels more on both sides of every spatial axis but the first, which a block cuts."""
+    """``shape`` with ``halo`` pixels more on both sides of every spatial axis but the first, which a block cuts."""
     return [*shape[:2], *(int(extent) + 2 * halo for extent in shape[2:])]
 
 
@@ -198,22 +202,26 @@ def _scan_rows(
     for dataset, group in entries:
         granularity = dataset.read_granularity(group, name)
         grains.append(granularity[1:2] if granularity else None)
+    kept = 0
+    if budget is not None and any(grain and grain[0] > 1 for grain in grains):
+        # Beside the scan's own, a store of blocks keeps those it decoded, in the budget's share for them.
+        kept = int(budget_share("cache") or 0) + (_STORE_READER_BYTES if budget >= MINIMUM_DECLARED_BUDGET_BYTES else 0)
     rows, held = _scan_block_on_the_store_grid(
         max(piece, rows // piece * piece),
         int(shape[1]),
         _statistics_plane_elements(padded, 1),
         grains[0],
-        budget,
+        None if budget is None else budget - kept,
         element_bytes[0],
         list(zip(grains[1:], element_bytes[1:], strict=True)),
         piece,
         halo,
         fold_bytes,
     )
-    if budget is not None and held > budget:
+    if budget is not None and held + kept > budget:
         raise DatasetManagerError(
             f"'{name}': the shortest block a whole-volume scan of '{entries[0][1]}' can read holds"
-            f" {format_bytes(held)}, over the per-rank memory budget ({format_bytes(budget)}).",
+            f" {format_bytes(held + kept)}, over the per-rank memory budget ({format_bytes(budget)}).",
             "Raise 'memory_budget'.",
         )
     return rows
@@ -233,15 +241,20 @@ def _statistics_block_elements(
     return max(1, min(_STATISTICS_CHUNK_ELEMENTS, int((budget - reserved) / held)))
 
 
-def _statistics_plane_elements(shape: list[int] | tuple[int, ...], axis: int) -> int:
+def _statistics_plane_elements(shape: Sequence[int], axis: int) -> int:
     """What one step along ``axis`` costs: a chunk spans every other axis whole (channels included)."""
     return int(np.prod([extent for other, extent in enumerate(shape) if other != axis], dtype=np.int64))
 
 
-def _statistics_chunk_length(shape: list[int] | tuple[int, ...], axis: int, budget: int) -> int:
+def _statistics_chunk_length(shape: Sequence[int], axis: int, budget: int) -> int:
     """How far along ``axis`` a chunk may reach to hold about ``budget`` elements: that budget over
     the per-step cost, floored to one step."""
     return max(1, budget // max(1, _statistics_plane_elements(shape, axis)))
+
+
+def piece_rows(shape: Sequence[int]) -> int:
+    """The rows of one piece of the fold of a volume of ``shape``, channels first (:func:`_update_pieces`)."""
+    return min(int(shape[1]), _statistics_chunk_length(shape, 1, _STATISTICS_UPDATE_ELEMENTS))
 
 
 def _update_pieces(block: np.ndarray) -> Iterator[np.ndarray]:
@@ -250,14 +263,9 @@ def _update_pieces(block: np.ndarray) -> Iterator[np.ndarray]:
     if block.ndim < 2:
         yield block
         return
-    rows = _statistics_chunk_length(block.shape, 1, _STATISTICS_UPDATE_ELEMENTS)
+    rows = max(1, piece_rows(block.shape))
     for start in range(0, block.shape[1], rows):
         yield block[:, start : start + rows]
-
-
-#: Values a quantile scan collects at once when a bin has narrowed this far: the one buffer it holds.
-_QUANTILE_COLLECT_CAP = 1 << 22
-_QUANTILE_BINS = 1 << 16
 
 
 def _quantile_positions(count: int, q: float) -> tuple[int, int, float]:
@@ -281,109 +289,78 @@ def _lerp_like_numpy(a: Any, b: Any, t: float) -> Any:
     return result
 
 
-def _keys(values: np.ndarray) -> np.ndarray:
-    """Integers in the order of ``values``: an integer's own, a float's bits with its sign folded (infinities at the
-    ends). Binned by these, a bin narrows whatever the values' span: an infinity, a 64-bit range."""
-    if values.dtype == np.uint64:
-        return (values ^ np.uint64(1 << 63)).view(np.int64)
-    if not np.issubdtype(values.dtype, np.floating):
-        return values.astype(np.int64)
-    bits = values.view(f"int{8 * values.itemsize}").astype(np.int64)
-    return np.where(bits < 0, -(bits & ((1 << (8 * values.itemsize - 1)) - 1)), bits)
+def _in_order(values: np.ndarray) -> np.ndarray:
+    """Unsigned integers of the values' size, in their order: an integer's own, a float's bits with its sign folded, the
+    infinities at the ends."""
+    bits = values.view(f"u{values.itemsize}")
+    if values.dtype.kind == "u":
+        return bits
+    top = 8 * values.itemsize - 1
+    flips = bits.dtype.type(1 << top)
+    if values.dtype.kind == "f":  # every bit of a value below 0
+        flips = (values.view(f"i{values.itemsize}") >> top).view(bits.dtype) | flips
+    return bits ^ flips
 
 
-def _binned(block: np.ndarray, low: Any, high: Any) -> tuple[np.ndarray, np.ndarray]:
-    """The block's values inside ``[low, high]`` and the bin each falls in (monotone in the value): their keys
-    (:func:`_keys`) divided before they are subtracted, which a 64-bit span would overflow."""
-    flat = block.reshape(-1)
-    inside = flat[(flat >= low) & (flat <= high)]
-    first, last = (int(key) for key in _keys(np.array([low, high], dtype=flat.dtype)))
-    width = (last - first) // _QUANTILE_BINS + 1
-    return inside, np.minimum(_keys(inside) // width - first // width, _QUANTILE_BINS - 1)
+def _of_order(place: int, dtype: np.dtype) -> Any:
+    """The value of ``dtype`` whose place :func:`_in_order` gives."""
+    sign = 1 << (8 * dtype.itemsize - 1)
+    if dtype.kind == "f" and not place & sign:
+        place = 2 * sign - 1 - place
+    elif dtype.kind != "u":
+        place ^= sign
+    return np.array([place], dtype=f"u{dtype.itemsize}").view(dtype)[0]
 
 
-def _binned_pieces(
-    blocks: Callable[[], Iterator[np.ndarray]], low: Any, high: Any
-) -> Iterator[tuple[np.ndarray, np.ndarray]]:
-    """:func:`_binned` over every block, one update piece at a time: binning holds about seven times
-    what it is handed, and a block is sized for :data:`_STATISTICS_BLOCKS_IN_FLIGHT` in flight."""
-    for block in blocks():
-        for piece in _update_pieces(block):
-            yield _binned(piece, low, high)
+def data_quantiles(
+    blocks: Callable[[], Iterator[np.ndarray]], qs: Sequence[float], channels: list[int] | None = None
+) -> list[Any]:
+    """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) for each of ``qs``, of a volume handed
+    as passes over its blocks, in any order, without holding it; of the ``channels`` given (every one without).
 
+    Each pass counts the values by the next 16 bits of their place in the order of their type (:func:`_in_order`), so a
+    type of 8 or 16 bits takes one pass, one of 32 two, one of 64 four, however many quantiles are asked."""
 
-def _min_of(current: Any, candidate: Any) -> Any:
-    """``min`` of a running value that may not exist yet and a candidate."""
-    return candidate if current is None or candidate < current else current
+    def pieces() -> Iterator[np.ndarray]:
+        for block in blocks():
+            for piece in _update_pieces(block if channels is None else block[channels]):
+                yield piece.reshape(-1).astype(piece.dtype.newbyteorder("="), copy=False)
 
+    def tally(places: np.ndarray, counts: np.ndarray) -> None:
+        counts += np.bincount(places.astype(np.intp) & 0xFFFF, minlength=1 << 16)
 
-def _max_of(current: Any, candidate: Any) -> Any:
-    """``max`` of a running value that may not exist yet and a candidate."""
-    return candidate if current is None or candidate > current else current
-
-
-def _order_statistics(blocks: Callable[[], Iterator[np.ndarray]], q: float) -> tuple[Any, Any, float]:
-    """The two order statistics ``numpy.quantile(..., q)`` interpolates between, and the weight, over
-    everything the blocks hold, without holding it: one pass counts and bounds the values, then
-    passes narrow a value interval by histogram until the rank's bin holds few enough to collect."""
-    count = 0
-    low = high = None
-    for block in blocks():
-        flat = block.reshape(-1)
-        if flat.size == 0:
-            continue
-        if np.issubdtype(flat.dtype, np.floating) and np.isnan(flat).any():
-            # numpy.quantile of anything holding a NaN is NaN, and a bin can hold no NaN.
-            return np.nan, np.nan, 0.0
-        count += int(flat.size)
-        low, high = _min_of(low, flat.min()), _max_of(high, flat.max())
-    if count == 0:
+    dtype, shift, counts = np.dtype(np.uint8), 0, {0: np.zeros(1 << 16, dtype=np.int64)}
+    for piece in pieces():
+        if piece.dtype.kind == "f" and np.isnan(piece).any():
+            return [np.nan] * len(qs)  # as numpy.quantile of anything holding a NaN
+        dtype, shift = piece.dtype, max(0, 8 * piece.itemsize - 16)
+        tally(_in_order(piece) >> shift, counts[0])
+    if not counts[0].any():
         raise ValueError("quantile of an empty volume")
-    assert low is not None and high is not None  # nosec B101 - count > 0
-    first, second, weight = _quantile_positions(count, q)
-    below = 0  # values strictly under the interval, all levels folded
-    inside_count = count  # values in the interval
-    min_above: Any = None  # the smallest value strictly over the interval
+    positions = [_quantile_positions(int(counts[0].sum()), float(q)) for q in qs]
+    # Of each order statistic, the leading bits found, and its rank among the values that start with them.
+    found = {rank: (0, rank) for low, high, _ in positions for rank in (low, high)}
     while True:
-        if low == high:
-            value = low
-            if second == first or first - below + 1 < inside_count:
-                return value, value, weight
-            return value, min_above if min_above is not None else value, weight
-        histogram = np.zeros(_QUANTILE_BINS, dtype=np.int64)
-        for _inside, index in _binned_pieces(blocks, low, high):
-            histogram += np.bincount(index, minlength=_QUANTILE_BINS)
-        cumulative = np.cumsum(histogram)
-        chosen = int(np.searchsorted(cumulative, first - below, side="right"))
-        before_bin = int(cumulative[chosen - 1]) if chosen else 0
-        in_bin = int(histogram[chosen])
-        collected: list[np.ndarray] = []
-        bin_low = bin_high = None
-        above_local: Any = None
-        for inside, index in _binned_pieces(blocks, low, high):
-            if not inside.size:
-                continue
-            members = inside[index == chosen]
-            if members.size:
-                bin_low, bin_high = _min_of(bin_low, members.min()), _max_of(bin_high, members.max())
-                if in_bin <= _QUANTILE_COLLECT_CAP:
-                    collected.append(members)
-            higher = inside[index > chosen]
-            if higher.size:
-                above_local = _min_of(above_local, higher.min())
-        if above_local is not None:
-            min_above = _min_of(min_above, above_local)
-        below += before_bin
-        rank_in_bin = first - below
-        if collected:
-            values = np.sort(np.concatenate(collected))
-            value = values[rank_in_bin]
-            if second == first:
-                return value, value, weight
-            second_value = values[rank_in_bin + 1] if rank_in_bin + 1 < values.size else min_above
-            return value, second_value if second_value is not None else value, weight
-        assert bin_low is not None and bin_high is not None  # nosec B101 - the bin holds target's rank
-        low, high, inside_count = bin_low, bin_high, in_bin
+        for wanted, (top, rank) in found.items():
+            below = np.cumsum(counts[top])
+            digit = int(np.searchsorted(below, rank, side="right"))
+            found[wanted] = (top << 16 | digit, rank - (int(below[digit - 1]) if digit else 0))
+        if not shift:
+            break
+        shift -= 16
+        counts = {top: np.zeros(1 << 16, dtype=np.int64) for top, _ in found.values()}
+        for piece in pieces():
+            places = _in_order(piece) >> shift
+            for top, among in counts.items():
+                tally(places[places >> 16 == top], among)
+    values = {rank: _of_order(top, dtype) for rank, (top, _) in found.items()}
+    if not np.issubdtype(dtype, np.inexact):
+        # numpy.quantile promotes an integer input to float64 before it interpolates.
+        values = {rank: np.float64(value) for rank, value in values.items()}
+    return [
+        _lerp_like_numpy(values[low], values[high], weight) if weight else values[low]
+        for low, high, weight in positions
+    ]
 
 
 def _fold_extremum(fold: Callable[[float, float], float], current: float, candidate: float) -> float:
@@ -417,8 +394,6 @@ def _update_running_statistics(
     # numpy's pairwise sum, as the mean takes it: a port can repeat it to the bit, where einsum's
     # accumulation follows the vector width of the build that runs it.
     channel_m2 = np.square(centred, out=centred).sum(axis=1)
-    channel_min = per_channel.min(axis=1)
-    channel_max = per_channel.max(axis=1)
 
     chunk_count = float(per_channel.size)
     chunk_mean = float(channel_mean.mean())
@@ -434,9 +409,6 @@ def _update_running_statistics(
             + channel_delta * channel_delta * state["channel_count"] * channel_count / channel_total
         )
         state["channel_count"] = channel_total
-        state["channel_min"] = np.minimum(state["channel_min"], channel_min)
-        state["channel_max"] = np.maximum(state["channel_max"], channel_max)
-        _fold_nan_extrema(state, per_channel, channel_min, channel_max)
 
     total_count = state["count"] + chunk_count
     delta = chunk_mean - state["mean"]
@@ -444,8 +416,7 @@ def _update_running_statistics(
         state["mean"] += delta * chunk_count / total_count
         state["m2"] += chunk_m2 + delta * delta * state["count"] * chunk_count / total_count
         state["count"] = total_count
-        state["min"] = _fold_extremum(min, state["min"], float(channel_min.min()))
-        state["max"] = _fold_extremum(max, state["max"], float(channel_max.max()))
+    _fold_extrema(state, per_channel)
     return state
 
 
@@ -460,23 +431,21 @@ def _update_running_extrema(state: dict[str, Any] | None, array: np.ndarray) -> 
         return state or _empty_statistics_state(channels)
     if state is None:
         state = _empty_statistics_state(channels)
-    channel_min = per_channel.min(axis=1)
-    channel_max = per_channel.max(axis=1)
-    state["channel_min"] = np.minimum(state["channel_min"], channel_min)
-    state["channel_max"] = np.maximum(state["channel_max"], channel_max)
-    _fold_nan_extrema(state, per_channel, channel_min, channel_max)
-    state["min"] = _fold_extremum(min, state["min"], float(channel_min.min()))
-    state["max"] = _fold_extremum(max, state["max"], float(channel_max.max()))
+    _fold_extrema(state, per_channel)
     state["count"] += float(per_channel.size)
     state["channel_count"] += float(per_channel.shape[1])
     return state
 
 
-def _fold_nan_extrema(
-    state: dict[str, Any], per_channel: np.ndarray, channel_min: np.ndarray, channel_max: np.ndarray
-) -> None:
-    """Fold a piece's per-channel extrema with NaN left out, as ``numpy.nanmin`` takes them (scikit-image's resize clips
-    to these): the extrema themselves where no NaN came."""
+def _fold_extrema(state: dict[str, Any], per_channel: np.ndarray) -> None:
+    """Fold a piece's extrema, over the volume and per channel, then per channel with NaN left out, as ``numpy.nanmin``
+    takes them (scikit-image's resize clips to these): the extrema themselves where no NaN came."""
+    channel_min = per_channel.min(axis=1)
+    channel_max = per_channel.max(axis=1)
+    state["channel_min"] = np.minimum(state["channel_min"], channel_min)
+    state["channel_max"] = np.maximum(state["channel_max"], channel_max)
+    state["min"] = _fold_extremum(min, state["min"], float(channel_min.min()))
+    state["max"] = _fold_extremum(max, state["max"], float(channel_max.max()))
     holed = np.isnan(channel_min) | np.isnan(channel_max)
     if holed.any():
         with warnings.catch_warnings():
@@ -491,6 +460,12 @@ def needs_moments(keys: Iterable[str] | None) -> bool:
     """Whether a statistics request (the public keys, ``min``/``max_per_channel``/...) needs the
     mean or the std: ``None`` asks for everything."""
     return keys is None or any(key.startswith(("mean", "std")) for key in keys)
+
+
+def asks_nonzero(keys: Iterable[str] | None) -> bool:
+    """Whether a statistics request is for those over the pixels that are not 0 (:func:`nonzero_statistics`): a stage
+    asks for them alone."""
+    return keys is not None and any(key.startswith("nonzero") for key in keys)
 
 
 def _empty_statistics_state(channels: int) -> dict[str, Any]:
@@ -517,7 +492,7 @@ def read_masked_data_statistics(
     mask_group: str,
     name: str,
 ) -> dict[str, Any]:
-    """Min/max/mean/std of one entry over the voxels where the mask entry is not 0, streamed.
+    """Min/max/mean/std of one entry over the pixels where the mask entry is not 0, streamed.
 
     The masked twin of ``Dataset.read_data_statistics``: both volumes are walked slab by slab along
     the first spatial axis, the slab sized and refused as ``Dataset.iter_data_blocks`` sizes and
@@ -541,12 +516,6 @@ def read_masked_data_statistics(
     return masked_statistics(_walk_slabs([(source, group), (mask_source, mask_group)], name, shape))
 
 
-def read_nonzero_data_statistics(source: Any, group: str, name: str) -> dict[str, list[float]]:
-    """Each channel's mean and population standard deviation over its voxels that are not 0, streamed:
-    what ``Standardize(nonzero=True)`` seeds a streamed case with (:func:`nonzero_statistics`)."""
-    return nonzero_statistics(source.iter_data_blocks(group, name)())
-
-
 def data_statistics(
     blocks: Iterable[np.ndarray], channels: list[int] | None = None, keys: Iterable[str] | None = None
 ) -> dict[str, Any]:
@@ -555,6 +524,8 @@ def data_statistics(
     from every channel before the channels are selected. Blocks of a whole number of pieces fold to the same
     bits whatever their height, so a volume in hand folds to what a scan of its store reads. ``keys`` as
     :meth:`Dataset.read_data_statistics` takes them."""
+    if asks_nonzero(keys):
+        return nonzero_statistics(block if channels is None else block[channels] for block in blocks)
     update = _update_running_statistics if needs_moments(keys) else _update_running_extrema
     state = None
     for block in blocks:
@@ -565,8 +536,8 @@ def data_statistics(
 
 
 def nonzero_statistics(blocks: Iterable[np.ndarray]) -> dict[str, list[float]]:
-    """Each channel's mean and population standard deviation over its voxels that are not 0, of a volume
-    handed as :func:`data_statistics` takes it, folded piece by piece. A channel with no such voxel reads
+    """Each channel's mean and population standard deviation over its pixels that are not 0, of a volume
+    handed as :func:`data_statistics` takes it, folded piece by piece. A channel with no such pixel reads
     0 and 1, and a deviation of 0 reads 1, as ``Standardize(nonzero=True)`` applies them."""
     states: list[dict[str, Any] | None] = []
     for block in blocks:
@@ -578,11 +549,11 @@ def nonzero_statistics(blocks: Iterable[np.ndarray]) -> dict[str, list[float]]:
                     states[index] = _update_running_statistics(states[index], selected.reshape(1, -1))
     means = [state["mean"] if state else 0.0 for state in states]
     stds = [math.sqrt(state["m2"] / state["count"]) if state else 1.0 for state in states]
-    return {"mean_per_channel": means, "std_per_channel": [std or 1.0 for std in stds]}
+    return {"nonzero_mean_per_channel": means, "nonzero_std_per_channel": [std or 1.0 for std in stds]}
 
 
 def masked_statistics(blocks: Iterable[Sequence[np.ndarray]]) -> dict[str, Any]:
-    """Min/max/mean/std over the voxels whose mask is not 0, of a volume and its mask handed as
+    """Min/max/mean/std over the pixels whose mask is not 0, of a volume and its mask handed as
     :func:`data_statistics` takes a volume, each step a ``(volume, mask)`` pair of blocks on one grid."""
     state: dict[str, Any] | None = None
     for volume, mask in blocks:

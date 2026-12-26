@@ -29,7 +29,7 @@ logic that does not fit the generic ``konfai-apps`` pipeline, split into three c
                     transform, and the per-preset displacement fields (kept for uncertainty);
 - ``evaluate``    : given a transform, apply it to the moving image / segmentation / landmarks and run
                     the evaluation configs this package ships (image MAE, segmentation Dice, landmark TRE);
-- ``uncertainty`` : from the per-preset displacement fields, compute the voxel-wise spread map.
+- ``uncertainty`` : from the per-preset displacement fields, compute the pixel-wise spread map.
 """
 
 import dataclasses
@@ -45,6 +45,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -53,6 +54,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import SimpleITK as sitk
 from konfai import RemoteServer
+from konfai.utils.config import _load_tree
 from konfai.utils.dataset import (
     DENSE_TRANSFORMS_ENV,
     Attribute,
@@ -64,50 +66,52 @@ from konfai.utils.dataset import (
     staged_entry,
     transfer_entry,
 )
+from konfai.utils.dataset.backend import backend_for
 from konfai.utils.errors import EXIT_OUT_OF_MEMORY, EvaluatorError, KonfAIError
 from konfai.utils.ITK import field_reach
 from konfai.utils.runtime import apply_cpu_thread_budget
 from konfai.utils.utils import (
     SUPPORTED_BACKEND_FORMATS,
     SUPPORTED_FORMATS,
+    environment_variable,
     format_token,
     path_format_token,
     split_format_level,
+    split_path_spec,
     storage_form,
 )
 from konfai_apps import KonfAIApp
+from konfai_apps.app import checked_output
 from konfai_apps.app_repository import (
     AppRepositoryError,
+    AppRepositoryInfo,
     LocalAppRepository,
     apply_overrides,
     check_overrides,
     did_you_mean,
+    get_app_repository_info,
+    inputs_taken,
     model_config,
     pass_cost,
 )
-from konfai_apps.cli import app_file, app_id, app_names
+from konfai_apps.cli import _split_app, app_file, app_id, app_names
 from konfai_apps.ensemble import STACK, combine, stack_file, token_of
+from konfai_apps.options import installed_version
 from konfai_apps.presets import merge_presets, read_presets, split_preset, user_presets_file
 
 from impact_reg_konfai import PRESETS_REPO, ROUTES
 from impact_reg_konfai.plane import is_flat, lift_field, lift_plane, project_field, project_image
 
-# Preset apps live on this Hugging Face repo, at the revision this release pins; KONFAI_IMPACTREG_REPO points
-# it at a local directory of preset folders (each with an app.json) for development / offline use.
 IMPACT_REG_KONFAI_REPO = PRESETS_REPO
 
 if TYPE_CHECKING:
+    from konfai.data.transform import Write
+
     from .native import AxisMap
 
 
 #: The app ``evaluate`` runs: the image, segmentation and landmark evaluation configs, as package data.
 _EVALUATION_APP = Path(__file__).resolve().with_name("evaluation")
-
-
-# The one place this layer disagrees with konfai's own reading of a suffix: an `.h5` or `.tfm` HERE
-# is a registration (what every preset writes), not konfai's monolithic HDF5 dataset. Everything
-# else (the store spellings, a DICOM series, plain extensions) is konfai's to resolve.
-_TRANSFORM_FORMS = {".h5", ".tfm"}
 
 
 def _form(path: Path) -> str:
@@ -130,25 +134,10 @@ def _asked_form(kind: str) -> tuple[str, str]:
     return (".ome.zarr" if token == "omezarr" else f".{kind}"), token
 
 
-def _format_token(form: str) -> str:
-    """The konfai backend token a storage form is read and written through, transforms included."""
-    return "itktransform" if form.lower() in _TRANSFORM_FORMS else format_token(form)
-
-
-def _backend(path: Path) -> str:
-    """The backend token ``path`` is read and written through, as it sits on disk.
-
-    A DICOM series is a directory carrying no extension at all, so its token cannot be read off a
-    name: ``path_format_token`` looks inside.
-    """
-    return "itktransform" if _form(path).lower() in _TRANSFORM_FORMS else path_format_token(path)
-
-
 def _is_transform_file(path: Path) -> bool:
     """An ITK transform file (``.h5``, ``.tfm``, ``.itk.txt``, in any case), as opposed to a displacement
-    field stored as an image or a store. One rule with ``_backend``."""
-    form = _form(path).lower()
-    return form in _TRANSFORM_FORMS or form == ".itk.txt"
+    field stored as an image or a store."""
+    return token_of(path) == "itktransform" or _form(path).lower() == ".itk.txt"
 
 
 def _transform_kinds(path: Path) -> list[str]:
@@ -165,10 +154,18 @@ def _transform_kinds(path: Path) -> list[str]:
         return [line.split(":", 1)[1].strip() for line in file if line.startswith("Transform:")]
 
 
+def _write_moved(root: Path, backend: str) -> "Write":
+    """The stage that writes a moved image into ``root``: an OME-Zarr store as a pyramid (``scale_factors: auto``), as
+    its moving is, since a single level made a viewer load the full resolution to show it at all."""
+    from konfai.data.transform import Write
+
+    return Write(dataset=f"{root}:{backend}", scale_factors="auto" if backend == "omezarr" else None)
+
+
 def _is_flat_field(path: Path) -> bool:
     """Whether a stored registration, a transform file, an OME-Zarr store or a field stored as an image, is 2-D, read
     off its header alone."""
-    if _backend(path) == "omezarr":
+    if token_of(path) == "omezarr":
         from konfai.utils.ome_zarr import get_ome_zarr_info, is_affine_store, read_ome_zarr_affine
 
         if is_affine_store(path):
@@ -188,7 +185,7 @@ def _is_field(path: Path) -> bool:
         return _transform_kinds(path)[0].startswith("DisplacementFieldTransform")
     from konfai.utils.ome_zarr import is_affine_store
 
-    return not (_backend(path) == "omezarr" and is_affine_store(path))
+    return not (token_of(path) == "omezarr" and is_affine_store(path))
 
 
 def _is_bspline(path: Path) -> bool:
@@ -205,8 +202,8 @@ def _field(path: Path, work: Path) -> tuple[Dataset, str, str]:
 
 
 def _compose_padding(headers: "list[dict[str, _Header]]", budget: int, reach: float) -> list[int]:
-    """The edge, in fixed voxels and ``F.pad`` order (x, y, z pairs), the global field is extended by before the tiles'
-    displacement reads it: at least 8 voxels of the grid the global pass ran on (``coarse_spacing``, KonfAI's
+    """The edge, in fixed pixels and ``F.pad`` order (x, y, z pairs), the global field is extended by before the tiles'
+    displacement reads it: at least 8 pixels of the grid the global pass ran on (``coarse_spacing``, KonfAI's
     ``mode: resample``) and past the longest tile displacement, ``reach``, by one of them. The widest over the cases."""
     from konfai.data.transform.resample import coarse_spacing
 
@@ -242,26 +239,22 @@ def _manifest(preset: str) -> dict:
     preset, which only the runs that read a manifest then picked up.
     """
     app = split_preset(preset)[0]
+    repository, name = _located(app)
     try:
-        manifest = json.loads(app_file(IMPACT_REG_KONFAI_REPO, app, "app.json").read_text(encoding="utf-8"))
+        manifest = json.loads(app_file(repository, name, "app.json").read_text(encoding="utf-8"))
     except Exception:  # an unreadable manifest declares nothing; resolving the preset reports a bad name itself
         return {}
     presets = read_presets(manifest.get("presets"), f"the app.json of '{app}'")
-    if not Path(IMPACT_REG_KONFAI_REPO).expanduser().is_dir():  # a Hugging Face app: the user's own presets too
-        own_file = user_presets_file(IMPACT_REG_KONFAI_REPO.partition("@")[0], app)
+    if not Path(repository).expanduser().is_dir():  # a Hugging Face app: the user's own presets too
+        own_file = user_presets_file(repository.partition("@")[0], name)
         presets = merge_presets(presets, own_file, app)  # a clash is refused as konfai-apps refuses it
         manifest["presets"] = {key: entry.to_json() for key, entry in presets.items()}
     return manifest
 
 
 def _preset_config(preset: str) -> dict:
-    """The preset's ``Prediction.yml``, as data."""
-    from ruamel.yaml import YAML
-
-    app = split_preset(preset)[0]
-    return (
-        YAML(typ="safe").load(app_file(IMPACT_REG_KONFAI_REPO, app, "Prediction.yml").read_text(encoding="utf-8")) or {}
-    )
+    """The preset's ``Prediction.yml``, as its run reads it: its includes in place."""
+    return _load_tree(app_file(*_located(split_preset(preset)[0]), "Prediction.yml"))
 
 
 def _draws_with_seed(config: dict) -> bool:
@@ -290,19 +283,21 @@ def _app_preset_sets(preset: str) -> list[str]:
 def _scope(override: str, presets: list[str]) -> tuple[str | None, str]:
     """``[PRESET:]NAME=VALUE`` -> ``(preset, NAME=VALUE)``, None for a preset left out.
 
-    A scope is what comes before a colon when it holds neither ``=`` nor ``.``, so the colon of a value
-    (``ref=repo:file.pt``) never makes one.
+    A scope is one of ``presets`` before a colon, the longest (a preset may be ``repo:App``); else what comes before a
+    colon when it holds neither ``=`` nor ``.``, so the colon of a value (``ref=repo:file.pt``) never makes one.
     """
-    head, colon, rest = override.partition(":")
+    scoped = [preset for preset in presets if override.startswith(f"{preset}:")]
+    if scoped:
+        preset = max(scoped, key=len)
+        return preset, override[len(preset) + 1 :]
+    head, colon, _ = override.partition(":")
     if not colon or "=" in head or "." in head:
         return None, override
-    if head not in presets:
-        raise KonfAIError(
-            "ImpactReg",
-            f"--set {override} names the preset '{head}', which this run does not register with.",
-            f"Its presets: {', '.join(presets)}.",
-        )
-    return head, rest
+    raise KonfAIError(
+        "ImpactReg",
+        f"--set {override} names the preset '{head}', which this run does not register with.",
+        f"Its presets: {', '.join(presets)}.",
+    )
 
 
 def _preset_overrides(presets: list[str], overrides: list[str] | None, seed: int | None = None) -> dict[str, list[str]]:
@@ -348,14 +343,32 @@ def _check_share(preset: str, config: dict, share: list[str]) -> None:
             f" a NAME from Predictor. is a path from the config root, and --set {preset}:NAME=VALUE sets it"
             " for this preset alone.",
         ) from None
+    if any("dataset_filename" in entry for entry in share):
+        for _, token in _config_output_forms(preset, share):
+            _check_format(f"{preset}: --set ...dataset_filename", token)
+
+
+def _check_format(option: str, file_format: str) -> None:
+    """Refuse the format ``option`` asks for where it is not one file per case: h5 and memory keep every case in one
+    store."""
+    formats = [form for form in SUPPORTED_FORMATS if not backend_for(form).single_store]
+    if split_format_level(file_format)[0] not in formats:
+        raise KonfAIError(
+            "ImpactReg",
+            f"{option}: '{file_format}' is not a format register writes.{did_you_mean(file_format, formats)}",
+            f"The formats: {', '.join(formats)}.",
+        )
+
+
+def _app(preset: str) -> AppRepositoryInfo:
+    """The app of ``preset``, as its run resolves it."""
+    return get_app_repository_info(app_id(*_located(split_preset(preset)[0])), False)
 
 
 def _engine_module(preset: str, engine: str) -> ModuleType:
     """The module of ``engine``, one of ``_SAMPLED_ENGINES``, imported here with the requirements the preset's app
     installs, which it imports."""
-    from konfai_apps.app_repository import get_app_repository_info
-
-    get_app_repository_info(app_id(IMPACT_REG_KONFAI_REPO, split_preset(preset)[0]), False).install_requirements()
+    _app(preset).install_requirements()
     try:
         return importlib.import_module(f".models.{engine}", __package__)
     except ModuleNotFoundError as error:
@@ -381,16 +394,14 @@ def _tile_pass(preset: str, share: list[str]) -> list[str] | None:
     module = _engine_module(preset, engine)
     apply_overrides(config, share, lambda config: module.RegistrationNet)
     block = LocalAppRepository._model_param_block(config)[1] or {}
-    lines = module.tile_pass(
-        block, lambda name: app_file(IMPACT_REG_KONFAI_REPO, app, name).read_text(encoding="utf-8")
-    )
+    lines = module.tile_pass(block, lambda name: app_file(*_located(app), name).read_text(encoding="utf-8"))
     return None if lines is None else [*share, *lines, "Predictor.Dataset.Patch.mode=tile"]
 
 
 def _plan(
     manifest: dict, gpu: list[int], max_voxels: int | None, remote_server: RemoteServer | None = None
 ) -> tuple[int | None, int | None]:
-    """The voxels a preset registers whole and those one of its tiles holds (see ``register``): what the device holds
+    """The pixels a preset registers whole and those one of its tiles holds (see ``register``): what the device holds
     at the peak costs its ``app.json`` declares (KonfAI's ``max_voxels``), in tiles those its ``tiling`` declares, None
     for a pass priced at none; or ``max_voxels`` for the whole pass, the tiles in proportion to their cost. With
     ``remote_server``, the device is the server's."""
@@ -473,9 +484,11 @@ def _find_outputs(root: Path, stem: str) -> dict[str, Path]:
 
     konfai-apps writes one dataset per output group (``<run>/<group>/<case>/<group>.<ext>``), and one run produces
     as many cases as the inputs expanded to, a directory walked into one case per volume. The case is the entry's
-    parent directory.
+    parent directory. The pixel file of a detached header (a MetaImage's ``.raw``, Analyze's ``.img``) is part of
+    the header's entry, as ``SitkFile`` resolves it.
     """
-    matches = sorted(root.rglob(f"{stem}.*"))
+    halves = (".raw", ".zraw", ".img")
+    matches = sorted(match for match in root.rglob(f"{stem}.*") if not match.name.lower().endswith(halves))
     if not matches:
         raise FileNotFoundError(f"Preset inference did not produce '{stem}' under {root}.")
     return {match.parent.name: match for match in matches}
@@ -498,6 +511,12 @@ def _workspace(name: str) -> str:
     is a URL fragment to zarr, which then wrote an OME-Zarr output into the folder before it; ``/`` and ``:`` of an
     app reference would nest folders and split a dataset spec."""
     return re.sub(r"[^A-Za-z0-9_-]", "_", name)
+
+
+def _located(app: str) -> tuple[str, str]:
+    """The repository an app is read from and its name there. ``<repository>[@<revision>]:<App>``, an app as
+    konfai-apps names it, is of its own repository; a bare name is a preset of ``IMPACT_REG_KONFAI_REPO``."""
+    return _split_app(app) if ":" in app else (IMPACT_REG_KONFAI_REPO, app)
 
 
 def _drop_other_forms(dest_dir: Path, stem: str, suffixes: str) -> None:
@@ -575,23 +594,32 @@ def _write_evaluation_summary(path: Path, scored: list[tuple[str, Path]]) -> Non
 
 
 def _check_presets(presets: list[str]) -> None:
-    """Refuse a repeated or unknown preset name before anything runs. A preset whose ``app.json`` reads is known;
-    otherwise the listing decides, and an unreachable listing (offline, nothing cached) leaves the name to the
-    preset's own resolution."""
-    for preset in presets:
+    """Refuse a repeated or unknown preset name before anything runs, and two names that one work folder would
+    hold (``A#b`` and an app ``A_b``). A preset whose ``app.json`` reads is known; otherwise the listing decides, and
+    an unreachable listing (offline, nothing cached) leaves the name to the preset's own resolution."""
+    folders = [_workspace(preset) for preset in presets]
+    for preset, folder in zip(presets, folders, strict=True):
         if presets.count(preset) > 1:
             raise KonfAIError("ImpactReg", f"the preset '{preset}' is listed twice.", "Name each preset once.")
+        if folders.count(folder) > 1:
+            same = [other for other, held in zip(presets, folders, strict=True) if held == folder]
+            raise KonfAIError(
+                "ImpactReg",
+                f"the presets {' and '.join(map(repr, same))} would share the work folder '{folder}'.",
+                "Run them one at a time.",
+            )
         app = split_preset(preset)[0]
         if _manifest(app):
             continue
+        repository, name = _located(app)
         try:
-            available = app_names(IMPACT_REG_KONFAI_REPO, force_update=True)
+            available = app_names(repository, force_update=True)
         except Exception:
-            return
-        if app not in available:
+            continue
+        if name not in available:
             raise KonfAIError(
                 "ImpactReg",
-                f"there is no preset '{app}' in {IMPACT_REG_KONFAI_REPO}.{did_you_mean(app, available, 3)}",
+                f"there is no preset '{name}' in {repository}.{did_you_mean(name, available, 3)}",
                 "'impact-reg-konfai list' lists them.",
             )
 
@@ -633,7 +661,7 @@ def _check_inputs(inputs: dict[str, list[Path]], output: Path) -> None:
 
 def _check_volumes(inputs: dict[str, list[Path]], headers: list[dict[str, _Header]]) -> None:
     """Refuse, before any preset runs, an image the presets cannot register: the engines are single-channel, and a
-    colour image or a time series failed deep inside one of them."""
+    color image or a time series failed deep inside one of them."""
     for index, case in enumerate(headers):
         for group, (shape, *_) in case.items():
             if len(shape) not in (3, 4) or shape[0] != 1:
@@ -650,27 +678,6 @@ def _check_volumes(inputs: dict[str, list[Path]], headers: list[dict[str, _Heade
         )
 
 
-def _check_time_points(inputs: dict[str, list[Path]]) -> None:
-    """Refuse a store of several time points: KonfAI reads the first, so a time series given twice registered its
-    first time point onto itself, silently."""
-    from konfai.utils.ome_zarr import clear_ome_zarr_cache, get_ome_zarr_info
-
-    for group, units in inputs.items():
-        for unit in units:
-            if _backend(unit) != "omezarr":
-                continue
-            clear_ome_zarr_cache(unit)  # a store replaced at this path since an earlier call in this process
-            info = get_ome_zarr_info(unit)
-            count = info["shape"][info["axes"].index("t")] if "t" in info["axes"] else 1
-            if count > 1:
-                raise KonfAIError(
-                    "ImpactReg",
-                    f"the {group} store {unit} has {count} time points, and a preset registers one image.",
-                    "Write the time point to a store of its own, e.g. with ngff_zarr: image.data[t] with the dims "
-                    "that remain, and register each pair in turn.",
-                )
-
-
 def _read_header(base: Path, group: str, source: Path) -> tuple[list[int], Attribute]:
     """``source``'s shape and attributes, from its header alone, staged as a one-case dataset under ``base``."""
     root, _, backend = _stage_group(base, group, {"P000": source}).rpartition(":")
@@ -683,8 +690,8 @@ _SIZE_RATIO = 20.0
 
 
 def _warn_of_other_units(headers: list[dict[str, _Header]], quiet: bool) -> None:
-    """Warn of a pair whose physical sizes differ a lot on every axis: a store in micrometres against a file whose
-    numbers mean millimetres registers to nothing, silently (NCC 0.14 against 0.93 on the same pair)."""
+    """Warn of a pair whose physical sizes differ a lot on every axis: a store in micrometers against a file whose
+    numbers mean millimeters registers to nothing, silently (NCC 0.14 against 0.93 on the same pair)."""
     if quiet:
         return
     for index, case in enumerate(headers):
@@ -708,9 +715,9 @@ def _warn_of_other_units(headers: list[dict[str, _Header]], quiet: bool) -> None
 
 
 def _same_grid(first: _Header, second: _Header) -> bool:
-    """Whether two images lie on one voxel grid: the same extent, and every voxel of one within a thousandth of a
-    voxel of the other's, which leaves the rounding a format stores a header with; read value by value, a spacing
-    1e-4 mm off moves the 1000th voxel of a 0.04 mm grid by 2.5 voxels. The two grids are farthest apart at a
+    """Whether two images lie on one pixel grid: the same extent, and every pixel of one within a thousandth of a
+    pixel of the other's, which leaves the rounding a format stores a header with; read value by value, a spacing
+    1e-4 mm off moves the 1000th pixel of a 0.04 mm grid by 2.5 pixels. The two grids are farthest apart at a
     corner."""
 
     def corners(header: _Header) -> np.ndarray:
@@ -733,7 +740,7 @@ def _neutral_fixed_masks(work: Path, fixed: list[Path]) -> list[Path]:
     its first group.
     """
     units = _units(fixed)
-    backend, form = _backend(units[0]), _form(units[0])
+    backend, form = token_of(units[0]), _form(units[0])
     masks = []
     for index, unit in enumerate(units):
         case = f"P{index:03d}"
@@ -749,16 +756,18 @@ def _work_dir(tmp_dir: Path | None, output: Path, prefix: str) -> Path:
     Under ``tmp_dir`` when the caller named one, the contract every other KonfAI app CLI offers through
     ``--tmp-dir``; hidden beside ``output`` otherwise, on the results' own filesystem.
 
-    WHAT IS STAGED HERE IS VOLUME-SIZED: every preset's displacement field (24 bytes a fixed voxel, an ITK field
+    WHAT IS STAGED HERE IS VOLUME-SIZED: every preset's displacement field (24 bytes a fixed pixel, an ITK field
     being float64), and on a tiled pair the pre-warped moving, the tiles' field, the global field on the native grid
-    and their composition, about 60 bytes a fixed voxel at the peak. Not the system temporary directory, often a
+    and their composition, about 60 bytes a fixed pixel at the peak. Not the system temporary directory, often a
     tmpfs that charges it to RAM, and beside ``output`` collecting each result is a rename.
 
     The directory returned is always freshly created and owned by the caller of this function, never
     ``tmp_dir`` itself: the command removes what it made and leaves the directory it was given. Beside ``output``
     means in its parent, or inside ``output`` when that parent is not the user's to write (``-o .`` in a home
-    directory under a root-owned ``/home``): the command writes ``output`` in any case.
+    directory under a root-owned ``/home``): the command writes ``output`` in any case, so an ``output`` nothing can
+    be written to is refused here, before anything runs.
     """
+    checked_output(output)
     if tmp_dir is not None:
         tmp_dir.mkdir(parents=True, exist_ok=True)
         return Path(tempfile.mkdtemp(prefix=prefix, dir=tmp_dir))
@@ -771,12 +780,12 @@ def _work_dir(tmp_dir: Path | None, output: Path, prefix: str) -> Path:
 
 
 def _check_space(work: Path, headers: list[dict[str, _Header]], presets: list[str], sampled: bool) -> None:
-    """Warn when the disk under ``work`` holds less than the run may stage there: 24 bytes a fixed voxel for each
+    """Warn when the disk under ``work`` holds less than the run may stage there: 24 bytes a fixed pixel for each
     preset's field and for their mean, and 40 more for the moved image and a tiled pass, whose composition holds the
     tiles' field, the global field on the native grid and their sum at once. With ``sampled``, the twins too
-    (``_native_twins``): a byte a voxel of every case's masks, on their image's grid, and four a voxel of the
+    (``_native_twins``): a byte a pixel of every case's masks, on their image's grid, and four a pixel of the
     largest case's images; and for FireANTs the warps of its deformable stage, where they live in files: forward and
-    reverse, each with its two Adam moments and the bands its steps copy (96 bytes a fixed voxel at most), and an eighth more while a
+    reverse, each with its two Adam moments and the bands its steps copy (96 bytes a fixed pixel at most), and an eighth more while a
     scale's generation stands beside the next one's."""
     count = len(presets)
     need = sum(math.prod(case["Fixed"][0][1:]) for case in headers) * (24 * (count + (count > 1)) + 40)
@@ -806,25 +815,29 @@ def _leave(work: Path, error: BaseException | None) -> None:
         shutil.rmtree(work, ignore_errors=True)
 
 
+@contextmanager
+def _scratch(tmp_dir: Path | None, output: Path, prefix: str) -> Iterator[Path]:
+    """A command's :func:`_work_dir`, left as :func:`_leave` leaves it."""
+    work = _work_dir(tmp_dir, output, prefix)
+    try:
+        yield work
+    except BaseException as error:
+        _leave(work, error)
+        raise
+    _leave(work, None)
+
+
 def _publish_output(src: Path, dest: Path, move: bool = False) -> Path:
     """Put the output ``src`` (a file, a store, or a header and the pixel file it names) at ``dest``, staged beside it
     and published once complete (``staged_entry``), so a failed copy or move leaves the previous ``dest`` standing.
     ``move`` moves it instead, for a source in a workspace that is deleted next: a transform on a full-resolution
     grid is tens of gigabytes, and a copy wrote it twice."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.name.lower().endswith(".hdr") and dest.exists():
-        # An Analyze pair cannot be replaced whole (staged_entry): the new one is made complete first, the old one goes.
-        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=f".{dest.name}.") as scratch:
-            ready = Path(scratch) / dest.name
-            transfer_entry(src, ready, move)
-            for part in entry_files(dest):
-                part.unlink()
-            return _publish_output(ready, dest, move=True)
     with staged_entry(dest) as staged:
         transfer_entry(src, staged, move)
     if dest.is_dir():
         # A store put at a path already read is invisible to the reader's path-keyed memo, which
-        # would otherwise pair the copy's voxels with the replaced store's axes and geometry.
+        # would otherwise pair the copy's pixels with the replaced store's axes and geometry.
         from konfai.utils.ome_zarr import clear_ome_zarr_cache
 
         clear_ome_zarr_cache()
@@ -868,7 +881,7 @@ def _stage_group(base: Path, group: str, entries: dict[str, Path]) -> str:
         # A copy where symlinks are refused (Windows without Developer Mode raises WinError 1314); lower case:
         # konfai probes an entry under its lower-case extension.
         link_entry(source.resolve(), case_dir / (group + suffixes.lower()))
-    return f"{root}:{_backend(next(iter(entries.values())))}"
+    return f"{root}:{token_of(next(iter(entries.values())))}"
 
 
 def _the_output(dest_dir: Path, stem: str) -> Path:
@@ -897,15 +910,6 @@ def _duration(seconds: float) -> str:
 def _shown(path: Path) -> Path:
     """``path`` relative to the working directory when it lies under it, as a user would type it."""
     return path.relative_to(Path.cwd()) if Path.cwd() in path.parents else path
-
-
-def _version(package: str) -> str | None:
-    from importlib.metadata import PackageNotFoundError, version
-
-    try:
-        return version(package)
-    except PackageNotFoundError:
-        return None
 
 
 def _recorded_compacts(output: Path) -> dict[str, list[str]]:
@@ -1033,8 +1037,8 @@ def _mirrored_views(run: "_SampledRun", index: int, mirror: Sequence[int]) -> li
 
 def _copy_reflection(run: "_SampledRun", index: int, group: str) -> tuple[tuple[int, ...], np.ndarray]:
     """What a test-time copy does to the image of ``group`` of case ``index`` for its twin to be the image reflected
-    through the fixed grid's mirror planes (each through the fixed grid's centre, normal to a mirrored axis): the
-    image's own grid axes to reverse, and the shift (mm) of its origin that takes its own centre's planes onto the
+    through the fixed grid's mirror planes (each through the fixed grid's center, normal to a mirrored axis): the
+    image's own grid axes to reverse, and the shift (mm) of its origin that takes its own center's planes onto the
     fixed grid's. An axis of the image not along the fixed one's would need resampling, and is refused."""
     views = _mirrored_views(run, index, run.mirror)
     dims = len(run.headers[index][group][0]) - 1
@@ -1050,18 +1054,21 @@ def _copy_reflection(run: "_SampledRun", index: int, group: str) -> tuple[tuple[
 
     fixed_centre, fixed_axes = centre(run.headers[index]["Fixed"])
     own_centre, own_axes = centre(run.headers[index][group])
+    mirrored = []
     for view in views:
-        column = dims - 1 - view  # ITK's axis of a NumPy one
-        normal = fixed_axes[:, column]
-        if abs(abs(float(own_axes[:, column] @ normal)) - 1) > 1e-6:
+        normal = fixed_axes[:, dims - 1 - view]  # ITK's axis of a NumPy one
+        along = np.abs(normal @ own_axes)[::-1]
+        own = int(along.argmax())  # the image's own axis along it, another one where the views are not both along LPS
+        if abs(along[own] - 1) > 1e-6:
             raise KonfAIError(
                 "ImpactReg",
                 f"{run.cases[index]}: a test-time copy mirrors the pair on the fixed grid, along which the {group}"
                 " image has no axis; by boxes it is not resampled onto it.",
                 "Drop --tta, or choose --out-of-core whole or tiled.",
             )
+        mirrored.append(run.maps[index][group].axes[own])
         shift += 2 * float((fixed_centre - own_centre) @ normal) * normal
-    return tuple(run.maps[index][group].axes[view] for view in views), shift
+    return tuple(mirrored), shift
 
 
 def _tta_mirrors(config: dict, copies: int, preset: str) -> list[tuple[int, ...]]:
@@ -1089,6 +1096,20 @@ def _tta_mirrors(config: dict, copies: int, preset: str) -> list[tuple[int, ...]
     return [mirrors[copy % len(mirrors)] if mirrors else () for copy in range(copies)]
 
 
+def _reorients(engine: str, block: dict) -> bool:
+    """Whether ``engine``, with the parameters of ``block``, reorients a pair it registers whole
+    (``world_aligned_pair``): elastix and FireANTs for IMPACT's feature models, ConvexAdam for one that reads the pixel
+    axes (``reads_pixel_axes``)."""
+    if engine == "elastix":
+        return bool(block.get("models")) or any(level.get("models") for level in (block.get("levels") or {}).values())
+    if engine == "fireants":
+        return block.get("deformable_metric") == "impact"
+    from impact_reg_konfai.models.orientation import reads_pixel_axes
+
+    stages = [level.get("models") for level in (block.get("levels") or {}).values()] or [block.get("models")]
+    return reads_pixel_axes(model["ref"] for models in stages for model in (models or {}).values())
+
+
 def _sampled_engine(preset: str, overrides: Sequence[str] = ()) -> str | None:
     """The engine of ``_SAMPLED_ENGINES`` the sampled route drives for ``preset``: the classpath of its config, or the
     one a --set of ``overrides`` gives it; None for any other class."""
@@ -1111,16 +1132,16 @@ class _SampledRun:
     samples: int | None
     output_group: str
     cases: list[str]
-    # Each case's view of its fixed and moving image (``native.AxisMap.to_lps``): the twins, and ``headers``, are the
-    # pair as a run on the whole pair reorients it.
+    # Each case's view of its fixed and moving image (``native.AxisMap.to_lps`` where the engine reorients a pair,
+    # else the identity): the twins, and ``headers``, are the pair as a run on the whole pair hands it to the engine.
     maps: "list[dict[str, AxisMap]]"
     #: The channel-first tensor dims a test-time copy reverses in every image, its headers kept (``_tta_mirrors``).
     mirror: tuple[int, ...] = ()
 
     @property
     def device_index(self) -> int:
-        """The GPU the engine runs on, -1 for the CPU."""
-        return self.gpu[0] if self.gpu else -1
+        """The GPU the engine runs on, among those ``register`` leaves visible: the first, -1 for the CPU."""
+        return 0 if self.gpu else -1
 
     def field(self, case: str) -> Path:
         """Where a case's field is written, its folder made: the engine's work on the case goes there too."""
@@ -1132,8 +1153,8 @@ class _SampledRun:
 def _partial_masks(twins: dict[str, Path]) -> tuple[list[Path | None], int]:
     """The fixed and moving mask twins of a case (``twins``, by group) that restrict their image, as the engines
     read a mask on the whole pair: None for a side that has no mask, or one that restricts nothing (all in, or for
-    the moving side all out); and the voxels the fixed one keeps (0 when it is None). An empty fixed mask is kept, at
-    0 voxels: it leaves nothing to register."""
+    the moving side all out); and the pixels the fixed one keeps (0 when it is None). An empty fixed mask is kept, at
+    0 pixels: it leaves nothing to register."""
     from .native import nonzero, open_twin
 
     masks: list[Path | None] = []
@@ -1163,18 +1184,17 @@ def _sinks(config: dict):
             yield sink.get("OutputDataset", sink) or {}
 
 
-def _config_output_form(preset: str, overrides: Sequence[str] = ()) -> tuple[str, str] | None:
-    """The form a preset writes its output in (its OutputDataset's ``dataset_filename``, ``Transform:itktransform``
-    an ``.h5``), as ``_asked_form`` gives it, those of the ``--set`` ``overrides`` that set its outputs applied; None
-    where the config names a file without a backend token."""
+def _config_output_forms(preset: str, overrides: Sequence[str] = ()) -> Iterator[tuple[str, str]]:
+    """The form of each output a preset writes (its OutputDataset's ``dataset_filename``, ``Transform:itktransform``
+    an ``.h5``), as ``_asked_form`` gives it, those of the ``--set`` ``overrides`` that set its outputs applied; none
+    for a file named without a backend token."""
     config = _preset_config(preset)
     outputs = [entry for entry in overrides if entry.partition("=")[0].strip().startswith("Predictor.outputs_dataset")]
     apply_overrides(config, outputs, lambda config: None)
     for block in _sinks(config):
-        name, _, token = str(block.get("dataset_filename", "")).rpartition(":")
+        name, _, token = split_path_spec(str(block.get("dataset_filename", "")), default_format="")
         if name and token:
-            return _asked_form(token)
-    return None
+            yield _asked_form(token)
 
 
 def _config_output_group(config: dict) -> str:
@@ -1199,7 +1219,7 @@ class ImpactRegKonfAIApp:
         self._seed: int | None = None  # register's --seed
         # The --set overrides each preset run took, by its workspace (``label``): ``applied`` in register.json.
         self._applied: dict[str, list[str]] = {}
-        # Per preset, the voxels it registers whole and those a tile holds, KonfAI's ``max_voxels``: ``plans`` in
+        # Per preset, the pixels it registers whole and those a tile holds, KonfAI's ``max_voxels``: ``plans`` in
         # register.json. The final plan per rank of each run, after any out-of-memory re-plan: KonfAI's Plan*.json,
         # ``ran``. It does not describe the cases a rank finished before a restart.
         self._plans: dict[str, dict[str, int | None]] = {}
@@ -1207,6 +1227,8 @@ class ImpactRegKonfAIApp:
         # The run's own choices every preset pass takes as they are: --output-format, --seed. The moved image is
         # derived here, so its format (--output-format [Moved=]FORMAT) is this orchestrator's; None: the moving's.
         self._run_args: list[str] = []
+        # How many of the inputs each preset takes, the first ones; all of them for a preset left out.
+        self._taken: dict[str, int] = {}
         # Whether every preset pass writes its field, never a native form: an ensemble or a TTA averages them.
         self._dense = False
         self._moved_format: str | None = None
@@ -1255,15 +1277,12 @@ class ImpactRegKonfAIApp:
         # another environment's would run another konfai and install the preset's requirements into it.
         # The bare app: an APP#PRESET's own --set are already in this pass's share (see _preset_overrides).
         app = split_preset(preset)[0]
-        command = [sys.executable, "-m", "konfai_apps", "infer", app_id(IMPACT_REG_KONFAI_REPO, app)]
-        command += ["-i", *(str(path) for path in fixed_images)]
-        command += ["-i", *(str(path) for path in moving_images)]
+        command = [sys.executable, "-m", "konfai_apps", "infer", app_id(*_located(app))]
         if moving_masks and not fixed_masks:
             fixed_masks = _neutral_fixed_masks(work / _workspace(f"{label or preset}_fixed_mask"), fixed_images)
-        if fixed_masks:
-            command += ["-i", *(str(path) for path in fixed_masks)]
-        if moving_masks:
-            command += ["-i", *(str(path) for path in moving_masks)]
+        inputs = [paths for paths in (fixed_images, moving_images, fixed_masks, moving_masks) if paths]
+        for paths in inputs[: self._taken.get(preset)]:
+            command += ["-i", *(str(path) for path in paths)]
         command += ["-o", str(out / "predictions")]
         # Hand konfai-apps a workspace we own, which is what every other app CLI does by exposing
         # --tmp-dir. Without it konfai-apps auto-creates one under TMPDIR, writes the prediction to
@@ -1293,15 +1312,20 @@ class ImpactRegKonfAIApp:
         if self._download:
             command.append("--download")
         if self._force_update:
-            command.append("--force_update")
+            command.append("--force-update")
         env = {**os.environ, "TMPDIR": str(work)}
         if self._dense or label is not None:
             env[DENSE_TRANSFORMS_ENV] = "1"
         if self._remote is not None:
             command += ["--host", self._remote.host, "--port", str(self._remote.port)]
+            if self._remote.https:
+                command.append("--https")
+            if self._remote.ca_cert:
+                command += ["--ca-cert", self._remote.ca_cert]
             # Through the environment konfai-apps reads it from, not the argv any process listing shows; a
-            # server named without one gets none, not the token this process inherited.
+            # server named without one gets none, not the token this process inherited, nor its certificate.
             env.pop("KONFAI_API_TOKEN", None)
+            env.pop("KONFAI_API_CA_CERT", None)
             if self._remote.token:
                 env["KONFAI_API_TOKEN"] = self._remote.token
         # The engines' temporary files (elastix's images, FireANTs' total field) go to the work dir too: a
@@ -1378,7 +1402,7 @@ class ImpactRegKonfAIApp:
         one pass, never resampled and never held whole, its engine scoring a random subset of it at every iteration
         (``_register_sampled``). ``samples`` is how many an iteration draws, anew at each one, which its memory and
         its time follow: elastix that many points, its images mapped from files; ConvexAdam that many cells of its control
-        grid, FireANTs that many voxels, over the preset's iterations. A pair the device holds whole runs as it
+        grid, FireANTs that many pixels, over the preset's iterations. A pair the device holds whole runs as it
         does.
 
         ``fields_only`` writes the transforms and stops there. The moved image is derived FROM the
@@ -1404,6 +1428,13 @@ class ImpactRegKonfAIApp:
             inputs["MovingMask"] = _units(list(moving_masks))
         _check_inputs(inputs, output)
         _check_presets(presets)
+        declared = {
+            preset: {
+                name: bool(entry.get("required")) for name, entry in (_manifest(preset).get("inputs") or {}).items()
+            }
+            for preset in presets
+        }
+        self._taken = inputs_taken(declared, 4 if moving_masks else len(inputs))
         if out_of_core not in ROUTES:
             raise KonfAIError(
                 "ImpactReg", f"--out-of-core {out_of_core} is not a route.", f"Use one of {', '.join(ROUTES)}."
@@ -1418,16 +1449,10 @@ class ImpactRegKonfAIApp:
         self._forms: dict[str | None, tuple[str, str]] = {}
         for spec in output_format or []:
             name, assigned, file_format = spec.rpartition("=")
+            _check_format(f"--output-format {spec}", file_format)
             if name != "Moved":
                 self._forms[name if assigned else None] = _asked_form(split_format_level(file_format)[0])
             if not assigned or name == "Moved":  # the moved image is derived here: its format is set here
-                if split_format_level(file_format)[0] not in SUPPORTED_FORMATS:
-                    raise KonfAIError(
-                        "ImpactReg",
-                        f"--output-format {spec}: '{file_format}' is not a format KonfAI writes."
-                        f"{did_you_mean(file_format, SUPPORTED_FORMATS)}",
-                        f"The formats: {', '.join(SUPPORTED_FORMATS)}.",
-                    )
                 self._moved_format = format_token(f".{file_format}")  # one token per form: zarr is omezarr
             if name != "Moved":  # a bare FORMAT is every output's, the engine's transform included
                 self._run_args += ["--output-format", spec]
@@ -1441,7 +1466,6 @@ class ImpactRegKonfAIApp:
         try:
             if not quiet:
                 print(f"[ImpactReg] intermediates in {work}", flush=True)
-            _check_time_points(inputs)
             headers = self._headers(inputs, work)
             _warn_of_other_units(headers, quiet)
             _check_volumes(inputs, headers)
@@ -1509,20 +1533,22 @@ class ImpactRegKonfAIApp:
                 rest = [index for index in range(len(headers)) if index not in over]
                 if over:
                     sampled_run = self._register_sampled if self._remote is None else self._register_sampled_remote
-                    fields_by_preset[preset] = sampled = sampled_run(
-                        preset,
-                        _some_cases(inputs, over),
-                        [native_headers[index] for index in over],
-                        [f"P{index:03d}" for index in over],
-                        work,
-                        gpu,
-                        cpu,
-                        quiet,
-                        overrides[preset],
-                        region_size,
-                        samples,
-                        copies.get(preset, 0),
-                    )
+                    # As a run on GPUs is given them: CUDA keeps, in this process, those visible at its first use.
+                    with environment_variable("CUDA_VISIBLE_DEVICES", ",".join(map(str, gpu))):
+                        fields_by_preset[preset] = sampled = sampled_run(
+                            preset,
+                            _some_cases(inputs, over),
+                            [native_headers[index] for index in over],
+                            [f"P{index:03d}" for index in over],
+                            work,
+                            gpu,
+                            cpu,
+                            quiet,
+                            overrides[preset],
+                            region_size,
+                            samples,
+                            copies.get(preset, 0),
+                        )
                     if not rest:
                         continue
                 if over and not quiet:
@@ -1531,7 +1557,7 @@ class ImpactRegKonfAIApp:
                         " registered whole.",
                         flush=True,
                     )
-                # KonfAI patches each image on its own grid, and a test-time flip turns each about its own centre:
+                # KonfAI patches each image on its own grid, and a test-time flip turns each about its own center:
                 # the pair goes onto the fixed grid wherever it is flipped.
                 onto_fixed = bool(tta)
                 # The cases that fit, as a cohort of their own when others went sampled; onto the fixed grid alone.
@@ -1581,6 +1607,13 @@ class ImpactRegKonfAIApp:
                         f"{preset}: the pair does not fit the device whole; KonfAI resampled it to"
                         f" {min(resampled):,} voxels once it ran out of memory.",
                         "Choose --out-of-core auto or sampled, which register it at native resolution by boxes.",
+                    )
+                if resampled:
+                    print(
+                        f"[ImpactReg] WARNING: {preset}: the pair does not fit the device whole; KonfAI resampled it to"
+                        f" at most {min(resampled):,} voxels.",
+                        file=sys.stderr,
+                        flush=True,
                     )
                 if over:
                     (sampled_group, sampled_fields), (group, whole_fields) = sampled, fields_by_preset[preset]
@@ -1644,7 +1677,7 @@ class ImpactRegKonfAIApp:
                 asked = (
                     self._forms.get(group)
                     or self._forms.get(None)
-                    or _config_output_form(presets[0], overrides[presets[0]])
+                    or next(_config_output_forms(presets[0], overrides[presets[0]]), None)
                     if case in sampled_cases
                     else None
                 )
@@ -1719,6 +1752,8 @@ class ImpactRegKonfAIApp:
         run = {
             "presets": presets,
             "repository": IMPACT_REG_KONFAI_REPO,
+            # The commit each preset's app was read at; null for a local folder, or on a server, which reads its own.
+            "revisions": {preset: None if self._remote else _app(preset).get_revision() for preset in presets},
             "overrides": list(config_overrides or []),
             # What each preset run took of them: a tile pass, what its engine leaves of the preset (see _tile_pass).
             "applied": self._applied,
@@ -1728,7 +1763,10 @@ class ImpactRegKonfAIApp:
             "tta": tta,
             "out_of_core": out_of_core,
             "device": f"cuda:{','.join(map(str, gpu))}" if gpu else f"cpu ({cpu or 1} worker(s))",
-            "versions": {package: _version(package) for package in ("impact-reg-konfai", "konfai", "konfai-apps")},
+            "versions": {
+                package: installed_version(package, "") or None
+                for package in ("impact-reg-konfai", "konfai", "konfai-apps")
+            },
             "runtime_s": round(time.monotonic() - started, 1),
         }
         _record(output, run, inputs, cases, group, fields_only, quiet)
@@ -1759,8 +1797,8 @@ class ImpactRegKonfAIApp:
         """``inputs`` with every group that is not on its case's fixed grid resampled onto it, through the identity,
         and the headers that go with them.
 
-        KonfAI cuts every image of a case into patches by voxel index, and a test-time flip turns each image about its
-        own centre: both pair the right regions only when the images share one grid, and KonfAI refuses patched
+        KonfAI cuts every image of a case into patches by pixel index, and a test-time flip turns each image about its
+        own center: both pair the right regions only when the images share one grid, and KonfAI refuses patched
         groups that do not. Onto the fixed grid, since the field is defined there and so still holds for the moving
         as it came. Never unasked: on it the moving loses what lies outside the fixed field of view, and its own
         resolution.
@@ -1799,7 +1837,7 @@ class ImpactRegKonfAIApp:
         if fields is not None:
             roots.append(_stage_group(base, "DVF", fields))
         reference = next(iter(fixed.values()))
-        backend, suffix = _backend(reference), _form(reference)
+        backend, suffix = token_of(reference), _form(reference)
         resample = Resample(
             reference="{case}",
             reference_group="Fixed",
@@ -1835,7 +1873,7 @@ class ImpactRegKonfAIApp:
         displacement first and the global one after, read where the first lands.
 
         Where the tiles' displacement points past a face of the fixed grid, the global field is read from its edge
-        voxels, repeated outwards, not as the resampling's fill of 0. ``padding`` is that edge (``_compose_padding``).
+        pixels, repeated outwards, not as the resampling's fill of 0. ``padding`` is that edge (``_compose_padding``).
         """
         from konfai.data.transform import Padding, Reduce, Resample, TensorCast, Write
 
@@ -1866,7 +1904,7 @@ class ImpactRegKonfAIApp:
                     "DVF": {
                         group: [
                             Reduce(operator="Sum", output=case, grid="strict"),
-                            Write(dataset=f"{out}:{_backend(tile_fields[case])}"),
+                            Write(dataset=f"{out}:{token_of(tile_fields[case])}"),
                         ]
                     }
                 },
@@ -1909,7 +1947,8 @@ class ImpactRegKonfAIApp:
         - FireANTs (``_sampled_fireants``): its rigid, affine and deformable stages on boxes of the pair, the warps
           on the device, in host memory or in files.
 
-        Each leaves the dense field on the native fixed grid, written by regions, and a compact transform beside it.
+        Each leaves the dense field on the native fixed grid, written by regions; ConvexAdam and elastix leave a
+        compact transform beside it.
         With ``tta`` test-time copies, as a run of the preset whole: each copy, the pair flipped as the preset's
         ``Flip`` flips it (``_tta_mirrors``), is registered the same way, its field brought back, and the fields'
         mean is the case's, dense.
@@ -1935,8 +1974,16 @@ class ImpactRegKonfAIApp:
         # The engine takes the cores a run of one rank takes: a sum split over threads (elastix's metric) then adds
         # in the same order, and the transform is the run in memory's.
         apply_cpu_thread_budget(1)
-        # The pair as a run on the whole pair reorients it: each image's voxel axes along LPS, nothing resampled.
-        maps = [{group: AxisMap.to_lps(case[group][3]) for group in ("Fixed", "Moving")} for case in headers]
+        # The pair as a run on the whole pair hands it to the engine: each image's pixel axes along LPS where the engine
+        # reorients it, nothing resampled, else as it came (elastix's sampler draws by pixel index).
+        reorients = _reorients(module, LocalAppRepository._model_param_block(config)[1])
+        maps = [
+            {
+                group: AxisMap.to_lps(case[group][3]) if reorients else AxisMap.identity_of(len(case[group][1]))
+                for group in ("Fixed", "Moving")
+            }
+            for case in headers
+        ]
         views = [
             {group: _viewed(header, case_maps[group.removesuffix("Mask")]) for group, header in case.items()}
             for case, case_maps in zip(headers, maps, strict=True)
@@ -1972,8 +2019,8 @@ class ImpactRegKonfAIApp:
             shutil.rmtree(copy_work, ignore_errors=True)
         if copied:  # the mean of the copies' fields is no copy's transform
             self._compact[preset] = {}
-        # The engines measured the pair in the fixed image's finest voxel: the fields and the compact transforms
-        # come back in millimetres, a field on the fixed image's own grid.
+        # The engines measured the pair in the fixed image's finest pixel: the fields and the compact transforms
+        # come back in millimeters, a field on the fixed image's own grid.
         for index, case in enumerate(run.cases):
             voxel = min(headers[index]["Fixed"][1])
             to_millimetres(fields[case], voxel)
@@ -2015,7 +2062,7 @@ class ImpactRegKonfAIApp:
         args += [f"tta={tta}"] if tta else []
         args += [f"seed={self._seed}"] if self._seed is not None else []
         out = work / _workspace(f"{preset}_remote")
-        KonfAIAppClient(app_id(IMPACT_REG_KONFAI_REPO, app), self._remote).run(
+        KonfAIAppClient(app_id(*_located(app)), self._remote).run(
             "impact_reg_sampled",
             [[str(path) for path in inputs[group]] for group in names],
             output=out,
@@ -2026,16 +2073,19 @@ class ImpactRegKonfAIApp:
         )
         self._applied[f"{preset}_sampled"] = list(config_overrides)
         # The server named the cases it was sent P000, P001, ... in their order, and recorded each one's field as its
-        # run named it, the --set applied; its compact transforms carry its preset's name, which publishing here
-        # gives them again.
-        record, prefix = json.loads((out / "register.json").read_text(encoding="utf-8")), f"{_workspace(app)}_"
+        # run named it, the --set applied; its compact transforms carry the name it gave the preset, taken off for
+        # publishing here to give them this run's.
+        record = json.loads((out / "register.json").read_text(encoding="utf-8"))
+        prefix = f"{_workspace(record.get('presets', [app])[0])}_"
         fields, compacts = {}, {}
         # By their names in the case's folder alone: the record comes from another machine.
         for index, case in enumerate(cases):
             sent = out / f"P{index:03d}"
             fields[case] = sent / Path(record["cases"][sent.name]["transform"]).name
             names = [Path(name).name for name in record.get("compacts", {}).get(sent.name, [])]
-            compacts[case] = [(sent / name).rename(sent / name.removeprefix(prefix)) for name in names]
+            renamed = sent / "compact"  # apart from the field, which may hold a compact's own name (Transform.h5)
+            renamed.mkdir(exist_ok=True)
+            compacts[case] = [(sent / name).rename(renamed / name.removeprefix(prefix)) for name in names]
         self._compact[preset] = compacts
         field = fields[cases[0]]
         return field.name.removesuffix(_form(field)), fields
@@ -2046,13 +2096,13 @@ class ImpactRegKonfAIApp:
         """The native pair of each case as twins under ``<work>/<preset>_native/<case>``, from one read of each input
         by bands (``native.write_twin``): an uncompressed MetaImage per image and mask, which an engine memory-maps,
         or with ``chunked`` an HDF5 image in ITK's layout with chunks, which ITK's readers stream by boxes. Their
-        geometry is measured in the fixed image's finest voxel, as ``EngineRegistration`` measures a pair registered
-        whole. ``clipped`` winsorises the MetaImage twins (KonfAI's quantiles, by bounded passes). A mask goes onto
-        its image's grid first (KonfAI TRANSFORM, streamed), and is written binary: its non-zero voxels, or with
+        geometry is measured in the fixed image's finest pixel, as ``EngineRegistration`` measures a pair registered
+        whole. ``clipped`` winsorizes the MetaImage twins (KonfAI's quantiles, by bounded passes). A mask goes onto
+        its image's grid first (KonfAI TRANSFORM, streamed), and is written binary: its non-zero pixels, or with
         ``positive`` its positive ones, as the engine reads a mask on the whole pair.
 
         The masks of every case come first (``_partial_masks``); then one case at a time, its images: each case is
-        handed over as its index, its ID, its twins by group, its partial masks and the voxels its fixed mask keeps,
+        handed over as its index, its ID, its twins by group, its partial masks and the pixels its fixed mask keeps,
         and its twins go once the next case is asked for. A case whose fixed mask is empty is not handed over: it
         leaves nothing to register, and its zero field goes into ``fields``, as the engines answer it on the whole
         pair. The disk holds the masks and the twins of one case."""
@@ -2127,9 +2177,9 @@ class ImpactRegKonfAIApp:
     def _plane_twins(
         twins: dict[str, Path], masks: list[Path | None]
     ) -> tuple[int, float, dict[str, Path], list[Path | None]] | None:
-        """A fixed twin one voxel thick along one axis is registered as its plane, as ``EngineRegistration`` registers
-        such a volume whole: the axis, the plane's finest voxel in the twins' voxels, and 2-D twins of the fixed plane
-        and of the moving image's first slice along it (their masks likewise), measured in that voxel as a plane
+        """A fixed twin one pixel thick along one axis is registered as its plane, as ``EngineRegistration`` registers
+        such a volume whole: the axis, the plane's finest pixel in the twins' pixels, and 2-D twins of the fixed plane
+        and of the moving image's first slice along it (their masks likewise), measured in that pixel as a plane
         registered whole is. None for any other pair."""
         from .native import PlaneFrame, PlaneHeader, open_twin, write_plane
 
@@ -2158,11 +2208,11 @@ class ImpactRegKonfAIApp:
 
     @staticmethod
     def _lift_plane(plane_field: Path, field: Path, twins: dict[str, Path], axis: int, factor: float) -> Path:
-        """The field of a plane ``_plane_twins`` registered as the field of the volume one voxel thick, on the fixed
-        twin's grid in the twins' voxels, lifted through the fixed plane's frame (``lift_plane_field``)."""
+        """The field of a plane ``_plane_twins`` registered as the field of the volume one pixel thick, on the fixed
+        twin's grid in the twins' pixels, lifted through the fixed plane's frame (``lift_plane_field``)."""
         from .native import lift_plane_field, open_twin, to_millimetres
 
-        to_millimetres(plane_field, factor)  # from the plane's voxels to the twins'
+        to_millimetres(plane_field, factor)  # from the plane's pixels to the twins'
         lift_plane_field(plane_field, field, open_twin(twins["Fixed"]), open_twin(twins["Moving"]), axis)
         plane_field.unlink()
         return field
@@ -2171,7 +2221,7 @@ class ImpactRegKonfAIApp:
         """The ConvexAdam preset by regions (itk-impact's ``RegionSize``). The coarse stage, when the preset has one:
         one pass over the boxes pools the native features to its coarse grid, its cost volume is built by boxes of
         that grid, never whole, and its field starts the fine stage. The fine stage: one pass over the boxes of
-        ``region_size`` voxels, read with their halo, pools the native features to the control grid; where the
+        ``region_size`` pixels, read with their halo, pools the native features to the control grid; where the
         pooled maps fit the device the iterations run on them whole (ConvexAdam's own Static mode), and where
         they do not they live in files of the workspace and every iteration steps every cell, by bricks the
         device holds: the same iterations. The dense field on the fixed grid is written by regions; the field on
@@ -2303,11 +2353,11 @@ class ImpactRegKonfAIApp:
 
         block = LocalAppRepository._model_param_block(run.config)[1]
         # The engine looks its parameter maps up beside the config a KonfAI prediction stages; here they are the
-        # preset's own files, or a map of one's own given by an absolute path, as the engine honours it.
+        # preset's own files, or a map of one's own given by an absolute path, as the engine honors it.
         block["parameter_maps"] = [
             name
             if Path(name).is_absolute() and Path(name).is_file()
-            else str(app_file(IMPACT_REG_KONFAI_REPO, split_preset(run.preset)[0], Path(name).name))
+            else str(app_file(*_located(split_preset(run.preset)[0]), Path(name).name))
             for name in block["parameter_maps"]
         ]
         if run.samples is not None:  # the points every map draws, whatever the image holds
@@ -2323,7 +2373,7 @@ class ImpactRegKonfAIApp:
         impact = bool(engine._feature_models)
         fields: dict[str, Path] = {}
         compact: dict[str, list[Path]] = {}
-        # Grey values alone are winsorised, as the engine does; IMPACT's models read the intensities they know.
+        # Gray values alone are winsorized, as the engine does; IMPACT's models read the intensities they know.
         for index, case, raw, masks, inside in self._native_twins(run, fields, chunked=False, clipped=not impact):
             volume, plane = raw, self._plane_twins(raw, masks)
             if plane is not None:
@@ -2331,14 +2381,14 @@ class ImpactRegKonfAIApp:
             fixed = mmap_image(raw["Fixed"])
             shift = None
             if engine._moments_init == "com":
-                # The moving twin goes there by its origin, as the engine moves a pair registered whole, its centre
+                # The moving twin goes there by its origin, as the engine moves a pair registered whole, its center
                 # taken by a pass over the twin; the shift is added back to the transform.
                 mapped = [None if path is None else mmap_image(path) for path in masks]
                 shift = mapped_translation(fixed, mmap_image(raw["Moving"]), *mapped, "com")
                 for path in (raw["Moving"], masks[1]):
                     if path is not None:
                         shift_origin(path, shift)
-            # voxel_sampling counts the voxels the sampler draws from: the fixed mask's, when there is one.
+            # voxel_sampling counts the pixels the sampler draws from: the fixed mask's, when there is one.
             voxels = inside or fixed.array.size
             field = run.field(case)
             out = field.parent
@@ -2380,7 +2430,7 @@ class ImpactRegKonfAIApp:
 
     def _sampled_fireants(self, run: "_SampledRun") -> dict[str, Path]:
         """The FireANTs preset on boxes of the native pair (``FireANTsEngine.register_sampled``): every stage takes
-        FireANTs' iteration on the whole level box by box, or with ``samples`` reads that many voxels drawn anew at
+        FireANTs' iteration on the whole level box by box, or with ``samples`` reads that many pixels drawn anew at
         every iteration; the pyramid levels in files of the workspace, the warps on the GPU when they fit, in files
         otherwise. The displacement field is written by blocks."""
         from .models.fireants import RegistrationNet
@@ -2392,20 +2442,20 @@ class ImpactRegKonfAIApp:
             shapes = (header[group][0][1:] for group in ("Fixed", "Moving"))
             engine.check_sampled(*shapes, run.samples, masked="FixedMask" in header)
         fields: dict[str, Path] = {}
-        # FireANTs keeps a mask's positive voxels (``fireants.py``), the other engines its non-zero ones.
+        # FireANTs keeps a mask's positive pixels (``fireants.py``), the other engines its non-zero ones.
         for index, case, raw, masks, _ in self._native_twins(run, fields, chunked=False, clipped=False, positive=True):
             fields[case] = run.field(case)
             out = fields[case].parent
             if not run.quiet:
                 shape = run.headers[index]["Fixed"][0][1:]
                 drawn = (
-                    f"{run.samples:,} voxels drawn anew an iteration"
+                    f"{run.samples:,} pixels drawn anew an iteration"
                     if run.samples is not None
                     else "every box an iteration, as large as the device holds"
                 )
                 print(
                     f"[ImpactReg] {run.preset} {case}: FireANTs on boxes of {' x '.join(map(str, shape[::-1]))} native"
-                    f" voxels: {drawn}, the warps on the device when they fit, else in host memory or in files.",
+                    f" pixels: {drawn}, the deformation on the device when it fits, else in host memory or in files.",
                     flush=True,
                 )
             start = time.perf_counter()
@@ -2454,12 +2504,12 @@ class ImpactRegKonfAIApp:
         (``_preset_overrides``), ``tile`` those of its tile pass (``_tile_pass``).
 
         1. The preset itself (rigid, affine and deformable) runs once on the whole pair, which KonfAI resamples onto
-           a grid of at most ``budget`` voxels and whose field it brings back onto the native fixed grid (the
+           a grid of at most ``budget`` pixels and whose field it brings back onto the native fixed grid (the
            config's patch ``mode: resample``).
         2. The moving image and mask go through it onto the native fixed grid, streamed; a fixed mask on another
            grid goes onto it through the identity.
         3. Its stages that read the pair locally refine that on native tiles, which KonfAI cuts to at most
-           ``tile_budget`` voxels (``mode: tile``) and blends over their overlap. A tile
+           ``tile_budget`` pixels (``mode: tile``) and blends over their overlap. A tile
            the fixed mask does not reach gets a zero field without running.
         4. The two are composed into one field on the native fixed grid.
 
@@ -2491,7 +2541,7 @@ class ImpactRegKonfAIApp:
             max_voxels=budget,
         )
         tiled = dict(inputs)
-        # The moving side through the global field. KonfAI cuts every group of a case at the same voxels: a fixed
+        # The moving side through the global field. KonfAI cuts every group of a case at the same pixels: a fixed
         # mask on another grid than the fixed image goes onto it, through the identity.
         sides: list[tuple[str, dict[str, Path] | None]] = [
             (side, global_fields) for side in ("Moving", "MovingMask") if side in inputs
@@ -2552,11 +2602,8 @@ class ImpactRegKonfAIApp:
         NOTHING ELSE IS DERIVED. A preset writes its transform in the form its consumer reads (an ITK
         transform file where Slicer picks it up, an RFC-5 store where this pipeline streams it) so
         there is no second copy of the same field to produce under another name.
-
-        A moved OME-Zarr store is written as a pyramid (KonfAI's ``scale_factors: auto``): its moving came as one,
-        and a single level made a viewer load the full resolution to show it at all.
         """
-        from konfai.data.transform import Resample, Write
+        from konfai.data.transform import Resample
 
         fields = {case: _the_output(output / case, group) for case in cases}
         forms: dict[tuple[str, bool, str, bool], dict[str, Path]] = {}
@@ -2568,7 +2615,7 @@ class ImpactRegKonfAIApp:
             moving = {case: cases[case] for case in members}
             # The moved image is written in the form --output-format chose, else the MOVING's own: the fields' form
             # may be an ITK transform file, which cannot hold an image. The members' moving images share one form.
-            backend = self._moved_format or _backend(next(iter(moving.values())))
+            backend = self._moved_format or token_of(next(iter(moving.values())))
             roots = [_stage_group(stage, "Moving", moving), _stage_group(stage, "DVF", members)]
             if dense:
                 resample = Resample(
@@ -2584,17 +2631,7 @@ class ImpactRegKonfAIApp:
             _run_transform(
                 f"impact_reg_moved_{number}",
                 roots,
-                {
-                    "Moving": {
-                        "Moved": [
-                            resample,
-                            Write(
-                                dataset=f"{root}:{backend}",
-                                scale_factors="auto" if backend == "omezarr" else None,
-                            ),
-                        ]
-                    },
-                },
+                {"Moving": {"Moved": [resample, _write_moved(root, backend)]}},
                 work,
                 gpu,
                 cpu,
@@ -2675,8 +2712,7 @@ class ImpactRegKonfAIApp:
             # One output folder AND one workspace per modality: the configs share one train_name and konfai-apps
             # evaluates with overwrite.
             eval_out = output / f"P{index:03d}" / "Evaluation"
-            work = _work_dir(tmp_dir, output, "impact_reg_eval_")
-            try:
+            with _scratch(tmp_dir, output, "impact_reg_eval_") as work:
                 # Each modality is konfai-apps' evaluation of the transform (-i) against the fixed and the moving data
                 # (--gt): its config pulls the moving side through the transform onto the fixed grid, or pushes the
                 # fixed landmarks into the moving image. With no transform the moving data is taken as registered
@@ -2758,10 +2794,6 @@ class ImpactRegKonfAIApp:
                             "An affine has no measures without reference and a B-spline needs the fixed grid: give a"
                             " modality to score it on (image, segmentation or landmarks).",
                         )
-            except BaseException as error:
-                _leave(work, error)
-                raise
-            _leave(work, None)
         _write_evaluation_summary(output / "Evaluation_summary.json", scored)
 
     def _warp_onto_fixed(
@@ -2770,23 +2802,21 @@ class ImpactRegKonfAIApp:
         kind: str,
         fixed: Path,
         moving: Path,
-        transform_path: Path | None,
+        transform_path: Path,
         gpu: list[int],
         cpu: int | None,
         quiet: bool,
-        keep_form: bool = False,
     ) -> Path:
         """The moving warped onto the fixed grid, one streamed Resample; nearest for a ``seg``.
 
-        ``reference: '{case}'`` adopts the fixed grid; the transform, when given, is staged as a
+        ``reference: '{case}'`` adopts the fixed grid; the transform is staged as a
         stored-transform group konfai decodes itself (rigid, affine, spline, field or composite): with its
         exact affine box or its coefficient-derived bound sizing what each slab reads.
-        With no transform the map is the identity and this is a change of grid alone.
-        Written as MHA, or with ``keep_form`` in the moving's own form (file, OME-Zarr store, DICOM series).
+        Written in the moving's own form (file, OME-Zarr store, DICOM series).
         """
         shape, attributes = _read_header(work / f"plane_{kind}", "Fixed", fixed)
         if not is_flat(shape):
-            return self._warp_volume(work, kind, fixed, moving, transform_path, gpu, cpu, quiet, keep_form)
+            return self._warp_volume(work, kind, fixed, moving, transform_path, gpu, cpu, quiet)
         # Through the 3-D stream one plane thick, as register runs a 2-D pair: see plane.py.
         planes = work / f"planes_{kind}"
         z_mm = float(min(attributes.get_np_array("Spacing")))
@@ -2795,13 +2825,12 @@ class ImpactRegKonfAIApp:
             kind,
             lift_plane(fixed, planes / "Fixed", z_mm),
             lift_plane(moving, planes / "Moving", z_mm),
-            lift_field(transform_path, planes) if transform_path and _is_flat_field(transform_path) else transform_path,
+            lift_field(transform_path, planes) if _is_flat_field(transform_path) else transform_path,
             gpu,
             cpu,
             quiet,
-            keep_form,
         )
-        target = moved.with_name(f"Moved{_form(moving) if keep_form else '.mha'}")
+        target = moved.with_name(f"Moved{_form(moving)}")
         project_image(moved, target)
         return target
 
@@ -2811,37 +2840,32 @@ class ImpactRegKonfAIApp:
         kind: str,
         fixed: Path,
         moving: Path,
-        transform_path: Path | None,
+        transform_path: Path,
         gpu: list[int],
         cpu: int | None,
         quiet: bool,
-        keep_form: bool,
     ) -> Path:
         """``_warp_onto_fixed`` on volumes."""
-        from konfai.data.transform import Resample, Write
+        from konfai.data.transform import Resample
 
         base = work / f"warp_{kind}"
         datasets = [
             _stage_group(base, "Fixed", {"P000": fixed}),
             _stage_group(base, "Moving", {"P000": moving}),
+            _stage_group(base, "Reg", {"P000": transform_path}),
         ]
         resample: dict[str, object] = {
             "reference": "{case}",
             "reference_group": "Fixed",
             "interpolation": "nearest" if kind == "seg" else "linear",
+            **({"field_group": "Reg"} if _is_field(transform_path) else {"transforms": {"Reg": False}}),
         }
-        if transform_path is not None:
-            if not _is_field(transform_path):
-                resample["transforms"] = {"Reg": False}
-            else:
-                resample["field_group"] = "Reg"
-            datasets.append(_stage_group(base, "Reg", {"P000": transform_path}))
         out_root = work / f"moved_{kind}"
-        backend = _backend(moving) if keep_form else "mha"
+        backend = token_of(moving)
         _run_transform(
             f"impact_reg_eval_{kind}",
             datasets,
-            {"Moving": {"Moved": [Resample(**resample), Write(dataset=f"{out_root}:{backend}")]}},
+            {"Moving": {"Moved": [Resample(**resample), _write_moved(out_root, backend)]}},
             work,
             gpu,
             cpu,
@@ -2889,8 +2913,7 @@ class ImpactRegKonfAIApp:
         scored: list[tuple[str, Path]] = []
         for index, stack in enumerate(stacks):
             out = output / f"P{index:03d}" / "Uncertainty"
-            work = _work_dir(tmp_dir, output, "impact_reg_unc_")
-            try:
+            with _scratch(tmp_dir, output, "impact_reg_unc_") as work:
                 runs: list[tuple[str, str, list[list[Path]] | None]] = [("Map", "Uncertainty.yml", None)]
                 if gt_fixed_fid:
                     landmarks = [[gt_fixed_fid[index]], *([[gt_moving_fid[index]]] if gt_moving_fid else [])]
@@ -2910,10 +2933,6 @@ class ImpactRegKonfAIApp:
                         tmp_dir=work / measure,
                     )
                     scored.append((f"P{index:03d}", out / measure))
-            except BaseException as error:
-                _leave(work, error)
-                raise
-            _leave(work, None)
         _write_evaluation_summary(output / "Uncertainty_summary.json", scored)
 
     # --------------------------------------------------------------- apply
@@ -2934,34 +2953,37 @@ class ImpactRegKonfAIApp:
 
         ``register`` derives the moved image of the moving image only: this warps a segmentation of it, another
         sequence of the same subject or a mask the same way. Each image here takes
-        the resample ``eval`` uses, one streamed pass onto ``fixed``'s grid, nearest-neighbour with ``labels``,
+        the resample ``eval`` uses, one streamed pass onto ``fixed``'s grid, nearest-neighbor with ``labels``,
         and is written as ``<output>/<its name>``, in its own form as ``register`` writes ``Moved`` (a store stays
         a store, a DICOM series a series), replacing an earlier output of that name only. An output that would
-        replace an input, or two images of one name, is refused before anything runs. The transform maps fixed
-        points to moving points: it brings images from the moving side, and no inverse is computed for the other
-        direction.
+        replace an input or the folder that holds one, or two images of one name, is refused before anything runs.
+        The transform maps fixed points to moving points: it brings images from the moving side, and no inverse is
+        computed for the other direction.
         """
         units = _units(list(images))
-        inputs = {path.resolve() for path in [transform, fixed, *units]}
+        for path in (transform, fixed):
+            if not path.exists():
+                raise KonfAIError("Apply", f"'{path}' does not exist.", "Give the transform, then the fixed image.")
+        inputs = [path.resolve() for path in [transform, fixed, *units]]
         names = [unit.name for unit in units]
         for name in names:
-            if (output / name).resolve() in inputs:
+            dest = (output / name).resolve()
+            if dest in inputs:
                 raise KonfAIError(
                     "Apply", f"'{output / name}' is an input: its output would replace it.", "Name another -o."
                 )
+            if held := next((path for path in inputs if dest in path.parents), None):
+                raise KonfAIError(
+                    "Apply",
+                    f"The output '{output / name}' would replace the folder that holds the input '{held}'.",
+                    "Name another -o.",
+                )
             if names.count(name) > 1:
                 raise KonfAIError("Apply", f"Two images are named '{name}'.", "Apply them into different -o.")
-        work = _work_dir(tmp_dir, output, "impact_reg_apply_")
         written = []
-        try:
+        with _scratch(tmp_dir, output, "impact_reg_apply_") as work:
             for index, image in enumerate(units):
                 kind = "seg" if labels else "image"
-                moved = self._warp_onto_fixed(
-                    work / f"{index:03d}", kind, fixed, image, transform, gpu, cpu, quiet, keep_form=True
-                )
+                moved = self._warp_onto_fixed(work / f"{index:03d}", kind, fixed, image, transform, gpu, cpu, quiet)
                 written.append(_publish_output(moved, output / image.name, move=True))
-        except BaseException as error:
-            _leave(work, error)
-            raise
-        _leave(work, None)
         return written

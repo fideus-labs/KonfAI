@@ -501,10 +501,17 @@ def test_publishing_an_entry_retires_dead_writers_debris_and_keeps_live_ones(tmp
         (tmp_path / f"CT.ome.zarr.{live.pid}-1.tmp").mkdir()
         (tmp_path / "CT_other.ome.zarr").mkdir()  # another entry: not this one's debris
         (tmp_path / f"CT_other.ome.zarr.{dead}-1.tmp").mkdir()
+        (tmp_path / f"CT.left.ome.zarr.replaced-{dead}").mkdir()  # the only version left of the entry CT.left
         _retire_dead_debris(final)
         left = sorted(p.name for p in tmp_path.iterdir())
         assert left == sorted(
-            ["CT.ome.zarr", f"CT.ome.zarr.{live.pid}-1.tmp", "CT_other.ome.zarr", f"CT_other.ome.zarr.{dead}-1.tmp"]
+            [
+                "CT.ome.zarr",
+                f"CT.ome.zarr.{live.pid}-1.tmp",
+                "CT_other.ome.zarr",
+                f"CT_other.ome.zarr.{dead}-1.tmp",
+                f"CT.left.ome.zarr.replaced-{dead}",
+            ]
         )
     finally:
         live.kill()
@@ -776,6 +783,15 @@ def test_a_live_writers_backup_is_left_alone(tmp_path: Path, file_format: str) -
 
     fresh = Dataset(tmp_path / "store", file_format)
     assert not fresh.is_dataset_exist("CT", "CASE_001")
+
+
+def test_a_dead_writers_backup_is_left_alone_while_another_writer_runs(monkeypatch) -> None:
+    """The older version is not put back under a writer about to publish the entry."""
+    from konfai.utils.dataset.staging import _orphaned_backup_names
+
+    monkeypatch.setattr("konfai.utils.dataset.staging._writer_is_dead", lambda pid: pid == 1)
+    assert _orphaned_backup_names(["c.replaced-1", "c.1-0.tmp"], "c") == ["c.replaced-1"]
+    assert _orphaned_backup_names(["c.replaced-1", "c.replaced-2"], "c") == []
 
 
 def _resident_bytes() -> int:

@@ -38,7 +38,6 @@ from __future__ import annotations
 import argparse
 import json
 import statistics
-import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -51,7 +50,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from facts import fact
-from harness import fingerprint, hold_performance_cores, machine_gate, write_result
+from harness import fingerprint, hold_performance_cores, in_fresh_process, machine_gate, write_result
 from konfai.data.geometry import Grid
 from konfai.data.sampling import source_index_rows
 from konfai.data.transform import Clip, Normalize, Resample, Standardize, Transform, UnNormalize
@@ -62,7 +61,7 @@ CASE = "CASE"
 SIDE = 512
 ROWS = 128
 QUICK_ROWS = 64
-#: Ten degrees about z: a map that no longer factorises per axis.
+#: Ten degrees about z. Onto a grid of another direction the map no longer factorises per axis.
 _OBLIQUE = np.array(
     [[np.cos(np.pi / 18), -np.sin(np.pi / 18), 0.0], [np.sin(np.pi / 18), np.cos(np.pi / 18), 0.0], [0.0, 0.0, 1.0]]
 )
@@ -113,7 +112,7 @@ SCENARIOS: dict[str, Scenario] = {
     "clip_int16": Scenario(lambda: Clip(min_value=-200, max_value=1500), torch.int16, 0.0, _clipped, in_place=True),
     "resample_linear": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5]), torch.int16, 2.35),
     "resample_cubic": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5], interpolation="cubic"), torch.int16, 3.0),
-    "resample_oblique": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5]), torch.int16, 1.0, oblique=True),
+    "resample_oblique": Scenario(lambda: Resample(spacing=[1.5, 1.5, 1.5]), torch.int16, 2.35, oblique=True),
 }
 #: The coordinate walk of a map that does not factorise, over the rows of one slab. Its hold is in
 #: volumes of the coordinates it returns.
@@ -209,22 +208,6 @@ def _worker(name: str, rows: int, repeats: int) -> None:
     print(json.dumps(measured))
 
 
-def in_fresh_process(name: str, rows: int, repeats: int) -> dict[str, Any]:
-    completed = subprocess.run(
-        [sys.executable, str(Path(__file__).resolve()), "--worker", name, str(rows), str(repeats)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    lines = [line for line in completed.stdout.splitlines() if line.startswith("{")]
-    if completed.returncode != 0 or not lines:
-        raise SystemExit(
-            f"[perf] stage '{name}' failed (rc {completed.returncode}):\n{completed.stdout[-1500:]}\n"
-            f"{completed.stderr[-3000:]}"
-        )
-    return json.loads(lines[-1])
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repeats", type=int, default=5)
@@ -250,7 +233,7 @@ def main() -> None:
     metrics: dict[str, float] = {}
     facts = []
     for name in names:
-        run = in_fresh_process(name, rows, repeats)
+        run = in_fresh_process(__file__, ["--worker", name, str(rows), str(repeats)])
         runs[name] = run
         metrics[f"{name}_ms"] = round(statistics.median(run["walls_ms"]), 2)
         held = "not measured"

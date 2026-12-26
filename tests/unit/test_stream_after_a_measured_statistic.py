@@ -31,37 +31,32 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
-from konfai.data.augmentation import ContrastAroundMean, Gamma
+from konfai.data.augmentation import ContrastAroundMean, Flip, Gamma
 from konfai.data.augmentation.base import DataAugmentationsList
 from konfai.data.patching import DatasetManager, DatasetPatch
 from konfai.data.transform import (
     CaseStatistic,
     Clip,
+    Mask,
     Normalize,
     Permute,
     Resample,
+    Save,
     Standardize,
     Statistics,
     TensorCast,
     Transform,
+    TransformInverse,
     stat_seed_valid,
 )
 from konfai.data.transform.base import LocalityKind, PatchLocality
 from konfai.utils.dataset import Attribute, Dataset
-from konfai.utils.ome_zarr import write_ome_zarr
-from oracle_support import CASE_NAME, geometry, manager
-
-
-def _source(tmp_path):
-    volume = np.arange(1 * 8 * 8 * 8, dtype=np.float32).reshape(1, 8, 8, 8) - 200.0
-    store = tmp_path / "src" / "CASE_000" / "CT.ome.zarr"
-    store.parent.mkdir(parents=True)
-    write_ome_zarr(store, volume, spacing=(1.0, 1.0, 1.0), origin=(0.0, 0.0, 0.0))
-    return volume
+from konfai.utils.errors import TransformError
+from oracle_support import CASE_NAME, bound, ct_store, geometry, manager
 
 
 def test_a_measured_statistic_lets_the_chain_stream_and_lands_on_the_same_values(tmp_path):
-    _source(tmp_path)
+    ct_store(tmp_path)
     chain = [Clip(min_value=-50.0, max_value=50.0), Standardize()]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)
 
@@ -90,7 +85,7 @@ def test_the_statistic_kept_is_the_stage_s_own_input_not_the_stored_volume(tmp_p
     ``Clip`` moves the mean of this volume, so a region seeded with the STORED statistic lands
     somewhere else entirely. Pinning the gap keeps the seed honest if the source of it ever moves.
     """
-    volume = _source(tmp_path)
+    volume = ct_store(tmp_path)
     chain = [Clip(min_value=-50.0, max_value=50.0), Standardize()]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)
     # A pass keeps the measurement a plan waits for.
@@ -111,7 +106,7 @@ def test_the_cache_is_sized_on_what_the_chain_lands_on(tmp_path):
     Sized on the stored shape, a dataset that fits is refused the cache and pays the streamed route
     instead.
     """
-    _source(tmp_path)
+    ct_store(tmp_path)
     case = manager(Dataset(tmp_path / "src", "omezarr"), [Resample(spacing=[2.0, 2.0, 2.0])])
     assert case.base_shape == [1, 8, 8, 8]
     assert case.spatial_shape == [4, 4, 4]
@@ -122,7 +117,7 @@ def test_the_cache_counts_the_channels_the_chain_lands_on(tmp_path):
     """A one-hot lands three channels where one was stored: the cache holds three."""
     from konfai.data.transform import OneHot, TensorCast
 
-    _source(tmp_path)
+    ct_store(tmp_path)
     case = manager(Dataset(tmp_path / "src", "omezarr"), [TensorCast(dtype="int64"), OneHot(num_classes=3)])
     assert case.landed_channels == 3
 
@@ -144,7 +139,7 @@ def _case(stub, transforms, draws=(), nb: int = 1) -> DatasetManager:
         name="CASE_000",
         dataset=cast(Dataset, stub),
         patch=DatasetPatch([4, 16, 16]),
-        transforms=transforms,
+        transforms=bound(transforms),
         data_augmentations_list=augmentations,
     )
 
@@ -213,11 +208,15 @@ def test_a_later_transform_recording_the_same_keys_leaves_both_routes_on_the_fir
 
 
 def test_a_stage_no_pass_can_measure_is_not_measured_again(streaming_dataset_stub):
-    """``Statistics`` wants Min/Max/Mean/Std and records ImageMin and the like, so no pass gives its seed,
-    and the numbers other stages recorded under those names are not its own. It is refused for good,
-    not measured again at every warm-up."""
+    """A stage that wants Min/Max/Mean/Std and records none of them: no pass gives its seed, and the numbers other
+    stages recorded under those names are not its own. It is refused for good, not measured again at every warm-up."""
+
+    class Silent(Statistics):
+        def __call__(self, name, tensors, cache_attribute):
+            return tensors
+
     stub = streaming_dataset_stub(_volume(20.0))
-    chain = [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True, save_clip_max=True), Standardize(), Statistics()]
+    chain = [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True, save_clip_max=True), Standardize(), Silent()]
     case = _case(stub, chain)
     for _ in range(3):
         case.warm_stream_statistics([0], apply_augmentations=False)
@@ -437,7 +436,7 @@ def test_a_save_header_carries_what_the_stage_records_and_not_the_stores_seed(tm
     there, and the ``Standardize`` behind the boundary took it over its own input."""
     from konfai.data.transform import Save
 
-    volume = _source(tmp_path)
+    volume = ct_store(tmp_path)
     chain = [Statistics(), Clip(min_value=-50.0, max_value=50.0), Save(str(tmp_path / "cache")), Standardize()]
     reference = torch.from_numpy(volume.copy())
     for stage in chain:
@@ -485,15 +484,15 @@ def test_a_stage_recording_its_seed_itself_leaves_it_once(streaming_dataset_stub
 
 
 def test_a_stage_taking_one_key_and_measuring_the_other_streams(streaming_dataset_stub):
-    """``Normalize`` behind a ``Clip`` saving its lower bound alone takes the Min it recorded and measures
-    the Max: the pass keeps the Max, the streamed route records the Min there too."""
+    """``Normalize`` behind a ``Clip`` saving its lower bound alone takes the Min it recorded and measures the Max,
+    by slabs of what the ``Clip`` leaves: the case is never read whole."""
     stub = streaming_dataset_stub(_volume(20.0))
     chain = [Clip(min_value=-50.0, max_value=50.0, save_clip_min=True), Normalize()]
     case = _case(stub, chain)
     case.warm_stream_statistics([0], apply_augmentations=False)
 
     assert case.stream_refusal(0, False) is None
-    assert stub.full_reads == 1
+    assert stub.full_reads == 0
     assert _same(_patches(case, 0, False), _whole(case, 0, False))
 
 
@@ -503,7 +502,7 @@ def test_a_stage_measuring_its_own_statistic_is_seeded_over_a_headers(tmp_path):
     header's, it records that on the streamed route as on the whole one."""
     from konfai.data.transform import Save
 
-    _source(tmp_path)
+    ct_store(tmp_path)
     chain = [Standardize(), Save(str(tmp_path / "cache")), Statistics()]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)
     assert case.can_stream_patch(0, apply_augmentations=False), case.stream_refusal(0, False)
@@ -549,7 +548,7 @@ def test_a_percentile_bound_streams_on_the_number_the_whole_volume_gives(tmp_pat
     # On the stored volume, numpy's percentile read by bounded passes seeds the Clip; after a resample, a pass over
     # the whole volume measures it. Either way the regions land where the whole volume does, and a bound reaches the
     # header only when it is saved.
-    _source(tmp_path)
+    ct_store(tmp_path)
     clip = Clip(min_value="percentile:0.5", max_value="percentile:99.5", save_clip_min=save, save_clip_max=save)
     chain = [*before, clip, Normalize(min_value=0, max_value=1)]
     case = manager(Dataset(tmp_path / "src", "omezarr"), chain)
@@ -574,7 +573,7 @@ def test_a_store_percentile_is_read_on_the_channels_its_stage_declares(tmp_path)
         locality = PatchLocality(
             LocalityKind.GLOBAL_STAT, stat_keys=frozenset({"Percentile:50.0"}), stat_channels=channels
         )
-        return float(dict(case._store_seed(dataset, "CT", CASE_NAME, Attribute(), locality))["Percentile:50.0"])
+        return float(dict(case._store_seed(dataset, "CT", CASE_NAME, locality))["Percentile:50.0"])
 
     assert [median([0]), median([1]), median(None)] == [0.0, 100.0, 50.0]
 
@@ -811,3 +810,321 @@ def test_a_statistic_of_the_voxels_arrangement_is_measured_behind_a_reorientatio
     turned, cast = (stage.patch_locality(Attribute()) for stage in (Permute("0|2|1"), TensorCast("float32")))
     assert stat_seed_valid([turned], {"Percentile:50"}) and stat_seed_valid([cast], {chain[1].key})
     assert not stat_seed_valid([turned], {chain[1].key})
+
+
+class _Window(Transform):
+    """A stage of an app's own that leaves its bounds to the ``Normalize`` after it, as it declares."""
+
+    def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
+        return PatchLocality(LocalityKind.POINTWISE, records=frozenset({"Min", "Max"}))
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        cache_attribute["Min"], cache_attribute["Max"] = -400.0, 400.0
+        return tensor.clamp(-400.0, 400.0)
+
+
+def _scaled(values: np.ndarray, low: float | None = None, high: float | None = None) -> np.ndarray:
+    low, high = values.min() if low is None else low, values.max() if high is None else high
+    return (values - low) * 2 / (high - low) - 1
+
+
+def _reduced(values: np.ndarray) -> np.ndarray:
+    return (values - values.mean()) / values.std(ddof=1)
+
+
+@pytest.mark.parametrize("stale", [False, True], ids=["bare", "stale-header"])
+@pytest.mark.parametrize(
+    ("chain", "patch_chain", "expected"),
+    [
+        pytest.param([Normalize()], [], _scaled, id="normalize"),
+        pytest.param([Standardize()], [], _reduced, id="standardize"),
+        pytest.param([Standardize(mean=[10.0], std=[4.0])], [], lambda v: (v - 10) / 4, id="given"),
+        pytest.param([Normalize(), Clip(-0.5, 0.5), Normalize()], [], lambda v: _scaled(_scaled(v).clip(-0.5, 0.5))),
+        pytest.param([Standardize(), Clip(-1, 1), Standardize()], [], lambda v: _reduced(_reduced(v).clip(-1, 1))),
+        pytest.param(
+            [Normalize(channels=[0]), Normalize(channels=[1])],
+            [],
+            lambda v: np.stack([_scaled(v[0]), _scaled(v[1])]),
+            id="a-channel-each",
+        ),
+        pytest.param([Clip(-400, 400, True, True), Normalize()], [], lambda v: _scaled(v, -400, 400), id="saving-clip"),
+        pytest.param([_Window(), Normalize()], [], lambda v: _scaled(v, -400, 400), id="a-stage-that-records"),
+        pytest.param([Clip(-400, 400, True, True)], [Normalize()], lambda v: _scaled(v, -400, 400), id="clip-patch"),
+        pytest.param([Normalize(lazy=True)], [Normalize()], _scaled, id="lazy-patch"),
+        pytest.param([Standardize(lazy=True)], [Standardize()], _reduced, id="lazy-standardize-patch"),
+        pytest.param(
+            [Normalize(lazy=True), Clip(-50, 50), Normalize()],
+            [],
+            lambda v: _scaled(v.clip(-50, 50), v.min(), v.max()),
+            id="lazy-before-a-clip",
+        ),
+    ],
+)
+def test_a_statistic_is_the_configurations_the_chains_or_measured_never_the_headers(
+    tmp_path, chain, patch_chain, expected, stale
+):
+    # A file another run wrote carries that run's Min, Max, Mean and Std, and a stage applied its own to its input:
+    # neither describes what the stage is handed. Both routes land on the same values, and the inverses undo them.
+    volume = np.random.default_rng(3).normal(20.0, 60.0, size=(2, 12, 16, 16)).astype(np.float32)
+    header = geometry()
+    for key, value in {"Min": -3000.0, "Max": 9000.0, "Mean": [500.0], "Std": [7.0]}.items() if stale else ():
+        header[key] = value
+    Dataset(tmp_path / "src", "mha").write("CT", CASE_NAME, volume, header)
+    case = manager(Dataset(tmp_path / "src", "mha"), chain, patch=DatasetPatch([4, 16, 16]))
+    for rank, stage in enumerate(patch_chain):
+        stage.preceding = [*chain, *patch_chain[:rank]]
+
+    def patches() -> torch.Tensor:
+        return torch.cat(
+            [case.get_data(index, 0, patch_chain, True, False) for index in range(case.patch.get_size(0))], 1
+        )
+
+    case.warm_stream_statistics([0], apply_augmentations=False)
+    assert case.stream_refusal(0, False) is None
+    streamed = patches()
+    assert not case.loaded
+    case.load(chain, [], load_augmentations=False)
+    whole = patches()
+
+    np.testing.assert_allclose(whole.numpy(), expected(volume.astype(np.float64)), rtol=0, atol=2e-5)
+    assert torch.equal(streamed, whole)
+    if not any(isinstance(stage, Clip) and stage.max_value < 400 for stage in chain):  # which nothing undoes
+        scope = Attribute(case.cache_attributes[0])
+        for stage in reversed([*chain, *patch_chain]):
+            if isinstance(stage, TransformInverse):
+                whole = stage.inverse(CASE_NAME, whole, scope)
+        np.testing.assert_allclose(whole.numpy(), volume, rtol=0, atol=2e-3)
+
+
+def test_a_patch_statistic_nothing_leaves_is_each_patchs_own_on_both_routes(tmp_path):
+    # The case-level stage has applied its range: the patch-level one behind it measures each patch.
+    ct_store(tmp_path)
+    chain, patch_stage = [Normalize()], Normalize(min_value=0, max_value=1)
+    patch_stage.preceding = chain
+    case = manager(Dataset(tmp_path / "src", "omezarr"), chain, patch=DatasetPatch([4, 16, 16]))
+    streamed = [case.get_data(index, 0, [patch_stage], True, False) for index in range(case.patch.get_size(0))]
+    assert not case.loaded
+    assert {(float(patch.min()), float(patch.max())) for patch in streamed} == {(0.0, 1.0)}
+    case.load(chain, [], load_augmentations=False)
+    assert _same(streamed, [case.get_data(index, 0, [patch_stage], True, False) for index in range(len(streamed))])
+
+
+@pytest.mark.parametrize("streamed_writes", ["1", "0"])
+@pytest.mark.parametrize(
+    ("stages", "expected", "streams"),
+    [
+        # A .nii keeps no attribute: nothing holds the Clip's bounds behind such a cache, the source's header least of all.
+        pytest.param(
+            lambda save: [Clip(-50, 50, True, True), save("a", "nii"), Normalize()],
+            lambda v, _mask: _scaled(v.clip(-50, 50), -50, 50),
+            False,
+            id="a-cache-without-attributes",
+        ),
+        pytest.param(
+            lambda save: [Clip(-50, 50, True, True), save("a", "mha"), Clip(-20, 20), save("b", "mha"), Normalize()],
+            lambda v, _mask: _scaled(v.clip(-20, 20), -50, 50),
+            True,
+            id="two-caches",
+        ),
+        pytest.param(
+            lambda save: [Clip(-50, 50), save("a", "mha"), Standardize(mask="MASK")],
+            lambda v, mask: (v.clip(-50, 50) - v.clip(-50, 50)[mask].mean()) / v.clip(-50, 50)[mask].std(ddof=1),
+            False,
+            id="a-mask",
+        ),
+    ],
+)
+def test_behind_a_cache_a_statistic_is_of_the_volume_it_holds(
+    tmp_path, monkeypatch, stages, expected, streams, streamed_writes
+):
+    monkeypatch.setenv("KONFAI_STREAMED_WRITES", streamed_writes)
+    volume = np.random.default_rng(3).normal(20.0, 60.0, size=(1, 12, 16, 16)).astype(np.float32)
+    mask = np.zeros_like(volume, dtype=np.uint8)
+    mask[:, 2:9, 3:12, 4:13] = 1
+    header = geometry()
+    header["Mean"], header["Std"], header["Min"], header["Max"] = [500.0], [7.0], -3000.0, 9000.0
+    source = Dataset(tmp_path / "src", "mha")
+    source.write("CT", CASE_NAME, volume, header)
+    source.write("MASK", CASE_NAME, mask, geometry())
+    for resumed in (False, True):
+        chain = stages(lambda name, extension: Save(f"{tmp_path / name}:{extension}"))
+        for stage in chain:
+            stage.set_datasets([source])
+        case = manager(source, chain, patch=DatasetPatch([4, 16, 16]))
+        ready = case._stream_ready(0, False)
+        assert ready == (streams and (resumed or streamed_writes == "1"))
+        if not ready:
+            case.load(chain, [], load_augmentations=False)
+        read = torch.cat(_patches(case, 0, False), 1).numpy()
+        np.testing.assert_allclose(read, expected(volume.astype(np.float64), mask > 0), rtol=0, atol=2e-5)
+
+
+def test_behind_a_cache_the_geometry_is_the_caches(tmp_path):
+    """A source KonfAI wrote stacks its geometries (Origin_0, Origin_1); a .nii header holds one, which the source's
+    last one hid."""
+    header = geometry(spacing=(2.0, 2.0, 2.0))
+    header["Origin"], header["Spacing"] = np.array([5.0, 6.0, 7.0]), np.array([1.0, 1.0, 1.0])
+    source = Dataset(tmp_path / "src", "mha")
+    source.write("CT", CASE_NAME, np.random.default_rng(3).normal(size=(1, 12, 16, 16)).astype(np.float32), header)
+    left = []
+    for _resumed in (False, True):
+        case = manager(source, [Resample(spacing=[2.0, 2.0, 2.0]), Save(f"{tmp_path / 'cache'}:nii")])
+        case.load(case.transforms, [], load_augmentations=False)
+        left.append(np.concatenate([case.cache_attributes[0].get_np_array(key) for key in ("Origin", "Spacing")]))
+    np.testing.assert_allclose(left[1], left[0])
+    np.testing.assert_allclose(left[1][3:], 2.0)
+
+
+def test_a_patch_stage_does_not_measure_what_a_cache_without_attributes_lost(tmp_path):
+    """Measured on the patch, the statistic Standardize(lazy) left on the whole case would be each patch's own."""
+    ct_store(tmp_path)
+    chain = [Standardize(lazy=True), Save(f"{tmp_path / 'cache'}:nii")]
+    measuring, given = Standardize(), Standardize(mean=[2.0], std=[3.0])
+    measuring.preceding = given.preceding = chain
+    case = manager(Dataset(tmp_path / "src", "omezarr"), chain, patch=DatasetPatch([4, 8, 8]))
+    with pytest.raises(TransformError, match=r"(?s)keeps none.*mha, h5 or omezarr"):
+        case.get_data(0, 0, [measuring], True, False)
+    assert float(case.get_data(0, 0, [given], True, False).min()) == pytest.approx((-200.0 - 2.0) / 3.0)
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        Clip(-50, 50),
+        Mask(),
+        Normalize(),
+        Normalize(channels=[0]),
+        Standardize(),
+        Standardize(nonzero=True, inverse=False),
+    ],
+)
+def test_a_patch_stage_leaves_the_loaded_case_as_it_was(tmp_path, stage):
+    """A patch of a loaded case is a view of it: a stage writing there changed what the next patches read."""
+    ct_store(tmp_path)
+    source = Dataset(tmp_path / "src", "omezarr")
+    if isinstance(stage, Mask):
+        sitk = pytest.importorskip("SimpleITK")
+        stage.path = str(tmp_path / "mask.mha")
+        sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 8), np.uint8)), stage.path)
+    case = manager(source, [], patch=DatasetPatch([8, 8, 8]))
+    case.load([], [], load_augmentations=False)
+    volume = case.data[0].clone()
+    case.get_data(0, 0, [stage], True, False)
+    assert torch.equal(case.data[0], volume)
+
+
+def test_a_second_cache_keeps_what_the_stages_before_the_first_recorded(tmp_path):
+    """The header of the second one was the plan's, without what the first stages record as they run: a prediction
+    streamed through both could not undo its TensorCast."""
+    ct_store(tmp_path)
+    a, b = (Save(f"{tmp_path / name}:mha") for name in "ab")
+    case = manager(Dataset(tmp_path / "src", "omezarr"), [TensorCast("float64"), a, Clip(-50, 50), b])
+    assert case._stream_ready(0, False)
+    assert case.cache_attributes[0]["dtype"] == "float32"
+
+
+@pytest.mark.parametrize(
+    ("chain", "expected"),
+    [
+        pytest.param([Standardize(mask="MASK")], lambda v, of: (v - of.mean()) / of.std(ddof=1), id="standardize"),
+        pytest.param(
+            [Clip("min", "max", True, True, mask="MASK"), Normalize()],
+            lambda v, of: _scaled(v.clip(of.min(), of.max()), of.min(), of.max()),
+            id="clip",
+        ),
+    ],
+)
+def test_a_statistic_under_a_mask_is_the_masks_on_both_routes(tmp_path, chain, expected):
+    volume = np.random.default_rng(3).normal(20.0, 60.0, size=(1, 12, 16, 16)).astype(np.float32)
+    mask = np.zeros_like(volume, dtype=np.uint8)
+    mask[:, 2:9, 3:12, 4:13] = 1
+    header = geometry()
+    header["Mean"], header["Std"], header["Min"], header["Max"] = [500.0], [7.0], -3000.0, 9000.0
+    source = Dataset(tmp_path / "src", "mha")
+    source.write("CT", CASE_NAME, volume, header)
+    source.write("MASK", CASE_NAME, mask, geometry())
+    for stage in chain:
+        stage.set_datasets([source])
+    case = manager(source, chain, patch=DatasetPatch([4, 16, 16]))
+    streamed = _patches(case, 0, False)
+    assert not case.loaded
+    case.load(chain, [], load_augmentations=False)
+    np.testing.assert_allclose(
+        torch.cat(_patches(case, 0, False), 1).numpy(),
+        expected(volume, volume[mask > 0].astype(np.float64)),
+        rtol=0,
+        atol=2e-5,
+    )
+    assert _same(streamed, _patches(case, 0, False))
+
+
+def _ct(root, extent: int = 41) -> Dataset:
+    """A volume with a background at 0, stored on a grid the chains below resample."""
+    volume = np.random.default_rng(5).normal(40.0, 300.0, size=(1, extent, 29, 31)).astype(np.float32)
+    volume[:, :, :9] = 0.0
+    source = Dataset(root / "src", "mha")
+    source.write("CT", CASE_NAME, volume, geometry())
+    return source
+
+
+@pytest.mark.parametrize("copies", [0, 1])
+@pytest.mark.parametrize(
+    ("stages", "scans"),
+    [
+        pytest.param([Clip("min", "percentile:97")], 3, id="percentile"),
+        pytest.param([Clip("percentile:3", "percentile:97", True, True), Normalize()], 2, id="saved"),
+        pytest.param([Standardize()], 1, id="moments"),
+        pytest.param([Standardize(nonzero=True, inverse=False), Normalize()], 2, id="nonzero"),
+        pytest.param([Statistics()], 1, id="recorded"),
+    ],
+)
+def test_a_statistic_after_a_resample_is_measured_by_regions_where_a_whole_pass_does_not_fit(
+    tmp_path, monkeypatch, stages, scans, copies
+):
+    """The numbers of the whole-volume pass, to the bit, the volume read by regions alone, once for every copy."""
+    pytest.importorskip("SimpleITK")
+    monkeypatch.setattr("konfai.utils.dataset.statistics._STATISTICS_UPDATE_ELEMENTS", 3 * 24 * 26)  # several pieces
+    chain = [TensorCast("float32"), Resample(spacing=[1.3, 1.3, 1.7]), *stages]
+    draws = [DataAugmentationsList(nb=1, data_augmentations={})] if copies else []
+    for listed in draws:
+        listed.data_augmentations = [Flip(f_prob=[1.0, 0.0, 0.0])]
+        listed.data_augmentations[0].load(1.0)
+    cases = [
+        DatasetManager(0, "CT", "CT", CASE_NAME, _ct(tmp_path), DatasetPatch([8, 16, 16]), bound(chain), draws)
+        for _ in range(2)
+    ]
+    drawn = list(range(copies + 1))
+    assert cases[0].warm_stream_statistics(drawn, bool(copies)) is True
+
+    passes = []
+    received = DatasetManager.received_blocks
+
+    def counted(self, *args, **kwargs):
+        regions = received(self, *args, **kwargs)
+        return regions and (lambda: passes.append(1) or regions())
+
+    def unread(*_):
+        raise AssertionError("the volume was read whole")
+
+    monkeypatch.setattr(DatasetManager, "received_blocks", counted)
+    monkeypatch.setattr(Dataset, "read_data", unread)
+    assert cases[1].warm_stream_statistics(drawn, bool(copies), fits=False) is False
+    assert len(passes) == scans
+    for a in drawn:
+        whole, regions = (_patches(case, a, bool(copies)) for case in cases)
+        assert _same(whole, regions)
+        assert dict(cases[0].cache_attributes[a]) == dict(cases[1].cache_attributes[a])
+
+
+def test_a_moment_is_measured_by_blocks_where_the_budget_holds_no_plane(tmp_path, monkeypatch):
+    pytest.importorskip("SimpleITK")
+    chain = [TensorCast("float32"), Resample(spacing=[1.3, 1.3, 1.7]), Standardize()]
+    whole, regions = (
+        DatasetManager(0, "CT", "CT", CASE_NAME, _ct(tmp_path), DatasetPatch([8, 16, 16]), bound(chain), [])
+        for _ in range(2)
+    )
+    assert whole.warm_stream_statistics([0], False) is True
+    monkeypatch.setattr("konfai.data.patching.sizer.SegmentSizer.planes_tile", lambda *_: None)
+    monkeypatch.setattr(Dataset, "read_data", lambda *_: pytest.fail("the volume was read whole"))
+    assert regions.warm_stream_statistics([0], False, fits=False) is False
+    torch.testing.assert_close(_patches(regions, 0, False), _patches(whole, 0, False), rtol=1e-5, atol=1e-5)

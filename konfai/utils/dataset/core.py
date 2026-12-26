@@ -25,16 +25,10 @@ import os
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 import ruamel.yaml
-
-try:
-    import SimpleITK as sitk
-except ImportError:
-    sitk = None  # type: ignore[assignment]
-from typing import TYPE_CHECKING
 
 from konfai.utils import uri
 from konfai.utils.budget import host_limit_lifted, host_limited, rebase_host_limit
@@ -54,9 +48,9 @@ from konfai.utils.dataset.dicom_file import DicomFile
 from konfai.utils.dataset.h5 import H5File
 from konfai.utils.dataset.itk_transform_file import ItkTransformFile
 from konfai.utils.dataset.ome_zarr_file import OmeZarrFile
-from konfai.utils.dataset.sitk_file import SitkFile
+from konfai.utils.dataset.sitk_file import SitkFile, _require_sitk
 from konfai.utils.dataset.staging import _recover_orphaned_backup, is_staging_entry
-from konfai.utils.dataset.statistics import _block_rows, _lerp_like_numpy, _order_statistics, data_statistics
+from konfai.utils.dataset.statistics import _block_rows, data_quantiles, data_statistics
 from konfai.utils.errors import CaseReadError, DatasetManagerError, KonfAIError
 from konfai.utils.utils import (
     STORE_FORMS,
@@ -71,6 +65,8 @@ from konfai.utils.utils import (
 )
 
 if TYPE_CHECKING:
+    import SimpleITK as sitk
+
     from konfai.utils.dataset.stream import DataStream
 
 _T = TypeVar("_T")
@@ -261,6 +257,8 @@ class Dataset:
         file_format: str,
         scale_factors: list[int] | str | None = None,
         downsample_method: str | None = None,
+        *,
+        detect: bool = True,
     ) -> None:
         base_format, self.level = split_format_level(file_format)
         normalized_format = base_format.lower().removeprefix(".")
@@ -279,10 +277,11 @@ class Dataset:
             self.filename, self.is_directory = uri.normalize(filename), True
         self.file_format = file_format
         # A store backend (OME-Zarr / Zarr / DICOM) is detected from disk; the token then only carries
-        # the write format and the OME-Zarr pyramid level (``@N``).
+        # the write format and the OME-Zarr pyramid level (``@N``). ``detect=False`` keeps the token: the caller
+        # knows its entry's format, and a case folder may hold a store beside a file.
         detected = (
             Dataset._detect_directory_store_format(self.filename)
-            if self.is_directory and self.manifest is None
+            if detect and self.is_directory and self.manifest is None
             else None
         )
         if detected is not None:
@@ -359,17 +358,11 @@ class Dataset:
         if not uri.is_dir(root):
             return None
         if uri.is_uri(root):
-            # A remote store is told by its name, never probed as a path.
-            names = Dataset._first_case_entries(root)
-            return "omezarr" if any(is_store_name(name.name) for name in names) else None
+            # A remote store is told by its name in the first case directory, never probed as a path.
+            case = next((name for name in uri.list_names(root) if uri.is_dir(uri.join(root, name))), None)
+            names = [] if case is None else uri.list_names(uri.join(root, case))
+            return "omezarr" if any(is_store_name(name) for name in names) else None
         return _local_store_form(root)
-
-    @staticmethod
-    def _first_case_entries(root: str) -> list[Path]:
-        """What remote ``root``'s first case directory by name holds, empty when it has none."""
-        cases = (name for name in uri.list_names(root))
-        case = next((name for name in cases if uri.is_dir(uri.join(root, name))), None)
-        return [] if case is None else [Path(name) for name in uri.list_names(uri.join(root, case))]
 
     @property
     def store_root(self) -> str:
@@ -396,7 +389,7 @@ class Dataset:
         return self._backend.concurrent_write_safe
 
     def _forget_paths(self) -> None:
-        """Drop what this dataset memoised of its files: a write, before it starts and once it has published,
+        """Drop what this dataset memoized of its files: a write, before it starts and once it has published,
         may change which file an entry resolves to."""
         self._names_cache.clear()
         self._infos_cache.clear()
@@ -415,25 +408,12 @@ class Dataset:
         self._forget_paths()
         if self.is_directory:
             os.makedirs(self.filename, exist_ok=True)
-            s_group = group.split("/")
-            if len(s_group) > 1:
-                name = f"{'/'.join(s_group[:-1])}/{name}"
-                group = s_group[-1]
-            return (
-                self.File(
-                    f"{self.filename}{name}",
-                    False,
-                    self.file_format,
-                    self.level,
-                    self.scale_factors,
-                    self.downsample_method,
-                ),
-                group,
-            )
-        return (
-            self.File(self.filename, False, self.file_format, self.level, self.scale_factors, self.downsample_method),
-            f"{group}/{name}",
-        )
+            *folders, entry = group.split("/")
+            path = f"{self.filename}{'/'.join([*folders, name])}"
+        else:
+            path, entry = self.filename, f"{group}/{name}"
+        file = self.File(path, False, self.file_format, self.level, self.scale_factors, self.downsample_method)
+        return file, entry
 
     def write(
         self,
@@ -649,7 +629,7 @@ class Dataset:
         quantile scan iterate. A store that cannot serve bounded region reads (GIPL) is read whole
         once, as each region read of it decodes it whole, and kept for every pass, which take it by
         the same blocks: a fold holds the volume as stored and one block of its own. With ``halo``,
-        each block carries ``halo`` voxels more on both sides of every spatial axis: its neighbours
+        each block carries ``halo`` pixels more on both sides of every spatial axis: its neighbors
         where the volume has them, its edge replicated past the volume's border. A caller holding ``fold_bytes`` an
         element of the block it takes gets blocks that fit the budget with it."""
         shape, _ = self.get_infos(groups, name)
@@ -686,7 +666,7 @@ class Dataset:
 
     def _scanned_element_bytes(self, groups: str, name: str, shape: list[int]) -> int:
         """What one element of a scanned block costs: the store's own element size, read off a
-        one-voxel region."""
+        one-pixel region."""
         probe = (slice(0, 1),) * len(shape)
         return max(1, int(self.read_data_slice(groups, name, probe)[0].dtype.itemsize))
 
@@ -694,13 +674,7 @@ class Dataset:
         """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) without
         holding the volume: bounded passes over :meth:`iter_data_blocks`, of the ``channels`` given
         (every one without)."""
-        blocks = self.iter_data_blocks(groups, name)
-        selected = blocks if channels is None else lambda: (block[channels] for block in blocks())
-        low, high, weight = _order_statistics(selected, float(q))
-        if not np.issubdtype(np.asarray(low).dtype, np.inexact):
-            # numpy.quantile promotes an integer input to float64 before it interpolates.
-            low, high = np.float64(low), np.float64(high)
-        return _lerp_like_numpy(low, high, weight) if weight else low
+        return data_quantiles(self.iter_data_blocks(groups, name), [q], channels)[0]
 
     def bounded_region_reads(self, groups: str, name: str) -> bool:
         """Whether a region read of this entry decodes only the region, or the whole volume (GIPL, a
@@ -724,15 +698,12 @@ class Dataset:
         return data_statistics(self.iter_data_blocks(groups, name)(), channels, keys)
 
     def read_transform(self, group: str, name: str) -> sitk.Transform:
-        if not self.exists_on_disk():
-            raise DatasetManagerError(
-                f"The dataset '{self.filename}' does not exist.",
-                "Check 'dataset_filenames' and the path it names.",
-            )
+        _require_sitk(f"{group}/{name}")
         data, attribute = self.read_data(group, name)
         return data_to_transform(data, attribute, name)
 
     def read_image(self, group: str, name: str) -> sitk.Image:
+        _require_sitk(f"{group}/{name}")
         data, attribute = self.read_data(group, name)
         return data_to_image(data, attribute)
 
@@ -879,7 +850,7 @@ class Dataset:
         return list(groups)
 
     def get_infos(self, groups: str, name: str) -> tuple[list[int], Attribute]:
-        # The header read is memoised; copies go in and out so a caller cannot mutate the cache.
+        # The header read is memoized; copies go in and out so a caller cannot mutate the cache.
         cache_key = (groups, name)
         cached = self._infos_cache.get(cache_key)
         if cached is None:

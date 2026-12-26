@@ -21,6 +21,7 @@ the ``register`` single-preset (reuse) vs multi-preset (ensemble-and-warp) branc
 import itertools
 import json
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -36,15 +37,21 @@ from konfai_apps.ensemble import combine
 from konfai_apps.errors import AppRepositoryError
 
 
+def _app_json(name: str, display_name: str = "") -> None:
+    """The ``app.json`` of the preset ``name``: what resolving its app reads."""
+    manifest = {"display_name": display_name or name, "short_description": "", "description": "", "tta": 0}
+    path = Path(reg.IMPACT_REG_KONFAI_REPO) / name / "app.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({**manifest, "mc_dropout": 0, "task": "registration"}), encoding="utf-8")
+
+
 @pytest.fixture(autouse=True)
 def _local_presets(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """A local preset repository holding the names these tests register with: register checks the names it is
     given before it runs anything, and nothing here may reach Hugging Face."""
-    repo = tmp_path_factory.mktemp("presets")
+    monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", str(tmp_path_factory.mktemp("presets")))
     for name in ("FireANTs", "A", "B", "P"):
-        (repo / name).mkdir()
-        (repo / name / "app.json").write_text(json.dumps({"task": "registration"}), encoding="utf-8")
-    monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", str(repo))
+        _app_json(name)
 
 
 # --------------------------------------------------------------------------- preset id / discovery
@@ -242,8 +249,30 @@ def test_output_format_sets_the_moved_image_s_form_and_leaves_the_engine_its_own
 
     assert (out / "P000" / "Moved.nii.gz").is_file() and not (out / "P000" / "Moved.mha").exists()
     assert app._run_args == ["--output-format", "DVF=nii.gz"]
-    with pytest.raises(KonfAIError, match="not a format KonfAI writes"):
+    with pytest.raises(KonfAIError, match="not a format register writes"):
         app.register(["FireANTs"], [fixed], [moving], output=tmp_path / "Other", output_format=["Moved=bogus"])
+    app._infer_preset = lambda *_, **__: pytest.fail("registered first")  # type: ignore[method-assign]
+    for spec in ("h5", "DVF=h5", "Moved=h5", "memory"):  # one store of every case: no file of the case's own
+        with pytest.raises(KonfAIError, match="not a format register writes"):
+            app.register(["FireANTs"], [fixed], [moving], output=tmp_path / "Other", output_format=[spec])
+
+
+def test_a_set_of_an_outputs_file_takes_the_formats_output_format_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--set …dataset_filename=NAME:h5`` is ``--output-format h5`` spelled otherwise: refused before the run too."""
+    output = {"dataset_filename": "T:itktransform"}
+    heads = ("Head:T", "Head:U")
+    monkeypatch.setattr(
+        reg,
+        "_preset_config",
+        lambda _: {"Predictor": {"outputs_dataset": {head: {"OutputDataset": {**output}} for head in heads}}},
+    )
+    name = "Predictor.outputs_dataset.Head:T.OutputDataset.dataset_filename"
+    for kept in ("T", "T:mha", " 'T:nii.gz' ", "T:omezarr@1", "T:mha.gz", "T:itktransform", r"'C:\results\T'"):
+        assert reg._preset_overrides(["A"], [f"{name}={kept}"]) == {"A": [f"{name}={kept}"]}
+    second = name.replace("Head:T", "Head:U")
+    for one_store in (f"{name}=T:h5", f"{second}=T:h5", f"{name.rpartition('.')[0]}={{dataset_filename: 'T:h5'}}"):
+        with pytest.raises(KonfAIError, match="'h5' is not a format register writes"):
+            reg._preset_overrides(["A"], [one_store])
 
 
 def test_register_multi_preset_averages_and_warps_once(tmp_path: Path) -> None:
@@ -367,6 +396,7 @@ def test_a_store_moving_named_without_a_suffix_keeps_its_moved_image(tmp_path: P
     """An HCS well's image (``plate.zarr/C/02/1``) and a symlink, which inputs are resolved through, carry no suffix:
     their form must still be the store's, or the moved image the writer puts down as ``Moved.ome.zarr`` is removed
     as another form and register fails after the whole run."""
+    zarr = pytest.importorskip("zarr")
     ome_zarr = pytest.importorskip("konfai.utils.ome_zarr")
     volume = np.arange(8**3, dtype=np.float32).reshape(8, 8, 8)
     store = tmp_path / "moving.ome.zarr"
@@ -379,6 +409,7 @@ def test_a_store_moving_named_without_a_suffix_keeps_its_moved_image(tmp_path: P
         except OSError:
             pytest.skip("this machine refuses symlinks (Windows without Developer Mode)")
     else:
+        zarr.open_group(tmp_path / "plate.zarr", mode="a")  # a plate is a group, which ngff-zarr opens a well through
         store.rename(moving)
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32)), str(fixed))
@@ -435,16 +466,19 @@ def test_a_moved_store_is_written_as_a_pyramid(tmp_path: Path) -> None:
     app.register(["A"], [fixed], [moving], output=tmp_path / "Output", quiet=True)
 
     assert ome_zarr.get_ome_zarr_info(tmp_path / "Output" / "P000" / "Moved.ome.zarr")["n_levels"] == 3
+    (applied,) = app.apply(tmp_path / "Output" / "P000" / "DVF.mha", fixed, [moving], tmp_path / "Applied")
+    assert ome_zarr.get_ome_zarr_info(applied)["n_levels"] == 3
 
 
-@pytest.mark.parametrize(
-    ("name", "token"),
-    [("moving.mha", "mha"), ("patient.v2.mha", "mha"), ("Transform.h5", "itktransform"), ("Reg.tfm", "itktransform")],
-)
-def test_a_transform_file_is_a_transform_here(name: str, token: str) -> None:
-    """The one reading this layer does not share with konfai: an ``.h5`` HERE is the registration
-    every preset writes, not konfai's monolithic HDF5 dataset. The form itself is konfai's to say."""
-    assert reg._format_token(reg._form(Path(name))) == token
+def test_a_transform_file_is_one_by_what_it_holds(tmp_path: Path) -> None:
+    """ITK writes images to ``.h5`` too: such a field was read as a transform file."""
+    field = sitk.GetImageFromArray(np.zeros((4, 4, 4, 3)), isVector=True)
+    for name in ("Affine.h5", "Affine.tfm", "Affine.itk.txt"):
+        sitk.WriteTransform(sitk.AffineTransform(3), str(tmp_path / name))
+        assert reg._is_transform_file(tmp_path / name) and not reg._is_field(tmp_path / name)
+    for name in ("Field.h5", "Field.v2.mha"):
+        sitk.WriteImage(field, str(tmp_path / name))
+        assert not reg._is_transform_file(tmp_path / name) and reg._is_field(tmp_path / name)
 
 
 def test_register_reads_a_dicom_series_as_the_moving(tmp_path: Path) -> None:
@@ -461,7 +495,7 @@ def test_register_reads_a_dicom_series_as_the_moving(tmp_path: Path) -> None:
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32)), str(fixed))
 
-    assert reg._backend(series) == "dicom"
+    assert reg.token_of(series) == "dicom"
 
     reference = sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32))
     app = reg.ImpactRegKonfAIApp()
@@ -563,7 +597,12 @@ def test_register_checks_its_presets_and_inputs_before_any_preset_runs(tmp_path:
     app._infer_preset = lambda *args, **kwargs: pytest.fail("a preset ran")  # type: ignore[method-assign]
     fixed, moving = [images["fixed"]], [images["moving"]]
 
-    for presets, pattern in ((["FireANT"], "Did you mean 'FireANTs'"), (["A", "B", "A"], "listed twice")):
+    refused = (
+        (["FireANT"], "Did you mean 'FireANTs'"),
+        (["A", "B", "A"], "listed twice"),
+        (["A#b", "A_b"], "'A#b' and 'A_b' would share the work folder 'A_b'"),
+    )
+    for presets, pattern in refused:
         with pytest.raises(KonfAIError, match=pattern):
             app.register(presets, fixed, moving, output=tmp_path / "Output")
     with pytest.raises(KonfAIError, match="Moving input expands to 1 volume"):
@@ -595,7 +634,7 @@ def test_register_refuses_what_is_not_a_scalar_image_or_mixes_kinds(
 
 
 def test_register_refuses_a_store_of_several_time_points(tmp_path: Path) -> None:
-    """KonfAI reads a time series' first time point: the same series as fixed and moving registered it onto itself."""
+    """The refusal is KonfAI's, before a preset runs, and for a store replaced since this process read it too."""
     ngff_zarr = pytest.importorskip("ngff_zarr")
     for name, times in (("series", 2), ("one", 1)):
         image = ngff_zarr.to_ngff_image(
@@ -608,15 +647,14 @@ def test_register_refuses_a_store_of_several_time_points(tmp_path: Path) -> None
     app = reg.ImpactRegKonfAIApp()
     app._infer_preset = lambda *args, **kwargs: pytest.fail("a preset ran")  # type: ignore[method-assign]
 
-    with pytest.raises(KonfAIError, match="has 2 time points"):
-        app.register(
-            ["A"], [tmp_path / "series.ome.zarr"], [tmp_path / "one.ome.zarr"], output=tmp_path / "O", quiet=True
-        )
-    reg._check_time_points({"Fixed": [tmp_path / "one.ome.zarr"]})  # one time point is an image
-    shutil.rmtree(tmp_path / "one.ome.zarr")  # the series written over it, in this process: read anew
-    shutil.copytree(tmp_path / "series.ome.zarr", tmp_path / "one.ome.zarr")
-    with pytest.raises(KonfAIError, match="has 2 time points"):
-        reg._check_time_points({"Fixed": [tmp_path / "one.ome.zarr"]})
+    one, headers = tmp_path / "one.ome.zarr", tmp_path / "headers"
+    assert app._headers({"Fixed": [one]}, headers)[0]["Fixed"][0] == [1, 8, 8, 8]  # one time point is an image
+    with pytest.raises(KonfAIError, match="holds 2 time points"):
+        app.register(["A"], [tmp_path / "series.ome.zarr"], [one], output=tmp_path / "O", quiet=True)
+    shutil.rmtree(one)
+    shutil.copytree(tmp_path / "series.ome.zarr", one)
+    with pytest.raises(KonfAIError, match="holds 2 time points"):
+        app.register(["A"], [one], [one], output=tmp_path / "O", quiet=True)
 
 
 def test_case_order_is_numeric_past_p999() -> None:
@@ -702,22 +740,6 @@ def test_stage_group_replaces_an_existing_link(tmp_path: Path) -> None:
 
     root = Path(spec.rpartition(":")[0])
     assert (root / "P000" / "DVF.mha").resolve() == second.resolve()
-
-
-def test_stage_group_copies_where_symlinks_are_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Windows without Developer Mode refuses symlinks (WinError 1314): the moved image, eval and uncertainty all
-    stage through here, and crashed after the preset had run."""
-    source = tmp_path / "moving.mha"
-    sitk.WriteImage(sitk.GetImageFromArray(np.arange(8, dtype=np.float32).reshape(2, 2, 2)), str(source))
-
-    def refused(*args, **kwargs):
-        raise OSError(1314, "A required privilege is not held by the client")
-
-    monkeypatch.setattr(reg.os, "symlink", refused)
-    root = Path(reg._stage_group(tmp_path / "stage", "Moving", {"P000": source}).rpartition(":")[0])
-
-    staged = root / "P000" / "Moving.mha"
-    assert not staged.is_symlink() and staged.read_bytes() == source.read_bytes()
 
 
 def test_infer_preset_runs_this_interpreters_konfai_apps(
@@ -860,11 +882,8 @@ _CONFIG = """Predictor:
 
 
 def _preset(name: str, config: str) -> None:
-    """A registration preset of ``config``, its ``app.json`` what resolving its app reads (its engine is imported)."""
-    folder = Path(reg.IMPACT_REG_KONFAI_REPO) / name
-    manifest = {"display_name": name, "short_description": "", "description": "", "tta": 0, "mc_dropout": 0}
-    (folder / "app.json").write_text(json.dumps({**manifest, "task": "registration"}), encoding="utf-8")
-    (folder / "Prediction.yml").write_text(config, encoding="utf-8")
+    """A registration preset of ``config``."""
+    (Path(reg.IMPACT_REG_KONFAI_REPO) / name / "Prediction.yml").write_text(config, encoding="utf-8")
 
 
 def test_set_is_scoped_per_preset_and_checked_before_any_preset_runs(tmp_path: Path) -> None:
@@ -1074,6 +1093,86 @@ def test_a_scope_comes_before_the_name_and_the_colon_of_a_value_is_none() -> Non
         reg._scope("C:seed=3", ["A"])
 
 
+def test_a_preset_named_as_konfai_apps_names_an_app_is_read_from_its_own_repository(monkeypatch) -> None:
+    # <repository>[@<revision>]:<App>[#<preset>] is an app of its repository; a bare name, a preset of the presets'
+    assert reg._located("me/Apps@v1:Reg") == ("me/Apps@v1", "Reg")
+    assert reg._located(r"C:\presets:Reg") == (r"C:\presets", "Reg")  # a folder of presets, its drive's colon first
+    assert reg._located("A") == (reg.IMPACT_REG_KONFAI_REPO, "A")
+    # its --set: the whole id is the scope, not what comes before its first colon
+    assert reg._scope("me/Apps:Reg:iterations=2", ["A", "me/Apps:Reg"]) == ("me/Apps:Reg", "iterations=2")
+    # an unknown one is refused against its own repository's listing
+    monkeypatch.setattr(reg, "_manifest", lambda app: {})
+    monkeypatch.setattr(reg, "app_names", lambda repository, force_update: ["Reg"] if repository == "me/Apps" else [])
+    reg._check_presets(["me/Apps:Reg#fast"])
+    with pytest.raises(KonfAIError, match="no preset 'Rge' in me/Apps"):
+        reg._check_presets(["me/Apps:Rge"])
+
+
+def test_a_listing_that_cannot_be_read_leaves_the_next_presets_checked(monkeypatch) -> None:
+    def names(repository, force_update):
+        if repository == "me/Apps":
+            return ["Reg"]
+        raise OSError("offline")
+
+    monkeypatch.setattr(reg, "_manifest", lambda app: {})
+    monkeypatch.setattr(reg, "app_names", names)
+    with pytest.raises(KonfAIError, match="no preset 'Rge' in me/Apps"):
+        reg._check_presets(["private/Apps:Reg", "me/Apps:Rge"])
+
+
+def test_every_preset_s_inputs_and_the_output_are_checked_before_the_first_runs(
+    tmp_path: Path, monkeypatch, write_preset_output
+) -> None:
+    taken = {"Masked": ["Fixed", "Moving", "FixedMask", "MovingMask"], "Bare": ["Fixed", "Moving"]}
+    for name in taken:
+        _app_json(name)
+    monkeypatch.setattr(
+        reg,
+        "_manifest",
+        lambda preset: {"inputs": {name: {"required": not name.endswith("Mask")} for name in taken[preset]}},
+    )
+    monkeypatch.setattr(reg, "_preset_overrides", lambda presets, *_: {preset: [] for preset in presets})
+    ran: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        ran.append(command)
+        write_preset_output(Path(command[command.index("-o") + 1]) / "reg" / "DVF" / "P000")
+
+    monkeypatch.setattr(reg.subprocess, "run", fake_run)
+    image = tmp_path / "image.mha"
+    sitk.WriteImage(sitk.Image(4, 4, 4, sitk.sitkFloat32), str(image))
+    (tmp_path / "file").touch()
+
+    def register(presets: list[str], output: str = "out") -> None:
+        app = reg.ImpactRegKonfAIApp()
+        app.register(presets, [image], [image], [image], output=tmp_path / output, fields_only=True, quiet=True)
+
+    with pytest.raises(AppRepositoryError, match="3 inputs were given, and 'Bare' takes Fixed, Moving"):
+        register(["Bare"])
+    with pytest.raises(AppRepositoryError, match="cannot be written to"):
+        register(["Masked", "Bare"], "file")
+    assert not ran
+    register(["Masked", "Bare"])
+    assert [command.count("-i") for command in ran] == [3, 2]
+
+
+def test_apply_names_the_file_it_lacks_before_it_makes_a_folder(tmp_path: Path) -> None:
+    held, absent, out = tmp_path / "image.mha", tmp_path / "absent.h5", tmp_path / "out"
+    sitk.WriteImage(sitk.Image(4, 4, 4, sitk.sitkFloat32), str(held))
+    for transform, fixed in ((absent, held), (held, absent)):
+        with pytest.raises(KonfAIError, match=re.escape(f"'{absent}' does not exist")):
+            reg.ImpactRegKonfAIApp().apply(transform, fixed, [held], output=out)
+    assert not out.exists()
+
+
+def test_a_preset_s_config_is_read_with_its_includes(tmp_path: Path) -> None:
+    (tmp_path / "Reg").mkdir()
+    (tmp_path / "Reg" / "Prediction.yml").write_text("Predictor:\n  Model: !include Model.yml\n", encoding="utf-8")
+    (tmp_path / "Reg" / "Model.yml").write_text("classpath: m\n", encoding="utf-8")
+
+    assert reg._preset_config(f"{tmp_path}:Reg") == {"Predictor": {"Model": {"classpath": "m"}}}
+
+
 def test_register_records_which_input_became_which_case_and_sums_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
@@ -1096,7 +1195,7 @@ def test_register_records_which_input_became_which_case_and_sums_up(
             fields[case.name] = _write_dvf(case / "DVF.mha", (0.0, 0.0, 0.0), reference)
         return "DVF", fields
 
-    (Path(reg.IMPACT_REG_KONFAI_REPO) / "A" / "app.json").write_text('{"display_name": "Engine A"}', encoding="utf-8")
+    _app_json("A", "Engine A")
     app = reg.ImpactRegKonfAIApp()
     app._infer_preset = preset  # type: ignore[method-assign]
     app.register(["A"], fixed[:1], moving[:1], output=tmp_path / "Output", config_overrides=None)
@@ -1117,6 +1216,18 @@ def test_register_records_which_input_became_which_case_and_sums_up(
         "transform": str(Path("P001/DVF.mha")),
         "moved": str(Path("P001/Moved.mha")),
     }
+    assert record["revisions"] == {"A": None}, "a local folder has no revision"
+
+    commit, cache = "c" * 40, tmp_path / "hub" / "models--me--Presets"
+    (cache / "refs").mkdir(parents=True)
+    (cache / "refs" / "v2").write_text(commit, encoding="utf-8")
+    shutil.copytree(reg.IMPACT_REG_KONFAI_REPO, cache / "snapshots" / commit)
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(cache.parent))
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(reg, "IMPACT_REG_KONFAI_REPO", "me/Presets@v2")
+    app.register(["A"], fixed[:1], moving[:1], output=tmp_path / "Hub", quiet=True)
+    record = json.loads((tmp_path / "Hub" / "register.json").read_text(encoding="utf-8"))
+    assert record["repository"] == "me/Presets@v2" and record["revisions"] == {"A": commit}
 
 
 # --------------------------------------------------------------------------- native tiles
@@ -1456,7 +1567,9 @@ def test_each_route_places_every_case(monkeypatch: pytest.MonkeyPatch, choice, e
     assert (route.sampled, route.tile is not None, route.budget, route.tile_budget) == (sampled, tiled, 100, 50)
 
 
-def test_the_whole_route_refuses_a_pass_konfai_resampled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_pass_konfai_resampled_is_refused_whole_and_told_by_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((16, 16, 16), dtype=np.float32)), str(fixed))
     monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1})
@@ -1465,17 +1578,23 @@ def test_the_whole_route_refuses_a_pass_konfai_resampled(tmp_path: Path, monkeyp
 
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
         caps.append(kwargs.get("max_voxels"))
-        app._ran[name] = [{"rank": 0, "mode": "resample", "resample_voxels": 512}]  # an out-of-memory coarsened it
+        app._ran[name] = [{"rank": 0, "mode": "resample", "resample_voxels": 1512}]  # an out-of-memory coarsened it
         out = Path(work) / name / "P000"
         out.mkdir(parents=True, exist_ok=True)
         return "DVF", {"P000": _write_dvf(out / "DVF.mha", (0.0, 0.0, 0.0), sitk.ReadImage(str(fixed_images[0])))}
 
     app._infer_preset = preset  # type: ignore[method-assign]
+    moving = _ramp(tmp_path / "moving.mha", 16)
     with pytest.raises(KonfAIError, match="does not fit the device whole"):
-        app.register(
-            ["P"], [fixed], [_ramp(tmp_path / "moving.mha", 16)], output=tmp_path / "Output", out_of_core="whole"
-        )
+        app.register(["P"], [fixed], [moving], output=tmp_path / "Output", out_of_core="whole")
     assert caps == [16**3]  # held on its native grid
+
+    capfd.readouterr()
+    app.register(["P"], [fixed], [moving], output=tmp_path / "Auto", quiet=True, fields_only=True)
+    assert (
+        "[ImpactReg] WARNING: P: the pair does not fit the device whole; KonfAI resampled it to at most 1,512 voxels."
+        in capfd.readouterr().err
+    )
 
 
 def test_a_pair_that_fits_is_registered_whole_under_its_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -149,7 +149,7 @@ def _apply(entries: dict[str, tuple[np.ndarray, Attribute]], write: Write) -> Wr
     data, held = entries[key]
     if not data.flags.writeable:  # shared with a caller or the history: the box goes into a copy
         data = np.array(data, order="C")
-    values = np.asarray(values, dtype=data.dtype)  # a cast that fails, before a voxel is written
+    values = np.asarray(values, dtype=data.dtype)  # a cast that fails, before a pixel is written
     region: tuple[EllipsisType | slice, ...] = (..., *box)
     replaced = data[region].copy()
     replaced.flags.writeable = False
@@ -259,12 +259,6 @@ class MemoryFile(AbstractFile):
     @classmethod
     def store_exists(cls, root: str) -> bool:
         return uri.normalize(root) in _STORES
-
-    def __enter__(self) -> MemoryFile:
-        return self
-
-    def __exit__(self, exc_type, value, traceback) -> None:
-        pass
 
     def _entry(self, group: str, name: str) -> tuple[np.ndarray, Attribute]:
         if "*" in group:  # a wildcard group: the case in the first group it matches, as get_names lists it

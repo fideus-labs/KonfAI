@@ -61,6 +61,7 @@ _MODULE_REGISTRY: dict[str, ModuleFactory] = {
     "BatchNorm": _dimensional_factory("BatchNorm"),
     "InstanceNorm": _dimensional_factory("InstanceNorm"),
     "ConstantPad": _dimensional_factory("ConstantPad"),
+    "ChannelDropout": _dimensional_factory("Dropout"),
     "ConstantPad1d": torch.nn.ConstantPad1d,
     "ConstantPad2d": torch.nn.ConstantPad2d,
     "ConstantPad3d": torch.nn.ConstantPad3d,
@@ -143,6 +144,7 @@ class YamlNetwork(Network):
         init_type: str = "normal",
         init_gain: float = 0.02,
         dim: int = 3,
+        networks: dict[str, Network] | None = None,
     ) -> None:
         super().__init__(
             in_channels=in_channels,
@@ -156,7 +158,7 @@ class YamlNetwork(Network):
             dim=dim,
         )
         self.name = name
-        _populate_graph(self, module_specs, parameters)
+        _populate_graph(self, module_specs, parameters, networks or {})
 
     def forward_tensor(self, *inputs: torch.Tensor) -> torch.Tensor:
         """Execute the module graph directly, outside the training ``BatchSample`` API."""
@@ -255,9 +257,22 @@ def _normalize_route(value: Any, field: str) -> list[int | str]:
     raise ConfigError(f"Module '{field}' must be an integer/string or a list of integers/strings.")
 
 
-def _build_single_module(spec: dict[str, Any], parameters: dict[str, Any] | None = None) -> torch.nn.Module:
-    """Instantiate one registered module or one nested KonfAI graph."""
+def _checked_name(what: str, name: Any) -> str:
+    """``name``, refused where a path could not hold it: '.' and ':' both separate a module path in a config key,
+    and the patch marker is read out of names."""
+    if not isinstance(name, str) or not name or any(c in name for c in ".:") or is_accumulated(name):
+        raise ConfigError(
+            f"Invalid {what} name '{name}': names must be non-empty and contain no '.', no ':' and no ';accu;'."
+        )
+    return name
+
+
+def _build_single_module(
+    spec: dict[str, Any], parameters: dict[str, Any] | None = None, networks: dict[str, Network] | None = None
+) -> torch.nn.Module:
+    """Instantiate one registered module or one nested KonfAI graph, or take the declared network it names."""
     parameters = parameters or {}
+    networks = networks or {}
     if not isinstance(spec, dict):
         raise ConfigError("Each entry of 'modules' must be a mapping.", f"Got: {type(spec).__name__}.")
 
@@ -267,6 +282,7 @@ def _build_single_module(spec: dict[str, Any], parameters: dict[str, Any] | None
         "in_branch",
         "modules",
         "name",
+        "network",
         "out_branch",
         "pretrained",
         "requires_grad",
@@ -281,6 +297,14 @@ def _build_single_module(spec: dict[str, Any], parameters: dict[str, Any] | None
             f"Allowed keys: {sorted(allowed_keys)}.",
         )
 
+    if "network" in spec:
+        if defined := sorted({"args", "modules", "type"} & set(spec)):
+            raise ConfigError(f"A module that holds a 'network' is defined by it: remove {defined}.")
+        held = spec["network"]
+        if not isinstance(held, str) or held not in networks:
+            raise ConfigError(f"Unknown network '{held}'.", f"Networks declared at the top level: {sorted(networks)}.")
+        return networks[held]
+
     nested_specs = spec.get("modules")
     if nested_specs is not None:
         if spec.get("type") not in {None, "Graph", "ModuleArgsDict"}:
@@ -288,7 +312,7 @@ def _build_single_module(spec: dict[str, Any], parameters: dict[str, Any] | None
         if not isinstance(nested_specs, list) or not nested_specs:
             raise ConfigError("A nested 'modules' field must be a non-empty list.")
         graph = YamlModuleGraph()
-        _populate_graph(graph, nested_specs, parameters)
+        _populate_graph(graph, nested_specs, parameters, networks)
         return graph
 
     type_name = spec.get("type")
@@ -316,24 +340,15 @@ def _populate_graph(
     graph: ModuleArgsDict,
     module_specs: list[dict[str, Any]],
     parameters: dict[str, Any],
+    networks: dict[str, Network],
 ) -> None:
     for index, spec in enumerate(module_specs):
         if not isinstance(spec, dict):
             raise ConfigError(f"Module at index {index} must be a mapping.")
-        raw_name = spec.get("name", str(index))
-        # '.' and ':' both separate a module path in a config key, and the patch marker is read out of names.
-        if (
-            not isinstance(raw_name, str)
-            or not raw_name
-            or any(c in raw_name for c in ".:")
-            or is_accumulated(raw_name)
-        ):
-            raise ConfigError(
-                f"Invalid module name '{raw_name}': names must be non-empty and contain no '.', no ':' and no ';accu;'."
-            )
+        raw_name = _checked_name("module", spec.get("name", str(index)))
         if raw_name in graph._modules:
             raise ConfigError(f"Duplicate module name '{raw_name}'.")
-        module = _build_single_module(spec, parameters)
+        module = _build_single_module(spec, parameters, networks)
         alias = spec.get("alias", [])
         if isinstance(alias, str):
             alias = [alias]
@@ -368,10 +383,49 @@ def _load_definition(yaml_str: str | None, yaml_path: str | Path | None) -> dict
         raise ConfigError("Invalid YAML passed to build_model_from_yaml.", str(exc)) from exc
     if not isinstance(definition, dict):
         raise ConfigError("The model YAML must be a mapping with a top-level 'modules' list.")
-    unexpected = sorted(set(definition) - {"modules", "name", "network", "parameters"})
+    unexpected = sorted(set(definition) - {"modules", "name", "network", "networks", "parameters"})
     if unexpected:
         raise ConfigError(f"Unexpected top-level model keys: {unexpected}.")
     return definition
+
+
+def declared_networks(yaml_path: str | Path) -> list[str]:
+    """The names under ``networks`` of a model YAML: each reads its own block of the config."""
+    return list(_networks_of(_load_definition(None, yaml_path)))
+
+
+def _networks_of(definition: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    networks = definition.get("networks", {})
+    if not isinstance(networks, dict):
+        raise ConfigError("The top-level 'networks' field must be a mapping of a name to a network.")
+    for name, nested in networks.items():
+        _checked_name("network", name)
+        if not isinstance(nested, dict) or not set(nested) <= {"modules", "network"}:
+            raise ConfigError(f"The network '{name}' must be a mapping of 'modules' and, if needed, 'network'.")
+    return networks
+
+
+def _network(
+    name: str,
+    definition: dict[str, Any],
+    parameters: dict[str, Any],
+    settings: dict[str, Any],
+    networks: dict[str, Network] | None = None,
+) -> YamlNetwork:
+    """The network ``definition`` describes (``network``, ``modules``), given the ``settings`` of its block."""
+    module_specs = definition.get("modules")
+    if not isinstance(module_specs, list) or not module_specs:
+        raise ConfigError(f"The model YAML requires a non-empty 'modules' list for '{name}'.")
+    raw_network = definition.get("network", {})
+    if not isinstance(raw_network, dict):
+        raise ConfigError(f"The 'network' field of '{name}' must be a mapping.")
+    network_args = _resolve_value(raw_network, parameters)
+    allowed_network_args = {"dim", "in_channels", "init_gain", "init_type", "nb_batch_per_step"}
+    unexpected_network_args = sorted(set(network_args) - allowed_network_args)
+    if unexpected_network_args:
+        raise ConfigError(f"Unexpected network settings: {unexpected_network_args}.")
+    network_args.update({key: value for key, value in settings.items() if value is not None})
+    return YamlNetwork(name, module_specs, parameters, networks=networks, **network_args)
 
 
 def build_model_from_yaml(
@@ -382,20 +436,19 @@ def build_model_from_yaml(
     schedulers: dict[str, LRSchedulersLoader] | None = None,
     outputs_criterions: dict[str, TargetCriterionsLoader] | None = None,
     patch: ModelPatch | None = None,
+    networks: dict[str, dict[str, Any]] | None = None,
 ) -> YamlNetwork:
     """Build a routed KonfAI network from YAML using ``add_module`` for every graph edge.
 
-    The document accepts ``name``, ``parameters``, ``network`` and ``modules``.
+    The document accepts ``name``, ``parameters``, ``network``, ``networks`` and ``modules``. A module holds one of
+    the ``networks`` by naming it under ``network``, several modules the same one; the argument ``networks`` gives
+    each, by name, its ``optimizer``, ``schedulers``, ``outputs_criterions`` and ``patch``.
     Module entries accept ``type``, ``args``, ``name``, nested ``modules`` and
     all :meth:`ModuleArgsDict.add_module` routing fields. Exact ``${parameter}``
     references preserve the referenced Python value. Safe constructor values
     such as ``BlockConfig`` use ``{$object: BlockConfig, args: {...}}``.
     """
     definition = _load_definition(yaml_str, yaml_path)
-    module_specs = definition.get("modules")
-    if not isinstance(module_specs, list) or not module_specs:
-        raise ConfigError("The model YAML requires a non-empty top-level 'modules' list.")
-
     resolved_parameters = copy.deepcopy(definition.get("parameters", {}))
     if not isinstance(resolved_parameters, dict):
         raise ConfigError("The top-level 'parameters' field must be a mapping.")
@@ -404,27 +457,22 @@ def build_model_from_yaml(
             raise ConfigError("Model parameter overrides must be a mapping.")
         resolved_parameters.update(copy.deepcopy(parameters))
 
-    raw_network = definition.get("network", {})
-    if not isinstance(raw_network, dict):
-        raise ConfigError("The top-level 'network' field must be a mapping.")
-    network_args = _resolve_value(raw_network, resolved_parameters)
-    allowed_network_args = {"dim", "in_channels", "init_gain", "init_type", "nb_batch_per_step"}
-    unexpected_network_args = sorted(set(network_args) - allowed_network_args)
-    if unexpected_network_args:
-        raise ConfigError(f"Unexpected network settings: {unexpected_network_args}.")
-    network_args.update(
-        {
-            key: value
-            for key, value in {
-                "optimizer": optimizer,
-                "schedulers": schedulers,
-                "outputs_criterions": outputs_criterions,
-                "patch": patch,
-            }.items()
-            if value is not None
-        }
-    )
     name = definition.get("name", Path(yaml_path).stem if yaml_path is not None else "YamlNetwork")
     if not isinstance(name, str) or not name:
         raise ConfigError("The model 'name' must be a non-empty string.")
-    return YamlNetwork(name, module_specs, resolved_parameters, **network_args)
+    if name in _networks_of(definition):
+        raise ConfigError(
+            f"The network '{name}' has the name of the model that holds it.",
+            "A checkpoint finds the weights of each by its name: rename one of the two.",
+        )
+    settings = {
+        "optimizer": optimizer,
+        "schedulers": schedulers,
+        "outputs_criterions": outputs_criterions,
+        "patch": patch,
+    }
+    held: dict[str, Network] = {
+        key: _network(key, nested, resolved_parameters, (networks or {}).get(key) or {})
+        for key, nested in _networks_of(definition).items()
+    }
+    return _network(name, definition, resolved_parameters, settings, held)

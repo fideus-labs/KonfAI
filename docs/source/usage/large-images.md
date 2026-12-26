@@ -142,15 +142,17 @@ Augmentations declare it per copy: flips, permutations, quarter turns, intensity
 
 A chain loads the whole volume when:
 
-- a stage needs it (percentile `Clip`, `HistogramMatching`, `Canonical` on an oblique volume, a reduction
+- a stage needs it (percentile `Clip` under a mask, `HistogramMatching`, `Canonical` on an oblique volume, a reduction
   over a spatial axis);
 - a statistic comes after a stage that changes values, as in `[Clip, Standardize]`, where the statistic
   stored with the volume is not the one of `Standardize`'s input. Put a `Save` in between: the saved copy is
   written slab by slab once, and the rest of the chain streams from it;
 - a neighbourhood is wider than half the region.
 
-In training, prediction and evaluation, a statistic after a value-changing stage costs one whole read per
-case (the loader says how many), then the case streams.
+In training, prediction and evaluation, a statistic after a value-changing stage is measured once per case, then
+the case streams. Where the case fits the memory budget, it is measured on the whole volume (the loader says how
+many), and a prediction keeps that volume and reads its patches from it. Where it does not, it is measured region by
+region: percentiles then take two passes over the case, a mean or an extremum one.
 
 `transforms` defines case preprocessing, replayed on regions when streaming. `patch_transforms`
 runs on each patch and accepts only same-voxel and statistic stages; a statistic there is the patch's own.

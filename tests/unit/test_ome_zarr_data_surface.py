@@ -27,6 +27,7 @@ from pathlib import Path, PureWindowsPath
 
 import numpy as np
 import pytest
+import torch
 
 pytest.importorskip("zarr")
 pytest.importorskip("ngff_zarr")
@@ -38,7 +39,7 @@ from konfai.data import (
     read_ome_zarr_data_slice,
     write_ome_zarr,
 )
-from konfai.data.transform import Transform
+from konfai.data.transform import InferenceStack, Transform
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.dataset.ome_zarr_file import _store_chunks
 from konfai.utils.errors import DatasetManagerError
@@ -318,6 +319,23 @@ def test_a_chunk_stays_openable_whatever_plane_the_writer_declares() -> None:
             # The sweep axis is the one the writer advances along: shrinking it below the declared
             # slab is the read-modify-write this sizing exists to avoid.
             assert chunk[1] == rows
+
+
+@pytest.mark.parametrize("by_slabs", [False, True])
+def test_a_member_stack_writes_each_chunk_once(tmp_path: Path, chunk_writes, by_slabs: bool) -> None:
+    members = torch.rand(3, 1, 8, 6, 6)
+    stack = InferenceStack(dataset=f"{tmp_path}/stack:omezarr")
+    if by_slabs:
+        for first in (0, 4):
+            slab = members[:, :, first : first + 4]
+            stack.stream_slab("CASE", slab, slice(first, first + 4), [8, 6, 6], _attributes())
+    else:
+        stack.fold_copies("CASE", iter(members[:, None]), 3, _attributes())
+
+    np.testing.assert_array_equal(
+        Dataset(tmp_path / "stack", "omezarr").read_data("InferenceStack", "CASE")[0], members[:, 0]
+    )
+    assert set(chunk_writes.values()) == {1} and len(chunk_writes) == (2 if by_slabs else 3)
 
 
 def test_a_writer_that_declares_nothing_leaves_the_store_its_own_default() -> None:
@@ -815,3 +833,19 @@ def test_a_store_whose_suffix_is_not_lower_case_resolves_and_reads(tmp_path: Pat
     assert dataset.is_dataset_exist("CT", "CASE")
     assert dataset.get_infos("CT", "CASE")[0] == [1, 2, 3, 4]
     assert dataset.read_data("CT", "CASE")[0].shape == (1, 2, 3, 4)
+
+
+def test_a_write_through_a_handle_reads_back_the_store_it_published(tmp_path: Path) -> None:
+    """A handle a manifest named another store for reads, after its own write, the store that write published."""
+    from konfai.utils.dataset.ome_zarr_file import OmeZarrFile
+
+    root = tmp_path / "store"
+    attributes = geometry((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+    OmeZarrFile(str(root), False).data_to_file("CT", np.zeros((1, 4, 5, 6), np.float32), attributes)
+    (root / "CT.ome.zarr").rename(root / "CT.zarr")
+    handle = OmeZarrFile(str(root), False)
+    handle.resolved_paths = {f"{root}/CT": str(root / "CT.zarr")}
+
+    handle.data_to_file("CT", np.ones((1, 4, 5, 6), np.float32), attributes)
+
+    np.testing.assert_array_equal(handle.file_to_data("", "CT")[0], np.ones((1, 4, 5, 6), np.float32))

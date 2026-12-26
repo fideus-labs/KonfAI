@@ -165,11 +165,12 @@ class TestTransformBound:
         # T = A ∘ (id + d): the residual scales by |A|, not by 1. An affine of scale 3 around a
         # 5 mm spline reaches 15 mm: the naive bound is short by 10 voxels of every slab edge.
         scale = TransformBound.exact(AffineMap(np.diag([3.0, 1.0, 1.0]), np.zeros(3)))
-        wiggle = TransformBound.shift(np.array([5.0, 5.0, 5.0]))
+        wiggle = TransformBound.interval(np.full(3, -5.0), np.full(3, 5.0))
         composed = scale.after(wiggle)
-        np.testing.assert_array_equal(composed.residual_xyz, [15.0, 5.0, 5.0])
+        np.testing.assert_array_equal(composed.high_xyz, [15.0, 5.0, 5.0])
+        np.testing.assert_array_equal(composed.low_xyz, [-15.0, -5.0, -5.0])
         # And the other order leaves it alone.
-        np.testing.assert_array_equal(wiggle.after(scale).residual_xyz, [5.0, 5.0, 5.0])
+        np.testing.assert_array_equal(wiggle.after(scale).high_xyz, [5.0, 5.0, 5.0])
 
     def test_map_box_contains_the_true_image_of_a_nonlinear_map(self):
         rng = np.random.RandomState(3)
@@ -194,7 +195,7 @@ class TestTransformBound:
         np.testing.assert_array_equal(moved.low_xyz, [-30.0, -30.0, -30.0])
         np.testing.assert_array_equal(moved.high_xyz, [-20.0, -20.0, -20.0])
         # The radius spelling of the same field is the one that cannot say that.
-        radius = TransformBound.shift(np.full(3, 30.0)).map_box(box)
+        radius = TransformBound.interval(np.full(3, -30.0), np.full(3, 30.0)).map_box(box)
         assert np.all(radius.high_xyz - radius.low_xyz > moved.high_xyz - moved.low_xyz)
 
     def test_after_carries_a_one_sided_interval_through_a_sign_flip(self):
@@ -227,22 +228,17 @@ class TestDisplacementStageBound:
         stage = DisplacementStage(_grid(), values, 1)
         # Computed once and kept: asked of the property itself rather than of whichever numpy call
         # it happens to make, so the claim survives a change of arithmetic.
-        assert "bound_xyz" not in stage.__dict__
-        first = stage.bound_xyz
-        assert "bound_xyz" in stage.__dict__
+        assert "range_xyz" not in stage.__dict__
+        first = stage.range_xyz
+        assert "range_xyz" in stage.__dict__
         for _ in range(5):
             stage.bound()
-            assert stage.bound_xyz is first
-        # sup |v| per component, however it is computed: no values-sized temporary is needed for it.
-        np.testing.assert_array_equal(first, np.abs(values).reshape(3, -1).max(axis=1))
-        # Signs both ways, since max(max v, -min v) is only sup |v| if both ends are looked at.
-        for skewed in (np.abs(values), -np.abs(values), values * 0.0):
-            skewed_stage = DisplacementStage(_grid(), skewed, 1)
-            np.testing.assert_array_equal(skewed_stage.bound_xyz, np.abs(skewed).reshape(3, -1).max(axis=1))
+            assert stage.range_xyz is first
+        np.testing.assert_array_equal(first, [values.reshape(3, -1).min(axis=1), values.reshape(3, -1).max(axis=1)])
         # The cache is per instance, not per pickle: a rank rebuilds it from the values it receives.
-        assert "bound_xyz" not in stage.__getstate__() and "range_xyz" not in stage.__getstate__()
+        assert "range_xyz" not in stage.__getstate__()
         again = pickle.loads(pickle.dumps(stage))
-        np.testing.assert_array_equal(again.bound_xyz, first)
+        np.testing.assert_array_equal(again.range_xyz, first)
 
     def test_the_stage_bounds_a_one_sided_field_by_where_it_reaches(self):
         from konfai.data.geometry import DisplacementStage
@@ -261,8 +257,6 @@ class TestDisplacementStageBound:
         # past the field's edge keeps its identity-mapped samples in the source window.
         np.testing.assert_array_equal(bound.low_xyz, low)
         np.testing.assert_array_equal(bound.high_xyz, np.zeros(3))
-        # The envelope is still there for whoever wants one number, and it is the old sup |v|.
-        np.testing.assert_array_equal(stage.bound_xyz, np.abs(values).reshape(3, -1).max(axis=1))
 
 
 class TestSignedPermutation:

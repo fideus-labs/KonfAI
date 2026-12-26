@@ -17,7 +17,7 @@
 """A tool that segments one object from prompts: clicks, a box, its last mask.
 
 **A prompt is a set of points of the case**, as the interactive tools take it and as 3D Slicer writes it: a fiducial
-file (``.fcsv``) in physical space, each point labelled with its kind, ``positive`` or ``negative`` for a click and
+file (``.fcsv``) in physical space, each point labeled with its kind, ``positive`` or ``negative`` for a click and
 ``box`` for each of a box's two opposite corners, in the order the user gave them. The last mask is an image, empty
 at the first prediction. Both are groups of the case: the points need no chain (a physical point is the same point
 whatever grid the image is put on), and the mask comes back on the image's own grid by the chain's inverse. A
@@ -26,7 +26,7 @@ several cases that share the image. The image is handed whole (``patch_size: [0,
 geometry and not its own place in it, so a case cut in several patches is refused.
 
 ``PromptedNet`` runs an engine on one object: the engine gets the case's image, then the prompts as ``Prompts``, in
-voxels of the image it is handed, then the CUDA device index, and returns the object's mask on that image's grid,
+pixels of the image it is handed, then the CUDA device index, and returns the object's mask on that image's grid,
 channel first. An engine that is a module has its weights in the checkpoint, loaded by KonfAI; a function loads its
 own. KonfAI builds the workflow again at every prediction and konfai-apps drops an app's modules after each run: what
 the engine keeps from one prediction to the next (the image it has encoded, a session) it keeps through ``kept``, for
@@ -56,6 +56,7 @@ from konfai.network.external import ExternalNet, ExternalTool
 from konfai.utils.dataset import Attribute, is_an_image
 from konfai.utils.dataset.statistics import _lerp_like_numpy, _quantile_positions
 from konfai.utils.errors import KonfAIError
+from konfai.utils.kept import MEMBER
 from konfai.utils.kept import kept as kept
 from konfai.utils.kept import of_image as of_image
 from konfai.utils.runtime.distributed import runs_inline
@@ -118,7 +119,7 @@ def stored(stage: Transform, group: str, name: str) -> Passes:
 
 
 def box(passes: Passes, select: Callable[[torch.Tensor], torch.Tensor]) -> list[slice] | None:
-    """The box of the voxels ``select`` keeps of each slab of ``passes``, a slice per axis; None when it keeps none."""
+    """The box of the pixels ``select`` keeps of each slab of ``passes``, a slice per axis; None when it keeps none."""
     along: list[list[torch.Tensor]] = [[], [], []]
     for _, slab in passes():
         chosen = select(slab)
@@ -134,15 +135,21 @@ def boxed(
 ) -> torch.Tensor:
     """A network's answer as a box of its case and not the case: ``answer`` is what it says of the box ``at`` of the
     case of ``shape``, and nothing of the rest; with neither it says nothing, and the answer is the case's first
-    voxels, at 0 (two a side where the case has them: a window of one row is put back in one block). The box is
+    pixels, at 0 (two a side where the case has them: a window of one row is put back in one block). The box is
     recorded on the case, ``header`` (``Crop.ANSWERED``: the last answer's, alone): an output declared with
-    ``box_fill`` puts the answer back in the case, that value around it."""
+    ``box_fill`` puts the answer back in the case, that value around it. The checkpoints of an ensemble, whose answers
+    are combined as they lie, answer with one box or are refused."""
     if answer is None or at is None:
         at = [slice(0, min(2, extent)) for extent in shape]
         answer = torch.zeros([side.stop for side in at], dtype=torch.uint8)
-    header[Crop.ANSWERED] = np.array(
-        [(side.start, extent - side.stop) for side, extent in zip(at, shape, strict=True)]
-    ).ravel()
+    box = np.array([(side.start, extent - side.stop) for side, extent in zip(at, shape, strict=True)]).ravel()
+    if MEMBER.get() and not np.array_equal(header.get_np_array(Crop.ANSWERED), box):
+        raise KonfAIError(
+            "Prompted tool",
+            "The checkpoints answer with boxes that lie at different places in the case, and cannot be combined.",
+            "Give one checkpoint.",
+        )
+    header[Crop.ANSWERED] = box
     return answer
 
 
@@ -162,7 +169,7 @@ def percentiles(
     select: Callable[[torch.Tensor], torch.Tensor] | None = None,
     dtype: Any = None,
 ) -> list[Any]:
-    """``numpy.percentile(values, each).astype(dtype)`` for each of ``q``, of the voxels of ``passes``, those
+    """``numpy.percentile(values, each).astype(dtype)`` for each of ``q``, of the pixels of ``passes``, those
     ``select`` keeps of a slab where given, without holding them: a pass counts and bounds them, one bins them, and one
     takes the distinct values of the bins the ranks fall in. A float is binned by its bits, in the order of the values:
     a bin of a 32-bit type holds at most 65536 distinct values, however far apart the image's values lie (an integer
@@ -227,7 +234,7 @@ class Prompts:
     """One object's prompts on the grid of the image the engine is handed.
 
     ``voxels`` are the points, ``[N, rank]`` in the array's order, (z, y, x), as continuous indices: a point
-    given on a voxel of the stored image is that voxel's index, whole, as long as the chain leaves the image on its
+    given on a pixel of the stored image is that pixel's index, whole, as long as the chain leaves the image on its
     grid. ``kinds`` names each point's kind, in the order they were given. ``previous`` is the last mask, or None
     before the first prediction."""
 
@@ -246,7 +253,7 @@ class Prompts:
 
     @property
     def box(self) -> tuple[np.ndarray, np.ndarray] | None:
-        """The box its corners span, as two voxels [low, high), or None without one."""
+        """The box its corners span, as two pixels [low, high), or None without one."""
         corners = np.rint(self.of(BOX)).astype(int)
         return (corners.min(axis=0), corners.max(axis=0) + 1) if len(corners) else None
 

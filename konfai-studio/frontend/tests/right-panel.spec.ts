@@ -95,6 +95,48 @@ test("a Scout observation shows the blind second reader's own words", async ({ p
   await expect(page.locator(".second-reading")).toContainText("In v005 the boundary is continuous.");
 });
 
+test("the losses of a running training are weighed, removed and added from its page", async ({ page }) => {
+  await studioRoutes(page);
+  const loader = "Trainer.Model.UNet.outputs_criterions.Head:Softmax.targets_criterions.SEG.criterions_loader";
+  const weight = `${loader}.Dice.schedulers.Constant.value`;
+  let value = 0.123456;
+  let reads = 0;
+  await page.route("**/api/job/settings*", (route) =>
+    reads++ ? route.fulfill({ json: { ok: true, criteria: ["Dice", "FocalLoss"],
+      settings: { "Trainer.it_validation": 5, [`${loader}.Dice`]: { schedulers: { Constant: { value } } } } } })
+      : route.fulfill({ status: 500, json: { detail: "the session is starting" } }));
+  const posted: unknown[] = [];
+  await page.route("**/api/job/tunables", (route) => {
+    posted.push(route.request().postDataJSON().set_parameters);
+    return route.fulfill({ json: { ok: true, revision: posted.length } });
+  });
+  await page.goto("/tests/harness.html");
+  const run = { ...finishedRun("trial-a", "train"), status: "running" };
+  const mount = (run: object) =>
+    page.evaluate((stream) => (window as any).__mount("PanelProbe", { stream }), {
+      ...idleStream([run as never]), activeRun: "trial-a train", run: "trial-a", job: "job-7", status: "running", kind: "train" });
+  await mount(run);
+
+  const field = page.getByLabel("Weight of Dice on SEG");
+  await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await expect(field).toHaveValue("0.123456");
+  await field.focus();
+  await field.blur(); // left as it was: nothing is asked
+  await field.fill("0.5");
+  await field.press("Enter");
+  await expect(page.getByRole("status")).toContainText("Sent.");
+  value = 0.5;
+  await mount({ ...run, controls: [{ revision: 1, source: "studio-panel", it: 41, changes: [{ key: weight, from: 0.123456, to: 0.5 }],
+    refused: null, x: 3, at: 0 }] });
+  await expect(page.getByRole("status")).toHaveText("Applied at iteration 41: Dice on SEG: weight 0.1235 → 0.5");
+  await expect(field).toHaveValue("0.5"); // read again from the run's config
+
+  await page.getByLabel("Loss to add").fill("regression.MSE");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Remove Dice on SEG" }).click();
+  await expect.poll(() => posted).toEqual([{ [weight]: 0.5 }, { [`${loader}.regression%2EMSE`]: {} }, { [`${loader}.Dice`]: null }]);
+});
+
 test("a live change reads as sent until the trainer answers it, then as what it did, on the curves too", async ({ page }) => {
   await studioRoutes(page);
   let posted: unknown = null;
@@ -141,7 +183,7 @@ test("a live change reads as sent until the trainer answers it, then as what it 
 test("the cases lead with the worst, and a menu on a case, a run or a file acts on it", async ({ page }) => {
   await studioRoutes(page);
   await page.route("**/api/evaluations?**", (route) => route.fulfill({ json: { runs: [{ run: "trial-a", split: "TRAIN",
-    metrics: [{ name: "Dice", direction: "max", mean: 0.6 }], cases: 2, case_metrics: ["Dice"],
+    metrics: [{ name: "Dice", direction: "max", mean: 0.6, "50pc": 0.7 }], cases: 2, case_metrics: ["Dice"],
     case_rows: [{ case: "good", values: { Dice: 0.9 } }, { case: "bad", values: { Dice: 0.3 } }] }] } }));
   const runs = [finishedRun("trial-a", "evaluation"), finishedRun("trial-a", "train")];
   await mount(page, "PanelProbe", { stream: idleStream(runs) });
@@ -157,6 +199,8 @@ test("the cases lead with the worst, and a menu on a case, a run or a file acts 
 
   await tab.click();
   await page.locator(".run-tab", { hasText: "evaluation" }).click();
+  await expect(page.getByRole("columnheader", { name: "median" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "0.7000" })).toBeVisible();
   await page.getByText(/Per case/).click();
   await expect(page.locator(".evcase-wrap summary")).toContainText("worst first");
   await expect(page.locator(".evcase")).toHaveText(["bad", "good"]);

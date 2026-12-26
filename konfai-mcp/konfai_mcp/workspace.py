@@ -32,6 +32,29 @@ WORKFLOW_CONFIG_FILES = {kind: spec.config_file for kind, spec in WORKFLOW_SPECS
 WORKFLOW_ROOT_KEYS = {kind: spec.root_key for kind, spec in WORKFLOW_SPECS.items()}
 
 
+def run_config_path(session_dir: Path, run_name: str) -> Path | None:
+    """The config a run left in the directory that bears its name, within three levels of the session directory
+    (``Statistics/<run>/Config_0.yml``, ``AppEvaluations/<run>/<app>/Evaluation.yml``): the training's first,
+    which holds the model, the losses and the optimizer, the newest otherwise."""
+    # The name goes into a glob pattern: a wildcard would match every run of the session.
+    if not run_name or any(char in run_name for char in "/\\*?[]") or ".." in run_name:
+        return None
+    base = session_dir.resolve()
+    configs = [
+        config
+        for pattern in ("{run}", "*/{run}", "*/*/{run}")
+        for run_dir in base.glob(pattern.format(run=run_name))
+        if run_dir.is_dir()
+        for config in (*run_dir.glob("*.yml"), *run_dir.glob("*/*.yml"))
+        if config.is_file() and config.resolve().is_relative_to(base)
+    ]
+    return max(
+        configs,
+        key=lambda config: (config.relative_to(base).parts[0] == "Statistics", config.stat().st_mtime),
+        default=None,
+    )
+
+
 @dataclass(frozen=True)
 class WorkspaceLayout:
     """Filesystem layout helper for KonfAI MCP datasets, sessions, and one mutable session workspace."""
@@ -119,9 +142,6 @@ class WorkspaceLayout:
         if filename is None:
             raise ValueError(f"Unsupported workflow: {workflow}")
         return self.workspace_dir() / filename
-
-    def statistics_log_path(self) -> Path:
-        return self.workspace_dir() / "Statistics" / "Log.txt"
 
     def checkpoints_dir(self) -> Path:
         return self.workspace_dir() / "Checkpoints"

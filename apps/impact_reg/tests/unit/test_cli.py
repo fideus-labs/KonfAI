@@ -25,7 +25,7 @@ import subprocess
 import sys
 
 import pytest
-from impact_reg_konfai import PRESETS_REVISION, cli, impact_reg
+from impact_reg_konfai import cli, impact_reg
 from konfai.utils.errors import KonfAIError
 
 
@@ -77,6 +77,21 @@ def test_register_takes_presets_first_or_with_the_flag(monkeypatch: pytest.Monke
     monkeypatch.setattr(sys, "argv", ["impact-reg-konfai", *argv])
     cli.main()
     assert calls["register"]["presets"] == ["FireANTs", "Elastix"]
+
+
+def test_register_reaches_a_server_over_https_with_its_certificate(monkeypatch: pytest.MonkeyPatch) -> None:
+    servers = []
+
+    class App(_stub_app({})):
+        def __init__(self, remote_server, **_: object) -> None:
+            servers.append(remote_server)
+
+    monkeypatch.setattr(impact_reg, "ImpactRegKonfAIApp", App)
+    argv = ["register", "FireANTs", "-f", "a.mha", "-m", "b.mha", "--host", "gpu-box", "--ca-cert", "server.pem"]
+    monkeypatch.setattr(sys, "argv", ["impact-reg-konfai", *argv])
+    cli.main()
+    (server,) = servers
+    assert server.get_url() == "https://gpu-box:8000" and server.verify == "server.pem"
 
 
 def test_register_says_where_a_trailing_preset_went(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -168,14 +183,16 @@ def test_show_says_what_a_preset_will_do(
 
 @pytest.mark.parametrize(
     ("override", "expected"),
-    [(None, ("VBoussot/ImpactReg", PRESETS_REVISION)), ("me/Presets@v2", ("me/Presets", "v2"))],
+    [(None, ("VBoussot/ImpactReg", "v1.9.2")), ("me/Presets@v2", ("me/Presets", "v2"))],
 )
-def test_the_preset_repo_reaches_konfai_apps_with_its_revision(override: str | None, expected: tuple) -> None:
-    # A release pins the presets by setting PRESETS_REVISION; konfai-apps must read it back as the revision of
-    # every Hugging Face call, and KONFAI_IMPACTREG_REPO must still win. A fresh interpreter: the constant is
-    # read from the environment at import.
-    from konfai_apps.app_repository import split_repo_reference
+def test_the_preset_repo_reaches_konfai_apps_with_its_revision(
+    monkeypatch: pytest.MonkeyPatch, override: str | None, expected: tuple
+) -> None:
+    # The presets are read at the tag of konfai-apps' release, as any app is, unless KONFAI_IMPACTREG_REPO names a
+    # revision. A fresh interpreter: the constant is read from the environment at import.
+    from konfai_apps import app_repository
 
+    monkeypatch.setattr(app_repository, "_release_tag", lambda repo_id: "v1.9.2")
     env = {key: value for key, value in os.environ.items() if key != "KONFAI_IMPACTREG_REPO"}
     if override:
         env["KONFAI_IMPACTREG_REPO"] = override
@@ -186,7 +203,7 @@ def test_the_preset_repo_reaches_konfai_apps_with_its_revision(override: str | N
         text=True,
         check=True,
     ).stdout.strip()
-    assert split_repo_reference(repo) == expected
+    assert app_repository.split_repo_reference(repo) == expected
 
 
 def _failing_app(error: BaseException) -> type:
@@ -328,6 +345,13 @@ def test_a_remote_uri_is_refused_by_the_parser(monkeypatch: pytest.MonkeyPatch, 
     assert "is a URI" in capsys.readouterr().err
 
 
+def test_an_option_written_with_an_underscore_is_refused_by_its_one_spelling(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    assert _run(monkeypatch, ["register", "FireANTs", "-f", "a.mha", "-m", "b.mha", "--out_of_core", "whole"]) == 2
+    assert "'--out_of_core': it is written '--out-of-core'" in capsys.readouterr().err
+
+
 def test_uncertainty_keeps_the_ensemble_s_stack(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: dict[str, dict] = {}
     monkeypatch.setattr(impact_reg, "ImpactRegKonfAIApp", _stub_app(calls))
@@ -433,3 +457,21 @@ def test_apply_never_writes_over_an_input(tmp_path, monkeypatch: pytest.MonkeyPa
 
     assert (tmp_path / "organs.nii.gz").read_bytes() == before
     assert sorted(entry.name for entry in tmp_path.iterdir()) == ["Transform.h5", "b", "fixed.mha", "organs.nii.gz"]
+
+
+def test_apply_never_replaces_the_folder_that_holds_an_input(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    # A series takes its folder's name: with -o the results of register, its output would replace the case folder,
+    # and the transform in it.
+    import SimpleITK as sitk
+
+    series, case = tmp_path / "source" / "P000", tmp_path / "results" / "P000"
+    for folder in (series, case):
+        folder.mkdir(parents=True)
+    (series / "1.dcm").touch()
+    sitk.WriteImage(sitk.Image(4, 4, 4, sitk.sitkUInt8), str(tmp_path / "fixed.mha"))
+    sitk.WriteTransform(sitk.AffineTransform(3), str(case / "Transform.h5"))
+    apply = ["apply", "--transform", str(case / "Transform.h5"), "-f", str(tmp_path / "fixed.mha"), "--cpu", "1"]
+
+    assert _run(monkeypatch, [*apply, "-i", str(series), "-o", str(tmp_path / "results")]) == 1
+    assert "would replace the folder that holds the input" in capsys.readouterr().err
+    assert [entry.name for entry in case.iterdir()] == ["Transform.h5"]

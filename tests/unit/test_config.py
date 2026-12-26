@@ -487,6 +487,16 @@ def test_dict_of_primitives_default_round_trips(write_config) -> None:
     assert second.weights == {"mae": 1, "ssim": 2}
 
 
+def test_each_default_key_of_a_dict_default_binds_its_own_value(write_config) -> None:
+    class Root:
+        def __init__(self, weights: dict[str, int] = {"default|mae": 1, "default|ssim": 2}) -> None:
+            self.weights = weights
+
+    write_config("Root: {}\n")
+
+    assert apply_config("Root")(Root)().weights == {"mae": 1, "ssim": 2}
+
+
 # A dotted dict key (e.g. a PerceptualLoss module path ``UNetBlock_0.DownConvBlock.Activation_1``)
 # must be treated as a single flat config key. Splitting it on ``.`` into navigation levels means
 # the user's value is never found (code defaults bind) and the write-back explodes the key into a
@@ -1188,7 +1198,7 @@ class _WideRoot:
         leaf: _Leaf = _Leaf(),
         present: dict[str, _Entry] = {"only": _Entry()},
         nested: _Nested = _Nested(),
-        entries: dict[str, _Entry] = {"first": _Entry(), "second": _Entry(5)},
+        entries: dict[str, _Entry] = {"first": _Entry(), "second": _Entry()},
         weights: dict[str, float] = {"mae": 1.0, "ssim": 0.5},
         shape: list[int] = [1, 256, 256],
         mode: Literal["train", "eval"] = "train",
@@ -1648,7 +1658,7 @@ def test_a_classpath_whose_class_does_not_exist_is_refused_with_the_closest_name
 
 
 def test_a_model_s_graphs_bind_as_module_paths(write_config) -> None:
-    # The sub-networks a portable runtime runs apart, named as outputs_criterions names a module.
+    # The sub-networks KonfAI Edge runs apart, named as outputs_criterions names a module.
     from konfai.network.network import ModelLoader
 
     write_config(
@@ -1791,6 +1801,44 @@ def test_an_include_that_names_nothing_or_closes_a_cycle_is_refused(tmp_path: Pa
         _load_tree(tmp_path / "d.yml")
 
 
+def test_only_konfais_yaml_reads_an_include(tmp_path: Path) -> None:
+    """Another round-trip YAML of the process keeps the tag as written, before and after a KonfAI load."""
+    import ruamel.yaml
+    from ruamel.yaml.comments import TaggedScalar
+
+    (tmp_path / "e.yml").write_text("Root:\n  value: 3\n", encoding="utf-8")
+    (tmp_path / "a.yml").write_text("Root: !include e.yml#Root\n", encoding="utf-8")
+    assert _load_tree(tmp_path / "a.yml")["Root"]["value"] == 3
+    assert isinstance(ruamel.yaml.YAML().load("Root: !include absent.yml\n")["Root"], TaggedScalar)
+
+
+def test_an_include_is_read_beside_the_link_that_names_it(tmp_path: Path) -> None:
+    """A Hugging Face snapshot links each file to a blob named by its hash: the include sits beside the link."""
+    (tmp_path / "blobs").mkdir()
+    (tmp_path / "blobs" / "0a1b").write_text("Root: !include child.yml#Root\n", encoding="utf-8")
+    (tmp_path / "snapshot").mkdir()
+    (tmp_path / "snapshot" / "config.yml").symlink_to(tmp_path / "blobs" / "0a1b")
+    (tmp_path / "snapshot" / "child.yml").write_text("Root:\n  value: 3\n", encoding="utf-8")
+    assert _load_tree(tmp_path / "snapshot" / "config.yml")["Root"]["value"] == 3
+
+    # an include named by an included link is read beside that link too
+    (tmp_path / "blobs" / "2c3d").write_text("Root:\n  inner: !include leaf.yml\n", encoding="utf-8")
+    (tmp_path / "snapshot" / "child.yml").unlink()
+    (tmp_path / "snapshot" / "child.yml").symlink_to(tmp_path / "blobs" / "2c3d")
+    (tmp_path / "snapshot" / "leaf.yml").write_text("value: 4\n", encoding="utf-8")
+    assert _load_tree(tmp_path / "snapshot" / "config.yml")["Root"]["inner"]["value"] == 4
+
+
+def test_an_include_a_link_s_folder_lacks_is_read_beside_its_target(tmp_path: Path) -> None:
+    """A config linked into an experiment's folder names the blocks that sit beside the file itself."""
+    for folder in ("shared", "experiment"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "shared" / "config.yml").write_text("Root: !include child.yml\n", encoding="utf-8")
+    (tmp_path / "shared" / "child.yml").write_text("value: 3\n", encoding="utf-8")
+    (tmp_path / "experiment" / "config.yml").symlink_to(tmp_path / "shared" / "config.yml")
+    assert _load_tree(tmp_path / "experiment" / "config.yml")["Root"]["value"] == 3
+
+
 def _fake_hub(monkeypatch: pytest.MonkeyPatch, repository: Path) -> list[tuple[str, str, str | None]]:
     """A ``huggingface_hub`` that serves ``repository``'s files and records what it was asked for."""
     import types
@@ -1891,5 +1939,13 @@ def test_a_run_s_record_anchors_a_relative_model_yaml(tmp_path: Path) -> None:
 
     record = _load_tree(archive / "Prediction.yml")
     assert record["Predictor"]["Model"]["classpath"] == str(folder.resolve() / "UNet.yml")
-    base = config_path.resolve().parent
-    assert _record_tree(archive / "Prediction.yml", base)[0] == _record_tree(config_path, base)[0]
+    assert _record_tree(archive / "Prediction.yml", config_path)[0] == _record_tree(config_path, config_path)[0]
+
+
+def test_a_run_started_from_its_own_record_keeps_the_record(tmp_path: Path) -> None:
+    from konfai.utils.config import snapshot
+
+    record = tmp_path / "Config.yml"
+    record.write_text("Trainer:\n  epochs: 1\n", encoding="utf-8")
+    snapshot(record, record)
+    assert record.read_text(encoding="utf-8") == "Trainer:\n  epochs: 1\n"

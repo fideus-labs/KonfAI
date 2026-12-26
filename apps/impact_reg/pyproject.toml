@@ -1,6 +1,6 @@
 [build-system]
 # 77: the first setuptools to write a license expression (PEP 639) into the metadata.
-requires = ["setuptools>=77", "wheel", "setuptools-scm>=8"]
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]

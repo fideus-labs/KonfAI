@@ -133,12 +133,11 @@ def test_configs_are_read_from_several_threads_at_once() -> None:
 
 @pytest.mark.usefixtures("workspace_root")
 def test_mcp_server_serializes_concurrent_train_launches(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.8")
     client_cls = fastmcp.Client
 
@@ -176,10 +175,11 @@ class _ProcAlive:
         return True
 
 
-def test_device_scoped_job_concurrency() -> None:
+def test_device_scoped_job_concurrency(tmp_path: Path) -> None:
     from konfai_mcp.server_jobs import Job, JobRegistry
+    from konfai_mcp.workspace import WorkspaceLayout
 
-    registry = JobRegistry({"queued", "running"})
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     active = Job(
         job_id="gpu0",
         session="default",
@@ -215,12 +215,11 @@ def test_device_scoped_job_concurrency() -> None:
 
 @pytest.mark.usefixtures("workspace_root")
 def test_mcp_server_timeout_cancel_and_live_metrics_are_stable(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "1.2")
     monkeypatch.setenv("KONFAI_MCP_FAKE_STEPS", "4")
     monkeypatch.setenv("KONFAI_MCP_FAKE_METRIC_NAME", "CrossEntropyLoss")
@@ -310,12 +309,11 @@ def test_validate_leaves_the_authored_config_alone_when_the_subprocess_times_out
 
 @pytest.mark.usefixtures("workspace_root")
 def test_mcp_server_handles_burst_polling_without_crashing(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.8")
     monkeypatch.setenv("KONFAI_MCP_FAKE_STEPS", "6")
     monkeypatch.setenv("KONFAI_MCP_FAKE_METRIC_NAME", "MAE")

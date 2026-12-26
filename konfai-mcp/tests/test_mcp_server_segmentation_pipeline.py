@@ -15,7 +15,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import io
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -23,7 +22,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from mcp_test_helpers import create_segmentation_dataset, run_job, wait_for_live_metric
+from mcp_test_helpers import create_segmentation_dataset, run_job, wait_for_live_metric, yaml_dump
 from ruamel.yaml import YAML
 
 fastmcp = pytest.importorskip("fastmcp")
@@ -33,12 +32,6 @@ pytestmark = pytest.mark.slow
 
 yaml = YAML()
 yaml.default_flow_style = False
-
-
-def _yaml_dump(data: dict[str, Any]) -> str:
-    stream = io.StringIO()
-    yaml.dump(data, stream)
-    return stream.getvalue()
 
 
 def _yaml_load(path: Path) -> dict[str, Any]:
@@ -60,7 +53,7 @@ def _seg_train_config(session_dir: Path, in_channels: int) -> str:
     t["Dataset"]["augmentations"] = "None"
     t["Dataset"]["validation"] = 0.25
     t["Model"]["UNet"]["parameters"]["channels"] = [in_channels, 4, 8, 16, 32]
-    return _yaml_dump(cfg)
+    return yaml_dump(cfg)
 
 
 @pytest.mark.usefixtures("workspace_root")
@@ -160,14 +153,14 @@ def test_mcp_server_segmentation_template_pipeline(
             evaluation_cfg["Evaluator"]["train_name"] = "SEG_SMOKE"
             evaluation_cfg["Evaluator"]["Dataset"]["dataset_filenames"][1] = "./Predictions/SEG_SMOKE/Dataset:i:mha"
 
-            await client.call_tool("write_workflow_config", {"workflow": "train", "content": _yaml_dump(train_cfg)})
+            await client.call_tool("write_workflow_config", {"workflow": "train", "content": yaml_dump(train_cfg)})
             await client.call_tool(
                 "write_workflow_config",
-                {"workflow": "prediction", "content": _yaml_dump(prediction_cfg)},
+                {"workflow": "prediction", "content": yaml_dump(prediction_cfg)},
             )
             await client.call_tool(
                 "write_workflow_config",
-                {"workflow": "evaluation", "content": _yaml_dump(evaluation_cfg)},
+                {"workflow": "evaluation", "content": yaml_dump(evaluation_cfg)},
             )
 
             config_before_validation = (session_dir / "Config.yml").read_text(encoding="utf-8")

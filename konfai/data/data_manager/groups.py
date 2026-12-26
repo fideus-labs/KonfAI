@@ -96,28 +96,19 @@ def _check_patch_transform_shape(transform: Transform, group_src: str, group_des
     )
 
 
-def _check_patch_transform_invertible(
-    transform: Transform, case_transforms: list[Transform], group_src: str, group_dest: str
-) -> None:
+def _check_patch_transform_invertible(transform: Transform, group_src: str, group_dest: str) -> None:
     """Reject a per-patch global statistic at prediction, whose inverse cannot be reconstructed.
 
     A per-patch statistic never reaches the case attribute, so the finalize inverse, seeded from the case
-    attribute, has nothing to pop. A case-level ``transforms`` entry deriving the same statistic
-    (``Standardize(lazy=True)`` caches Mean/Std and applies nothing) rescues it. Gated on the prediction
+    attribute, has nothing to pop. A stage taking the statistic a case-level one leaves it
+    (``Standardize(lazy=True)`` caches Mean/Std and applies nothing) derives none. Gated on the prediction
     state, the only one that inverts patch_transforms.
     """
     if konfai_state() != str(State.PREDICTION):
         return
     if not (isinstance(transform, TransformInverse) and transform.apply_inverse):
         return
-    locality = transform.patch_locality(Attribute())
-    if locality.kind is not LocalityKind.GLOBAL_STAT:
-        return
-    if any(
-        (case_locality := case.patch_locality(Attribute())).kind is LocalityKind.GLOBAL_STAT
-        and locality.stat_keys <= case_locality.stat_keys
-        for case in case_transforms
-    ):
+    if transform.patch_locality(Attribute()).kind is not LocalityKind.GLOBAL_STAT:
         return
     name = type(transform).__name__
     location = f"{konfai_root()}.Dataset.groups_src.{group_src}.groups_dest.{group_dest}"
@@ -190,21 +181,18 @@ class GroupTransform:
                     konfai_args=f"{konfai_root()}.Dataset.groups_src.{group_src}"
                     f".groups_dest.{group_dest}.patch_transforms",
                 )
+                transform.preceding = [*self.transforms, *self.patch_transforms]
                 _check_patch_transform_locality(transform, group_src, group_dest)
                 _check_patch_transform_shape(transform, group_src, group_dest)
-                _check_patch_transform_invertible(transform, self.transforms, group_src, group_dest)
+                _check_patch_transform_invertible(transform, group_src, group_dest)
                 self.patch_transforms.append(transform)
 
     def set_datasets(self, datasets: list[Dataset]) -> None:
-        for transform in self.transforms:
-            transform.set_datasets(datasets)
-        for transform in self.patch_transforms:
+        for transform in (*self.transforms, *self.patch_transforms):
             transform.set_datasets(datasets)
 
     def to(self, device: int):
-        for transform in self.transforms:
-            transform.to(device)
-        for transform in self.patch_transforms:
+        for transform in (*self.transforms, *self.patch_transforms):
             transform.to(device)
 
     def __str__(self) -> str:

@@ -27,7 +27,6 @@ real shell, which is not something a test suite should leave behind.
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -41,18 +40,21 @@ TOKEN = "a-strong-shared-secret"
 GUARDED = "/api/sessions"  # a plain data endpoint: no token, no answer
 
 
-@pytest.fixture(autouse=True)
-def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never let an auth test read or write the operator's real workspaces."""
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
-
-
 def test_without_a_token_the_deployment_is_open(monkeypatch: pytest.MonkeyPatch) -> None:
     """The default is trusted-local: unset means no gate at all, exactly as before it existed."""
     monkeypatch.delenv("KONFAI_STUDIO_TOKEN", raising=False)
     with TestClient(app) as client:
         assert client.get(GUARDED).status_code == 200
         assert client.get("/api/auth").json() == {"required": False, "authenticated": True}
+
+
+def test_a_body_of_no_stated_type_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The one body a web page of another site can send without the browser asking first: read as JSON, it would drive
+    a Studio that runs without a token."""
+    monkeypatch.delenv("KONFAI_STUDIO_TOKEN", raising=False)
+    with TestClient(app) as client:
+        assert client.post("/api/slicer/open", json={"paths": []}).status_code == 400
+        assert client.post("/api/slicer/open", content=b'{"paths": []}').status_code == 422
 
 
 def test_a_token_shuts_every_data_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:

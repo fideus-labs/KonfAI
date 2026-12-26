@@ -19,7 +19,7 @@
 """Extent and orientation transforms: padding, cropping, axis permutation, flips, canonical orientation, gradients."""
 
 import itertools
-import math
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Annotated, Any, ClassVar, cast
 
 import numpy as np
@@ -33,6 +33,7 @@ from konfai.data.geometry import (
     apply_remap,
     flip,
     invert_remap,
+    nearest_remap,
     remap_region,
     remap_shape,
     signed_permutation,
@@ -52,7 +53,18 @@ from konfai.data.transform.prompts import centre, interactions, offset_of, on_gr
 from konfai.data.transform.resample import _resample_with_sitk
 from konfai.utils.config import Range
 from konfai.utils.dataset import Attribute, Dataset
+from konfai.utils.dataset.statistics import data_quantiles
 from konfai.utils.errors import TransformError
+
+
+def _move_origin(cache_attribute: Attribute, starts: Sequence[int]) -> None:
+    """Put the origin on the sample ``starts`` (array order), ``O + D (start * spacing)`` as ITK places a point: through
+    the direction itself, which is not its inverse transpose once it shears."""
+    origin = cache_attribute.get_np_array("Origin")
+    start_zyx = np.zeros(len(origin))
+    start_zyx[: len(starts)] = starts
+    matrix = cache_attribute.get_np_array("Direction").reshape((len(origin), len(origin)))
+    cache_attribute["Origin"] = origin + matrix @ (start_zyx[::-1] * cache_attribute.get_np_array("Spacing"))
 
 
 class Padding(TransformInverse):
@@ -88,15 +100,7 @@ class Padding(TransformInverse):
         if not Grid.readable(cache_attribute):
             return
         Grid.of(spatial_shape, cache_attribute, f"case '{name}'")
-        # ITK's own association: a point is ``O + D (index * spacing)``, so an index shift moves the
-        # origin through the direction itself, which is not its inverse transpose once it shears.
-        origin = cache_attribute.get_np_array("Origin")
-        spacing = cache_attribute.get_np_array("Spacing")
-        matrix = cache_attribute.get_np_array("Direction").reshape((len(origin), len(origin)))
-        shift = np.zeros(len(origin))
-        for dim in range(min(len(self.padding) // 2, len(origin))):  # F.pad order: (x, y, z)
-            shift[dim] = -self.padding[dim * 2] * spacing[dim]
-        cache_attribute["Origin"] = origin + matrix @ shift
+        _move_origin(cache_attribute, [-before for before, _ in self._pairs(len(spatial_shape))])
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         self._shift_origin(cache_attribute, list(tensor.shape[1:]), name)
@@ -248,7 +252,7 @@ class Squeeze(TransformInverse):
 
 
 def foreground_spans(foreground: np.ndarray) -> list[list[int]]:
-    """The first and last index of ``foreground`` along each axis (it holds one voxel at least)."""
+    """The first and last index of ``foreground`` along each axis (it holds one pixel at least)."""
     others = [tuple(o for o in range(foreground.ndim) if o != axis) for axis in range(foreground.ndim)]
     return [[int(hits[0]), int(hits[-1])] for hits in (np.flatnonzero(np.any(foreground, axis=o)) for o in others)]
 
@@ -257,39 +261,42 @@ class Crop(TransformInverse):
     """Crop a volume to the bounding box of a foreground.
 
     The content-dependent box is computed once (``transform_shape``) and kept on the case as ``box``
-    margins; cropping is then the translation ``out[o] = volume[o + start]``. Dropped voxels make it
-    a ``LocalityKind.CROP``, the stored volume's statistics not being the output's.
+    margins, one record per ``Crop`` of the chain; cropping is then the translation ``out[o] = volume[o + start]``.
+    Dropped pixels make it a ``LocalityKind.CROP``, the stored volume's statistics not being the output's.
 
-    The foreground is, by default, the stored volume's voxels above its 5th percentile; with ``nonzero``
-    its voxels other than 0; with ``labels`` the voxels holding one of
+    The foreground is, by default, the stored volume's pixels above its 5th percentile; with ``nonzero``
+    its pixels other than 0; with ``labels`` the pixels holding one of
     them. With ``source`` the box is measured on another group of the same case (a segmentation, say),
-    its non-zero voxels or its ``labels``, and carried onto the grid this stage is handed through
-    physical space: the voxels whose centres lie in the box's outer faces. On the same grid that is the
-    box itself, index for index. ``margin_mm`` grows the box by ``int(margin_mm / spacing)`` voxels per
+    its non-zero pixels or its ``labels``, and carried onto the grid this stage is handed through
+    physical space: the pixels whose centers lie in the box's outer faces. On the same grid that is the
+    box itself, index for index. With ``source`` and ``nonzero``, what the grown box holds of the stored volume
+    is cropped again, to its pixels other than 0. ``margin_mm`` grows the box by ``int(margin_mm / spacing)`` pixels per
     axis, the spacing read as float32 as a NIfTI header stores it, clipped to the volume. Without ``source`` the box is measured on the stored volume, so an
     input a stage before moved onto another grid is refused, unless ``handed``: the box is then that of
-    the volume as the stages before this one in its chain leave it, found by replaying them once on the
-    stored volume as the chain is planned (the volume is held whole, on the host, for that replay), as
-    the portable runtime crops the volume it is handed.
+    the volume as the stages before this one in its chain leave it, found by running them once on the
+    stored volume as the chain is planned: whole, on the host, or, where the memory budget does not hold it, region by
+    region (with ``nonzero`` or ``labels``, each of them serving a region). A B-spline's region is the whole volume's to a
+    few float64 ulps, and exactly 0 far from the content: there, on a floating volume, the ``nonzero`` box is tighter.
 
     Spacing and direction are kept and the origin moves to the box's near corner,
     ``O + D (start * spacing)`` (ITK's ``RegionOfInterest``); the inverse restores it and pads the
-    dropped voxels back, by replicating the edge or, with ``fill``, with that value.
+    dropped pixels back, by replicating the edge or, with ``fill``, with that value.
 
     A case with no foreground is refused by name, unless ``empty: fill``: the box is then the near corner
-    voxel grown by the margin, on which the stages after it run, and the inverse writes ``fill`` over the
-    whole input grid, dropping what they computed: with ``fill: 0``, an empty segmentation.
+    pixel grown by the margin, on which the stages after it run, and the inverse writes ``fill`` over the
+    whole input grid, dropping what they computed: with ``fill: 0``, an empty segmentation. With ``empty: keep``
+    the volume is kept whole.
 
-    With ``shape`` there is no foreground to find: the volume becomes exactly ``shape`` voxels per axis in array order
-    (an axis at 0 or below kept whole), read off the header: its centre where it is larger, the first ``(n - c) // 2``
+    With ``shape`` there is no foreground to find: the volume becomes exactly ``shape`` pixels per axis in array order
+    (an axis at 0 or below kept whole), read off the header: its center where it is larger, the first ``(n - c) // 2``
     dropped, and padded with ``fill`` (its edge without) where it is smaller, ``(c - n) // 2`` before. A margin of
     the box below zero is such a pad: the crop then streams as a REGRID, as ``Padding`` does, and the inverse takes
-    the pad back as it puts the dropped voxels back. With ``points`` too, the window is centred on the last
-    interaction of the case's prompts in that group instead (``konfai.data.transform.prompts``: a click's voxel, the
-    box's centre), ``[c - n // 2, c - n // 2 + n)`` per axis, padded with ``fill`` where it leaves the volume.
+    the pad back as it puts the dropped pixels back. With ``points`` too, the window is centered on the last
+    interaction of the case's prompts in that group instead (``konfai.data.transform.prompts``: a click's pixel, the
+    box's center), ``[c - n // 2, c - n // 2 + n)`` per axis, padded with ``fill`` where it leaves the volume.
 
     With ``onto``, the inverse pastes what it is handed onto the case's group ``onto`` as stored, on the volume's grid:
-    the voxels the window covers come from what it is handed, the others from ``onto``, in place of ``fill``.
+    the pixels the window covers come from what it is handed, the others from ``onto``, in place of ``fill``.
     """
 
     working_multiple = 0.0
@@ -298,11 +305,6 @@ class Crop(TransformInverse):
     #: flat (``konfai.network.prompted.boxed``): set and not stacked (its underscore), the last answer's alone. An
     #: output declared ``box_fill`` takes it as the box this stage puts back.
     ANSWERED: ClassVar[str] = "answer_box"
-
-    #: Set by the portable compiler while it builds the workflow: a Crop whose ``source`` no dataset of the build
-    #: holds plans no box. The group is another app's output (app.json ``needs``), staged beside the case at run
-    #: time, where the runtime measures the box; a konfai run keeps refusing the absent group.
-    plan_without_source: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -334,11 +336,11 @@ class Crop(TransformInverse):
                 f"'Crop' was given shape: {shape} and a foreground to find its box in.",
                 "A shape crops the volume's center: give it without source, labels, nonzero, handed or margin_mm.",
             )
-        if empty not in ("refuse", "fill") or (empty == "fill" and fill is None):
+        if empty not in ("refuse", "fill", "keep") or (empty == "fill" and fill is None):
             raise TransformError(
                 f"'Crop' was given empty: {empty!r} and fill: {fill}.",
-                "empty is refuse (a case with no foreground is refused) or fill (the inverse writes fill"
-                " everywhere), which needs fill to be a value.",
+                "empty is refuse (a case with no foreground is refused), keep (its volume is kept whole) or fill (the"
+                " inverse writes fill everywhere), which needs fill to be a value.",
             )
         if margin_mm < 0:
             raise TransformError(
@@ -362,9 +364,16 @@ class Crop(TransformInverse):
         self.onto = onto
         self.reads_input_only = source is None and points is None and onto is None
 
+    def _record(self, name: str = "box") -> str:
+        """The key this stage keeps ``name`` of the case under. The ``Crop`` stages of a chain each take their own rung
+        of the attribute's stack, by their rank; one that no chain binds takes the last pushed."""
+        if self.preceding is None:
+            return name
+        return f"{name}_{sum(isinstance(stage, Crop) for stage in self.preceding)}"
+
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         # ``transform_shape`` puts the box on the case, but a group carries only what its writer stored.
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return PatchLocality(
                 LocalityKind.WHOLE_VOLUME,
                 reason="the case carries no 'box' yet; the foreground box is computed and recorded"
@@ -374,7 +383,7 @@ class Crop(TransformInverse):
         return PatchLocality(LocalityKind.REGRID if self._pads(cache_attribute) else LocalityKind.CROP)
 
     def _pads(self, cache_attribute: Attribute) -> bool:
-        return bool((self._parse_box(cache_attribute["box"]) < 0).any())
+        return bool((self._parse_box(cache_attribute[self._record()]) < 0).any())
 
     def _border(self) -> tuple[str, float]:
         """How a pad fills: with ``fill``, else with the edge."""
@@ -388,7 +397,7 @@ class Crop(TransformInverse):
         cache_attribute: Attribute,
     ) -> list[slice]:
         # Output index o holds source index o + start; a pad pulls only what of the volume the region covers.
-        box = Crop._parse_box(cache_attribute["box"])
+        box = Crop._parse_box(cache_attribute[self._record()])
         if self._pads(cache_attribute):
             return _pulled(target_slices, [-int(start) for start, _ in box], source_spatial_shape)
         return [
@@ -399,10 +408,10 @@ class Crop(TransformInverse):
     def stream_region(
         self, name: str, tensor: torch.Tensor, context: RegionContext, cache_attribute: Attribute
     ) -> torch.Tensor:
-        if "box" not in cache_attribute or not self._pads(cache_attribute):
+        if self._record() not in cache_attribute or not self._pads(cache_attribute):
             return self(name, tensor, cache_attribute)
         mode, value = self._border()
-        box = Crop._parse_box(cache_attribute["box"])
+        box = Crop._parse_box(cache_attribute[self._record()])
         return _pad_region(tensor, context, [-int(start) for start, _ in box], mode, value)
 
     def write_stream_cache_attribute(
@@ -410,35 +419,29 @@ class Crop(TransformInverse):
     ) -> None:
         del name
         # A read stores the geometry stacked (``Origin_0``): only the stack-aware ``in`` sees it.
-        if "box" not in cache_attribute or not Grid.readable(cache_attribute):
+        if self._record() not in cache_attribute or not Grid.readable(cache_attribute):
             return
-        # The new origin is the physical point the box's near corner sat on, ``O + D (start * spacing)``.
-        box = Crop._parse_box(cache_attribute["box"])
-        origin = cache_attribute.get_np_array("Origin")
-        spacing = cache_attribute.get_np_array("Spacing")
-        matrix = cache_attribute.get_np_array("Direction").reshape((len(origin), len(origin)))
-        shift = np.zeros(len(origin))
-        for dim in range(box.shape[0]):  # box rows are in array order, the geometry in (x, y, z)
-            shift[-dim - 1] = box[dim][0] * spacing[-dim - 1]
-        cache_attribute["Origin"] = origin + matrix @ shift
+        _move_origin(cache_attribute, Crop._parse_box(cache_attribute[self._record()])[:, 0].tolist())
 
     def transform_shape(self, group_src: str, name: str, shape: list[int], cache_attribute: Attribute) -> list[int]:
         # The crop box is the foreground bounding box, so the output shape needs the pixel data: a
         # box already on the case is reused, otherwise it is computed once. It has one row per
         # spatial axis, aligned with the channel-stripped ``shape``.
-        if any(isinstance(stage, Crop) for stage in self.preceding or ()):
-            raise TransformError(
-                "'Crop' keeps its box under 'box', where an earlier 'Crop' of the chain keeps its own.",
-                "Crop once.",
-            )
-        if "box" in cache_attribute:
-            known = self._parse_box(cache_attribute["box"])
+        if self._record() in cache_attribute:
+            known = self._parse_box(cache_attribute[self._record()])
             return [int(s - a - b) for (a, b), s in zip(known, shape, strict=False)]
+        drawn = [type(stage).__name__ for stage in self.preceding or () if not isinstance(stage, Transform)]
+        if drawn and (self.shape is None or self.points is not None):
+            raise TransformError(
+                f"'Crop' finds its box on the case as stored, and '{drawn[0]}' before it draws each copy anew: the box"
+                " would cut another region of the copy.",
+                "Put the Crop before the draw, or crop the copies to a 'shape', or in a second TRANSFORM run.",
+            )
         box: np.ndarray | None
         if self.shape is not None:
             # Margins, not a box: a margin below zero is a pad.
             margins = self._centre(shape) if self.points is None else self._around(name, shape, cache_attribute)
-            cache_attribute["box"] = margins
+            cache_attribute[self._record()] = margins
             return [int(s - a - b) for (a, b), s in zip(margins, shape, strict=True)]
         if self.handed:
             holder = self.dataset_holding(group_src, name)
@@ -456,8 +459,6 @@ class Crop(TransformInverse):
         else:
             holder = self.dataset_holding(self.source, name)
             if holder is None:
-                if Crop.plan_without_source:
-                    return shape
                 raise TransformError(
                     f"'Crop' measures its box on the group '{self.source}', and no dataset of the run holds it"
                     f" for case '{name}'.",
@@ -469,14 +470,22 @@ class Crop(TransformInverse):
             where = f"'{self.source}/{name}'"
         if box is None:
             self._nothing_to_crop(where)
-            # empty: fill. The near corner voxel, grown as any box: a zoom Resample cannot undo a 1-voxel axis.
+            # empty: fill. The near corner pixel, grown as any box: a zoom Resample cannot undo a 1-pixel axis.
             box = np.zeros((len(shape), 2), dtype=np.int64)
-            cache_attribute["boxempty"] = 1
+            if self.empty == "keep":
+                box[:, 1] = np.asarray(shape) - 1
+            else:
+                cache_attribute[self._record("boxempty")] = 1
         box = self._grown(box, shape, cache_attribute)
+        holder = self.dataset_holding(group_src, name) if self.source is not None and self.nonzero else None
+        if holder is not None and self._record("boxempty") not in cache_attribute:
+            Crop._require_the_stored_grid(holder, group_src, name, shape, cache_attribute)
+            held = self._foreground_box(holder, group_src, name, nonzero=True, within=box)
+            box = box if held is None else held
         for i, ((_, b), s) in enumerate(zip(box, shape, strict=False)):
             # The scan reports the last foreground index; the box carries the margin after it.
             box[i][1] = max(int(s - b - 1), 0)
-        cache_attribute["box"] = box
+        cache_attribute[self._record()] = box
         return [int(s - a - b) for (a, b), s in zip(box, shape, strict=False)]
 
     def _centre(self, shape: list[int]) -> np.ndarray:
@@ -491,7 +500,7 @@ class Crop(TransformInverse):
         return np.asarray(rows, dtype=np.int64)
 
     def _around(self, name: str, shape: list[int], cache_attribute: Attribute) -> np.ndarray:
-        """The margins per axis of the window of ``self.shape`` centred on the last interaction of the case's prompts,
+        """The margins per axis of the window of ``self.shape`` centered on the last interaction of the case's prompts,
         on the grid in hand: ``c - n // 2`` before, the rest after, below zero where the window leaves the volume; an
         axis at 0 or below kept whole."""
         if not Grid.readable(cache_attribute):
@@ -515,75 +524,37 @@ class Crop(TransformInverse):
         return np.asarray(rows, dtype=np.int64)
 
     def _handed_box(self, holder: Dataset, group_src: str, name: str, shape: list[int]) -> np.ndarray | None:
-        """The foreground box of the volume as the stages before this one leave it: those stages replayed
-        once, whole, on the stored volume and a scratch copy of its header (``transform_shape`` then the
-        call, as the plan and the whole-volume route run them). Memoised on the dataset by the rule, the
-        stages before it (the chain's own, built once) and the shape they hand, so a chain replays once a case."""
-        if self.preceding is None:
-            raise TransformError(
-                "'Crop' with handed measures its box on the volume it is handed, and this stage was not bound in"
-                " a group's chain, so the stages before it are unknown.",
-                "Put the Crop in a group's transforms, or drop handed.",
-            )
-        memo = holder.case_facts.setdefault((group_src, name), {})
+        """The foreground box of the volume as the stages before this one leave it (:meth:`measure_handed`)."""
         rule = f"labels {self.labels}" if self.labels is not None else "nonzero" if self.nonzero else "percentile"
-        # The stages themselves, not their names: two chains of one group (CT_1mm, CT_2mm) name the same classes. By
-        # identity (a stage may compare equal to another, or not hash), and kept beside their box, so a freed chain's
-        # ids are never another chain's while the box is remembered.
-        key = ("box handed", rule, tuple(id(stage) for stage in self.preceding), tuple(shape))
-        if key not in memo:
-            self._price_replay(holder, group_src, name, shape)
-            array, stored = holder.read_data(group_src, name)
-            tensor, attribute = torch.from_numpy(array), Attribute(stored)
-            for stage in self.preceding:
-                stage.transform_shape(group_src, name, list(tensor.shape[1:]), attribute)
-                tensor = stage(name, tensor, attribute)
-            if [int(extent) for extent in tensor.shape[1:]] != [int(extent) for extent in shape]:
-                raise TransformError(
-                    f"'Crop' replayed the stages before it on '{group_src}/{name}' and got {list(tensor.shape[1:])}"
-                    f" where the plan hands it {list(shape)}.",
-                    "Report this: a stage's transform_shape disagrees with its call.",
-                )
-            memo[key] = (tuple(self.preceding), self._box_of(tensor))
-        box = memo[key][1]
-        return None if box is None else np.array(box, copy=True)
 
-    def _price_replay(self, holder: Dataset, group_src: str, name: str, handed: list[int]) -> None:
-        """Refuse a replay whose whole volume, in float32 at the larger of its stored and handed extents (a
-        Resample before it may enlarge it), with the most any stage before it holds, is over this rank's memory
-        budget: it is read before any plan prices it."""
-        from konfai.utils.budget import rank_budget_bytes
+        def box(passes: Callable[[], Iterator[tuple[tuple[slice, ...], np.ndarray]]]) -> np.ndarray | None:
+            by_value = rule == "percentile"
+            threshold = data_quantiles(lambda: (block for _, block in passes()), [0.05])[0] if by_value else 0
+            return Crop._box_over(passes(), self.labels, self.nonzero, threshold)
 
-        stored, _ = holder.get_infos(group_src, name)
-        channels = stored[0] if len(stored) > len(handed) else 1
-        voxels = channels * max(math.prod(stored[-len(handed) :]), math.prod(handed))
-        stages = cast("list[Transform]", self.preceding)
-        needed = voxels * 4 * (1 + max((stage.case_working_multiple(name) for stage in stages), default=1.0))
-        budget = rank_budget_bytes()
-        if needed > budget:
-            raise TransformError(
-                f"'Crop' with handed replays the stages before it on '{group_src}/{name}' whole: {needed / 2**30:.1f}"
-                f" GiB, over this rank's memory budget of {budget / 2**30:.1f} GiB.",
-                "Raise the memory budget, measure the box on another group with 'source', or drop handed.",
-            )
+        found = self.measure_handed(f"box, {rule}", box, holder, group_src, name, shape)
+        return None if found is None else np.array(found, copy=True)
 
-    def _box_of(self, tensor: torch.Tensor) -> np.ndarray | None:
-        """First and last foreground index per spatial axis of ``tensor``, every channel voting, by this
-        stage's rule: ``labels``, ``nonzero``, else above its 5th percentile (numpy's quantile, as
-        ``Dataset.read_data_quantile`` reads the stored volume's); ``None`` for none."""
-        values = tensor.detach().cpu().numpy()
-        if self.labels is not None:
-            voxels = np.isin(values, np.asarray(self.labels))
-        elif self.nonzero:
-            voxels = values != 0
-        else:
-            voxels = values > np.quantile(values, 0.05)
-        foreground = np.any(voxels, axis=0)
-        return np.asarray(foreground_spans(foreground), dtype=np.int64) if foreground.any() else None
+    @staticmethod
+    def _box_over(
+        regions: Iterable[tuple[tuple[slice, ...], np.ndarray]],
+        labels: list[int] | None,
+        nonzero: bool,
+        threshold: Any = 0,
+    ) -> np.ndarray | None:
+        """First and last foreground index per spatial axis over ``regions``, each with its place in the volume:
+        where a channel holds one of ``labels``, else a non-zero pixel, else one above ``threshold``. ``None`` for none."""
+        spans = []
+        for place, values in regions:
+            held = np.isin(values, labels) if labels is not None else values != 0 if nonzero else values > threshold
+            foreground = np.any(held, axis=0)
+            if foreground.any():
+                spans.append(np.asarray(foreground_spans(foreground), np.int64) + [[side.start] for side in place])
+        return np.stack([np.min(spans, axis=0)[:, 0], np.max(spans, axis=0)[:, 1]], axis=1) if spans else None
 
     def _nothing_to_crop(self, where: str) -> None:
-        """Refuse a case with no foreground in ``where``, by this stage's rule, unless ``empty: fill``."""
-        if self.empty == "fill":
+        """Refuse a case with no foreground in ``where``, by this stage's rule, unless ``empty`` says what to do."""
+        if self.empty != "refuse":
             return
         if self.labels is not None:
             what = f"no pixel holding one of the labels {self.labels}"
@@ -593,13 +564,13 @@ class Crop(TransformInverse):
             what = "every pixel is at or under its 5th percentile"
         raise TransformError(
             f"'Crop' found no foreground in {where}: {what}.",
-            "There is nothing to crop to: give the Crop empty: fill to write its fill everywhere, drop it for this"
-            " case or crop to another mask.",
+            "There is nothing to crop to: give the Crop empty: fill to write its fill everywhere or empty: keep to keep"
+            " the volume whole, drop it for this case or crop to another mask.",
         )
 
     def _grown(self, box: np.ndarray, shape: list[int], cache_attribute: Attribute) -> np.ndarray:
         """``box`` (first and last index per array axis) grown by ``margin_mm`` and clipped to ``shape``,
-        by ``int(margin_mm / spacing)`` voxels per axis, the spacing read as float32."""
+        by ``int(margin_mm / spacing)`` pixels per axis, the spacing read as float32."""
         if self.margin_mm > 0:
             spacing_zyx = (
                 cache_attribute.get_np_array("Spacing")[::-1] if "Spacing" in cache_attribute else np.ones(len(shape))
@@ -620,7 +591,7 @@ class Crop(TransformInverse):
         box: np.ndarray, holder: Dataset, source: str, name: str, shape: list[int], cache_attribute: Attribute
     ) -> np.ndarray:
         """The source's box (first and last index per array axis, on its own grid) as the first and last
-        voxels of the handed grid whose centres lie within its outer faces. The same grid, the same box."""
+        pixels of the handed grid whose centers lie within its outer faces. The same grid, the same box."""
         source_shape, source_attribute = holder.get_infos(source, name)
         spatial = [int(extent) for extent in source_shape[1:]]
         if not Grid.readable(source_attribute) and not Grid.readable(cache_attribute):
@@ -634,7 +605,7 @@ class Crop(TransformInverse):
         source_grid = Grid.of(spatial, source_attribute, f"'{source}/{name}'")
         handed = Grid.of([int(extent) for extent in shape], cache_attribute, "the input of 'Crop'")
         low, high = source_grid.box_on(handed, tuple(slice(int(a), int(b) + 1) for a, b in box))
-        # Centres on a face count in: the tolerance keeps a box on the handed lattice exactly itself.
+        # Centers on a face count in: the tolerance keeps a box on the handed lattice exactly itself.
         first = np.ceil(low - 1e-6).astype(np.int64)[::-1]
         last = np.floor(high + 1e-6).astype(np.int64)[::-1]
         return np.stack([first, last], axis=1)
@@ -663,41 +634,40 @@ class Crop(TransformInverse):
             f"'Crop' measures its box on the stored volume '{group_src}/{name}', but a stage before it moved"
             " the volume onto another grid: the box would cut the wrong region.",
             "Place Crop before the stages that change the grid (Resample, Padding, Canonical),"
-            " measure the box on another group with 'source', or crop the written volume in a second"
+            " measure the box on another group with 'source' alone, or crop the written volume in a second"
             " TRANSFORM run.",
         )
 
     @staticmethod
     def _foreground_box(
-        source: Dataset, group: str, name: str, labels: list[int] | None = None, nonzero: bool = False
+        source: Dataset,
+        group: str,
+        name: str,
+        labels: list[int] | None = None,
+        nonzero: bool = False,
+        within: np.ndarray | None = None,
     ) -> np.ndarray | None:
         """The bounding box of the foreground of ``group``, first and last index per spatial axis, from
         bounded passes over the stored volume, every channel voting, ``None`` for none. The foreground is
-        the voxels holding one of ``labels``; without them, the non-zero voxels (``nonzero``) or those
-        above the 5th percentile. Memoised on the dataset."""
+        the pixels holding one of ``labels``; without them, the non-zero pixels (``nonzero``) or those
+        above the 5th percentile, in the box ``within`` alone where one is given. Memoized on the dataset."""
         memo = source.case_facts.setdefault((group, name), {})
-        key = "box" if labels is None and not nonzero else f"box {labels if labels is not None else 'nonzero'}"
+        key = f"box {nonzero if labels is None else labels} {within}"
         if key not in memo:
-            if labels is not None:
-                wanted = np.asarray(labels)
-            elif not nonzero:
-                threshold = source.read_data_quantile(group, name, 0.05)
-            first: np.ndarray | None = None
-            last: np.ndarray | None = None
-            offset = 0
-            for block in source.iter_data_blocks(group, name)():
-                if labels is not None:
-                    voxels = np.isin(block, wanted)
-                else:
-                    voxels = block != 0 if nonzero else block > threshold
-                foreground = np.any(voxels, axis=0)  # every channel votes
-                if foreground.any():
-                    spans = np.asarray(foreground_spans(foreground))
-                    spans[0] += offset  # the block's first row in the volume
-                    first = spans[:, 0] if first is None else np.minimum(first, spans[:, 0])
-                    last = spans[:, 1] if last is None else np.maximum(last, spans[:, 1])
-                offset += int(block.shape[1])
-            memo[key] = None if first is None or last is None else np.stack([first, last], axis=1).astype(np.int64)
+            threshold = 0 if labels is not None or nonzero else source.read_data_quantile(group, name, 0.05)
+            shape = [int(extent) for extent in source.get_infos(group, name)[0][1:]]
+            inside = [slice(0, extent) for extent in shape] if within is None else [slice(a, b + 1) for a, b in within]
+
+            def regions() -> Iterator[tuple[tuple[slice, ...], np.ndarray]]:
+                row = 0
+                for block in source.iter_data_blocks(group, name)():
+                    first, stop = max(inside[0].start, row), min(inside[0].stop, row + block.shape[1])
+                    if first < stop:
+                        rows = slice(first - row, stop - row)
+                        yield (slice(first, stop), *inside[1:]), block[(slice(None), rows, *inside[1:])]
+                    row += int(block.shape[1])
+
+            memo[key] = Crop._box_over(regions(), labels, nonzero, threshold)
         return None if memo[key] is None else np.array(memo[key], copy=True)
 
     @staticmethod
@@ -706,25 +676,25 @@ class Crop(TransformInverse):
         return flat.reshape(-1, 2)
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return tensor
-        box = self._parse_box(cache_attribute["box"])
+        box = self._parse_box(cache_attribute[self._record()])
         self.write_stream_cache_attribute(cache_attribute, list(tensor.shape[1:]), name)
         return _margined(tensor, box, self._border())
 
     def _pop_box(self, cache_attribute: Attribute) -> tuple[np.ndarray, bool]:
         """Take back what the forward recorded: the box, and whether the case had no foreground."""
-        box = self._parse_box(cache_attribute.pop("box"))
+        box = self._parse_box(cache_attribute.pop(self._record()))
         # Only an ``empty: fill`` stage records it; another Crop of the chain leaves it to that one.
-        empty = self.empty == "fill" and "boxempty" in cache_attribute
+        empty = self.empty == "fill" and self._record("boxempty") in cache_attribute
         if empty:
-            cache_attribute.pop("boxempty")
+            cache_attribute.pop(self._record("boxempty"))
         if Grid.readable(cache_attribute):  # the forward pushed an origin only on a case with a geometry
             cache_attribute.pop("Origin")
         return box, empty
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return tensor
         box, empty = self._pop_box(cache_attribute)
         mode, value = self._border()
@@ -735,9 +705,9 @@ class Crop(TransformInverse):
         return restored.fill_(value) if empty else restored
 
     def _pasted(self, name: str, window: torch.Tensor, box: np.ndarray, cache_attribute: Attribute) -> torch.Tensor:
-        """The case's ``onto`` as stored, in ``window``'s dtype and on its device, with the voxels the window ``box``
+        """The case's ``onto`` as stored, in ``window``'s dtype and on its device, with the pixels the window ``box``
         covers taken from ``window``: ``onto`` must lie on the grid the inverse restores (its extent, its spacing and
-        direction, and its origin within a thousandth of a voxel, where both carry one: ``offset_of``), since the window
+        direction, and its origin within a thousandth of a pixel, where both carry one: ``offset_of``), since the window
         is pasted index for index."""
         group = cast("str", self.onto)
         holder = self.dataset_holding(group, name)
@@ -753,7 +723,7 @@ class Crop(TransformInverse):
                 f" {list(onto.shape)}, on another grid than the volume's.",
                 f"Store '{group}' on the volume's grid, with the channels the output has.",
             )
-        # Where the box dropped voxels, the window covers onto's; where it padded, onto covers the window's: both crops.
+        # Where the box dropped pixels, the window covers onto's; where it padded, onto covers the window's: both crops.
         border = self._border()
         _margined(onto, np.maximum(box, 0), border).copy_(_margined(window, np.maximum(-box, 0), border))
         return onto
@@ -763,23 +733,23 @@ class Crop(TransformInverse):
         # filling the rest. With no box the inverse hands its input back.
         if self.onto is not None:
             return PatchLocality(LocalityKind.WHOLE_VOLUME, reason=f"the window is pasted onto '{self.onto}', whole")
-        return PatchLocality(LocalityKind.REGRID if "box" in cache_attribute else LocalityKind.POINTWISE)
+        return PatchLocality(LocalityKind.REGRID if self._record() in cache_attribute else LocalityKind.POINTWISE)
 
     def inverse_window(self, cache_attribute: Attribute) -> list[int] | None:
         # With fill, what the box dropped comes back as fill around the window; pasted onto a group, it comes from it.
-        if self.fill is None or self.onto is not None or "box" not in cache_attribute:
+        if self.fill is None or self.onto is not None or self._record() not in cache_attribute:
             return None
-        return [int(near) for near, _ in self._parse_box(cache_attribute["box"])]
+        return [int(near) for near, _ in self._parse_box(cache_attribute[self._record()])]
 
     def inverse_transform_shape(self, shape: list[int], cache_attribute: Attribute) -> list[int]:
-        if "box" not in cache_attribute:
+        if self._record() not in cache_attribute:
             return shape
-        box = self._parse_box(cache_attribute["box"])
+        box = self._parse_box(cache_attribute[self._record()])
         return [int(extent + near + far) for extent, (near, far) in zip(shape, box, strict=False)]
 
     def inverse_stream_cache_attribute(self, cache_attribute: Attribute, source_spatial_shape: list[int]) -> None:
         del source_spatial_shape
-        if "box" in cache_attribute:
+        if self._record() in cache_attribute:
             self._pop_box(cache_attribute)
 
     def stream_region_target(
@@ -787,7 +757,7 @@ class Crop(TransformInverse):
     ) -> list[slice]:
         # Output index o holds input index o - start; past the box, the box's nearest row, which the edge repeats.
         del name
-        box = self._parse_box(cache_attribute["box"])
+        box = self._parse_box(cache_attribute[self._record()])
         return _pulled(target_slices, [int(start) for start, _ in box], source_spatial_shape)
 
     def stream_region_inverse(
@@ -806,7 +776,7 @@ def _has_geometry(cache_attribute: Attribute, rank: int) -> bool:
 
 
 def _record_remap_geometry(cache_attribute: Attribute, remap: AxisRemap, source_spatial_shape: list[int]) -> None:
-    """Record the header of the volume ``remap`` reindexes, every voxel kept on its physical point
+    """Record the header of the volume ``remap`` reindexes, every pixel kept on its physical point
     (SimpleITK's ``PermuteAxes`` and ``Flip``): output axis ``k`` takes the spacing and direction
     column of the axis it reads, negated where it reads it backwards, and the origin moves to the far
     end of each mirrored axis. A case with no header of that rank is left alone."""
@@ -848,7 +818,7 @@ def _refuse_axes_off_the_case(stage: str, axes: list[int], rank: int, example: s
 class Permute(TransformInverse):
     """Reorder the spatial axes: ``dims`` names the new order, ``|``-separated (``"1|0|2"``).
 
-    The header follows the axes, so every voxel keeps its physical point (SimpleITK's ``PermuteAxes``).
+    The header follows the axes, so every pixel keeps its physical point (SimpleITK's ``PermuteAxes``).
     """
 
     reads_input_only = True
@@ -925,7 +895,7 @@ class Permute(TransformInverse):
 class Flip(TransformInverse):
     """Reverse the spatial axes ``dims`` names, ``|``-separated (``"0|2"``).
 
-    The header follows the axes, so every voxel keeps its physical point (SimpleITK's ``Flip``).
+    The header follows the axes, so every pixel keeps its physical point (SimpleITK's ``Flip``).
     """
 
     reads_input_only = True
@@ -1014,7 +984,7 @@ class Canonical(TransformInverse):
     it swaps, so ``transform_shape`` folds the patch grid onto the reoriented shape.
 
     ``resample: false`` never resamples: an oblique case too is permuted and flipped onto the axes
-    nearest ``orientation``, its direction left as oblique as it was (``D @ M``), its centre fixed: for RAS,
+    nearest ``orientation``, its direction left as oblique as it was (``D @ M``), its center fixed: for RAS,
     nibabel's ``as_closest_canonical``. An index remap
     always, so it always streams. On an orthogonal case the two are the same remap.
     """
@@ -1041,7 +1011,7 @@ class Canonical(TransformInverse):
             self.canonical_direction[axis, column] = sign
 
     def _reorientation(self, cache_attribute: Attribute) -> torch.Tensor:
-        """The map taking an output coordinate onto the input it comes from, in (x, y, z): a voxel
+        """The map taking an output coordinate onto the input it comes from, in (x, y, z): a pixel
         sits at ``D @ (spacing * index) + origin``, so the map is ``D^-1 @ C``."""
         initial_matrix = cache_attribute.get_tensor("Direction").reshape(3, 3).to(torch.double)
         return initial_matrix.inverse() @ self.canonical_direction
@@ -1061,23 +1031,12 @@ class Canonical(TransformInverse):
         where the case has no usable direction cosines."""
         if "Direction" not in cache_attribute or cache_attribute.get_np_array("Direction").size != 9:
             return None
-        return Canonical._nearest_remap(self._reorientation(cache_attribute))
-
-    @staticmethod
-    def _nearest_remap(reorientation: torch.Tensor) -> AxisRemap:
-        """The signed permutation carrying the most of the reorientation's weight, in the array order
-        ``signed_permutation`` answers in, and equal to its answer where there is one."""
-        linear = reorientation.numpy()
-        rows = max(
-            itertools.permutations(range(3)),
-            key=lambda candidate: sum(abs(linear[row, column]) for column, row in enumerate(candidate)),
-        )
-        return [(2 - rows[column], bool(linear[rows[column], column] < 0)) for column in reversed(range(3))]
+        return nearest_remap(self._reorientation(cache_attribute))
 
     @staticmethod
     def _nearest_matrix(reorientation: torch.Tensor) -> torch.Tensor:
-        """The signed permutation :meth:`_nearest_remap` picks, as a matrix in ``(x, y, z)``."""
-        remap = Canonical._nearest_remap(reorientation)
+        """The signed permutation :func:`nearest_remap` picks, as a matrix in ``(x, y, z)``."""
+        remap = nearest_remap(reorientation)
         matrix = torch.zeros((3, 3), dtype=torch.double)
         for array_column, (array_row, mirrored) in enumerate(remap):
             matrix[2 - array_row, 2 - array_column] = -1.0 if mirrored else 1.0
@@ -1174,7 +1133,7 @@ class Canonical(TransformInverse):
         )
         cache_attribute["Direction"] = direction.flatten()
         cache_attribute["Spacing"] = Canonical._carried(spacing, remap)
-        # The reorientation fixes the volume's centre, so the new origin is that centre stepped back
+        # The reorientation fixes the volume's center, so the new origin is that center stepped back
         # by the target grid's canonical half-extent. The extent is the volume's, never a patch's.
         center = initial_matrix @ half_extent + initial_origin
         cache_attribute["Origin"] = center - direction @ Canonical._carried(half_extent, remap)
@@ -1247,22 +1206,26 @@ class Canonical(TransformInverse):
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         Grid.of(list(tensor.shape[1:]), cache_attribute, f"case '{name}'")
+        if cache_attribute.get_np_array("Direction").size != 9:  # a 2-D case is left as transform_shape plans it
+            return tensor
         # Read the source geometry before recording the canonical one over it: the attribute stacks.
         reorientation = self._reorientation(cache_attribute)
         source = Attribute(cache_attribute)
         self.write_stream_cache_attribute(cache_attribute, list(tensor.shape[1:]), name)
         return self._reorient(
-            tensor, reorientation, cache_attribute, source, Canonical._nearest_remap(reorientation), self.fill_value
+            tensor, reorientation, cache_attribute, source, nearest_remap(reorientation), self.fill_value
         )
 
     def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        if cache_attribute.get_np_array("Direction").size != 9:  # a 2-D case: the call recorded nothing to pop
+            return tensor
         # Popping restores the source geometry, which is what the inverse remap is then read from.
         held = Attribute(cache_attribute)
         cache_attribute.pop("Direction")
         cache_attribute.pop("Spacing")
         cache_attribute.pop("Origin")
         reorientation = self._reorientation(cache_attribute)
-        back = invert_remap(Canonical._nearest_remap(reorientation))
+        back = invert_remap(nearest_remap(reorientation))
         return self._reorient(tensor, reorientation.inverse(), cache_attribute, held, back, 0.0)
 
 
@@ -1270,7 +1233,7 @@ class Gradient(Transform):
     #: The one destination the differences are written into, one channel per spatial axis.
     working_multiple = 5.0
 
-    # Each output voxel reads its immediate neighbour: a halo of radius 1.
+    # Each output pixel reads its immediate neighbor: a halo of radius 1.
     locality = LocalityKind.HALO
     halo = (1,)
 
@@ -1321,4 +1284,4 @@ class Flatten(Transform):
         return [int(np.prod(np.asarray(shape)))]
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        return tensor.flatten()
+        return tensor.flatten(1)

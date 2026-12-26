@@ -28,7 +28,7 @@ from konfai.utils.errors import AugmentationError
 
 
 class ColorTransform(DataAugmentation):
-    # The draw is a colour matrix applied to each voxel on its own: no neighbour, no coordinate.
+    # The draw is a color matrix applied to each pixel on its own: no neighbor, no coordinate.
     locality = LocalityKind.POINTWISE
 
     def __init__(self, groups: list[str] | None = None) -> None:
@@ -106,7 +106,7 @@ class Saturation(ColorTransform):
     def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
         saturation = torch.exp2(torch.randn(len(shapes)) * self.s_std)
         # Keep the luma component (v vT) at unit gain and scale only the orthogonal chroma component
-        # (I - v vT) by the saturation factor: s=1 is the identity, s=0 collapses to greyscale.
+        # (I - v vT) by the saturation factor: s=1 is the identity, s=0 collapses to grayscale.
         self.matrix[index] = [
             (self.v.ger(self.v) + (torch.eye(4) - self.v.ger(self.v)) * value).unsqueeze(0) for value in saturation
         ]

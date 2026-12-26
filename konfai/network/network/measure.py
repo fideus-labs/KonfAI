@@ -29,7 +29,7 @@ import torch
 
 from konfai.metric.schedulers import Scheduler
 from konfai.network.network.base import strip_accumulated
-from konfai.network.network.loaders import CriterionsAttr, TargetCriterionsLoader
+from konfai.network.network.loaders import CriterionsAttr, Kept, TargetCriterionsLoader
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import ConfigError, MeasureError
 
@@ -59,7 +59,7 @@ CriterionOutput: TypeAlias = (
 
 class CriterionResult(NamedTuple):
     """A criterion's forward, normalized: the loss tensor, the reported value, the optional
-    per-voxel map. ``of`` is the one place the accepted shapes are checked."""
+    per-pixel map. ``of`` is the one place the accepted shapes are checked."""
 
     loss: torch.Tensor
     value: CriterionValue
@@ -335,12 +335,13 @@ class Measure:
         self,
         model_classname: str,
         outputs_criterions_loader: dict[str, TargetCriterionsLoader],
+        kept: Kept | None = None,
     ) -> None:
         super().__init__()
         self.outputs_criterions: dict[str, dict[str, dict[torch.nn.Module, CriterionsAttr]]] = {}
         for output_group, target_criterions_loader in outputs_criterions_loader.items():
             self.outputs_criterions[output_group.replace(":", ".")] = target_criterions_loader.get_targets_criterions(
-                output_group, model_classname
+                output_group, model_classname, kept
             )
         self._loss: dict[int, dict[str, Measure.Loss]] = {}
         self.scaler: torch.amp.GradScaler | None = None
@@ -348,6 +349,30 @@ class Measure:
         # the source tensor: a group feeding several outputs (two heads, deep supervision) is
         # uploaded once. Released at the end of the forward (``Network.forward``).
         self._targets: dict[tuple[str, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def criteria(self) -> Iterator[tuple[torch.nn.Module, CriterionsAttr]]:
+        """Every criterion, with how it is applied."""
+        for targets in self.outputs_criterions.values():
+            for criteria in targets.values():
+                yield from criteria.items()
+
+    def inherit(self, previous: "Measure") -> bool:
+        """Take over from ``previous``, whose place this takes in a run, the history of every criterion both hold.
+        Returns whether they hold the same ones."""
+        before = dict(previous.criteria())
+        for criterion, attr in self.criteria():
+            if criterion in before:
+                record = self._loss[attr.group][attr.name]
+                history = previous._loss[before[criterion].group][before[criterion].name]
+                history.group, history.accumulation = record.group, record.accumulation
+                self._loss[attr.group][attr.name] = history
+        return before.keys() == dict(self.criteria()).keys()
+
+    def filling(self, n: int, it: int) -> set[str]:
+        """The name of each criterion computed at iteration ``it`` that has not given ``n`` values yet, its ``start``
+        just reached or itself added live: a read of ``n`` values leaves it out."""
+        records = dict(self._records())
+        return {attr.name for _, attr in self.criteria() if attr.runs(it) and records[attr.name].recorded < n}
 
     def _target(self, group: str, tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
         # Uploaded when a criterion first reads it: the host waits on the device once a step anyway,
@@ -398,9 +423,10 @@ class Measure:
                     # the CriterionsAttr value: indexing the dict here would always read False and
                     # silently skip graph-rewiring criteria such as KLDivergence.
                     if getattr(criterion, "accepts_init", False):
-                        outputs_group_rename[output_group] = cast("CriterionWithInit", criterion).init(
-                            model, output_group, target_group
-                        )
+                        rewiring = cast("CriterionWithInit", criterion)
+                        # Once: a criterion a live change kept has its module in the graph already.
+                        rewiring.rewired = rewiring.rewired or rewiring.init(model, output_group, target_group)
+                        outputs_group_rename[output_group] = rewiring.rewired
 
         outputs_criterions_bak = self.outputs_criterions.copy()
         for old, new in outputs_group_rename.items():
@@ -410,6 +436,7 @@ class Measure:
             for target_group, criteria in self.outputs_criterions[output_group].items():
                 keys = criterion_keys(output_group, target_group, (type(criterion).__name__ for criterion in criteria))
                 for (criterion, criterions_attr), key in zip(criteria.items(), keys, strict=True):
+                    criterions_attr.name = key
                     if criterions_attr.group not in self._loss:
                         self._loss[criterions_attr.group] = {}
                     self._loss[criterions_attr.group][key] = Measure.Loss(
@@ -433,10 +460,8 @@ class Measure:
         for target_group, criteria in self.outputs_criterions[output_group].items():
             groups = [group for group in target_group.split(";") if group in batch_data_with_attribute]
             target_attribute = [batch_data_with_attribute[group][1] for group in groups]
-            keys = criterion_keys(output_group, target_group, (type(criterion).__name__ for criterion in criteria))
-
-            for (criterion, criterions_attr), key in zip(criteria.items(), keys, strict=True):
-                if it >= criterions_attr.start and (criterions_attr.stop is None or it <= criterions_attr.stop):
+            for criterion, criterions_attr in criteria.items():
+                if criterions_attr.runs(it):
                     # Criteria live outside the model's module tree, so ``network.to(device)`` never
                     # reaches them: a criterion with its own tensors (``CrossEntropyLoss(weight=...)``)
                     # would stay on CPU while the batch is on the GPU.
@@ -451,7 +476,7 @@ class Measure:
                     loss = call_criterion(criterion, output, target_data, target_attribute, None)
                     # What the value averages: the batch's patches (``Criterion.batch_mean``), else the batch.
                     patches = (output.shape[0] if getattr(criterion, "batch_mean", False) else 1) if self.scored else 0
-                    self._loss[criterions_attr.group][key].add(scheduler.get_value(), loss, patches)
+                    self._loss[criterions_attr.group][criterions_attr.name].add(scheduler.get_value(), loss, patches)
                     # Only the accumulation loss that completes the group's per-patch set may fire the
                     # accumulated backward: a plain (non-accumulation) loss added later in the SAME
                     # numeric group must not re-satisfy the uniform-count test and re-run backward over
@@ -459,10 +484,11 @@ class Measure:
                     # flags are the cheap half of that test and gate it: 0.02 us a call against 2.94 for
                     # the count over the group (timeit, 20000 calls).
                     if training and criterions_attr.accumulation and criterions_attr.is_loss:
+                        group = criterions_attr.group
                         accumulated = [
-                            record
-                            for record in self._loss[criterions_attr.group].values()
-                            if record.accumulation and record.is_loss
+                            self._loss[group][attr.name]
+                            for _, attr in self.criteria()
+                            if attr.group == group and attr.accumulation and attr.is_loss and attr.runs(it)
                         ]
                         if len({len(record) for record in accumulated}) == 1:
                             loss = _summed(record.get_last_loss() for record in accumulated) / nb_patch
@@ -557,25 +583,23 @@ class Measure:
                 window = max(record._values.maxlen or 0, entry["window"] or len(entry["values"]), 1)
                 record._values = deque(entry["values"], maxlen=window)
                 record._weight = deque(entry["weights"], maxlen=window)
-                # A history without minimized losses (written before they were kept) restores none:
-                # a reported value is not what the criterion minimizes.
-                record._losses = deque(entry.get("losses", ()), maxlen=window)
+                record._losses = deque(entry["losses"], maxlen=window)
                 # A history saved without patches weighed each value one.
                 record._patches = deque(entry.get("patches", [1] * len(entry["values"])), maxlen=window)
                 record._mean.total, record._mean.count = entry["mean"]
                 record._mean_weight.total, record._mean_weight.count = entry["mean_weight"]
-                record._mean_loss.total, record._mean_loss.count = entry.get("mean_loss", (0.0, 0))
+                record._mean_loss.total, record._mean_loss.count = entry["mean_loss"]
                 record._recorded = entry["recorded"]
                 record._unread.clear()
                 record.reset_loss()
 
     def _read(self, n: int) -> Iterator[tuple[str, "Measure.Loss"]]:
-        """The records given at least ``n`` values, every value read off its device, and the window
+        """The records given at least ``n`` values, and one, every value read off its device, and the window
         at least ``n`` wide from now on: a consumer's first read declares what it will keep reading."""
         self._materialize()
         if n > 0:
             self.set_window(n)
-        return ((name, record) for name, record in self._records() if record.recorded >= n)
+        return ((name, record) for name, record in self._records() if record.recorded >= max(n, 1))
 
     def get_last_values(self, n: int = 1) -> dict[str, float]:
         return {name: record.values_mean(n) for name, record in self._read(n)}
@@ -619,13 +643,10 @@ class Measure:
         # Pick the window covering `it`; if `it` is past every window, the loop falls
         # through and clamps to the last scheduler, stepped from its window's start.
         step = start = 0
-        _scheduler: Scheduler | None = None
         for _scheduler, value in schedulers.items():
             start = step
             if value is None or (it >= step and it < step + value):
                 break
             step += value
-        if _scheduler is None:  # unreachable (schedulers is non-empty); kept for type-narrowing
-            raise ConfigError(f"No scheduler matched iteration {it}.")
         _scheduler.step(it - start)
         return _scheduler

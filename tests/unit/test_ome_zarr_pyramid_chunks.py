@@ -25,6 +25,7 @@ into a dead round. The fix bounds the blocks; these tests hold the bound AND the
 import numpy as np
 import pytest
 from konfai.data import read_ome_zarr_data_slice, write_ome_zarr
+from konfai.utils.errors import DatasetManagerError
 from konfai.utils.ome_zarr import append_ome_zarr_levels
 
 
@@ -114,6 +115,13 @@ def test_oversized_factor_refuses_with_a_named_axis(tmp_path):
     store = tmp_path / "thin.ome.zarr"
     with pytest.raises(Exception, match="shrinks axis"):
         write_ome_zarr(store, volume, spacing=[1.0, 1.0, 1.0], origin=[0.0, 0.0, 0.0], scale_factors=[4])
+
+
+@pytest.mark.parametrize("factor", [0, -2])
+def test_a_factor_below_one_refuses_by_name(tmp_path, factor):
+    volume = np.zeros((1, 4, 8, 8), dtype=np.float32)
+    with pytest.raises(DatasetManagerError, match=f"scale factor {factor} does not shrink"):
+        write_ome_zarr(tmp_path / "x.ome.zarr", volume, spacing=[1.0] * 3, origin=[0.0] * 3, scale_factors=[2, factor])
 
 
 def test_chunk_cache_serves_the_same_bytes_and_survives_eviction(tmp_path):

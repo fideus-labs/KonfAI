@@ -19,17 +19,19 @@
 """The routed module graph and the Network built on it."""
 
 import inspect
+import itertools
 import logging
 import os
 import warnings
 from abc import ABC
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from functools import cache, partial
-from typing import TYPE_CHECKING, Any, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 import torch
+import torch.distributed as dist
 from torch.utils.checkpoint import checkpoint
 
 from konfai import konfai_root
@@ -43,19 +45,30 @@ from konfai.network.network.base import (
     mark_accumulated,
     strip_accumulated,
 )
-from konfai.network.network.loaders import LRSchedulersLoader, OptimizerLoader, TargetCriterionsLoader
+from konfai.network.network.loaders import (
+    CriterionsAttr,
+    LRSchedulersLoader,
+    OptimizerLoader,
+    TargetCriterionsLoader,
+    outputs_criterions_of,
+)
 from konfai.network.network.measure import Measure
 from konfai.utils.clock import SweepClock
+from konfai.utils.config import value_at
 from konfai.utils.dataset import Attribute
-from konfai.utils.errors import ConfigError, KonfAIWarning
+from konfai.utils.errors import ConfigError, KonfAIWarning, NamedKonfAIError
 from konfai.utils.on_demand import held
-from konfai.utils.runtime import State, get_device, get_gpu_memory
+from konfai.utils.runtime import State, get_device
 from konfai.utils.utils import env_flag
 
 if TYPE_CHECKING:
     from konfai.utils.pretrained import PretrainedFrom
 
 _log = logging.getLogger(__name__)
+
+
+class StateMismatchError(RuntimeError):
+    """The strict load's refusal: the tensors a state lacks, holds in excess, or holds in another shape."""
 
 
 def _leaf_spatial_stride(module: torch.nn.Module) -> list[int] | None:
@@ -145,14 +158,6 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         self._modulesArgs: dict[str, ModuleArgsDict.ModuleArgs] = {}
         self._training = NetState.TRAIN
 
-    def _addindent(self, s_: str, num_spaces: int):
-        s = s_.split("\n")
-        if len(s) == 1:
-            return s_
-        first = s.pop(0)
-        s = [(num_spaces * " ") + line for line in s]
-        return first + "\n" + "\n".join(s)
-
     def __repr__(self):
         extra_lines = []
 
@@ -163,9 +168,7 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         child_lines = []
 
         for key, module in self._modules.items():
-            mod_str = repr(module)
-
-            mod_str = self._addindent(mod_str, 2)
+            mod_str = repr(module).replace("\n", "\n  ")
             desc = ""
             if self._modulesArgs[key].in_branch != ["0"] or self._modulesArgs[key].out_branch != ["0"]:
                 desc += f", {self._modulesArgs[key].in_branch}->{self._modulesArgs[key].out_branch}"
@@ -287,7 +290,7 @@ class ModuleArgsDict(torch.nn.Module, ABC):
 
             elif isinstance(module, torch.nn.modules.batchnorm._BatchNorm):
                 if module.weight is not None:
-                    # Normalisation gamma must centre on 1, not 0 (the pix2pix convention).
+                    # Normalization gamma must center on 1, not 0 (the pix2pix convention).
                     torch.nn.init.normal_(module.weight, 1.0, std=init_gain)
                 if module.bias is not None:
                     torch.nn.init.constant_(module.bias, 0.0)
@@ -323,9 +326,13 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         missing = [ib for ib in reads if ib not in branchs]
         for ib in missing:
             if not ib.lstrip("-").isdigit():
+                # Named from the graph: the walk has let go of the branches no later module reads.
+                known = {str(index) for index in range(len(inputs))}
+                for earlier in itertools.takewhile(lambda other: other != name, self.keys()):
+                    known.update(self._modulesArgs[earlier].out_branch if self._runs(earlier) else ())
                 raise ConfigError(
                     f"Module '{name}' reads branch '{ib}', which no earlier module has produced.",
-                    f"Known branches here: {sorted(branchs)}. A named branch must be written "
+                    f"Known branches here: {sorted(known)}. A named branch must be written "
                     "(out_branch) by a module that runs earlier; check the label for a typo "
                     "and the producer's training gate.",
                 )
@@ -361,7 +368,15 @@ class ModuleArgsDict(torch.nn.Module, ABC):
 
             out = inputs[0]
             tmp: list[int | str] = []
-            for name, module in self.items():
+            last_read = {
+                ib: at
+                for at, name in enumerate(self.keys())
+                if self._runs(name)
+                for ib in self._modulesArgs[name].in_branch
+            }
+            for at, (name, module) in enumerate(self.items()):
+                # A branch that no module from here on reads is let go, so its memory is free for the next ones.
+                branchs = {ib: value for ib, value in branchs.items() if last_read.get(ib, -1) >= at}
                 # Reset per module: ``tmp`` tracks out_branches a nested sibling already filled via
                 # inner-match. Kept across siblings, a later sibling's output would be silently dropped.
                 tmp = []
@@ -433,7 +448,7 @@ class ModuleArgsDict(torch.nn.Module, ABC):
         return cast(torch.Tensor, _v)
 
     def graph_parameters(self, pretrained: bool = False) -> Iterator[tuple[str, torch.nn.parameter.Parameter]]:
-        """The routed graph's trainable parameters, named by dotted module path, honouring the graph
+        """The routed graph's trainable parameters, named by dotted module path, honoring the graph
         metadata where ``named_parameters`` does not: a module gated off by ``training=False`` is
         skipped, and ``pretrained=True`` keeps only the modules declared ``pretrained=False``."""
         for name, module_args in self._modulesArgs.items():
@@ -454,15 +469,16 @@ class ModuleArgsDict(torch.nn.Module, ABC):
                 for k, v, u in module.named_module_args_dict():
                     yield name + "." + k, v, u
 
-    def _requires_grad(self, keys: list[str]):
-        keys = keys.copy()
+    def _requires_grad(self, keys: Iterable[str]) -> None:
+        """Set the flags the graph declares, up to the last module ``keys`` names, each layer or patch of one."""
+        remaining = {strip_accumulated(key) for key in keys}
         for name, module, args in self.named_module_args_dict():
             requires_grad = args.requires_grad
             if requires_grad is not None and module is not None:
                 module.requires_grad_(requires_grad)
-            if name in keys:
-                keys.remove(name)
-                if len(keys) == 0:
+            if name in remaining:
+                remaining.remove(name)
+                if not remaining:
                     break
 
     def _trace_downsampling(self, seeds: list[list[int]], seen: list[list[int]]) -> list[int]:
@@ -523,9 +539,12 @@ def _takes_key_and_root(function: Callable) -> tuple[bool, bool]:
 class Network(ModuleArgsDict, ABC):
     """Base class for KonfAI networks participating in a routed model graph."""
 
+    #: Whether the constructor sets the weights for good (pretrained, or fixed): ``load`` then never draws them again,
+    #: at the root of the graph or nested in it.
+    owns_initialisation: ClassVar[bool] = False
+
     def _apply_network(
         self,
-        name_function: Callable[["Network"], str],
         networks: dict[str, "Network"],
         key: str,
         function: Callable,
@@ -539,20 +558,19 @@ class Network(ModuleArgsDict, ABC):
         results: dict[str, object] = {}
         for module in self.values():
             if isinstance(module, Network):
-                name = name_function(module)
+                name = module.get_name()
                 known = networks.get(name)
                 if known is module:
                     # The same object under several module names (a GAN's shared discriminator) runs once.
                     continue
                 if known is not None:
                     raise ConfigError(
-                        f"Two distinct networks share the name '{name}' in the graph of '{name_function(root)}'.",
+                        f"Two distinct networks share the name '{name}' in the graph of '{root.get_name()}'.",
                         "The name is the checkpoint key: a collision cannot be saved or resumed "
                         "correctly. Give one of them its own name with set_name().",
                     )
                 networks[name] = module
                 for k, v in module._apply_network(
-                    name_function,
                     networks,
                     key + "." + name,
                     function,
@@ -560,31 +578,21 @@ class Network(ModuleArgsDict, ABC):
                     root=root,
                     **kwargs,
                 ).items():
-                    results.update({name_function(self) + "." + k: v})
+                    results.update({self.get_name() + "." + k: v})
         takes_key, takes_root = _takes_key_and_root(function)
         if takes_key:
             function = partial(function, key=key)
         if takes_root:
             function = partial(function, root=root)
 
-        results[name_function(self)] = function(self, *args, **kwargs)
+        results[self.get_name()] = function(self, *args, **kwargs)
         return results
 
-    def _function_network():  # type: ignore[misc]
-        def _function_network_d(function: Callable):
-            def new_function(self: Self, *args, **kwargs) -> dict[str, object]:
-                return self._apply_network(
-                    lambda network: network.get_name(),
-                    {},
-                    self.get_name(),
-                    function,
-                    *args,
-                    **kwargs,
-                )
+    def _function_network(function: Callable):  # type: ignore[misc]
+        def new_function(self: Self, *args, **kwargs) -> dict[str, object]:
+            return self._apply_network({}, self.get_name(), function, *args, **kwargs)
 
-            return new_function
-
-        return _function_network_d
+        return new_function
 
     def __init__(
         self,
@@ -617,18 +625,27 @@ class Network(ModuleArgsDict, ABC):
         self.init_type = init_type
         self.init_gain = init_gain
         self.dim = dim
-        #: Opt-in: a checkpoint head whose out-channels mismatch may be re-initialised and overlap-copied.
+        #: Opt-in: a checkpoint head whose out-channels mismatch may be re-initialized and overlap-copied.
         self.allow_head_resize = allow_head_resize
         #: Set on the root by ModelLoader when ``Model.pretrained_from`` is declared: a checkpoint-less
-        #: load seeds the initialised graph from the external reference.
+        #: load seeds the initialized graph from the external reference.
         self.pretrained_source: PretrainedFrom | None = None
         self._it = 0
         self._nb_lr_update = 0
         #: The compiled graph walk ``get_layers`` reads, set by :meth:`compile_walk`.
         self._walk: Callable[[list[torch.Tensor], tuple[str, ...]], list[tuple[str, torch.Tensor]]] | None = None
         self.outputsGroup: list[OutputsGroup] = []
+        #: Set on the root by ModelLoader: the key of its block in the config's ``Model``, its own name when empty.
+        self._config_block = ""
+        #: The dataset's destination groups the root was bound to, which a criterion added live may read.
+        self._group_dest: list[str] = []
 
-    @_function_network()
+    def config_block(self, key: str) -> str:
+        """The key, in the config's ``Model``, of the network the root's walk names ``key``: a YAML model is configured
+        under its file's name, and its ``name`` may be another."""
+        return self._config_block + key.removeprefix(self.get_name()) if self._config_block else key
+
+    @_function_network
     def network_states(self) -> OrderedDict:
         """Per-network flat state, keyed by ``get_name()`` (dotted for nested networks): the
         checkpoint's ``Model`` entry. The decorated call returns ``dict[str, OrderedDict]``."""
@@ -710,9 +727,10 @@ class Network(ModuleArgsDict, ABC):
                                         child.bias[:overlap] = state_dict[bias_key][:overlap]
                                 # Skip the normal load for this resized leaf, but keep loading its siblings.
                                 continue
-                        load(child, prefix + name + ".")
+                        load(child, prefix + name + ".")  # noqa: F821  (deleted once it has run)
 
         load(self)
+        del load  # it calls itself: a cycle, which holds the checkpoint's tensors until the collector runs
 
         if len(unexpected_keys) > 0:
             formatted_keys = ", ".join(f'"{k}"' for k in unexpected_keys)
@@ -729,7 +747,7 @@ class Network(ModuleArgsDict, ABC):
 
         if len(error_msgs) > 0:
             formatted_errors = "\n\t".join(error_msgs)
-            raise RuntimeError(
+            raise StateMismatchError(
                 f"Error(s) in loading state_dict for {self.__class__.__name__}:\n\t{formatted_errors}",
             )
 
@@ -745,7 +763,7 @@ class Network(ModuleArgsDict, ABC):
                 module.apply(fn)
         fn(self)
 
-    @_function_network()
+    @_function_network
     def load(
         self,
         state_dict: dict[str, Any],
@@ -757,7 +775,7 @@ class Network(ModuleArgsDict, ABC):
         # `checkpoint_save` writes the optimizer/iteration/LR-schedule state under the network's DOTTED path
         # (its get_networks() key, e.g. "Gan.Generator"), which `_apply_network` injects as `key` here.
         state_key = key if key is not None else self.get_name()
-        if init:
+        if init and not self.owns_initialisation:
             self.graph_apply(
                 partial(
                     ModuleArgsDict.init_func,
@@ -774,14 +792,15 @@ class Network(ModuleArgsDict, ABC):
             model_state_dict_tmp: dict[str, torch.Tensor] = {}
             if isinstance(value, dict):
                 by_name = {k.split(".")[-1]: v for k, v in value.items()}
-                if self.get_name() not in by_name:
+                # A model made of networks alone holds no weight, and a safetensors file no entry for it.
+                if self.get_name() not in by_name and self.state_dict():
                     raise ConfigError(
                         f"The checkpoint holds no weights for the network '{self.get_name()}': "
                         f"its networks are {sorted(value)}.",
                         "A checkpoint entry is keyed by the network's name: the class name of a Python model, "
                         "the 'name' (else the file name) of a YAML model. Load it into the model that wrote it.",
                     )
-                model_state_dict_tmp = by_name[self.get_name()]
+                model_state_dict_tmp = by_name.get(self.get_name(), {})
             modules_name = self.get_mapping()
             model_state_dict: OrderedDict[str, torch.Tensor] = OrderedDict()
 
@@ -806,10 +825,16 @@ class Network(ModuleArgsDict, ABC):
             self.load_state_dict(model_state_dict)
         elif self.pretrained_source is not None and not ema:
             # A fresh TRAIN carries no checkpoint entry: the declared reference seeds the graph the init
-            # above randomised.
+            # above randomized.
             self.pretrained_source.seed(self)
         if f"{state_key}_optimizer_state_dict" in state_dict and self.optimizer:
             self.optimizer.load_state_dict(state_dict[f"{state_key}_optimizer_state_dict"])
+        elif f"{state_key}_it" in state_dict and self.optimizer and not ema:  # weights alone start a new training
+            _log.warning(
+                "Checkpoint '%s' holds no optimizer state: a new optimizer starts at the learning rate of the config,"
+                " or of --lr.",
+                state_key,
+            )
         if f"{state_key}_it" in state_dict:
             _it = state_dict.get(f"{state_key}_it")
             if isinstance(_it, int):
@@ -821,7 +846,7 @@ class Network(ModuleArgsDict, ABC):
 
         restored = self._load_schedule_states(state_dict, state_key)
         if override_lr is not None:
-            self._rebase_lr_local(override_lr)
+            self.rebase_lr(override_lr)
         else:
             for scheduler in self.schedulers:
                 if scheduler not in restored:
@@ -948,8 +973,14 @@ class Network(ModuleArgsDict, ABC):
         factor = [max((f[axis] for f in seen), default=1) for axis in range(ndim)]
         return factor if any(f > 1 for f in factor) else None
 
-    @_function_network()
+    def convolved_axes(self) -> int:
+        """The fewest spatial axes a convolution or a pooling of the network works on, 0 without any."""
+        # ponytail: read off the modules, so a forward that calls ``F.conv3d`` itself is not seen
+        return min((len(s) for s in map(_leaf_spatial_stride, self.modules()) if s is not None), default=0)
+
+    @_function_network
     def init(self, autocast: bool, state: State, group_dest: list[str], key: str, root: "Network") -> None:
+        key = root.config_block(key)
         if self.outputs_criterions_loader:
             self.measure = Measure(key, self.outputs_criterions_loader)
             # Validate the criterion targets against the ROOT graph, where runtime matching also happens:
@@ -957,14 +988,20 @@ class Network(ModuleArgsDict, ABC):
             self.measure.init(root, group_dest)
         if self.patch is not None:
             self.patch.init(f"{konfai_root()}.Model.{key}.Patch")
+            combine = self.patch.patch_combine
+            if state != State.PREDICTION and getattr(combine, "float16_sums", False):
+                raise ConfigError(
+                    f"'{type(combine).__name__}' blends the patches of '{key}' in float16, where a gradient overflows:"
+                    " a model does not train through it.",
+                    "Train with 'patch_combine: Gaussian', and keep this blend for the prediction.",
+                )
         if state != State.PREDICTION:
             self.scaler = torch.amp.GradScaler("cuda", enabled=autocast)
             if self.measure is not None:
                 self.measure.scaler = self.scaler
-            if self.optimizerLoader:
-                self.optimizer = self.optimizerLoader.get_optimizer(
-                    key, (parameter for _, parameter in self.graph_parameters())
-                )
+            weights = [parameter for _, parameter in self.graph_parameters()]
+            if self.optimizerLoader and weights:  # none: a network of constants (MIND) in a model that trains
+                self.optimizer = self.optimizerLoader.get_optimizer(key, iter(weights))
                 self.optimizer.zero_grad()
 
             if self.lr_schedulers_loader and self.optimizer:
@@ -976,6 +1013,19 @@ class Network(ModuleArgsDict, ABC):
     def initialized(self):
         pass
 
+    def _accumulate(self, accumulators: dict[str, Accumulator], i: int, name: str, output_layer: torch.Tensor) -> None:
+        """Hand patch ``i`` of an end module's output to that module's accumulator."""
+        if self.patch and self._modulesArgs[name]._isEnd:
+            if name not in accumulators:
+                accumulators[name] = Accumulator(
+                    self.patch.get_patch_slices(),
+                    self.patch.patch_size,
+                    self.patch.patch_combine,
+                    sweep_axis=self.patch.get_sweep_axis(),
+                    placement=self.patch.placement,
+                )
+            accumulators[name].add_layer(i, output_layer)
+
     def named_forward(
         self, *inputs: torch.Tensor, attributes: list[list[Attribute]] | None = None
     ) -> Iterator[tuple[str, torch.Tensor]]:
@@ -983,33 +1033,16 @@ class Network(ModuleArgsDict, ABC):
             self.patch.load(list(inputs[0].shape[2:]))
             accumulators: dict[str, Accumulator] = {}
 
-            patch_iterator = self.patch.disassemble(*inputs)
-            buffer = []
-            for i, patch_input in enumerate(patch_iterator):
+            buffer: list[tuple[str, torch.Tensor]] = []
+            for i, patch_input in enumerate(self.patch.disassemble(*inputs)):
                 for name, output_layer in super().named_forward(*patch_input, attributes=attributes):
                     yield mark_accumulated(name), output_layer
                     buffer.append((name.split(".")[0], output_layer))
                     if len(buffer) == 2:
                         if buffer[0][0] != buffer[1][0]:
-                            if self._modulesArgs[buffer[0][0]]._isEnd:
-                                if buffer[0][0] not in accumulators:
-                                    accumulators[buffer[0][0]] = Accumulator(
-                                        self.patch.get_patch_slices(),
-                                        self.patch.patch_size,
-                                        self.patch.patch_combine,
-                                        placement=self.patch.placement,
-                                    )
-                                accumulators[buffer[0][0]].add_layer(i, buffer[0][1])
+                            self._accumulate(accumulators, i, *buffer[0])
                         buffer.pop(0)
-                if self._modulesArgs[buffer[0][0]]._isEnd:
-                    if buffer[0][0] not in accumulators:
-                        accumulators[buffer[0][0]] = Accumulator(
-                            self.patch.get_patch_slices(),
-                            self.patch.patch_size,
-                            self.patch.patch_combine,
-                            placement=self.patch.placement,
-                        )
-                    accumulators[buffer[0][0]].add_layer(i, buffer[0][1])
+                self._accumulate(accumulators, i, *buffer[0])
                 # The leftover entry must not leak into the next patch iteration: the name-transition
                 # branch above would re-add patch i's end-module output at index i+1.
                 buffer.clear()
@@ -1078,10 +1111,6 @@ class Network(ModuleArgsDict, ABC):
         )
         for name_tmp, output_layer in walk:
             name = strip_accumulated(name_tmp)
-            if debug:
-                os.environ["KONFAI_DEBUG_LAST_LAYER"] = (
-                    f"{name}:{get_gpu_memory(output_layer.device)}:{str(output_layer.device).replace('cuda:', '')}"
-                )
             it += 1
             if name in layers_name or name_tmp in layers_name:
                 if is_accumulated(name_tmp):
@@ -1106,6 +1135,7 @@ class Network(ModuleArgsDict, ABC):
                             output_layer_patch_indexed[name].patch.get_patch_slices(0),
                             output_layer_patch_indexed[name].patch.patch_size,
                             output_layer_patch_indexed[name].patch.patch_combine,
+                            sweep_axis=output_layer_patch_indexed[name].patch.get_sweep_axis(),
                             placement=output_layer_patch_indexed[name].patch.placement,
                         )
 
@@ -1145,43 +1175,95 @@ class Network(ModuleArgsDict, ABC):
         criteria and patch, the output groups the measures address, and the channel trace the
         checkpoints are placed on."""
         self.init(autocast, state, group_dest)
+        self._group_dest = group_dest
         if state != State.PREDICTION:
-            # A graph with no optimizer or no loss would run every epoch without a step: name the key.
-            root = os.environ.get("KONFAI_ROOT", "Trainer")
-            networks = self.get_networks().values()
-            if all(network.optimizer is None for network in networks):
-                raise ConfigError(
-                    f"No optimizer resolved for '{self.get_name()}': nothing would train.",
-                    f"Give '{root}.Model.{self.get_name()}.optimizer' (for instance "
-                    "'optimizer: {name: AdamW}'), or remove the key to take the default.",
-                )
-            losses = [
-                network
-                for network in networks
-                if network.measure is not None
-                and any(
-                    attr.is_loss
-                    for targets in network.measure.outputs_criterions.values()
-                    for criteria in targets.values()
-                    for attr in criteria.values()
-                )
-            ]
-            if not losses:
-                raise ConfigError(
-                    f"'{self.get_name()}' attaches no training loss: no criterion has 'is_loss: true', "
-                    "so no weight would change.",
-                    f"Declare one under '{root}.Model.{self.get_name()}.outputs_criterions.<output>"
-                    ".targets_criterions.<target>.criterions_loader.<Criterion>' with 'is_loss: true'.",
-                )
-            # A network steps on its own losses with its own optimizer (_backward).
-            if all(network.optimizer is None for network in losses):
-                raise ConfigError(
-                    f"No network of '{self.get_name()}' holds both an optimizer and a training loss: nothing would"
-                    " train.",
-                    "Give the optimizer and the 'is_loss: true' criterion to the same network.",
-                )
+            self._refuse_idle({name: network.measure for name, network in self.get_networks().items()})
         self.init_outputs_group()
         self._compute_channels_trace(self, self.in_channels, gradient_checkpoints, gpu_checkpoints)
+
+    def _refuse_idle(self, measures: dict[str, Measure | None]) -> None:
+        """Refuse the ``measures`` of the networks under which no weight would change: a graph with no optimizer or no
+        loss would run every epoch without a step. The error names the key."""
+        block = f"{os.environ.get('KONFAI_ROOT', 'Trainer')}.Model.{self.config_block(self.get_name())}"
+        networks = self.get_networks()
+        if all(network.optimizer is None for network in networks.values()):
+            raise ConfigError(
+                f"No optimizer resolved for '{self.get_name()}': nothing would train.",
+                f"Give '{block}.optimizer' (for instance "
+                "'optimizer: {name: AdamW}'), or remove the key to take the default.",
+            )
+        losses = [
+            networks[name]
+            for name, measure in measures.items()
+            if measure is not None and any(attr.is_loss for _, attr in measure.criteria())
+        ]
+        if not losses:
+            raise ConfigError(
+                f"'{self.get_name()}' attaches no training loss: no criterion has 'is_loss: true', "
+                "so no weight would change.",
+                f"Declare one under '{block}.outputs_criterions.<output>"
+                ".targets_criterions.<target>.criterions_loader.<Criterion>' with 'is_loss: true'.",
+            )
+        for network in losses:
+            if next(network.graph_parameters(), None) is None:
+                raise ConfigError(
+                    f"'{network.get_name()}' has a training loss and no weight to train.",
+                    "Declare the criterion on the network it trains, naming the output by its path in the model.",
+                )
+        # A network steps on its own losses with its own optimizer (_backward).
+        if all(network.optimizer is None for network in losses):
+            raise ConfigError(
+                f"No network of '{self.get_name()}' holds both an optimizer and a training loss: nothing would train.",
+                "Give the optimizer and the 'is_loss: true' criterion to the same network.",
+            )
+
+    @_function_network
+    def _measure_of(self, config: dict, amended: dict, group_dest: list[str], key: str, root: "Network"):
+        """The measure the ``amended`` config, the one bound from, gives this network. A criterion whose own arguments
+        are those of ``config``, the one it was built from, is kept: a loss network is not loaded again for a weight."""
+        key = root.config_block(key)
+        current = [] if self.measure is None else list(self.measure.criteria())
+        kept = {
+            attr.key: criterion
+            for criterion, attr in current
+            if CriterionsAttr.own_arguments(value_at(config, attr.key))
+            == CriterionsAttr.own_arguments(value_at(amended, attr.key))
+        }
+        measure = None
+        # "None", as the binder writes it for a network without criteria
+        if isinstance(value_at(amended, f"{konfai_root()}.Model.{key}.outputs_criterions"), Mapping):
+            measure = Measure(key, outputs_criterions_of(key), kept)
+        before, after = (
+            {criterion for criterion, _ in held if getattr(criterion, "accepts_init", False)}
+            for held in (current, measure.criteria() if measure is not None else ())
+        )
+        for criterion in before ^ after:
+            raise ConfigError(
+                f"{type(criterion).__name__} adds a module to the network: a run keeps the one it started with."
+            )
+        if measure is not None:
+            measure.init(root, group_dest)
+        return measure
+
+    def measures_of(self, config: dict, amended: dict) -> dict[str, Measure | None]:
+        """The measure the ``amended`` config of a run gives each network, for :meth:`take_measures`. An amendment that
+        leaves nothing to train, or that no criterion can be built from, raises and changes no network."""
+        measures = cast(dict[str, Measure | None], self._measure_of(config, amended, self._group_dest))
+        self._refuse_idle(measures)
+        return measures
+
+    def take_measures(self, measures: dict[str, Measure | None]) -> None:
+        """Train on ``measures`` from now on, each continuing the history of the criteria it keeps. A plateau schedule
+        whose sum gains or loses one looks for its best again."""
+        for name, network in self.get_networks().items():
+            previous, network.measure = network.measure, measures[name]
+            if network.measure is not None:
+                network.measure.scaler = network.scaler
+                if previous is None or not network.measure.inherit(previous):
+                    for scheduler in network.schedulers:
+                        if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                            scheduler._reset()
+        self.init_outputs_group()
 
     def init_outputs_group(self):
         self.outputsGroup = []  # built afresh: a model kept across predictions is bound again
@@ -1276,66 +1358,52 @@ class Network(ModuleArgsDict, ABC):
                 results.append((name, layer))
         return results
 
-    @_function_network()
+    @_function_network
     def reset_loss(self):
         if self.measure:
             self.measure.reset_loss()
 
-    @_function_network()
+    @_function_network
     def release_targets(self):
         if self.measure:
             self.measure.release_targets()
 
-    def steps_this_batch(self) -> bool:
-        """Whether this network's optimizer steps on the batch about to be run, read before ``forward``
-        so the DDP synchronisation can be decided for the whole step."""
-        return (self._it + 1) % self.nb_batch_per_step == 0
-
-    def accumulation_sync(self, model: Any) -> AbstractContextManager[Any]:
-        """The DDP context the coming forward AND backward run under: ``no_sync`` when no network of the
-        graph steps on this batch, the ordinary reduction otherwise. DDP marks the gradients to reduce
-        during ``forward``, so the context must wrap the forward too. A graph whose networks step at
-        different cadences reduces whenever one of them does."""
-        trained = [network for network in self.get_networks().values() if network.optimizer is not None]
-        if not trained or any(network.steps_this_batch() for network in trained):
-            return nullcontext()
-        no_sync = getattr(model, "no_sync", None)
-        return no_sync() if callable(no_sync) else nullcontext()
-
     def backward(self, model: Any) -> dict[str, Any]:
-        """Backpropagate the graph, then step any optimizers waiting for DDP reductions. A DDP bucket can
-        span several nested networks, so stepping the first before the last one's backward completes uses
-        local gradients. Only distributed execution defers the steps."""
-        pending: list[Network] | None = [] if isinstance(model, torch.nn.parallel.DistributedDataParallel) else None
+        """Backpropagate the graph, then step its optimizers. None steps before the last backward: a GAN's
+        generator goes back through the weights its discriminator would have moved, which a fused step hides
+        from torch's own check."""
+        pending: list[Network] = []
         result = self._backward(pending)
-        if pending is not None:
-            for network in pending:
-                network._optimizer_step()
+        for network in pending:
+            network._optimizer_step()
         return result
 
     def _optimizer_step(self) -> None:
         assert self.scaler is not None and self.optimizer is not None  # nosec B101 - checked by _backward
+        # Once each: a module routed under two names lists its weights twice.
+        parameters = list(dict.fromkeys(p for group in self.optimizer.param_groups for p in group["params"]))
+        if dist.is_initialized():
+            _average_gradients(parameters)
+        if all(parameter.grad is None for parameter in parameters):
+            return  # no criterion of this network has started: the scaler refuses a step without a gradient
         self.scaler.step(self.optimizer)
         self.scaler.update()
         self.optimizer.zero_grad(set_to_none=True)
 
-    @_function_network()
-    def _backward(self, pending: list["Network"] | None):
+    @_function_network
+    def _backward(self, pending: list["Network"], root: "Network"):
         if self.measure:
             if self.scaler and self.optimizer:
-                self._requires_grad(list(self.measure.outputs_criterions.keys()))
-                should_step = self.steps_this_batch()
+                # The flags of a GAN's shared discriminator are the root's, where the criteria name their outputs.
+                root._requires_grad(self.measure.outputs_criterions)
                 for loss in self.measure.get_loss():
                     self.scaler.scale(loss / self.nb_batch_per_step).backward()
 
-                if should_step:
-                    if pending is None:
-                        self._optimizer_step()
-                    else:
-                        pending.append(self)
                 self._it += 1
+                if self._it % self.nb_batch_per_step == 0:
+                    pending.append(self)
 
-    @_function_network()
+    @_function_network
     def update_lr(self):
         self._nb_lr_update += 1
         step = 0
@@ -1346,16 +1414,29 @@ class Network(ModuleArgsDict, ABC):
             step += value
         if _scheduler:
             if _scheduler.__class__.__name__ == "ReduceLROnPlateau":
-                if self.measure:
-                    plateau = cast(torch.optim.lr_scheduler.ReduceLROnPlateau, _scheduler)
-                    # The minimized values, not the reported ones: a Dice loss reports the coefficient.
-                    plateau.step(sum(self.measure.get_last_losses(0).values()))
+                # The minimized values, not the reported ones: a Dice loss reports the coefficient. Of the criteria the
+                # last step computed: none while one just added has no value yet.
+                last = self._it - 1
+                ready = self.measure if self.measure and not self.measure.filling(1, last) else None
+                summed = sorted(attr.name for _, attr in ready.criteria() if attr.runs(last)) if ready else []
+                if ready and summed:
+                    plateau = cast(Any, _scheduler)
+                    if getattr(plateau, "summed", summed) != summed:  # in the state a checkpoint keeps of it
+                        plateau._reset()
+                    plateau.summed = summed
+                    losses = ready.get_last_losses(0)
+                    loss = torch.tensor(sum(losses[name] for name in summed), dtype=torch.float64)
+                    if dist.is_initialized():
+                        # The mean of the ranks': on losses of their own, their rates part, then their weights.
+                        loss = loss.to(next(self.parameters()).device) / dist.get_world_size()
+                        dist.all_reduce(loss)
+                    plateau.step(loss.item())
             else:
                 _scheduler.step()
 
-    def _rebase_lr_local(self, new_lr: float) -> None:
+    def rebase_lr(self, new_lr: float) -> None:
         """Set this one network's optimizer LR to ``new_lr`` and rebase its schedulers onto it (base_lrs /
-        initial_lr / _last_lr) with last_epoch reset. Plain (no fan-out): the callers own the recursion."""
+        initial_lr / _last_lr) with last_epoch reset: what a live change and a RESUME with ``--lr`` do."""
         if self.optimizer is not None:
             for param_group in self.optimizer.param_groups:
                 param_group["lr"] = new_lr
@@ -1370,13 +1451,7 @@ class Network(ModuleArgsDict, ABC):
             if hasattr(sched, "_last_lr"):
                 sched._last_lr = [new_lr for _ in sched._last_lr]
 
-    @_function_network()
-    def rebase_lr(self, new_lr: float) -> None:
-        """Rebase the learning rate of this network and every nested one onto ``new_lr``, the same restart
-        a RESUME with ``--lr`` applies."""
-        self._rebase_lr_local(new_lr)
-
-    @_function_network()
+    @_function_network
     def get_networks(self) -> Self:
         return self
 
@@ -1404,6 +1479,25 @@ class Network(ModuleArgsDict, ABC):
                 module._training = state
 
 
+def _average_gradients(parameters: list[torch.nn.Parameter]) -> None:
+    """Average the gradients of a step over the ranks. DDP's reducer does not fit the graph: it starts from the tensors
+    ``forward`` returns, and a training graph returns none, or wants every weight in every loss, where a head may have
+    no criterion and a criterion may start later."""
+    holding = torch.tensor([parameter.grad is not None for parameter in parameters], device=parameters[0].device).int()
+    dist.all_reduce(holding)
+    alike: dict[tuple[torch.device, torch.dtype], list[torch.Tensor]] = {}
+    for parameter, ranks in zip(parameters, holding.tolist(), strict=True):
+        if ranks:
+            if parameter.grad is None:  # this rank's batch gave the weight no gradient, another's did
+                parameter.grad = torch.zeros_like(parameter)
+            alike.setdefault((parameter.device, parameter.dtype), []).append(parameter.grad)
+    for gradients in alike.values():  # in one exchange: one per weight takes 1.2 to 1.3 times as long on two cards
+        flat = torch.cat([gradient.flatten() for gradient in gradients]).div_(dist.get_world_size())
+        dist.all_reduce(flat)
+        for gradient, mean in zip(gradients, flat.split([gradient.numel() for gradient in gradients]), strict=True):
+            gradient.copy_(mean.view_as(gradient))
+
+
 def place_graph(module: ModuleArgsDict, device: int, _counter: list[int] | None = None):
     """Place each module of the routed graph on its GPU, starting at ``device``: a model-parallel
     ``gpu_checkpoints`` split moves the rest of the graph to the next index. A function, not a ``Network``
@@ -1421,32 +1515,53 @@ def place_graph(module: ModuleArgsDict, device: int, _counter: list[int] | None 
                 place_graph(v, _counter[0], _counter)
             elif v is not None:
                 v.to(get_device(_counter[0]))
-    if isinstance(module, Network):
-        if module.optimizer is not None:
-            for state in module.optimizer.state.values():
-                for k, v in state.items():
-                    if isinstance(v, torch.Tensor):
-                        state[k] = v.to(get_device(_counter[0]))
+    if isinstance(module, Network) and module.optimizer is not None:
+        # A parameter's optimizer state goes where the parameter went: a gpu_checkpoints split spreads them.
+        for parameter, state in module.optimizer.state.items():
+            for k, v in state.items():
+                if isinstance(v, torch.Tensor):
+                    state[k] = v.to(parameter.device)
     return module
+
+
+def stock_loader(model: Network) -> bool:
+    """Whether ``model`` loads through ``Network.load``: a class that overrides ``load`` owns its format."""
+    return getattr(type(model), "load", None) in (Network.load, MinimalModel.load)
+
+
+def load_checkpoint(
+    model: Network, state: dict[str, Any], source: Any, refusal: type[NamedKonfAIError], **options: Any
+) -> None:
+    """``model.load(state, **options)``, which is silent on a state without weights and bare on one of another
+    architecture: both are refused by their ``source``. A model without a parameter loads nothing."""
+    named = "The in-memory checkpoint" if isinstance(source, dict) else f"Checkpoint '{source}'"
+    if "Model" not in state and stock_loader(model) and any(True for _ in model.parameters()):
+        raise refusal(
+            f"{named} holds no 'Model' entry (top-level keys: {sorted(map(str, state))[:12]}): not a KonfAI checkpoint,"
+            f" so '{model.get_name()}' would keep its constructor weights.",
+            "Give a checkpoint a KonfAI TRAIN wrote, or a model class whose 'load' reads this format. "
+            "To load EMA weights alone, export their network entries under 'Model'.",
+        )
+    try:
+        model.load(state, **options)
+    except StateMismatchError as error:
+        raise refusal(
+            f"{named} does not fit the model this configuration builds.",
+            str(error),
+            f"{refusal.TYPE}.Model.{model.config_block(model.get_name())} must declare the architecture the checkpoint"
+            " was trained with: the same parameters as in the training Config.yml.",
+        ) from error
 
 
 class MinimalModel(Network):
     """Small wrapper exposing a single network as a full KonfAI model graph.
 
     The wrapped model arrives fully constructed, possibly carrying pretrained weights, so ``load`` never
-    re-initialises: ``init_func`` over every descendant would destroy them. Checkpoint loading is
+    re-initializes: ``init_func`` over every descendant would destroy them. Checkpoint loading is
     unaffected.
     """
 
-    def load(
-        self,
-        state_dict: dict[str, Any],
-        init: bool = True,
-        ema: bool = False,
-        override_lr: float | None = None,
-    ):
-        del init  # the wrapped model owns its initialisation (possibly pretrained)
-        super().load(state_dict, init=False, ema=ema, override_lr=override_lr)
+    owns_initialisation = True  # the wrapped model arrives constructed, possibly pretrained
 
     def __init__(
         self,

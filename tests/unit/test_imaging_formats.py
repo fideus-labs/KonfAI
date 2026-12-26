@@ -511,6 +511,18 @@ class TestDatasetImagingBackends:
         np.testing.assert_allclose(attributes.get_np_array("Spacing"), [0.5, 1.5, 2.0])
         np.testing.assert_allclose(patch_attributes.get_np_array("Origin"), [11.0, 21.5, 32.0])
 
+    def test_a_series_without_pydicom_is_not_said_to_be_missing(self, tmp_path: Path, monkeypatch) -> None:
+        pytest.importorskip("pydicom")
+        volume = np.zeros((1, 3, 4, 5), dtype=np.int16)
+        Dataset(tmp_path / "DICOM", "dicom").write("CT", "CASE_001", volume, _image_attributes())
+        monkeypatch.setattr("konfai.utils.dicom._PYDICOM_AVAILABLE", False)
+
+        dataset = Dataset(tmp_path / "DICOM", "mha")  # what a folder holds is seen on disk
+        with pytest.raises(DatasetManagerError, match="pydicom is required"):
+            dataset.is_dataset_exist("CT", "CASE_001")
+        with pytest.raises(DatasetManagerError, match="pydicom is required"):
+            dataset.get_group()
+
     def test_ome_zarr_2d_dataset_round_trip(self, tmp_path: Path) -> None:
         pytest.importorskip("zarr")
         volume = np.arange(2 * 4 * 5, dtype=np.uint8).reshape(2, 4, 5)
@@ -602,6 +614,60 @@ class TestDatasetImagingBackends:
         # The series was written, but the unrelated DICOM file was not deleted.
         assert unrelated.exists()
         assert sorted(p.name for p in root.glob("[0-9]*.dcm")) == ["000001.dcm", "000002.dcm", "000003.dcm"]
+
+    def test_a_dicom_write_leaves_the_content_of_a_file_linked_under_a_slice_name(self, tmp_path: Path) -> None:
+        pytest.importorskip("pydicom")
+        from konfai.utils import dicom
+
+        root, original = tmp_path / "DICOM", tmp_path / "original.dcm"
+        root.mkdir()
+        original.write_bytes(b"not a konfai slice")
+        (root / "000001.dcm").hardlink_to(original)
+
+        dicom.write_dicom_series(root, np.zeros((1, 2, 4, 4), np.int16), origin=(0, 0, 0), spacing=(1, 1, 1))
+
+        assert original.read_bytes() == b"not a konfai slice"
+        assert dicom.read_dicom_series(root)[0].shape == (1, 2, 4, 4)
+
+    def test_a_dicom_write_replaces_every_instance_of_the_previous_series(self, tmp_path: Path) -> None:
+        """A series imported under other names, some in a sub-directory, is replaced whole: one series is read back."""
+        pytest.importorskip("pydicom")
+        from konfai.utils import dicom
+
+        root = tmp_path / "DICOM"
+        dicom.write_dicom_series(root, np.full((1, 3, 4, 4), 7, np.int16), origin=(0, 0, 0), spacing=(1, 1, 1))
+        (root / "sub").mkdir()
+        for index, path in enumerate(sorted(root.glob("*.dcm"))):
+            path.rename(root / "sub" / f"slice{index}" if index else root / "slice0.dcm")
+
+        new = np.full((1, 2, 4, 4), 3, np.int16)
+        dicom.write_dicom_series(root, new, origin=(0, 0, 0), spacing=(1, 1, 1))
+
+        np.testing.assert_array_equal(dicom.read_dicom_series(root)[0], new)
+
+    def test_a_dicom_write_refuses_a_folder_of_two_series_and_keeps_them(self, tmp_path: Path) -> None:
+        """A folder holding two acquisitions is no series to replace: nothing of it goes."""
+        pytest.importorskip("pydicom")
+        from konfai.utils import dicom
+
+        root, volume = tmp_path / "DICOM", np.full((1, 2, 4, 4), 7, np.int16)
+        for name in ("first", "second"):
+            dicom.write_dicom_series(root / name, volume, origin=(0, 0, 0), spacing=(1, 1, 1))
+        kept = sorted(root.rglob("*.dcm"))
+
+        with pytest.raises(DatasetManagerError, match="holds 2 DICOM series"):
+            dicom.write_dicom_series(root, volume, origin=(0, 0, 0), spacing=(1, 1, 1))
+
+        assert sorted(root.rglob("*.dcm")) == kept and [path.name for path in tmp_path.iterdir()] == ["DICOM"]
+
+    def test_a_dicom_write_refuses_a_slice_wider_than_its_header_holds(self, tmp_path: Path) -> None:
+        """Rows and Columns are 16-bit: a wider slice is refused before anything is staged."""
+        pytest.importorskip("pydicom")
+        from konfai.utils import dicom
+
+        with pytest.raises(DatasetManagerError, match="at most 65535"):
+            dicom.write_dicom_series(tmp_path / "DICOM", np.zeros((1, 1, 1, 70000), np.uint8))
+        assert list(tmp_path.iterdir()) == []
 
     def test_a_dicom_writer_killed_mid_series_leaves_the_previous_series_or_no_case(self, tmp_path: Path) -> None:
         """A writer killed at its third slice: a series it was replacing is still the previous one,

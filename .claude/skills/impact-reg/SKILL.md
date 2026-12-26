@@ -69,8 +69,8 @@ elastix samples its metric at random: a single `Elastix#rigid*` run can land far
   activations outweighed ConvexAdam's regularisation and folded 16 % of the voxels. They need the whole image around
   them: on native tiles ConvexAdam lost 0.065, which is why the presets built on them register a large pair on a
   coarse copy only. The segmentation head alone has a short capture range: a pair that starts far apart falls into the
-  wrong organ. `Elastix#impact_static` compares the last decoder layer (`0000001`) at its coarse levels and the head
-  (`00000001`) at its fine ones; the head at every level lost AbdomenMRCT case_0002 (Dice 0.28 against 0.65).
+  wrong organ. `Elastix#impact_static` reads the last decoder layer and the head at every level (`00000011`), weighing
+  the layer alone at its coarse levels and the head alone at its fine ones; the head at every level lost AbdomenMRCT case_0002 (Dice 0.28 against 0.65).
 - `TS/M730` serves both guidelines. The one measured exception: in FireANTs, CT/CBCT layer 2 of TotalSegmentator CT
   (`TS/M291`) beat `TS/M730` on head and neck (0.800 against 0.736) and matched it elsewhere, so `FireANTs#impact`
   keeps `TS/M291`.

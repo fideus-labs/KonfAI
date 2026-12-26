@@ -906,7 +906,7 @@ def test_per_patch_global_stat_is_allowed_when_training(monkeypatch: pytest.Monk
     """Per-patch statistics are a valid, deliberate training use: no forward inverse runs to break."""
     monkeypatch.setenv("KONFAI_ROOT", "Trainer")
     monkeypatch.setenv("KONFAI_STATE", str(state))
-    _check_patch_transform_invertible(Standardize(), [], "CT", "CT")
+    _check_patch_transform_invertible(Standardize(), "CT", "CT")
 
 
 @pytest.mark.parametrize("transform", [Standardize(), Normalize()])
@@ -916,7 +916,7 @@ def test_per_patch_global_stat_is_refused_at_prediction(monkeypatch: pytest.Monk
     monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
 
     with pytest.raises(ConfigError) as excinfo:
-        _check_patch_transform_invertible(transform, [], "CT", "CT")
+        _check_patch_transform_invertible(transform, "CT", "CT")
 
     message = str(excinfo.value)
     assert type(transform).__name__ in message
@@ -928,14 +928,16 @@ def test_case_level_lazy_capture_makes_the_patch_statistic_invertible(monkeypatc
     """Standardize(lazy=True) in transforms caches Mean/Std case-level, so the patch consumer inverts."""
     monkeypatch.setenv("KONFAI_ROOT", "Predictor")
     monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
-    _check_patch_transform_invertible(Standardize(), [Standardize(lazy=True)], "CT", "CT")
+    patch_stage = Standardize()
+    patch_stage.preceding = [Standardize(lazy=True)]
+    _check_patch_transform_invertible(patch_stage, "CT", "CT")
 
 
 def test_per_patch_global_stat_without_inverse_is_allowed_at_prediction(monkeypatch: pytest.MonkeyPatch) -> None:
     """inverse=False never pops the statistic, so there is nothing to reconstruct and nothing to refuse."""
     monkeypatch.setenv("KONFAI_ROOT", "Predictor")
     monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
-    _check_patch_transform_invertible(Standardize(inverse=False), [], "CT", "CT")
+    _check_patch_transform_invertible(Standardize(inverse=False), "CT", "CT")
 
 
 # --------------------------------------------------------------------------------------

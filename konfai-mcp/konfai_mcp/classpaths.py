@@ -39,8 +39,3 @@ def public_module(cls: type) -> str:
         if defined and all(name in exported for name in defined) and getattr(package, cls.__name__, None) is cls:
             return candidate
     return cls.__module__
-
-
-def public_classpath(cls: type) -> str:
-    """``<public module>:<qualified name>``."""
-    return f"{public_module(cls)}:{cls.__qualname__}"

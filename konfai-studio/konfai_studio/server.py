@@ -18,18 +18,21 @@ import os
 import re
 import shutil
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import psutil
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from konfai_mcp.metrics_service import metric_direction, metric_run_name, top_level_metrics
+from konfai_mcp.metrics_service import metric_direction, metric_files, metric_run_name, top_level_metrics
+from konfai_mcp.server_scout import read_report, report_dir, report_summary
+from konfai_mcp.workspace import WorkspaceLayout, run_config_path
 from pydantic import BaseModel
 
-from .agent import call_mcp_tool, suggest_title
+from .agent import VOLUME_EXTENSIONS, call_mcp_tool, suggest_title
 from .auth import _AuthGate
 from .auth import router as auth_router
 from .fidlab import router as fidlab_router
@@ -46,6 +49,7 @@ from .paths import (
     _session_dir,
     _session_path,
     _studio_session_dir,
+    _workspace_root,
 )
 from .registry import _Registry
 from .tensorboard import reap_tb_servers
@@ -126,6 +130,7 @@ class SetTunables(BaseModel):
     job: str | None = None  # the training the page showed when the request was made
     lr: float | None = None
     it_validation: int | None = None
+    set_parameters: dict[str, Any] = {}  # config path -> new value, null to remove the key
     stop_after_epoch: bool = False
 
 
@@ -623,22 +628,17 @@ async def set_device(req: DeviceChoice) -> dict[str, Any]:
     return {"device": _reg.device(name), "devices": _reg.devices()}
 
 
-def _cpu_percent() -> float | None:
+def _cpu_percent() -> float:
     """Host CPU load since the previous snapshot, averaged over all cores.
 
     Interval-free, so polling never blocks the thread: psutil reports the load since its own last call,
     which is exactly the gap between two snapshots. Primed at import below, so the first snapshot a
     browser asks for already measures against a real baseline instead of reading a flat 0%.
     """
-    try:
-        import psutil
-    except ImportError:
-        return None
     return round(psutil.cpu_percent(interval=None), 1)
 
 
-with suppress(ImportError):
-    __import__("psutil").cpu_percent(interval=None)  # start the counter; the first real poll measures from here
+psutil.cpu_percent(interval=None)  # start the counter; the first real poll measures from here
 
 
 def _gpu_utilisation() -> dict[int, int]:
@@ -704,7 +704,7 @@ async def system() -> dict[str, Any]:
     return await asyncio.to_thread(_system_snapshot)
 
 
-_STAT_KEYS = ("mean", "std", "min", "max", "median")
+_STAT_KEYS = ("mean", "std", "min", "max", "50pc")
 _EVAL_RUNS_SHOWN = 20
 
 
@@ -713,20 +713,18 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
 
     Mirrors konfai's evaluator JSON: ``{case, aggregates:{metric:{mean,std,…}}, directions}``. How a
     metric file is read is konfai-mcp's to define, so this borrows its rules rather than restating
-    them: a run's identity, which rows are whole metrics, and which way each one is better. The
-    leaderboard beside this table is that same service, and the two must name and rank a run alike.
+    them: which files are a session's, a run's identity, which rows are whole metrics, and which way
+    each one is better. The leaderboard beside this table is that same service, and the two must
+    name and rank a run alike.
 
     A direction belongs to the criterion, not to the run: it is resolved once per metric, from the
     newest run that declares it, so runs predating a criterion's ``maximize`` flag cannot have the
     same PSNR read "↓" on one card and "↑" on the next.
     """
-    root = _session_dir(session)
-    if not root.is_dir():
-        return []
+    layout = WorkspaceLayout(_workspace_root(), session)
     runs: list[dict[str, Any]] = []
     declared: dict[str, str] = {}
-    files = sorted(root.rglob("Metric_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in files[:_EVAL_RUNS_SHOWN]:
+    for path in metric_files(layout)[:_EVAL_RUNS_SHOWN]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -759,7 +757,7 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
         split = path.stem.split("_", 1)[1] if "_" in path.stem else path.stem
         runs.append(
             {
-                "run": metric_run_name(path, root),
+                "run": metric_run_name(path, layout.workspace_dir()),
                 "split": split,
                 "metrics": metrics,
                 "cases": len(case_rows),
@@ -788,56 +786,15 @@ async def leaderboard(session: str = Query("default"), split: str = Query("TRAIN
     return {"ok": True, **payload} if isinstance(payload, dict) else {"ok": True}
 
 
-#: Where a run directory sits, relative to the session root: at the root of an output bucket
-#: (``Statistics/<run>``, ``AppEvaluations/<run>``) or inside an isolated app subtree.
-_RUN_DIR_PATTERNS = ("{run}", "*/{run}", "*/*/{run}")
-
-
-def _run_config_snapshot(session: str, run: str) -> Path | None:
-    """The newest launch-time config snapshot for a run, wherever its kind writes one.
-
-    A run's config sits in the directory that bears its name: ``Statistics/<run>/Config_0.yml`` for a
-    training, ``AppEvaluations/<run>/<app>/Evaluation.yml`` for an app evaluation. Looking under
-    ``Statistics/`` alone answered "no config snapshot" for every run the leaderboard ranks, which is
-    exactly what it offers to compare. So: find the run's directory within three levels of the session
-    root, then take the newest config in it. Jailed: a run with a path separator is refused, and every
-    hit is re-checked against the root."""
-    # The name goes into a glob pattern, so wildcards are refused alongside separators: '*' would
-    # match every run in the session and diff whichever happened to be newest.
-    if not run or any(char in run for char in "/\\*?[]") or ".." in run:
-        return None
-    base = _session_dir(session).resolve()
-    if not base.is_dir():
-        return None
-    run_dirs = [d for pattern in _RUN_DIR_PATTERNS for d in base.glob(pattern.format(run=run)) if d.is_dir()]
-    snaps = [
-        config
-        for run_dir in run_dirs
-        for config in (*run_dir.glob("*.yml"), *run_dir.glob("*/*.yml"))
-        if config.is_file() and _jail(base, str(config.relative_to(base))) is not None
-    ]
-
-    def rank(config: Path) -> tuple[int, float]:
-        """The training's resolved config first, newest otherwise.
-
-        A finished run leaves one config per kind, and its evaluation config is always the newest: taken
-        on mtime alone, two runs were compared on their Evaluation.yml, which holds neither the model nor
-        the losses nor the optimizer, so the panel showed everything except what was changed."""
-        return (1 if config.relative_to(base).parts[0] == "Statistics" else 0, config.stat().st_mtime)
-
-    return max(snaps, key=rank) if snaps else None
-
-
 @app.get("/api/run/config_diff")
 async def run_config_diff(
     session: str = Query("default"), run_a: str = Query(...), run_b: str = Query(...)
 ) -> dict[str, Any]:
-    """A unified diff of two runs' launch-time config snapshots (what actually differs between them: model,
-    losses, optimizer, augmentations, and any live interventions). Reads the on-disk snapshots directly, so it
-    works for every run in the leaderboard, not only ones with a live job record."""
-    name = _sane_session(session)
-    snap_a = _run_config_snapshot(name, run_a)
-    snap_b = _run_config_snapshot(name, run_b)
+    """A unified diff of the configs two runs left in their directories (model, losses, optimizer, augmentations,
+    live interventions), found as konfai-mcp's ``diff_run_configs`` finds them: every run the leaderboard ranks
+    has one, a job record or not."""
+    base = _session_dir(session)
+    snap_a, snap_b = run_config_path(base, run_a), run_config_path(base, run_b)
     if snap_a is None or snap_b is None:
         missing = run_a if snap_a is None else run_b
         return {"ok": False, "detail": f"no config snapshot found for '{missing}'"}
@@ -1086,73 +1043,6 @@ async def app_picture(ref: str = Query(...), name: str = Query("preview")) -> Fi
     return FileResponse(picture)
 
 
-#: The in-browser build of an app: the ``web/`` folder beside the apps of its repository, whose ``catalog.json``
-#: names, per app, its configs, its KonfAI Edge programs, their ``.bpk`` weights and the engine that runs them.
-_NO_WEB = "This app has no in-browser build yet: its repository has no web/ folder (they will be published later)."
-
-
-def _app_web_file(ref: str, path: str) -> Path:
-    """The file ``web/<path>`` of the repository holding app ``ref``, without importing the app's ``.py``.
-
-    ``path`` must stay inside ``web/``: no absolute path, backslash, empty, ``.`` or ``..`` part. 404 when the
-    repository has no such file, which for ``catalog.json`` means it has no in-browser build.
-    """
-    if "\\" in path or any(part in ("", ".", "..") for part in path.split("/")):
-        raise HTTPException(400, f"'{path}' is not a path inside the app's web/ folder")
-    try:
-        from huggingface_hub import hf_hub_download
-        from huggingface_hub.errors import HfHubHTTPError
-        from konfai_apps.app_repository import (
-            AppRepositoryError,
-            LocalAppRepositoryFromDirectory,
-            LocalAppRepositoryFromHF,
-            get_app_repository_info,
-            split_repo_reference,
-        )
-    except ImportError as exc:  # pragma: no cover - konfai-apps not installed
-        raise HTTPException(503, "konfai-apps is not installed") from exc
-    missing = _NO_WEB if path == "catalog.json" else f"the app's web/ folder has no '{path}'"
-    try:
-        repo = get_app_repository_info(ref, force_update=False)
-        if isinstance(repo, LocalAppRepositoryFromDirectory):
-            root = (repo._app_directory / "web").resolve()
-            target = (root / path).resolve()
-            if not target.is_relative_to(root):
-                raise HTTPException(400, f"'{path}' is not a path inside the app's web/ folder")
-        elif isinstance(repo, LocalAppRepositoryFromHF):
-            repo_id, revision = split_repo_reference(repo._repo_id)
-            target = Path(hf_hub_download(repo_id=repo_id, filename=f"web/{path}", revision=revision))  # nosec B615
-        else:  # a remote server's app holds no files to hand over
-            raise HTTPException(404, _NO_WEB)
-    except (AppRepositoryError, HfHubHTTPError, OSError, KeyError, ValueError) as exc:
-        raise HTTPException(404, missing) from exc
-    if not target.is_file():
-        raise HTTPException(404, missing)
-    return target
-
-
-@app.get("/api/apps/web")
-def app_web(ref: str = Query(...)) -> dict[str, Any]:
-    """The entry of app ``ref`` in its repository's ``web/catalog.json``: what the in-tab deployment loads.
-
-    Plain ``def``: a Hub download runs in the threadpool, not on the event loop.
-    """
-    catalog = json.loads(_app_web_file(ref, "catalog.json").read_text(encoding="utf-8"))
-    name = Path(ref).name if Path(ref).expanduser().exists() else ref.rpartition(":")[2]
-    if catalog.get("format") != 1:
-        raise HTTPException(404, f"web/catalog.json is format {catalog.get('format')!r}; Studio reads format 1")
-    for entry in catalog.get("apps") or []:
-        if entry.get("name") == name:
-            return entry
-    raise HTTPException(404, f"web/catalog.json lists no app '{name}'")
-
-
-@app.get("/api/apps/web/file")
-def app_web_file(ref: str = Query(...), path: str = Query(...)) -> FileResponse:
-    """A file of app ``ref``'s ``web/`` folder (engine, program, weights), served to run it in the tab."""
-    return FileResponse(_app_web_file(ref, path))
-
-
 async def _apps_after(session: str, action: str, ref: str) -> dict[str, Any]:
     """Add or remove an app source (konfai-mcp's ``app_sources``), then return that outcome with the refreshed catalogue.
 
@@ -1212,11 +1102,27 @@ async def request_validation(req: CancelJob) -> dict[str, Any]:
     return await _mcp_detail(name, "control_training", {"job_id": job_id, "validate_now": True})
 
 
+@app.get("/api/job/settings")
+async def job_settings(session: str = Query("default"), job: str | None = Query(None)) -> dict[str, Any]:
+    """What a live request may set in the training under way, by config path, and the criteria it may add."""
+    name = _sane_session(session)
+    job_id, error = _require_train_job(name, job)
+    if error is not None:
+        return error
+    ok, _, state = await _mcp_json(name, "control_training", {"job_id": job_id})
+    _, _, known = await _mcp_json(name, "list_components", {"kind": "criterion"})
+    return {
+        "ok": ok,
+        "settings": state.get("settings", {}),
+        "criteria": [component["name"] for component in known.get("components", [])],
+    }
+
+
 @app.post("/api/job/tunables")
 async def set_tunables(req: SetTunables) -> dict[str, Any]:
-    """Change a running training's lr / it_validation mid-run, or end it after the epoch under way: proxies
-    konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request at its
-    next poll boundary with a line of its log, which the live feed carries as a ``control`` event."""
+    """Change a running training's lr, it_validation or losses mid-run, or end it after the epoch under way: proxies
+    konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request with a
+    line of its log, which the live feed carries as a ``control`` event."""
     name = _sane_session(req.session)
     job_id, error = _require_train_job(name, req.job)
     if error is not None:
@@ -1265,10 +1171,6 @@ async def logo() -> FileResponse:
     return FileResponse(WEB_DIR / "konfai-logo.png")
 
 
-# Volume image formats NiiVue reads client-side (NIfTI / MHA and their compressed forms).
-_VOLUME_SUFFIXES = {".nii", ".nii.gz", ".mha", ".mhd", ".nrrd", ".gz"}
-
-
 def _volume_path(path: str) -> Path:
     """A readable volume at ``path``, or the refusal saying why not.
 
@@ -1277,7 +1179,7 @@ def _volume_path(path: str) -> Path:
     volume = Path(path).expanduser()
     if not volume.is_file():
         raise HTTPException(404, f"volume not found: {path}")
-    if volume.suffix.lower() not in _VOLUME_SUFFIXES:
+    if not volume.name.lower().endswith(VOLUME_EXTENSIONS):
         raise HTTPException(415, f"unsupported volume type: {volume.suffix}")
     return volume
 
@@ -1305,40 +1207,18 @@ def _scout_root(session: str) -> Path:
 
 
 def _scout_report_dir(session: str, name: str) -> Path:
-    """A report of the session, by name, inside ``Scout/``: nothing outside it is reachable."""
-    root = _scout_root(session)
-    folder = _jail(root, name) if name else None
-    if folder is None or folder == root.resolve() or not (folder / "report.json").is_file():
-        raise HTTPException(404, f"no Scout report named {name!r} in this session")
-    return folder
-
-
-def _scout_summary(path: Path) -> dict[str, Any] | None:
+    """A report of the session, by name: one konfai-mcp does not find there is a 404."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    conclusion = data.get("conclusion") or {}
-    case = data.get("case") or {}
-    return {
-        "name": path.parent.name,
-        "task": case.get("task"),
-        "case": case.get("name"),
-        "verdict": conclusion.get("verdict"),
-        "confidence": conclusion.get("confidence"),
-        "observations": len(data.get("observations") or []),
-        "created_at": data.get("created_at"),
-        "mode": (data.get("config") or {}).get("mode"),
-        "model": (data.get("provider") or {}).get("model"),
-        "error": data.get("error"),
-    }
+        return report_dir(_scout_root(session), name)
+    except ValueError:
+        raise HTTPException(404, f"no Scout report named {name!r} in this session") from None
 
 
 @app.get("/api/scout/reports")
 async def scout_reports(session: str = Query("default")) -> dict[str, Any]:
     """The session's Scout inspections, newest first."""
     root = _scout_root(_sane_session(session))
-    found = [_scout_summary(path) for path in root.glob("*/report.json")] if root.is_dir() else []
+    found = [report_summary(path) for path in root.glob("*/report.json")] if root.is_dir() else []
     reports = sorted((r for r in found if r), key=lambda r: str(r.get("created_at") or ""), reverse=True)
     return {"reports": reports}
 
@@ -1347,36 +1227,18 @@ async def scout_reports(session: str = Query("default")) -> dict[str, Any]:
 async def scout_report(session: str = Query("default"), name: str = Query(...)) -> dict[str, Any]:
     """One report, without its images: the observations carry their boxes in mm, the case its image path so the
     viewer can open it and go to an observation."""
-    folder = _scout_report_dir(_sane_session(session), name)
-    data = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-    case = data.get("case") or {}
-    inputs = case.get("inputs") or {}
-    image = (inputs.get(_SCOUT_IMAGE_ROLE.get(str(case.get("task")), "")) or {}).get("path")
+    report = read_report(_scout_report_dir(_sane_session(session), name))
+    case = report.pop("case")
     return {
-        "name": name,
+        **report,
         "task": case.get("task"),
         "case": case.get("name"),
-        "image": image,
+        "image": case["inputs"].get(_SCOUT_IMAGE_ROLE.get(str(case.get("task")), "")),
         "truth_available": case.get("truth_available"),
-        "conclusion": data.get("conclusion"),
-        "observations": data.get("observations") or [],
-        "measurements": data.get("measurements") or [],
-        "views": len(data.get("views") or []),
         # what each evidence image shows, so a caption can say it without the image: the picture itself is
         # /api/scout/evidence
-        "views_meta": [
-            {key: view.get(key) for key in ("id", "kind", "plane", "index", "position_mm", "mode", "sent", "size_px")}
-            for view in data.get("views") or []
-        ],
-        "usage": data.get("usage"),
-        "budget": data.get("budget"),
-        "error": data.get("error"),
-        "provider": data.get("provider"),
-        "mode": (data.get("config") or {}).get("mode"),
-        "created_at": data.get("created_at"),
-        "duration_s": data.get("duration_s"),
-        "second_reading": data.get("second_reading"),
-        "report_md": str(folder / "report.md"),
+        "views": len(report["views"]),
+        "views_meta": report["views"],
     }
 
 

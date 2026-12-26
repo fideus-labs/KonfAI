@@ -20,6 +20,7 @@ only when they signalled intent (a tuned run, a scored run, or a fine-tune)."""
 from pathlib import Path
 
 from konfai_mcp.server_jobs import Job, JobRegistry
+from konfai_mcp.workspace import WorkspaceLayout
 
 
 def _done_job(tmp_path: Path, kind: str, set_parameters: list[str] | None = None) -> Job:
@@ -37,7 +38,7 @@ def _done_job(tmp_path: Path, kind: str, set_parameters: list[str] | None = None
 
 
 def _next_actions(job: Job) -> list[str]:
-    return JobRegistry({"queued", "running"}).payload(job, lambda value: None)["next_actions"]
+    return JobRegistry(workspace_layout=WorkspaceLayout(job.cwd)).payload(job)["next_actions"]
 
 
 def test_plain_infer_is_not_dragged_into_refine(tmp_path: Path) -> None:
@@ -50,7 +51,7 @@ def test_plain_infer_is_not_dragged_into_refine(tmp_path: Path) -> None:
 
 def test_tuned_infer_incites_scoring_the_trial(tmp_path: Path) -> None:
     job = _done_job(tmp_path, "infer", set_parameters=["iterations=300"])
-    payload = JobRegistry({"queued", "running"}).payload(job, lambda value: None)
+    payload = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path)).payload(job)
     # The tuned trial's parameters ride along so the agent joins them to the score without a manifest read.
     assert payload["set_parameters"] == ["iterations=300"]
     assert "run_app" in payload["next_actions"]

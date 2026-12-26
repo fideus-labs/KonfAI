@@ -14,32 +14,15 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""Smoke tests: the package imports, the CLI is wired, the BFF answers, and it serves the built front."""
+"""Smoke tests: the CLI is wired and the BFF serves the built front."""
 
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("fastapi")
-import konfai_studio
 from konfai_studio.server import WEB_DIR, app
 from starlette.testclient import TestClient
-
-
-def test_package_imports() -> None:
-    assert konfai_studio.__file__
-
-
-def test_cli_entrypoint_is_callable() -> None:
-    from konfai_studio.cli import main
-
-    assert callable(main)
-
-
-def test_health_endpoint() -> None:
-    with TestClient(app) as client:
-        response = client.get("/api/health")
-    assert response.status_code == 200
 
 
 def test_serves_the_built_frontend() -> None:
@@ -66,12 +49,11 @@ def test_an_unbuilt_front_names_the_build_command(tmp_path: Path, monkeypatch: p
     assert "npm --prefix konfai-studio/frontend run build" in response.json()["detail"]
 
 
-def test_a_workspace_created_outside_studio_joins_the_rail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_workspace_created_outside_studio_joins_the_rail(tmp_path: Path) -> None:
     """konfai-mcp creates workspaces from the command line too. Adopted only at startup, one appeared
     nowhere in a running Studio, and no amount of clicking would reveal it."""
     from konfai_studio.registry import _Registry
 
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
     registry = _Registry()
     registry.load()
     assert registry.names() == []
@@ -79,6 +61,41 @@ def test_a_workspace_created_outside_studio_joins_the_rail(tmp_path: Path, monke
     (tmp_path / "sessions" / "made-elsewhere").mkdir(parents=True)
 
     assert registry.names() == ["made-elsewhere"]
+
+
+def test_a_restart_restores_each_experiment() -> None:
+    from konfai_studio.registry import _Registry
+
+    before = _Registry()
+    before.register("older")
+    before.register("newer")
+    before.set_title("newer", "Lungs")
+    before.set_dataset("newer", "/data/lungs")
+    before.set_device("newer", "0,1")
+    before._set_sdk_id("newer", "conversation-7")
+    before.set_model("some-model")
+
+    after = _Registry()
+    after.load()
+
+    assert after.names() == ["newer", "older"]
+    assert (after.title("newer"), after.dataset("newer"), after.device("newer")) == ("Lungs", "/data/lungs", "0,1")
+    assert after._sessions["newer"].sdk_id == "conversation-7"
+    assert not after.is_untitled("newer") and after.is_untitled("older")
+    assert after.model() == "some-model"
+
+
+def test_a_sessions_file_of_an_earlier_version_is_refused_by_name() -> None:
+    from konfai_studio.paths import _sessions_file
+    from konfai_studio.registry import _Registry
+
+    earlier = _sessions_file()
+    earlier.parent.mkdir(parents=True)
+    earlier.write_text('{"order": ["exp"], "titles": {"exp": "Lungs"}, "named": ["exp"]}', encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="delete it or move it away") as refused:
+        _Registry().load()
+    assert str(earlier) in str(refused.value)
 
 
 def test_a_certfile_without_its_key_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -166,27 +183,3 @@ def test_an_hf_app_picture_comes_from_what_the_catalogue_downloaded(
     assert (response.status_code, response.content) == (200, b"webp")
     assert outside.status_code == 404  # the pictures of the contract, not the files of the app
     assert "hf_hub_download" not in calls and "snapshot_download" not in calls
-
-
-def test_the_deploy_pane_reads_an_apps_web_folder_and_nothing_outside_it(tmp_path: Path) -> None:
-    import json
-
-    pytest.importorskip("konfai_apps")
-    manifest = {"display_name": "CT", "description": "CT", "short_description": "CT", "tta": 0, "mc_dropout": 0}
-    (tmp_path / "CT").mkdir()
-    (tmp_path / "CT" / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
-    ref = str(tmp_path / "CT")
-    with TestClient(app) as client:
-        refused = client.get("/api/apps/web", params={"ref": ref})
-        assert refused.status_code == 404 and "no in-browser build" in refused.json()["detail"]
-
-        entry = {"name": "CT", "engine": "konfai-edge", "runtime": "CT/engine", "variants": [{"weights": "CT"}]}
-        (tmp_path / "web" / "CT").mkdir(parents=True)
-        (tmp_path / "web" / "catalog.json").write_text(json.dumps({"format": 1, "apps": [entry]}), encoding="utf-8")
-        (tmp_path / "web" / "CT" / "prediction.json").write_text("{}", encoding="utf-8")
-        assert client.get("/api/apps/web", params={"ref": ref}).json() == entry
-        served = client.get("/api/apps/web/file", params={"ref": ref, "path": "CT/prediction.json"})
-        assert (served.status_code, served.text) == (200, "{}")
-        assert client.get("/api/apps/web/file", params={"ref": ref, "path": "CT/model_0.bpk"}).status_code == 404
-        for outside in ("../CT/app.json", "/etc/passwd", "CT//prediction.json", "CT\\prediction.json"):
-            assert client.get("/api/apps/web/file", params={"ref": ref, "path": outside}).status_code == 400

@@ -18,31 +18,23 @@
 
 :func:`assemble_bundle` writes the bundle folder (``app.json`` + configs + checkpoints +
 optional ``Model.py`` / ``requirements.txt``) and validates the metadata. With ``--onnx``,
-:func:`export_portable_into_bundle` also emits the portable runtime's artifacts: ``model.onnx`` +
-``manifest.json`` for one checkpoint, one ``.onnx`` per checkpoint + ``program.json`` otherwise.
+:func:`export_graph_into_bundle` also exports the model's graph: ``model.onnx`` + ``manifest.json``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
 import subprocess  # nosec B404
 import sys
 import tempfile
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
+from contextlib import suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from konfai.portable import (
-    aux_mask_groups,
-    compile_output,
-    config_environment,
-    declared_defaults,
-    refuse_groups_named_as_buffers,
-    tta_passes,
-    warn_unportable_keys,
-)
 from konfai.utils.utils import owned_destination, published_checkpoint
 
 from .errors import AppMetadataError
@@ -300,6 +292,7 @@ def assemble_bundle(
         add(destination, planned)
     if extension is not None:
         add(Path(extension).name, extension)
+    given = dict(zip(checkpoint_names, checkpoints, strict=True))
     _check_file_layout(files)
     metadata["support_files"] = sorted(support)
     bundle = Path(out_dir) / name
@@ -318,28 +311,42 @@ def assemble_bundle(
                     f"{scratch} is left from an earlier update and cannot be removed ({error}).",
                     "Remove it, then package again.",
                 ) from error
+    try:
+        held = json.loads((bundle / "app.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        held = {}
     staging.mkdir(parents=True)
     try:
-        (staging / "app.json").write_text(json.dumps(metadata, indent=2))
         for destination, staged in files.items():
             if staged is not None:
                 target = staging / destination
                 target.parent.mkdir(parents=True, exist_ok=True)
-                if destination in checkpoint_names:
-                    _publish_weights(staged, target)
+                if destination in given:  # by the name it was given, which the Hugging Face cache links to a blob
+                    _publish_weights(Path(given[destination]), target)
                 else:
                     shutil.copy(staged, target)
+        # The graphs an earlier export wrote stay KonfAI Edge's own while the bundle holds them, and leave it with the
+        # weights they were exported from, which they read in the checkpoint's file.
+        stated = set(metadata.pop("portable_assets", []))
+        graphs = exported_graphs(bundle)
+        written = {"manifest.json", *graphs} if graphs else set()
+        portable = written.union(held.get("portable_assets", []))
+        kept = {name for name in portable | stated if (bundle / name).is_file()} - files.keys()
+        kept.difference_update(held.get("support_files", []))
+        if graphs and not all(_same_weights(staging / name, bundle / name) for name in held.get("models", [])):
+            kept -= written
+        dropped = portable - kept
+        dropped.update(str(name) for key in ("models", "support_files") for name in held.get(key, []))
+        if portable := kept | (stated & files.keys()):
+            metadata["portable_assets"] = sorted(portable)
+        (staging / "app.json").write_text(json.dumps(metadata, indent=2))
         if finish is None:
-            _replace_bundle(staging, bundle, metadata["models"])
+            _replace_bundle(staging, bundle, dropped)
             return bundle
         # The update is finished on the bundle it makes, which then takes the bundle's place: the bundle as it was,
         # every file the export reads beside the staged ones, none of those the update drops.
         if bundle.exists():
-            try:
-                held = json.loads((bundle / "app.json").read_text(encoding="utf-8")).get("models", [])
-            except (OSError, ValueError):
-                held = []
-            linked = {Path(str(name)).as_posix() for name in held}
+            linked = {Path(str(name)).as_posix() for name in held.get("models", [])}
             shutil.copytree(
                 bundle, update, symlinks=True, copy_function=lambda src, dst: _carried(bundle, linked, src, dst)
             )
@@ -349,15 +356,17 @@ def assemble_bundle(
                 # What the link names, its folders read as the system reads them, its last part not followed: a chain
                 # of links into the bundle is kept a chain.
                 named = Path(_read_link(link))
-                held = bundle.absolute() / link.relative_to(update).parent
+                folder = bundle.absolute() / link.relative_to(update).parent
                 last = named.name not in ("", ".", "..")
-                target = Path(os.path.realpath(held / (named.parent if last else named))) / (named.name if last else "")
+                target = Path(os.path.realpath(folder / (named.parent if last else named))) / (
+                    named.name if last else ""
+                )
                 for spelled in {bundle.absolute(), bundle.resolve()}:
                     if target.is_relative_to(spelled):
                         link.unlink()
                         link.symlink_to(os.path.relpath(update / target.relative_to(spelled), link.parent))
                         break
-        _replace_bundle(staging, update, metadata["models"])
+        _replace_bundle(staging, update, dropped)
         finish(update)
         if bundle.exists():
             bundle.rename(previous)
@@ -392,54 +401,46 @@ def _import_path(entries: list[str], bundle: Path, update: Path) -> list[str]:
 
 
 def _exported(name: str) -> bool:
-    """Whether the portable export writes a file of ``name`` beside the configs: its manifest, its program, a graph;
-    in any case, a file system telling no case apart."""
-    return name.lower() in ("manifest.json", "program.json") or name.lower().endswith(".onnx")
+    """Whether the graph export writes a file of ``name`` beside the configs: its manifest or a graph; in any case, a
+    file system telling no case apart."""
+    return name.lower() == "manifest.json" or name.lower().endswith(".onnx")
 
 
 def _finish_update(spec: dict[str, Any]) -> None:
-    """The portable export and the extension's check of a bundle's update (:func:`run_bundle_cli`), run in an
+    """The graph export and the extension's check of a bundle's update (:func:`run_bundle_cli`), run in an
     interpreter of its own whose working folder is the update: the app's modules are the update's, none another
     process imported. Writes to ``spec["report"]`` the artifact exported, the classes checked (``None``: not checked,
     wasmtime missing) or the refusal."""
     from konfai.utils.errors import KonfAIError
 
-    from .extension import check_extension, classes_run
+    from .extension import check_extension
 
     update = Path.cwd()
     report: dict[str, Any] = {}
     try:
-        runs = None
         if spec["onnx"]:
-            artifact = export_portable_into_bundle(
+            artifact = export_graph_into_bundle(
                 update,
                 checkpoints=spec["checkpoints"],
                 patch_size=spec["patch_size"],
                 in_channels=spec["in_channels"],
                 output_module=spec["output_module"],
-                extension=spec["extension"] is not None,
+                data=spec["data"],
             )
             report["artifact"] = artifact.relative_to(update).as_posix()
-            if spec["extension"]:
-                # The classes the program runs by the extension: a class folded into a graph is no longer its.
-                # A program, or the manifest beside the one model it would run.
-                written = artifact if artifact.suffix == ".json" else update / "manifest.json"
-                runs = classes_run(json.loads(written.read_text()))
         if spec["extension"]:
             # Every config KonfAI Edge runs that the bundle holds once updated, passed or kept, runs with the
-            # extension: the compiled program's classes of the Prediction.yml, every class of the others. A config
-            # is told by its root: a Predictor's or an Evaluator's (Evaluation.yml, Uncertainty.yml) is run, a
-            # Trainer's (Config.yml) never, nor a file that reads as no YAML. The bytes checked are the ones the
-            # bundle takes.
-            compiled = [update / "Prediction.yml"] if runs is not None else []
-            others = [
+            # extension. A config is told by its root: a Predictor's or an Evaluator's (Evaluation.yml,
+            # Uncertainty.yml) is run, a Trainer's (Config.yml) never, nor a file that reads as no YAML. The bytes
+            # checked are the ones the bundle takes.
+            configs = [
                 config
                 for config in sorted([*update.glob("*.yml"), *update.glob("*.yaml")])
-                if config not in compiled and _run_by_konfai_edge(config)
+                if _run_by_konfai_edge(config)
             ]
             extension = update / spec["extension"]
             try:
-                report["checked"] = check_extension(extension, compiled, runs) + check_extension(extension, others)
+                report["checked"] = check_extension(extension, configs)
             except ModuleNotFoundError as error:
                 if error.name != "wasmtime":
                     raise
@@ -453,13 +454,14 @@ def _finish_update(spec: dict[str, Any]) -> None:
 
 def _run_by_konfai_edge(config: Path) -> bool:
     """Whether ``config`` is one KonfAI Edge runs: a file, a Predictor's or an Evaluator's, told by its root."""
-    import yaml
+    from konfai.utils.config import _load_tree
+    from konfai.utils.errors import ConfigError
 
     if not config.is_file():
         return False
     try:
-        loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, yaml.YAMLError):  # no text, or no YAML: nothing KonfAI Edge reads
+        loaded = _load_tree(config)
+    except (UnicodeDecodeError, ConfigError):  # no text, or no YAML: nothing KonfAI Edge reads
         return False
     return isinstance(loaded, dict) and ("Predictor" in loaded or "Evaluator" in loaded)
 
@@ -488,25 +490,31 @@ def _carried(bundle: Path, checkpoints: Collection[str], source: str, target: st
     shutil.copy2(source, target)
 
 
-def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
+def _same_weights(one: Path, other: Path) -> bool:
+    """Whether both checkpoints are there and hold the same weights at the same place, where a graph reads them: a
+    ``.safetensors`` lists its metadata in another order at each write, so its header is compared once read."""
+    if not (one.is_file() and other.is_file()) or one.stat().st_size != other.stat().st_size:
+        return False
+    with one.open("rb") as a, other.open("rb") as b:
+        if one.suffix == ".safetensors":
+            length = a.read(8)
+            size = int.from_bytes(length, "little")
+            if b.read(8) != length or json.loads(a.read(size)) != json.loads(b.read(size)):
+                return False
+        return hashlib.file_digest(a, "sha256").digest() == hashlib.file_digest(b, "sha256").digest()
+
+
+def _replace_bundle(staging: Path, bundle: Path, dropped: Collection[str]) -> None:
     """Move the staged export over ``bundle``: a fresh bundle is the staging directory renamed; an
-    existing one takes every staged file and loses the checkpoints its previous ``app.json``
-    declared that ``models`` no longer does."""
+    existing one takes every staged file and loses the ``dropped`` ones, what its previous ``app.json``
+    declared, that are not staged."""
     if not bundle.exists():
         staging.rename(bundle)
         return
-    previous: list[str] = []
-    try:
-        old_metadata = json.loads((bundle / "app.json").read_text(encoding="utf-8"))
-        previous = [str(m) for m in old_metadata.get("models", [])] + [
-            str(path) for path in old_metadata.get("support_files", [])
-        ]
-    except (OSError, ValueError):
-        pass
     staged_files = sorted(path for path in staging.rglob("*") if path.is_file())
     retained = {(bundle / path.relative_to(staging)).resolve() for path in staged_files}
     obsolete: dict[Path, Path] = {}  # by resolved path: two spellings of one file unlink once
-    for name in sorted(set(previous)):
+    for name in sorted(dropped):
         target = bundle / name
         if Path(name).is_absolute() or not target.resolve().is_relative_to(bundle.resolve()):
             raise AppMetadataError(
@@ -520,8 +528,8 @@ def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
     removable = set(obsolete)
     # A name telling apart from a kept one by case alone is one file on a file system telling no case apart, and the
     # kept one is the one konfai reads by its name on the others.
-    dropped = {target.relative_to(bundle).as_posix() for target in obsolete.values()}
-    kept = {name for path in bundle.rglob("*") if (name := path.relative_to(bundle).as_posix()) not in dropped}
+    gone = {target.relative_to(bundle).as_posix() for target in obsolete.values()}
+    kept = {name for path in bundle.rglob("*") if (name := path.relative_to(bundle).as_posix()) not in gone}
     folded = {name.lower(): name for name in kept}
     for staged in staged_files:
         brought = PurePosixPath(staged.relative_to(staging).as_posix())
@@ -555,72 +563,7 @@ def _replace_bundle(staging: Path, bundle: Path, models: list[str]) -> None:
     shutil.rmtree(staging)
 
 
-def export_nested_model(group_name: str, inference: dict[str, Any], out_dir: Path) -> dict[str, Any]:
-    """Resolve the app a ``KonfAIInference`` references (``repo_id:model_name``), export its single-model
-    onnx + manifest, copy the onnx into the main bundle as ``<group>.onnx``, and return ``{id, manifest,
-    checkpoint, defaults}`` for the program: the checkpoint as the app publishes it, ``<repo>@<commit>:<path>`` at the
-    commit it was read at, and the arguments ``KonfAIInference`` declares a default for. The nested model's own
-    transforms (resample / argmax / inverse) live in its manifest."""
-
-    from konfai_apps.app import KonfAIApp
-    from konfai_apps.transforms import KonfAIInference
-
-    # Its graph lands beside the configs as <group>.onnx: a group naming a path would land elsewhere.
-    if group_name in ("", ".", "..") or {Path(group_name).name, PureWindowsPath(group_name).name} != {group_name}:
-        raise AppMetadataError(f"nested model group '{group_name}' is no one name, which its graph is written under.")
-    # Several checkpoints would make the nested export emit `program.json` + per-fold onnx instead of the
-    # `model.onnx` + `manifest.json` this step copies, so refuse it here rather than fail on a missing file.
-    # KonfAIInference reads ["fold_0"] where the config names none: the same default, or the nested export
-    # would load no weights at all.
-    nested_checkpoints = list(inference.get("checkpoints_name") or ["fold_0"])
-    if len(nested_checkpoints) > 1:
-        raise AppMetadataError(
-            f"nested model '{group_name}' declares {len(nested_checkpoints)} checkpoints; the portable "
-            "runtime supports a single-checkpoint nested model (a mask/condition producer) only.",
-        )
-
-    repo_id, model_name = str(inference["repo_id"]), inference["model_name"]
-    repository = KonfAIApp(f"{repo_id}:{model_name}", False, False).app_repository
-    if (commit := repository.get_revision()) is None:
-        raise AppMetadataError(
-            f"nested model '{group_name}': {repository.get_name()} is read from no Hugging Face commit, which a"
-            " portable program names its weights at.",
-        )
-    # Every file the export reads is read at that commit, which a branch moving on the Hub meanwhile does not move:
-    # the weights exported are the ones the checkpoint names.
-    repository = KonfAIApp(f"{repo_id.partition('@')[0]}@{commit}:{model_name}", True, False).app_repository
-    with tempfile.TemporaryDirectory() as tmp:
-        # Materialise the bundle under its real filenames (the HF cache stores blobs under content hashes, but the
-        # config's bundle-relative classpaths need the real names), of its weights the one exported: another fold
-        # the Hub cannot serve does not stop it.
-        nested_dir = Path(tmp)
-        repository.export_app(nested_dir, checkpoints=[published_checkpoint(nested_checkpoints[0])])
-        weights = _bundle_checkpoint(nested_dir, published_checkpoint(nested_checkpoints[0]))
-        if weights.suffix != ".safetensors" or not weights.is_file():
-            raise AppMetadataError(
-                f"nested model '{group_name}': {repository.get_name()} publishes no '{weights.stem}.safetensors', the"
-                " weights a portable program reads.",
-            )
-        artifact = export_portable_into_bundle(nested_dir, checkpoints=[weights.name])
-        # Test-time copies or a mask of its own make the nested export a program, which this step cannot nest.
-        # The export's result says so: the app may publish a program.json of its own.
-        if artifact.name == "program.json":
-            raise AppMetadataError(
-                f"nested model '{group_name}' compiles to a program (test-time copies or a mask of its own); the"
-                " portable runtime nests one plain model."
-            )
-        shutil.copy(artifact, owned_destination(out_dir / f"{group_name}.onnx"))
-        manifest = json.loads((nested_dir / "manifest.json").read_text(encoding="utf-8"))
-    repo, _, folder = repository.get_name().rpartition(":")
-    return {
-        "id": group_name,
-        "manifest": manifest,
-        "checkpoint": f"{repo.partition('@')[0]}@{commit}:{folder}/{weights.name}",
-        "defaults": declared_defaults(KonfAIInference),
-    }
-
-
-def export_portable_into_bundle(
+def export_graph_into_bundle(
     bundle: str | Path,
     *,
     checkpoints: list[str] | None = None,
@@ -629,87 +572,183 @@ def export_portable_into_bundle(
     prediction_config: str = "Prediction.yml",
     output_module: str | None = None,
     root: str = "Predictor",
-    extension: bool = False,
+    data: str | Path | None = None,
 ) -> Path:
-    """Write the bundle's portable-runtime artifacts from its prediction config.
-
-    One checkpoint, no test-time copy and no mask -> ``model.onnx`` + ``manifest.json``. Otherwise one
-    ``<id>.onnx`` per checkpoint plus ``program.json``: the program :func:`konfai.portable.compile_output`
-    assembles, every checkpoint on every test-time pass, the nested models a ``Mask`` reads, folded by the
-    reduction the config declares. The patch geometry, transforms, blend, and reduction are all read from
-    the config: nothing is per-app. Reading a config mutates it, so the export reads a private copy of it.
-
-    ``extension``: the bundle carries the app's extension of KonfAI Edge, so the classes of the app's own compile
-    to the steps the extension runs. These artifacts name no extension: the program
-    :func:`konfai.portable.compile_prediction` writes does.
-    """
-    import yaml
+    """Export the model of the bundle's prediction config as ``model.onnx`` + ``manifest.json`` beside it
+    (:func:`konfai.export.export_prediction`), reading the weights of the first of ``checkpoints`` in its file (holding
+    the config's own for none): a checkpoint of the same shapes is the same graph, which KonfAI Edge loads its weights
+    into. A bundle with a ``Config.yml`` also gets the graphs KonfAI Edge trains the model from. A checkpoint of other
+    shapes (a model whose ``load`` builds a layer to the checkpoint's) is a graph of its own, ``model_<n>.onnx``, one
+    per architecture, which the manifest's ``members`` names by the checkpoint's file. A model
+    naming sub-networks (``Model.graphs``) is a graph per sub-network instead, which the manifest names, as its forward
+    calls them on the cases of the config's dataset, a relative one read from the folder ``data`` (the working one for
+    ``None``). Records the files under app.json's ``portable_assets``. Returns the graph's path, the manifest's for sub-networks."""
+    from konfai.export import export_prediction, staged_files
 
     bundle = Path(bundle)
     config_path = bundle / prediction_config
     if not config_path.exists():
         raise AppMetadataError(f"prediction config '{prediction_config}' not found in bundle {bundle}")
 
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    model_section = (config.get(root) or {}).get("Model") if isinstance(config, dict) else None
-    if not isinstance(model_section, dict) or "classpath" not in model_section:
-        raise AppMetadataError(f"could not read {root}.Model.classpath from {config_path}")
-    warn_unportable_keys(config, root)
-
-    # `None` stands for "the config's own checkpoint", so the export is uniform over both cases.
-    selected: list[str | None] = list(checkpoints) if checkpoints else [None]
-    ensemble = len(selected) > 1
-    with config_environment(config_path, root=root, state="PREDICTION"):
-        # A relative checkpoint is the bundle's own file; `None` is the weights the model builds with.
-        weights = [
-            None
-            if checkpoint is None
-            else Path(checkpoint)
-            if Path(checkpoint).is_absolute()
-            else _bundle_checkpoint(bundle, checkpoint)
-            for checkpoint in selected
-        ]
-        ids = [Path(checkpoint).stem if ensemble and checkpoint is not None else "model" for checkpoint in selected]
-        if len(set(ids)) < len(ids):
-            raise AppMetadataError(
-                f"Two checkpoints of {selected} share a file stem, the id their exported models are written under. "
-                "Rename them (fold0_best.pt, fold1_best.pt) before exporting."
-            )
-        passes = tta_passes(config, root, extension)
-        groups = aux_mask_groups(config, root)
-        refuse_groups_named_as_buffers(config, root, groups, ids, passes)
-        # The nested models a Mask reads, exported first: a chain the program cannot run is refused before
-        # the bundle's own models are.
-        aux = {
-            name: {**export_nested_model(name, group["inference"], bundle), "ops": group["ops"]}
-            for name, group in groups.items()
-        }
-        _models, written, program = compile_output(
-            config,
-            root,
+    def export(weights: Path | None, into: Path, training: Path | None = None) -> tuple[Path, dict[str, Any]]:
+        return export_prediction(
+            config_path,
+            into,
             weights,
-            bundle,
-            ids,
-            passes=passes,
-            aux=aux,
-            head=output_module,
             patch_size=patch_size,
             in_channels=in_channels,
-            write_manifest=not ensemble,
-            extension=extension,
+            output_module=output_module,
+            root=root,
+            data=data,
+            training_file=training,
         )
-    portable_assets = set(written) | {bundle / f"{name}.onnx" for name in aux}
-    if not ensemble:
-        portable_assets.add(bundle / "manifest.json")
-    # One model on the identity pass, masked by nothing, is its manifest: konfai's reduction of a single copy
-    # hands it back. The test-time copies, a mask, a final chain reading groups of the case and the graph an app's
-    # own Fold enters a patch by ride on a program.
-    if not (ensemble or aux or len(passes) > 1 or "enter" in program) and len(program.get("steps", [])) <= 1:
-        return _declare_portable_assets(bundle, written[-1], portable_assets)
-    program_path = bundle / "program.json"
-    owned_destination(program_path).write_text(json.dumps(program, indent=2))
-    portable_assets.add(program_path)
-    return _declare_portable_assets(bundle, program_path, portable_assets)
+
+    sources = [
+        Path(name) if Path(name).is_absolute() else _bundle_checkpoint(bundle, name) for name in checkpoints or []
+    ]
+    # a graph per architecture, the first checkpoint's model.onnx: settled before anything is written
+    architectures: dict[frozenset[tuple[str, tuple[int, ...]]], str] = {}
+    stems = [
+        architectures.setdefault(
+            _shapes(source) if len(sources) > 1 else frozenset(),  # a checkpoint alone is read once, by the export
+            f"model_{len(architectures)}" if architectures else "model",
+        )
+        for source in sources
+    ]
+    metadata = bundle / "app.json"
+    held = json.loads(metadata.read_text(encoding="utf-8")) if metadata.exists() else {}
+    portable = set(held.get("portable_assets", []))
+    if taken := sorted(
+        f"{stem}.onnx"
+        for stem in set(stems) - {"model"}
+        if (bundle / f"{stem}.onnx").exists() and f"{stem}.onnx" not in portable
+    ):
+        raise AppMetadataError(
+            f"The export of a checkpoint of its own shapes would replace {', '.join(taken)}, a file of the app."
+        )
+    earlier = exported_graphs(bundle)
+    named: dict[str, set[str]] = {}
+    for source, stem in zip(sources, stems, strict=True):
+        named.setdefault(source.name, set()).add(stem)
+    if clashing := sorted(name for name, of in named.items() if len(of) > 1):
+        raise AppMetadataError(
+            f"Checkpoints of other shapes share the file name {', '.join(clashing)}, by which the manifest names "
+            "their graph."
+        )
+    with staged_files(bundle) as staging:  # every graph exported before one is installed
+        training = bundle / "Config.yml"
+        onnx_path, manifest = export(next(iter(sources), None), staging, training if training.is_file() else None)
+        forward = manifest.get("forward", {})
+        graphs = [*forward.get("graphs", {}).values()]
+        # ponytail: a constant computed from a weight before the forward (a buffer the model fills on load) is not seen
+        if len(sources) > 1 and (
+            manifest.get("unnamed") or (graphs and manifest["parameters"] and not any(forward["parameters"].values()))
+        ):
+            raise AppMetadataError(
+                f"The graphs of {', '.join(manifest.get('unnamed') or forward['graphs'])} hold weights of the model "
+                "that are none of the sub-network's own, as constants: the other checkpoints would answer with the "
+                "first's.",
+                "Give each sub-network Model.graphs names the weights it reads, or its forward them as an input.",
+            )
+        members = {source.name: stem for source, stem in zip(sources, stems, strict=True) if stem != "model"}
+        if members and graphs:
+            raise AppMetadataError(
+                "The checkpoints differ in shapes, and the model's forward is a graph per sub-network (Model.graphs), "
+                "which an export holds for one architecture."
+            )
+        for stem in sorted(set(members.values())):
+            source = next(source for source, named in zip(sources, stems, strict=True) if named == stem)
+            path, own = export(source, staging / stem)
+            path.replace(staging / f"{stem}.onnx")
+            for held, others in manifest["conditions"].items():
+                others += [condition for condition in own["conditions"][held] if condition not in others]
+            if manifest.get("patch_combine") and any(
+                own.get(key) != manifest.get(key) for key in ("output", "outputs")
+            ):
+                raise AppMetadataError(
+                    f"The checkpoint '{source.name}' has other output channels than the first, and a patch_combine of "
+                    "the app is exported as one graph, traced on the first's."
+                )
+        if members:
+            written = json.loads((staging / "manifest.json").read_text())
+            written |= {"members": members, "conditions": manifest["conditions"]}
+            (staging / "manifest.json").write_text(json.dumps(written, indent=2))
+        exported = dict(zip(reversed(stems), reversed(sources), strict=True))  # each architecture's first
+        for path in staging.glob("*.onnx"):
+            checkpoint = exported.get(path.stem, next(iter(sources), None))
+            if checkpoint and checkpoint.parent == bundle and checkpoint.suffix == ".safetensors":
+                _read_weights_beside(path, checkpoint)
+        produced = {path.name for path in staging.iterdir() if path.is_file()}
+    stale = (portable & earlier) - produced
+    for name in stale:
+        (bundle / name).unlink(missing_ok=True)
+    return _declare_portable_assets(bundle, bundle / onnx_path.name, {bundle / name for name in produced}, stale)
+
+
+def _read_weights_beside(graph: Path, checkpoint: Path) -> None:
+    """Have ``graph`` read each weight in ``checkpoint``, the ``.safetensors`` published beside it, where that file holds
+    it (ONNX's external data: a file, an offset, a length): an app holds its weights once. A weight is found by what it
+    holds, not by its name: a graph of an app's own ``Model.graphs`` may name none as the checkpoint does. What the
+    checkpoint does not hold to the bit stays in the graph."""
+    import onnx
+
+    model = onnx.load(str(graph))
+    held: dict[bytes, int] = {}
+    with checkpoint.open("rb") as file:
+        start = 8 + int.from_bytes(file.read(8), "little")
+        tensors = json.loads(file.read(start - 8))
+        tensors.pop("__metadata__", None)
+        for begin, end in (tensor["data_offsets"] for tensor in tensors.values()):
+            file.seek(start + begin)
+            held.setdefault(hashlib.sha256(file.read(end - begin)).digest(), start + begin)
+    for weight in model.graph.initializer:
+        length = len(weight.raw_data)
+        if length < 1024:  # what onnx.save_model keeps in the graph
+            continue
+        offset = held.get(hashlib.sha256(weight.raw_data).digest())
+        if offset is not None:
+            onnx.external_data_helper.set_external_data(weight, checkpoint.name, offset, length)
+            weight.ClearField("raw_data")
+    onnx.save(model, str(graph))
+
+
+def _graphs_named(node: Any, under: str = "") -> Iterator[str]:
+    """The graphs ``node`` names, each the value of a key that names one or an entry of a key that maps several.
+    The arguments of a class name none."""
+    if isinstance(node, str):
+        if under in ("model", "members", "graphs", "enter", "trained"):
+            yield f"{node.removesuffix('.onnx')}.onnx"
+    elif isinstance(node, list):
+        for value in node:
+            yield from _graphs_named(value, under)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key not in ("params", "Model"):
+                yield from _graphs_named(value, under if under in ("members", "graphs", "enter") else key)
+
+
+def _written_by_export(file: Path, key: str) -> dict[str, Any]:
+    """What ``file`` holds where an export wrote it, which ``key`` tells: a file of the app's own holds nothing here."""
+    with suppress(OSError, ValueError, TypeError):
+        held = json.loads(file.read_text(encoding="utf-8"))
+        if key in held:
+            return held
+    return {}
+
+
+def exported_graphs(bundle: Path) -> set[str]:
+    """The graphs the ``manifest.json`` of the export into ``bundle`` names; none for a manifest of the app's own."""
+    return {*_graphs_named(_written_by_export(bundle / "manifest.json", "konfai_edge_manifest"))}
+
+
+def _shapes(checkpoint: Path) -> frozenset[tuple[str, tuple[int, ...]]]:
+    """The network, name and shape of every weight ``checkpoint`` holds, read as the export loads it."""
+    from konfai.utils.runtime import safe_torch_load
+
+    models = safe_torch_load(checkpoint, "cpu")["Model"]
+    return frozenset(
+        (f"{network}/{key}", tuple(value.shape)) for network, state in models.items() for key, value in state.items()
+    )
 
 
 def _bundle_checkpoint(bundle: Path, name: str) -> Path:
@@ -727,10 +766,10 @@ def _bundle_checkpoint(bundle: Path, name: str) -> Path:
     return next((candidate for candidate in candidates if candidate.exists()), candidates[0])
 
 
-def _declare_portable_assets(bundle: Path, artifact: Path, produced: set[Path]) -> Path:
-    """Record in the bundle's ``app.json`` the files only the portable runtime consumes (the ONNX
-    models, the manifest and the program), so a native run does not copy them into its workspace
-    (``download_inference``). Only artifacts this export produced receive a role: a custom native
+def _declare_portable_assets(bundle: Path, artifact: Path, produced: set[Path], gone: Collection[str] = ()) -> Path:
+    """Record in the bundle's ``app.json`` the files only KonfAI Edge consumes (the ONNX graph and its
+    manifest), so a native run does not copy them into its workspace
+    (``download_inference``), less those ``gone``. Only artifacts this export produced receive a role: a custom native
     app can already depend on another ONNX file. The core exporter returns self-contained models
     and removes their external-data sidecars. Returns ``artifact`` unchanged."""
     metadata_path = bundle / "app.json"
@@ -742,7 +781,7 @@ def _declare_portable_assets(bundle: Path, artifact: Path, produced: set[Path]) 
     except (OSError, json.JSONDecodeError):
         return artifact
     declared = [str(name) for name in metadata.get("portable_assets", [])]
-    metadata["portable_assets"] = sorted(set(declared) | set(portable))
+    metadata["portable_assets"] = sorted((set(declared) | portable) - set(gone))
     owned_destination(metadata_path).write_text(json.dumps(metadata, indent=2))
     return artifact
 
@@ -764,7 +803,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
     if named is not None and (named.lower() == "requirements.txt" or _exported(named)):
         raise AppMetadataError(
             f"The extension {named} takes the name of a file the bundle command writes.",
-            "Name the extension apart from the requirements, the manifest, the program and the graphs.",
+            "Name the extension apart from the requirements, the manifest and the graph.",
         )
     # The bundle the update makes, where it holds a Model.py and no requirements.txt (passed, a support file, or the
     # author's it keeps), gets one drafted from its imports, less its own modules. Packaging deliberately does not
@@ -801,7 +840,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
             owned_destination(update / "requirements.txt").write_text("\n".join(drafted) + "\n")
 
     def export_and_check(update: Path) -> None:
-        """The portable program and the extension's check, on the bundle the update makes, in an interpreter of their
+        """The graph export and the extension's check, on the bundle the update makes, in an interpreter of their
         own (:func:`_finish_update`): the bundle takes neither until both are done."""
         spec: dict[str, Any] = {
             "onnx": bool(args.get("onnx")),
@@ -809,6 +848,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
             "patch_size": args.get("patch_size"),
             "in_channels": args.get("in_channels"),
             "output_module": args.get("output_module"),
+            "data": str(Path.cwd()),
             "extension": Path(args["extension"]).name if args.get("extension") else None,
         }
         with tempfile.TemporaryDirectory() as scratch:
@@ -849,6 +889,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
         if checking:
             export_and_check(update)
 
+    graphs = exported_graphs(out)
     bundle = assemble_bundle(
         name=args["name"],
         out_dir=args["out"],
@@ -865,7 +906,9 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
     )
     print(f"[KonfAI-Apps] Bundle assembled at {bundle}")
     if "artifact" in report:
-        print(f"[KonfAI-Apps] Portable model exported: {bundle / report['artifact']}")
+        print(f"[KonfAI-Apps] Model graph exported: {bundle / report['artifact']}")
+    elif graphs and not exported_graphs(bundle):
+        print("[KonfAI-Apps] The graph of the earlier weights is removed: --onnx exports the model's again.")
     if "checked" in report:
         names = ", ".join(dict.fromkeys(report["checked"] or [])) or "no class of the app"
         print(

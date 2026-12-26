@@ -103,8 +103,12 @@ class CaseMaterializer:
         and only here: the transformer's rank is the one caller that knows its device)."""
         self.manager._set_rewrite(rewrite)
         self.manager.set_memory_budget(fallback_budget_bytes)
-        with self.manager._chain_device_scope(device):
-            yield
+        try:
+            with self.manager._chain_device_scope(device):
+                yield
+        finally:  # a write that raised leaves no case loaded for the next call to skip its prefix over
+            self.manager.unload()
+            self.manager.release_case()
 
     def materialize(
         self,
@@ -124,10 +128,7 @@ class CaseMaterializer:
         over the old entries (``--overwrite``). A chain whose caches all exist writes nothing.
         """
         with self._materialization(rewrite, fallback_budget_bytes, device):
-            verdict = self._write_case(a, fallback_budget_bytes, allow_fallback, prefer_whole)
-            self.manager.unload()
-            self.manager.release_case()
-            return verdict
+            return self._write_case(a, fallback_budget_bytes, allow_fallback, prefer_whole)
 
     def _write_case(
         self, a: int, fallback_budget_bytes: float | None, allow_fallback: bool, prefer_whole: bool
@@ -176,10 +177,17 @@ class CaseMaterializer:
         if manager._expand is None:
             manager.load(manager.transforms, [], load_augmentations=False)
             return
-        manager.load(manager._expand_pre, [], load_augmentations=False)
-        tensor = manager.data[0].clone()
-        attribute = Attribute(manager.cache_attributes[0])
-        manager._apply_chain(tensor, manager._expand_tail(a), attribute, manager.copy_entry(a))
+        tail, entry = manager._expand_tail(a), manager.copy_entry(a)
+        # The copy resumes past its last cache on disk, as the case does; the shared prefix only when it has none.
+        header = manager.header_of_copy(a, manager.cache_attributes_bak[0])
+        resumed = manager._last_written(tail, entry, header)
+        if resumed is None:
+            manager.load(manager._expand_pre, [], load_augmentations=False)
+            start, tensor = 0, manager.data[0].clone()
+            attribute = manager.header_of_copy(a, manager.cache_attributes[0])
+        else:
+            start, tensor, attribute = resumed
+        manager._apply_chain(tensor, tail[start:], attribute, entry)
 
     def materialize_copies(
         self,
@@ -238,8 +246,6 @@ class CaseMaterializer:
                 for a in fallback:
                     self._assemble_and_write(a)
                     outcomes[a] = (Verdict.WHOLE_VOLUME, None)
-            manager.unload()
-            manager.release_case()
             return outcomes
 
     def classify_copies(self, copies: Iterable[int]) -> dict[int, CopyRoute]:
@@ -346,7 +352,7 @@ class CaseMaterializer:
         writes none of the Saves up to it."""
         manager = self.manager
         spatial = [int(extent) for extent in manager.base_shape[1:]]
-        attributes = Attribute(manager.cache_attributes_bak[0])
+        attributes = manager.header_of_copy(a, manager.cache_attributes_bak[0])
         targets: list[tuple[Save, list[int], Attribute]] = []
         for position, stage in enumerate(manager.chain_stages(a)):
             spatial = manager._fold_case_state(stage, spatial, attributes)
@@ -359,28 +365,32 @@ class CaseMaterializer:
                 targets.append((stage, list(spatial), Attribute(attributes)))
             else:
                 targets.clear()
+                # the run resumes from the cache: the stages after it fold its extent and header, as the sweep
+                shape, cached = destination.get_infos(group, entry)
+                spatial = [int(extent) for extent in shape[1:]]
+                attributes = manager.behind_cache(stage, cached, attributes)
         return targets
 
     def sub_cap_sweep(self) -> bool:
         """Whether this case's landing is swept in more than one block AND a stage of its chain can
-        show it in the values: a resample whose map does not factorise, or a draw sampling through
+        show it in the values: a resample whose map does not factorize, or a draw sampling through
         an affine. Pointwise and separable chains land the same bytes whatever the decomposition."""
         manager = self.manager
-        if not any(
-            extent < segment.landing[axis]
-            for segment in self.manager.sweep_segments() or []
-            for axis, extent in enumerate(manager.sizer_for(segment).sweep_tile())
-        ):
-            return False
-        for stage in manager.chain_stages(0):
-            if isinstance(stage, Resample) and stage.slab_height_sensitive(manager.name):
-                return True
-            if (
+
+        def shows_the_blocks(stage: object) -> bool:
+            if isinstance(stage, Resample):
+                return stage.slab_height_sensitive(manager.name)
+            return (
                 isinstance(stage, AugmentedStage)
                 and stage.patch_locality(manager.stored_attributes).kind is LocalityKind.REGRID
-            ):
-                return True
-        return False
+            )
+
+        # the stage that shows the blocks runs in the segment swept in more than one
+        return any(
+            any(extent < segment.landing[axis] for axis, extent in enumerate(manager.sizer_for(segment).sweep_tile()))
+            and any(shows_the_blocks(stage) for stage in segment.stages)
+            for segment in manager.sweep_segments(0, apply_augmentations=True) or []
+        )
 
     def plan_notes(self, group_dest: str) -> list[str]:
         """The notes the chain's transforms ask the plan to print (``Transform.plan_note``), each
@@ -408,15 +418,12 @@ class CaseMaterializer:
             manager = self.manager
             peak = int(np.prod(manager.base_shape, dtype=np.int64))
 
-            # Copy 0 carries no draw, copy 1 carries them all, and a draw widens the grid as readily
-            # as a transform does, so the peak is the largest either walk holds.
-            copies = [0]
-            if manager._expand is not None or any(group.nb for group in manager.data_augmentations_list):
-                copies.append(1)
-            for a in copies:
+            # Each copy carries its own draws, and a draw widens the grid as readily as a transform
+            # does, so the peak is the largest any copy's walk holds.
+            for a in range(manager.total_augmentations + 1):
                 channels = int(manager.base_shape[0])
                 spatial = [int(extent) for extent in manager.base_shape[1:]]
-                attributes = Attribute(manager.stored_attributes)
+                attributes = manager.header_of_copy(a, manager.stored_attributes)
                 for stage in manager.chain_stages(a):
                     channels = stage.output_channels(channels)
                     spatial = manager._fold_case_state(stage, list(spatial), attributes)

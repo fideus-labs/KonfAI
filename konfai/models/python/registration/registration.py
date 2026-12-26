@@ -23,7 +23,6 @@ import torch.nn.functional as F
 from konfai.models.python.segmentation import UNet
 from konfai.network import blocks, network
 from konfai.utils.errors import ConfigError
-from torch.nn.parameter import Parameter
 
 
 class VoxelMorph(network.Network):
@@ -119,8 +118,6 @@ class Flow(network.ModuleArgsDict):
                 padding=1,
             ),
         )
-        self["Head"].weight = Parameter(torch.distributions.Normal(0, 1e-5).sample(self["Head"].weight.shape))
-        self["Head"].bias = Parameter(torch.zeros(dim))
 
         if int_steps > 0 and int_downsize > 1:
             self.add_module("DownSample", ResizeTransform(int_downsize))
@@ -134,6 +131,12 @@ class Flow(network.ModuleArgsDict):
         if int_steps > 0 and int_downsize > 1:
             self.add_module("Upsample_pos_flow", ResizeTransform(1 / int_downsize))
 
+    def init(self, init_type: str, init_gain: float) -> None:
+        # A displacement near zero: the registration starts from the identity, whatever the model's init.
+        head = cast(torch.nn.modules.conv._ConvNd, self["Head"])
+        torch.nn.init.normal_(head.weight, 0.0, 1e-5)
+        torch.nn.init.zeros_(cast(torch.Tensor, head.bias))
+
 
 def rigid_affine(parameters: torch.Tensor, dim: int) -> torch.Tensor:
     """Build a ``[B, dim, dim + 1]`` affine from ``[B, dim * (dim + 1) / 2]`` rigid parameters.
@@ -141,7 +144,7 @@ def rigid_affine(parameters: torch.Tensor, dim: int) -> torch.Tensor:
     The leading ``dim * (dim - 1) / 2`` parameters are rotation generators, the rest the translation.
     The rotation is the matrix exponential of the skew-symmetric matrix they fill: ``exp`` maps
     ``so(n)`` onto ``SO(n)``, so every parameter value is a proper rotation whatever the optimizer
-    does to it (no re-orthogonalisation, no gimbal lock), and zero is the identity, which is what
+    does to it (no re-orthogonalization, no gimbal lock), and zero is the identity, which is what
     ``Rigid.init`` starts from.
     """
     n_angles = dim * (dim - 1) // 2

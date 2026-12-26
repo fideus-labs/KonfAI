@@ -45,10 +45,12 @@ def _require_smp():
 class SMP(network.Network):
     """Any ``segmentation_models_pytorch`` architecture/encoder pair as a KonfAI model.
 
-    ``load`` never re-initialises: SMP performs its own initialisation and the encoder may
+    ``load`` never re-initializes: SMP performs its own initialization and the encoder may
     carry pretrained weights (``encoder_weights='imagenet'``): the trainer's
     ``load(init=True)`` would silently destroy them. Checkpoint loading is unaffected.
     """
+
+    owns_initialisation = True  # SMP's own, possibly a pretrained encoder
 
     def __init__(
         self,
@@ -92,13 +94,3 @@ class SMP(network.Network):
                 classes=classes,
             ),
         )
-
-    def load(
-        self,
-        state_dict: dict,
-        init: bool = True,
-        ema: bool = False,
-        override_lr: float | None = None,
-    ):
-        del init  # SMP owns its initialisation (possibly pretrained encoder)
-        super().load(state_dict, init=False, ema=ema, override_lr=override_lr)

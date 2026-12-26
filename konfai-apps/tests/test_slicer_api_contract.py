@@ -16,20 +16,12 @@
 
 """Contract test for the ``konfai_apps`` names the external 3D Slicer extensions depend on.
 
-SlicerKonfAI (and SlicerImpactReg) live in separate repositories that are NOT in this CI, so a refactor
-that renames/removes a symbol they use breaks a clinician's Slicer session instead of failing here.
-This test locks what SlicerKonfAI uses: the names it imports (CONTRACT), the methods it calls on an app
-repository with the arguments it passes (METHODS) and the attributes it reads (test at the end). It
-intentionally does NOT freeze the whole API: if Slicer starts using something new, add it here.
-
-Incident this guards against: dropping ``current_free_vram`` from ``app_repository`` broke SlicerKonfAI.
-
-
 SlicerKonfAI and SlicerImpactReg live in repositories outside this CI, so a refactor that renames or
-removes a name they import breaks a clinician's Slicer session instead of failing here. This test locks
-the names of CONTRACT at the signature level, so such a break fails konfai-apps CI first. It does not
-freeze the whole API: when Slicer imports a new name, add it to CONTRACT; before removing one, grep the
-Slicer repositories (AGENTS.md §7b).
+removes a name they use breaks a clinician's Slicer session instead of failing here. This test locks
+what they use: the names they import, at the signature level (CONTRACT), the methods they call on an
+app repository with the arguments they pass (METHODS) and the attributes they read (test at the end).
+It does not freeze the whole API: when Slicer uses a new name, add it here; before removing one, grep
+the Slicer repositories (AGENTS.md §7b).
 """
 
 import inspect
@@ -42,6 +34,7 @@ import pytest
 CONTRACT = [
     # SlicerKonfAI main no longer imports it; the releases the Extension Manager still serves may.
     ("konfai_apps.app_repository", "current_free_vram", "func", ["devices", "remote_server"]),
+    # Not imported by SlicerKonfAI's main: by its branch `hf-private-repos`, like `export_app` below.
     ("konfai_apps.app_repository", "is_app_repo", "func", ["filenames"]),
     ("konfai_apps.app_repository", "get_app_repository_info", "func", ["app_id", "force_update"]),
     ("konfai_apps.app_repository", "LocalAppRepositoryFromDirectory", "class", []),
@@ -51,6 +44,11 @@ CONTRACT = [
     ("konfai_apps.app_repository", "get_available_apps_on_hf_repo", "func", ["repo_id", "force_update"]),
     ("konfai_apps.app_repository", "get_available_apps_on_remote_server", "func", ["remote_server"]),
     ("konfai_apps.app_repository", "AppRepositoryInfoFromRemoteServer", "class", []),
+    # An inference's outputs, listed and read in whatever format the app wrote them. SlicerKonfAI's main
+    # imports `is_stack` only: its branch `feat/read-omezarr-outputs-on-main` imports the other two.
+    ("konfai_apps", "case_volumes", "func", ["root", "cases"]),
+    ("konfai_apps", "entry_of", "func", ["path"]),
+    ("konfai_apps", "is_stack", "func", ["path"]),
 ]
 
 
@@ -88,9 +86,11 @@ def test_slicer_consumed_symbol_is_stable(module_path: str, name: str, kind: str
     )
 
 
-def test_the_repository_module_loads_without_torch_or_simpleitk() -> None:
-    """Slicer imports ``konfai_apps.app_repository`` in its own interpreter to list and resolve apps."""
-    code = "import sys, konfai_apps.app_repository; print(sorted({'torch', 'SimpleITK'} & set(sys.modules)))"
+@pytest.mark.parametrize("module", ["app_repository", "cli"])
+def test_the_modules_that_list_apps_load_without_torch_or_simpleitk(module: str) -> None:
+    """Slicer imports ``konfai_apps.app_repository`` in its own interpreter to list and resolve apps; the command
+    answers ``--help``, ``list`` and ``show`` at once."""
+    code = f"import sys, konfai_apps.{module}; print(sorted({{'torch', 'SimpleITK'}} & set(sys.modules)))"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # nosec B603
     assert result.stdout.strip() == "[]"
 
@@ -167,7 +167,7 @@ def test_slicer_read_attributes_are_set(tmp_path, monkeypatch: pytest.MonkeyPatc
 
     hf = app_repository.LocalAppRepositoryFromHF
     monkeypatch.setattr(hf, "_get_filenames", lambda self: ["app.json"])
-    monkeypatch.setattr(hf, "_download", lambda self, filename: app_dir / "app.json")
+    monkeypatch.setattr(hf, "download", staticmethod(lambda *_: app_dir / "app.json"))
     monkeypatch.setattr(hf, "get_cached_filenames", staticmethod(lambda repo_id, app_name: []))
     remote = hf("org/demo", "demo_app", False)
     assert (remote._repo_id, remote._app_name) == ("org/demo", "demo_app")

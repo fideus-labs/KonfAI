@@ -47,6 +47,12 @@ WORKFLOW_ASSETS_DIR = REPO_ROOT / "tests" / "assets" / "Workflows"
 SimpleITK = pytest.importorskip("SimpleITK")
 
 
+@pytest.fixture(autouse=True)
+def _own_tiny_synth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app imports its own ``TinySynth``, not the one a core test left loaded in the same process."""
+    monkeypatch.delitem(sys.modules, "TinySynth", raising=False)
+
+
 def run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     pythonpath = env.get("PYTHONPATH")
@@ -873,6 +879,24 @@ def test_konfai_apps_infer_reads_an_ome_zarr_store_by_uri_in_place(tmp_path: Pat
     assert predicted_path.exists()
     predicted = SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(predicted_path)))
     np.testing.assert_allclose(predicted, expected_output, atol=3e-4)
+
+
+@pytest.mark.parametrize(("asked", "written"), [(None, "sCT.ome.zarr"), ("nii.gz", "sCT.nii.gz"), ("mha", "sCT.mha")])
+def test_konfai_apps_infer_of_a_store_writes_the_format_asked_for(
+    tmp_path: Path, asked: str | None, written: str
+) -> None:
+    """An OME-Zarr input to an app whose output is ``Dataset:mha``, the inputs' own folder: a store as its input is,
+    unless ``--output-format`` names another format."""
+    pytest.importorskip("ngff_zarr")
+    from konfai.utils.ome_zarr import write_ome_zarr
+
+    app_dir, store = tmp_path / "TinySynthesisApp", tmp_path / "input.ome.zarr"
+    _write_local_synthesis_app(app_dir)
+    write_ome_zarr(str(store), np.zeros((1, 1, 16, 16), dtype=np.float32), spacing=[1.0] * 3, origin=[0.0] * 3)
+    cmd = [*_APPS, "infer", str(app_dir), "-i", str(store), "-o", str(tmp_path / "out"), "--cpu", "1"]
+    result = run([*cmd, *(["--output-format", asked] if asked else [])])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [path.name for path in (tmp_path / "out" / "TinyApp" / "Dataset" / "P000").iterdir()] == [written]
 
 
 def test_konfai_apps_infer_of_a_lot_writes_the_cases_it_reads_and_fails_naming_the_others(tmp_path: Path) -> None:

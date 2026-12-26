@@ -26,6 +26,7 @@ from konfai.data.patching.blend import Fold as Fold
 from konfai.data.patching.blend import Gaussian as Gaussian
 from konfai.data.patching.blend import GaussianFloat16 as GaussianFloat16
 from konfai.data.patching.blend import Mean as Mean
+from konfai.data.patching.blend import MostConfident as MostConfident
 from konfai.data.patching.blend import PathCombine as PathCombine
 from konfai.data.patching.blend import Trim as Trim
 from konfai.data.patching.blend import blend_axes as blend_axes
