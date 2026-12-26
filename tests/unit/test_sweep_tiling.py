@@ -492,12 +492,12 @@ def test_a_budget_near_one_stored_block_starts_on_a_fraction_of_it(budget_rows: 
     """A sweep of ``n`` rows inside a 128-row block holds the block and ``n`` rows, and two blocks where it straddles:
     3 rows hold more than 32. The bisection stopped at 2, and the store was read 64 times."""
     row = 64 * 64 * budget_module.CASE_ELEMENT_BYTES
-    sizer = SegmentSizer([512, 64, 64], 1, (), (), (128, 64, 64), "CASE", "CT", budget_rows * row, None)
+    sizer = SegmentSizer([512, 64, 64], 1, (), (), (128, 64, 64), "CASE", "CT", budget_rows * row)
 
     tile, _growth = sizer.start(depth=0)
 
     assert tile == [start, 64, 64]
-    assert sizer.decomposition_reads(tile) == 128 // start * 512 * 64 * 64
+    assert sizer.block_reads(tile).total == 128 // start * 512 * 64 * 64
 
 
 def test_a_region_read_is_charged_only_for_what_the_block_grid_adds(

@@ -26,7 +26,6 @@ from dataclasses import dataclass, field
 from typing import cast
 
 import numpy as np
-import torch
 
 from konfai.data.patching import budget
 from konfai.data.patching import sweep as sweep_module
@@ -99,7 +98,6 @@ class SegmentSizer:
     case: str
     group: str
     budget_bytes: float | None
-    device: torch.device | None
     #: The most units a region grows to, ``GROWTH_CAP_UNITS`` without one.
     growth_units: int | None = None
     block_reads_memo: dict[tuple, tuple[tuple, BlockReads]] = field(default_factory=dict, repr=False)
@@ -152,11 +150,6 @@ class SegmentSizer:
         """What a decomposition into ``rows``-row regions reads."""
         return self.block_reads(self._slab(rows))
 
-    def decomposition_reads(self, tile: Sequence[int]) -> int:
-        """What sweeping the landing in ``tile`` reads from the store, all blocks together: the sum of
-        the blocks' hulls, the figure :meth:`sweep_block_bytes` prices."""
-        return self.block_reads(tile).total
-
     def sweep_block_bytes(self, tile: list[int], depth: int) -> int:
         """What a sweep decomposed into ``tile`` holds at its peak: the source regions it has pulled
         and the blocks it has landed, both counted by :func:`_sweep_resident_regions`, plus what the
@@ -188,7 +181,7 @@ class SegmentSizer:
         slab, cube = self._slab(rows), self._cube(rows)
         if cube == slab or not self.plans:
             return slab
-        cheaper = self.decomposition_reads(cube) <= (self.decomposition_reads(slab) * _SWEEP_TILE_MARGIN)
+        cheaper = self.block_reads(cube).total <= self.block_reads(slab).total * _SWEEP_TILE_MARGIN
         return cube if cheaper else slab
 
     @property
@@ -273,9 +266,6 @@ class SegmentSizer:
             if rows is not None and rows >= piece:
                 return self._slab(rows - rows % piece)
         return None
-
-    def growth(self, depth: int | None = None) -> RegionGrowth:
-        return self.start(depth)[1]
 
     def sweep_depth(self, tile: list[int]) -> int:
         """How many blocks the sweep keeps in flight beside the one it transforms: the rank's

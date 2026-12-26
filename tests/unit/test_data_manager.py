@@ -2125,7 +2125,7 @@ def test_an_evaluation_keeps_its_roots_across_its_two_resolves(tmp_path: Path, m
         dataset_init(self, *args, **kwargs)
 
     def counting_get_infos(self, groups, name):
-        counts["cached" if (groups, name) in self._infos_cache else "parsed"] += 1
+        counts["cached" if (groups, name, self.level) in self._infos_cache else "parsed"] += 1
         return dataset_get_infos(self, groups, name)
 
     monkeypatch.setattr(Dataset, "__init__", counting_init)

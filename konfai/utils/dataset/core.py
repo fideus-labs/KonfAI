@@ -295,7 +295,7 @@ class Dataset:
         self.scale_factors = scale_factors or None
         self.downsample_method = downsample_method
         self._names_cache: dict[str, list[str]] = {}
-        self._infos_cache: dict[tuple[str, str], tuple[list[int], Attribute]] = {}
+        self._infos_cache: dict[tuple[str, str, int], tuple[list[int], Attribute]] = {}
         #: A root seen once is not re-probed, and a case resolved once keeps its path until a write
         #: drops the caches (one round-trip each on a remote root).
         self._root_seen = False
@@ -851,7 +851,7 @@ class Dataset:
 
     def get_infos(self, groups: str, name: str) -> tuple[list[int], Attribute]:
         # The header read is memoized; copies go in and out so a caller cannot mutate the cache.
-        cache_key = (groups, name)
+        cache_key = (groups, name, self.level)
         cached = self._infos_cache.get(cache_key)
         if cached is None:
             shape, attr = self._resolve_entry(groups, name, lambda file, group, entry: file.get_infos(group, entry))

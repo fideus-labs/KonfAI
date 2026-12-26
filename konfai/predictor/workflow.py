@@ -290,9 +290,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     " 'Sum: {dim: 0}' folds it; or fold with Mean or Median.",
                 )
         for dataset_filename in self.datasets_filename:
-            path = self.predict_path / dataset_filename
-            if not os.path.exists(path):
-                os.makedirs(path)
+            os.makedirs(self.predict_path / dataset_filename, exist_ok=True)
 
         # Per-case resume, the semantics TRANSFORM documents: a case whose every configured output is
         # already on disk is skipped, and --overwrite recomputes everything. The set is frozen here, on
@@ -373,9 +371,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             self._uncoarsen()
             self._resample_voxels = None
             for filename, level in self._declared_levels.items():  # a store read coarser goes back to its own level
-                if (store := self.dataset.datasets.get(filename)) is not None and store.level != level:
+                if (store := self.dataset.datasets.get(filename)) is not None:
                     store.level = level
-                    store._infos_cache.clear()
         self.dataset.renew()
 
     def _drop_done_cases(self) -> None:
@@ -579,29 +576,28 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         then rounded up to the model's valid input multiple (``_presize_free_axes``). True when the grids were re-cut."""
         patch, worst = self.dataset.patch, self.dataset.worst_case_shape()
         budget = patch.voxel_budget(gpu) if patch is not None else None
-        if self._vram_patch_template is None or worst is None or not budget:
-            return self._presize_free_axes()
-        resampled = patch.mode == "resample"
-        # A case taken whole holds its own grid, not the box around every case's: two images of a pair often differ.
-        if (self.dataset.worst_case_voxels() if resampled else math.prod(worst)) <= budget:
-            return self._presize_free_axes()
-        if resampled:
-            self._coarsen(budget)
-            return True
-        candidate = concretize_patch_size(self._vram_patch_template, worst, self._downsampling_factor)
-        shrunk = vram.next_patch_candidate(
-            candidate,
-            self._vram_patch_template,
-            worst,
-            math.prod(candidate),
-            budget,
-            self._downsampling_factor,
-            self._vram_patch_overlap,
-        )
-        if shrunk is None:
-            return self._presize_free_axes()
-        self._adopt_patch_candidate(shrunk)
-        return True
+        if self._vram_patch_template is not None and worst is not None and budget:
+            if patch.mode == "resample":
+                # A case taken whole holds its own grid, not the box around every case's: two images of a pair often
+                # differ.
+                if self.dataset.worst_case_voxels() > budget:
+                    self._coarsen(budget)
+                    return True
+            elif math.prod(worst) > budget:
+                candidate = concretize_patch_size(self._vram_patch_template, worst, self._downsampling_factor)
+                shrunk = vram.next_patch_candidate(
+                    candidate,
+                    self._vram_patch_template,
+                    worst,
+                    math.prod(candidate),
+                    budget,
+                    self._downsampling_factor,
+                    self._vram_patch_overlap,
+                )
+                if shrunk is not None:
+                    self._adopt_patch_candidate(shrunk)
+                    return True
+        return self._presize_free_axes()
 
     def _coarser_voxels(self, measured: int | None, usable: float) -> int:
         """The pixel budget a ``resample`` run takes after running out of memory: at most half the largest case it ran
@@ -651,7 +647,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             if dataset.file_format != "omezarr" or self._declared_levels.setdefault(filename, dataset.level):
                 continue
             dataset.level = 0
-            dataset._infos_cache.clear()
             headers: dict[tuple[str, str], Grid] = {}
             for group in self.dataset.groups_src:
                 try:
@@ -672,7 +667,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             # A store of one level answers every level with it, and never comes to one too coarse: its count ends this.
             for level in range(1, max(dataset.level_count(*key) for key in goals)):
                 dataset.level = level
-                dataset._infos_cache.clear()
                 try:
                     fine_enough = all(
                         step <= goal * (1 + 1e-6)
@@ -687,7 +681,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     break
                 chosen = level
             dataset.level = chosen
-            dataset._infos_cache.clear()
             if chosen:
                 natives.update(headers)
         return natives

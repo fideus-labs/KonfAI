@@ -183,7 +183,7 @@ class Accumulator:
         ends on the volume's end, nearer its neighbor than the stride). On an even grid it is ``Trim``'s band."""
         key = (dim, start)
         if key not in self._kept:
-            starts, position = list(self._positions()[dim]), self._position(dim, start)
+            starts, position = list(self._positions()[dim]), self._positions()[dim][start]
             length = self.patch_slices[0][dim].stop - self.patch_slices[0][dim].start
             low = (starts[position - 1] + start + length) // 2 - start if position > 0 else 0
             high = (start + starts[position + 1] + length) // 2 - start if position < len(starts) - 1 else length
@@ -226,9 +226,6 @@ class Accumulator:
                 for dim in range(len(self.shape))
             ]
         return self._grid
-
-    def _position(self, dim: int, start: int) -> int:
-        return self._positions()[dim][start]
 
     def _share(self, dim: int, start: int, data: torch.Tensor) -> torch.Tensor | None:
         """This patch's fraction of the blend weight along one axis, ``w / sum_k w``, cached per axis.
@@ -651,10 +648,10 @@ class SlabAligner:
     carrying every stream's rows. Only the inter-stream skew is buffered.
     """
 
-    def __init__(self, nb_streams: int, lead_dims: int = 1, axis: int = 0) -> None:
+    def __init__(self, nb_streams: int, axis: int = 0) -> None:
         self._nb_streams = nb_streams
-        # The tensor dimension the slabs are cut along: past the lead dimensions, the spatial axis.
-        self._dim = lead_dims + axis
+        # The tensor dimension the slabs are cut along: past the channels, the spatial axis.
+        self._dim = 1 + axis
         self._pending: dict[int, list[tuple[int, torch.Tensor]]] = {}
         self._frontiers: dict[int, int] = {}
         self._consumed = 0

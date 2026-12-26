@@ -255,31 +255,10 @@ class DatasetManager:
                     "Give the patch placement 'pad': it pads after the image, where no point moves.",
                 )
             patch = None
-        self.patch = (
-            DatasetPatch(
-                # Its own list: the grid is cut lazily (``Patch._grid``), so sharing the source's list
-                # would let a later mutation of it move a grid already handed out.
-                patch_size=list(patch.patch_size) if patch.patch_size is not None else patch.patch_size,
-                overlap=patch.overlap,
-                pad_value=patch.pad_value,
-                extend_slice=patch.extend_slice,
-                placement=patch.placement,
-            )
-            if patch
-            else DatasetPatch(_shape)
-        )
-        if patch is not None:
-            # The manager works on its own copy (per-case grids); carry the reduction-vs-model contract
-            # with it, or a streamed evaluation would silently get padded border patches back.
-            self.patch.pad_to_patch = patch.pad_to_patch
-            self.patch.halo = patch.halo
-            # Carry the model's downsampling multiple too, so each per-case free axis rounds up to a valid
-            # input size on this copy's grid, not just on the up-front worst-case sizing.
-            self.patch.free_axis_multiple = patch.free_axis_multiple
-            # Carry the DECLARED free-axis flag: after an OOM re-plan the source patch_size is already
-            # concrete, so this fresh copy could not re-derive it, and the free axis must keep the
-            # fraction overlap default, not fall back to the fixed-patch remainder.
-            self.patch._declared_free_axis = patch._declared_free_axis
+        # Its own copy, for the grids of its case. The grid is cut lazily (``Patch._grid``), so sharing the source's
+        # list would let a later mutation of it move a grid already handed out.
+        self.patch = copy.copy(patch) if patch is not None else DatasetPatch(_shape)
+        self.patch.patch_size, self.patch._shapes = copy.copy(self.patch.patch_size), {}
         self.patch.load(_shape, 0)
         # The spatial grid each copy's patches are cut on: the un-augmented copy's is the source shape
         # folded by the transforms, and a copy whose draw changes shape (Permute, Mask) has its own.
@@ -1596,7 +1575,7 @@ class DatasetManager:
         if not source.pending_sweeps:
             return True
         self._sweep_pending(source.pending_sweeps)
-        return not self._sweep_failed and self._resolve_patch_stream_source(a, apply_augmentations) is not None
+        return self._sweep_failure is None and self._resolve_patch_stream_source(a, apply_augmentations) is not None
 
     def _sweep_pending(self, sweeps: Iterable[_PendingSweep]) -> None:
         """Materialize the pending Save caches in order, stopping at the first failure: they are
@@ -1606,10 +1585,6 @@ class DatasetManager:
             if not self._materialize_save(sweep):
                 break
         self._invalidate_stream_plans()
-
-    @property
-    def _sweep_failed(self) -> bool:
-        return self._sweep_failure is not None
 
     def _invalidate_stream_plans(self) -> None:
         """Drop every plan and what the reads under it left: the next request replans."""
@@ -1931,7 +1906,6 @@ class DatasetManager:
             case=self.name,
             group=self.group_src,
             budget_bytes=self._sweep_budget_bytes,
-            device=self._chain_device,
             block_reads_memo=self._block_reads,
         )
 
@@ -1988,12 +1962,10 @@ class DatasetManager:
             with contextlib.nullcontext() if data.flags.writeable else warnings.catch_warnings():
                 if not data.flags.writeable:  # held by its store, and nothing writes into this tensor
                     warnings.filterwarnings("ignore", "The given NumPy array is not writable")
-                tensor = torch.from_numpy(data)
-            if self._chain_device is not None:
                 # The same move the region route and the whole-volume load make: a pointwise chain
                 # otherwise streamed on the host while its whole-volume twin ran on the GPU, and the
                 # two disagreed wherever a kernel's arithmetic differs by device (Softmax, a std).
-                tensor = tensor.to(self._chain_device)
+                tensor = self._on_chain_device(torch.from_numpy(data))
             cache_attribute = Attribute(self.cache_attributes_bak[a])
             cache_attribute.update(_as_stored(attributes))
             # Says the Min/Max/Mean/Std here are the planner's DISK seeds, not a mid-chain stage's
@@ -2025,19 +1997,11 @@ class DatasetManager:
     def _region_target(self, index: int, a: int, is_input: bool) -> tuple[slice, ...]:
         """The spatial window the region chain replays for patch ``index`` of copy ``a``: the read
         plan's own slices, which widen the grid slot by the halo AND by the 2.5D slice context
-        (``extend_slice``). The context must come from the volume: ``_finalize_stream_patch`` reflects
-        and concatenates the plan on what this hands back."""
+        (``extend_slice``). The context must come from the volume: the read plan reflects and concatenates
+        on what this hands back."""
         plan = self.patch.get_read_plan(self.shapes[a], index, a, is_input)
         spatial = len(self.patch.get_patch_slices(a)[index])
         return tuple(plan.data_slices[len(plan.data_slices) - spatial :])
-
-    def _finalize_stream_patch(self, tensor: torch.Tensor, index: int, a: int, is_input: bool) -> torch.Tensor:
-        """Pad a streamed patch to ``patch_size`` through the same read plan the whole-volume path
-        applies, so a border patch is byte-identical between the two paths. The plan is built on
-        ``self.shapes[a]``, the grid this copy's patches are cut on.
-        """
-        plan = self.patch.get_read_plan(self.shapes[a], index, a, is_input)
-        return self.patch.apply_read_plan(tensor, plan)
 
     def _refill_case_attribute(self, a: int) -> None:
         """Start copy ``a``'s case attribute again, in place, from the state its regions replay: the first
@@ -2082,7 +2046,8 @@ class DatasetManager:
         cut = tuple(slice(t.start - r.start, t.stop - r.start) for t, r in zip(target_slices, region, strict=True))
         # A slab outlives the patch cut from it: the patch is a copy, so nothing done to it reaches the next.
         tensor = landed[(*lead, *cut)].clone() if self.sequential_patches else landed[(*lead, *cut)]
-        return self._finalize_stream_patch(tensor, index, a, is_input), cache_attribute
+        plan = self.patch.get_read_plan(self.shapes[a], index, a, is_input)
+        return self.patch.apply_read_plan(tensor, plan), cache_attribute
 
     def _landed_region(
         self, stream_source: _PatchStreamSource, region: tuple[slice, ...], a: int
@@ -2302,10 +2267,7 @@ class DatasetManager:
         n_prefix = len(stream_source.shape) - len(spans[-1])
         data_slices = tuple([slice(None)] * n_prefix + spans[0])
         data, attributes = stream_source.dataset.read_data_slice(stream_source.group, stream_source.entry, data_slices)
-        tensor = torch.from_numpy(data)
-        if self._chain_device is not None:
-            tensor = tensor.to(self._chain_device)
-        return tensor, attributes
+        return self._on_chain_device(torch.from_numpy(data)), attributes
 
     def _apply_streamed_region(
         self,

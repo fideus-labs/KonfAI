@@ -46,29 +46,15 @@ class PathCombine(ABC):
 
     def __init__(self) -> None:
         self.windows_1d: list[torch.Tensor]
-        self.overlap: int
         self.overlaps: list[int]
-        self._data_per_device: dict[tuple[torch.device, torch.dtype], torch.Tensor] = {}
 
     def set_patch_config(self, patch_size: list[int], overlap: int | list[int]) -> None:
-        self._data_per_device.clear()
-        overlaps = [overlap] * len(patch_size) if isinstance(overlap, int) else list(overlap)
-        self.overlap = max(overlaps)
-        self.overlaps = overlaps
+        self.overlaps = [overlap] * len(patch_size) if isinstance(overlap, int) else list(overlap)
         # The per-patch weight is the outer product of one 1-D window per axis, each axis tapering over its
         # own overlap. The factors are kept: Accumulator normalizes by a per-axis sum (_weight_geometry). Built
         # on a zero overlap too: a grid placed ``end`` or ``spread`` overlaps where the stride does not, and a
         # Gaussian weighs that band as any other.
-        self.windows_1d = [self._window_1d(size, o) for size, o in zip(patch_size, overlaps, strict=True)]
-
-    @property
-    def data(self) -> torch.Tensor:
-        """The per-pixel window: the outer product of the per-axis factors.
-
-        Derived, not stored: the object is pickled to every rank, and assembly goes through the factors
-        themselves (``Accumulator._weight_geometry``). :meth:`weight` caches what it builds per device and dtype.
-        """
-        return outer_product(self.windows_1d)
+        self.windows_1d = [self._window_1d(size, o) for size, o in zip(patch_size, self.overlaps, strict=True)]
 
     @property
     def selects(self) -> bool:
@@ -78,25 +64,6 @@ class PathCombine(ABC):
         a weighted sum (``Accumulator._blend``).
         """
         return False
-
-    def weight(self, tensor: torch.Tensor) -> torch.Tensor:
-        """The raw per-pixel window on ``tensor``'s device and dtype (cached per pair), unnormalized.
-
-        Assembly does not go through it: Accumulator divides each window by the total over the patches
-        covering a pixel, so what it multiplies by is always in [0, 1].
-        """
-        key = (tensor.device, tensor.dtype)
-        if key not in self._data_per_device:
-            # Match the tensor dtype: a float64 weight would upcast the whole blend.
-            weight = self.data.to(device=tensor.device, dtype=tensor.dtype)
-            if weight.is_floating_point():
-                # A Gaussian tail underflows fp16 (a 96^3 patch corner is ~6e-11): floor at the smallest normal.
-                weight = weight.clamp(min=torch.finfo(weight.dtype).tiny)
-            self._data_per_device[key] = weight
-        return self._data_per_device[key]
-
-    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
-        return self.weight(tensor) * tensor
 
     @abstractmethod
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:

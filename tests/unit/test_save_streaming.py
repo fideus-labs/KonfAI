@@ -233,7 +233,6 @@ def test_failed_sweep_falls_back_to_the_whole_volume_path(tmp_path: Path, monkey
         patch = manager.get_data(0, 0, [], True)
     monkeypatch.undo()
 
-    assert manager._sweep_failed
     # The reason is KEPT, not only warned: a caller with no whole-volume path to fall back to (a
     # reduction reading through this cache) has to raise, and "see the warning it emitted" is no
     # answer for a warning a filter may have swallowed.
@@ -278,7 +277,7 @@ def test_an_interrupted_sweep_aborts_its_stream_and_does_not_fall_back(
     with pytest.raises(KeyboardInterrupt):
         manager.get_data(0, 0, [], True)
     monkeypatch.undo()
-    assert not manager._sweep_failed
+    assert manager._sweep_failure is None
     assert not list((tmp_path / "cache").glob("**/*.tmp"))
     assert not Dataset(tmp_path / "cache", "mha").is_dataset_exist("CT", "CASE_000")
 

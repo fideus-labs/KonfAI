@@ -123,11 +123,7 @@ def _checkpoint_bytes(value: Any) -> int | None:
             return size
         if isinstance(item, (list, tuple, set, frozenset)):
             return size + sum(visit(child) for child in item)
-        if item is None or isinstance(
-            item, (bool, int, float, complex, str, bytes, bytearray, torch.dtype, torch.device)
-        ):
-            return size
-        raise TypeError(type(item).__name__)
+        return size
 
     try:
         return visit(value)

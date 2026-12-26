@@ -224,12 +224,6 @@ class _StreamPlan:
         """Where the per-slab pointwise prefix ends."""
         return self.pipe_start if self.pipe_start is not None else self.tail_start
 
-    @property
-    def mode(self) -> str:
-        if not self.to_sink:
-            return "buffered"
-        return "region" if self.pipe_start is not None else "direct"
-
 
 @dataclass
 class _RegionState:
@@ -704,7 +698,6 @@ class OutputDataset(Dataset, NeedDevice):
                 ),
                 dataset,
                 attribute,
-                number_of_channels_per_model,
             )
             attributes = self.attributes[index_dataset][index_augmentation]
             for transform in self._inverses(dataset, patch=True):  # the model's output, undone before the fold
@@ -740,7 +733,6 @@ class OutputDataset(Dataset, NeedDevice):
         layer: torch.Tensor,
         dataset: DatasetIter,
         attribute: Attribute | None,
-        number_of_channels_per_model: list[int] | None,
     ) -> None:
         """First patch of a (case, augmentation): build the inherited-then-declared header, decide
         the stream plan once per case, and open this augmentation's accumulator."""
@@ -789,33 +781,26 @@ class OutputDataset(Dataset, NeedDevice):
             axis = min(axes)
             # A revision whose chain has a window is finalized whole-volume, by the boxes the window reaches.
             windowed = self.revisions is not None and self._windowed(dataset, source_attribute)
-            plan = (
-                self._plan_stream(dataset, index_dataset, source_attribute, layer, number_of_channels_per_model, axis)
-                if self._streaming_enabled and len(axes) == 1 and not windowed
-                else None
-            )
-            self._stream_plans[index_dataset] = plan
-            if self._streaming_enabled and plan is None and not windowed:
-                reason = (
+            plan = None
+            if self._streaming_enabled and not windowed:
+                refusal = (
                     self._stream_refusal(dataset, index_dataset, source_attribute, layer, axis)
                     if len(axes) == 1
                     else "its copies' patch grids are swept along different axes, and their slabs are joined along one"
                 )
+                if refusal is None:
+                    plan = self._plan_stream(dataset, source_attribute, axis)
+                    path, reason = (
+                        ("streamed", "every stage after the reduction runs slab by slab into the output")
+                        if plan.to_sink
+                        else ("buffered", "the prefix streams into a buffer held whole, and the tail runs from it")
+                    )
+                else:
+                    path, reason = "whole-volume", f"{refusal}. Reported once per reason"
                 self._report_once(
-                    f"whole-volume: {reason}",
-                    f"streaming: case '{input_dataset.name}' takes the whole-volume path: {reason}."
-                    " Reported once per reason.",
+                    f"{path}: {reason}", f"streaming: case '{input_dataset.name}' takes the {path} path: {reason}."
                 )
-            elif plan is not None and not plan.to_sink:
-                reason = "the prefix streams into a buffer held whole, and the tail runs from it"
-                self._report_once(
-                    f"buffered: {reason}", f"streaming: case '{input_dataset.name}' takes the buffered path: {reason}."
-                )
-            elif plan is not None:
-                reason = "every stage after the reduction runs slab by slab into the output"
-                self._report_once(
-                    f"streamed: {reason}", f"streaming: case '{input_dataset.name}' takes the streamed path: {reason}."
-                )
+            self._stream_plans[index_dataset] = plan
         # Everything past this point reads the header at index 0; a patch-level inverse reads one copy
         # per patch, taken before any inverse ran.
         attributes = self.attributes[index_dataset][index_augmentation] = {0: source_attribute}
@@ -1011,26 +996,13 @@ class OutputDataset(Dataset, NeedDevice):
                 return f"the before-reduction transform {type(transform).__name__} is not pixel-local"
         return None
 
-    def _plan_stream(
-        self,
-        dataset: DatasetIter,
-        index: int,
-        attribute: Attribute,
-        layer: torch.Tensor | None = None,
-        number_of_channels_per_model: list[int] | None = None,
-        axis: int = 0,
-    ) -> _StreamPlan | None:
-        """The streaming plan for this case, its slabs cut along ``axis``, or ``None`` for the whole-volume path.
+    def _plan_stream(self, dataset: DatasetIter, attribute: Attribute, axis: int = 0) -> _StreamPlan:
+        """The streaming plan for a case ``_stream_refusal`` lets stream, its slabs cut along ``axis``.
 
         The streamed part of the finalize chain is ``[pointwise*][region and pointwise stages]``. What
         streaming cannot honor becomes a whole-volume TAIL run once on a post-reduction buffer, as does
-        a destination that cannot serve region writes. Refused outright: a reduction that is not
-        voxel-local, a non-voxel-local before-reduction transform, a TTA copy whose un-augment does not
-        act slab by slab (``_tta_streamable``), or a case too light to pay (``_worth_streaming``): see
-        ``_stream_refusal``.
+        a destination that cannot serve region writes.
         """
-        if self._stream_refusal(dataset, index, attribute, layer, axis) is not None:
-            return None
         stages = [
             *(_FinalizeStage(transform, False) for transform in self.after_reduction_transforms),
             *self._way_back(dataset),
@@ -1674,10 +1646,8 @@ class OutputDataset(Dataset, NeedDevice):
         # Abort each open sink so the backend removes the partial entry; the restart rewrites it.
         error = PredictorError("prediction restart: the partial streamed output is discarded")
         for sink in self._stream_sinks.values():
-            try:
+            with suppress(Exception):  # one sink failing to abort must not leak the others
                 sink.abort(error)
-            except Exception:  # nosec B110 - one sink failing to abort must not leak the others
-                pass
         self._stream_sinks.clear()
         self.names.clear()
         for state in self._case_state():
@@ -1910,11 +1880,8 @@ class OutputDataset(Dataset, NeedDevice):
             return None
         if self._stream_way_back(index, result, dataset, spatial):
             return None
-        for transform in self._inverses(dataset, patch=False):
-            result = transform.inverse(self.names[index], result, self.attributes[index][0][0])
-
-        for transform in self.final_transforms:
-            result = transform(self.names[index], result, self.attributes[index][0][0])
+        for stage in self._way_back(dataset):
+            result = stage(self.names[index], result, self.attributes[index][0][0])
 
         return result.cpu() if result.device.type != "cpu" else result
 
@@ -1969,7 +1936,6 @@ class OutputLayerDataset(OutputDataset):
         layer: torch.Tensor,
         dataset: DatasetIter,
         attribute: Attribute | None,
-        number_of_channels_per_model: list[int] | None,
     ) -> None:
         if index_augmentation in self.output_layer_accumulator.get(index_dataset, {}):
             return

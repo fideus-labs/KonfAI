@@ -42,6 +42,7 @@ from konfai.data.patching import (
     blend_axes,
     blend_overlap,
 )
+from konfai.data.patching.blend import outer_product
 from konfai.utils.dataset import Dataset
 from konfai.utils.errors import ConfigError, PatchError
 from konfai.utils.utils import best_sweep_axis, get_patch_slices_from_shape, resolve_overlap
@@ -242,7 +243,7 @@ def test_path_combine_window_is_bounded_and_unit_at_center(combine_cls):
     """Blending windows weight each voxel in [0, 1] and reach 1 at the patch centre."""
     combine = combine_cls()
     combine.set_patch_config([6, 6], 2)
-    window = combine.data
+    window = outer_product(combine.windows_1d)
     assert window.shape == (6, 6)
     assert float(window.min()) >= 0.0
     assert float(window.max()) <= 1.0 + 1e-6
@@ -256,17 +257,7 @@ def test_cosinus_tapers_more_than_mean_in_overlap():
     cosinus = Cosinus()
     cosinus.set_patch_config([6, 6], 2)
     # The very first row/col sits in the overlap border where cosine tapers to ~0.
-    assert float(cosinus.data[0, 0]) < float(mean.data[0, 0])
-
-
-def test_path_combine_call_applies_window_and_caches_device():
-    combine = Mean()
-    combine.set_patch_config([6, 6], 2)
-    tensor = torch.ones(1, 1, 6, 6)
-    weighted = combine(tensor)
-    assert torch.allclose(weighted[0, 0], combine.data)
-    # The window is cached per (device, dtype) on first use and matches the tensor dtype.
-    assert (tensor.device, tensor.dtype) in combine._data_per_device
+    assert float(cosinus.windows_1d[0][0]) < float(mean.windows_1d[0][0])
 
 
 def test_path_combine_overlap_zero_uses_uniform_weights() -> None:
@@ -274,22 +265,15 @@ def test_path_combine_overlap_zero_uses_uniform_weights() -> None:
     for combine_cls in (Mean, Cosinus):
         combine = combine_cls()
         combine.set_patch_config([8, 8, 8], 0)  # must not raise
-        assert combine.data.shape == (8, 8, 8)
-        assert torch.equal(combine.data, torch.ones(8, 8, 8))
-
-
-def test_path_combine_overlap_zero_leaves_tensor_unchanged() -> None:
-    combine = Mean()
-    combine.set_patch_config([4, 4], 0)
-    tensor = torch.arange(16, dtype=torch.float32).reshape(1, 1, 4, 4)
-    assert torch.equal(combine(tensor), tensor)
+        assert torch.equal(outer_product(combine.windows_1d), torch.ones(8, 8, 8))
 
 
 def test_gaussian_window_favours_centre_and_reassembles_to_a_weighted_average():
     gaussian = Gaussian()
     gaussian.set_patch_config([8, 8], 2)
     # A Gaussian importance map: centre weight far exceeds the border, but the edge stays > 0.
-    assert float(gaussian.data[4, 4]) > float(gaussian.data[0, 0]) > 0
+    window = outer_product(gaussian.windows_1d)
+    assert float(window[4, 4]) > float(window[0, 0]) > 0
     # A single patch must still reassemble to its raw values (assemble divides by the accumulated weight).
     accumulator = Accumulator([(slice(0, 8), slice(0, 8))], patch_size=[8, 8], patch_combine=gaussian, batch=True)
     accumulator.add_layer(0, torch.full((1, 1, 8, 8), 3.0))
@@ -562,7 +546,7 @@ def test_blend_weight_factorises_into_one_vector_per_axis(combine_cls):
     naive = torch.zeros(shape)
     for patch_slice in accumulator.patch_slices:
         dest = tuple(slice(s.start, min(s.stop, shape[d])) for d, s in enumerate(patch_slice))
-        naive[dest] += combine.data[tuple(slice(0, d.stop - d.start) for d in dest)]
+        naive[dest] += outer_product(combine.windows_1d)[tuple(slice(0, d.stop - d.start) for d in dest)]
 
     _, totals = accumulator._weight_geometry()
     assert [total.shape for total in totals] == [torch.Size([extent]) for extent in shape]
