@@ -395,6 +395,7 @@ each new epoch's weights between two patches, and it stopped on a checkpoint the
 to read a member again stops if its file changed
 - **apps**: two apps run in one process each import their own modules: a file beside the first one's `model.py` was used
 for the second one's file of the same name, once a preset or `--set` had read the first model
+- **metric**: the `PSNR` of a case equal to its target is infinite by patches too, where the evaluation stopped
 - **model**: a parameter that a model's YAML does not have is refused, with those it has: `chanels` for `channels` was
 ignored, and the default network trained
 - **dataset**: a group is read from its own file only: `CT.mask.nii.gz` could be read as `CT`, where `CT` was missing or

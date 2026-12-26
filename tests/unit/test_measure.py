@@ -1312,6 +1312,12 @@ class TestMaskedLossDeferredValues:
         assert float(value) == pytest.approx(loss.item(), rel=1e-6)
         assert loss.item() == pytest.approx(torch.stack(expected).mean().item(), rel=1e-5)
 
+    def test_the_psnr_of_an_image_and_itself_is_infinite_by_patches_too(self):
+        from konfai.metric.measure import PSNR
+
+        image = torch.rand(1, 1, 4, 4)
+        assert float(PSNR()(image, image)[1]) == PSNR()._finish(0.0, 16) == float("inf")
+
     def test_an_all_empty_mask_reports_nan_and_a_finite_zero_loss(self):
         from konfai.metric.measure import MAE
 
