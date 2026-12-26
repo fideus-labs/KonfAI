@@ -579,9 +579,13 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         then rounded up to the model's valid input multiple (``_presize_free_axes``). True when the grids were re-cut."""
         patch, worst = self.dataset.patch, self.dataset.worst_case_shape()
         budget = patch.voxel_budget(gpu) if patch is not None else None
-        if self._vram_patch_template is None or worst is None or not budget or math.prod(worst) <= budget:
+        if self._vram_patch_template is None or worst is None or not budget:
             return self._presize_free_axes()
-        if patch.mode == "resample":
+        resampled = patch.mode == "resample"
+        # A case taken whole holds its own grid, not the box around every case's: two images of a pair often differ.
+        if (self.dataset.worst_case_voxels() if resampled else math.prod(worst)) <= budget:
+            return self._presize_free_axes()
+        if resampled:
             self._coarsen(budget)
             return True
         candidate = concretize_patch_size(self._vram_patch_template, worst, self._downsampling_factor)

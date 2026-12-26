@@ -273,6 +273,32 @@ def test_a_measured_batch_pins_each_free_axis_to_the_largest_case(monkeypatch, v
     assert predictor.dataset.replanned == pinned
 
 
+@pytest.mark.parametrize(("budget", "coarsened"), [(1000, []), (999, [999])])
+def test_a_pair_is_coarsened_by_its_largest_image_not_by_the_box_around_both(monkeypatch, budget, coarsened):
+    class Patch:
+        mode = "resample"
+
+        def voxel_budget(self, gpu):
+            return budget
+
+    class Dataset:
+        patch = Patch()
+
+        def worst_case_shape(self):
+            return [40, 50, 10]  # an image of 40 x 5 x 5 beside one of 2 x 50 x 10
+
+        def worst_case_voxels(self):
+            return 1000
+
+    predictor = _predictor(1, nb_augmentation=1, reduction=Mean())
+    predictor.dataset, asked = Dataset(), []
+    monkeypatch.setattr(predictor, "_coarsen", asked.append, raising=False)
+    monkeypatch.setattr(predictor, "_presize_free_axes", lambda: False, raising=False)
+
+    assert predictor._presize_patch(None) is bool(coarsened)
+    assert asked == coarsened
+
+
 def test_a_measured_batch_is_the_largest_power_of_two_whose_forward_fits_half_the_memory():
     # A forward holding 300 bytes whatever its batch and 100 per patch: 400 for one, 500 for two.
     # Half of 2200 usable bytes is 1100: eight patches fit (1100 bytes), so eight.
