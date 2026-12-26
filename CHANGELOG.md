@@ -760,6 +760,8 @@ was loaded, whatever the budget. On a scan of 512 × 512 × 799 pixels with a bu
 a pass of its own, then read again.
 - **data**: a compressed input is decompressed once, for the plan of its case and for its read, while the uncompressed
 copies fit the memory budget and the disk has room for as much again. The read of a CT of 512 × 512 × 325 pixels takes 0.1 s instead of 0.8 s after the plan.
+- **data**: a run that may not enter its cache directory (a container, `sudo -u`) reads a compressed image without its
+uncompressed copy; it refused the case
 - **data**: a prediction reads a streamed case in slabs of whole patches, as many as 256 MiB hold, instead of 64 rows:
 the rows two patches share are read and resampled once. On an RTX 3080, DentalSegmentator on a CBCT of 400 × 512 × 512
 pixels takes 5.4 s instead of 6.0 s, and TotalSegmentator's `total-3mm` on a CT of 1,598 slices 10 s instead of 14 s,

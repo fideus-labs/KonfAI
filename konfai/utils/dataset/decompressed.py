@@ -242,7 +242,7 @@ def _nrrd_layout(path: str) -> _Layout | None:
 def _writable(root: Path) -> bool:
     """Whether twins can be made under ``root``: its nearest existing ancestor is a directory this
     process may write. Asked once per root, and it creates nothing."""
-    existing = next(part for part in (root, *root.parents) if part.exists())
+    existing = next(part for part in (root, *root.parents) if os.path.exists(part))
     return existing.is_dir() and os.access(existing, os.W_OK | os.X_OK)
 
 
@@ -275,7 +275,8 @@ def servable(path: str, case: str) -> _Layout | None:
     if target is None:
         return None
     twin_path, found = target
-    if twin_path.exists() or (_writable(_root()) and _fits(twin_path.parent, found.nbytes)):
+    # os.path.exists: Path's raises where this process may not enter the cache.
+    if os.path.exists(twin_path) or (_writable(_root()) and _fits(twin_path.parent, found.nbytes)):
         return found
     return None
 
@@ -296,7 +297,7 @@ def twin(path: str, case: str, make: bool = True) -> str | None:
     if target is None:
         return None
     twin_path, found = target
-    if twin_path.exists():
+    if os.path.exists(twin_path):
         return str(twin_path)
     if not make:
         return None
@@ -343,8 +344,9 @@ def release(case: str, keep: float = 0) -> None:
     for the writer that may hold them.
     """
     run = _run_directory()
-    if (held := _held(run)) <= keep and _fits(run, held):
-        return
+    with contextlib.suppress(OSError):
+        if (held := _held(run)) <= keep and _fits(run, held):
+            return
     prefix, suffixes = _case_prefix(case), tuple(twin for _, twin in _TWIN_SUFFIXES)
     with contextlib.suppress(OSError), os.scandir(run) as listing:
         for entry in listing:

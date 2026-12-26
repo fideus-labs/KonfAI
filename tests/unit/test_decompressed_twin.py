@@ -482,6 +482,23 @@ def test_release_removes_every_twin_read_for_the_case_from_any_root(tmp_path: Pa
         )
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX directory permissions, not as root")
+def test_a_cache_this_process_cannot_enter_is_done_without(tmp_path: Path, cache: Path) -> None:
+    """A container or ``sudo -u``: the case is read from its compressed file, and left, as any other."""
+    _cohort(tmp_path / "Dataset", cases=1)
+    cache.mkdir()
+    cache.chmod(0)
+    try:
+        with decompressed.run_scope():
+            region = (slice(None), slice(0, 2), slice(0, 2), slice(0, 2))
+            data, _ = Dataset(tmp_path / "Dataset", "nii.gz").read_data_slice("CT", "P0", region)
+            decompressed.release("P0")
+    finally:
+        cache.chmod(0o700)
+    assert data.shape == (1, 2, 2, 2)
+    assert not _twins(cache)
+
+
 def test_a_twin_a_plan_read_is_kept_for_the_read_within_the_memory_budget(tmp_path: Path, cache: Path) -> None:
     _cohort(tmp_path / "Dataset", cases=2)
     dataset = Dataset(tmp_path / "Dataset", "nii.gz")
