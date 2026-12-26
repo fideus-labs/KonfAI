@@ -114,7 +114,7 @@ def test_reports_report_and_evidence(report: Path) -> None:
         assert client.get("/api/scout/reports", params={"session": "other"}).json() == {"reports": []}
         data = client.get("/api/scout/report", params={"session": "exp", "name": "demo"}).json()
         assert data["image"] == "/data/c1/ct.mha" and data["truth_available"] is True
-        assert data["observations"][0]["box_mm"]["max"] == [10, 10, 10] and data["views"] == 1
+        assert data["observations"][0]["box_mm"]["max"] == [10, 10, 10]
         assert data["views_meta"] == [
             {
                 "id": "v001",

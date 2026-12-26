@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from konfai_mcp.experiment_state import ACTIVE_STATUS
+from konfai_mcp.file_io import write_json_atomic
 from konfai_mcp.server_jobs import job_process_alive
 
 from .agent import _brain_name, call_mcp_tool, make_agent
@@ -314,17 +315,15 @@ class _Registry:
 
     def _save(self) -> None:
         target = _sessions_file()
-        try:
+        payload = {
+            "sessions": [
+                {"name": name, **{key: getattr(self._sessions[name], key) for key in _SAVED}}
+                for name in (*self._order, *self._unordered())
+            ],
+            "brain": self._brain,
+            "model": self._model,
+            "effort": self._effort,
+        }
+        with suppress(OSError):
             target.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "sessions": [
-                    {"name": name, **{key: getattr(self._sessions[name], key) for key in _SAVED}}
-                    for name in (*self._order, *self._unordered())
-                ],
-                "brain": self._brain,
-                "model": self._model,
-                "effort": self._effort,
-            }
-            target.write_text(json.dumps(payload), encoding="utf-8")
-        except OSError:
-            pass
+            write_json_atomic(target, payload)

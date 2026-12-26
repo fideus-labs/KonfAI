@@ -882,6 +882,21 @@ ignored
 - **scout**: `render` and `export` refuse a JSON that is not a report of Scout: they wrote an empty one
 - **studio**: a local model whose tool call cannot be read is asked to make it again: the tool ran without its arguments,
   and every later message could be refused.
+- **studio**: a listing cut at its limit says how many folders and files it leaves out, and shows up to 500 of each. The
+  panel names every checkpoint and every prediction of an experiment: it stopped at 50.
+- **studio**: a case of the scores table opens where its own run or app trial predicted it, and the panel says when no
+  prediction of that run is left.
+- **studio**: a run that has no log yet shows no images: it showed those of another run.
+- **studio**: a second click on Browse files opens the listing again.
+- **studio**: a config check or a leaderboard that fails says why.
+- **studio**: a first message stays in the composer when its experiment cannot be created: it was lost.
+- **studio**: Stop stays while an answer is running: the title written at the end of the previous one removed it.
+- **studio**: the terminal opened again after its shell ended starts one shell: it started two.
+- **studio**: two windows that open TensorBoard together share one server.
+- **studio**: the list of experiments survives a write cut short.
+- **studio**: a local model server is no longer asked for a Claude model when no model is named: the message says to name
+  one.
+- **studio**: on a phone Compare puts its two views one above the other, and an enlarged curve shows its grid.
 
 ### ⚡ Performance
 

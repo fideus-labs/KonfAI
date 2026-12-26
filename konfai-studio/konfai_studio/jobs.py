@@ -274,20 +274,18 @@ def _discover_run_logs(job: dict[str, Any]) -> list[tuple[Path, str, str]]:
     return found
 
 
-def _runtime_events(line: str, run: str, kind: str, step: int) -> tuple[list[dict[str, Any]], int]:
+def _runtime_events(line: str, run: str, kind: str) -> list[dict[str, Any]]:
     """The structured SSE events for one runtime-log line, tagged with its run + kind: a ``metric``
     (per-model values + learning rate + host memory/CPU), a ``progress`` for a metric-less phase
-    (caching, plain inference), or a ``control`` for the trainer's answer to a live request. Returns
-    (events, new step). The step is a per-run counter."""
+    (caching, plain inference), or a ``control`` for the trainer's answer to a live request."""
     told = parse_answer(line)
     if told is not None:
         event = {"type": "control", "run": run, "kind": kind, **told}
         with suppress(TypeError, ValueError):  # a change is dated by its request, when the line says it
             event["at"] = int(datetime.fromisoformat(told["sent"]).timestamp() * 1000)
-        return [event], step
+        return [event]
     entry = parse_live_metric_line(line)
     if entry is not None:
-        step += 1
         values = dict(entry["flat_metrics"])
         if entry["stage"] == "Training":
             # learning rate is a training-only signal, never chart it under validation
@@ -298,7 +296,6 @@ def _runtime_events(line: str, run: str, kind: str, step: int) -> tuple[list[dic
                 "type": "metric",
                 "run": run,
                 "kind": kind,
-                "step": step,
                 "stage": entry["stage"].lower(),
                 # Training/Validation/Prediction, or the eval split ("Metric TRAIN") carried on `label`.
                 "label": entry.get("label") or entry["stage"],
@@ -306,7 +303,7 @@ def _runtime_events(line: str, run: str, kind: str, step: int) -> tuple[list[dic
                 "progress": entry.get("progress"),
                 **host,
             }
-        ], step
+        ]
     progress = parse_live_progress(line)
     if progress is not None:
         label = progress_label(line)
@@ -320,8 +317,8 @@ def _runtime_events(line: str, run: str, kind: str, step: int) -> tuple[list[dic
                 "progress": progress,
                 **parse_host_stats(line),
             }
-        ], step
-    return [], step
+        ]
+    return []
 
 
 def _transform_outputs(session: str, base: str) -> list[dict[str, str]]:
@@ -557,9 +554,8 @@ async def live(session: str = Query("default")) -> StreamingResponse:
                             # Only a new job's console starts empty. Clearing on a status change too
                             # would drop a crashed run's traceback the instant it turned red.
                             "console_reset": fresh_console,
-                            # A failed job's recorded error and konfai-mcp's reading of it (the cause and
-                            # the fix), so the user reads those rather than the raw log.
-                            "error": latest.get("error"),
+                            # konfai-mcp's reading of a failed job (the cause and the fix), so the user reads
+                            # that rather than the raw log.
                             "diagnosis": job_diagnosis(
                                 {"status": status, "error": latest.get("error")}, Path(latest["log_path"])
                             ),
@@ -615,7 +611,6 @@ async def live(session: str = Query("default")) -> StreamingResponse:
                         "path": log,
                         "pos": _tail_start(log, _RUNTIME_BACKFILL),
                         "buf": "",
-                        "step": 0,
                     }
                 feed = feeds[feed_key]
                 # The log path is the run's identity; the name discovered beside it can change under us
@@ -631,8 +626,7 @@ async def live(session: str = Query("default")) -> StreamingResponse:
                 # opened after it ended shows when it ran. An event that says its own time keeps it.
                 written = _written_ms(feed["path"]) if lines else None
                 for line in lines:
-                    events, feed["step"] = _runtime_events(line, feed["run"], feed["kind"], feed["step"])
-                    for event in events:
+                    for event in _runtime_events(line, feed["run"], feed["kind"]):
                         yield _sse(event if written is None else {"at": written, **event})
             await asyncio.sleep(0.6)
 

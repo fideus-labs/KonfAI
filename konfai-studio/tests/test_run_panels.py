@@ -27,6 +27,7 @@ import asyncio
 import json
 import os
 import socket
+import time
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +173,58 @@ def test_a_workspace_that_survives_deletion_is_not_forgotten(workspace: Path, mo
     monkeypatch.setattr(paths.shutil, "rmtree", lambda *a, **k: None)  # a delete that cannot complete
     assert asyncio.run(registry.remove("exp")) is False
     assert registry.names() == ["exp"]
+
+
+def test_a_run_without_a_log_yet_shows_no_images_of_another(workspace: Path) -> None:
+    from konfai_studio.tensorboard import _tb_image_dir
+
+    (workspace / "Statistics" / "before" / "tb").mkdir(parents=True)
+
+    assert _tb_image_dir("exp", "Statistics/before") is not None
+    assert _tb_image_dir("exp", "") is None
+
+
+def test_two_requests_share_one_tensorboard(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai_studio import tensorboard
+
+    (workspace / "Statistics" / "run" / "tb").mkdir(parents=True)
+    started: list[Any] = []
+
+    class Proc:
+        def __init__(self, *_: object, **__: object) -> None:
+            started.append(self)
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            return None
+
+    async def twice() -> list[dict[str, Any]]:
+        return await asyncio.gather(tensorboard.tensorboard_link("exp"), tensorboard.tensorboard_link("exp"))
+
+    monkeypatch.setattr(tensorboard.shutil, "which", lambda _: "tensorboard")
+    monkeypatch.setattr(tensorboard.subprocess, "Popen", Proc)
+    monkeypatch.setattr(tensorboard, "_answers", lambda proc, port: time.sleep(0.1) is None)
+    try:
+        first, second = asyncio.run(twice())
+        assert first["ok"] and first == second and len(started) == 1
+    finally:
+        tensorboard.reap_tb_servers()
+
+
+def test_what_a_long_list_leaves_out_is_counted(workspace: Path) -> None:
+    (workspace / "Checkpoints" / "run").mkdir(parents=True)
+    for n in range(510):
+        (workspace / "Checkpoints" / "run" / f"{n:03d}.pt").touch()
+
+    with TestClient(server.app) as client:
+        listed = client.get("/api/experiment/ls", params={"session": "exp", "path": "Checkpoints/run"}).json()
+        browsed = client.get("/api/browse", params={"path": str(workspace / "Checkpoints" / "run")}).json()
+        held = client.get("/api/experiment", params={"session": "exp"}).json()["checkpoints"]
+
+    assert (len(listed["files"]), listed["unlisted"]) == (len(browsed["files"]), browsed["unlisted"]) == (500, 10)
+    assert len(held) == 510
 
 
 def test_tensorboard_waits_for_its_port(monkeypatch: pytest.MonkeyPatch) -> None:

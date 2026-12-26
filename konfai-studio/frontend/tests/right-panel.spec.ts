@@ -8,7 +8,7 @@ const cases = [
     data: { previews: [{ label: "Training/CT", steps: [1] }] }, result: ".sample-card" },
   { endpoint: "evaluations", label: "evaluation scores", run: "trial-a", kind: "evaluation",
     data: { runs: [{ run: "trial-a", split: "TRAIN", metrics: [{ name: "Dice", mean: 0.95 }],
-      cases: 1, case_metrics: [], case_rows: [] }] }, result: ".evrun" },
+      case_rows: [] }] }, result: ".evrun" },
   { endpoint: "leaderboard", label: "the leaderboard", run: "", kind: "train",
     data: { leaderboards: { Dice: [{ run_name: "trial-a", value: 0.95, direction: "max" }] } }, result: ".lb-card" },
 ];
@@ -105,7 +105,7 @@ test("a Scout observation shows the blind second reader's own words", async ({ p
     second_reading: { answer: "not_visible", text: "In v005 the boundary is continuous.", views: ["v005"] } };
   await page.route("**/api/scout/report?**", (route) => route.fulfill({ json: { name: "demo", task: "segmentation",
     case: "c", image: null, truth_available: false, conclusion: null, observations: [observation], measurements: [],
-    views: 0, views_meta: [], usage: null, budget: null, error: null, provider: null, mode: null, report_md: "" } }));
+    views_meta: [], usage: null, budget: null, error: null, provider: null, mode: null, report_md: "" } }));
   await mount(page, "PanelProbe", { stream: idleStream() });
   await page.getByRole("button", { name: "Scout", exact: true }).click();
 
@@ -200,7 +200,7 @@ test("a live change reads as sent until the trainer answers it, then as what it 
 test("the cases lead with the worst, and a menu on a case, a run or a file acts on it", async ({ page }) => {
   await studioRoutes(page);
   await page.route("**/api/evaluations?**", (route) => route.fulfill({ json: { runs: [{ run: "trial-a", split: "TRAIN",
-    metrics: [{ name: "Dice", direction: "max", mean: 0.6, "50pc": 0.7 }], cases: 2, case_metrics: ["Dice"],
+    metrics: [{ name: "Dice", direction: "max", mean: 0.6, "50pc": 0.7 }],
     case_rows: [{ case: "good", values: { Dice: 0.9 } }, { case: "bad", values: { Dice: 0.3 } }] }] } }));
   const runs = [finishedRun("trial-a", "evaluation"), finishedRun("trial-a", "train")];
   await mount(page, "PanelProbe", { stream: idleStream(runs) });
@@ -235,4 +235,49 @@ test("the cases lead with the worst, and a menu on a case, a run or a file acts 
   await expect(asked).toHaveText("Inspect this result with Scout: /workspace/ct.nii.gz");
   await page.getByText("Config.yml").click({ button: "right" });
   await expect(menu.getByRole("menuitem")).toHaveText(["Open", "Ask the assistant about it"]);
+});
+
+test("Browse files opens again on a second click, and a case opens where its own run predicted it", async ({ page }) => {
+  await studioRoutes(page);
+  const held: Record<string, string> = { "Statistics/trial-a": "Config.yml", "AppPipelines/MR-1/Output/P000": "sCT.nii.gz" };
+  await page.route("**/api/experiment/ls?**", (route) => {
+    const name = held[new URL(route.request().url()).searchParams.get("path") ?? ""];
+    return route.fulfill({ json: { root: "/workspace", dirs: [], files: name ? [{ name }] : [], unlisted: name ? 3 : 0 } });
+  });
+  await page.route("**/files/volume**", (route) => route.fulfill({ status: 200, contentType: "application/gzip", body: tinyNifti() }));
+  await page.route("**/api/evaluations?**", (route) => route.fulfill({ json: { runs: [{ run: "MR-1", split: "TRAIN",
+    metrics: [{ name: "Dice", direction: "max", mean: 0.6 }], case_rows: [{ case: "P000", values: { Dice: 0.6 } }] }] } }));
+  const app = "AppPipelines/MR-1";
+  await mount(page, "PanelProbe", { stream: idleStream([
+    finishedRun("trial-a", "train"),
+    { ...finishedRun("Synth", "evaluation"), base: `${app}/Evaluations/Synth` },
+    { ...finishedRun("Synth", "prediction"), base: `${app}/Predictions/Synth`, data: `${app}/Output` },
+  ]) });
+
+  let read = 0;
+  page.on("request", (request) => (read += Number(request.url().includes("/api/experiment/file"))));
+  for (const times of [1, 2]) {
+    await page.getByRole("button", { name: /trial-a/ }).click();
+    await page.getByRole("button", { name: /Browse files/ }).click();
+    await expect.poll(() => read).toBe(times);
+  }
+
+  await page.getByRole("button", { name: /Synth/ }).click();
+  await page.locator(".run-tab", { hasText: "evaluation" }).click();
+  await page.getByText(/Per case/).click();
+  await page.locator(".evcase", { hasText: "P000" }).click();
+  await expect.poll(async () => JSON.parse((await page.locator("#volumes").textContent()) ?? "{}").path).toBe(`/workspace/${app}/Output/P000/sCT.nii.gz`);
+});
+
+test("a refused validation and a leaderboard that failed say why", async ({ page }) => {
+  await studioRoutes(page);
+  await page.route("**/api/leaderboard?**", (route) => route.fulfill({ json: { ok: false, detail: "Metric_TRAIN.json is damaged" } }));
+  await page.route("**/api/job/validate", (route) => route.fulfill({ json: { ok: false, detail: "no running training job" } }));
+  const run = { ...finishedRun("trial-a", "train"), status: "running" };
+  await mount(page, "PanelProbe", { stream: { ...idleStream([run, finishedRun("trial-b", "train")]), activeRun: run.key, run: "trial-a", status: "running", kind: "train" } });
+
+  await page.getByRole("button", { name: "Validate now" }).click();
+  await expect(page.locator(".rtab-note")).toHaveText("no running training job");
+  await page.getByRole("button", { name: "Leaderboard", exact: true }).click();
+  await expect(page.locator(".lb .empty")).toHaveText("Metric_TRAIN.json is damaged");
 });

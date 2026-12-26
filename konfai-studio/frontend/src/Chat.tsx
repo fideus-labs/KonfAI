@@ -99,7 +99,6 @@ const STEP_LABEL: Record<Step, string> = { data: "Data", model: "Model", predict
 // The step a job of each kind writes.
 const JOB_STEP: Record<string, Step> = {
   train: "model",
-  resume: "model",
   finetune: "model",
   prediction: "predictions",
   infer: "predictions",
@@ -516,10 +515,7 @@ export default function Chat({
       });
       return;
     }
-    if (onSubmit?.(text)) {
-      if (override === undefined) setInput("");
-      return; // a draft: the parent creates the task and re-sends there
-    }
+    if (onSubmit?.(text)) return; // a draft: the parent creates the task and re-sends there, or fails and the text stays
     if (override === undefined) setInput("");
     busyRef.current = true;
     setBusy(true);
@@ -546,10 +542,13 @@ export default function Chat({
         setInput((v) => v || text);
       }
     } finally {
-      busyRef.current = false;
-      setBusy(false);
-      const next = queued.current.shift();
-      if (next !== undefined) void send(next, true); // whatever was typed while this turn ran
+      // The answer was done before its stream ended (the title came last): the next turn may be under way.
+      if (ctrlRef.current === ctrl) {
+        busyRef.current = false;
+        setBusy(false);
+        const next = queued.current.shift();
+        if (next !== undefined) void send(next, true); // whatever was typed while this turn ran
+      }
     }
   }
 

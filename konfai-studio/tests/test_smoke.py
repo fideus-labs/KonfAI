@@ -109,6 +109,26 @@ def test_the_environment_wins_over_the_saved_backend(monkeypatch: pytest.MonkeyP
     assert (after.brain(), after.model(), after.effort()) == ("claude-code", "qwen2.5:14b", "max")
 
 
+def test_a_write_cut_short_keeps_the_experiments_saved_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai_studio.registry import _Registry
+
+    before = _Registry()
+    before.set_title("exp", "Lungs")
+
+    def disk_full(path: Path, text: str, **_: object) -> int:
+        with path.open("w") as file:
+            file.write(text[:20])
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as full:
+        full.setattr(Path, "write_text", disk_full)
+        before.set_title("exp", "Lungs, second")
+
+    after = _Registry()
+    after.load()
+    assert after.title("exp") == "Lungs"
+
+
 def test_a_sessions_file_of_an_earlier_version_is_refused_by_name() -> None:
     from konfai_studio.paths import _sessions_file
     from konfai_studio.registry import _Registry

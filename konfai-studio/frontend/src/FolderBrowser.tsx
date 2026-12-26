@@ -23,6 +23,7 @@ export default function FolderBrowser({
   const [resolved, setResolved] = useState("");
   const [dirs, setDirs] = useState<string[]>([]);
   const [files, setFiles] = useState<string[]>([]);
+  const [unlisted, setUnlisted] = useState(0); // what the server left out of a long listing
   const [parent, setParent] = useState<string | null>(null);
   const [error, setError] = useState("");
   // The path, editable. Clicking through the tree from $HOME to a mounted share is a long walk, and a
@@ -70,6 +71,7 @@ export default function FolderBrowser({
         setTyped(d.path);
         setDirs(d.dirs);
         setFiles(d.files ?? []);
+        setUnlisted(d.unlisted ?? 0);
         setParent(d.parent);
       })
       .catch((e) => {
@@ -130,6 +132,7 @@ export default function FolderBrowser({
                 <span className="fdot" /> {f}
               </button>
             ))}
+          {resolved && unlisted > 0 && <div className="modal-empty">{unlisted} more, not listed: type the path</div>}
           {dirs.length === 0 && (!onPickFile || files.length === 0) && (
             <div className="modal-empty">nothing here</div>
           )}

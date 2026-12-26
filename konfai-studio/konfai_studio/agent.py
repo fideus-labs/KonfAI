@@ -67,7 +67,7 @@ def _require_claude_code() -> None:
         raise RuntimeError(f"The Claude Code brain needs the 'claude' CLI on PATH: install Claude Code, {switch}.")
 
 
-DEFAULT_MODEL = os.environ.get("KONFAI_STUDIO_MODEL", "claude-opus-5-5")
+DEFAULT_MODEL = "claude-opus-5-5"  # of the Anthropic API brain
 MAX_TOKENS = int(os.environ.get("KONFAI_STUDIO_MAX_TOKENS", "16000"))
 MAX_TURNS = int(os.environ.get("KONFAI_STUDIO_MAX_TURNS", "30"))
 
@@ -585,7 +585,7 @@ class StudioAgent:
     async def __aenter__(self) -> StudioAgent:
         await self._client.__aenter__()
         mcp_tools = await self._client.list_tools()
-        model = self._model or os.environ.get("KONFAI_STUDIO_MODEL") or DEFAULT_MODEL
+        model = self._model or DEFAULT_MODEL
         if _brain_name(self._brain) == "openai":
             self._kind, self._backend = "openai", OpenAIBackend(mcp_tools, self._call_tool, model, self._effort)
         else:
@@ -678,7 +678,7 @@ class ClaudeCodeAgent:
             tools=_BUILTIN_TOOLS,
             system_prompt=SYSTEM_PROMPT,
             setting_sources=[],
-            model=model or os.environ.get("KONFAI_STUDIO_MODEL") or None,
+            model=model,
             effort=cast(Any, effort),
             cwd=_workspace_cwd(),
             resume=resume,  # continue the prior transcript after a server restart
@@ -880,4 +880,6 @@ def make_agent(
     if backend == "claude-code":
         _require_claude_code()
         return ClaudeCodeAgent(session, model=model, resume=resume, on_session_id=on_session_id, effort=effort)
+    if backend == "openai" and not model:
+        raise RuntimeError("This backend serves several models: name one in the Model box, or in KONFAI_STUDIO_MODEL.")
     return StudioAgent(session, brain=backend, model=model, history_file=history_file, effort=effort)

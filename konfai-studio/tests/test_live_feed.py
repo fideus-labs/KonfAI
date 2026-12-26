@@ -211,17 +211,16 @@ def test_a_transform_run_log_yields_its_counter_and_never_a_curve_from_its_last_
     counter = (
         "Transform : 3 streamed | 1 loaded | 0 reduced | 0 whole-volume | 2 skipped:  60% 6/10 [00:12<00:08,  2.00s/it]"
     )
-    [event], step = _runtime_events(counter, "PREP", "transform", 0)
+    [event] = _runtime_events(counter, "PREP", "transform")
     assert (event["type"], event["stage"], event["label"]) == ("progress", "transform", "Transform")
     assert (event["progress"]["step"], event["progress"]["total"]) == (6, 10)
-    assert step == 0
 
     for closing in (
         "[KonfAI] done in 31.2 s: 9 written (7 streamed, 1 loaded, 1 whole-volume, 0 reduced) -> outputs in o.json",
         "[KonfAI] rank 1/2 done in 31.2 s: 4 written (3 streamed, 1 loaded, 0 whole-volume, 0 reduced)"
         ", 1 already written (--overwrite recomputes), 1 FAILED -> outputs in o.json",
     ):
-        assert _runtime_events(closing, "PREP", "transform", 0) == ([], 0)
+        assert _runtime_events(closing, "PREP", "transform") == []
 
 
 def test_a_run_whose_data_is_its_own_directory_carries_no_override(tmp_path: Path) -> None:
@@ -665,9 +664,8 @@ def test_a_status_change_re_announces_the_job_without_wiping_its_console(tmp_pat
     assert [event["status"] for event in announcements] == ["running", "error"]
     assert [event["console_reset"] for event in announcements] == [True, False]
     assert {event["job_id"] for event in announcements} == {"job-1"}  # what a live request of the page names
-    # The failed job carries its error and its reading, the cause and the fix, not the raw log alone.
+    # The failed job carries the reading of its error, the cause and the fix, not the raw log alone.
     assert announcements[0]["diagnosis"] is None
-    assert announcements[1]["error"] == "[Config] 'Trainer.Dataset' is empty."
     assert {"kind", "summary", "fix"} <= set(announcements[1]["diagnosis"])
 
 

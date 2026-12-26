@@ -73,7 +73,6 @@ export type RunFeed = {
   data: string; // where the run's DATA is, when that is not its run dir (a transform writes elsewhere); "" otherwise
   outputs: RunOutput[]; // a transform's chains, one destination each (`data` is the first); [] for every other kind
   status: string;
-  startedAt: number;
   series: Record<string, Series>; // keyed `${label}/${metric}`
   controls: Control[]; // the live requests the trainer answered, oldest first
   live: LiveStatus | null;
@@ -163,7 +162,6 @@ export function useJobStream(session: string, runNonce: number): JobStream {
             data: "",
             outputs: [],
             status: "running",
-            startedAt: Date.now(),
             series: {},
             controls: [],
             live: null,

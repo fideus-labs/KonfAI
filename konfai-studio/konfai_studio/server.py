@@ -313,7 +313,7 @@ def _tool_count() -> int:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"status": "ok", "agent": "ready", "tools": await asyncio.to_thread(_tool_count)}
+    return {"status": "ok", "tools": await asyncio.to_thread(_tool_count)}
 
 
 @app.get("/api/sessions")
@@ -354,7 +354,6 @@ async def create_session() -> dict[str, Any]:
     """Start a new experiment under a fresh id the LLM titles later. The agent spins up lazily on the
     first message."""
     name = _reg.new_experiment()
-    _reg.register(name)
     return {"sessions": _reg.names(), "current": name, "titles": _reg.titles()}
 
 
@@ -439,6 +438,9 @@ async def stat(path: str = Query(...)) -> dict[str, bool]:
     return {"exists": p.exists(), "is_dir": p.is_dir()}
 
 
+_LISTED = 500  # the folders, and the files, a listing gives: it counts the others
+
+
 @app.get("/api/browse")
 def browse(path: str = Query("")) -> dict[str, Any]:
     """List a host directory's sub-folders so the UI can pick a dataset.
@@ -461,8 +463,9 @@ def browse(path: str = Query("")) -> dict[str, Any]:
     return {
         "path": str(root),
         "parent": str(root.parent) if root.parent != root else None,
-        "dirs": dirs[:500],
-        "files": files[:60],
+        "dirs": dirs[:_LISTED],
+        "files": files[:_LISTED],
+        "unlisted": len(dirs[_LISTED:]) + len(files[_LISTED:]),
     }
 
 
@@ -627,8 +630,8 @@ async def set_llm(req: LLMChoice) -> dict[str, Any]:
 
 @app.get("/api/device")
 async def get_device() -> dict[str, Any]:
-    """Per-experiment compute device map (+ the default a fresh experiment starts from)."""
-    return {"devices": _reg.devices(), "default": _reg.device("")}
+    """Per-experiment compute device map."""
+    return {"devices": _reg.devices()}
 
 
 @app.post("/api/device")
@@ -757,9 +760,8 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
         # Per-case scores: transpose {metric: {case: value}} → [{case, values:{metric: value}}] so the UI
         # can navigate every case's numbers alongside the aggregate.
         cases = payload.get("case", {})
-        metric_names = [row["name"] for row in metrics]
         per_case: dict[str, dict[str, float]] = {}
-        for name in metric_names:
+        for name in (row["name"] for row in metrics):
             for case_name, value in (cases.get(name) or {}).items():
                 if isinstance(value, (int, float)):
                     per_case.setdefault(case_name, {})[name] = float(value)
@@ -770,8 +772,6 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
                 "run": metric_run_name(path, layout.workspace_dir()),
                 "split": split,
                 "metrics": metrics,
-                "cases": len(case_rows),
-                "case_metrics": metric_names,
                 "case_rows": case_rows,
             }
         )
@@ -863,7 +863,12 @@ def experiment_ls(session: str = Query("default"), path: str = Query("")) -> dic
                 files.append({"name": entry.name, "size": entry.stat().st_size})
             except OSError:
                 continue
-    return {"root": str(_session_path(session, "")), "dirs": dirs[:200], "files": files[:200]}
+    return {
+        "root": str(_session_path(session, "")),
+        "dirs": dirs[:_LISTED],
+        "files": files[:_LISTED],
+        "unlisted": len(dirs[_LISTED:]) + len(files[_LISTED:]),
+    }
 
 
 _FILE_VIEW_CAP = 400_000  # bytes shown in the experiment file viewer
@@ -895,18 +900,17 @@ def _experiment_info(session: str, jobs: list[dict[str, Any]]) -> dict[str, Any]
     """What an experiment contains: drives the UI's overview and greys out impossible actions."""
     root = _session_dir(session)
     if not root.is_dir():
-        return {"checkpoints": [], "predictions": [], "jobs": [], "bundlable": False, "exportable": False}
+        return {"checkpoints": [], "predictions": [], "jobs": [], "bundlable": False}
     # "**/Checkpoints" / "**/Predictions" so isolated app outputs (<app_output>-<hash>/…) count too.
     checkpoints = sorted(p.relative_to(root).as_posix() for p in root.glob("**/Checkpoints/**/*.pt"))
     predictions = sorted(
         {p.name for pred in root.glob("**/Predictions") if pred.is_dir() for p in pred.iterdir() if p.is_dir()}
     )
     return {
-        "checkpoints": checkpoints[:50],
-        "predictions": predictions[:50],
-        "jobs": [{"run": job.get("run_name"), "kind": job.get("kind"), "status": job["status"]} for job in jobs[:10]],
+        "checkpoints": checkpoints,
+        "predictions": predictions,
+        "jobs": [{"run": job.get("run_name"), "kind": job.get("kind"), "status": job["status"]} for job in jobs],
         "bundlable": bool(checkpoints),
-        "exportable": any(job.get("run_name") for job in jobs[:10]),
     }
 
 
@@ -1115,8 +1119,10 @@ async def job_settings(session: str = Query("default"), job: str | None = Query(
     job_id, error = _require_train_job(name, job)
     if error is not None:
         return error
-    ok, _, state = await _mcp_json(name, "control_training", {"job_id": job_id})
-    _, _, known = await _mcp_json(name, "list_components", {"kind": "criterion"})
+    (ok, _, state), (_, _, known) = await asyncio.gather(
+        _mcp_json(name, "control_training", {"job_id": job_id}),
+        _mcp_json(name, "list_components", {"kind": "criterion"}),
+    )
     return {
         "ok": ok,
         "settings": state.get("settings", {}),
@@ -1261,7 +1267,6 @@ async def scout_report(session: str = Query("default"), name: str = Query(...)) 
         "truth_available": case.get("truth_available"),
         # what each evidence image shows, so a caption can say it without the image: the picture itself is
         # /api/scout/evidence
-        "views": len(report["views"]),
         "views_meta": report["views"],
     }
 

@@ -540,8 +540,6 @@ body {
   display: none;
 }
 
-/* ---- dataset bar (per task) ---- */
-
 /* ---- folder browser modal ---- */
 .modal-back {
   position: fixed;
@@ -742,27 +740,6 @@ dialog.modal-back::backdrop {
   border-radius: 50%;
   background: var(--blue);
 }
-.titlebar .chip.sel {
-  padding: 2px 6px 2px 9px;
-}
-.titlebar .chip.sel select {
-  appearance: none;
-  background: none;
-  border: none;
-  color: var(--ink);
-  font-family: var(--fmono);
-  font-size: 11px;
-  padding: 1px 4px;
-  cursor: pointer;
-}
-.titlebar .chip.sel select:focus {
-  outline: none;
-  color: var(--accent-ink);
-}
-.titlebar .chip.sel select option {
-  background: var(--panel-2);
-  color: var(--ink);
-}
 
 /* ---- workspace: conversation | what it is about ---- */
 .work {
@@ -926,7 +903,6 @@ dialog.modal-back::backdrop {
   color: var(--spark);
 }
 .a .text {
-  white-space: pre-wrap;
   font-size: 14.5px;
   line-height: 1.6;
   color: var(--ink-2);
@@ -1483,27 +1459,13 @@ dialog.modal-back::backdrop {
 .ctab.on {
   color: var(--ink-2);
 }
-.console-head .run {
-  color: var(--accent-ink);
-  font-family: var(--fmono);
-  font-size: 11px;
-  margin-left: 8px;
-}
 .console-head .cst {
   color: var(--muted);
   font-family: var(--fmono);
   font-size: 11px;
 }
-.console-head .cst.running,
-.console-head .cst.waiting,
-.console-head .cst.queued {
+.console-head .cst.running {
   color: var(--working);
-}
-.console-head .cst.done {
-  color: var(--good);
-}
-.console-head .cst.error {
-  color: var(--err);
 }
 .console-head .toggle {
   margin-left: auto;
@@ -1517,24 +1479,22 @@ dialog.modal-back::backdrop {
 
 /* live training curves: uniform cards */
 .mcard {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--panel);
-  padding: 9px 11px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--panel-2);
+  padding: 12px 13px 9px;
 }
 .mcard-head {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin-bottom: 6px;
 }
 .mcard-head .mk {
   font-family: var(--fmono);
-  font-size: 10.5px;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  font-size: 12.5px;
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1542,13 +1502,13 @@ dialog.modal-back::backdrop {
 
 .mspark {
   width: 100%;
-  height: 44px;
+  height: 116px;
   display: block;
 }
 .mspark .line {
   fill: none;
   stroke: var(--current);
-  stroke-width: 1.5;
+  stroke-width: 2;
 }
 .mspark .area {
   fill: var(--accent-t);
@@ -1561,12 +1521,6 @@ dialog.modal-back::backdrop {
   font-family: var(--fmono);
   font-size: 10px;
   color: var(--faint);
-}
-.mcard-foot .up {
-  color: var(--good);
-}
-.mcard-foot .down {
-  color: var(--muted);
 }
 
 /* evaluation scores (Metric_<SPLIT>.json aggregates) */
@@ -2038,29 +1992,6 @@ dialog.modal-back::backdrop {
   background: color-mix(in srgb, var(--ink) 9%, transparent);
   box-shadow: inset 0 0 0 1px var(--line-2);
 }
-.rtabs .run {
-  margin-left: 10px;
-  color: var(--accent-ink);
-  font-family: var(--fmono);
-  font-size: 11px;
-}
-.rtabs .cst {
-  margin-left: auto;
-  color: var(--muted);
-  font-family: var(--fmono);
-  font-size: 11px;
-}
-.rtabs .cst.running,
-.rtabs .cst.waiting,
-.rtabs .cst.queued {
-  color: var(--working);
-}
-.rtabs .cst.done {
-  color: var(--good);
-}
-.rtabs .cst.error {
-  color: var(--err);
-}
 
 .rscroll {
   flex: 1;
@@ -2088,22 +2019,8 @@ dialog.modal-back::backdrop {
   text-align: center;
 }
 
-.feed .mspark {
-  height: 116px;
-}
-
-/* ---- polished live-metric cards (the feed) ---- */
-.feed .mcard {
-  background: var(--panel-2);
-  border: 1px solid var(--line-2);
-  border-radius: 10px;
-  padding: 12px 13px 9px;
-}
 .mspark .plot {
   fill: rgba(255, 255, 255, 0.028); /* a faint plot area so the chart interior isn't a black void */
-}
-.feed .mcard-head {
-  align-items: center;
 }
 .mk-wrap {
   display: flex;
@@ -2128,12 +2045,6 @@ dialog.modal-back::backdrop {
 }
 .stage.validation {
   background: var(--working);
-}
-.feed .mcard-head .mk {
-  text-transform: none;
-  letter-spacing: 0;
-  font-size: 12.5px;
-  color: var(--ink);
 }
 
 .chart {
@@ -2164,16 +2075,13 @@ dialog.modal-back::backdrop {
 .chart .ylo {
   bottom: -1px;
 }
-.mspark .grid {
+.mspark .grid,
+.zoom-svg .grid {
   stroke: var(--line);
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
-.feed .mspark .line {
-  stroke-width: 2;
-}
 .mspark .dot {
-  fill: var(--working); /* the endpoint marks the latest value on every curve */
   stroke: var(--panel);
   stroke-width: 2;
 }
@@ -2218,12 +2126,6 @@ dialog.modal-back::backdrop {
 }
 .curve-zoom-head button:hover {
   color: var(--ink);
-}
-.curve-zoom .mcard {
-  border: none;
-  background: none;
-  padding: 0;
-  cursor: default;
 }
 .zoomchart {
   position: relative;
@@ -2291,9 +2193,7 @@ dialog.modal-back::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- paper attach input ---- */
 /* ---- composer attach button (ChatGPT/Claude-style) ---- */
-
 .attach-pop {
   position: absolute;
   bottom: calc(100% + 8px);
@@ -2414,9 +2314,6 @@ dialog.modal-back::backdrop {
   margin-bottom: 10px;
   font-family: var(--fmono);
   font-size: 11.5px;
-}
-.sample-card-head .sample-step {
-  margin-left: auto;
 }
 .sample-figure {
   display: flex;
@@ -2549,9 +2446,6 @@ dialog.modal-back::backdrop {
   flex: 1;
   min-height: 0;
   display: flex;
-}
-.rcfg .empty {
-  padding: 16px;
 }
 .cfg {
   flex: 1;
@@ -2791,7 +2685,7 @@ dialog.modal-back::backdrop {
   height: 10px;
   flex: none;
   border: 1.6px solid var(--line-2);
-  border-top-color: var(--current);
+  border-top-color: var(--working);
   border-radius: 50%;
   animation: spin 0.7s linear infinite;
 }
@@ -2802,9 +2696,6 @@ dialog.modal-back::backdrop {
 }
 
 /* ---- rendered Markdown in assistant replies ---- */
-.a .text.md {
-  white-space: normal;
-}
 .text.md > :first-child {
   margin-top: 0;
 }
@@ -3239,7 +3130,6 @@ dialog.modal-back::backdrop {
 .exp-viewer > .pane {
   flex: 1;
   min-width: 0;
-  border-right: none;
 }
 
 /* ---- KonfAI Apps window (model gallery) ---- */
@@ -3452,15 +3342,12 @@ dialog.modal-back::backdrop {
 }
 .zoo-remove {
   height: 32px;
-  color: var(--ink);
+  color: var(--muted);
   border-radius: 999px;
   padding: 0 14px;
   font: 500 13px var(--fsans);
   cursor: pointer;
-}
-.zoo-remove {
   margin-left: auto;
-  color: var(--muted);
   background: none;
 }
 .zoo-remove:hover {
@@ -3952,7 +3839,6 @@ form.tune-loss .tune-in {
   animation: spin 0.7s linear infinite;
 }
 .rt-dot.running,
-.rt-dot.waiting,
 .rt-dot.queued {
   background: var(--working);
 }
@@ -3968,17 +3854,6 @@ form.tune-loss .tune-in {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-.run-sec-head {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-family: var(--fmono);
-  font-size: 12px;
-}
-.run-sec-head .run-name {
-  color: var(--ink);
-  font-weight: 600;
 }
 
 /* The live "now": the current phase + its progress + host resources (what TensorBoard has no notion of). */
@@ -4169,9 +4044,7 @@ form.tune-loss .tune-in {
 .task .tdot.st-run { background: var(--working); }
 .task .tdot.st-err { background: var(--err); }
 .task .tdot.st-done { background: var(--good); }
-.task .tdot.st-idle { background: var(--faint); }
 .task.on .tdot.st-idle { background: var(--current); } /* keep the "selected" cue when nothing is running */
-.task .tspin.st-run { border-top-color: var(--working); }
 
 /* device picker in the composer: opens upward (composer sits at the bottom) */
 .cbar-dev {
@@ -4969,20 +4842,6 @@ form.tune-loss .tune-in {
   .titlebar .apps-btn {
     white-space: nowrap;
   }
-  /* a run's phase chips and its actions share one wrapping row in a narrow panel */
-  .feed-job-head {
-    flex-wrap: wrap;
-  }
-  .feed-job-actions {
-    flex: 0 1 auto;
-    flex-wrap: wrap;
-  }
-  /* a table wider than the conversation scrolls inside its own box */
-  .chat-col table {
-    display: block;
-    max-width: 100%;
-    overflow-x: auto;
-  }
 }
 @media (max-width: 1023px) {
   .titlebar .studio {
@@ -5057,17 +4916,9 @@ form.tune-loss .tune-in {
   }
 }
 /* the selectors give way before the buttons do: a narrow desktop pane shows "Default", not "Defaul" */
-.composer-bar .cbar-llm {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-  flex: 0 1 auto;
-}
 .composer-bar .cbar-sel {
   min-width: 0;
-  flex: 0 1 auto;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .console .toggle svg {
   display: block;
@@ -5086,7 +4937,6 @@ form.tune-loss .tune-in {
 /* ---- 768–1199: the experiments rail is a drawer behind the menu; the two panes keep their split ---- */
 .body.compact {
   grid-template-columns: minmax(0, 1fr);
-  position: relative;
 }
 .body.compact .rail {
   position: fixed;
@@ -5125,11 +4975,6 @@ form.tune-loss .tune-in {
     --ctl: 40px;
     --gap: 6px;
   }
-  html,
-  body,
-  #root {
-    height: 100%;
-  }
   .app {
     grid-template-rows: auto minmax(0, 1fr); /* app bar · body; the status bar folds into the pane bar */
   }
@@ -5149,7 +4994,6 @@ form.tune-loss .tune-in {
     gap: 8px;
     padding: 0 8px;
   }
-  .titlebar .studio,
   .titlebar .chip.meter,
   .titlebar .power-btn,
   .apps-btn .apps-label {
@@ -5321,15 +5165,7 @@ form.tune-loss .tune-in {
     flex-wrap: wrap;
   }
   .v-split {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 1fr 1fr;
-  }
-  .filmstrip {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-  }
-  .scout {
-    padding: var(--s-2);
+    flex-direction: column;
   }
   /* modals take the whole screen; the gallery header keeps one line and its close button */
   .zoo-head {

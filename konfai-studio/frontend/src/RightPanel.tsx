@@ -287,8 +287,6 @@ type EvalRun = {
   run: string;
   split: string;
   metrics: EvalMetric[];
-  cases: number;
-  case_metrics: string[];
   case_rows: EvalCase[];
 };
 
@@ -298,7 +296,7 @@ const SCOUT_HINT = "Scout shows images of the case to a vision model: its own on
 
 // A run's cases, worst first by its first metric that says which way is better: the ones to open lead.
 function worstFirst(r: EvalRun): EvalCase[] | null {
-  const by = r.metrics.find((m) => m.direction && r.case_metrics.includes(m.name));
+  const by = r.metrics.find((m) => m.direction);
   if (!by || r.case_rows.length < 2) return null;
   const sign = by.direction === "max" ? 1 : -1;
   const at = (c: EvalCase) => (Number.isFinite(c.values[by.name]) ? sign * c.values[by.name] : -Infinity);
@@ -308,14 +306,12 @@ function worstFirst(r: EvalRun): EvalCase[] | null {
 function EvaluationView({
   session,
   refresh,
-  hideWhenEmpty,
   onHasData,
   onOpenCase,
   onCaseMenu,
 }: {
   session: string;
   refresh: number;
-  hideWhenEmpty: boolean;
   onHasData?: (has: boolean) => void;
   onOpenCase?: (run: string, caseName: string) => void;
   onCaseMenu: (e: React.MouseEvent, run: string, caseName: string) => void;
@@ -327,17 +323,13 @@ function EvaluationView({
   );
   const runs: EvalRun[] = data?.runs ?? [];
   const worst = new Map(runs.map((r) => [r, worstFirst(r)]));
-  const loaded = !loading;
   useEffect(() => {
     if (loading || !data) return; // report only on a real load, never on the error path
     onHasData?.((data.runs ?? []).length > 0);
   }, [loading, data, onHasData]);
 
   if (error) return <LoadError label="evaluation scores" error={error} onRetry={() => setRetry((n) => n + 1)} />;
-  if (runs.length === 0) {
-    if (hideWhenEmpty || !loaded) return null;
-    return <div className="empty">no evaluation yet: run an evaluation and its scores will appear here.</div>;
-  }
+  if (runs.length === 0) return null;
 
   return (
     <div className="evals">
@@ -349,7 +341,7 @@ function EvaluationView({
             </span>
             <span className="evsplit">{r.split}</span>
             <span className="evcases">
-              {r.cases} case{r.cases === 1 ? "" : "s"}
+              {r.case_rows.length} case{r.case_rows.length === 1 ? "" : "s"}
             </span>
           </div>
           <table className="evtable">
@@ -394,9 +386,9 @@ function EvaluationView({
                   <thead>
                     <tr>
                       <th>case</th>
-                      {r.case_metrics.map((m) => (
-                        <th key={m} title={m}>
-                          {shortMetric(m)}
+                      {r.metrics.map((m) => (
+                        <th key={m.name} title={m.name}>
+                          {shortMetric(m.name)}
                         </th>
                       ))}
                       <th />
@@ -414,9 +406,9 @@ function EvaluationView({
                         <td className="evcase" title={c.case}>
                           {c.case}
                         </td>
-                        {r.case_metrics.map((m) => (
-                          <td key={m} className="num">
-                            {fmt(c.values[m])}
+                        {r.metrics.map((m) => (
+                          <td key={m.name} className="num">
+                            {fmt(c.values[m.name])}
                           </td>
                         ))}
                         <td className="row-more">
@@ -441,8 +433,8 @@ type ExpInfo = {
   jobs: { run?: string; kind?: string; status?: string }[];
   dataset?: string;
 };
-type Listing = { root: string; dirs: string[]; files: { name: string; size?: number }[] };
-
+type Browse = { dir: string; open: "config" | "volume" | "metric" }; // a workspace dir to reveal in the tree, and what to open there
+type Listing = { root: string; dirs: string[]; files: { name: string; size?: number }[]; unlisted?: number };
 
 function fmtSize(b?: number): string {
   if (b == null) return "";
@@ -544,6 +536,11 @@ function DirNode({
             </button>
           );
         })}
+      {open && !!ls?.unlisted && (
+        <div className="trow" style={{ paddingLeft: (depth + 1) * 14 }}>
+          {ls.unlisted} more, not listed
+        </div>
+      )}
     </div>
   );
 }
@@ -560,8 +557,7 @@ function ExperimentView({
   dataset: picked,
   live,
   visible,
-  focusDir,
-  focusOpen,
+  browse,
   comparePath,
   onComparePathChange,
   focus,
@@ -577,14 +573,13 @@ function ExperimentView({
   dataset?: string; // re-read the experiment when one is picked: it mounts the input tree and a chip
   live?: boolean;
   visible?: boolean; // the Workspace pane is on screen: keep its tree fresh even with no job running
-  focusDir?: string; // a workspace dir to reveal/expand in the tree (from a run's "Browse files")
-  focusOpen?: string; // what to auto-open there: "config" | "volume" | "metric" | "first"
+  browse?: Browse | null; // a run's "Browse files"
   comparePath?: string | null;
   onComparePathChange?: (p: string) => void;
   onAsk?: (text: string) => void; // absent while the assistant works
   onMenu: (e: React.MouseEvent, items: MenuItem[]) => void;
 }) {
-  const [info, setInfo] = useState<ExpInfo | null>(null);
+  const { data: info } = useJson<ExpInfo>(`/api/experiment?session=${encodeURIComponent(session)}`, [session, refresh, picked]);
   const [refreshKey, setRefreshKey] = useState(0); // bumped to re-list open dirs (job writing files)
   const [sel, setSel] = useState("");
   const [doc, setDoc] = useState<{ name: string; content: string; editable: boolean } | null>(null);
@@ -621,9 +616,8 @@ function ExperimentView({
   // List one directory of the workspace (jailed) or of the dataset folder (read-only, outside it).
   const wsList = useCallback(
     (rel: string): Promise<Listing> =>
-      fetch(`/api/experiment/ls?session=${encodeURIComponent(session)}&path=${encodeURIComponent(rel)}`)
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error("ls failed"))))
-        .then((d: Listing) => {
+      getJson<Listing>(`/api/experiment/ls?session=${encodeURIComponent(session)}&path=${encodeURIComponent(rel)}`)
+        .then((d) => {
           if (d.root) setRoot(d.root);
           return d;
         }),
@@ -631,9 +625,9 @@ function ExperimentView({
   );
   const dsList = useCallback(
     (rel: string): Promise<Listing> =>
-      fetch(`/api/browse?path=${encodeURIComponent(rel ? `${dataset}/${rel}` : dataset)}`)
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error("browse failed"))))
-        .then((d: { dirs?: string[]; files?: string[] }) => ({
+      getJson(`/api/browse?path=${encodeURIComponent(rel ? `${dataset}/${rel}` : dataset)}`)
+        .then((d: { dirs?: string[]; files?: string[]; unlisted?: number }) => ({
+          ...d,
           root: dataset,
           dirs: d.dirs ?? [],
           files: (d.files ?? []).map((n) => ({ name: n })),
@@ -648,28 +642,17 @@ function ExperimentView({
   const dsFocus = relTo(dataset);
 
   useEffect(() => {
-    setInfo(null);
     setSel("");
     setDoc(null);
     setDirty(false);
     setNote("");
     setShowVolume(false);
     setTreeKey((k) => k + 1); // fresh tree per task
-    getJson(`/api/experiment?session=${encodeURIComponent(session)}`)
-      .then(setInfo)
-      .catch(() => setInfo(null));
   }, [session]);
 
-  // Refresh the overview + re-list open dirs when a job milestone fires or a live tick elapses, so
-  // new checkpoints / statistics / logs appear in the tree without collapsing it. Picking a dataset
-  // counts: it is what mounts the input tree beside the workspace, and the overview names it.
-  useEffect(() => {
-    if (refresh === undefined && !picked) return;
-    setRefreshKey((k) => k + 1);
-    getJson(`/api/experiment?session=${encodeURIComponent(session)}`)
-      .then(setInfo)
-      .catch(() => {});
-  }, [refresh, picked, session]);
+  // Re-list open dirs when a job milestone fires, as the overview above is read again, so new checkpoints /
+  // statistics / logs appear in the tree without collapsing it.
+  useEffect(() => setRefreshKey((k) => k + 1), [refresh]);
 
   useEffect(() => {
     // Not only while a job runs: the agent writes configs and code between jobs (a turn's
@@ -689,15 +672,13 @@ function ExperimentView({
   // "Browse files" from a run tab: reveal the run's folder and auto-open its key artifact (a config in the
   // editor, a prediction volume in NiiVue, Metric_TRAIN.json in the editor) routed through openFile.
   useEffect(() => {
-    if (!focusDir) return;
+    if (!browse) return;
     let alive = true;
     const pick = (files: { name: string }[]) => {
-      if (focusOpen === "config")
+      if (browse.open === "config")
         return files.find((f) => /config.*\.ya?ml$/i.test(f.name)) ?? files.find((f) => /\.ya?ml$/i.test(f.name));
-      if (focusOpen === "volume") return files.find((f) => VOLUME_FILE_RE.test(f.name));
-      if (focusOpen === "metric")
-        return files.find((f) => /metric_train\.json$/i.test(f.name)) ?? files.find((f) => /^metric_.*\.json$/i.test(f.name));
-      return files[0];
+      if (browse.open === "volume") return files.find((f) => VOLUME_FILE_RE.test(f.name));
+      return files.find((f) => /metric_train\.json$/i.test(f.name)) ?? files.find((f) => /^metric_.*\.json$/i.test(f.name));
     };
     const find = async (rel: string, depth = 0): Promise<{ rel: string; abs: string } | null> => {
       if (depth > 4) return null;
@@ -714,20 +695,19 @@ function ExperimentView({
       }
       return null;
     };
-    find(focusDir).then((target) => alive && target && openFile(target.rel, target.abs));
+    find(browse.dir).then((target) => alive && target && openFile(target.rel, target.abs));
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusDir, focusOpen]);
+  }, [browse]);
 
   function load(rel: string) {
     setNote("");
     setStale(false);
     setDoc(null); // no save may target the file still shown while another one loads
     const seq = ++editing.current.seq;
-    fetch(`/api/experiment/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(rel)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("unreadable file"))))
+    getJson(`/api/experiment/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(rel)}`)
       .then((d) => {
         if (editing.current.seq !== seq) return; // another read was asked for meanwhile
         setDoc(d);
@@ -839,7 +819,7 @@ function ExperimentView({
             name=""
             depth={0}
             sel={sel}
-            focusRel={focusDir || wsFocus}
+            focusRel={browse?.dir || wsFocus}
             refreshKey={refreshKey}
             onFile={openFile}
             onMenu={fileMenu}
@@ -937,7 +917,7 @@ function ExperimentView({
 // Validation reads orange, everything else blue, so a metric's train/val lines are told apart at a
 // glance (the one comparison that matters on a training chart).
 // The workflow order runs happen in: drives the sub-tab order (train first, evaluation last).
-const KIND_ORDER: Record<string, number> = { train: 0, finetune: 1, prediction: 2, uncertainty: 3, evaluation: 4, transform: 5 };
+const KIND_ORDER: Record<string, number> = { train: 0, prediction: 1, uncertainty: 2, evaluation: 3, transform: 4 };
 
 // Delete removes `<root>/<run>` at the session root. An app run lives in its own trial subtree, where
 // that path names a DIFFERENT run that happens to share its name, so it is not offered there.
@@ -956,14 +936,12 @@ function chartId(key: string, lineLabel: string): string {
   return shortMetric(key.slice(lineLabel.length + 1)) || key;
 }
 
-type ChartLine = { key: string; label: string; points: Point[] };
-
 // One metric for one phase, TensorBoard-style: a continuous curve, one point per line of the log (training
 // blue, validation orange markers). Train and validation are separate cards, so each is clearly its own
 // curve. Click → the full TB history (which overlays every tag matching the metric).
 function MetricChart({
   id,
-  lines,
+  points,
   phase,
   stage,
   at,
@@ -971,17 +949,16 @@ function MetricChart({
   onExpand,
 }: {
   id: string;
-  lines: ChartLine[];
-  phase?: string;
-  stage?: string;
-  at?: number;
+  points: Point[];
+  phase: string;
+  stage: string;
+  at: number;
   marks?: { x: number; title: string }[]; // where a live change took effect, on this chart's own axis
-  onExpand?: (metric: string) => void;
+  onExpand: () => void;
 }) {
-  const all = lines.flatMap((l) => l.points);
-  if (all.length === 0) return null;
-  const xs = all.map((p) => p.x);
-  const ys = all.map((p) => p.y);
+  if (points.length === 0) return null;
+  const xs = points.map((p) => p.x);
+  const ys = points.map((p) => p.y);
   const xmin = Math.min(...xs);
   const xr = Math.max(...xs) - xmin || 1;
   const ymin = Math.min(...ys);
@@ -990,43 +967,38 @@ function MetricChart({
   const alone = Math.max(...xs) === xmin; // one case measured: centre it rather than pin it to the left edge
   const px = (p: Point) => (alone ? W / 2 : ((p.x - xmin) / xr) * W).toFixed(1);
   const py = (p: Point) => (H - ((p.y - ymin) / yr) * H).toFixed(1);
-  const gid = "grad_" + id.replace(/[^a-z0-9]/gi, "");
   // Evaluation and prediction advance one point per case, not per training iteration: label the axis so.
   const perCase = !(stage === "training" || stage === "validation");
   const xUnit = perCase ? "case" : "point";
+  const pts = points.map((p) => `${px(p)},${py(p)}`).join(" ");
+  const color = lineColor(phase);
+  // A case is not a step in a series. Which cases reach the log is decided by the progress bar's own flushing
+  // (a four-case evaluation logs the first and the last), and cases have no order anyway, so a line between them
+  // draws a trend across cases nobody measured. Per case: markers only. The complete per-case values are in the
+  // evaluation table, from the metric file.
+  const sparse = perCase || points.length <= 32; // dots when few; a dense curve stays a clean line
+  const last = points[points.length - 1];
   return (
     <div
-      className={onExpand ? "mcard clickable" : "mcard"}
-      onClick={onExpand ? () => onExpand(id) : undefined}
-      title={onExpand ? "Click to zoom the curve" : undefined}
+      className="mcard clickable"
+      onClick={onExpand}
+      title="Click to zoom the curve"
     >
       <div className="mcard-head">
         <span className="mk-wrap">
           <span className="mk" title={id}>
             {id}
           </span>
-          {phase && <span className={`stage ${/valid/i.test(phase) ? "validation" : "training"}`}>{phase}</span>}
+          <span className={`stage ${/valid/i.test(phase) ? "validation" : "training"}`}>{phase}</span>
         </span>
         <span className="legend">
-          {lines.map((l) => {
-            const last = l.points[l.points.length - 1];
-            return (
-              <span key={l.key} className="leg" style={{ color: lineColor(l.label) }} title={l.label}>
-                {last ? last.y.toFixed(4) : ": "}
-              </span>
-            );
-          })}
+          <span className="leg" style={{ color }} title={phase}>
+            {last.y.toFixed(4)}
+          </span>
         </span>
       </div>
       <div className="chart">
         <svg className="mspark" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
-          <defs>
-            <linearGradient id={gid} x1="0" y1="0" x2="0" y2="1">
-              {/* a CSS property, not the attribute, which would not resolve the variable */}
-              <stop offset="0%" style={{ stopColor: TRAIN }} stopOpacity="0.24" />
-              <stop offset="100%" style={{ stopColor: TRAIN }} stopOpacity="0" />
-            </linearGradient>
-          </defs>
           <rect className="plot" x="0" y="0" width={W} height={H} />
           {[0.25, 0.5, 0.75].map((f) => (
             <line key={f} className="grid" x1="0" x2={W} y1={H * f} y2={H * f} />
@@ -1038,29 +1010,12 @@ function MetricChart({
                 <title>{m.title}</title>
               </line>
             ))}
-          {lines.map((l) => {
-            if (l.points.length === 0) return null;
-            const pts = l.points.map((p) => `${px(p)},${py(p)}`).join(" ");
-            const color = lineColor(l.label);
-            // A case is not a step in a series. Which cases reach the log is decided by the progress
-            // bar's own flushing (a four-case evaluation logs the first and the last), and cases have no
-            // order anyway, so a line between them draws a trend across cases nobody measured. Per case:
-            // markers only. The complete per-case values are in the evaluation table, from the metric file.
-            const sparse = perCase || l.points.length <= 32; // dots when few; a dense curve stays a clean line
-            const last = l.points[l.points.length - 1];
-            return (
-              <g key={l.key} style={{ color }}>
-                {!perCase && color === TRAIN && (
-                  <polyline className="area" points={`${pts} ${W},${H} 0,${H}`} fill={`url(#${gid})`} />
-                )}
-                {!perCase && (
-                  <polyline className="line" points={pts} vectorEffect="non-scaling-stroke" style={{ stroke: color }} />
-                )}
-                {sparse && l.points.map((p, i) => <circle key={i} className="mk-dot" cx={px(p)} cy={py(p)} r="2.4" style={{ fill: color }} />)}
-                <circle className="dot" cx={px(last)} cy={py(last)} r="3.2" vectorEffect="non-scaling-stroke" style={{ fill: color }} />
-              </g>
-            );
-          })}
+          <g style={{ color }}>
+            {!perCase && color === TRAIN && <polyline className="area" points={`${pts} ${W},${H} 0,${H}`} />}
+            {!perCase && <polyline className="line" points={pts} vectorEffect="non-scaling-stroke" style={{ stroke: color }} />}
+            {sparse && points.map((p, i) => <circle key={i} className="mk-dot" cx={px(p)} cy={py(p)} r="2.4" style={{ fill: color }} />)}
+            <circle className="dot" cx={px(last)} cy={py(last)} r="3.2" vectorEffect="non-scaling-stroke" style={{ fill: color }} />
+          </g>
         </svg>
         {/* One point, or a metric that never moved: a scale needs two ends to mean anything, and three
             copies of the same number is not a scale. Keep the value alone. */}
@@ -1072,7 +1027,7 @@ function MetricChart({
         <span className="mstep">
           {xUnit} {Math.max(...xs)}
         </span>
-        {at ? <span className="mtime">{fmtClock(at)}</span> : null}
+        <span className="mtime">{fmtClock(at)}</span>
       </div>
     </div>
   );
@@ -1184,12 +1139,10 @@ function StartingStrip() {
 // One run's feed: its live strip, then its unified metric charts (one per metric, whole run).
 function RunSection({
   run,
-  showLabel,
   active,
   onExpand,
 }: {
   run: RunFeed;
-  showLabel: boolean;
   active: boolean;
   onExpand: (runKey: string, seriesKey: string) => void;
 }) {
@@ -1208,12 +1161,6 @@ function RunSection({
   const marks = changed.map((c) => ({ x: c.x, title: `Iteration ${c.it}: ${controlText(c)}` }));
   return (
     <section className="run-sec">
-      {showLabel && (
-        <div className="run-sec-head">
-          <span className="run-name">{run.run}</span>
-          <span className={`cst ${run.status}`}>{run.status}</span>
-        </div>
-      )}
       {run.live ? <LiveStrip live={run.live} active={active} /> : active && <StartingStrip />}
       {changed.length > 0 && (
         <ol className="ctl-log" aria-label="Changes made while the run trained">
@@ -1237,7 +1184,7 @@ function RunSection({
               stage={c.stage}
               at={c.at}
               marks={c.stage === "training" || c.stage === "validation" ? marks : undefined}
-              lines={[{ key: c.key, label: c.label, points: c.points }]}
+              points={c.points}
               onExpand={() => onExpand(run.key, c.key)}
             />
           ))}
@@ -1387,7 +1334,7 @@ function Leaderboard({ session }: { session: string }) {
   const [split, setSplit] = useState("TRAIN");
   const [retry, setRetry] = useState(0);
 
-  const { data, loading, error } = useJson<{ leaderboards?: Record<string, LbRow[]>; available_splits?: string[] }>(
+  const { data, loading, error } = useJson<{ leaderboards?: Record<string, LbRow[]>; available_splits?: string[]; detail?: string }>(
     `/api/leaderboard?session=${encodeURIComponent(session)}&split=${encodeURIComponent(split)}`,
     [session, split, retry],
   );
@@ -1427,7 +1374,7 @@ function Leaderboard({ session }: { session: string }) {
           ))}
         </div>
       ) : metrics.length === 0 ? (
-        <div className="empty">{`No ${split} evaluations yet: evaluate two or more runs to rank them here.`}</div>
+        <div className="empty">{data?.detail || `No ${split} evaluations yet: evaluate two or more runs to rank them here.`}</div>
       ) : (
         <div className="lb-grid">
           {metrics.map((m) => (
@@ -1661,8 +1608,7 @@ export default function RightPanel({
   // chip, on reload, or by themselves when their run starts working again.
   const [hiddenTabs, setHiddenTabs] = useState<string[]>([]);
   const [subKey, setSubKey] = useState(""); // the selected kind (a run key) within the open run name
-  const [browsePath, setBrowsePath] = useState(""); // a workspace dir to reveal in the tree (from a run tab)
-  const [browseOpen, setBrowseOpen] = useState(""); // what to auto-open there: "config" | "volume" | "first"
+  const [browse, setBrowse] = useState<Browse | null>(null);
   const [auto, setAuto] = useState(true);
   const [light, setLight] = useState<string | null>(null);
   const [hasEval, setHasEval] = useState(false);
@@ -1688,6 +1634,7 @@ export default function RightPanel({
     // Closed tabs are a view choice on THIS experiment's runs: carried across, a same-named run in the
     // next experiment would arrive silently hidden, under a phantom "+n closed" chip.
     setHiddenTabs([]);
+    setBrowse(null);
   }, [session]);
 
   // Two levels: the top tab is a run NAME (MR2CT_01…), and inside it a sub-tab per KIND (train / prediction
@@ -1734,11 +1681,11 @@ export default function RightPanel({
     wasRunning.current = jobRunning;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobRunning]);
-  // A case's prediction sits beside its evaluation under the same (possibly isolated) root.
+  // The second folder of a base names its run: Predictions/<run>, or AppPipelines/<trial>/… for an app.
   function openCase(run: string, caseName: string) {
-    const prefix = sel ? sel.base.replace(/Evaluations\/[^/]+$/, "") : ""; // "" at session root, "<app>/…/" when isolated
-    setBrowsePath(`${prefix}Predictions/${run}/Dataset/${caseName}`);
-    setBrowseOpen("volume");
+    const made = stream.runs.find((r) => r.kind === "prediction" && r.base.split("/")[1] === run);
+    if (!made) return setNote(`This experiment lists no prediction of ${run}`);
+    setBrowse({ dir: `${made.data || `${made.base}/Dataset`}/${caseName}`, open: "volume" });
     setAuto(false);
     setTab("config");
   }
@@ -1809,9 +1756,10 @@ export default function RightPanel({
   async function validateJob() {
     setValidating(true);
     try {
-      await postJson("/api/job/validate", { session });
-    } catch {
-      /* the validation metrics stream into the feed when the pass runs */
+      const d = await postJson("/api/job/validate", { session });
+      if (!d.ok) setNote(d.detail);
+    } catch (e) {
+      setNote(String(e));
     } finally {
       window.setTimeout(() => setValidating(false), 2500); // it runs at the next iteration boundary
     }
@@ -1839,7 +1787,7 @@ export default function RightPanel({
     // A transform's run dir holds a log, a plan and a config copy; its volumes land wherever each
     // Write: pointed, which the run records in outputs.json and the feed carries as `data`. Opening
     // the run dir would answer "what did it produce" with a YAML file.
-    const [dir, open] = data
+    const [dir, open]: [string, Browse["open"]] = data
       ? [data, "volume"]
       : r.kind === "prediction"
         ? [`${r.base}/Dataset`, "volume"]
@@ -1848,8 +1796,7 @@ export default function RightPanel({
           : r.kind === "uncertainty"
             ? [r.base, "volume"]
             : [r.base, "config"];
-    setBrowsePath(dir);
-    setBrowseOpen(open);
+    setBrowse({ dir, open });
     setAuto(false);
     setTab("config");
   }
@@ -1872,6 +1819,7 @@ export default function RightPanel({
   // tab, so the reply said the two were open side by side over a progress bar.
   useEffect(() => {
     if (volumePath) setTab("config");
+    setBrowse(null); // the tree follows the volume now
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [volumePath, volumeNonce]);
 
@@ -1944,7 +1892,7 @@ export default function RightPanel({
           .map((name) => {
             const mine = stream.runs.filter((r) => r.run === name);
             const newest = mine.find((r) => r.key === stream.activeRun) ?? mine[0]; // a run launched since the page opened is listed last
-            const trained = mine.find((r) => r.kind === "train" || r.kind === "finetune");
+            const trained = mine.find((r) => r.kind === "train");
             // The workflow the run is ready for next, then its removal.
             const items: MenuItem[] = [
               ...(trained ? [asks(onAsk, "Predict with it", `Run the prediction of ${name}.`)] : []),
@@ -2121,14 +2069,13 @@ export default function RightPanel({
               <RunSection
                 key={sel.key}
                 run={sel}
-                showLabel={false}
                 active={running && isActiveSel}
                 onExpand={(runKey, seriesKey) => setExpand({ runKey, seriesKey })}
               />
               {isActiveSel && stream.lines.length > 0 && (running || sel.status === "error") && (
                 <ConsoleTail lines={stream.lines.slice(-16)} failed={sel.status === "error"} />
               )}
-              {(sel.kind === "train" || sel.kind === "finetune") && (
+              {sel.kind === "train" && (
                 <Samples session={session} base={sel.base} refresh={stream.metricNonce + stream.doneNonce} onOpen={setLight} />
               )}
               {(sel.kind === "evaluation" || sel.kind === "uncertainty") && (
@@ -2137,7 +2084,6 @@ export default function RightPanel({
                   <EvaluationView
                     session={session}
                     refresh={stream.doneNonce}
-                    hideWhenEmpty
                     onHasData={setHasEval}
                     onOpenCase={openCase}
                     onCaseMenu={(e, run, caseName) =>
@@ -2191,8 +2137,7 @@ export default function RightPanel({
           dataset={dataset}
           live={jobState(stream.status) === "run"}
           visible={tab === "config"}
-          focusDir={browsePath}
-          focusOpen={browseOpen}
+          browse={browse}
           onAsk={onAsk}
           onMenu={openMenu}
         />

@@ -472,7 +472,12 @@ def test_the_page_reads_what_a_running_training_is_set_to(
         "list_components": {"components": [{"name": "Dice", "config_reference": "Dice"}]},
     }
 
+    asked: list[str] = []
+
     async def tool(name: str, tool: str, args: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        asked.append(tool)
+        await asyncio.sleep(0.05)
+        assert len(asked) == 2  # each starts a konfai-mcp process: together, not one after the other
         return True, "", answers[tool]
 
     monkeypatch.setattr(bff, "_mcp_json", tool)
@@ -864,6 +869,11 @@ def test_the_newest_message_carries_the_cache_breakpoint_and_the_stored_history_
 def test_a_brain_that_is_not_one_of_the_three_is_refused_with_their_names() -> None:
     with pytest.raises(RuntimeError, match="'claude-code', 'anthropic', or 'openai'"):
         make_agent("default", brain="ollama")
+
+
+def test_a_local_backend_is_never_asked_for_a_model_nobody_named() -> None:
+    with pytest.raises(RuntimeError, match="KONFAI_STUDIO_MODEL"):
+        make_agent("default", brain="openai")
 
 
 def test_the_claude_code_brain_names_the_built_in_tools_it_keeps() -> None:

@@ -18,7 +18,8 @@ export default function Console({ initialOpen = false }: { initialOpen?: boolean
 
   // Spin up the shell the first time the drawer opens (lazy), then keep it alive across collapses: // the host is only hidden, so the session and scrollback survive.
   useEffect(() => {
-    if (!open || termRef.current || !hostRef.current) return;
+    if (!open || !hostRef.current || (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN)) return;
+    termRef.current?.dispose(); // the one of a shell that ended
     const term = new Terminal({
       fontFamily: "ui-monospace, 'JetBrains Mono', Menlo, Consolas, monospace",
       fontSize: 12.5,
@@ -44,7 +45,6 @@ export default function Console({ initialOpen = false }: { initialOpen?: boolean
     ws.onclose = () => {
       setConnected(false);
       term.write("\r\n\x1b[2m[shell ended: reopen the drawer to start a new one]\x1b[0m\r\n");
-      termRef.current = null; // let a reopen spawn a fresh shell
     };
     term.onData((d) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "input", data: d })));
     term.onResize(({ cols, rows }) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "resize", cols, rows })));

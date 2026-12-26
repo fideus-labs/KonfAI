@@ -23,7 +23,8 @@ from .paths import _jail, _sane_session, _session_dir
 router = APIRouter()
 
 _TB_IMAGE_HISTORY = 30  # steps kept per image tag (the slider's range); frames are fetched lazily
-_TB_SERVERS: dict[str, dict[str, Any]] = {}  # session -> {proc, url}: one lazily-started TensorBoard per task
+_TB_IMAGE_TAGS = 24
+_TB_SERVERS: dict[str, dict[str, Any]] = {}  # session -> {proc, port}: one lazily-started TensorBoard per task
 
 
 def reap_tb_servers() -> None:
@@ -36,32 +37,28 @@ def reap_tb_servers() -> None:
     _TB_SERVERS.clear()
 
 
-def _tb_image_dir(session: str, base: str = "") -> Path | None:
+def _tb_image_dir(session: str, base: str) -> Path | None:
     """The TensorBoard image dir for a run, from its session-relative ``base`` ("<base>/tb", sibling of the
     run's log_0.txt). ``base`` is "Statistics/<run>" (session-root) or "<app_output>-<hash>/Statistics/<run>"
     (isolated app run), so an isolated run's images resolve under its own output subtree. Jailed: ``base``
-    may contain '/', never '..'. Without a base, the most recently written tb dir anywhere under the session."""
-    root = _session_dir(session).resolve()
-    if base:  # a provided base is authoritative: a traversal attempt is rejected, never fallen back on
-        if ".." in Path(base).parts:
-            return None
-        one = _jail(root, f"{base}/tb")
-        return one if one is not None and one.is_dir() else None
-    tb_dirs = sorted(root.glob("**/tb"), key=lambda p: p.stat().st_mtime, reverse=True) if root.is_dir() else []
-    return tb_dirs[0] if tb_dirs else None
+    may contain '/', never '..'. It is "" until the run writes its log: a run without a base has no images."""
+    if not base or ".." in Path(base).parts:
+        return None
+    one = _jail(_session_dir(session).resolve(), f"{base}/tb")
+    return one if one is not None and one.is_dir() else None
 
 
 @lru_cache(maxsize=8)
-def _event_accumulator(tb_dir: Path, history: int) -> Any:
+def _event_accumulator(tb_dir: Path) -> Any:
     from tensorboard.backend.event_processing.event_accumulator import IMAGES, EventAccumulator
 
-    return EventAccumulator(str(tb_dir), size_guidance={IMAGES: history})
+    return EventAccumulator(str(tb_dir), size_guidance={IMAGES: _TB_IMAGE_HISTORY})
 
 
-def _tb_accumulator(tb_dir: Path, history: int) -> Any | None:
+def _tb_accumulator(tb_dir: Path) -> Any | None:
     """The accumulator of a run, kept between calls: ``Reload`` reads only what was written since the last."""
     try:
-        acc = _event_accumulator(tb_dir, history)
+        acc = _event_accumulator(tb_dir)
         acc.Reload()
         return acc
     except Exception:
@@ -70,18 +67,18 @@ def _tb_accumulator(tb_dir: Path, history: int) -> Any | None:
         return None
 
 
-def _tb_previews(session: str, base: str = "", limit: int = 24) -> list[dict[str, Any]]:
+def _tb_previews(session: str, base: str) -> list[dict[str, Any]]:
     """A manifest of a run's TensorBoard image tags: [{label, steps:[…], step}]: the step history per
     output (Training/CT, Validation/MR, …), with NO image bytes (those are fetched per step, lazily, so a
     long history never bloats the payload). Empty if that run has no images yet."""
     tb_dir = _tb_image_dir(session, base)
     if tb_dir is None:
         return []
-    acc = _tb_accumulator(tb_dir, _TB_IMAGE_HISTORY)
+    acc = _tb_accumulator(tb_dir)
     if acc is None:
         return []
     out: list[dict[str, Any]] = []
-    for tag in acc.Tags().get("images", [])[:limit]:
+    for tag in acc.Tags().get("images", [])[:_TB_IMAGE_TAGS]:
         steps = [image.step for image in acc.Images(tag)]
         if steps:
             out.append({"label": tag, "steps": steps, "step": steps[-1]})
@@ -94,7 +91,7 @@ def _tb_image_bytes(session: str, base: str, tag: str, step: int) -> bytes | Non
     tb_dir = _tb_image_dir(session, base)
     if tb_dir is None:
         return None
-    acc = _tb_accumulator(tb_dir, _TB_IMAGE_HISTORY)
+    acc = _tb_accumulator(tb_dir)
     if acc is None:
         return None
     try:
@@ -144,6 +141,13 @@ def _answers(proc: subprocess.Popen[bytes], port: int, timeout: float = 20.0) ->
     return False
 
 
+async def _once_ready(server: dict[str, Any]) -> dict[str, Any]:
+    if not await asyncio.to_thread(_answers, server["proc"], server["port"]):
+        server["proc"].terminate()
+        return {"ok": False, "detail": "TensorBoard did not start in time"}
+    return {"ok": True, "url": f"http://127.0.0.1:{server['port']}/"}
+
+
 @router.get("/api/tensorboard")
 async def tensorboard_link(session: str = Query("default")) -> dict[str, Any]:
     """Ensure a TensorBoard server is running for the task's Statistics dir and return its URL: the full
@@ -152,7 +156,7 @@ async def tensorboard_link(session: str = Query("default")) -> dict[str, Any]:
     name = _sane_session(session)
     live = _TB_SERVERS.get(name)
     if live and live["proc"].poll() is None:
-        return {"ok": True, "url": live["url"]}
+        return await _once_ready(live)
     # The session root, not Statistics/: TensorBoard recurses, so it surfaces every "*/tb" at any depth: #
     # session-root runs AND isolated app-output runs (<app_output>-<hash>/Statistics/<run>/tb) alike.
     session_root = _session_dir(name)
@@ -172,9 +176,6 @@ async def tensorboard_link(session: str = Query("default")) -> dict[str, Any]:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    if not await asyncio.to_thread(_answers, proc, port):
-        proc.terminate()
-        return {"ok": False, "detail": "TensorBoard did not start in time"}
-    url = f"http://127.0.0.1:{port}/"
-    _TB_SERVERS[name] = {"proc": proc, "url": url}
-    return {"ok": True, "url": url}
+    # Kept before it answers: a second request waits for this server instead of starting another.
+    _TB_SERVERS[name] = {"proc": proc, "port": port}
+    return await _once_ready(_TB_SERVERS[name])

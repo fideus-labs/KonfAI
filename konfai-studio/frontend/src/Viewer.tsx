@@ -69,8 +69,6 @@ function Canvas({
     // outcome: NiiVue mutates its volume list as a load resolves, so a request that finished after
     // a newer one put its volume on screen under the newer name, and its failure cleared the newer
     // selection. A request superseded before it started is never fetched.
-    // A file the reader cannot parse is reported through NiiVue's error handler, and the load
-    // promise may never settle: the handler fails this request, when it is still the latest.
     const fail = async () => {
       if (seq !== loadSeqRef.current) return;
       // Leaving the previous volume on screen under a name that failed reads as a successful load.
@@ -81,7 +79,6 @@ function Canvas({
       const why = answer.ok ? void answer.body?.cancel() : (await failure(answer)).message;
       if (seq === loadSeqRef.current) setFailed({ name, why });
     };
-    nv.onError = fail;
     loadChainRef.current = loadChainRef.current
       .catch(() => undefined)
       .then(() => {
@@ -89,8 +86,8 @@ function Canvas({
         return nv
           .loadVolumes([{ url: volumeUrl(path), name }])
           .then(() => {
-            // NiiVue reports a file it cannot read through its error handler and resolves all the
-            // same: a load that landed no volume, or no pixels, under the requested name failed.
+            // NiiVue may resolve on a file it cannot read: a load that landed no volume, or no pixels,
+            // under the requested name failed.
             const volume = nv.volumes.find((v) => v.name === name);
             if (!volume?.img?.length) throw new Error(`no volume loaded from ${name}`);
             if (seq === loadSeqRef.current) {

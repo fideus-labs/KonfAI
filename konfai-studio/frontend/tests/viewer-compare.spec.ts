@@ -36,6 +36,11 @@ test("comparing, a tree click fills the pane last clicked, either one", async ({
   await page.getByText("a.nii.gz").click();
   await expect.poll(() => volumes(page)).toEqual({ path: "/workspace/c.nii.gz", compare: "/workspace/a.nii.gz" });
 
+  // On a phone the two views are one above the other.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [a, b] = [await paneA.boundingBox(), await paneB.boundingBox()];
+  expect(b!.y).toBeGreaterThanOrEqual(a!.y + a!.height);
+
   // Closing Compare lets the second view go: it stops listening to the window, and the first no longer draws it.
   const views = () => page.evaluate(() => {
     const [first, second] = (window as any).__views;

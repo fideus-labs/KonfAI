@@ -296,7 +296,7 @@ function Studio({ remote }: { remote: boolean }) {
   const [defaultDevice, setDefaultDevice] = useState("auto"); // what a fresh experiment starts on
   const [menu, setMenu] = useState<{ session: string; x: number; y: number } | null>(null);
   // What the right-clicked experiment contains: greys out actions that would just fail (fails open to null).
-  const { data: menuCaps } = useJson<{ bundlable?: boolean; exportable?: boolean }>(
+  const { data: menuCaps } = useJson<{ bundlable?: boolean }>(
     menu ? `/api/experiment?session=${encodeURIComponent(menu.session)}` : "",
     [menu?.session],
   );
@@ -384,7 +384,7 @@ function Studio({ remote }: { remote: boolean }) {
   useEffect(() => {
     getJson("/api/health")
       .then((d) => {
-        setStatus(d.agent === "ready" ? "ready" : "starting…");
+        setStatus("ready");
         setTools(d.tools ?? 0);
       })
       .catch(() => setStatus("offline"));
@@ -416,10 +416,7 @@ function Studio({ remote }: { remote: boolean }) {
       })
       .catch(() => {});
     getJson("/api/device")
-      .then((d) => {
-        setUi((u) => replaceSessionField(u, "device", d.devices ?? {}));
-        setDefaultDevice(d.default ?? "auto");
-      })
+      .then((d) => setUi((u) => replaceSessionField(u, "device", d.devices ?? {})))
       .catch(() => {});
   }, []);
 
@@ -653,7 +650,7 @@ function Studio({ remote }: { remote: boolean }) {
         setActive(id);
         inject(id, text);
       })
-      .catch(() => {})
+      .catch((e) => setToast(`Experiment not created: ${e?.message ?? e}`))
       .finally(() => {
         creating.current = false;
       });
