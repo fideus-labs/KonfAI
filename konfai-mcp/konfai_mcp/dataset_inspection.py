@@ -21,13 +21,13 @@ session service keeps only workflow/session logic; ``SessionService`` inherits t
 
 from __future__ import annotations
 
-import itertools
+import os
 import random
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from konfai.utils.utils import storage_form
+from konfai.utils.utils import format_token, is_store_name, listed_volume_form, storage_form
 
 from .server_support import DatasetGroupUnreadableError, aggregate_case_statistics, case_directories
 
@@ -92,54 +92,19 @@ class DatasetInspectionMixin:
 
         return visited, truncated
 
-    # Files that mark a directory as an OME-Zarr / zarr store root: ``zarr.json`` (Zarr v3) or the
-    # Zarr v2 sidecars ``.zgroup`` / ``.zarray`` / ``.zattrs``. A per-case or flat dataset root never
-    # carries these at its top level (they live one or two directories down, inside ``<group>.zarr/``),
-    # so sniffing them only ever fires when the root itself IS a store.
-    _ZARR_STORE_MARKERS = ("zarr.json", ".zgroup", ".zarray", ".zattrs")
-
-    def _zarr_store_extension(self, path: Path, supported_extensions: set[str]) -> str | None:
-        """Return the OME-Zarr extension when ``path`` IS itself a zarr store, else None.
-
-        Detects a store handed in as the dataset root by its ``.zarr``-family directory suffix or, for
-        a store whose directory was renamed without the suffix, by its zarr store markers. Callers must
-        describe such a path as one store rather than walking its multiscale levels as case directories.
-        """
-        for alias in (".ome_zarr", ".ome-zarr", ".omezarr", ".zarr"):
-            if path.name.lower().endswith(alias):
-                extension = alias.lstrip(".")
-                return extension if extension in supported_extensions else "zarr"
-        if any((path / marker).is_file() for marker in self._ZARR_STORE_MARKERS):
-            return "zarr" if "zarr" in supported_extensions else None
-        return None
-
-    def _classify_directory_entry(self, path: Path, supported_extensions: set[str]) -> tuple[str, str] | None:
-        """Classify one sub-directory as a directory-backed dataset entry ``(group, extension)``.
-
-        KonfAI stores some formats as directories (OME-Zarr stores like ``CT.ome.zarr/``, DICOM
-        series folders); a file-only scan would make them invisible to every dataset tool.
-        Returns None when the directory is not a recognizable data entry (e.g. a nested root).
-        """
-        from konfai.utils.utils import is_dicom_file
-
-        group, extension = _group_and_extension(path)
-        if extension in supported_extensions:
-            return group, extension
-        if extension.endswith("zarr"):  # `.ome.zarr`, which no single format token spells
-            return group, "zarr"
+    @staticmethod
+    def _directory_volume(path: Path) -> tuple[str, str] | None:
+        """The ``(group, format)`` of a directory that is itself one volume, an OME-Zarr store or a DICOM series, as
+        KonfAI tells them; None for any other. An unreadable one must not abort the whole scan."""
+        form = storage_form(path)
+        if is_store_name(path.name):
+            return path.name.removesuffix(form), format_token(form)
         try:
-            for child in itertools.islice(path.iterdir(), 256):
-                name = child.name.lower()
-                if name == "dicomdir" or name.endswith((".dcm", ".dicom")):
-                    return path.name, "dicom"
-                # PACS exports routinely store DICOM slices with NO extension (e.g. ``IM0001``); a
-                # suffix-only check misses them, so sniff the DICOM ``DICM`` magic at byte 128.
-                if child.is_file() and is_dicom_file(child):
-                    return path.name, "dicom"
+            with os.scandir(path) as listing:
+                form_read = listed_volume_form(list(listing), sniffed=256)
         except OSError:
-            # An unreadable sub-directory must not abort the whole dataset scan.
             return None
-        return None
+        return None if form_read is None else (path.name, format_token(form_read, directory=True))
 
     def _scan_case_directory(
         self,
@@ -154,9 +119,9 @@ class DatasetInspectionMixin:
 
         for path in sorted(case_dir.iterdir(), key=lambda child: child.name):
             if path.is_dir():
-                directory_entry = self._classify_directory_entry(path, supported_extensions)
-                if directory_entry is not None:
-                    entries.append((path, *directory_entry))
+                volume = self._directory_volume(path)
+                if volume is not None:
+                    entries.append((path, *volume))
                 continue
             if not path.is_file():
                 continue
@@ -174,17 +139,14 @@ class DatasetInspectionMixin:
         # The dataset root can itself BE a single OME-Zarr store (``store.zarr/`` with a root
         # ``zarr.json`` / ``.zgroup`` and multiscale ``scaleN`` levels). Walking it as a case tree
         # mis-reports the scale levels as cases and hides the store; describe it as one store.
-        single_store_extension = self._zarr_store_extension(dataset_dir, supported_extensions)
-        case_dirs = [dataset_dir] if single_store_extension is not None else case_directories(dataset_dir)
+        volume = self._directory_volume(dataset_dir)
+        single_store = volume if volume is not None and volume[1] == "omezarr" else None
+        case_dirs = [dataset_dir] if single_store is not None else case_directories(dataset_dir)
         # A root-level OME-Zarr store handed under a per-case root is a data entry, not a case directory:
         # treat the root as a flat dataset so dataset/CT.ome.zarr + dataset/SEG.mha is reported correctly.
-        if (
-            single_store_extension is None
-            and case_dirs != [dataset_dir]
-            and any(path.name.lower().endswith((".zarr", ".omezarr", ".ome-zarr", ".ome_zarr")) for path in case_dirs)
-        ):
+        if single_store is None and case_dirs != [dataset_dir] and any(is_store_name(path.name) for path in case_dirs):
             case_dirs = [dataset_dir]
-        per_case = single_store_extension is None and case_dirs != [dataset_dir]
+        per_case = single_store is None and case_dirs != [dataset_dir]
 
         groups: dict[str, dict[str, Any]] = {}
         missing_by_case: dict[str, list[str]] = {}
@@ -195,9 +157,9 @@ class DatasetInspectionMixin:
         all_groups: set[str] = set()
 
         for case_dir in case_dirs:
-            if single_store_extension is not None:
+            if single_store is not None:
                 # The root is one store: its basename is the single group, the store dir is the entry.
-                scan_entries = [(dataset_dir, _group_and_extension(dataset_dir)[0], single_store_extension)]
+                scan_entries = [(dataset_dir, *single_store)]
                 ignored: list[str] = []
             else:
                 scan_entries, ignored = self._scan_case_directory(case_dir, supported_extensions)
@@ -266,7 +228,7 @@ class DatasetInspectionMixin:
         dataset_entry = f"{dataset_dir}:a:{default_extension}" if default_extension is not None else None
 
         structure_warnings: list[str] = []
-        if single_store_extension is not None:
+        if single_store is not None:
             # A bare store is not a KonfAI dataset directory (KonfAI expects <root>/<case>/<group>.<ext>),
             # so it cannot be loaded directly: null the entry and tell the agent how to lay it out.
             dataset_entry = None
@@ -278,9 +240,7 @@ class DatasetInspectionMixin:
             )
 
         layout = (
-            "single_store"
-            if single_store_extension is not None
-            else ("per_case_directories" if per_case else "flat_directory")
+            "single_store" if single_store is not None else ("per_case_directories" if per_case else "flat_directory")
         )
         return {
             "layout": layout,
@@ -298,7 +258,7 @@ class DatasetInspectionMixin:
                 # reads as inverted (hence "more likely")
                 and len(case_file_names[0]) > len(case_file_names)
                 else None
-                if per_case or single_store_extension is not None
+                if per_case or single_store is not None
                 else "flat layout: the root is read as one case and each file as a group. KonfAI reads "
                 "<root>/<case>/<group>.<ext>: give each case its own folder (symlinks are fine)."
             ),

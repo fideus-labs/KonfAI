@@ -42,7 +42,6 @@ def _session_service(tmp_path: Path) -> SessionService:
         examples_root=repo_root / "examples",
         workspace_layout=layout,
         job_registry=JobRegistry(workspace_layout=layout),
-        max_log_tail_lines=20,
     )
 
 
@@ -91,7 +90,7 @@ def test_directory_backed_dataset_entries_are_discovered(
             )
             data = inferred.structured_content
             assert set(data["groups"]) == {"CT", "MR", "SEG"}
-            assert data["groups"]["CT"]["extensions"] == ["zarr"]
+            assert data["groups"]["CT"]["extensions"] == ["omezarr"]
             assert data["groups"]["MR"]["extensions"] == ["dicom"]
             assert data["groups"]["CT"]["count"] == 2
 

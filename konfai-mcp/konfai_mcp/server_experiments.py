@@ -53,7 +53,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
     examples_root: Path
     workspace_layout: WorkspaceLayout
     job_registry: JobRegistry
-    max_log_tail_lines: int
 
     def workspace_dir(self) -> Path:
         return self.workspace_layout.workspace_dir()
@@ -266,8 +265,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         example: str | None = None,
         extension: str | None = None,
     ) -> dict[str, Any]:
-        if modeling_intent not in {"2d", "2.5d", "3d", "undecided"}:
-            raise ValueError("modeling_intent must be one of: 2d, 2.5d, 3d, undecided.")
         task_name = task.strip()
         if not task_name:
             raise ValueError("task is required and must not be empty.")
@@ -286,7 +283,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         normalized_roles = self.normalize_group_roles(group_roles, dataset_groups)
         unresolved_questions = self.unresolved_strategy_questions(
             dataset_summary,
-            task=task_name,
             group_roles=normalized_roles,
             workflows=requested_workflows,
         )
@@ -438,13 +434,10 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         self,
         dataset_info: dict[str, Any],
         *,
-        task: str,
         group_roles: dict[str, list[str]],
         workflows: list[str],
     ) -> list[str]:
         questions: list[str] = []
-        if not task.strip():
-            questions.append("What task does the user want to run on this dataset?")
         if dataset_info.get("count", 1) > 1:
             questions.append(
                 "How should the provided datasets be used: merged together, or assigned different roles such as "
@@ -481,15 +474,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 "A 3D setup usually keeps extend_slice at 0 because depth is part of the patch itself.",
             ]
         return ["Choose 2D for slice-wise baselines, 2.5D for slice-wise context, or 3D for volumetric modeling."]
-
-    def _load_workflow_root(self, config_path: Path, workflow: str) -> dict[str, Any]:
-        data = load_yaml(config_path.read_text(encoding="utf-8")) or {}
-        if not isinstance(data, dict):
-            raise ValueError(f"{config_path.name} must contain a YAML mapping at the top level.")
-        root = data.get(workflow_root_name(workflow))
-        if not isinstance(root, dict):
-            raise ValueError(f"{config_path.name} must define the '{workflow_root_name(workflow)}' root key.")
-        return root
 
     def _component_signature_for_classpath(self, config_path: Path, classpath: str) -> dict[str, Any] | None:
         if not isinstance(classpath, str) or not classpath.strip():
@@ -580,7 +564,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 "blocking_issues": blocking_issues,
                 "next_checks": ["describe_config_schema", "list_components"],
             }
-        root = self._load_workflow_root(config_path, normalized_workflow)
+        root = self._workflow_root(config_path, normalized_workflow)
         model = root.get("Model", {})
         dataset = root.get("Dataset", {})
 

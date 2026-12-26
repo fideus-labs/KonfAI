@@ -258,23 +258,10 @@ WORKSPACES_ROOT = (
 )
 WORKSPACES_ROOT.mkdir(parents=True, exist_ok=True)
 WORKSPACE_LAYOUT = WorkspaceLayout(WORKSPACES_ROOT)
-MAX_LOG_TAIL_LINES = int(os.environ.get("KONFAI_MCP_LOG_TAIL_LINES", "200"))
 JOB_REGISTRY = JobRegistry(workspace_layout=WORKSPACE_LAYOUT)
 _JOBS_LOCK = JOB_REGISTRY.lock
 _JOBS = JOB_REGISTRY.jobs
-
-
-def _session_service(workspace_layout: WorkspaceLayout, job_registry: JobRegistry) -> SessionService:
-    return SessionService(
-        examples_root=EXAMPLES_ROOT,
-        workspace_layout=workspace_layout,
-        job_registry=job_registry,
-        max_log_tail_lines=MAX_LOG_TAIL_LINES,
-    )
-
-
-SESSION = _session_service(WORKSPACE_LAYOUT, JOB_REGISTRY)
-
+SESSION = SessionService(EXAMPLES_ROOT, WORKSPACE_LAYOUT, JOB_REGISTRY)
 APP_SERVICE = AppService(workspace_layout=WORKSPACE_LAYOUT)
 SCOUT_SERVICE = ScoutService(WORKSPACE_LAYOUT)
 FIDOPT = FidoptAdapter(WORKSPACE_LAYOUT)
@@ -298,7 +285,7 @@ def _activate_session(name: str) -> None:
         # that grab two globals back-to-back keep a nanosecond-scale window; stdio is single-client.
         workspace_layout = WorkspaceLayout(WORKSPACES_ROOT, name)
         job_registry = JobRegistry(workspace_layout=workspace_layout)
-        session = _session_service(workspace_layout, job_registry)
+        session = SessionService(EXAMPLES_ROOT, workspace_layout, job_registry)
         app_service = AppService(workspace_layout=workspace_layout)
         scout_service = ScoutService(workspace_layout)
         fidopt = FidoptAdapter(workspace_layout)
@@ -310,10 +297,6 @@ def _activate_session(name: str) -> None:
         APP_SERVICE = app_service
         SCOUT_SERVICE = scout_service
         FIDOPT = fidopt
-
-
-def _read_text_tail(path: Path, max_lines: int = MAX_LOG_TAIL_LINES) -> str:
-    return read_text_tail(path, max_lines=max_lines)
 
 
 def _job_payload(job: Job) -> dict[str, Any]:
@@ -991,7 +974,7 @@ def read_session_log() -> str:
     path = SESSION.discover_log_path()
     if path is None:
         return ""
-    return _read_text_tail(path)
+    return read_text_tail(path)
 
 
 @mcp.resource("session://current/metrics")
@@ -1009,7 +992,7 @@ def read_job_status(job_id: str) -> dict[str, Any]:
 @mcp.resource("job://{job_id}/log")
 def read_job_log_resource(job_id: str) -> str:
     """Read the latest job log tail."""
-    return _read_text_tail(JOB_REGISTRY.get(job_id).log_path)
+    return read_text_tail(JOB_REGISTRY.get(job_id).log_path)
 
 
 @mcp.resource("job://{job_id}/manifest")
@@ -2299,7 +2282,7 @@ def export_run_record(
     resolved_run = job.run_name or run_name
     metrics: dict[str, Any] = {}
     if resolved_run:
-        for split in SESSION._available_metric_splits():
+        for split in SESSION._available_metric_splits(WORKSPACE_LAYOUT):
             try:
                 metrics[split] = SESSION.run_metrics_payload(resolved_run, split=split)["metrics"]
             except ValueError:
@@ -2318,7 +2301,7 @@ def export_run_record(
             read_text_range(job.config_path, max_chars=40000)["content"] if job.config_path.exists() else None
         ),
         "metrics": metrics,
-        "log_tail": _read_text_tail(job.log_path, max_lines=max(log_lines, 1)),
+        "log_tail": read_text_tail(job.log_path, max_lines=max(log_lines, 1)),
         "next_actions": ["compare_runs", "read_training_curves", "leaderboard"],
     }
 
@@ -2630,7 +2613,7 @@ def summarize_session(
         payload["validation"] = validation
     if include_log_tail:
         log_path = SESSION.discover_log_path()
-        payload["latest_log_tail"] = _read_text_tail(log_path, max_lines=log_lines) if log_path is not None else ""
+        payload["latest_log_tail"] = read_text_tail(log_path, max_lines=log_lines) if log_path is not None else ""
     if include_leaderboard:
         try:
             board = SESSION.leaderboard_payload(metric=leaderboard_metric, split=leaderboard_split, limit=5)
@@ -3320,7 +3303,7 @@ def read_job_log(
         path = job.log_path
     max_lines = max(max_lines, 1)
     scan_lines = max_lines if grep is None else max(max_lines * 20, 2000)
-    lines = _read_text_tail(path, max_lines=scan_lines).splitlines()
+    lines = read_text_tail(path, max_lines=scan_lines).splitlines()
     if grep is not None:
         pattern = re.compile(grep)
         lines = [line for line in lines if pattern.search(line)]

@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from konfai.utils.utils import storage_form
 
-from .file_io import read_text_tail
+from .file_io import MAX_LOG_TAIL_LINES, read_text_tail
 from .live_parse import parse_live_metric_line
 from .server_jobs import Job, isoformat
 from .workspace import WorkspaceLayout
@@ -141,7 +141,6 @@ class MetricsServiceMixin:
         # Type-only view of the members the host ``SessionService`` supplies; declared here so mypy
         # resolves cross-mixin references. No runtime state: ``SessionService`` owns the real ones.
         workspace_layout: WorkspaceLayout
-        max_log_tail_lines: int
 
         def job_runtime_log_path(self, job: Job) -> Path | None: ...
 
@@ -159,10 +158,6 @@ class MetricsServiceMixin:
             )
         return layout
 
-    def _parse_live_metrics_file(self, path: Path, max_lines: int | None = None) -> list[dict[str, Any]]:
-        lines = read_text_tail(path, max_lines=max_lines or self.max_log_tail_lines).splitlines()
-        return [entry for line in lines if (entry := parse_live_metric_line(line)) is not None]
-
     def read_live_metrics_payload(self, job: Job, max_entries: int) -> dict[str, Any]:
         runtime_log = self.job_runtime_log_path(job)
         checked_sources: list[str] = []
@@ -173,9 +168,8 @@ class MetricsServiceMixin:
             if path is None or not path.exists():
                 continue
             checked_sources.append(str(path))
-            parsed_entries = self._parse_live_metrics_file(
-                path, max_lines=max(self.max_log_tail_lines, max_entries * 10)
-            )
+            lines = read_text_tail(path, max_lines=max(MAX_LOG_TAIL_LINES, max_entries * 10)).splitlines()
+            parsed_entries = [entry for line in lines if (entry := parse_live_metric_line(line)) is not None]
             if parsed_entries:
                 metrics_source = str(path)
                 break
@@ -219,19 +213,11 @@ class MetricsServiceMixin:
                     "direction_source": direction_source,
                     "stats": stats,
                 }
-            elif isinstance(stats, (int, float)):
-                direction, direction_source = metric_direction(metric_name, declared.get(metric_name))
-                result[metric_name] = {
-                    "metric": metric_name,
-                    "value": float(stats),
-                    "direction": direction,
-                    "direction_source": direction_source,
-                    "stats": {"value": float(stats)},
-                }
         return result
 
-    def _available_metric_splits(self, layout: WorkspaceLayout | None = None) -> list[str]:
-        return sorted({path.stem.split("_", 1)[1] for path in metric_files(layout or self.workspace_layout)})
+    @staticmethod
+    def _available_metric_splits(layout: WorkspaceLayout) -> list[str]:
+        return sorted({path.stem.split("_", 1)[1] for path in metric_files(layout)})
 
     def run_metrics_payload(self, run_name: str, split: str = "TRAIN", session: str | None = None) -> dict[str, Any]:
         """Return the full per-case + aggregate metric JSON for ONE named run, not just the newest file."""

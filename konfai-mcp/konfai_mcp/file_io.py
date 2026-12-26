@@ -256,7 +256,11 @@ def read_dataset_sidecar(path: Path, max_lines: int = 200, max_chars: int = 6553
     return payload
 
 
-def read_text_tail(path: Path, max_lines: int) -> str:
+#: How many lines a log tail holds when nobody says.
+MAX_LOG_TAIL_LINES = int(os.environ.get("KONFAI_MCP_LOG_TAIL_LINES", "200"))
+
+
+def read_text_tail(path: Path, max_lines: int = MAX_LOG_TAIL_LINES) -> str:
     """Return the last ``max_lines`` lines of a text file efficiently."""
     if not path.exists() or max_lines <= 0:
         return ""

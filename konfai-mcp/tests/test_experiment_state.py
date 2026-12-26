@@ -69,8 +69,6 @@ def workspace(tmp_path: Path, **contents: Any) -> Path:
         (root / "Config.yml").write_text(CONFIG, encoding="utf-8")
     if contents.get("transform_config"):
         (root / "Transform.yml").write_text("Transformer:\n  name: T\n", encoding="utf-8")
-    for name in contents.get("apps", []):
-        (root / "Apps" / name).mkdir(parents=True, exist_ok=True)
     for name in contents.get("checkpoints", []):
         (root / "Checkpoints" / name).mkdir(parents=True, exist_ok=True)
     for name in contents.get("predictions", []):
@@ -186,14 +184,11 @@ def test_the_dataset_is_read_back_from_the_config_without_rewriting_it(tmp_path:
 
 def test_a_single_group_dataset_carries_no_reference(tmp_path: Path) -> None:
     """3. One group per case: there is nothing to train against or score against, and the state says so."""
-    payload = state(workspace(tmp_path), dataset="/data/ct", groups=["CT"])
+    (tmp_path / "ct" / "case_a").mkdir(parents=True)
+    (tmp_path / "ct" / "case_a" / "CT.mha").write_bytes(b"\x00")
+    payload = state(workspace(tmp_path), dataset=str(tmp_path / "ct"))
+    assert payload["groups"] == ["CT"]
     assert payload["has_reference"] is False
-
-
-def test_an_imported_app_is_a_fact_like_any_other(tmp_path: Path) -> None:
-    """5. An app imported into the session is on disk, so the stage follows without being told."""
-    payload = state(workspace(tmp_path, apps=["TotalSegmentator"]), dataset="/data/pelvis")
-    assert payload["stage"] == "app_selection" and payload["app"] == "TotalSegmentator"
 
 
 def test_an_app_run_by_reference_and_its_inspection_are_facts_too(tmp_path: Path) -> None:

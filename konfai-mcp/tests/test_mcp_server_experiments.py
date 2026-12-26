@@ -47,7 +47,6 @@ def _service(tmp_path: Path) -> SessionService:
         examples_root=repo_root / "examples",
         workspace_layout=layout,
         job_registry=JobRegistry(workspace_layout=layout),
-        max_log_tail_lines=20,
     )
 
 
@@ -138,17 +137,16 @@ def test_extensionless_dicom_series_directory_is_detected(tmp_path: Path) -> Non
     # PACS exports store DICOM slices with no extension; a suffix-only scan misses them. The magic-byte
     # sniff must classify such a directory as a dicom group, without false-positiving on a plain folder.
     service = _service(tmp_path)
-    extensions = service._supported_extensions()
 
     dicom_dir = tmp_path / "CT"
     dicom_dir.mkdir()
     (dicom_dir / "IM0001").write_bytes(b"\x00" * 128 + b"DICM" + b"\x00" * 64)
-    assert service._classify_directory_entry(dicom_dir, extensions) == ("CT", "dicom")
+    assert service._directory_volume(dicom_dir) == ("CT", "dicom")
 
     notes_dir = tmp_path / "notes"
     notes_dir.mkdir()
     (notes_dir / "readme").write_text("hello", encoding="utf-8")
-    assert service._classify_directory_entry(notes_dir, extensions) is None
+    assert service._directory_volume(notes_dir) is None
 
 
 def test_label_statistics_cover_many_class_segmentations_and_flag_intensity_groups(tmp_path: Path) -> None:
