@@ -900,6 +900,9 @@ sampling, on the card and on the processor: 8 reads a pixel for the 64 control p
 512 × 512 × 233 pixels, an RTX 3080 reads elastix's transform in 0.9 s instead of 2.3 s and a dense field in 0.6 s
 instead of 0.7 s, in 4.0 GiB instead of 6.7. The image moved through elastix's transform is written in 2.9 s instead of
 4.1 s, the same pixels.
+- **scout**: each label is compared with its reference, and measured, in its own window instead of the whole map. On 100
+labels of 300 × 512 × 512 pixels, one thread, the comparison takes 0.8 s instead of 522 s and the labels' figures 0.6 s
+instead of 46 s: together they took most of the 900 s an inspection has.
 
 ## v1.9.1 (2026-12-17)
 

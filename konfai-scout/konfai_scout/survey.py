@@ -433,23 +433,27 @@ def _disagreement(
     voxels deep, is where one of the two is wrong; the sheets come after, largest first."""
     out: list[tuple[int, int, Found]] = []
     least = max(10, int(20.0 / float(np.prod(spacing_zyx))))  # 20 mm^3: a hole in a large organ counts
-    for label in (int(v) for v in np.union1d(np.unique(prediction), np.unique(truth)) if v != 0):
-        name = names.get(label, f"label {label}")
-        for kind, mask, what in (
-            ("result_only", (prediction == label) & (truth != label), "in the result and not in the reference"),
-            ("reference_only", (truth == label) & (prediction != label), "in the reference and not in the result"),
-        ):
-            deep = _clusters(ndimage.binary_opening(mask, structure=_within(_FULL, mask)), least)[:3]
+    differs, opening = prediction != truth, _within(_FULL, truth)
+    for kind, own, what in (
+        ("result_only", prediction, "in the result and not in the reference"),
+        ("reference_only", truth, "in the reference and not in the result"),
+    ):
+        alone = np.where(differs, own, 0).astype(np.int32)
+        for label, extent in enumerate(ndimage.find_objects(alone), start=1):
+            if extent is None:
+                continue
+            name, mask, lo = names.get(label, f"label {label}"), alone[extent] == label, _zyx(s.start for s in extent)
+            deep = _clusters(ndimage.binary_opening(mask, structure=opening), least)[:3]
             for size, window in deep:
                 why = f"{size} voxels of {name} {what}, several voxels deep: one of the two is wrong there"
-                out.append((1, size, (kind, window, why, label)))
+                out.append((1, size, (kind, _offset(window, lo), why, label)))
             if not deep:
                 for size, window in _clusters(mask, least)[:2]:
                     why = (
                         f"{size} voxels of {name} {what}, a thin sheet along the border: one of the two is wrong there"
                     )
-                    out.append((0, size, (kind, window, why, label)))
-    return [f for _, _, f in sorted(out, key=lambda c: (-c[0], -c[1]))]
+                    out.append((0, size, (kind, _offset(window, lo), why, label)))
+    return [f for _, _, f in sorted(out, key=lambda c: (-c[0], -c[1], c[2][3]))]
 
 
 # ---------------------------------------------------------------------------------------------- registration

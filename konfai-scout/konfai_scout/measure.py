@@ -52,14 +52,16 @@ def label_stats(
     array = np.asarray(labels)
     voxel_mm3 = float(np.prod(np.asarray(grid.spacing_xyz, dtype=np.float64)))
     out: dict[str, dict[str, object]] = {}
+    windows = ndimage.find_objects(np.maximum(array, 0).astype(np.int32))
     for label in (int(v) for v in np.unique(array) if v != 0):
-        mask = array == label
+        window = windows[label - 1] if label > 0 else tuple(slice(0, n) for n in array.shape)
+        mask = array[window] == label
         _, count = ndimage.label(mask, structure=np.ones((3, 3, 3)))
         entry: dict[str, object] = {
             "voxels": int(mask.sum()),
             "volume_mm3": round(float(mask.sum() * voxel_mm3), 2),
             "components": int(count),
-            "bbox_mm": box_of(mask, grid, offset_zyx),
+            "bbox_mm": box_of(mask, grid, tuple(o + s.start for o, s in zip(offset_zyx, window, strict=True))),
         }
         if names and label in names:
             entry["name"] = names[label]
