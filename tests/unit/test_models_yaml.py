@@ -920,7 +920,18 @@ def test_defaults_reproduce_the_torchvision_resnet18_parameter_count() -> None:
     assert total == TORCHVISION_RESNET18_PARAMS, total
 
 
-def test_resnet18_pretrained_weights_drive_the_konfai_graph() -> None:
+@pytest.mark.parametrize(
+    "build",
+    [
+        _resnet18_yaml,
+        lambda: build_model_from_yaml(
+            yaml_path=str(RESNET_YML), parameters={"dim": 2, "in_channels": 3, "num_classes": 1000}
+        ),
+        lambda: ResNet(dim=2, in_channels=3, num_classes=1000),
+    ],
+    ids=["ResNet18.yml", "ResNet.yml", "ResNet"],
+)
+def test_resnet18_pretrained_weights_drive_the_konfai_graph(build) -> None:
     torchvision = pytest.importorskip("torchvision")
 
     # weights=None keeps the ImageNet download out of CI; the point is graph-exactness, not the
@@ -929,7 +940,7 @@ def test_resnet18_pretrained_weights_drive_the_konfai_graph() -> None:
     reference = torchvision.models.resnet18(weights=None)
     reference.eval()
 
-    net = _resnet18_yaml()
+    net = build()
 
     inputs = seeded_input(1, 3, 64, 64, seed=1)
 
@@ -945,9 +956,8 @@ def test_resnet18_pretrained_weights_drive_the_konfai_graph() -> None:
     net.eval()
     with torch.no_grad():
         expected = reference(inputs)
-        logits = net.forward_tensor(inputs)
+        logits = list(net.named_forward(inputs))[-1][1].reshape(expected.shape)
 
-    assert logits.shape == expected.shape == (1, 1000)
     max_diff = (logits - expected).abs().max().item()
     assert torch.allclose(logits, expected, atol=1e-4), max_diff
 

@@ -609,6 +609,8 @@ loss was looked for under a name no config gives it, so the augmentation only gr
 validations included.
 - **models**: `LinearVAE` keeps the channel axis, `[B, 1, N]`. It gave `[B, N]`, which a loss compared with the targets of
 every case of the batch.
+- **models**: `ResNet` and `ResNet.yml` run the shortcut of a basic block where torchvision does, so `pretrained_from`
+takes torchvision's ResNet-18 and 34, which it refused. A checkpoint of an earlier version loads as before.
 - **network**: a model made of networks alone, a GAN, reloads from a `.safetensors` file; it was refused for the weights
 the model itself does not have
 - **network**: the networks of a model step after the last backward: a generator declared after its

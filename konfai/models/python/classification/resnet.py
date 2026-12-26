@@ -81,12 +81,12 @@ class AbstractResBlock(network.ModuleArgsDict, ABC):
 class ResBlock(AbstractResBlock):
     def __init__(self, in_channels: int, out_channels: int, downsample: bool, dim: int):
         super().__init__(in_channels, out_channels, downsample, dim)
-        self._add_shortcut(in_channels, out_channels, downsample, dim)
         stride = 2 if downsample else 1
         self.add_module(
             "ConvBlock_0", _conv(in_channels, out_channels, 3, stride, "ReLU", dim, [["conv1"], ["bn1"], []])
         )
         self.add_module("ConvBlock_1", _conv(out_channels, out_channels, 3, 1, "None", dim, [["conv2"], ["bn2"], []]))
+        self._add_shortcut(in_channels, out_channels, downsample, dim)
         self.add_module("Residual", blocks.Add(), in_branch=[0, 1])
         self.add_module("ReLU", torch.nn.ReLU())
 
