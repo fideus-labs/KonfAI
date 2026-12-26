@@ -166,10 +166,10 @@ class ModelComposite(Network):
         self._loaded = False  # load() has run: distinguishes "not loaded yet" from "loaded, weightless"
         self._loaded_state_index: int | None = None
         self._cache_limit_bytes = int(checkpoint_cache_gib * 1024**3)
-        self._state_cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._state_cache: dict[int, dict[str, Any]] = {}
         self._state_cache_bytes = 0
-        self._cache_entry_bytes: dict[int, int] = {}
-        self._state_stamps: dict[int, tuple[int, int, int, int, int] | None] = {}
+        #: Each member's file as :meth:`load` found it: the run keeps the weights it began with.
+        self._state_stamps: list[tuple[int, int, int, int] | None] = []
         #: Each resident member's weights, in ``_weights`` order; ``None`` while members load per forward.
         self._resident: dict[int, list[torch.Tensor]] | None = None
         #: The model's tensors a member's weights take the place of.
@@ -196,56 +196,43 @@ class ModelComposite(Network):
         return safe_torch_load(source, torch.device("cpu"), mmap=True)
 
     @staticmethod
-    def _source_stamp(source: dict[str, Any] | Path | str) -> tuple[int, int, int, int, int] | None:
+    def _source_stamp(source: dict[str, Any] | Path | str) -> tuple[int, int, int, int] | None:
+        """What tells a file rewritten; not its change time, which a hard link to it moves (an app's workspace)."""
         if isinstance(source, dict) or (isinstance(source, str) and source.startswith("https://")):
             return None
-        stat = Path(source).stat()
-        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        try:
+            stat = Path(source).stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
-    def _drop_cached_state(self, index: int) -> None:
-        self._state_cache.pop(index, None)
-        self._state_cache_bytes -= self._cache_entry_bytes.pop(index, 0)
-
-    def _cache_state(self, index: int, state: dict[str, Any], *, replace: bool) -> None:
+    def _cache_state(self, index: int, state: dict[str, Any]) -> None:
         if isinstance(self._state_sources[index], dict):
             # Already charged as a resident source; this second reference owns no new payload.
             self._state_cache[index] = state
             return
+        # Members only take free room, which keeps those held hot across a cyclic ensemble.
         size = _checkpoint_bytes(state)
-        if size is None or size > self._cache_limit_bytes:
-            return
-        # New members only take free room, keeping the resident subset hot across a cyclic ensemble.
-        # A cached file that changed size may evict the least recently used reloadable entries.
-        if replace:
-            for victim in list(self._state_cache):
-                if self._state_cache_bytes + size <= self._cache_limit_bytes:
-                    break
-                if victim in self._cache_entry_bytes:
-                    self._drop_cached_state(victim)
-        if self._state_cache_bytes + size <= self._cache_limit_bytes:
+        if size is not None and self._state_cache_bytes + size <= self._cache_limit_bytes:
             self._state_cache[index] = state
-            self._cache_entry_bytes[index] = size
             self._state_cache_bytes += size
 
     def _ensure_model_loaded(self, index: int) -> Network:
         model = self._get_model()
-        source = self._state_sources[index]
-        stamp = self._source_stamp(source)
-        changed = index in self._state_stamps and self._state_stamps[index] != stamp
-        replace = changed and index in self._state_cache
-        if changed:
-            self._drop_cached_state(index)
-            if self._resident is not None:
-                self._resident.pop(index, None)
-            if self._loaded_state_index == index:
-                self._loaded_state_index = None
-        if index in self._state_cache:
-            self._state_cache.move_to_end(index)
+        if self._loaded_state_index == index:
+            return model
         resident = self._resident.get(index) if self._resident is not None else None
-        if self._loaded_state_index != index and resident is not None:
+        if resident is not None:
             for tensor, weights in zip(self._weights, resident, strict=True):
                 tensor.data = weights
-        elif self._loaded_state_index != index:
+        else:
+            source = self._state_sources[index]
+            stamp = self._source_stamp(source)
+            if self._state_stamps[index] != stamp:
+                raise PredictorError(
+                    f"Checkpoint '{source}' changed or was removed since the prediction began.",
+                    "A training that still runs rewrites its checkpoints: predict with a copy, or once it is over.",
+                )
             state = self._state_cache.get(index)
             if state is None:
                 state = self._read_state_source(source)
@@ -254,8 +241,7 @@ class ModelComposite(Network):
                 # Checkpoints are keyed by the base model name, not by the streamed ensemble suffix.
                 model.set_name(self._base_model_name)
                 state = _inference_entries(model, state)
-                self._cache_state(index, state, replace=replace)
-            self._state_stamps[index] = stamp
+                self._cache_state(index, state)
             if self._resident:
                 # The model holds a resident member's weights: this member loads into a copy of its own.
                 with torch.inference_mode(False):
@@ -267,9 +253,8 @@ class ModelComposite(Network):
             _colocate_loaded_modules(model)
             if self._resident is not None:
                 self._resident[index] = [tensor.data for tensor in self._weights]
-        if self._loaded_state_index != index:
-            model.set_name(f"{self._base_model_name}_{index}")
-            self._loaded_state_index = index
+        model.set_name(f"{self._base_model_name}_{index}")
+        self._loaded_state_index = index
         return model
 
     def keep_resident(self) -> bool:
@@ -378,10 +363,9 @@ class ModelComposite(Network):
         self._state_sources = sources
         self._loaded = True
         self._loaded_state_index = None
-        self._state_cache = OrderedDict()
+        self._state_cache = {}
         self._state_cache_bytes = resident_bytes
-        self._cache_entry_bytes = {}
-        self._state_stamps = {}
+        self._state_stamps = [self._source_stamp(source) for source in sources]
         self.release_resident()
         if len(self._state_sources) == 1:
             self._ensure_model_loaded(0)

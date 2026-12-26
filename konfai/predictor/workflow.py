@@ -778,14 +778,14 @@ def weights_identity(source: Path | str) -> str:
     directory lists each tensor's CRC-32 and size, read without the weights; its top folder is named
     after the file, so a copy under another name holds the same weights. Another file is its SHA-256: the name the
     Hugging Face cache gives it, or computed once in a process while the file keeps its device, inode, size and
-    times."""
+    modification time."""
     if isinstance(source, str):
         return source
     return _file_identity(os.path.realpath(source), ModelComposite._source_stamp(source))
 
 
 @functools.lru_cache(maxsize=64)
-def _file_identity(source: str, stamp: tuple[int, int, int, int, int] | None) -> str:
+def _file_identity(source: str, stamp: tuple[int, int, int, int] | None) -> str:
     try:
         with zipfile.ZipFile(source) as archive:
             members = sorted((info.filename.split("/", 1)[-1], info.CRC, info.file_size) for info in archive.infolist())
