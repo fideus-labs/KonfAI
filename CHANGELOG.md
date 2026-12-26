@@ -647,6 +647,7 @@ it was left out
 - **apps**: a server that stops, stops its jobs and removes their files, within 5 s and 3 s a job at most. The jobs
 went on without it, on the GPU, and `/tmp` kept the images sent to them
 - **apps**: the server answers its other clients while it copies and extracts an upload
+- **apps**: a client that waits for a job another one killed is told so at once; it waited 10 minutes
 - **apps**: a server leaves no `<app>_configs` folder nor zip beside an app it serves by an absolute path
 - **apps**: a server's job runs an app its `apps.json` names by a relative path, as its sessions did; it failed
 - **apps**: the app server answers 429 to a second log stream of a job (`GET /jobs/{job_id}/logs`) and to a stream past

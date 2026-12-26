@@ -1556,10 +1556,10 @@ async def job_logs(job_id: str):
 
 @protected.get("/jobs/{job_id}/result")
 def job_result(job_id: str, written: bool = False):
-    """Return the job's result zip. 202 while it waits or runs; 500 with its error when it failed; 422 when it refused
-    its inputs or its config, with the ``cases`` it set aside among the ``total`` it was given and, as ``written``,
-    whether it wrote a result before (its other cases), the zip that ``written=true`` returns; 410 once the retention
-    has expired."""
+    """Return the job's result zip. 202 while it waits or runs; 500 with its error when it failed or was killed; 422 when
+    it refused its inputs or its config, with the ``cases`` it set aside among the ``total`` it was given and, as
+    ``written``, whether it wrote a result before (its other cases), the zip that ``written=true`` returns; 410 once the
+    retention has expired."""
     job = get_job_or_404(job_id)
     with job.lifecycle_lock:  # one state of the job: its worker publishes its status, refusal and archive under it
         status, refused, zipped = job.status, job.refused, job.zip_path.exists()
@@ -1571,7 +1571,7 @@ def job_result(job_id: str, written: bool = False):
                 job.retain_until = max(job.retain_until, time.time() + RESULT_RETENTION_S)
     if served:
         return _JobResultResponse(job)
-    if status == "error":
+    if status in ("error", "killed"):
         return JSONResponse(
             status_code=422 if refused else 500,
             content={

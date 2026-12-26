@@ -107,8 +107,12 @@ def test_job_result_endpoint_reports_pending_and_done_jobs(
     app_server.JOBS.clear()
     app_server.JOBS[pending_job.job_id] = pending_job
     app_server.JOBS[done_job.job_id] = done_job
+    killed_job = _make_job("killed", "running")
+    app_server.JOBS[killed_job.job_id] = killed_job
 
     try:
+        assert client.post(f"/jobs/{killed_job.job_id}/kill").json()["status"] == "killed"
+        killed = client.get(f"/jobs/{killed_job.job_id}/result")
         pending = client.get(f"/jobs/{pending_job.job_id}/result")
         done = client.get(f"/jobs/{done_job.job_id}/result")
     finally:
@@ -117,6 +121,7 @@ def test_job_result_endpoint_reports_pending_and_done_jobs(
 
     assert pending.status_code == 202
     assert pending.json() == {"job_id": "pending", "status": "running"}
+    assert (killed.status_code, killed.json()["error"]) == (500, "Killed by user")
     assert done.status_code == 200
     assert done.content == b"PK\x03\x04demo"
     assert done.headers["content-type"] == "application/zip"
@@ -660,9 +665,7 @@ def test_a_local_app_named_relatively_reaches_the_session_worker_whole(
     assert app_server._worker_app("VBoussot/ImpactSynth:MR") == "VBoussot/ImpactSynth:MR"
 
 
-@pytest.mark.parametrize(
-    ("endpoint", "stores"), [("infer", "save_upload_groups"), ("fine_tune", "extract_zip_safely")]
-)
+@pytest.mark.parametrize(("endpoint", "stores"), [("infer", "save_upload_groups"), ("fine_tune", "extract_zip_safely")])
 def test_an_upload_is_stored_off_the_event_loop(
     submit, monkeypatch: pytest.MonkeyPatch, endpoint: str, stores: str
 ) -> None:
