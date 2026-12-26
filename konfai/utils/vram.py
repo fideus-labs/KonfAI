@@ -234,11 +234,14 @@ def replan_after_oom(replan: Callable[[], None], out_of_memory: BaseException, r
 _HOST_BYTES_PER_CARD_BYTE = 2.2
 
 
-def whole_image_out_of_memory(out_of_memory: BaseException, device: int) -> torch.cuda.OutOfMemoryError:
+def whole_image_out_of_memory(
+    out_of_memory: BaseException, device: int, own_size: bool = False
+) -> torch.cuda.OutOfMemoryError:
     """The error of a run whose network takes the whole image as one window, once the card is full: nothing is left to
     shrink, so it says what the image needs and what to do, where PyTorch's own line says neither. What PyTorch held
     and what it then asked for is the least the network needs; the processor is offered when the machine's memory
-    holds the run. Call it before the failed state is freed."""
+    holds the run. ``own_size``: the network, or a stage before it, brings every image to one size, which no crop
+    lowers. Call it before the failed state is freed."""
     held = torch.cuda.memory_reserved(device)
     free = held + torch.cuda.mem_get_info(device)[0]
     asked = re.search(r"Tried to allocate ([\d.]+) ([KMG])iB", str(out_of_memory))
@@ -250,9 +253,10 @@ def whole_image_out_of_memory(out_of_memory: BaseException, device: int) -> torc
     else:  # no size in the error, or one the card held in too many pieces
         why = f"this image does not fit on the card, where {room}"
     on_host = resolve_memory_budget(None).total_bytes >= max(needed, free) * _HOST_BYTES_PER_CARD_BYTE
-    crop = "crop the image to the region of interest."
-    advice = f"Run it on the processor with --cpu 1, or {crop}" if on_host else crop.capitalize()
-    return torch.cuda.OutOfMemoryError(f"this network reads the whole image at once, and {why}. {advice}")
+    read = "the image at a size of its own" if own_size else "the whole image at once"
+    remedy = "take a card with more memory." if own_size else "crop the image to the region of interest."
+    advice = f"Run it on the processor with --cpu 1, or {remedy}" if on_host else remedy.capitalize()
+    return torch.cuda.OutOfMemoryError(f"this network reads {read}, and {why}. {advice}")
 
 
 def balanced_patch(extent: int, count: int, overlap: OverlapSpec) -> int:

@@ -482,10 +482,13 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 elif self._vram_patch_template is None:
                     raise  # no free axis declared: not auto-patched
                 elif self.dataset.patch.mode == "resample":
+                    refusal: torch.cuda.OutOfMemoryError = out_of_memory
+                    if device is not None and self.size == 1:
+                        refusal = vram.whole_image_out_of_memory(out_of_memory, device, own_size=True)
                     voxels = self._coarser_voxels(measured, vram.usable_after_oom(device))
                     if voxels < RESAMPLE_FLOOR_VOXELS:
                         raise
-                    replan = functools.partial(self._coarsen, voxels)
+                    replan = functools.partial(self._coarsen_or_refuse, voxels, refusal)
                     change = f"resampling each case to at most {voxels:,} pixels and restarting this rank's cases."
                 else:
                     candidate = self._shrunken_patch(measured, vram.usable_after_oom(device))
@@ -617,6 +620,14 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self._vram_patch_candidate = None
         self.dataset.replan_patch(list(self._vram_patch_template or ()))
         self._presize_free_axes()
+
+    def _coarsen_or_refuse(self, voxels: int, refusal: torch.cuda.OutOfMemoryError) -> None:
+        """:meth:`_coarsen`, or ``refusal`` when the largest case holds as much as before: a chain that brings every
+        case to one size asks for the same memory at every restart."""
+        held = self.dataset.worst_case_voxels()
+        self._coarsen(voxels)
+        if self.dataset.worst_case_voxels() >= held:
+            raise refusal
 
     def _read_coarse_levels(self, voxels: int) -> dict[tuple[str, str], Grid]:
         """Point every OME-Zarr root read at level 0 to its coarsest pyramid level still at least as fine as the

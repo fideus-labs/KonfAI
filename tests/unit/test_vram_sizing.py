@@ -365,3 +365,7 @@ def test_a_whole_image_the_card_cannot_hold_says_what_it_needs_and_what_to_do(mo
     monkeypatch.setattr(vram, "resolve_memory_budget", lambda declared: MemoryBudget(machine * gib, "", True))
     error = whole_image_out_of_memory(torch.cuda.OutOfMemoryError(f"CUDA out of memory. {asked}"), 0)
     assert str(error) == f"this network reads the whole image at once, and {said}"
+    # one that brings every image to its own size gains nothing from a crop
+    error = whole_image_out_of_memory(torch.cuda.OutOfMemoryError(f"CUDA out of memory. {asked}"), 0, own_size=True)
+    assert str(error).startswith("this network reads the image at a size of its own, and")
+    assert str(error).endswith("ake a card with more memory.") and "crop" not in str(error).lower()

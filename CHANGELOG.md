@@ -686,6 +686,8 @@ value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. 
 does
 - **impact**: the LNCC distance is bounded at 1, as the `LNCC` criterion is: on maps far from 0, a map compared with
 itself scored -39062504. `IMPACTReg(distance="LNCC")` and the FireANTs engine of impact-reg read it
+- **predictor**: in `mode: resample`, a card too small for a network that brings every image to one size ends the run on
+the memory error, which says what the network needs. The run coarsened the case and started again, without end
 - **vram**: when a card runs out of memory and the groups of a case cannot be cut into smaller patches together (an
 image and a prompt of shape `[3]`), a prediction or a training ends on the memory error, after a line that says the
 patch axes cannot be planned again: it ended on a refusal about the patch grid
