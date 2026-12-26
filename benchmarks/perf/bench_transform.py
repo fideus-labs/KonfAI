@@ -35,10 +35,9 @@ The KonfAI output is compared to the loop's slab by slab (same rescale formula a
 the geometry attributes checked; no time is reported when they disagree. ``--sweep`` runs the budgets
 64 MiB to 8 GiB twice each, the curve the audit used to bound the planner's growth step.
 
-KonfAI's wall at each budget, and its peak where the budget is under the case's size, are the metrics
-compared to a baseline. Past that size the peak is how many regions were in flight together, which
-varies from run to run under the budget (a fact bounds it). The loop is the yardstick and the profile
-a pointer: both are reported in ``naive`` and ``cprofile``.
+Under a budget past the case's size the peak is how many regions were in flight together, which varies
+from run to run (a fact bounds it). The loop is the yardstick and the profile a pointer: both are
+reported in ``naive`` and ``cprofile``.
 """
 
 from __future__ import annotations

@@ -37,7 +37,7 @@ block serves the row.
 The volume is last written whole, ``Dataset.write``, with one channel and with four: a channel of
 the four is compared with the one-channel write. SimpleITK takes a vector volume pixel by pixel,
 which the region writer handed the volume whole does not. Times and ratios remain measurements,
-not machine-independent facts: compare the times to the same machine's baseline with compare.py.
+not machine-independent facts: compare them on one machine, in one session.
 Each time is the median of the calls that fit in ``--seconds``: a read of a millisecond is sampled
 hundreds of times, where a handful of samples of it is the scheduler's noise.
 """

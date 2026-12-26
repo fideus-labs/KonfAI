@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The release gate rejects regressions and incomplete or incomparable evidence."""
+"""The performance checks: a slower stage is named, noise is not, and evidence that says nothing never passes."""
 
-import copy
 import importlib.util
 import json
 import runpy
@@ -16,68 +15,7 @@ PERF = Path(__file__).resolve().parents[2] / "benchmarks" / "perf"
 
 
 def result():
-    return {
-        "fingerprint": {"gpu": {"name": "test"}, "power_profile": "performance", "threads": {"OMP_NUM_THREADS": "1"}},
-        "quick": False,
-        "gate_warnings": [],
-        "benches": {"predict": {"result": {"metrics": {"wall_s_whole": 10, "peak_rss_gib_whole": 1}}}},
-    }
-
-
-def compare(tmp_path, baseline, run, extra=()):
-    paths = [tmp_path / "baseline.json", tmp_path / "run.json"]
-    for path, payload in zip(paths, [baseline, run], strict=True):
-        path.write_text(json.dumps(payload))
-    return subprocess.run(
-        [sys.executable, str(PERF / "compare.py"), *map(str, paths), *extra], capture_output=True, text=True
-    )
-
-
-@pytest.mark.parametrize(
-    "metric",
-    ["wall_s_whole", "peak_rss_gib_whole", "konfai_wall_s_b1", "forward_ms", "mha_vector_write_ms", "gzip_reads_ms"],
-)
-def test_actual_workflow_metric_names_fail_on_regression(tmp_path, metric):
-    baseline = result()
-    baseline["benches"]["predict"]["result"]["metrics"] = {metric: 1}
-    run = copy.deepcopy(baseline)
-    run["benches"]["predict"]["result"]["metrics"][metric] = 10
-    completed = compare(tmp_path, baseline, run)
-    assert completed.returncode == 1, completed.stdout
-    assert "REGRESSION" in completed.stdout
-
-
-@pytest.mark.parametrize(
-    "invalid",
-    ["missing", "failed", "empty", "gpu", "quick", "busy", "nan", "negative", "bench_busy", "bench_quick", "bench_gpu"],
-)
-def test_incomplete_or_incomparable_measurements_cannot_certify_a_release(tmp_path, invalid):
-    baseline = result()
-    run = copy.deepcopy(baseline)
-    if invalid == "missing":
-        del run["benches"]["predict"]["result"]["metrics"]["wall_s_whole"]
-    elif invalid == "failed":
-        run["benches"]["predict"] = {"status": "failed", "returncode": 1}
-    elif invalid == "empty":
-        run["benches"] = {}
-    elif invalid == "gpu":
-        run["fingerprint"]["gpu"]["name"] = "other"
-    elif invalid == "quick":
-        run["quick"] = True
-    elif invalid == "busy":
-        run["gate_warnings"] = ["busy machine"]
-    elif invalid == "bench_busy":
-        run["benches"]["predict"]["result"]["gate_warnings"] = ["machine became busy during series"]
-    elif invalid == "bench_quick":
-        run["benches"]["predict"]["result"]["quick"] = True
-    elif invalid == "bench_gpu":
-        baseline["benches"]["predict"]["fingerprint"] = copy.deepcopy(baseline["fingerprint"])
-        run["benches"]["predict"]["fingerprint"] = copy.deepcopy(run["fingerprint"])
-        run["benches"]["predict"]["fingerprint"]["gpu"]["name"] = "other"
-    else:
-        run["benches"]["predict"]["result"]["metrics"]["wall_s_whole"] = float("nan") if invalid == "nan" else -1
-    completed = compare(tmp_path, baseline, run)
-    assert completed.returncode == 2, completed.stdout
+    return {"benches": {"predict": {"result": {}}}}
 
 
 def facts(tmp_path, doc):
@@ -107,25 +45,6 @@ def test_facts_that_hold_pass_and_a_failed_bench_is_a_violation(tmp_path):
 
 def test_a_run_without_facts_cannot_pass(tmp_path):
     assert facts(tmp_path, result()).returncode == 2
-
-
-def test_comparable_equal_results_including_zero_time_pass(tmp_path):
-    baseline = result()
-    baseline["benches"]["predict"]["result"]["metrics"]["startup_s"] = 0
-    assert compare(tmp_path, baseline, baseline).returncode == 0
-
-
-def test_metrics_without_machine_fingerprints_cannot_certify_a_release(tmp_path):
-    baseline = result()
-    del baseline["fingerprint"]
-    assert compare(tmp_path, baseline, baseline).returncode == 2
-
-
-@pytest.mark.parametrize("option", ["--time-tolerance", "--memory-tolerance"])
-@pytest.mark.parametrize("invalid", ["nan", "inf", "-0.1"])
-def test_invalid_tolerances_cannot_disable_the_gate(tmp_path, option, invalid):
-    baseline = result()
-    assert compare(tmp_path, baseline, baseline, [option, invalid]).returncode == 2
 
 
 def load_harness(monkeypatch):
@@ -165,6 +84,77 @@ def test_the_gate_refuses_to_time_a_konfai_imported_from_another_tree(monkeypatc
     assert any(str(tmp_path) in warning for warning in harness.machine_gate(force=True).warnings)
     konfai_from(monkeypatch, harness.REPO)
     assert harness.machine_gate().quiet
+
+
+@pytest.fixture
+def perf_check(monkeypatch, tmp_path):
+    """``perf_check.main`` on takes given in seconds of blend, a series after the other; its exit code."""
+    load_harness(monkeypatch)
+    spec = importlib.util.spec_from_file_location("perf_check", PERF / "perf_check.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "machine_gate", lambda force: SimpleNamespace(warnings=[]))
+    monkeypatch.setattr(module, "write_result", lambda bench, result: tmp_path / "against.json")
+    monkeypatch.setattr("huggingface_hub.snapshot_download", lambda *args, **kwargs: tmp_path)
+    for side in ("old", "new"):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "konfai-apps").touch()
+
+    def check(old, new, hogs=()):
+        left = {"old": iter([old[0], *old]), "new": iter(new)}  # the old side warms the disk cache
+
+        def take(argv, side, data, folder):
+            blend = next(left[side[0].name])
+            if blend is None:
+                raise RuntimeError("rc 1")
+            return {"wall": 20 + blend, "prediction: forward": 15.0, "prediction: blend": blend}
+
+        monkeypatch.setattr(module, "take", take)
+        monkeypatch.setattr(module, "cpu_hogs", lambda: list(hogs))
+        argv = ["perf_check", "--against", str(tmp_path / "old"), "--new", str(tmp_path / "new"), "--only", "slabs"]
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exit_:
+            module.main()
+        return exit_.value.code
+
+    check.module = module
+    return check
+
+
+def test_a_slower_stage_is_named(perf_check, capsys):
+    assert perf_check([2.0, 2.1, 1.9] * 2, [2.5, 2.4, 2.6] * 2) == 1
+    assert capsys.readouterr().out.endswith("[perf] slower: slabs, prediction: blend\n")
+
+
+def test_noise_is_not_a_regression(perf_check, capsys):
+    assert perf_check([2.0, 2.6, 1.9], [2.5, 2.4, 2.0]) == 0  # a higher median, takes that mix
+    assert perf_check([2.0, 2.1, 1.9] * 2, [2.5, 2.4, 2.6, 2.0, 1.9, 2.1]) == 0  # the second series denies the first
+    assert perf_check([0.2, 0.2, 0.2], [0.3, 0.3, 0.3]) == 0  # the clocks' last digit
+    assert "slower: nothing" in capsys.readouterr().out
+
+
+def test_a_busy_machine_gives_no_verdict(perf_check):
+    assert perf_check([2.0] * 3, [2.0] * 3, hogs=["ffmpeg"]) == 2
+
+
+def test_a_run_that_fails_gives_no_verdict(perf_check):
+    assert perf_check([2.0] * 3, [2.0, None, 2.0]) == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a program is a script with a shebang")
+def test_a_take_reads_the_clocks_of_every_app_a_run_ran(perf_check, tmp_path):
+    program = tmp_path / "old" / "konfai-apps"
+    lines = [
+        "[KonfAI] prediction 2.0 s = fetch 0.5 + blend 1.5 | writer 0.4 s, waited on 0.0 s",
+        "[KonfAI] prediction 9.0 s = fetch 1.0 + blend 8.0 | writer 0.0 s, waited on 0.0 s",
+    ]
+    program.write_text(f"#!{sys.executable}\nprint({chr(10).join(lines)!r})\n")
+    program.chmod(0o755)
+    (tmp_path / "Training").mkdir()
+    taken = perf_check.module.take(["konfai-apps"], (tmp_path / "old", {}), tmp_path, tmp_path / "take")
+    clocks = {"prediction": 11.0, "prediction: fetch": 1.5, "prediction: blend": 9.5}
+    assert {name: value for name, value in taken.items() if name.startswith("prediction")} == clocks
+    assert taken["wall"] > 0 and "peak memory, host (GiB)" in taken
 
 
 def importtime_line(self_us, cumulative_us, level, name):
@@ -209,7 +199,9 @@ def test_series_fails_if_a_scenario_fails_or_produces_no_result(tmp_path, monkey
     monkeypatch.setattr(harness, "PERF_DIR", PERF, raising=False)
 
     fp = {
-        **result()["fingerprint"],
+        "gpu": {"name": "test"},
+        "power_profile": "performance",
+        "threads": {"OMP_NUM_THREADS": "1"},
         "git": {"sha": "abc", "describe": "test", "dirty": False},
         "host": "test",
         "date": "test",

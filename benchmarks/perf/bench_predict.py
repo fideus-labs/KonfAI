@@ -26,8 +26,7 @@ and once with ``KONFAI_STREAM_WORTH_THRESHOLD=0``, which forces the per-slab rou
 SimpleITK, and against the shipped reference when it exists. A time is only reported when the voxels
 agree.
 
-The run's wall, the loop's and the peaks are the metrics compared to a baseline. The loop's phases are
-each under a second, which the clock prints to a tenth: their medians are in ``phases``.
+The loop's phases are each under a second, which the clock prints to a tenth: their medians are in ``phases``.
 """
 
 from __future__ import annotations

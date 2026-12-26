@@ -32,9 +32,8 @@ compilation steps faster than the one that compiled it). ``torch.profiler`` then
 time of fp32 and autocast by family (``harness.kernel_families`` counts every kernel event once) and
 lists the ten heaviest kernels.
 
-The step, its forward and its backward are the metrics compared to a baseline. The copy, the loss and
-the optimizer are each under a millisecond, which two processes do not reproduce to a tenth: their
-medians are in ``medians_ms``.
+The copy, the loss and the optimizer are each under a millisecond, which two processes do not
+reproduce to a tenth: their medians are in ``medians_ms``.
 """
 
 from __future__ import annotations

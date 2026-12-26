@@ -29,8 +29,8 @@ weighs most. Three results per stage:
   volume this size is mapped on every allocation, so the mark counts the volumes alive together;
 - for a value stage, the voxels that differ from its formula written plainly, out of place.
 
-The facts are the last two: a hold within its bound and zero differing voxels need no baseline and
-hold on any machine. The times compare to a baseline through ``compare.py``.
+The facts are the last two: a hold within its bound and zero differing voxels hold on any machine.
+The times compare on one machine, in one session.
 """
 
 from __future__ import annotations

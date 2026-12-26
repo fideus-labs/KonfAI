@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The facts a run asserts, checked on any machine.
 
-A time compares to a baseline taken on the same machine class; a fact has its expected value in the
-run itself: the streamed route wrote the voxels of the whole-volume route, the transform equals the
-plain loop to float32 rounding, the plan's held peak stayed within its budget, no test failed. Each bench lists
-its facts under ``result["facts"]`` as ``{"name", "value", "expect", "op"}`` with ``op`` ``==`` or
+A fact has its expected value in the run itself: the streamed route wrote the voxels of the whole-volume route, the
+transform equals the plain loop to float32 rounding, the plan's held peak stayed within its budget, no test failed.
+Each bench lists its facts under ``result["facts"]`` as ``{"name", "value", "expect", "op"}`` with ``op`` ``==`` or
 ``<=``.
 
     python benchmarks/perf/facts.py RUN.json          # a run_all result, or one bench's result
