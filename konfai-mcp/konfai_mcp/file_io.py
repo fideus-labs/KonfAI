@@ -72,6 +72,16 @@ def read_text_range(path: Path, max_chars: int = 20000, offset: int = 0) -> dict
 
 
 _BINARY_SNIFF_BYTES = 4096
+
+
+def is_binary(path: Path) -> bool:
+    """Whether a file's first bytes hold a NUL, which no text does."""
+    if not path.is_file():
+        return False
+    with path.open("rb") as handle:
+        return b"\x00" in handle.read(_BINARY_SNIFF_BYTES)
+
+
 _DELIMITED_SUFFIXES = {".csv": ",", ".tsv": "\t"}
 #: The one binary format read_dataset_sidecar reads structurally (an ITK transform), wherever the file lives.
 HDF5_SUFFIXES = frozenset({".h5", ".hdf5"})
@@ -219,9 +229,7 @@ def read_dataset_sidecar(path: Path, max_lines: int = 200, max_chars: int = 6553
         transform = _itk_transform_summary(path)
         if transform is not None:
             return transform
-    with path.open("rb") as handle:
-        head = handle.read(_BINARY_SNIFF_BYTES)
-    if b"\x00" in head:
+    if is_binary(path):
         header = _volume_header(path)
         if header is not None:
             return header

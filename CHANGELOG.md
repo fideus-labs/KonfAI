@@ -848,6 +848,8 @@ slice scored with SSIM stopped on an `IndexError`; the error map of a 96 Ã— 96 Ã
   component of KonfAI, nor `pip install cv2` for a library whose package has another name: `pip` would have installed
   whatever package holds that name. It says that the first two need no install, and gives a command only for a package
   KonfAI itself requires.
+- **mcp**: `read_file` answers a volume of the session with its header, as it does one outside: it returned its bytes as
+  text. A transform that holds a NaN is read too.
 - **scout**: `side_by_side` keeps the synthetic image on the left when the grid is flipped, as that of a RAS NIfTI is: the
 two images were swapped under the same legend, and `px_to_mm` was off by the width of one of them
 - **scout**: an inspection run again in the same folder reads nothing of the one before: the field, its Jacobian and

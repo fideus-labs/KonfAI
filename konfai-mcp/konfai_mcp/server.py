@@ -72,7 +72,7 @@ from .experiment_state import ACTIVE_STATUS
 from .extensions import check_external_dependency as _check_external_dependency
 from .extensions import describe_extension_points as _describe_extension_points
 from .file_io import (
-    HDF5_SUFFIXES,
+    is_binary,
     read_dataset_sidecar,
     read_text,
     read_text_range,
@@ -3444,10 +3444,9 @@ async def read_file(
         if offset:
             # paging: the raw text from offset, whatever max_lines says (the summary is the first page's), streamed
             return read_text_range(candidate.resolve(), max_chars=max_chars, offset=offset)
-        return read_dataset_sidecar(candidate.resolve(), max_lines=max_lines, max_chars=max_chars)
-    if resolved.suffix.lower() in HDF5_SUFFIXES:
-        # run_app writes a registration's Transform.h5 into the session: its summary, not a text dump.
-        return read_dataset_sidecar(resolved, max_lines=max_lines, max_chars=max_chars)
+        return finite(read_dataset_sidecar(candidate.resolve(), max_lines=max_lines, max_chars=max_chars))
+    if is_binary(resolved):  # a prediction, a registration's Transform.h5: its header or summary, not a text dump
+        return finite(read_dataset_sidecar(resolved, max_lines=max_lines, max_chars=max_chars))
     return _tool_read_session_file(path, max_chars=max_chars, offset=offset)
 
 

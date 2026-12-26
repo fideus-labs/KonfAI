@@ -802,6 +802,14 @@ def test_mcp_server_read_file_answers_a_volume_with_its_header(
             preview = (await client.call_tool("preview_volume", {"path": str(volume)})).structured_content
             registered = set((await mcp_server.read_tool_index())["tools"])
 
+            await client.call_tool("initialize_session", {"overwrite": True})
+            predicted = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir()) / "Predictions" / "CT.mha"
+            predicted.parent.mkdir()
+            predicted.write_bytes(volume.read_bytes())
+            for path in ("Predictions/CT.mha", str(predicted)):  # inside the session, as outside of it
+                read = (await client.call_tool("read_file", {"path": path})).structured_content
+                assert read["kind"] == "volume_header" and read["volume"] == header["volume"], path
+
         assert header["kind"] == "volume_header"
         assert header["volume"]["size_xyz"] == [8, 6, 4]
         assert header["volume"]["spacing_xyz"] == [1.0, 2.0, 3.0]
@@ -866,6 +874,13 @@ def test_mcp_server_read_dataset_file_summarises_an_itk_transform_h5(
             in_session = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir()) / "Predictions" / "case" / "Transform.h5"
             in_session.parent.mkdir(parents=True)
             in_session.write_bytes(transform.read_bytes())
+            diverged = in_session.with_name("Diverged.h5")
+            with h5py.File(diverged, "w") as handle:
+                group = handle.create_group("TransformGroup/0")
+                group.create_dataset("TransformType", data=[b"TranslationTransform_double_3_3"])
+                group.create_dataset("TransformParameters", data=np.array([np.nan, 0.0, 1.0]))
+            read = await client.call_tool("read_file", {"path": str(diverged)})
+            assert read.structured_content["transforms"][0]["parameters"] == [None, 0.0, 1.0]
             for path in ("Predictions/case/Transform.h5", str(in_session)):
                 read = await client.call_tool("read_file", {"path": path})
                 assert read.structured_content["kind"] == "itk_transform", path
