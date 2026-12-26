@@ -2312,12 +2312,6 @@ class Resample(TransformInverse):
                 cache_attribute.pop_np_array(key)
         return [int(extent) for extent in size]
 
-    @staticmethod
-    def _grid_from(cache_attribute: Attribute, shape: list[int]) -> Grid:
-        if Grid.readable(cache_attribute):
-            return Grid.of(shape, cache_attribute, "the case")
-        return Grid.identity(shape)
-
     def _inverse_grids(self, cache_attribute: Attribute, shape: list[int]) -> tuple[Grid, Grid]:
         """``(what the accumulator is on, what to write back onto)``: both off the pushed stack.
 
@@ -2325,11 +2319,11 @@ class Resample(TransformInverse):
         is holding, pops, and reads the grid it is restoring. A copy is popped when the caller is
         only asking.
         """
-        held = self._grid_from(cache_attribute, [int(extent) for extent in shape])
-        restored_shape = self._inverse_geometry(cache_attribute)
-        restored = self._grid_from(cache_attribute, restored_shape)
-        if isinstance(self._target, _RuleGrid) and Grid.readable(cache_attribute):
-            # The grid the forward SAMPLED, which a rule may record otherwise (zoom): rebuilt from the grid restored.
+        held, _ = Grid.from_header([int(extent) for extent in shape], cache_attribute, "the case")
+        restored, missing = Grid.from_header(self._inverse_geometry(cache_attribute), cache_attribute, "the case")
+        if missing or isinstance(self._target, _RuleGrid):
+            # The grid the forward SAMPLED, which a rule may record otherwise (zoom) and a header without a full
+            # geometry does not record: rebuilt from the grid restored.
             sampled = self._target.of(restored, "")
             if sampled.size_zyx == held.size_zyx:
                 held = sampled

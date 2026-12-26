@@ -1015,6 +1015,23 @@ def test_a_2d_image_is_warped_through_a_2d_map_as_simpleitk_warps_it(oblique: bo
         assert deviation <= 1e-3 * float(np.abs(want).max()), f"{label}: {deviation:.4g}"
 
 
+@pytest.mark.parametrize(
+    "transform", [Resample(shape=[4, 4, 4]), Resample(scale=[0.5, 0.5, 0.5]), Resample.coarsened(64)]
+)
+@pytest.mark.parametrize("header", [(), ("Spacing",)])
+def test_the_inverse_of_a_case_without_a_full_geometry_fills_its_extent(
+    transform: Resample, header: tuple[str, ...]
+) -> None:
+    """A header that says no origin records no grid: the inverse reads the one the forward sampled, never pixel for
+    pixel from a corner."""
+    volume = torch.rand(1, 4, 4, 4)
+    attribute = Attribute({key: np.full(3, 2.0) for key in header})
+    transform("case", torch.zeros(1, 8, 8, 8), attribute)
+    restored = transform.inverse("case", volume, attribute)
+    expected = torch.nn.functional.interpolate(volume[None], size=(8, 8, 8), mode="trilinear", align_corners=False)[0]
+    torch.testing.assert_close(restored, expected, atol=1e-5, rtol=0)
+
+
 @pytest.mark.parametrize("interpolation", ["linear", "nearest", "cubic"])
 @pytest.mark.parametrize(("spacing", "shape"), [([1.5, 1.5, 1.5], (13, 17, 11)), ([0.7, 2.3, 1.1], (9, 14, 20))])
 def test_an_inverse_onto_a_grid_placed_by_its_extent_reads_no_fill(interpolation, spacing, shape) -> None:
