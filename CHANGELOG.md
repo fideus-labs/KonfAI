@@ -738,7 +738,8 @@ it do not fit the memory budget whole. A CT of 1,598 slices was refused on a mac
 in 2 to 7 s, with a peak of 1.7 GB.
 - **transform**: `Crop(handed: true)` with `nonzero` or `labels` reads two opposite corners of the case, then slabs from
 each face inward, and stops at the foreground. A CT of 512 × 512 × 325 pixels resampled to 1.5 mm, 8 threads, is planned
-in 1.0 s instead of 5.3 s, and in 2.4 s instead of 4.7 s when its borders are 0. The boxes are the same.
+in 1.0 s instead of 5.3 s, and in 2.4 s instead of 4.7 s when its borders are 0. The boxes are the same, except
+after a `Resample(interpolation: bspline)`, where one may differ.
 - **apps**: a graph `konfai-apps bundle --onnx` exports reads its weights in the `.safetensors` beside it instead of
 holding them a second time: the 87 graphs of 67 published apps go from 15.4 GB to 0.04 GB. Keep the two files in one
 folder, under their names. Where the two are symbolic links, as in the Hugging Face cache, ONNX Runtime opens the graph
