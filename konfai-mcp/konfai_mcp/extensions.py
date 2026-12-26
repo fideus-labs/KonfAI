@@ -33,8 +33,11 @@ import importlib.metadata as _metadata
 import importlib.util as _util
 import re
 from email.message import Message
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Any, cast
+
+from .catalog import COMPONENT_KINDS, list_components
 
 # How a component name/classpath is written in a KonfAI YAML config.
 YAML_REFERENCE_SYNTAX = {
@@ -208,58 +211,81 @@ def _select_distribution(top: str, distributions: list[str], full: str | None = 
     return distributions[0]
 
 
-def _konfai_required_distributions() -> set[str]:
+def _konfai_requirements() -> dict[str, str]:
+    """KonfAI's requirements, those of its extras included, by normalized distribution name."""
     try:
         requirements = _metadata.requires("konfai") or []
     except _metadata.PackageNotFoundError:
-        return set()
-    names: set[str] = set()
-    for requirement in requirements:
-        name = re.split(r"[<>=!~;\[ (]", requirement, maxsplit=1)[0].strip()
-        if name:
-            names.add(name.lower())
-    return names
+        return {}
+    return {
+        _normalize_distribution_name(re.split(r"[<>=!~;\[ (]", text, maxsplit=1)[0]): text.split(";")[0].strip()
+        for text in reversed(requirements)  # the core's own bound wins over an extra's
+    }
 
 
-def check_external_dependency(module: str, object_name: str | None = None) -> dict[str, Any]:
+def check_external_dependency(classpath: str, workspace_dir: Path | None = None) -> dict[str, Any]:
     """Pre-flight an external dependency before integrating a brick: is it installed, which version/license?
 
-    Uses importlib.util.find_spec + importlib.metadata only, so the external module is NEVER imported into
-    the server process (no registry population / CUDA probe / network fetch side effects run here).
+    A module of the session and a KonfAI component are told apart from a package first. Only find_spec and
+    importlib.metadata look at the rest, so the external module is NEVER imported into the server process
+    (no registry population / CUDA probe / network fetch side effects run here).
     """
-    cleaned = module.strip()
+    cleaned = classpath.strip()
     if not cleaned:
-        raise ValueError("module must not be empty.")
-    full, _, pointed = cleaned.partition(":")
-    object_name = object_name or pointed or None
+        raise ValueError("classpath must not be empty.")
+    full, _, object_name = cleaned.partition(":")
     top = full.split(".", 1)[0]
 
+    local = PathFinder.find_spec(top, [str(workspace_dir)]) if workspace_dir is not None else None
+    in_session = local is not None and local.origin is not None  # a plain folder has no origin
     try:
-        installed = _util.find_spec(top) is not None
+        installed = in_session or _util.find_spec(top) is not None
     except (ImportError, ModuleNotFoundError, ValueError):
         installed = False
+    if not installed:
+        for kind in COMPONENT_KINDS:
+            for entry in list_components(kind)["components"]:
+                reference = entry["config_reference"]
+                if cleaned in (entry["name"], reference, f"default|{reference}"):
+                    return {
+                        **check_external_dependency(entry.get("inspect_classpath") or "konfai"),
+                        "caution": f"'{cleaned}' is a KonfAI {kind}: nothing to install.",
+                    }
 
     version = license_name = distribution = None
-    if installed:
+    if installed and not in_session:
         distributions = _metadata.packages_distributions().get(top, [])
         distribution = _select_distribution(top, distributions, full)
         try:
             # metadata() returns an email.message.Message at runtime; the PackageMetadata stub omits .get.
             meta = cast(Message, _metadata.metadata(distribution))
             version = meta.get("Version")
-            license_name = meta.get("License") or next(
-                (
-                    classifier.split("::")[-1].strip()
-                    for classifier in (meta.get_all("Classifier") or [])
-                    if classifier.startswith("License")
-                ),
-                None,
+            license_name = (
+                meta.get("License-Expression")
+                or meta.get("License")
+                or next(
+                    (
+                        classifier.split("::")[-1].strip()
+                        for classifier in (meta.get_all("Classifier") or [])
+                        if classifier.startswith("License")
+                    ),
+                    None,
+                )
             )
         except _metadata.PackageNotFoundError:
             pass
 
-    konfai_deps = _konfai_required_distributions()
-    is_konfai_dependency = top.lower() in konfai_deps or (distribution or "").lower() in konfai_deps
+    # Every requirement of KonfAI imported under its own name: the one package name known without asking the index.
+    requirement = _konfai_requirements().get(_normalize_distribution_name(distribution or top))
+    install_hint = None
+    if not installed:
+        install_hint = (
+            f'pip install "{requirement}"'
+            if requirement
+            else f"'{top}' is neither installed, nor a module of the session, nor a KonfAI component. If a library "
+            "provides it, take the package's name from the library's own documentation: it can differ from the name "
+            f"imported, and an unrelated package can hold '{top}' on PyPI."
+        )
 
     payload: dict[str, Any] = {
         "module": top,
@@ -267,10 +293,12 @@ def check_external_dependency(module: str, object_name: str | None = None) -> di
         "version": version,
         "license": license_name,
         "distribution": distribution,
-        "is_konfai_dependency": is_konfai_dependency,
-        "install_hint": None if installed else f"pip install {distribution or top}",
+        "is_konfai_dependency": requirement is not None,
+        "install_hint": install_hint,
         "caution": (
-            "Adding a new dependency increases fragility and may carry a restrictive license. Prefer libraries with "
+            f"'{top}' is a module of this session: nothing to install."
+            if in_session
+            else "Adding a new dependency increases fragility and may carry a restrictive license. Prefer libraries with "
             "permissive licenses (Apache-2.0/MIT/BSD), record the version + source for reproducibility, and prefer "
             "referencing the class by classpath over copying its code."
         ),

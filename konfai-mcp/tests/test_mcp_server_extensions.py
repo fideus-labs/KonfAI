@@ -29,6 +29,7 @@ MODULE_ROOT = Path(__file__).resolve().parents[1]
 if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
+from konfai_mcp import extensions  # noqa: E402
 from konfai_mcp.extensions import (  # noqa: E402
     EXTENSION_POINTS,
     _select_distribution,
@@ -82,10 +83,34 @@ def test_check_external_dependency_reports_installed_and_missing() -> None:
 
     # A package that will never exist: the missing-report shape must not depend on what the
     # local dev env happens to carry (monai, for instance, is installed locally as a test oracle).
-    missing = check_external_dependency("nonexistent_konfai_test_pkg.losses", "DiceLoss")
+    missing = check_external_dependency("nonexistent_konfai_test_pkg.losses:DiceLoss")
     assert missing["installed"] is False
-    assert missing["install_hint"] == "pip install nonexistent_konfai_test_pkg"
+    assert missing["inspect_classpath"] == "nonexistent_konfai_test_pkg.losses:DiceLoss"
     assert missing["is_konfai_dependency"] is False
+
+
+def test_a_name_of_the_session_or_of_konfai_is_no_package_to_install(tmp_path: Path) -> None:
+    """``pip install Loss`` would fetch whatever package a stranger published under the user's file name."""
+    (tmp_path / "Loss.py").write_text("raise RuntimeError('never imported here')\n", encoding="utf-8")
+
+    for classpath in ("Loss:MyDice", "Dice", "Standardize", "segmentation.UNet.UNet", "default|UNet.yml", "ConvBlock"):
+        own = check_external_dependency(classpath, tmp_path)
+        assert own["installed"] is True and own["install_hint"] is None, classpath
+        assert "nothing to install" in own["caution"], classpath
+    assert check_external_dependency("Dice", tmp_path)["inspect_classpath"] == "konfai.metric.measure:Dice"
+
+
+def test_an_install_hint_names_only_a_package_konfai_itself_requires(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(extensions._util, "find_spec", lambda name: None)
+    requirements = ["monai<1.6; extra == 'monai'", "segmentation-models-pytorch; extra == 'smp'"]
+    monkeypatch.setattr(extensions._metadata, "requires", lambda name: requirements)
+
+    assert check_external_dependency("monai.losses:DiceLoss")["install_hint"] == 'pip install "monai<1.6"'
+    smp = check_external_dependency("segmentation_models_pytorch:Unet")
+    assert smp["install_hint"] == 'pip install "segmentation-models-pytorch"'
+    for module in ("skimage", "cv2", "sklearn.metrics:f1_score", "Loss:MyDice"):
+        hint = check_external_dependency(module)["install_hint"]
+        assert "pip install" not in hint and "documentation" in hint, module
 
 
 def test_select_distribution_prefers_name_match_and_handles_single() -> None:

@@ -3472,7 +3472,7 @@ def check_component(
     ] = None,
 ) -> dict[str, Any]:
     if kind is None:
-        return _check_external_dependency(classpath)
+        return _check_external_dependency(classpath, WORKSPACE_LAYOUT.workspace_dir())
     return _tool_run_component_smoke_test(classpath, kind, shape=shape, init_kwargs=init_kwargs)
 
 

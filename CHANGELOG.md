@@ -844,6 +844,10 @@ slice scored with SSIM stopped on an `IndexError`; the error map of a 96 Ã— 96 Ã
   a `Resample`'s `transforms`, ...), and reads its relative paths from the session.
 - **mcp**: `describe_extension_points` gives the signatures an augmentation has, and says that a class of another library
   is named directly.
+- **mcp**: `check_component` no longer advises `pip install Loss` for a module of the session, `pip install Dice` for a
+  component of KonfAI, nor `pip install cv2` for a library whose package has another name: `pip` would have installed
+  whatever package holds that name. It says that the first two need no install, and gives a command only for a package
+  KonfAI itself requires.
 - **scout**: `side_by_side` keeps the synthetic image on the left when the grid is flipped, as that of a RAS NIfTI is: the
 two images were swapped under the same legend, and `px_to_mm` was off by the width of one of them
 - **scout**: an inspection run again in the same folder reads nothing of the one before: the field, its Jacobian and
