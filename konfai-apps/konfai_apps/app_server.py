@@ -939,7 +939,7 @@ def submit_job():
                 cpu = kwargs.get("cpu")
                 quiet = kwargs.get("quiet")
 
-                cmd = await fn(*args, **kwargs)
+                cmd = await fn(*args, **{**kwargs, "app_name": _worker_app(str(app_name))})
                 cmd += remote_options_to_cli_args(fn.__name__, options)
                 cmd += ["--output", str(job.output_dir)]
 
@@ -1349,8 +1349,8 @@ def _folder_of(sent: Any) -> str:
 
 
 def _worker_app(app_name: str) -> str:
-    """``app_name`` for the session's worker, which runs in the session's folder: a local app named by a path relative
-    to the server's, made absolute; any other name as it is."""
+    """``app_name`` for a job or a session's worker, which runs in a folder of its own: a local app named by a path
+    relative to the server's, made absolute; any other name as it is."""
     base, mark, preset = app_name.partition("#")
     return f"{Path(base).resolve()}{mark}{preset}" if Path(base).exists() else app_name
 

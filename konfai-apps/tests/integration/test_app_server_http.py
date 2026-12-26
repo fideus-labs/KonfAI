@@ -658,3 +658,15 @@ def test_a_local_app_named_relatively_reaches_the_session_worker_whole(
     monkeypatch.chdir(tmp_path)
     assert app_server._worker_app("./models/demo#fast") == f"{tmp_path / 'models' / 'demo'}#fast"
     assert app_server._worker_app("VBoussot/ImpactSynth:MR") == "VBoussot/ImpactSynth:MR"
+
+
+def test_a_local_app_named_relatively_reaches_its_job_whole(
+    submit, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client, scheduled = submit
+    (tmp_path / "demo").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    assert _post(client, "infer").status_code == 200
+
+    assert scheduled[0][1][:3] == ["konfai-apps", "infer", str(tmp_path / "demo")]
