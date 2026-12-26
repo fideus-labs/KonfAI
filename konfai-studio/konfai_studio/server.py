@@ -176,13 +176,18 @@ async def _mcp_json(session: str, tool: str, args: dict[str, Any]) -> tuple[bool
         return False, text, {}
 
 
-def _state(session: str) -> dict[str, Any]:
-    """Where this experiment stands: derived by konfai-mcp from the workspace, not remembered here.
-    Studio shares the filesystem with the MCP server, so this is the same answer its tools report."""
+def _jobs(session: str) -> list[dict[str, Any]]:
+    """An experiment's job records, newest first."""
     jobs = sorted(_all_jobs(session), key=_job_created, reverse=True)
     for job in jobs:  # the reading the live feed makes: a dead process is not running, a written log is
         job["status"] = _status_for(job, _runtime_log(job))
-    return state_for(_session_dir(session), jobs, _reg.dataset(session))
+    return jobs
+
+
+def _state(session: str) -> dict[str, Any]:
+    """Where this experiment stands: derived by konfai-mcp from the workspace, not remembered here.
+    Studio shares the filesystem with the MCP server, so this is the same answer its tools report."""
+    return state_for(_session_dir(session), _jobs(session), _reg.dataset(session))
 
 
 def _turn_moves(
@@ -211,7 +216,8 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     """Stream one user turn as Server-Sent Events. Serialised: one turn at a time."""
 
     name = _sane_session(req.session)
-    message = pre_prompt(_state(name), _device_directive(_reg.device(name)), req.message)
+    state = await asyncio.to_thread(_state, name)
+    message = pre_prompt(state, _device_directive(_reg.device(name)), req.message)
 
     async def gen() -> AsyncIterator[str]:
         written: list[dict[str, str]] = []  # the moves the assistant wrote at the end of its reply
@@ -250,7 +256,7 @@ async def chat(req: ChatRequest) -> StreamingResponse:
         # (not what it said it did. Even a turn that broke ends with a state and a move) including when
         # deriving the state itself raises, or the bar would freeze on the previous turn.
         try:
-            state = _state(name)
+            state = await asyncio.to_thread(_state, name)
             yield _sse({"type": "state", **state})
             yield _sse({"type": "next_prompts", "prompts": _turn_moves(name, written, state, tool_actions)})
         except Exception as exc:
@@ -319,14 +325,16 @@ async def list_sessions() -> dict[str, Any]:
 async def sessions_status() -> dict[str, Any]:
     """Latest job status per experiment, so the rail can colour each dot by its state. Read against the
     run's log like the live feed does, or a dot would contradict the panel it sits next to."""
-    statuses: dict[str, str] = {}
+
+    def status(name: str) -> str:
+        job = _latest_job(name)
+        return _status_for(job, _runtime_log(job)) if job and job.get("status") else ""
+
     # Every session is listed, jobless ones with an empty status: the rail's poll is also how a browser
     # discovers an experiment created elsewhere, and a discovery gated on "has run a job" would hide a
     # freshly created one exactly while the other user is still configuring it.
-    for name in _reg.names():
-        job = _latest_job(name)
-        statuses[name] = _status_for(job, _runtime_log(job)) if job and job.get("status") else ""
-    return {"statuses": statuses}
+    names = _reg.names()  # it takes in new workspaces, so it stays on the loop
+    return {"statuses": await asyncio.to_thread(lambda: {name: status(name) for name in names})}
 
 
 class SessionDataset(BaseModel):
@@ -391,7 +399,7 @@ async def bundle_session(req: BundleRequest) -> dict[str, Any]:
 
 
 @app.post("/api/sessions/export")
-async def export_session(req: ExportRequest) -> dict[str, Any]:
+def export_session(req: ExportRequest) -> dict[str, Any]:
     """Export an experiment as a self-contained copy of its workspace (config, code, checkpoints,
     statistics and metrics) minus the input Dataset (the user's data, which lives outside) and the
     Studio/MCP internals. A folder you can archive or share."""
@@ -432,7 +440,7 @@ async def stat(path: str = Query(...)) -> dict[str, bool]:
 
 
 @app.get("/api/browse")
-async def browse(path: str = Query("")) -> dict[str, Any]:
+def browse(path: str = Query("")) -> dict[str, Any]:
     """List a host directory's sub-folders so the UI can pick a dataset.
 
     Read-only, trusted-local: like konfai-mcp's dataset tools, any host path may be listed: the
@@ -591,8 +599,8 @@ async def get_llm() -> dict[str, Any]:
 async def set_llm(req: LLMChoice) -> dict[str, Any]:
     """Pick a brain and, for the ones that need it, plug in its credentials.
 
-    A live agent captured the old environment at construction, so every one is dropped: the next turn
-    builds its brain from what was just saved rather than from what Studio started with."""
+    A live agent captured the old environment at construction, so every one is rebuilt on its next turn, from
+    what was just saved rather than from what Studio started with. A turn under way ends with the one it has."""
     if req.brain:
         if req.brain not in {b["id"] for b in _brain_catalog()}:
             raise HTTPException(400, "unknown LLM backend")
@@ -613,8 +621,7 @@ async def set_llm(req: LLMChoice) -> dict[str, Any]:
     typed = {field: getattr(req, field).strip() for field in _CREDENTIALS if getattr(req, field) is not None}
     if typed:
         _save_credentials(typed)
-    if req.brain or typed:
-        await _reg.close_agents()
+        _reg.rebuild_agents()
     return _llm_state()
 
 
@@ -775,7 +782,7 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
 
 
 @app.get("/api/evaluations")
-async def evaluations(session: str = Query("default")) -> dict[str, list[dict[str, Any]]]:
+def evaluations(session: str = Query("default")) -> dict[str, list[dict[str, Any]]]:
     return {"runs": _read_eval_metrics(_sane_session(session))}
 
 
@@ -838,7 +845,7 @@ async def save_config(req: ConfigSave) -> dict[str, bool]:
 
 
 @app.get("/api/experiment/ls")
-async def experiment_ls(session: str = Query("default"), path: str = Query("")) -> dict[str, Any]:
+def experiment_ls(session: str = Query("default"), path: str = Query("")) -> dict[str, Any]:
     """List one directory of the experiment workspace (lazy tree). Read-only, jailed."""
     target = _session_path(session, path)
     if not target.is_dir():
@@ -863,7 +870,7 @@ _FILE_VIEW_CAP = 400_000  # bytes shown in the experiment file viewer
 
 
 @app.get("/api/experiment/file")
-async def experiment_file(session: str = Query("default"), path: str = Query(...)) -> dict[str, Any]:
+def experiment_file(session: str = Query("default"), path: str = Query(...)) -> dict[str, Any]:
     """Read one workspace file as text for the experiment viewer. A file over the cap shows its **tail**
     (the latest lines: what matters for a long training log), not a truncated head; such a file is
     read-only. Small files are returned whole and YAML stays editable."""
@@ -884,7 +891,7 @@ async def experiment_file(session: str = Query("default"), path: str = Query(...
     return {"name": path, "content": content, "editable": target.suffix.lower() in {".yml", ".yaml"}}
 
 
-def _experiment_info(session: str) -> dict[str, Any]:
+def _experiment_info(session: str, jobs: list[dict[str, Any]]) -> dict[str, Any]:
     """What an experiment contains: drives the UI's overview and greys out impossible actions."""
     root = _session_dir(session)
     if not root.is_dir():
@@ -894,32 +901,25 @@ def _experiment_info(session: str) -> dict[str, Any]:
     predictions = sorted(
         {p.name for pred in root.glob("**/Predictions") if pred.is_dir() for p in pred.iterdir() if p.is_dir()}
     )
-    jobs = [
-        {
-            "run": payload.get("run_name"),
-            "kind": payload.get("kind"),
-            "status": _status_for(payload, _runtime_log(payload)),
-        }
-        for payload in sorted(_all_jobs(session), key=_job_created, reverse=True)[:10]
-    ]
     return {
         "checkpoints": checkpoints[:50],
         "predictions": predictions[:50],
-        "jobs": jobs,
+        "jobs": [{"run": job.get("run_name"), "kind": job.get("kind"), "status": job["status"]} for job in jobs[:10]],
         "bundlable": bool(checkpoints),
-        "exportable": any(j.get("run") for j in jobs),
+        "exportable": any(job.get("run_name") for job in jobs[:10]),
     }
 
 
 @app.get("/api/experiment")
-async def experiment(session: str = Query("default")) -> dict[str, Any]:
+def experiment(session: str = Query("default")) -> dict[str, Any]:
     """What the experiment holds, plus where it stands and the moves open from there, so a page reload
     comes back with the same next actions instead of an empty bar. The moves are the ones a turn would
     offer: the assistant's own while they still describe this state, the derived ones otherwise."""
     name = _sane_session(session)
-    state = _state(name)
+    jobs = _jobs(name)
+    state = state_for(_session_dir(name), jobs, _reg.dataset(name))
     return {
-        **_experiment_info(name),
+        **_experiment_info(name, jobs),
         "dataset": _reg.dataset(name),
         "workflow": state,
         "moves": _turn_moves(name, [], state, None),

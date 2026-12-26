@@ -14,10 +14,12 @@ import { useJson } from "../src/useJson";
 import "../src/styles.css";
 
 const Viewer = lazy(() => import("../src/Viewer"));
-// The last NiiVue instance attached, for a test that reads its crosshair.
+// The last NiiVue instance attached, for a test that reads its crosshair, and all of them.
+(window as any).__views = [];
 const attach = Niivue.prototype.attachToCanvas;
 Niivue.prototype.attachToCanvas = function (...args) {
   (window as any).__nv = this;
+  (window as any).__views.push(this);
   return attach.apply(this, args);
 };
 const FidLab = lazy(() => import("../src/FidLab"));

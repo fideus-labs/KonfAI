@@ -138,10 +138,14 @@ class _Registry:
         transcript stays."""
         if value != getattr(self, attribute):
             setattr(self, attribute, value)
-            for state in self._sessions.values():
-                if state.agent is not None:
-                    state.stale = True
+            self.rebuild_agents()
             self._save()
+
+    def rebuild_agents(self) -> None:
+        """Have every task build its agent again on its next turn: each captured its brain and credentials when it
+        was built."""
+        for name in self._sessions:
+            self.invalidate(name)
 
     def set_brain(self, brain: str) -> None:
         self._choose("_brain", brain)
@@ -267,25 +271,21 @@ class _Registry:
             if state is not None:
                 await self._close_agent(state)
             await self._stop_jobs(name)  # what that turn launched since
-        if not _delete_workspace(name):
-            return False  # still on disk: the next listing would adopt it straight back
+            if not await asyncio.to_thread(_delete_workspace, name):
+                return False  # still on disk: the next listing would adopt it straight back
         self._sessions.pop(name, None)
         if name in self._order:
             self._order.remove(name)
         self._save()
         return True
 
-    async def close_agents(self) -> None:
-        """Drop every live agent, keeping the tasks. Each captured its brain and credentials when it was
-        built, so a changed LLM only takes effect once they are rebuilt."""
+    async def close(self) -> None:
+        """Drop every live agent, keeping the tasks: Studio stops."""
         # Under the lock agent() builds with, over a snapshot: a registration landing during one of
         # the awaits would resize the dict mid-iteration and leave the remaining agents undropped.
         async with self._create:
             for state in list(self._sessions.values()):
                 await self._close_agent(state)
-
-    async def close(self) -> None:
-        await self.close_agents()
 
     def load(self) -> None:
         """Restore the tasks from disk and surface any konfai-mcp workspace directory, so a restart keeps

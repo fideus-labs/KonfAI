@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -325,6 +326,61 @@ def test_a_backend_change_keeps_only_a_model_the_new_backend_lists(
     assert client.post("/api/llm", json={"model": listed}).json()["model"] == listed
     assert client.post("/api/llm", json={"brain": "claude-code"}).json()["model"] == listed
     assert client.post("/api/llm", json={"brain": "openai"}).json()["model"] == ""
+
+
+def test_a_changed_backend_or_key_is_taken_at_the_next_turn_and_cuts_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KONFAI_STUDIO_LLM_API_KEY", "old")
+    registry = _Registry()
+    monkeypatch.setattr(bff, "_reg", registry)
+    closed: list[_ScriptedAgent] = []
+
+    class _Agent(_ScriptedAgent):
+        async def __aexit__(self, *exc: object) -> None:
+            closed.append(self)
+
+    monkeypatch.setattr("konfai_studio.registry.make_agent", lambda *_, **__: _Agent())
+    with TestClient(bff.app) as client:
+        for change in ({"local_api_key": "new"}, {"brain": "openai"}, {"brain": "anthropic"}):
+            answering = asyncio.run(registry.agent("exp"))
+            client.post("/api/llm", json=change)
+            assert answering not in closed
+            assert asyncio.run(registry.agent("exp")) is not answering and answering in closed
+
+
+def test_reading_and_copying_an_experiment_leaves_the_server_free(
+    studio: tuple[TestClient, _ScriptedAgent, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, session = studio
+    (session / "Checkpoints").mkdir()
+    called: list[str] = []
+    blocked: list[str] = []
+
+    def watch(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            called.append(name)
+            with suppress(RuntimeError):
+                asyncio.get_running_loop()
+                blocked.append(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, call)
+
+    watch(bff, "state_for")
+    watch(bff, "_latest_job")
+    watch(bff, "metric_files")
+    watch(bff.shutil, "copytree")
+    watch(sys.modules[_Registry.__module__], "_delete_workspace")
+
+    turn(client, "hello")
+    for route in ("experiment?session=exp", "sessions/status", "evaluations?session=exp"):
+        assert client.get(f"/api/{route}").status_code == 200
+    assert client.post("/api/sessions/export", json={"session": "exp", "output": str(tmp_path / "out")}).json()["ok"]
+    assert client.post("/api/sessions/delete", json={"name": "exp"}).json()["removed"]
+
+    assert set(called) == {"state_for", "_latest_job", "metric_files", "copytree", "_delete_workspace"}
+    assert blocked == []
 
 
 def test_a_live_request_reaches_only_the_training_the_page_showed(

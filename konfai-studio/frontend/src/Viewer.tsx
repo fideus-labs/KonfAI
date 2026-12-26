@@ -51,6 +51,7 @@ function Canvas({
     onReady?.(nv);
     return () => {
       nvRef.current = null;
+      nv.cleanup(); // its listeners on the window would keep it, its volume and its WebGL context
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -201,6 +202,13 @@ export default function Viewer({
       nvB.current.broadcastTo(nvA.current, { "2d": true, "3d": true });
     }
   };
+
+  const second = compare && !!comparePath;
+  useEffect(() => {
+    if (second) return;
+    nvA.current?.broadcastTo([]); // the pane that closed is no longer drawn with the first one
+    nvB.current = null;
+  }, [second]);
 
   useEffect(() => {
     if (path) setField(path);

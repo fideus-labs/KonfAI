@@ -80,7 +80,7 @@ function ZoomChart({ series }: { series: Series }) {
   const VH = 420;
   const pts = series.points;
   const perCase = !(series.stage === "training" || series.stage === "validation"); // markers only: see MetricChart
-  const xUnit = perCase ? "case" : "iteration";
+  const xUnit = perCase ? "case" : "point";
   if (pts.length === 0) return null;
   const xs = pts.map((p) => p.x);
   const [xmin, xmax] = range ?? [Math.min(...xs), Math.max(...xs)];
@@ -747,6 +747,12 @@ function ExperimentView({
       else onVolumePathChange(abs);
       return;
     }
+    if (abs === `${dataset}/${rel}`) {
+      // The server reads text from the experiment's folder alone, where the same name is another file.
+      setShowVolume(false);
+      setNote(`Only volumes open from the dataset: ${rel}`);
+      return;
+    }
     if (dirty && !window.confirm("Discard unsaved changes to this file?")) return;
     setSel(rel);
     setShowVolume(false);
@@ -919,7 +925,7 @@ function ExperimentView({
           )}
           {!showVolume && !doc && (
             <div className="cfg-empty">
-              Browse the experiment folder. YAML and text open here to read/edit, volumes open inline in NiiVue.
+              {note || "Browse the experiment folder. YAML and text open here to read/edit, volumes open inline in NiiVue."}
             </div>
           )}
         </div>
@@ -952,7 +958,7 @@ function chartId(key: string, lineLabel: string): string {
 
 type ChartLine = { key: string; label: string; points: Point[] };
 
-// One metric for one phase, TensorBoard-style: a continuous curve on the global-iteration axis (training
+// One metric for one phase, TensorBoard-style: a continuous curve, one point per line of the log (training
 // blue, validation orange markers). Train and validation are separate cards, so each is clearly its own
 // curve. Click → the full TB history (which overlays every tag matching the metric).
 function MetricChart({
@@ -987,7 +993,7 @@ function MetricChart({
   const gid = "grad_" + id.replace(/[^a-z0-9]/gi, "");
   // Evaluation and prediction advance one point per case, not per training iteration: label the axis so.
   const perCase = !(stage === "training" || stage === "validation");
-  const xUnit = perCase ? "case" : "iteration";
+  const xUnit = perCase ? "case" : "point";
   return (
     <div
       className={onExpand ? "mcard clickable" : "mcard"}

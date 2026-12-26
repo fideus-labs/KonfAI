@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Field from "./Field";
@@ -43,6 +43,13 @@ const PATH_LINKS: Components = {
     );
   },
 };
+
+// The page renders on every event of a run's feed: an answer is parsed again only when its text changed.
+const Markdown = memo(({ text }: { text: string }) => (
+  <ReactMarkdown remarkPlugins={[remarkGfm]} components={PATH_LINKS}>
+    {text}
+  </ReactMarkdown>
+));
 
 export function clearChat(session: string): void {
   try {
@@ -455,6 +462,7 @@ export default function Chat({
   // bar resetting to the generic starters. Re-read on a job starting or ending too: that is the experiment
   // moving stage without a turn, and the bar would otherwise offer the previous stage's actions.
   useEffect(() => {
+    if (!active) return; // every experiment's chat is mounted
     let cancelled = false;
     getJson<{ workflow?: Flow; moves?: Move[]; jobs?: Job[] }>(`/api/experiment?session=${encodeURIComponent(session)}`)
       .then((d) => {
@@ -469,7 +477,7 @@ export default function Chat({
     return () => {
       cancelled = true;
     };
-  }, [session, runStatus]);
+  }, [active, session, runStatus]);
 
   // A dataset chosen for this task injects an "inspect it" message into the conversation.
   useEffect(() => {
@@ -830,9 +838,7 @@ export default function Chat({
                         if (path) onOpenPath?.(path);
                       }}
                     >
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={PATH_LINKS}>
-                        {p.text}
-                      </ReactMarkdown>
+                      <Markdown text={p.text} />
                     </div>
                   ) : p.kind === "error" ? (
                     <div key={i} className="err">

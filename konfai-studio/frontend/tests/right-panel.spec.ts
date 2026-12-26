@@ -82,6 +82,21 @@ test("after a tab picked by hand, the panel still follows what the assistant sho
   await expect(pressed("Scout")).toBeVisible();
 });
 
+test("a file of the dataset is not taken for the experiment's file of the same name", async ({ page }) => {
+  await studioRoutes(page);
+  await page.route("**/api/experiment?**", (route) => route.fulfill({ json: { checkpoints: [], predictions: [], jobs: [], dataset: "/data" } }));
+  await page.route("**/api/browse?**", (route) => route.fulfill({ json: { dirs: [], files: ["labels.json"] } }));
+  const read: string[] = [];
+  page.on("request", (request) => request.url().includes("/api/experiment/file") && read.push(request.url()));
+  await mount(page, "PanelProbe", { stream: idleStream() });
+
+  await page.getByText("labels.json").click();
+  await expect(page.locator(".cfg-empty")).toHaveText("Only volumes open from the dataset: labels.json");
+  await page.getByText("Config.yml").click();
+  await expect(page.locator(".cfg-body")).toHaveValue("Trainer: {}");
+  expect(read.length).toBe(1);
+});
+
 test("a Scout observation shows the blind second reader's own words", async ({ page }) => {
   await studioRoutes(page);
   await page.route("**/api/scout/reports?**", (route) => route.fulfill({ json: { reports: [{ name: "demo" }] } }));

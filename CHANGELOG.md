@@ -839,6 +839,11 @@ system stopped the inspection, without a report
   says.
 - **studio**: the viewer shows an `.mhd` volume, whose pixels are in a `.raw` or `.zraw` file beside it: it showed nothing
   and said nothing. A volume that cannot be opened says why.
+- **studio**: changing the assistant or its key waits for the answers under way, in every experiment: it cut them.
+- **studio**: a text file of the dataset is no longer read, or opened for editing, as the experiment's file of the same
+  name: the page says that only volumes open from the dataset.
+- **studio**: the axis of a training curve counts points of the log and says so: it called them iterations.
+- **studio**: closing Compare frees the second volume.
 
 ### ⚡ Performance
 
@@ -917,6 +922,8 @@ instead of 0.7 s, in 4.0 GiB instead of 6.7. The image moved through elastix's t
 - **scout**: each label is compared with its reference, and measured, in its own window instead of the whole map. On 100
 labels of 300 × 512 × 512 pixels, one thread, the comparison takes 0.8 s instead of 522 s and the labels' figures 0.6 s
 instead of 46 s: together they took most of the 900 s an inspection has.
+- **studio**: Studio answers while it exports, reads or deletes an experiment. During an export of 2 GB another request
+waited up to 0.58 s; it now waits 0.004 s at most.
 
 ## v1.9.1 (2026-12-17)
 
