@@ -285,27 +285,15 @@ def extract_zip_safely(upload: UploadFile, dest: Path) -> Path:
     dest.mkdir(parents=True, exist_ok=True)
     dest = dest.resolve()
 
-    fd, tmp_name = tempfile.mkstemp(suffix=".zip", dir=dest.parent)
-    archive_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as w:
-            _copy_bounded(upload.file, w, (max_bytes, f"Dataset archive too large{hint}"))
-
-        try:
-            _extract_zip_bounded(archive_path, dest, max_bytes, max_bytes, hint)
-        except zipfile.BadZipFile as exc:
-            raise HTTPException(400, "Uploaded dataset is not a valid zip archive") from exc
-    finally:
-        archive_path.unlink(missing_ok=True)
-
+    _extract_zip_bounded(upload, dest, max_bytes, max_bytes, hint)
     return dest
 
 
 def _extract_zip_bounded(
-    archive_path: Path, dest: Path, max_file_bytes: int, max_total_bytes: int, hint: str = ""
+    upload: UploadFile, dest: Path, max_file_bytes: int, max_total_bytes: int, hint: str = ""
 ) -> int:
-    """Extract every member of ``archive_path`` under ``dest``, streaming each member and enforcing the size
-    limits on the EXTRACTED bytes.
+    """Extract every member of the uploaded zip under ``dest``, streaming each member and enforcing the size
+    limits on the EXTRACTED bytes. The archive is held to the total too: it is no larger than what it holds.
 
     A zip bomb inflates far past its on-wire size, so a limit checked on the compressed upload is no limit at
     all: the guard has to count what actually lands on disk. Every member is zip-slip checked before the first
@@ -313,25 +301,31 @@ def _extract_zip_bounded(
     """
     dest = dest.resolve()
     extracted = 0
-    with zipfile.ZipFile(archive_path) as zf:
-        infos = zf.infolist()
-        if len(infos) > MAX_ARCHIVE_MEMBERS:
-            raise HTTPException(400, "Archive contains too many members")
-        targets = [(dest / info.filename).resolve() for info in infos]
-        for info, target in zip(infos, targets, strict=True):
-            if target != dest and dest not in target.parents:
-                raise HTTPException(400, f"Unsafe path in archive: {info.filename}")
-        for info, target in zip(infos, targets, strict=True):
-            if info.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            limits = (
-                (max_file_bytes, f"File too large in archive: {info.filename}{hint}"),
-                (max_total_bytes - extracted, f"Total upload too large{hint}"),
-            )
-            with zf.open(info) as src, target.open("wb") as out:
-                extracted += _copy_bounded(src, out, *limits)
+    upload.file.seek(0, os.SEEK_END)
+    if upload.file.tell() > max_total_bytes:
+        raise HTTPException(413, f"Archive too large: {upload.filename}{hint}")
+    try:
+        with zipfile.ZipFile(upload.file) as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ARCHIVE_MEMBERS:
+                raise HTTPException(400, "Archive contains too many members")
+            targets = [(dest / info.filename).resolve() for info in infos]
+            for info, target in zip(infos, targets, strict=True):
+                if target != dest and dest not in target.parents:
+                    raise HTTPException(400, f"Unsafe path in archive: {info.filename}")
+            for info, target in zip(infos, targets, strict=True):
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                limits = (
+                    (max_file_bytes, f"File too large in archive: {info.filename}{hint}"),
+                    (max_total_bytes - extracted, f"Total upload too large{hint}"),
+                )
+                with zf.open(info) as src, target.open("wb") as out:
+                    extracted += _copy_bounded(src, out, *limits)
+    except zipfile.BadZipFile as exc:  # raised by a member read too: its header, its checksum
+        raise HTTPException(400, f"Uploaded file is not a valid zip archive: {upload.filename}") from exc
     return extracted
 
 
@@ -359,23 +353,11 @@ def _save_directory_volume(
         raise HTTPException(400, f"Directory-volume name collides with an existing upload: {upload.filename}")
     target_dir.mkdir(parents=True)
 
-    fd, tmp_name = tempfile.mkstemp(suffix=".zip", dir=dst)
-    archive_path = Path(tmp_name)
-    written = 0
     try:
-        with os.fdopen(fd, "wb") as w:
-            # Bound the transient temp archive too: a legit store's compressed size never exceeds its
-            # extracted size, so capping the download at the extracted budget rejects nothing valid.
-            _copy_bounded(upload.file, w, (max_total_bytes, "Total upload too large"))
-        try:
-            written = _extract_zip_bounded(archive_path, target_dir, max_file_bytes, max_total_bytes)
-        except zipfile.BadZipFile as exc:
-            raise HTTPException(400, f"Uploaded volume is not a valid zip: {upload.filename}") from exc
+        written = _extract_zip_bounded(upload, target_dir, max_file_bytes, max_total_bytes)
     except Exception:
         shutil.rmtree(target_dir, ignore_errors=True)
         raise
-    finally:
-        archive_path.unlink(missing_ok=True)
     return target_dir, written
 
 
@@ -387,9 +369,8 @@ class Job:
     A Job encapsulates:
     - its unique identifier (`job_id`)
     - its execution workspace (`run_dir`, `input_dir`, `output_dir`)
-    - its lifecycle state (`status`, `error`, `created_at`, `finished_at`)
+    - its lifecycle state (`status`, `error`, `finished_at`)
     - the underlying subprocess (`proc`)
-    - GPU scheduling information (`requested_gpus`, `assigned_gpus`)
     - a bounded log queue used for SSE streaming (`log_q`)
 
     Lifecycle:
@@ -417,9 +398,6 @@ class Job:
     total: int = 0
     proc: subprocess.Popen | None = None
 
-    requested_gpus: list[int] | None = None  # None => auto
-    assigned_gpus: list[int] = field(default_factory=list)
-    created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     #: Set by kill_job on a job that has no process yet (queued, waiting for a GPU): the orchestration
     #: stops before launching it and releases what it had acquired.
@@ -834,7 +812,6 @@ async def start_job(job: Job, cmd: list[str], requested_gpus: list[int] | None):
             cmd2 = list(cmd)
             if requested_gpus is not None:
                 gpus = await acquire_gpus(job, requested_gpus)
-                job.assigned_gpus = gpus
 
                 q_put_drop_oldest(job.log_q, f"[KonfAI-Apps] Assigned GPUs: {gpus}")
 
@@ -1252,8 +1229,7 @@ def _stop_session(session: Session) -> None:
     with suppress(ProcessLookupError, PermissionError):
         if hasattr(os, "killpg"):
             # The leader may have exited while a descendant still holds the device or the output pipe.
-            if session.proc.poll() is None or _process_group_exists(session.proc.pid):
-                os.killpg(session.proc.pid, signal.SIGKILL)
+            os.killpg(session.proc.pid, signal.SIGKILL)
         elif session.proc.poll() is None:
             _kill_process_tree(session.proc)
     with suppress(subprocess.TimeoutExpired):

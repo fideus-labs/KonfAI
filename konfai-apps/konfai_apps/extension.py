@@ -640,14 +640,10 @@ def check_extension(extension: str | Path, configs: Collection[str | Path]) -> l
         loaded = _load_tree(config)
         # The axes of the config's patch, which are the case's.
         root = next(iter(loaded or {}), "")
-        patch = (
-            _mapping(_mapping(_mapping(loaded.get(root)).get("Dataset")).get("Patch"))
-            if isinstance(loaded, dict)
-            else {}
-        )
-        rank = len(patch.get("patch_size") or [])
+        section = _mapping(_mapping(loaded).get(root))
+        rank = len(_mapping(_mapping(section.get("Dataset")).get("Patch")).get("patch_size") or [])
         shape = _EXTENTS[-(rank or 3) :]
-        if isinstance(loaded, dict) and _clean(((loaded.get(root) or {}).get("Model") or {}).get("graphs")):
+        if _clean(_mapping(section.get("Model")).get("graphs")):
             # Opened with the arguments KonfAI Edge builds it with, defaults included and training's left out, and the
             # seed the runtime adds; the model is not built.
             name, params = _model_block(loaded, root)

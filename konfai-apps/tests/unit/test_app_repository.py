@@ -214,7 +214,7 @@ def test_local_hf_get_filenames_returns_relative_files_and_ignores_folders(monke
         app_repository_module.LocalAppRepositoryFromHF,
         "_list_repo_tree",
         staticmethod(
-            lambda repo_id, app_name, recursive=False: [
+            lambda repo_id, app_name: [
                 DummyFolder("demo_app/assets"),
                 DummyFile("demo_app/app.json"),
                 DummyFile("demo_app/Inference.yml"),
@@ -765,7 +765,7 @@ def test_local_hf_download_syncs_non_model_files_for_current_revision(
         app_repository_module.LocalAppRepositoryFromHF,
         "_list_repo_tree",
         staticmethod(
-            lambda repo_id, app_name, recursive=False: [
+            lambda repo_id, app_name: [
                 DummyFile("demo_app/app.json"),
                 DummyFile("demo_app/Inference.yml"),
                 DummyFolder("demo_app/assets"),

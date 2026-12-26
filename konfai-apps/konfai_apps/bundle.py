@@ -569,9 +569,7 @@ def export_graph_into_bundle(
     checkpoints: list[str] | None = None,
     patch_size: list[int] | None = None,
     in_channels: int | None = None,
-    prediction_config: str = "Prediction.yml",
     output_module: str | None = None,
-    root: str = "Predictor",
     data: str | Path | None = None,
 ) -> Path:
     """Export the model of the bundle's prediction config as ``model.onnx`` + ``manifest.json`` beside it
@@ -586,9 +584,9 @@ def export_graph_into_bundle(
     from konfai.export import export_prediction, staged_files
 
     bundle = Path(bundle)
-    config_path = bundle / prediction_config
+    config_path = bundle / "Prediction.yml"
     if not config_path.exists():
-        raise AppMetadataError(f"prediction config '{prediction_config}' not found in bundle {bundle}")
+        raise AppMetadataError(f"prediction config 'Prediction.yml' not found in bundle {bundle}")
 
     def export(weights: Path | None, into: Path, training: Path | None = None) -> tuple[Path, dict[str, Any]]:
         return export_prediction(
@@ -598,7 +596,6 @@ def export_graph_into_bundle(
             patch_size=patch_size,
             in_channels=in_channels,
             output_module=output_module,
-            root=root,
             data=data,
             training_file=training,
         )

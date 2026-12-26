@@ -381,7 +381,7 @@ def _serve_session(app: str, gpu: list[int], remote: RemoteServer | None, run: M
     config = options.get("prediction_file") or "Prediction.yml"
     overrides = options.get("config_overrides")
     options["config_overrides"] = _with_run_options(
-        app, None, config, overrides, run.get("output_format"), run.get("seed"), bool(run.get("force_update"))
+        app, None, config, overrides, run.get("output_format"), run.get("seed")
     )
     serve(app, gpu, remote, output=run["output"], **options)
 
@@ -1476,7 +1476,7 @@ def main_apps_server() -> None:
         for app in apps:
             try:
                 if isinstance(app, LocalAppRepository):
-                    _ = app.download_app()
+                    app.download_all(False)
                     print(f"[KonfAI-Apps] Cached: {app.get_name()}", flush=True)
             except Exception as exc:
                 print(f"[KonfAI-Apps] Failed to cache '{app.get_name()}': {exc}", flush=True)

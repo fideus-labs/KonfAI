@@ -596,10 +596,6 @@ def _weight_files(filenames: list[str]) -> list[str]:
     ]
 
 
-# Training knobs a caller names directly, and the config key each one writes. Sugar over ``--set``:
-# one path applies them, so a knob costs a row here rather than its own YAML-writing branch.
-_TRAINING_KNOBS = {"batch_size": "Trainer.Dataset.batch_size"}
-
 # A bare ``--set`` name resolves inside the model block only; every other key needs its full path.
 # The same overrides engine writes inference and fine-tune configs, so the hint names both roots.
 _DOTTED_PATH_HINT = (
@@ -2316,7 +2312,7 @@ class LocalAppRepository(AppRepositoryInfo):
         # A first-class knob is sugar over --set: one path writes config keys, one refusal explains a
         # key that is not there. Applied after the epochs/it_validation rewrite so both land in the
         # same training config the fine-tune then trains on.
-        knobs = [f"{_TRAINING_KNOBS['batch_size']}={batch_size}"] if batch_size is not None else []
+        knobs = [f"Trainer.Dataset.batch_size={batch_size}"] if batch_size is not None else []
         self._apply_config_overrides(str(config_file_path), knobs + list(overrides or []))
 
         return models
@@ -2436,14 +2432,14 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
         return split_repo_reference(self._repo_at)[1]
 
     @staticmethod
-    def _list_repo_tree(repo_id: str, app_name: str, recursive: bool = False) -> list[Any]:
+    def _list_repo_tree(repo_id: str, app_name: str) -> list[Any]:
         base_repo_id, revision = split_repo_reference(repo_id)
         api = HfApi()
         return list(
             api.list_repo_tree(
                 repo_id=base_repo_id,
                 path_in_repo=app_name,
-                recursive=recursive,
+                recursive=True,
                 revision=revision,
                 repo_type="model",
             )
@@ -2466,7 +2462,7 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
         if force_update:
             try:
                 app_root = PurePosixPath(app_name)
-                tree = LocalAppRepositoryFromHF._list_repo_tree(repo_id, app_name, recursive=True)
+                tree = LocalAppRepositoryFromHF._list_repo_tree(repo_id, app_name)
                 return sorted(
                     [
                         PurePosixPath(entry.path).relative_to(app_root).as_posix()

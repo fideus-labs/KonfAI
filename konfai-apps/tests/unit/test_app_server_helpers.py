@@ -624,8 +624,16 @@ def test_extract_zip_safely_bounds_the_archive_itself(tmp_path: Path, monkeypatc
     assert list(dest.parent.glob("*.zip")) == []
 
 
-def test_extract_zip_safely_rejects_non_zip_payload(tmp_path: Path) -> None:
-    upload = SimpleNamespace(filename="dataset.zip", file=io.BytesIO(b"not a zip"))
+def _damaged_zip() -> bytes:
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("case.bin", b"pixels")
+    return payload.getvalue().replace(b"pixels", b"pixelz", 1)  # the member no longer matches its checksum
+
+
+@pytest.mark.parametrize("payload", [b"not a zip", _damaged_zip()], ids=["not a zip", "damaged member"])
+def test_extract_zip_safely_rejects_non_zip_payload(tmp_path: Path, payload: bytes) -> None:
+    upload = SimpleNamespace(filename="dataset.zip", file=io.BytesIO(payload))
 
     with pytest.raises(HTTPException) as exc:
         app_server.extract_zip_safely(upload, tmp_path / "job" / "dataset")

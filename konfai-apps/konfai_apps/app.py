@@ -62,7 +62,6 @@ from konfai.utils.utils import (
     ZARR_METADATA,
     directory_volume_form,
     environment_variable,
-    get_module,
     is_store_name,
     split_format_level,
     split_path_spec,
@@ -257,54 +256,6 @@ def _run_in_workspace(func: Callable[..., None], bound: inspect.BoundArguments) 
         if janitor is not None:
             janitor.kill()
             janitor.communicate()  # reaps it and closes the pipe
-
-
-def _finetune_target_has_loss(model_subtree: Any) -> bool:
-    """Whether a resolved ``Trainer.Model`` subtree attaches at least one real training loss.
-
-    A RESUME whose model has ``outputs_criterions: None`` leaves ``network.measure is None``: the trainer
-    runs forward-only, updates no weights, yet still writes back a checkpoint identical to its input. Scan
-    every ``outputs_criterions`` in the subtree (a nested sub-network (a GAN) carries its own one level
-    deeper) and accept on the first real loss: a concrete criterion (not the ``default|a|b|c`` placeholder
-    key) whose ``is_loss`` is not ``false``, or, when the config leaves it unset, whose own role is a loss
-    (``CriterionsAttr.settle_role``). Optimizer presence is not required: nested GANs and inference
-    engines legitimately omit it, so it is no trainability signal.
-    """
-    found = False
-
-    def is_loss(classpath: str, attrs: dict) -> bool:
-        if attrs.get("is_loss") not in (None, "None"):
-            return attrs["is_loss"] is not False
-        try:
-            module, name = get_module(classpath, "konfai.metric.measure")
-            criterion = getattr(module, name)
-        except Exception:
-            return True  # the RESUME reports what it cannot resolve
-        return bool(getattr(criterion, "loss_capable", True) and getattr(criterion, "default_is_loss", True))
-
-    def scan_criterions(node: Any, in_criterions_loader: bool) -> None:
-        nonlocal found
-        if found or not isinstance(node, dict):
-            return
-        for key, value in node.items():
-            if found:
-                return
-            if in_criterions_loader and "|" not in str(key):
-                if is_loss(str(key), value if isinstance(value, dict) else {}):
-                    found = True
-                    return
-            scan_criterions(value, key == "criterions_loader")
-
-    def walk(node: Any) -> None:
-        if found or not isinstance(node, dict):
-            return
-        for key, value in node.items():
-            if key == "outputs_criterions" and isinstance(value, dict):
-                scan_criterions(value, False)
-            walk(value)
-
-    walk(model_subtree)
-    return found
 
 
 def _detail(response: Any) -> str:
@@ -2132,22 +2083,6 @@ class KonfAIApp(AbstractKonfAIApp):
                     tmp_dir=tmp_dir,
                 )
 
-    @staticmethod
-    def _weights_only_checkpoint(checkpoint_path: Path) -> dict[str, Any]:
-        """
-        Load a checkpoint and keep only its model weights.
-
-        Fine-tuning must start from the pretrained weights but with fresh training counters,
-        optimizer and LR schedule. Returning only the ``Model`` key (dropping ``epoch``/``it``/
-        ``loss``, ``Model_EMA`` and the optimizer/scheduler state) makes a subsequent RESUME leave
-        ``epoch``/``it`` at 0, so ``range(0, epochs)`` runs all fine-tuning epochs with a fresh LR
-        schedule.
-        """
-        state_dict = safe_torch_load(checkpoint_path, "cpu")
-        if "Model" not in state_dict:
-            raise AppRepositoryError(f"Checkpoint '{checkpoint_path}' has no 'Model' weights to fine-tune from.")
-        return {"Model": state_dict["Model"]}
-
     @run_distributed_app
     def fine_tune(
         self,
@@ -2165,13 +2100,10 @@ class KonfAIApp(AbstractKonfAIApp):
         batch_size: int | None = None,
         config_overrides: list[str] | None = None,
         tmp_dir: Path | None = None,
-        keep_training_artifacts: bool = False,
-        artifacts_root: Path | None = None,
     ) -> None:
         """Fine-tune the checkpoints ``models`` names (default: the first available) on ``dataset``, each resumed from
         its weights alone under its own ``train_name``. ``output`` is left a resolvable app (app.json, config, code,
-        fine-tuned checkpoints) without the training's ``Checkpoints/`` and ``Statistics/``; ``keep_training_artifacts``
-        writes those into the workspace instead, for a caller that runs there (konfai-mcp). The CLI passes
+        fine-tuned checkpoints) without the training's ``Checkpoints/`` and ``Statistics/``. The CLI passes
         ``tmp_dir=output``: the workspace is the output folder."""
         gpu = default_gpus() if gpu is None else gpu
 
@@ -2186,50 +2118,27 @@ class KonfAIApp(AbstractKonfAIApp):
 
         from konfai.trainer import train
 
-        # ``train_root`` holds the scaffolding (per-model config copies, sanitised init checkpoints, support
-        # files): a discarded scratch dir by default (keeps the bundle a clean app), or the workspace itself
-        # when the caller keeps the full run. ``art_root`` holds the training run (Checkpoints/Statistics),
-        # defaulting to ``train_root`` unless a caller (konfai-mcp) redirects it to the session root.
+        # The training runs in a scratch folder, so the bundle stays a clean app. Relative classpaths ('classpath:
+        # sub/UNet.yml') resolve against the config's parent: the app's support files sit beside the config copies.
         config_path = Path(config_file)
-        work_dir: Path | None
-        if keep_training_artifacts:
-            work_dir = None
-            train_root = Path(".").resolve()
-        else:
-            work_dir = Path(tempfile.mkdtemp(prefix="konfai_finetune_")).resolve()
-            train_root = work_dir
-            # Relative classpaths ('classpath: sub/UNet.yml') resolve against the config's parent, so the
-            # app's support files must sit beside the per-model config copies in the scratch dir.
-            _copy_workspace(
-                train_root,
-                lambda file: (
-                    file.suffix.lower() in {".py", ".yml", ".yaml"} and file.resolve() != config_path.resolve()
-                ),
-            )
-        art_root = artifacts_root.resolve() if artifacts_root is not None else train_root
+        work_dir = Path(tempfile.mkdtemp(prefix="konfai_finetune_")).resolve()
+        _copy_workspace(
+            work_dir,
+            lambda file: file.suffix.lower() in {".py", ".yml", ".yaml"} and file.resolve() != config_path.resolve(),
+        )
         try:
             for checkpoint_name, checkpoint_src in selected_models:
                 stem = Path(checkpoint_name).stem
                 train_name = f"{name}_{stem}"
 
-                sanitized_ckpt = train_root / f"{stem}_init.safetensors"
-                save_weights(KonfAIApp._weights_only_checkpoint(checkpoint_src), sanitized_ckpt)
+                # Its weights alone: a RESUME that reads no epoch nor optimizer trains every epoch on a fresh schedule.
+                sanitized_ckpt = work_dir / f"{stem}_init.safetensors"
+                save_weights(safe_torch_load(checkpoint_src, "cpu"), sanitized_ckpt)
 
-                model_config = train_root / f"{config_path.stem}_{stem}{config_path.suffix}"
+                model_config = work_dir / f"{config_path.stem}_{stem}{config_path.suffix}"
                 data = _load_yaml(config_path)
                 data["Trainer"]["train_name"] = train_name
                 _dump_yaml(data, model_config)
-
-                # A loss-less RESUME still writes a checkpoint, so the `if not produced` check below cannot
-                # catch it: refuse before the expensive run instead of returning an unchanged checkpoint.
-                if not _finetune_target_has_loss((data.get("Trainer") or {}).get("Model")):
-                    raise AppRepositoryError(
-                        f"Cannot fine-tune '{checkpoint_name}': its training config '{config_path.name}' "
-                        "attaches no loss (no 'outputs_criterions' carrying a real loss under "
-                        "'Trainer.Model'). A RESUME with no loss runs forward-only, updates no weights, and "
-                        "would write back a checkpoint identical to the input. Add an 'outputs_criterions' "
-                        "loss to the app's config, or run this inference-only app with 'infer'."
-                    )
 
                 train(
                     State.RESUME,
@@ -2240,12 +2149,12 @@ class KonfAIApp(AbstractKonfAIApp):
                     quiet,
                     False,
                     model_config,
-                    art_root / "Checkpoints",
-                    art_root / "Statistics",
+                    work_dir / "Checkpoints",
+                    work_dir / "Statistics",
                     lr=lr,
                 )
 
-                produced_dir = art_root / "Checkpoints" / train_name
+                produced_dir = work_dir / "Checkpoints" / train_name
                 produced = sorted(
                     (path for path in produced_dir.glob("*.pt") if path.name != "resume_latest.pt"),
                     key=lambda p: p.stat().st_mtime,
@@ -2271,8 +2180,7 @@ class KonfAIApp(AbstractKonfAIApp):
                 # The ./Dataset symlink is the user's input, not a bundle asset, so it is excluded.
                 _copy_workspace(output_dir, lambda file: "Dataset" not in file.parts)
         finally:
-            if work_dir is not None:
-                shutil.rmtree(work_dir, ignore_errors=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
             self._clear_dataset()
 
     def __str__(self) -> str:

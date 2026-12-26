@@ -31,24 +31,10 @@ pytest.importorskip("fastapi")
 import konfai_apps.app as app_module
 import konfai_apps.app_server as app_server
 import torch
+from konfai.utils.runtime import safe_torch_load
 from ruamel.yaml import YAML
 
-# The fine-tune loss guard refuses a config with no training loss, so the stub must carry one.
-_MIN_CONFIG = (
-    "# modèle\n"
-    "Trainer:\n"
-    "  train_name: PLACEHOLDER\n"
-    "  Model:\n"
-    "    classpath: Net\n"
-    "    Net:\n"
-    "      outputs_criterions:\n"
-    "        Head:\n"
-    "          targets_criterions:\n"
-    "            CT:\n"
-    "              criterions_loader:\n"
-    "                MAE:\n"
-    "                  is_loss: true\n"
-)
+_MIN_CONFIG = "# modèle\nTrainer:\n  train_name: PLACEHOLDER\n"
 
 
 def _write_src_checkpoint(path: Path) -> None:
@@ -179,21 +165,17 @@ def test_local_fine_tune_defaults_lr_to_none(monkeypatch: pytest.MonkeyPatch, tm
     assert captured == [None]
 
 
-def test_fine_tune_writes_the_run_to_artifacts_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """With artifacts_root set, Statistics/Checkpoints land there (the session root), not in the bundle dir."""
+def test_fine_tune_keeps_the_best_checkpoint_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The bundle receives the run's checkpoint, not ``resume_latest.pt``, and none of the run's folders."""
     src_ckpt = tmp_path / "CV_0_src.pt"
     _write_src_checkpoint(src_ckpt)
-    session_root = tmp_path / "session"
-    bundle = session_root / "bundle-abc"
-    bundle.mkdir(parents=True)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
     (bundle / "Config.yml").write_text(_MIN_CONFIG, encoding="utf-8")
-    monkeypatch.chdir(bundle)  # keep_training_artifacts=True -> train_root = cwd = the bundle dir
-
-    captured: dict = {}
+    monkeypatch.chdir(bundle)
 
     def fake_train(*args, **kwargs):  # type: ignore[no-untyped-def]
-        captured["checkpoints"] = Path(args[8])
-        captured["statistics"] = Path(args[9])
+        assert "epoch" not in safe_torch_load(args[2], "cpu"), "the run starts from the weights alone"
         with open(Path(args[7])) as file:
             data = YAML().load(file)
         produced = Path(args[8]) / data["Trainer"]["train_name"]
@@ -219,14 +201,9 @@ def test_fine_tune_writes_the_run_to_artifacts_root(monkeypatch: pytest.MonkeyPa
         quiet=True,
         config_file="Config.yml",
         tmp_dir=bundle,
-        keep_training_artifacts=True,
-        artifacts_root=session_root,
     )
 
-    # The run lives at the session root, not inside the produced bundle.
-    assert captured["checkpoints"] == session_root / "Checkpoints"
-    assert captured["statistics"] == session_root / "Statistics"
-    assert (bundle / "CV_0.pt").is_file()  # the fine-tuned checkpoint still lands in the bundle
+    assert sorted(path.name for path in bundle.iterdir()) == ["CV_0.pt", "Config.yml"]
     assert torch.load(bundle / "CV_0.pt", weights_only=True)["loss"] == 0.0
 
 

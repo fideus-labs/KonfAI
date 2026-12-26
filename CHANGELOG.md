@@ -3,7 +3,7 @@
 Each version's section is the body of its GitHub Release. How a section is written:
 [Cutting a release](docs/source/development.md#cutting-a-release).
 
-## v1.9.2 (2026-12-27)
+## v1.9.2 (2026-12-28)
 
 ### 💥 Breaking changes
 
@@ -12,7 +12,8 @@ Each version's section is the body of its GitHub Release. How a section is writt
 `konfai.portable`, `konfai.portable_schema` and `konfai.portable_evaluation` no longer exist: KonfAI Edge reads the
 workflow YAML and the app's files itself, so the compiled program has no reader left. `konfai-apps bundle --onnx` writes
 `model.onnx` and `manifest.json` only, never `program.json`. konfai-apps' `export_portable_into_bundle` is now
-`export_graph_into_bundle`, and no longer takes `extension`: write the new name, the old one is gone.
+`export_graph_into_bundle`, and no longer takes `extension`, `prediction_config` nor `root`: write the new name, the old
+one is gone.
 
 What stays is the graph export of `konfai.export`: `export_prediction()` exports the model of a `Prediction.yml` with the
 window, overlap, placement and input groups the config states. The arguments that carried program steps go with the
@@ -235,14 +236,14 @@ and `entry_links` in `konfai.utils.dataset.staging`.
 
 ### 🔀 Behavior changes
 
+- `konfai[monai]` installs MONAI below 1.6: six of its losses give other values from 1.6 on, and a training keeps the
+ones it had.
 - a position or a slice of `subset` counts on the cases every group holds, as one of `validation` does. It counted on
 each group's own cases, in each of its folders: where a group lacked a case, `0:5` kept fewer than five cases, or none.
 - `Normalize` and `Standardize` measure the volume they are handed. They took the `Min` and `Max`, or the `Mean` and
 `Std`, that another run left in the header of the file, or that an earlier stage of the chain had already applied: a
 second `Normalize` landed outside its range, and `Standardize(mean, std)` left its own numbers for the header's. They
 still take what a stage before them in the chain leaves for them: the bounds a `Clip` saves, or what the same stage
-- `konfai[monai]` installs MONAI below 1.6: six of its losses give other values from 1.6 on, and a training keeps the
-ones it had.
 measured with `lazy`. In an output's `before_reduction_transforms` and `final_transforms`, they measure the output, not
 the input's range or its header's. A volume clipped by one run and normalized by another is now mapped from its own
 extrema: put the `Clip` in the chain that normalizes to keep its bounds.
