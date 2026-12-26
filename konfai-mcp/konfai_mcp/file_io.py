@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from io import StringIO
 from pathlib import Path
@@ -151,7 +152,8 @@ def _itk_transform_summary(path: Path) -> dict[str, Any] | None:
                     # A dense grid is summarised without ever being loaded whole: [()] on a
                     # displacement field materializes gigabytes before the stats run.
                     entry["parameter_count"] = int(dataset.size)
-                    if dataset.ndim == 1 and dataset.size % 3 == 0:
+                    # (x, y, z) per pixel: a B-spline stores its parameters axis by axis
+                    if re.fullmatch(r"DisplacementFieldTransform_\w+_3_3", entry.get("type", "")):
                         entry["displacement_summary"] = _dense_displacement_summary(dataset)
             transforms.append(entry)
     return {

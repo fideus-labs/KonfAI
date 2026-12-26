@@ -159,9 +159,7 @@ def test_prediction_default_outputs_criterions_lint() -> None:
         },
         {"Trainer": {"Model": {"classpath": "Model:MyNet", "MyNet": {}}, "Dataset": dataset}},
     ):
-        assert "prediction_default_outputs_criterions" not in {
-            w["code"] for w in _lint_config_data(safe)
-        }
+        assert "prediction_default_outputs_criterions" not in {w["code"] for w in _lint_config_data(safe)}
 
 
 def test_a_local_signature_keeps_every_kind_of_parameter(tmp_path: Path) -> None:

@@ -1109,14 +1109,8 @@ def _tool_inspect_dataset(
         # The structure payload already carries its own next_actions (browse/inspect/design/init).
         return payload
     selected_groups = sorted(groups) if groups else sorted(payload["groups"])
-    detected_extensions = payload["detected_extensions"]
     warnings: list[str] = []
-    if extension is not None:
-        selected_extension = extension
-    elif detected_extensions:
-        selected_extension = detected_extensions[0]
-    else:
-        selected_extension = "mha"
+    if extension is None and not payload["detected_extensions"]:
         warnings.append(
             "No supported dataset extension was detected; statistics defaulted to 'mha' as a supported output hint."
         )
@@ -1125,6 +1119,9 @@ def _tool_inspect_dataset(
     missing_groups: list[str] = []
     missing_reasons: dict[str, str] = {}
     for group in selected_groups:
+        # a case may hold images beside a store or a transform file: each group is read with its own token
+        found = payload["groups"].get(group, {}).get("extensions")
+        selected_extension = extension or (found[0] if found else "mha")
         try:
             group_statistics = SESSION.compute_dataset_group_statistics(
                 dataset_path,
@@ -1196,10 +1193,10 @@ def _tool_inspect_dataset(
             if first != group:
                 missing_reasons[group] = f"same reason as group '{first}'"
         payload["statistics_missing_reasons"] = missing_reasons
-    payload["statistics_extension"] = selected_extension
     payload["statistics_extension_note"] = (
-        "Within the SimpleITK family (mha/nii/nrrd/gipl/hdr/...) reads are extension-agnostic and this token is "
-        "only a hint. But h5/omezarr/dicom select a distinct backend BY this token: for those, the token must "
+        "Each group is read with its own `extensions` unless `extension` is given. Within the SimpleITK family "
+        "(mha/nii/nrrd/gipl/hdr/...) reads are extension-agnostic and this token is only a hint. But "
+        "h5/omezarr/dicom/itktransform select a distinct backend BY this token: for those, the token must "
         "match the files (use a separate dataset_filenames entry per format/backend)."
     )
     if warnings:
@@ -1653,7 +1650,8 @@ def run_scout_inspection(
     task: Annotated[Literal["segmentation", "registration", "synthesis"], Field(description=_SCOUT_TASK_DESC)],
     inputs: Annotated[dict[str, str], Field(description=_SCOUT_INPUTS_DESC)],
     name: Annotated[
-        str | None, Field(description="The inspection's name (default: task and first input's stem).")
+        str | None,
+        Field(description="The inspection's name, a new one (default: task, first input's folder and file)."),
     ] = None,
     labels: Annotated[dict[str, str] | None, Field(description="Label value -> name, e.g. {'1': 'liver'}.")] = None,
     evaluation: Annotated[
@@ -1746,6 +1744,10 @@ def fidopt_run(
     extra: Annotated[
         list[str] | None, Field(description="Further fidopt flags (e.g. --gpu 1; run: --dev, --set NAME=VALUE).")
     ] = None,
+    allow_untrusted_code: Annotated[
+        bool,
+        Field(description="For an app fidopt_catalog does not list: accept that its code runs. Never your decision."),
+    ] = False,
     wait: Annotated[bool, Field(description=_WAIT_DESC)] = False,
     timeout_s: Annotated[float | None, Field(description=_WAIT_TIMEOUT_DESC)] = None,
 ) -> dict[str, Any]:
@@ -1760,6 +1762,7 @@ def fidopt_run(
         scout,
         scout_allow_cloud,
         extra,
+        allow_untrusted_code,
     )
     payload = _launch_app_job(spec)
     payload["next_actions"] = ["get_job_status", "read_job_log", "fidopt_table"]
@@ -1859,9 +1862,9 @@ def package_app_from_session(
     configs: Annotated[
         list[str] | None, Field(description="Config paths to package (default: the session Prediction.yml/Config.yml).")
     ] = None,
-    model_py: Annotated[str | None, Field(description="Path to a Model.py to ship with the bundle.")] = None,
+    model_py: Annotated[str | None, Field(description="A Model.py to ship, relative to the session.")] = None,
     requirements: Annotated[
-        str | None, Field(description="Path to a requirements.txt to ship with the bundle.")
+        str | None, Field(description="A requirements.txt to ship, relative to the session.")
     ] = None,
     output: Annotated[
         str | None,

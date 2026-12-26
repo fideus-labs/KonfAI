@@ -273,8 +273,9 @@ def test_a_source_is_accepted_once_and_its_apps_then_run_without_the_flag(tmp_pa
     for ref in ("org/Repo:App", "org/Repo@v1.9.0:App#Fast", "org/Other:One", "org/Other@main:One"):
         assert service._trusted(ref), ref
     # Anyone can open a pull request: its ref, and a commit id that may be one of its commits, are not the source's.
-    for ref in ("org/Repo@refs/pr/1:App", f"org/Repo@{'a1' * 20}:App", "org/Other@refs/pr/7:One#Fast"):
-        assert not service._trusted(ref), ref
+    for revision in ("refs/pr/1", "pr/1", "a1" * 20, "A1" * 20, "81fd", "x-1-g81fd1d6e"):
+        assert not service._trusted(f"org/Repo@{revision}:App"), revision
+    assert not service._trusted("org/Other@refs/pr/7:One#Fast")
     # Nothing is matched by prefix, and a copy of an accepted folder is another folder.
     copy = _write_local_app(tmp_path / "exported")
     for ref in ("org/Repo2:App", "org/Other:Two", "org/Other", "other/Repo:App", str(copy)):
@@ -517,6 +518,19 @@ def test_package_from_session_normalizes_prediction_config_and_refreshes_support
     (workspace / "UNet.yml").write_text("modules: [edited]\n", encoding="utf-8")
     service.package_from_session(name="Norm", display_name="N", description="n")
     assert (bundle / "UNet.yml").read_text(encoding="utf-8") == "modules: [edited]\n"
+
+    # A relative path starts at the session, not where the server was launched.
+    (workspace / "requirements.txt").write_text("einops\n", encoding="utf-8")
+    shipped = service.package_from_session(
+        name="Norm",
+        display_name="N",
+        description="n",
+        checkpoints=["Checkpoints/run/model.pt"],
+        requirements="requirements.txt",
+        output="Shipped",
+    )
+    assert Path(shipped["bundle_path"]) == workspace / "Shipped" / "Norm"
+    assert (workspace / "Shipped" / "Norm" / "requirements.txt").is_file()
 
 
 def test_normalize_bundled_prediction_config_preserves_windows_drive_path(tmp_path: Path) -> None:
@@ -1143,7 +1157,19 @@ def test_package_from_session_makes_a_companion_mask_an_input_and_renames_its_re
             "Dataset": {
                 "dataset_filenames": ["/data/Dataset:a:mha"],
                 "groups_src": {
-                    "MR": {"groups_dest": {"MR": {"is_input": True, "transforms": {"Clip": {"mask": "MASK"}}}}},
+                    "MR": {
+                        "groups_dest": {
+                            "MR": {
+                                "is_input": True,
+                                "transforms": {
+                                    "Clip": {"mask": "MASK"},
+                                    "Crop": {"source": "MASK"},
+                                    "Resample": {"transforms": {"MASK": False}},
+                                    "Write": {"dataset": "./Out:mha", "group": "MASK"},
+                                },
+                            }
+                        }
+                    },
                     "MASK": {"groups_dest": {"MASK": {"is_input": False}}},
                 },
             },
@@ -1159,7 +1185,12 @@ def test_package_from_session_makes_a_companion_mask_an_input_and_renames_its_re
     assert result["inputs"] == ["MASK", "MR"] and result["outputs"] == ["PRED"]
     dataset = load_yaml((Path(result["bundle_path"]) / "Prediction.yml").read_text(encoding="utf-8"))["Predictor"]
     assert list(dataset["Dataset"]["groups_src"]) == ["Volume_0", "Volume_1"]
-    assert dataset["Dataset"]["groups_src"]["Volume_0"]["groups_dest"]["MR"]["transforms"]["Clip"]["mask"] == "Volume_1"
+    assert dataset["Dataset"]["groups_src"]["Volume_0"]["groups_dest"]["MR"]["transforms"] == {
+        "Clip": {"mask": "Volume_1"},
+        "Crop": {"source": "Volume_1"},
+        "Resample": {"transforms": {"Volume_1": False}},
+        "Write": {"dataset": "./Out:mha", "group": "MASK"},  # the name of an output: kept
+    }
     assert dataset["outputs_dataset"]["Head"]["OutputDataset"]["same_as_group"] == "Volume_0:MR"
 
 

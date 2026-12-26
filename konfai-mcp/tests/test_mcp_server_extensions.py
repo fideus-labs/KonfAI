@@ -15,7 +15,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import importlib
 import importlib.metadata as _metadata
+import inspect
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -49,6 +51,16 @@ def test_describe_extension_points_single_kind() -> None:
     assert loss["base_class"] == "konfai.metric.measure:Criterion"
     # The MinimalModel gotcha must be surfaced for models.
     assert "MinimalModel" in describe_extension_points("model")["extension_point"]["gotcha"]
+
+
+@pytest.mark.parametrize("kind", ["transform", "augmentation"])
+def test_an_extension_point_gives_the_signatures_to_write(kind: str) -> None:
+    point = describe_extension_points(kind)["extension_point"]
+    module, _, name = point["base_class"].partition(":")
+    base = getattr(importlib.import_module(module), name)
+    for method in base.__abstractmethods__:
+        signature = f"{method}({', '.join(inspect.signature(getattr(base, method)).parameters)})"
+        assert any(line.startswith(signature) for line in point["required_methods"]), signature
 
 
 def test_pretrained_weights_are_described_by_the_config_block_that_loads_them() -> None:

@@ -93,6 +93,11 @@ def test_an_inspection_runs_as_a_job_and_its_report_reads_back(
     assert all("values" in m and "request" not in m for m in report["measurements"])
     stored = json.loads(Path(report["report_json"]).read_text())
     assert len(json.dumps(report)) < len(json.dumps(stored)) / 2 and "extra" in stored["views"][0]
+    again = {"task": "segmentation", "inputs": {role: str(path) for role, path in case.inputs.items()}}
+    with pytest.raises(ToolError, match="has a report already"):  # never replaced: it may have been paid for
+        _call(server, "run_scout_inspection", name="seg_demo", provider="mock", **again)
+    unnamed = server.SCOUT_SERVICE.prepare_inspection(name=None, provider="mock", **again)
+    assert unnamed["run_name"] == f"segmentation_{case.inputs['image'].parent.name}_{case.inputs['image'].stem}"
     with pytest.raises(ToolError, match="read_scout_report"):
         _call(server, "read_scout_report", name="nope")
     with pytest.raises(ToolError):
@@ -142,7 +147,7 @@ elif args[:2] == ["table", "NOPE"]:
     sys.exit("usage: fidopt table [DATASET ...]\\nfidopt table: error: no dataset 'NOPE': fidopt datasets lists them")
 elif args[:1] == ["table"]:
     print(json.dumps({args[1]: [{"method": "identity", "machine": "none", "dice": 0.5}]}))
-elif args[1] == "broken":
+elif args[1] == "me/Apps@v2:Broken":
     sys.exit("broken: no run.sh")
 else:
     Path("fidopt_called.json").write_text(json.dumps(args))
@@ -199,33 +204,38 @@ def test_fidopt_is_read_through_its_own_code_and_run_only_when_allowed(
     with pytest.raises(ToolError, match=r"tool 'fidopt_table': fidopt table: error: no dataset.*fidopt_catalog"):
         _call(server, "fidopt_table", dataset="NOPE")  # the cause, and the tool that lists them here
     with pytest.raises(ToolError, match="not allowed"):
-        _call(server, "fidopt_run", operation="run", method="deeds", dataset="AMOS_CTCT")
+        _call(server, "fidopt_run", operation="run", method="me/Apps:Deeds", dataset="AMOS_CTCT")
     with pytest.raises(ToolError):
         _call(server, "fidopt_catalog", dataset="../x")
     with pytest.raises(ToolError, match="not a method"):
         _call(server, "fidopt_run", operation="check", method="identity")
     with pytest.raises(ToolError, match="check.*run"):  # FidOpt has no tune: the operations there are, by name
-        _call(server, "fidopt_run", operation="tune", method="deeds", dataset="AMOS_CTCT")
+        _call(server, "fidopt_run", operation="tune", method="me/Apps:Deeds", dataset="AMOS_CTCT")
     for cases in (None, ["a", "b"]):  # check --on DATASET CASE
         with pytest.raises(ToolError, match="takes one of its cases"):
-            _call(server, "fidopt_run", operation="check", method="deeds", dataset="AMOS_CTCT", cases=cases)
+            _call(server, "fidopt_run", operation="check", method="me/Apps:Deeds", dataset="AMOS_CTCT", cases=cases)
     payload = _call(
-        server, "fidopt_run", operation="check", method="deeds", dataset="AMOS_CTCT", cases=["a"], scout="mock"
+        server, "fidopt_run", operation="check", method="me/Apps:Deeds", dataset="AMOS_CTCT", cases=["a"], scout="mock"
     )
     assert isinstance(payload, dict) and payload["kind"] == "fidopt"
     done = _wait(server, payload["job_id"])
     assert done["status"] == "done", done
     # FidOpt's verdict comes with the status: no progress bar, and no second call to read the log
     assert done["outputs"]["report"] == ["deeds, 3D: error in mm as written 0.07", "OK"]
-    failed = _wait(server, _call(server, "fidopt_run", operation="check", method="broken")["job_id"])
+    # an app FidOpt's catalogue does not list, or at another revision, would run its author's code
+    for method in ("other/Apps:Deeds", "me/Apps@v2:Broken"):
+        with pytest.raises(ToolError, match="does not list it: pass allow_untrusted_code=True"):
+            _call(server, "fidopt_run", operation="check", method=method)
+    accepted = _call(server, "fidopt_run", operation="check", method="me/Apps@v2:Broken", allow_untrusted_code=True)
+    failed = _wait(server, accepted["job_id"])
     assert failed["status"] == "error" and failed["outputs"]["report"] == ["broken: no run.sh"]
     called = json.loads(
         (Path(os.environ["KONFAI_MCP_WORKSPACES_ROOT"]) / "sessions" / "default" / "fidopt_called.json").read_text()
     )
-    assert called == ["check", "deeds", "--on", "AMOS_CTCT", "a", "--scout", "mock"]
+    assert called == ["check", "me/Apps:Deeds", "--on", "AMOS_CTCT", "a", "--scout", "mock"]
     for bad in (["--out=/tmp/x"], ["/etc/passwd"], ["../../x"], ["--machine", ".."]):
         with pytest.raises(ValueError, match="no paths"):
-            server.FIDOPT.prepare_run("check", "deeds", "", None, None, False, bad)
+            server.FIDOPT.prepare_run("check", "me/Apps:Deeds", "", None, None, False, bad)
     # a method is named as the catalogue names it; a name is never read as an option of the command
     spec = server.FIDOPT.prepare_run("check", "me/Apps:Deeds#fast", "", None, None, False, ["--set", "a=1.5"])
     assert spec["kwargs"]["args"] == ["check", "me/Apps:Deeds#fast", "--set", "a=1.5"]

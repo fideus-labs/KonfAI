@@ -145,11 +145,12 @@ class ScoutService:
                 "KonfAI Scout's own model takes a GPU of 24 GB and this inspection is given none: name it "
                 "(gpu=[0]), or have another provider inspect."
             )
-        run_name = self.workspace_layout.sanitize_name(
-            name or f"{task}_{Path(next(iter(inputs.values()), 'case')).stem}"
-        )
+        first = Path(next(iter(inputs.values()), "case")).expanduser().resolve()
+        run_name = self.workspace_layout.sanitize_name(name or f"{task}_{first.parent.name}_{first.stem}"[:80])
         if not _NAME.fullmatch(run_name):
             raise ValueError("name: letters, digits, '.', '_' and '-' only.")
+        if (self.root() / run_name / "report.json").exists():
+            raise ValueError(f"Inspection {run_name!r} has a report already: give this one another name.")
         resolved = {role: str(Path(path).expanduser().resolve()) for role, path in inputs.items()}
         evaluations = [str(Path(p).expanduser().resolve()) for p in (evaluation or [])]
         try:
@@ -288,8 +289,10 @@ class FidoptAdapter:
         scout: str | None,
         scout_allow_cloud: bool,
         extra: list[str] | None,
+        allow_untrusted_code: bool = False,
     ) -> dict[str, Any]:
-        """The job spec of one allowed FidOpt operation."""
+        """The job spec of one allowed FidOpt operation. FidOpt runs any app of Hugging Face it is given, its code
+        and requirements included: one its catalogue does not list takes ``allow_untrusted_code``."""
         if operation not in self.allowed:
             raise ValueError(
                 f"fidopt {operation!r} is not allowed on this server (KONFAI_MCP_FIDOPT_ALLOWED={','.join(self.allowed)})."
@@ -323,6 +326,15 @@ class FidoptAdapter:
             if ".." in item or not re.fullmatch(r"[A-Za-z0-9._:=,-]+", item):
                 raise ValueError(f"extra argument {item!r}: flags and plain values only, no paths outside the corpus.")
             args.append(item)
+        app = method.partition("#")[0]  # with a revision, no app of the catalogue
+        if not allow_untrusted_code and app not in {
+            "identity",
+            *(listed["name"].partition("#")[0] for listed in self.catalog()["methods"]),
+        }:
+            raise ValueError(
+                f"fidopt {operation} {method!r} imports the app's Python code and pip-installs its requirements, and "
+                "fidopt_catalog does not list it: pass allow_untrusted_code=True once the user accepts that."
+            )
         # one folder per launch: two checks of one method must not share an output
         label = self.workspace_layout.sanitize_name(
             f"fidopt_{operation}_{method}_{dataset or 'none'}_{uuid.uuid4().hex[:6]}"

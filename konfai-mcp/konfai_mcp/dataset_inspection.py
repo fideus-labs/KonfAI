@@ -92,18 +92,6 @@ class DatasetInspectionMixin:
 
         return visited, truncated
 
-    def _h5_group_names(self, path: Path) -> list[str] | None:
-        """List the top-level keys of one HDF5 file (KonfAI's real groups), or None without h5py."""
-        try:
-            import h5py
-        except ImportError:
-            return None
-        try:
-            with h5py.File(path, "r") as handle:
-                return sorted(handle.keys())
-        except Exception:
-            return None
-
     # Files that mark a directory as an OME-Zarr / zarr store root: ``zarr.json`` (Zarr v3) or the
     # Zarr v2 sidecars ``.zgroup`` / ``.zarray`` / ``.zattrs``. A per-case or flat dataset root never
     # carries these at its top level (they live one or two directories down, inside ``<group>.zarr/``),
@@ -159,6 +147,8 @@ class DatasetInspectionMixin:
         supported_extensions: set[str],
     ) -> tuple[list[tuple[Path, str, str]], list[str]]:
         """Scan one case directory into ``(path, group, extension)`` entries plus ignored names."""
+        from konfai.utils.dataset.staging import entry_backend
+
         entries: list[tuple[Path, str, str]] = []
         ignored: list[str] = []
 
@@ -174,11 +164,8 @@ class DatasetInspectionMixin:
             if suffix not in supported_extensions:
                 ignored.append(path.name)
                 continue
-            if suffix == "h5":
-                internal_groups = self._h5_group_names(path)
-                if internal_groups:
-                    entries.extend((path, group, suffix) for group in internal_groups)
-                    continue
+            if suffix == "h5":  # the token `h5` reads one file for the whole dataset, never a case's own
+                suffix = entry_backend(path)
             entries.append((path, group, suffix))
         return entries, ignored
 
@@ -253,7 +240,11 @@ class DatasetInspectionMixin:
                 entry["missing_in_cases"] = len(absent)
                 entry["missing_in"] = absent[:_MISSING_CASES_SHOWN]
 
-        detected_extensions = sorted({ext for info in groups.values() for ext in info["extensions"]})
+        # the first one reads the dataset by default: images before transforms
+        detected_extensions = sorted(
+            {ext for info in groups.values() for ext in info["extensions"]},
+            key=lambda ext: (ext == "itktransform", ext),
+        )
         default_extension = detected_extensions[0] if detected_extensions else None
         common_filenames = sorted(set.intersection(*case_file_names)) if case_file_names else []
         suggested_groups_src = {
@@ -488,9 +479,9 @@ class DatasetInspectionMixin:
 
     def _load_dataset(self, dataset_dir: Path, extension: str) -> Any:
         from konfai.utils.dataset import Dataset
-        from konfai.utils.utils import SUPPORTED_EXTENSIONS
+        from konfai.utils.utils import SUPPORTED_FORMATS
 
-        if extension not in SUPPORTED_EXTENSIONS:
+        if extension not in SUPPORTED_FORMATS:
             raise ValueError(f"Unsupported dataset extension '{extension}'.")
         if not dataset_dir.exists():
             raise ValueError(f"Dataset directory not found: {dataset_dir}")

@@ -714,7 +714,8 @@ class AppService:
         """Whether ``ref`` is an app of a catalogue source: its user accepted its code when the source was added.
 
         A HuggingFace app is one when the catalogue names it or its repository, at any branch or tag: those are
-        its writers'. A pull request's ref and a bare commit id, which a pull request can hold, are anyone's. A
+        its writers'. A pull request's ref (``refs/pr/1``, ``pr/1``) and a commit id, whole or cut, which a pull
+        request can hold, are anyone's: a revision that may be either is not trusted, whatever branch it names. A
         local app is one when the catalogue names its folder. Nothing is matched by prefix or by where a folder
         sits: an app exported into the session by ``fetch_app(path=...)`` is in no catalogue.
         """
@@ -723,7 +724,8 @@ class AppService:
         if kinds is None:
             return False
         revision = ref.partition(":")[0].partition("@")[2]
-        if kind == "hf_app" and (revision.startswith("refs/") or re.fullmatch(r"[0-9a-f]{40}", revision)):
+        # the Hub also reads four digits of a commit id, and the ``<tag>-<n>-g<id>`` of git describe
+        if kind == "hf_app" and re.search(r"/|(?:^|-g)[0-9a-f]{4,}$", revision, re.IGNORECASE):
             return False
         sources = {self._source_key(source) for source in self.resolve_catalog()[0] if self._classify(source) in kinds}
         key = self._source_key(ref)
@@ -1077,13 +1079,14 @@ class AppService:
 
         resolved_checkpoints = self._resolve_package_checkpoints(checkpoints)
         resolved_configs = self._resolve_package_configs(configs)
-        if model_py is not None and not Path(model_py).expanduser().exists():
+        model_py, requirements = (path and self._session_path(path) for path in (model_py, requirements))
+        if model_py is not None and not Path(model_py).exists():
             raise ValueError(f"model_py not found: {model_py}")
-        if requirements is not None and not Path(requirements).expanduser().exists():
+        if requirements is not None and not Path(requirements).exists():
             raise ValueError(f"requirements not found: {requirements}")
 
         bundle_name = self.workspace_layout.sanitize_name(name)
-        out_dir = Path(output).expanduser() if output else (self.workspace_layout.workspace_dir() / "AppBundles")
+        out_dir = Path(self._session_path(output or "AppBundles"))
         session_dir = self.workspace_layout.workspace_dir().resolve()
         for source in (support_files or {}).values():
             self.workspace_layout.resolve_workspace_relative_path(source)
@@ -1153,8 +1156,8 @@ class AppService:
                 tmp_app_json,
                 resolved_configs,
                 resolved_checkpoints,
-                model_py=str(Path(model_py).expanduser()) if model_py else None,
-                requirements=str(Path(requirements).expanduser()) if requirements else None,
+                model_py=model_py,
+                requirements=requirements,
                 support_files={
                     name: source.relative_to(session_dir).as_posix() for name, source in planned_support.items()
                 },
@@ -1185,6 +1188,10 @@ class AppService:
         self.add_source(self._workspace_catalog_path(), str(bundle_path.resolve()))
         return result
 
+    def _session_path(self, path: str) -> str:
+        """``path`` as a packaging argument gives it: a relative one starts at the session."""
+        return str(self.workspace_layout.workspace_dir() / Path(path).expanduser())
+
     def _resolve_package_checkpoints(self, checkpoints: list[str] | None) -> list[str]:
         if checkpoints is None:
             checkpoints_dir = self.workspace_layout.checkpoints_dir()
@@ -1197,7 +1204,7 @@ class AppService:
             # them all silently ships foreign experiments' checkpoints in one bundle.
             source = run_dirs[-1] if run_dirs else checkpoints_dir
             checkpoints = sorted(str(path) for path in source.rglob("*.pt") if is_model_checkpoint(path))
-        resolved = [str(Path(path).expanduser()) for path in checkpoints]
+        resolved = [self._session_path(path) for path in checkpoints]
         if not resolved:
             raise ValueError(
                 "No checkpoints to package: none found under the session Checkpoints/ and none provided. "
@@ -1215,10 +1222,7 @@ class AppService:
             prediction = self.workspace_layout.config_path("prediction")
             train = self.workspace_layout.config_path("train")
             configs = [str(path) for path in (prediction, train) if path.exists()]
-        resolved = [
-            str(p if (p := Path(path).expanduser()).is_absolute() else self.workspace_layout.workspace_dir() / p)
-            for path in configs
-        ]
+        resolved = [self._session_path(path) for path in configs]
         if not resolved:
             raise ValueError(
                 "No config to package: no Prediction.yml/Config.yml in the session and none provided. "
@@ -1346,15 +1350,25 @@ class AppService:
         return exported
 
     #: Stage parameters that name a companion source group: what a rename of the groups must follow.
-    _GROUP_REFERENCE_KEYS = ("mask", "path", "reference_group", "field_group")
+    _GROUP_REFERENCE_KEYS = frozenset(
+        "mask path reference reference_group field_group source points onto previous group".split()
+    )
 
     @classmethod
     def _rename_group_references(cls, node: Any, renames: dict[str, str]) -> None:
         """Rewrite, in place, every known stage parameter under ``node`` whose value is a renamed group."""
         if isinstance(node, dict):
-            for key, value in node.items():
+            for key, value in list(node.items()):
+                if key == "group" and "dataset" in node:  # a Write's or a Save's: the name it gives its output
+                    continue
                 if key in cls._GROUP_REFERENCE_KEYS and isinstance(value, str) and value in renames:
                     node[key] = renames[value]
+                elif key == "transforms" and isinstance(value, dict):  # a Resample's: {group: inverted}, not stages
+                    node[key] = {
+                        renames.get(name, name) if isinstance(inner, bool) else name: inner
+                        for name, inner in value.items()
+                    }
+                    cls._rename_group_references(node[key], renames)
                 else:
                     cls._rename_group_references(value, renames)
         elif isinstance(node, list):

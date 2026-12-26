@@ -768,6 +768,18 @@ slice scored with SSIM stopped on an `IndexError`; the error map of a 96 × 96 �
 - **mcp**: `compare_runs` leaves out the cases without a score in one of the runs, and says how many: it stopped on them.
 - **mcp**: `preview_volume` shows the first component of a multi-component image, such as a displacement field: it
   showed a strip as wide as the number of components.
+- **mcp**: an app named at a revision that may be a pull request's asks for `allow_untrusted_code=True`, however the
+  revision is written, and so does `fidopt_run` for a method `fidopt_catalog` does not list.
+- **mcp**: `run_scout_inspection` refuses a name that has a report, and its default name holds the case's folder: the
+  second patient of a folder replaced the report of the first.
+- **mcp**: `inspect_dataset` reads a case's `.h5` as the one transform it is, and each group with its own format: a
+  `Transform.h5` beside the images left every group without statistics and gave a `dataset_entry` KonfAI refuses.
+- **mcp**: `read_file` no longer gives displacements for a B-spline or a 2-D field, whose numbers it read in the wrong
+  order.
+- **mcp**: `package_app_from_session` renames a group in every setting that names it (`Crop.source`, `DrawPrompts.points`,
+  a `Resample`'s `transforms`, ...), and reads its relative paths from the session.
+- **mcp**: `describe_extension_points` gives the signatures an augmentation has, and says that a class of another library
+  is named directly.
 
 ### ⚡ Performance
 

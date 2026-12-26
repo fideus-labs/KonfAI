@@ -131,30 +131,29 @@ def test_layout_hint_tells_a_per_case_dataset_from_an_inverted_one(
 
 
 @pytest.mark.usefixtures("workspace_root")
-def test_h5_internal_groups_are_discovered(
+def test_a_transform_file_beside_the_images_is_one_group(
     tmp_path: Path,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
-    h5py = pytest.importorskip("h5py")
-
+    """A case's ``.h5`` is one transform, and does not decide how the images are read."""
+    pytest.importorskip("h5py")
     dataset_dir = tmp_path / "dataset"
     for idx in range(2):
         case_dir = dataset_dir / f"CASE_{idx:03d}"
         case_dir.mkdir(parents=True)
-        with h5py.File(case_dir / "data.h5", "w") as handle:
-            handle.create_dataset("CT", data=np.zeros((2, 4, 4), dtype=np.float32))
-            handle.create_dataset("SEG", data=np.zeros((2, 4, 4), dtype=np.uint8))
-
-    mcp_server = load_mcp_server()
+        write_image(case_dir / "CT.mha", np.full((2, 4, 4), idx, dtype=np.float32), sitk.sitkFloat32)
+        field = sitk.GetImageFromArray(np.full((2, 4, 4, 3), 5.0), isVector=True)
+        sitk.WriteTransform(sitk.DisplacementFieldTransform(field), str(case_dir / "DVF.h5"))
 
     async def scenario() -> None:
-        async with fastmcp.Client(mcp_server.mcp) as client:
-            inferred = await client.call_tool(
-                "inspect_dataset", {"dataset_dir": str(dataset_dir), "include_stats": False}
-            )
-            data = inferred.structured_content
-            assert set(data["groups"]) == {"CT", "SEG"}
-            assert data["groups"]["CT"]["extensions"] == ["h5"]
+        async with fastmcp.Client(load_mcp_server().mcp) as client:
+            data = (await client.call_tool("inspect_dataset", {"dataset_dir": str(dataset_dir)})).structured_content
+            assert {name: group["extensions"] for name, group in data["groups"].items()} == {
+                "CT": ["mha"],
+                "DVF": ["itktransform"],
+            }
+            assert data["dataset_entry"] == f"{dataset_dir}:a:mha"
+            assert not data["statistics_missing_groups"]
 
     asyncio.run(scenario())
 
@@ -839,6 +838,9 @@ def test_mcp_server_read_dataset_file_summarises_an_itk_transform_h5(
         rigid = handle.create_group("TransformGroup/1")
         rigid.create_dataset("TransformType", data=[b"Euler3DTransform_double_3_3"])
         rigid.create_dataset("TransformParameters", data=np.array([0.0, 0.0, 0.0, 0.0, 5.0, 0.0]))
+        spline = handle.create_group("TransformGroup/2")
+        spline.create_dataset("TransformType", data=[b"BSplineTransform_double_3_3"])
+        spline.create_dataset("TransformParameters", data=field.reshape(-1))
     plain = tmp_path / "features.h5"
     with h5py.File(plain, "w") as handle:
         handle.create_dataset("data", data=np.ones(8))
@@ -850,11 +852,12 @@ def test_mcp_server_read_dataset_file_summarises_an_itk_transform_h5(
             read = await client.call_tool("read_file", {"path": str(transform)})
             data = read.structured_content
             assert data["kind"] == "itk_transform"
-            dense, linear = data["transforms"]
+            dense, linear, spline = data["transforms"]
             assert dense["type"] == "DisplacementFieldTransform_double_3_3"
             assert dense["displacement_summary"]["mean_xyz"] == [0.0, 5.0, 0.0]
             assert dense["displacement_summary"]["max_magnitude"] == 5.0
             assert linear["parameters"] == [0.0, 0.0, 0.0, 0.0, 5.0, 0.0]
+            assert spline["parameter_count"] == 96 and "displacement_summary" not in spline  # stored axis by axis
 
             # An HDF5 that is NOT an ITK transform keeps the binary refusal.
             with pytest.raises(Exception, match="binary"):

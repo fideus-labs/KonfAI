@@ -293,8 +293,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "run_scout_inspection": (
         "Have KonfAI Scout inspect one result visually (segmentation, registration or synthesis): a vision model "
         "looks at slices, zooms and overlays, measures regions with KonfAI Eval and reports localised defects "
-        "with evidence, as a tracked job under Scout/<name>. Images reach a cloud model only with "
-        "allow_cloud_images=True; provider='scout' is Scout's own model on a GPU of this machine. Next: "
+        "with evidence, as a tracked job under Scout/<name>, a name with no report yet. Images reach a cloud model "
+        "only with allow_cloud_images=True; provider='scout' is Scout's own model on a GPU of this machine. Next: "
         "get_job_status(wait=True), read_scout_report."
     ),
     "read_scout_report": (
@@ -319,7 +319,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "fidopt_run": (
         "Launch one FidOpt operation as a tracked job: check or run a method on a dataset's cases (only the "
         "operations KONFAI_MCP_FIDOPT_ALLOWED permits); scout='PROVIDER[:MODEL]' adds Scout's inspection of the "
-        "scored outputs. Next: get_job_status(wait=True), fidopt_table."
+        "scored outputs. A method fidopt_catalog does not list needs allow_untrusted_code=True. Next: "
+        "get_job_status(wait=True), fidopt_table."
     ),
 }
 
