@@ -927,8 +927,11 @@ def submit_job():
             SERVER_STATE.jobs[job_id] = job
 
             try:
+                # Copied and extracted off the event loop: the server answers its other clients meanwhile.
                 uploads = {
-                    name: save_upload_groups(kwargs[name], kwargs.get(f"{name}_groups"), job.input_dir / name)
+                    name: await asyncio.to_thread(
+                        save_upload_groups, kwargs[name], kwargs.get(f"{name}_groups"), job.input_dir / name
+                    )
                     for name in ("inputs", "gt", "mask")
                     if kwargs.get(name)
                 }
@@ -936,7 +939,7 @@ def submit_job():
                 dataset_upload = kwargs.get("dataset")
                 dataset_dir = None
                 if dataset_upload is not None:
-                    dataset_dir = extract_zip_safely(dataset_upload, job.input_dir / "dataset")
+                    dataset_dir = await asyncio.to_thread(extract_zip_safely, dataset_upload, job.input_dir / "dataset")
 
                 gpu = kwargs.get("gpu")
                 cpu = kwargs.get("cpu")

@@ -660,6 +660,27 @@ def test_a_local_app_named_relatively_reaches_the_session_worker_whole(
     assert app_server._worker_app("VBoussot/ImpactSynth:MR") == "VBoussot/ImpactSynth:MR"
 
 
+@pytest.mark.parametrize(
+    ("endpoint", "stores"), [("infer", "save_upload_groups"), ("fine_tune", "extract_zip_safely")]
+)
+def test_an_upload_is_stored_off_the_event_loop(
+    submit, monkeypatch: pytest.MonkeyPatch, endpoint: str, stores: str
+) -> None:
+    """On it, the server answers no one else while it copies or extracts gigabytes."""
+    client, scheduled = submit
+    store = getattr(app_server, stores)
+
+    def off_the_loop(*args):  # type: ignore[no-untyped-def]
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return store(*args)
+
+    monkeypatch.setattr(app_server, stores, off_the_loop)
+
+    assert _post(client, endpoint).status_code == 200
+    assert len(scheduled) == 1
+
+
 def test_a_local_app_named_relatively_reaches_its_job_whole(
     submit, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

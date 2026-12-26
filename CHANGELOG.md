@@ -646,6 +646,7 @@ it was left out
 - **apps**: a remote `pipeline` takes `--ensemble-models`: its job ended at once on two options that exclude each other
 - **apps**: a server that stops, stops its jobs and removes their files, within 5 s and 3 s a job at most. The jobs
 went on without it, on the GPU, and `/tmp` kept the images sent to them
+- **apps**: the server answers its other clients while it copies and extracts an upload
 - **apps**: a server's job runs an app its `apps.json` names by a relative path, as its sessions did; it failed
 - **apps**: the app server answers 429 to a second log stream of a job (`GET /jobs/{job_id}/logs`) and to a stream past
 the 200 it allows, as its reference says: the client received a 200 and a stream that broke off
