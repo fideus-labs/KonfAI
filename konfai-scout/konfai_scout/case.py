@@ -166,9 +166,9 @@ class Volume:
         plane = np.take(block, 0, axis=1 + array_axis)
         return plane[0] if self.components == 1 else plane
 
-    def quantile(self, q: float) -> float:
-        """A quantile of the whole entry, by KonfAI's bounded passes: the volume is never held."""
-        return float(self.dataset.read_data_quantile(self.group, self.name, q))
+    def quantiles(self, *qs: float) -> list[float]:
+        """Quantiles of the whole entry, by the same bounded passes of KonfAI: the volume is never held."""
+        return [float(value) for value in self.dataset.read_data_quantiles(self.group, self.name, qs)]
 
     def describe(self) -> dict[str, object]:
         from .planes import describe_grid

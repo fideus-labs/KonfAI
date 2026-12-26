@@ -137,8 +137,8 @@ def test_a_stage_s_statistic_of_the_image_a_session_holds_is_read_once(
     monkeypatch.setattr(kept_module, "_KEPT", {})
     dataset, scans = Dataset(tmp_path / "D", "mha"), []
     volume = np.random.default_rng(0).normal(size=(1, 6, 7, 8)).astype(np.float32)
-    quantile = Dataset.read_data_quantile
-    monkeypatch.setattr(Dataset, "read_data_quantile", lambda *args: (scans.append(args[3]), quantile(*args))[1])
+    quantiles = Dataset.read_data_quantiles
+    monkeypatch.setattr(Dataset, "read_data_quantiles", lambda *args: (scans.append(args[3]), quantiles(*args))[1])
 
     def first_slice(case: str, token: str | None) -> torch.Tensor:
         header = _geometry()
@@ -150,9 +150,9 @@ def test_a_stage_s_statistic_of_the_image_a_session_holds_is_read_once(
         return manager.read_region((slice(0, 1), slice(0, 7), slice(0, 8)))
 
     expected = np.clip(volume[:, :1], *np.percentile(volume, (10, 90)))
-    for case, token, read in (("A", "a", 2), ("B", "a", 2), ("C", "c", 4), ("D", None, 6), ("E", None, 8)):
+    for case, token, read in (("A", "a", 1), ("B", "a", 1), ("C", "c", 2), ("D", None, 3), ("E", None, 4)):
         np.testing.assert_allclose(first_slice(case, token).numpy(), expected, rtol=1e-6)
-        assert len(scans) == read
+        assert len(scans) == read  # both percentiles from one scan
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["read by slabs", "held on the device"])

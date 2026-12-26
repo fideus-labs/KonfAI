@@ -483,7 +483,7 @@ class DatasetInspectionMixin:
                 # By blocks, as KonfAI reads its own statistics: the server never holds a case whole.
                 shape, attr = dataset.get_infos(group, name)
                 statistics = dataset.read_data_statistics(group, name)
-                p25, p50, p75 = (float(dataset.read_data_quantile(group, name, q)) for q in (0.25, 0.5, 0.75))
+                p25, p50, p75 = map(float, dataset.read_data_quantiles(group, name, (0.25, 0.5, 0.75)))
                 for block in dataset.iter_data_blocks(group, name)():
                     if not np.issubdtype(block.dtype, np.integer):
                         break

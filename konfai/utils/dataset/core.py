@@ -672,10 +672,16 @@ class Dataset:
         return max(1, int(self.read_data_slice(groups, name, probe)[0].dtype.itemsize))
 
     def read_data_quantile(self, groups: str, name: str, q: float, channels: list[int] | None = None) -> Any:
-        """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) without
-        holding the volume: bounded passes over :meth:`iter_data_blocks`, of the ``channels`` given
-        (every one without)."""
-        return data_quantiles(self.iter_data_blocks(groups, name), [q], channels)[0]
+        """:meth:`read_data_quantiles` of one."""
+        return self.read_data_quantiles(groups, name, [q], channels)[0]
+
+    def read_data_quantiles(
+        self, groups: str, name: str, qs: Sequence[float], channels: list[int] | None = None
+    ) -> list[Any]:
+        """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) for each of ``qs``
+        without holding the volume: the same bounded passes over :meth:`iter_data_blocks` for all of them,
+        of the ``channels`` given (every one without)."""
+        return data_quantiles(self.iter_data_blocks(groups, name), qs, channels)
 
     def bounded_region_reads(self, groups: str, name: str) -> bool:
         """Whether a region read of this entry decodes only the region, or the whole volume (GIPL, a

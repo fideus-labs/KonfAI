@@ -39,7 +39,7 @@ class Derived:
     @cached_property
     def fill(self) -> float:
         """What the warp writes where it reads outside the moving image: its minimum (air on a CT), not 0 (water)."""
-        return self.case.volume("moving").quantile(0.0)
+        return self.case.volume("moving").quantiles(0.0)[0]
 
     # ------------------------------------------------------------------ the map
 

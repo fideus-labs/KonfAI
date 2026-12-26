@@ -901,16 +901,22 @@ class DatasetManager:
         # A percentile, numpy's to the value, or the stage's own statistic, by bounded passes over the stored volume:
         # of the channels the stage declares, as the moments below.
         channels = tuple(loc.stat_channels) if loc.stat_channels is not None else None
-        for key in [key for key in wanted if key.startswith(("Percentile:", "Statistic:"))]:
+        source = (source_dataset, source_group, source_entry)
+        measure = cast(Callable, loc.measure)
+        for key in [key for key in wanted if key.startswith("Statistic:")]:
 
-            def scan(key: str = key) -> dict[str, Any]:
-                if key.startswith("Statistic:"):
-                    return {key: cast(Callable, loc.measure)(source_dataset, source_group, source_entry)}
-                quantile = float(key.partition(":")[2]) / 100
-                return {key: source_dataset.read_data_quantile(source_group, source_entry, quantile, loc.stat_channels)}
+            def own(key: str = key) -> dict[str, Any]:
+                return {key: measure(*source)}
 
-            memo = (source_dataset, source_group, source_entry, key, channels)
-            seed[key] = float(self._scanned(memo, scan, shared=not key.startswith("Statistic:"))[key])
+            seed[key] = float(self._scanned((*source, key, channels), own, shared=False)[key])
+        if percentiles := [key for key in wanted if key.startswith("Percentile:")]:
+
+            def scan() -> dict[str, Any]:
+                quantiles = [float(key.partition(":")[2]) / 100 for key in percentiles]
+                found = source_dataset.read_data_quantiles(source_group, source_entry, quantiles, loc.stat_channels)
+                return dict(zip(percentiles, map(float, found), strict=True))
+
+            seed.update(self._scanned((*source, *percentiles, channels), scan))
         moments = [key for key in wanted if key not in seed]
         stats = (
             self._read_disk_statistics(

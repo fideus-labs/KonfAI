@@ -257,7 +257,7 @@ class Renderer:
         if role not in self._windows:  # KonfAI's bounded passes: the volume is never held for its window
             volume = self.volume(role)
             # the 99.9th: a hyperintense lesion (DWI, contrast) fills well under 1 % of a volume and must not saturate
-            low, high = volume.quantile(0.01), volume.quantile(0.999)
+            low, high = volume.quantiles(0.01, 0.999)
             self._windows[role] = (low, high if high > low else low + 1.0)
         return self._windows[role]
 
