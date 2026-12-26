@@ -278,7 +278,7 @@ Serves apps over HTTP, or HTTPS with a certificate, for `konfai-apps --host …`
 | `--token-env` | The environment variable holding the token. |
 | `--token` | A token on the command line, for development. |
 | `--apps` | A JSON file listing the apps. |
-| `--download` | Download the apps at startup. |
+| `--download` | Download the apps and install their requirements at startup. |
 | `--check` | Check the apps and exit without serving. |
 | `--ssl-certfile`, `--ssl-keyfile` | Serve HTTPS with this certificate and its key. |
 

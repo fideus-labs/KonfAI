@@ -308,6 +308,7 @@ a list of eleven names.
 `authoring_questions`, which `guide://config-design` gives.
 - **mcp**: `inspect_dataset` names an OME-Zarr store `omezarr`, the token `dataset_filenames` documents, where it said
 `zarr`.
+- **apps**: `konfai-apps-server --download` installs the requirements of the apps too, before it starts serving.
 - a `VoxelMorph` training starts from a displacement near zero, as its constructor stated. The initialization of the
 model redrew the head of the field at `init_gain` (0.02), so a run with the same seed ends on other weights.
 - `ResNet`, `ConvNeXt` and the generators of `Gan`, `DiffusionGan` and `cStyleGan` read their input whole unless the

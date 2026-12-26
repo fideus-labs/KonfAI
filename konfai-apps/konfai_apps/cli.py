@@ -1417,7 +1417,7 @@ def main_apps_server() -> None:
     parser.add_argument(
         "--download",
         action="store_true",
-        help="Pre-download all apps listed in --apps into the local cache before starting the server.",
+        help="Download every app listed in --apps and install its requirements before starting the server.",
     )
     parser.add_argument(
         "--check",
