@@ -263,76 +263,44 @@ def _displacement_at(stage: DisplacementStage, world_xyz: torch.Tensor, device: 
     """The stage's displacement at each world point: zero where its grid does not reach, ITK
     returning the identity outside a BSpline's valid region and outside a field's domain. The region
     handed in must COVER the target region; a short one degrades in silence rather than raising."""
-    rank = stage.grid.rank
     index = _to_index(world_xyz, stage.grid, device)  # continuous index on the value grid, (x, y, z)
-    extent_xyz = [int(stage.grid.size_zyx[rank - 1 - axis]) for axis in range(rank)]
-
-    if stage.order != 1:
-        # ITK admits a continuous index within ~4 ulps of the spline's valid-region END by nudging
-        # it JUST inside (``InsideValidRegion``). Without the nudge the whole last plane of a grid
-        # commensurate with the coefficient mesh is silently the identity.
-        for axis in range(rank):
-            end = float(extent_xyz[axis] - 2)
-            ulp = float(np.spacing(np.float64(max(1.0, end))))
-            at_end = (index[..., axis] - end).abs() <= 4.0 * ulp
-            index[..., axis] = index[..., axis].masked_fill(at_end, end - ulp)
-
-    taps = stage.order + 1
-    shift = (stage.order - 1) // 2
-    # Per axis, per tap, once, on a CONTIGUOUS copy of that axis: ``index[..., axis]`` is a stride-
-    # rank view and every elementwise op over it is far slower than over a packed tensor. The copy
-    # holds the very same floats, and ``index`` is released before the corner loop.
-    #
+    rows, rank = index.shape[0], stage.grid.rank
+    last = torch.tensor([extent - 1.0 for extent in reversed(stage.grid.size_zyx)], dtype=index.dtype, device=device)
     # The two domains ITK implements differ. A BSpline is the identity unless its whole support lies
     # in the coefficient grid (``InsideValidRegion``). A dense field interpolates anywhere in
     # ``[-0.5, n - 0.5)`` with the taps clamped, which reaches half a pixel past the outermost
     # samples. Using the spline's rule for a field blanks that rim.
-    inside = torch.ones(index.shape[:-1], dtype=torch.bool, device=device)
-    weight_at: list[list[torch.Tensor]] = []
-    position_at: list[list[torch.Tensor]] = []
-    for axis in range(rank):
-        coordinate = index[..., axis]
-        base = torch.floor(coordinate) - shift
-        if stage.order == 1:
-            inside &= (coordinate >= -0.5) & (coordinate < extent_xyz[axis] - 0.5)
-        else:
-            inside &= (base >= 0) & (base + taps - 1 < extent_xyz[axis])
-        weights, positions = [], []
-        for tap in range(taps):
-            position = base + tap
-            weights.append(_kernel_weights(coordinate - position, stage.order))
-            # int32: every clamped position is below the axis extent, and the flat index it feeds
-            # stays below the window's pixel count, which no field window approaches 2**31 of.
-            positions.append(position.to(torch.int32).clamp(0, extent_xyz[axis] - 1))
-        weight_at.append(weights)
-        position_at.append(positions)
-        del coordinate, base
+    if stage.order == 1:
+        inside = ((index >= -0.5) & (index < last + 0.5)).all(dim=-1)
+        weights, positions = [index.new_ones(()).expand_as(index)], [index]
+    else:
+        # ITK admits a continuous index within ~4 ulps of the spline's valid-region END by nudging
+        # it JUST inside (``InsideValidRegion``). Without the nudge the whole last plane of a grid
+        # commensurate with the coefficient mesh is silently the identity.
+        end = last - 1
+        ulp = torch.nextafter(end.clamp(min=1), last + 1) - end.clamp(min=1)
+        index = torch.where((index - end).abs() <= 4 * ulp, end - ulp, index)
+        node = index.floor()
+        inside = ((node >= 1) & (node + 1 < last)).all(dim=-1)
+        # The kernel (:func:`_kernel_weights`) is positive: two taps blended are one linear read between them,
+        # times their sum. An axis takes two reads for its four taps, a pixel 2**rank of them for 4**rank.
+        t = index - node
+        high = (((3 - 2 * t) * t + 3) * t + 1) / 6
+        weights = [1 - high, high]
+        positions = [node - (1 - t) ** 3 / 6 / weights[0], node + 1 + t**3 / 6 / high]
+        del t, high, node
     del index
 
-    # (pixel, component), contiguous: a gather then lands each pixel's components side by side,
-    # which is the layout the accumulator wants.
-    flat_values = stage.tensor_by_voxel(device, _walk_dtype())
-    out = torch.zeros((*inside.shape, rank), dtype=_walk_dtype(), device=device)
-    for corner in itertools.product(range(taps), repeat=rank):
-        weight = weight_at[0][corner[0]]
-        for axis in range(1, rank):
-            weight = weight * weight_at[axis][corner[axis]]
-        # ``values`` is (component, Z, Y, X) and row-major over the spatial axes, so the flat index
-        # runs the ARRAY axes outermost-first with x fastest, the mirror of the physical order the
-        # coordinates arrive in. Running it the other way samples the field transposed. int64 for the
-        # flat index: a full-resolution field window exceeds 2**31 pixels.
-        flat_index = position_at[rank - 1][corner[rank - 1]].to(torch.long)
-        for array_axis in range(1, rank):
-            axis = rank - 1 - array_axis
-            flat_index = flat_index * int(stage.grid.size_zyx[array_axis]) + position_at[axis][corner[axis]]
-        # One gather for all components; a copy, so the numbers are the stored ones. NOT addcmul_:
-        # a fused multiply-add rounds once where ``out + g * w`` rounds twice.
-        gathered = flat_values[flat_index.reshape(-1)]
-        # In place: the same two roundings as ``out = out + g * w``, one full-size allocation fewer.
-        out += gathered.reshape(out.shape) * weight.unsqueeze(-1)
-        del gathered, flat_index, weight
-    out *= inside.unsqueeze(-1)
-    return out
+    values = stage.tensor(device, _walk_dtype())
+    values = values.expand(rows, *values.shape)  # a batch per row: the host's threads share batches out
+    out = torch.zeros((rows, rank, math.prod(inside.shape[1:])), dtype=values.dtype, device=device)
+    for corner in itertools.product(range(len(positions)), repeat=rank):
+        at = torch.stack([positions[side][..., axis] for axis, side in enumerate(corner)], dim=-1)
+        at = at.mul_(2 / last.clamp(min=1)).sub_(1).reshape(rows, *[1] * (rank - 1), -1, rank)
+        read = torch.nn.functional.grid_sample(values, at, "bilinear", "border", align_corners=True).reshape(out.shape)
+        weight = math.prod((weights[side][..., axis] for axis, side in enumerate(corner)), start=inside)
+        out += read.mul_(weight.reshape(rows, 1, -1))
+    return out.movedim(1, -1).reshape(*inside.shape, rank)
 
 
 def source_index(

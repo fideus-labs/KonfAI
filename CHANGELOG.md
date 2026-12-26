@@ -745,6 +745,11 @@ was loaded, whatever the budget. On a scan of 512 × 512 × 799 pixels with a bu
 a pass of its own, then read again.
 - **data**: `Crop(handed: true)` finds the box above the 5th percentile region by region too, where the volume does not
 fit the memory budget. A stage of your own measures its input the same way with `Transform.measure_handed`.
+- **resample**: a B-spline transform (elastix's, FireANTs' B-spline) and a displacement field are read by torch's linear
+sampling, on the card and on the processor: 8 reads a pixel for the 64 control points of a cubic B-spline. On a CT of
+512 × 512 × 233 pixels, an RTX 3080 reads elastix's transform in 0.9 s instead of 2.3 s and a dense field in 0.6 s
+instead of 0.7 s, in 4.0 GiB instead of 6.7. The image moved through elastix's transform is written in 2.9 s instead of
+4.1 s, the same pixels.
 
 ## v1.9.1 (2026-12-17)
 

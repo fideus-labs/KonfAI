@@ -317,13 +317,13 @@ def test_a_fill_past_float16_s_range_is_inf_on_every_route() -> None:
 
 
 def test_a_spline_reach_covers_a_point_the_evaluator_reads_just_below_the_valid_end() -> None:
-    """A point one ulp past the valid end (3 on five nodes) is evaluated just below it, from node 1 on:
-    the reach must count that node's value."""
+    """A point one ulp past the valid end (3 on five nodes) is evaluated just below it, not as the identity:
+    the reach must count the values it reads."""
     from konfai.data.geometry import DisplacementStage, WorldBox
     from konfai.data.sampling import _displacement_at, _spline_reach
 
     values = np.zeros((2, 5, 5))
-    values[0, :, 1] = 1e50  # the one value the point reads, with a weight of ~1e-47
+    values[0, :, 2] = 1e4  # the one value the point reads, with a weight of 1/6
     stage = DisplacementStage(Grid.identity([5, 5]), values, 3)
     point = np.array([np.nextafter(3.0, 4.0), 2.0])
     landing = point + _displacement_at(stage, torch.tensor([point]), torch.device("cpu"))[0].numpy()

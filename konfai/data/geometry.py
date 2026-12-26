@@ -567,19 +567,10 @@ class DisplacementStage:
         """``values`` on ``device`` in ``dtype``, uploaded once per (device, dtype) for the stage's life."""
         import torch
 
-        key = (str(device), str(dtype), "czyx")
+        key = (str(device), str(dtype))
         cached = self._tensors.get(key)
         if cached is None:
             cached = self._tensors[key] = torch.tensor(self.values, dtype=dtype, device=device)
-        return cached
-
-    def tensor_by_voxel(self, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-        """``values`` as ``(pixel, component)``, contiguous: the layout a per-pixel gather wants."""
-        key = (str(device), str(dtype), "vc")
-        cached = self._tensors.get(key)
-        if cached is None:
-            rank = int(self.values.shape[0])
-            cached = self._tensors[key] = self.tensor(device, dtype).reshape(rank, -1).transpose(0, 1).contiguous()
         return cached
 
     def __getstate__(self) -> dict:
