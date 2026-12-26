@@ -52,6 +52,7 @@ from konfai import RemoteServer
 from konfai.config_schema import declared_defaults
 from konfai.utils.config import Choices, Range, _coerce_config_value, _resolve_annotation, _unescape_key_component
 from konfai.utils.errors import ConfigError
+from konfai.utils.hub import split_model_ref
 from konfai.utils.utils import SUPPORTED_FORMATS, is_windows_absolute_path, split_format_level, split_path_spec
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
@@ -581,8 +582,6 @@ def _paths_fetched(repo_id: str, commit: str, held: dict[str, list[str]]) -> lis
 def hub_file(model: Mapping[str, str]) -> dict[str, str | None]:
     """An entry of ``model_files``, for the Hub's client: at its own ``revision``, else at the one a config that names
     the file reads it at (``split_model_ref``), so that a download serves the run offline."""
-    from konfai.metric.measure.impact import split_model_ref
-
     repo_id, revision, filename = split_model_ref(f"{model['repo_id']}:{model['filename']}")
     return {"repo_id": repo_id, "filename": filename, "revision": model.get("revision") or revision}
 

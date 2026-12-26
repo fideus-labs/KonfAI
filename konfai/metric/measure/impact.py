@@ -42,6 +42,8 @@ from konfai.metric.measure.base import CriterionWithAttribute, _require_optional
 from konfai.utils.config import apply_config
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import MeasureError
+from konfai.utils.hub import MODELS_REPO, split_model_ref
+from konfai.utils.hub import MODELS_REVISION as MODELS_REVISION
 from konfai.utils.utils import get_module, module_attribute, published_checkpoint
 from konfai.utils.vram import halve_on_oom
 
@@ -136,13 +138,6 @@ def _check_feature_model(
         )
 
 
-#: The Hugging Face repository of the IMPACT feature models and of their registry, ``models.json``.
-MODELS_REPO = "VBoussot/impact-torchscript-models"
-
-#: The models and their registry are read at this revision of ``MODELS_REPO``, so a re-export on the Hub cannot change
-#: a result silently. A ref names another revision with ``repo@revision:path``.
-MODELS_REVISION = "d67725f812b622d345ed83b835fb508f063dee67"
-
 #: The repository of the weights ``SAM_Perceptual`` scores with, and the revision they are read at.
 _TUNED_SAM_REPO = "VBoussot/ImpactSynth@4da7b7b2a80a4cbafbad55f15b1e30fc949e1f72"
 
@@ -150,14 +145,6 @@ _TUNED_SAM_REPO = "VBoussot/ImpactSynth@4da7b7b2a80a4cbafbad55f15b1e30fc949e1f72
 def _is_local_ref(ref: str) -> bool:
     """A model ref without a ``:`` is a local file, and so is a Windows drive-letter path (``C:/models/m.pt``)."""
     return ":" not in ref or bool(re.match(r"^[A-Za-z]:[\\/]", ref))
-
-
-def split_model_ref(ref: str) -> tuple[str, str | None, str]:
-    """``repo[@revision]:path`` -> ``(repo, revision, path)``, the revision defaulting to ``MODELS_REVISION`` for
-    ``MODELS_REPO`` and to the repository's own default (``None``) for another."""
-    repo, filename = ref.split(":", 1)
-    repo, _, revision = repo.partition("@")
-    return repo, revision or (MODELS_REVISION if repo == MODELS_REPO else None), filename
 
 
 def fetch_model(ref: str) -> Path:
