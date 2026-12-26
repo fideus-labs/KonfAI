@@ -41,7 +41,7 @@ from .providers import ImageContent, Provider, ProviderError, ToolCall, ToolResu
 from .providers import Usage as TokenUsage
 from .providers.base import package_version
 from .providers.pricing import cost_usd, price_of
-from .report import SCHEMA_VERSION, Conclusion, Observation, Report, Usage
+from .report import SCHEMA_VERSION, Conclusion, Observation, Report, Usage, View
 from .survey import Lead, SurveySkipped, leads_text, survey
 from .tools import Toolbox
 from .views import DEFAULT_MODE, Renderer, ViewError
@@ -186,7 +186,10 @@ class Inspector:
         self.lead_views = {lead.id: self.toolbox.lead_views(lead) for lead in self.toolbox.leads}
         if self.config.second_reading and self.error is None:
             context = self.budget.context  # the reader's fresh session is not the inspection's context
-            self._second_reading()
+            try:
+                self._second_reading()
+            except Exception as error:  # the report must still be written
+                self.error = f"second reading: {type(error).__name__}: {error}"
             self.budget.context = context
         return self._finish()
 
@@ -356,10 +359,7 @@ class Inspector:
             png, view = self.renderer.render(plane, mode, index=index, zoom=zoom)
             images.append(ImageContent(png, f"[{view.id}]"))
             ids.append(view.id)
-            legend = view.extra.get("legend")
-            lines.append(
-                f"- {view.id}: {plane} slice through the region, mode {mode}" + (f" ({legend})" if legend else "")
-            )
+            lines.append(_view_line(view, "slice through the region"))
         return images, ids, lines
 
     # ------------------------------------------------------------------ coverage
@@ -381,7 +381,7 @@ class Inspector:
                 for plane in planes:
                     png, view = self.renderer.render(plane, mode)
                     images.append(ImageContent(png, f"[{view.id}]"))
-                    lines.append(f"- {view.id}: {plane} central slice, mode {mode}")
+                    lines.append(_view_line(view, "central slice"))
         return images, "\n".join(lines)
 
     def _survey(self, active: bool) -> tuple[list[Lead], str]:
@@ -413,9 +413,8 @@ class Inspector:
                 # one contour only, and the window of the whole image may leave the structure grey on grey
                 inner = self.case.grid.index_window(box, 0)
                 lo, hi = tuple(s.start for s in inner), tuple(s.stop for s in inner)
-                differ = (
-                    self.renderer.volume("prediction").region(lo, hi)[0]
-                    != self.renderer.volume("truth").region(lo, hi)[0]
+                differ = (self.renderer.volume("prediction").region(lo, hi)[0] == lead.label) != (
+                    self.renderer.volume("truth").region(lo, hi)[0] == lead.label
                 )
                 index = lo[axis] + int(np.argmax(differ.sum(axis=tuple(a for a in range(3) if a != axis))))
                 # the point of that slice where they differ, through which the two other planes are cut
@@ -428,7 +427,7 @@ class Inspector:
                     *(tuple(getattr(s, k) for s in outer) for k in ("start", "stop"))
                 )
                 window = [float(v) for v in np.percentile(region[0], [1, 99])]
-                shown = {"zoom": zoom, "window": window, "sent": False}
+                shown = {"zoom": zoom, "window": window, "label": lead.label, "sent": False}
                 others = [p for p in ("axial", "coronal", "sagittal") if p != plane]
                 views = [  # not sent to the model that inspects: they do not count as its look at the lead
                     self.renderer.render(plane, "image", index=index, **shown),
@@ -443,9 +442,8 @@ class Inspector:
                 self.toolbox.images_sent += len(images)
                 reader = self.reader()
                 reader.start(ARBITER, [])
-                labels = list((self.case.labels or {}).values())
                 card = (
-                    f"Structure: {labels[0] if len(labels) == 1 else 'see the label map'}. The slice alone, then with "
+                    f"Structure: {self.case.labels.get(lead.label, f'label {lead.label}')}. The slice alone, then with "
                     "the two contours, then the two contours on the two other planes through the same point."
                 )
                 turn = self._request(lambda r=reader, c=card, i=images: r.user(c, i))
@@ -559,6 +557,12 @@ class Inspector:
         if not getattr(self.provider, "running_cost", True):
             return f"max_usd: the {self.provider.name} CLI reports its cost only once its whole loop has run"
         return None
+
+
+def _view_line(view: View, what: str) -> str:
+    """A view as the text beside its image names it, with what its colours say."""
+    legend = view.extra.get("legend") or view.extra.get("scale", {}).get("legend")
+    return f"- {view.id}: {view.plane} {what}, mode {view.mode}" + (f" ({legend})" if legend else "")
 
 
 def parse_second_reading(text: str) -> tuple[str, str]:

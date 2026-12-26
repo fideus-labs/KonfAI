@@ -34,7 +34,7 @@ An inspection leaves one directory:
 | `budget` | the limits, what was spent (`tool_calls` counts the calls that explore, not `note` or `conclude`), what exhausted the budget if anything, `not_enforced`: why `max_usd` could not stop this inspection (a price unknown, a CLI that reports its cost only at the end), or `null` |
 | `error` | a provider failure or a refusal, when one ended the inspection |
 | `second_reading` | when asked: the reader's model, how many error observations were re-read and the counts by answer, the path of its transcripts |
-| `leads` | the survey's leads (id, kind, box, the reason it stands out) and the slice views that looked at each |
+| `leads` | the survey's leads (id, kind, box, the reason it stands out, the `label` a disagreement with the reference is about) and the slice views that looked at each |
 
 ## Statements
 

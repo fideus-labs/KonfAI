@@ -152,6 +152,8 @@ class Volume:
         array = np.asarray(array)
         if self.rank == 2:
             array = array[:, None]
+            if self.role == "field":  # a 2-D field moves nothing across its plane
+                array = np.concatenate([array, np.zeros_like(array[:1])])
         return array
 
     def plane(self, array_axis: int, index: int) -> np.ndarray:

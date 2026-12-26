@@ -22,6 +22,7 @@ from konfai.utils.errors import KonfAIError
 from .case import MASK_ROLES, InspectionCase, Volume
 from .config import ScoutConfig
 from .derived import Derived
+from .measure import fits
 from .planes import box_to_dict, same_grid, window_of
 from .report import Measurement
 
@@ -84,11 +85,11 @@ def load_prior(evaluation: list[Path] | dict[str, Any] | None, case_name: str) -
     return values
 
 
-def _attribute_of(grid: Grid) -> Attribute:
+def _attribute_of(grid: Grid, rank: int = 3) -> Attribute:
     attribute = Attribute()
-    attribute["Origin"] = np.asarray(grid.origin_xyz, dtype=np.float64)
-    attribute["Spacing"] = np.asarray(grid.spacing_xyz, dtype=np.float64)
-    attribute["Direction"] = np.asarray(grid.direction_xyz, dtype=np.float64).ravel()
+    attribute["Origin"] = np.asarray(grid.origin_xyz, dtype=np.float64)[:rank]
+    attribute["Spacing"] = np.asarray(grid.spacing_xyz, dtype=np.float64)[:rank]
+    attribute["Direction"] = np.asarray(grid.direction_xyz, dtype=np.float64)[:rank, :rank].ravel()
     return attribute
 
 
@@ -116,6 +117,9 @@ class RegionEvaluator:
         window = window_of(grid, box)
         if window is None:
             raise EvaluationError("the box holds no voxel of the case")
+        per_pixel = 120 if self.case.task == "registration" else 20  # a registration measures its field too
+        if not fits((part.stop - part.start for part in window), per_pixel):
+            raise EvaluationError("the box holds more pixels than the memory takes: give a smaller one")
         measured = grid.world_box(window)
         root = self.work / identifier
         dataset = Dataset(root / "Dataset", "mha")
@@ -186,7 +190,10 @@ class RegionEvaluator:
         hi = tuple(int(part.stop) for part in window)
         array = volume.region(lo, hi)  # type: ignore[arg-type]
         data = array.astype(np.float32) if array.ndim == 4 else array.astype(dtype)
-        dataset.write(group, self.case.slug, np.ascontiguousarray(data), _attribute_of(volume.grid.sub_grid(window)))
+        if volume.rank == 2:  # KonfAI measures a 2-D field as two components on a 2-D grid
+            data = data[: volume.components, 0]
+        attribute = _attribute_of(volume.grid.sub_grid(window), volume.rank)
+        dataset.write(group, self.case.slug, np.ascontiguousarray(data), attribute)
         return array
 
     def _volume(self, role: str) -> Volume | None:

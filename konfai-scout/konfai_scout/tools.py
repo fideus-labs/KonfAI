@@ -20,7 +20,7 @@ from konfai.data.geometry import Grid, WorldBox
 from .case import MASK_ROLES, InspectionCase
 from .config import ScoutConfig
 from .evaluation import DEFAULT_THRESHOLDS, EvaluationError, RegionEvaluator
-from .measure import intensity_stats, label_stats
+from .measure import fits, intensity_stats, label_stats
 from .planes import PLANE_WORLD_AXIS, PLANES, box_from_dict, box_intersection, box_to_dict, window_of
 from .providers.base import ImageContent, ToolCall, ToolResult, ToolSpec
 from .report import (
@@ -276,6 +276,8 @@ class Toolbox:
             raise ValueError("the box holds no voxel of the case")
         lo = tuple(int(part.start) for part in window)
         hi = tuple(int(part.stop) for part in window)
+        if not fits(np.subtract(hi, lo), 30):
+            raise ValueError("the box holds more pixels than the memory takes: give a smaller one")
         measured = grid.world_box(window)
         out: dict[str, Any] = {"box_measured": box_to_dict(measured), "voxels": int(np.prod(np.subtract(hi, lo)))}
         task = self.case.task
@@ -358,6 +360,8 @@ class Toolbox:
             raise ValueError(f"defect is one of {DEFECTS[self.case.task]}")
         if severity not in SEVERITIES:
             raise ValueError(f"severity is one of {SEVERITIES}")
+        if plane is not None and plane not in PLANES:
+            raise ValueError(f"plane is one of {PLANES}")
         confidence = _confidence(confidence)
         if len(description.split()) > MAX_WORDS["note"]:
             raise ValueError(

@@ -8,10 +8,19 @@ holds and in how many pieces, and the intensities.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Iterable
+
 import numpy as np
 from konfai.data.geometry import Grid
+from konfai.utils.budget import rank_budget_bytes
 
 from .planes import box_of
+
+
+def fits(shape: Iterable[int], bytes_per_pixel: int) -> bool:
+    """Whether that much per pixel of a region stays within the memory KonfAI lets this process take."""
+    return math.prod(int(n) for n in shape) * bytes_per_pixel <= rank_budget_bytes()
 
 
 def intensity_stats(values: np.ndarray, mask: np.ndarray | None = None) -> dict[str, float]:

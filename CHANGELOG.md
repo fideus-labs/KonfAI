@@ -815,6 +815,16 @@ their measurements were those of the first transform file, and a result given un
 input that lies in the folder's `work/` is refused, not erased
 - **scout**: from Python, `inspect(provider=...)` asks for `allow_cloud_images` when the blind reader, made from the
 config, is a cloud model: it was sent views without it
+- **scout**: a second reading that stops leaves the report of the inspection, with its error: the whole report was lost,
+as when an observation named a plane that does not exist. `note` now refuses such a plane
+- **scout**: a 2-D registration is inspected: the survey of any 2-D case failed, the views of its field too, and a
+region of it could not be measured
+- **scout**: in the `fixed` mode, the model is told what each view draws, its colours and its sides, as in `active`; the
+second reader reads the scale of a difference and of a Jacobian too
+- **scout**: the blind arbiter of a disagreement is shown the contours of the label in question, on the slice where it
+differs most, and told its name: with several labels it was shown them all. A lead of `report.json` names its `label`
+- **scout**: a survey, `region_stats` or `measure` over more pixels than the memory takes is refused with the reason: the
+system stopped the inspection, without a report
 
 ### ⚡ Performance
 
