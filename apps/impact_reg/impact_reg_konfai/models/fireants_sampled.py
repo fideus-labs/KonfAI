@@ -870,12 +870,14 @@ def read_through(
     *,
     block: int = 64,
     nearest: bool = False,
+    edge: bool = False,
 ) -> None:
     """``source`` (its pixels on ``source_geometry``) read at ``x + u(x)`` for every pixel ``x`` of the grid of
     ``geometry``, ``u`` the physical displacement ``field`` (``[*grid, dims]``, (x, y, z) components) on that grid,
-    zero outside the source, written block by block to ``out`` (``[C, *grid]``): linearly, as SimpleITK's resampler
-    reads an image, or at the nearest pixel, as it reads a mask (``nearest``); a point within half a pixel past the
-    source's last reads that pixel, as ITK's interpolators read the buffer's edge. The field is never held whole."""
+    zero outside the source (its nearest pixel with ``edge``), written block by block to ``out`` (``[C, *grid]``):
+    linearly, as SimpleITK's resampler reads an image, or at the nearest pixel, as it reads a mask (``nearest``); a
+    point within half a pixel past the source's last reads that pixel, as ITK's interpolators read the buffer's edge.
+    The field is never held whole."""
     grid = field.shape[:-1]
     dims = len(grid)
     to_world, origin = voxel_frame(geometry)
@@ -888,7 +890,7 @@ def read_through(
         index = index[::-1].reshape(dims, -1).astype(np.float64)  # (x, y, z) rows, one column a pixel
         world = to_world @ index + origin[:, None] + np.asarray(field[box], dtype=np.float64).reshape(-1, dims).T
         voxel = to_source @ (world - source_origin[:, None])
-        inside = ((voxel >= -0.5) & (voxel < extents[:, None] - 0.5)).all(0)
+        inside = edge | ((voxel >= -0.5) & (voxel < extents[:, None] - 0.5)).all(0)
         voxel = np.clip(np.floor(voxel + 0.5) if nearest else voxel, 0.0, extents[:, None] - 1.0)
         normalized = -1.0 + 2.0 * voxel / np.maximum(extents[:, None] - 1.0, 1.0)
         size = tuple(b - a for a, b in zip(start, stop, strict=True))

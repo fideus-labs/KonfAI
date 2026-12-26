@@ -728,6 +728,8 @@ went on without it, on the GPU, and `/tmp` kept the images sent to them
 the 200 it allows, as its reference says: the client received a 200 and a stream that broke off
 - **impact-reg**: `apply` refuses an output that would replace the folder holding the transform, the fixed image or an
 image to move (a DICOM series named like a case folder of `-o`)
+- **impact-reg**: FireANTs with `feature_map_update_interval` keeps the linear alignment at the faces of the grid: a pixel
+that a run sent off the grid lost it, and the next run read the moving image through that jump. The field changes there
 - **impact-reg**: FireANTs no longer prints that the feature extraction does not fit whole when the preset gave a
 `feature_patch`, and both ConvexAdam refusals name the preset's `requirements.txt` for the itk-impact to install
 - **impact-reg**: two presets that one work folder would hold (`A#b` and an app `A_b`) are refused before anything runs:

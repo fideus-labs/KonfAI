@@ -87,7 +87,8 @@ def test_the_runs_fields_are_composed_each_after_the_ones_before(
 
     monkeypatch.setattr(fireants.FireANTsEngine, "_total_field", translation)
     field = _engine(tmp_path).register(_blob(), _blob(2.0), -1)
-    assert np.allclose(field[:, 16, 16, 16], [3.0, 0.0, 0.0])  # three runs of 1 mm, composed
+    # three runs of 1 mm, composed; at the last pixels along x too, which each run sends off the grid
+    assert np.allclose(field[0], 3.0) and np.allclose(field[1:], 0.0)
     assert len(seen) == 3 and not seen[0] == seen[1]  # the moving features were extracted again after a run
 
 
@@ -126,7 +127,7 @@ def test_the_runs_by_boxes_are_the_whole_run_s(tmp_path: Path, monkeypatch: pyte
     field = sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "field.mha")))
     # scales [2, 1] with [3, 2] iterations in runs of 2: 2 + 1 at scale 2 (level 0), then 2 at scale 1 (level 1)
     assert [run[:3] for run in runs] == [([2], [2], 0), ([2], [1], 0), ([1], [2], 1)]
-    assert np.allclose(field[16, 16, 16], [3.0, 0.0, 0.0])  # three runs of 1 mm, composed
+    assert np.allclose(field, [3.0, 0.0, 0.0])  # three runs of 1 mm, composed, off the grid's edge too
     assert len({run[3] for run in runs}) == 3  # the moving features were extracted again after each run
     leftovers = [
         path.name for pattern in ("run_*", "total_*", "moved*") for path in (tmp_path / "scratch").glob(pattern)

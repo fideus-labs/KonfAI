@@ -1517,8 +1517,12 @@ class FireANTsEngine:
             if total is None:
                 total = step
             else:  # one dense field again, so that the next resampling does not walk a growing chain
-                chain = sitk.CompositeTransform([total, step])
-                total = sitk.DisplacementFieldTransform(sitk.Cast(self._field_on(chain, fixed), sitk.sitkVectorFloat64))
+                # Past the grid, the field so far is its nearest pixel's: it holds the linear stages, which no step undoes.
+                so_far = sitk.Resample(
+                    total.GetDisplacementField(), fixed, step, sitk.sitkLinear, 0.0, sitk.sitkVectorFloat64, True
+                )
+                step_field = sitk.Cast(self._field_on(step, fixed), sitk.sitkVectorFloat64)
+                total = sitk.DisplacementFieldTransform(so_far + step_field)
         assert total is not None
         return self._field_on(total, fixed)
 
@@ -2201,7 +2205,8 @@ class FireANTsEngine:
                     continue
                 composed = field_map(scratch / f"total_{number}.mha", mapped["fixed"])
                 previous = ArraySource(np.moveaxis(total, -1, 0), device)
-                read_through(previous, fixed_geometry, step, fixed_geometry, np.moveaxis(composed, -1, 0), block=box)
+                out = np.moveaxis(composed, -1, 0)
+                read_through(previous, fixed_geometry, step, fixed_geometry, out, block=box, edge=True)
                 for start, stop in tiles(extents, box):
                     region = tuple(slice(a, b) for a, b in zip(start, stop, strict=True))
                     composed[region] += step[region]
