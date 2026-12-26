@@ -426,8 +426,8 @@ class AnthropicBackend:
                     tool_uses.append(block)
             if tool_uses and final.stop_reason != "tool_use":
                 # The API refuses every later turn of a conversation that holds a call without its result.
-                if text := [block for block in blocks if block["type"] == "text"]:
-                    self._history.append({"role": "assistant", "content": text})
+                if said := [block for block in blocks if block["type"] == "text"]:
+                    self._history.append({"role": "assistant", "content": said})
                 yield {"type": "error", "message": f"the answer stopped before its tool call ({final.stop_reason})"}
                 return
             self._history.append({"role": "assistant", "content": blocks})
