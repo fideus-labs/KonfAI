@@ -34,7 +34,6 @@ from konfai.utils.vram import (
     measured_batch,
     next_patch_candidate,
     replan_after_oom,
-    usable_vram,
     whole_image_out_of_memory,
 )
 
@@ -141,15 +140,6 @@ class TestShrinkLoop:
 
     def test_no_usable_vram_at_all_means_none(self):
         assert next_patch_candidate([64, 64, 64], [0, 0, 0], [64, 64, 64], None, usable_bytes=0.0) is None
-
-
-class TestUsableVram:
-    def test_margin_and_resident_come_off_the_free_memory(self):
-        assert usable_vram(1000.0, resident_bytes=300.0) == pytest.approx(1000.0 * 0.8 - 300.0)
-
-    def test_resident_exceeding_the_margin_goes_negative(self):
-        # The kernel then answers None: the caller raises with its own context.
-        assert usable_vram(1000.0, resident_bytes=900.0) < 0
 
 
 class _SpatialReduction(Reduction):
@@ -316,7 +306,7 @@ def test_resident_weights_take_what_a_measured_batch_leaves_of_the_usable_vram(m
     from konfai.utils.vram import BATCH_SHARE, resident_room
 
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1000, 4000))
-    assert resident_room(torch.device("cuda", 0)) == usable_vram(1000) * (1 - BATCH_SHARE)
+    assert resident_room(torch.device("cuda", 0)) == 1000 * 0.8 * (1 - BATCH_SHARE)
     assert resident_room(torch.device("cpu")) == 0.0
 
 

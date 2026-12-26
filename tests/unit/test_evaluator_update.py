@@ -62,7 +62,6 @@ def _evaluator(metrics: dict[str, dict[str, dict[torch.nn.Module, None]]], strea
     evaluator._pending_name = None
     evaluator._last_result = {}
     evaluator._map_sinks = {}
-    evaluator._scored_names = set()
     evaluator.dataset = SimpleNamespace(unreadable=({}, {}))
     return evaluator
 
@@ -589,16 +588,15 @@ def test_a_resumed_run_rescores_a_case_scored_before_a_metric_was_added(tmp_path
 
 
 def test_a_resumed_run_reuses_the_cases_scored_with_the_same_metrics(tmp_path: Path) -> None:
-    """A row holding every configured metric, a dict-valued one's components included, is not scored again."""
+    """A row holding every configured metric, a dict-valued one's components included, reaches the aggregate."""
     evaluator = _evaluator({"PRED": {"SEG": {MAE(): None, Dice(labels=[1]): None}}})
     evaluator.metric_path = tmp_path
     statistics = Statistics(tmp_path / "Metric_TRAIN.json")
     row = {"name": "CASE_0", "values": {"PRED:SEG:MAE": 0.5, "PRED:SEG:Dice:1": 0.25, "PRED:SEG:Dice": 0.25}}
     (tmp_path / "Metric_TRAIN.cases.rank0.jsonl").write_text(json.dumps(row) + "\n")
     ones = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
-    loader = _Loader([_batch(f"CASE_{i}", PRED=ones, SEG=ones) for i in range(2)])
 
-    evaluator._evaluate_split(loader, statistics, "TRAIN", 1, 0, 0)
+    evaluator._evaluate_split(_Loader([_batch("CASE_1", PRED=ones, SEG=ones)]), statistics, "TRAIN", 1, 0, 0)
 
     report = json.loads(statistics.filename.read_text())
     assert report["case"]["PRED:SEG:MAE"] == {"CASE_0": 0.5, "CASE_1": 0.0}
@@ -715,9 +713,8 @@ def test_a_resumed_run_with_every_case_restored_still_reports_the_directions(tmp
     statistics = Statistics(tmp_path / "Metric_TRAIN.json")
     row = {"name": "CASE_0", "values": {"PRED:SEG:Dice:1": 0.25, "PRED:SEG:Dice": 0.25}}
     (tmp_path / "Metric_TRAIN.cases.rank0.jsonl").write_text(json.dumps(row) + "\n")
-    ones = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
 
-    evaluator._evaluate_split(_Loader([_batch("CASE_0", PRED=ones, SEG=ones)]), statistics, "TRAIN", 1, 0, 0)
+    evaluator._evaluate_split(_Loader([]), statistics, "TRAIN", 1, 0, 0)
 
     report = json.loads(statistics.filename.read_text())
     assert report["directions"] == {"PRED:SEG:Dice:1": "max", "PRED:SEG:Dice": "max"}

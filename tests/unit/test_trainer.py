@@ -21,6 +21,7 @@ learning-rate/checkpoint handling."""
 import shutil
 import threading
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -321,8 +322,8 @@ def test_a_failed_checkpoint_write_is_raised_at_the_next_save(tmp_path: Path, mo
 def test_broadcast_stop_returns_local_value_without_distributed(tmp_path: Path, monkeypatch) -> None:
     trainer = _build_trainer(tmp_path, monkeypatch, ["stamp"])
 
-    assert trainer._broadcast_stop(True) is True
-    assert trainer._broadcast_stop(False) is False
+    assert trainer._broadcast_from_master(True) is True
+    assert trainer._broadcast_from_master(False) is False
 
 
 class _FakeGroup:
@@ -346,10 +347,10 @@ def test_broadcast_stop_adopts_rank_zero_decision(tmp_path: Path, monkeypatch) -
     trainer.global_rank = 1
 
     _FakeGroup(monkeypatch, True)
-    assert trainer._broadcast_stop(False) is True  # a non-zero rank still stops when rank 0 does
+    assert trainer._broadcast_from_master(False) is True  # a non-zero rank still stops when rank 0 does
 
     _FakeGroup(monkeypatch, False)
-    assert trainer._broadcast_stop(True) is False  # a non-zero rank keeps going when rank 0 does
+    assert trainer._broadcast_from_master(True) is False  # a non-zero rank keeps going when rank 0 does
 
 
 def test_validation_request_and_live_tunables_ride_one_broadcast(tmp_path: Path, monkeypatch) -> None:
@@ -463,12 +464,8 @@ def test_early_stopping_triggers_after_patience_without_improvement() -> None:
 
 def test_ema_runs_torchs_fused_rule_and_matches_the_per_tensor_one() -> None:
     # multi_avg_fn is the EMA formula as one _foreach_lerp_ per device and dtype.
-    stub = SimpleNamespace(ema_decay=0.9)
-    rule = Trainer._ema_update(cast(Any, stub))
-    assert set(rule) == {"multi_avg_fn"}
-
     net = nn.Linear(4, 4)
-    fused = AveragedModel(net, **rule)
+    fused = AveragedModel(net, multi_avg_fn=partial(trainer_module._ema_rule, 0.9))
     per_tensor = AveragedModel(net, avg_fn=lambda averaged, current, _n: 0.9 * averaged + 0.1 * current)
     for _ in range(3):
         with torch.no_grad():
@@ -1533,7 +1530,7 @@ def test_default_selection_scores_what_the_losses_minimized(tmp_path: Path, monk
         ),
     )
 
-    reported = trainer._train_log({})
+    reported = trainer._log("Training", {})
 
     assert reported == {"CE": 0.2, "Dice": 0.9, "MAE": 5.0}  # what the boards and the description show
     assert trainer._loss_score == {"CE": 0.2, "Dice": pytest.approx(0.1)}  # what selects the checkpoint
@@ -1568,7 +1565,7 @@ def test_the_data_log_draws_the_groups_once_and_the_layers_of_every_model(tmp_pa
         "SEG": SimpleNamespace(tensor=torch.rand(3, 1, 4, 4), is_input=False),
     }
 
-    assert trainer._train_log(batch) == {}
+    assert trainer._log("Training", batch) == {}
 
     assert drawn == [("Training/CT", 2, 7), ("Training/Head.Conv", 1, 7), ("Training/Head.Conv_EMA", 1, 7)]
     assert asked == [([(3, 1, 2, 2)], ["Head.Conv"])] * 2

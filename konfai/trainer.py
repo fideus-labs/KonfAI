@@ -750,7 +750,7 @@ class _Trainer:
 
                     if (self.it) % self.it_validation == 0:
                         with clock.phase("telemetry"):
-                            loss = self._train_log(batch_sample)
+                            loss = self._log("Training", batch_sample)
                             # The networks whose every loss of the window is NaN or infinite: nothing left
                             # to step on. Read here, on the training window, before the validation's log.
                             stalled = [
@@ -788,7 +788,7 @@ class _Trainer:
                                 self.early_stopping.stop()
                                 stop = True
 
-                        if self._broadcast_stop(stop):
+                        if self._broadcast_from_master(stop):  # every rank leaves the loop together
                             self.early_stopping.stop()
                             self._epoch_complete = batch_index + 1 == len(self.dataloader_training)
                             break
@@ -876,7 +876,7 @@ class _Trainer:
         self.model.module.set_state(NetState.TRAIN)
         if self.model_ema is not None:
             _ema_network(self.model_ema).set_state(NetState.TRAIN)
-        return self._validation_log(batch_sample)
+        return self._log("Validation", batch_sample)
 
     @property
     def _collective_device(self) -> int:
@@ -893,23 +893,13 @@ class _Trainer:
         dist.broadcast_object_list(payload, src=0)
         return payload[0]
 
-    def _broadcast_stop(self, stop: bool) -> bool:
-        """Rank 0's stop decision on every rank, so the loop is left together."""
-        return bool(self._broadcast_from_master(stop))
-
-    def _poll_from_rank0(self, producer: Callable[[], Any]) -> Any:
-        """Rank 0 produces the value and every rank receives it; single-process runs skip the collective."""
-        value = producer() if self.global_rank == 0 else None
-        if self.world_size > 1:
-            value = self._broadcast_from_master(value)
-        return value
-
     def _poll_live_requests(self) -> tuple[bool, dict[str, Any] | None]:
         """Rank 0's pending requests, in one broadcast on several ranks: an on-demand validation
         (SIGUSR1) and what the control file newly asks."""
         if self.world_size > 1 and self.it % self._LIVE_POLL_INTERVAL != 0:
             return False, None
-        requested, pending = self._poll_from_rank0(lambda: (self._validate_now, self._live_control.take()))
+        asked = (self._validate_now, self._live_control.take()) if self.global_rank == 0 else None
+        requested, pending = self._broadcast_from_master(asked)
         if requested:
             self._validate_now = False
         return bool(requested), pending
@@ -1145,16 +1135,6 @@ class _Trainer:
         self._loss_score = minimized
         return loss
 
-    @torch.no_grad()
-    def _train_log(self, batch_sample: BatchSample) -> dict[str, float]:
-        """Wrapper for _log during training."""
-        return self._log("Training", batch_sample)
-
-    @torch.no_grad()
-    def _validation_log(self, batch_sample: BatchSample) -> dict[str, float]:
-        """Wrapper for _log during validation."""
-        return self._log("Validation", batch_sample)
-
 
 def _agreed_patch(gathered: list, template: list[int]) -> list[int] | None:
     """The per-axis MIN of the candidates gathered at the OOM shrink rendezvous, ``None`` when no rank
@@ -1263,7 +1243,8 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
 
         state = State[konfai_state()]
         # The model's downsampling multiple is final before init(); each case's free axis rounds up to it.
-        self.dataset.set_free_axis_multiple(self.model.downsampling_factor(), self.model.convolved_axes())
+        self._downsampling_factor = self.model.downsampling_factor()
+        self.dataset.set_free_axis_multiple(self._downsampling_factor, self.model.convolved_axes())
         # The split is drawn on the launcher before spawn, from the run's seed: an unseeded split would be
         # redrawn on RESUME and leak validation cases into training.
         seed_all(self.drawn_seed)
@@ -1273,8 +1254,6 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
         self.model.bind(
             self.autocast, state, self.dataset.get_groups_dest(), self.gradient_checkpoints, self.gpu_checkpoints
         )
-        # The per-axis multiple a free patch axis rounds up to, read off the model's downsampling graph.
-        self._downsampling_factor = self.model.downsampling_factor()
 
     def _resolve_seed(self, state: State) -> int:
         """The seed every draw of the run comes from: the configured ``manual_seed``, else the seed the
@@ -1335,7 +1314,9 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
             else:
                 self.model.load(state_dict, override_lr=self.override_lr)
             if self.ema_decay > 0:
-                self.model_ema = AveragedModel(self.model, **self._ema_update()).eval()
+                self.model_ema = AveragedModel(
+                    self.model, multi_avg_fn=functools.partial(_ema_rule, self.ema_decay)
+                ).eval()
                 _ema_network(self.model_ema).load(state_dict, init=False, ema=True)
                 if "Model_EMA_n_averaged" in state_dict:
                     self.model_ema.n_averaged.fill_(cast(int, state_dict["Model_EMA_n_averaged"]))
@@ -1464,10 +1445,6 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
         if "it" in state_dict:
             self.it = state_dict["it"]
         return state_dict
-
-    def _ema_update(self) -> dict[str, Any]:
-        """The EMA rule for AveragedModel: torch's fused ``multi_avg_fn``."""
-        return {"multi_avg_fn": functools.partial(_ema_rule, self.ema_decay)}
 
     def run_process(
         self,

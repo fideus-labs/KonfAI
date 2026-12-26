@@ -22,6 +22,7 @@ import copy
 import math
 import sys
 from collections import OrderedDict, defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -327,7 +328,7 @@ class ModelComposite(Network):
         finally:
             MEMBER.reset(running)
 
-    def load(self, state_sources: list[dict[str, Any] | Path | str]):
+    def load(self, state_sources: Sequence[dict[str, Any] | Path | str]):
         """
         Load weights for each sub-model in the composite from the corresponding state dictionaries.
 

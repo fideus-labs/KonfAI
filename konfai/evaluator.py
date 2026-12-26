@@ -311,8 +311,6 @@ class Evaluator(DistributedObject):
         self._pending: dict[tuple[str, str, int], tuple] = {}
         self._pending_name: str | None = None
         self._last_result: dict[str, float] = {}
-        #: Cases an interrupted run already scored: their batches are skipped, their rows reach the aggregate.
-        self._scored_names: set[str] = set()
         # Per-pixel error maps under the patched path: one region-write sink per (metric, case).
         self._map_sinks: dict[tuple[str, str, int], DataStream] = {}
         self._iter_dataset: DatasetIter | None = None
@@ -442,10 +440,6 @@ class Evaluator(DistributedObject):
         """
         if self._streamed:
             return self._update_streamed(batch_sample, statistics)
-        if self._scored_names and len(self.metrics):
-            name = batch_sample[next(iter(self.metrics))].name[0]
-            if name in self._scored_names:
-                return statistics.measures.get(name, {})
         result: dict[str, float] = {}
         moved = self._groups_on(batch_sample)
         self._refuse_other_grids(batch_sample, moved)
@@ -612,7 +606,7 @@ class Evaluator(DistributedObject):
         shard whole per rank and their patches arrive contiguously, so a change of case name completes
         the previous one; ``_flush_pending`` closes the split's last case."""
         name = batch_sample[next(iter(self.metrics))].name[0]
-        if name in self._scored_names or name in statistics.set_aside:
+        if name in statistics.set_aside:
             return self._last_result
         if self._pending_name is not None and name != self._pending_name:
             with self._clock.phase("flush"):
@@ -705,7 +699,7 @@ class Evaluator(DistributedObject):
         dropped with its maps; whether the batch holds nothing left to score."""
         item = next(iter(batch_sample.values()))
         for _, name, why in item.unreadable:
-            if name in statistics.set_aside or name in self._scored_names:
+            if name in statistics.set_aside:
                 continue
             statistics.set_aside[name] = why
             warnings.warn(f"Case '{name}' is set aside, the others go on: {why}", KonfAIWarning, stacklevel=2)
@@ -776,10 +770,9 @@ class Evaluator(DistributedObject):
         # memo dies with it and every worker scans the case again, as prediction and training avoid.
         self._iter_dataset.load(label)
         self._clock = SweepClock()
-        # Cases an interrupted run scored are read back and skipped; each case scored from here on is
-        # appended to this rank's own case file. The aggregate is built from the union.
+        # Cases an interrupted run scored, which setup left out of the loader, are read back; each case scored from
+        # here on is appended to this rank's own case file. The aggregate is built from the union.
         scored = self._scored_cases(statistics)
-        self._scored_names = set(scored)
         if scored:
             statistics.measures.update(scored)
             if global_rank == 0:

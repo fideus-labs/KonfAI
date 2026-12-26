@@ -268,14 +268,9 @@ def _checked_name(what: str, name: Any) -> str:
 
 
 def _build_single_module(
-    spec: dict[str, Any], parameters: dict[str, Any] | None = None, networks: dict[str, Network] | None = None
+    spec: dict[str, Any], parameters: dict[str, Any], networks: dict[str, Network]
 ) -> torch.nn.Module:
     """Instantiate one registered module or one nested KonfAI graph, or take the declared network it names."""
-    parameters = parameters or {}
-    networks = networks or {}
-    if not isinstance(spec, dict):
-        raise ConfigError("Each entry of 'modules' must be a mapping.", f"Got: {type(spec).__name__}.")
-
     allowed_keys = {
         "alias",
         "args",

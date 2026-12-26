@@ -40,7 +40,7 @@ from konfai.network.network import ModuleArgsDict, Network
 from konfai.predictor import PREDICTION_CLOCK, OutputDataset
 from konfai.predictor.loop import _Predictor
 from konfai.predictor.output import _AsyncWriter
-from konfai.predictor.workflow import Predictor, build_predict, weights_identity
+from konfai.predictor.workflow import Predictor, build_predict, checkpoint_sources, weights_identity
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import PredictorError
 from konfai.utils.utils import get_patch_slices_from_shape
@@ -657,15 +657,11 @@ def test_a_models_path_that_is_no_checkpoint_is_refused_by_name(tmp_path: Path) 
     run.mkdir(parents=True)
     (run / "2026_01_01.pt").touch()
     (run / "resume_latest.pt").touch()
-    predictor = Predictor.__new__(Predictor)
-
-    predictor.set_models([str(tmp_path / "Checkpoints" / "NOPE.pt")])
     with pytest.raises(PredictorError, match=r"NOPE\.pt' does not exist"):
-        predictor._load()
+        checkpoint_sources([str(tmp_path / "Checkpoints" / "NOPE.pt")])
 
-    predictor.set_models([str(run)])
     with pytest.raises(PredictorError, match="is a directory") as refused:
-        predictor._load()
+        checkpoint_sources([str(run)])
     assert "2026_01_01.pt, resume_latest.pt" in str(refused.value)
 
 

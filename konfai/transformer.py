@@ -75,7 +75,6 @@ from konfai.utils.runtime import (
     record,
     run_distributed_app,
 )
-from konfai.utils.runtime.environment import _materialized_config
 
 _PROBE_ENTRY = "__konfai_plan_probe__"
 
@@ -89,8 +88,6 @@ class TransformPlanEntry:
     group_dest: str
     verdict: Verdict
     reason: str | None
-    #: The largest single tensor the case's chain holds (a reduction: its resident regions).
-    case_bytes: int
     #: What this entry holds at its peak, the figure the budget bounds: the engine's whole-volume
     #: working set, or a reduction's regions.
     working_set_bytes: int
@@ -385,38 +382,15 @@ class Transformer(DistributedObject):
         # Whether a spawned rank hands its failed items to the launcher instead of raising: mp.spawn
         # terminates the other ranks mid-case when one raises. A cluster task keeps raising.
         self._report_to_launcher = False
-        self._reductions: dict[str, CaseReduction | None] = {}
         self._planned: dict[tuple[str, str], Verdict] = {}
-
-    def _group_src_of(self, group_dest: str) -> str:
-        for group_src in self.dataset.groups_src:
-            if group_dest in self.dataset.groups_src[group_src]:
-                return group_src
-        return "?"
 
     @staticmethod
     def _terminal_destination(manager: DatasetManager) -> tuple[Dataset, str]:
-        # Guarded rather than indexed blindly: a bare IndexError would say nothing about why.
-        terminal = manager.transforms[-1] if manager.transforms else None
-        if not isinstance(terminal, Save):
-            raise TransformerError(
-                f"The chain writing '{manager.group_dest}' does not end with a Write, so it has no destination.",
-                "End every chain with Write: {dataset: <path>[:format]}.",
-            )
+        terminal = cast(Save, manager.transforms[-1])  # prepare() refused a chain that ends otherwise
         return save_destination(terminal, manager.dataset, manager.group_dest)
 
-    def _reduction(self, group_dest: str, managers: list[DatasetManager]) -> CaseReduction | None:
-        """The reduction this chain declares, or ``None``. Built once per chain and kept, so the plan,
-        the shards and the run execute the same object; its members hold the pre-reduction stages only."""
-        if group_dest in self._reductions:
-            return self._reductions[group_dest]
-        reduction = self._build_reduction(group_dest, managers)
-        self._reductions[group_dest] = reduction
-        return reduction
-
-    def _build_reduction(self, group_dest: str, managers: list[DatasetManager]) -> CaseReduction | None:
-        if not managers:
-            return None
+    def _reduction(self, managers: list[DatasetManager]) -> CaseReduction | None:
+        """The reduction this chain declares, or ``None``: its members hold the pre-reduction stages only."""
         pre, reduce, post = split_chain(managers[0].transforms)
         if reduce is None:
             return None
@@ -433,14 +407,7 @@ class Transformer(DistributedObject):
             )
             for manager in managers
         ]
-        terminal = post[-1] if post else None
-        if not isinstance(terminal, Save):
-            raise TransformerError(
-                f"The chain reducing into '{reduce.output}' does not end with a Write.",
-                "A reduction writes one entry, so the chain carrying it must say where:"
-                " Write: {dataset: <path>[:format]}.",
-            )
-        destination, group = save_destination(terminal, managers[0].dataset, group_dest)
+        destination, group = save_destination(cast(Save, post[-1]), managers[0].dataset, managers[0].group_dest)
         reduction = CaseReduction(
             managers=cases,
             reduce=reduce,
@@ -460,8 +427,8 @@ class Transformer(DistributedObject):
         for group_dest, managers in self.dataset.managers.items():
             if not managers:
                 continue
-            group_src = self._group_src_of(group_dest)
-            reduction = self._reduction(group_dest, managers)
+            group_src = managers[0].group_src
+            reduction = self._reduction(managers)
             if reduction is not None:
                 items.append(
                     WorkItem(
@@ -580,7 +547,7 @@ class Transformer(DistributedObject):
             destination, group = self._terminal_destination(managers[0])
             destinations.append(
                 {
-                    "group_src": self._group_src_of(group_dest),
+                    "group_src": managers[0].group_src,
                     "group_dest": group_dest,
                     # `dataset` is the root as a config names it (`<dataset>:<format>` reads it back);
                     # `path` is what is on disk: the same directory, or the `.h5` file itself.
@@ -653,7 +620,6 @@ class Transformer(DistributedObject):
             item.group_dest,
             verdict,
             reason,
-            item.engine.peak_case_bytes(),
             item.engine.fallback_working_set_bytes(),
             expanded_from=manager.name if copy_index else "",
             regime=regime,
@@ -705,7 +671,6 @@ class Transformer(DistributedObject):
             group_dest=item.group_dest,
             verdict=verdict,
             reason=reason,
-            case_bytes=reduction_plan.peak_bytes,
             working_set_bytes=reduction_plan.peak_bytes,
             reduced=tuple(reduction_plan.cases),
         )
@@ -826,7 +791,6 @@ class Transformer(DistributedObject):
             json.dumps(self.output_destinations(), indent=2) + "\n", encoding="utf-8"
         )
 
-        self._budget_bytes = plan.budget_bytes
         # The run executes the route the plan priced; the console speaks only when it deviates.
         self._planned = {(entry.group_dest, entry.case): entry.verdict for entry in plan.entries}
         self._shard_work(world_size)
@@ -890,7 +854,7 @@ class Transformer(DistributedObject):
                     "Nothing was written. A remote root is where a cohort is read from: point every"
                     " Write at a local path and upload the result separately.",
                 )
-            reduction = self._reduction(first.group_dest, self.dataset.managers.get(first.group_dest, []))
+            reduction = next(item.reduction for item in self._work_items() if item.group_dest == first.group_dest)
             # A grid disagreement gets its own remedy: a Save changes nothing about the grids.
             remedy = (
                 "The members do not land on one grid: resample them onto a common grid before the"
@@ -1116,13 +1080,11 @@ def build_transform(
 ) -> DistributedObject:
     """Build the configured transform workflow without executing it: ``compute_plan()`` is the
     dry run, ``setup()`` prints and enforces the plan. ``transform_file`` may be the config tree as
-    a dict; it is materialized to a file here.
+    a dict; it is materialized to a file.
 
     The read is strict: a key nothing binds is refused with its path. Everything the workflow reads
     from the file is bound inside ``__init__``, which lets the check close when it returns.
     """
-    if isinstance(transform_file, dict):
-        transform_file = _materialized_config(transform_file, "Transformer")
     configure_workflow_environment(
         config_path=transform_file,
         root="Transformer",

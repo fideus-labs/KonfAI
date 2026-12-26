@@ -643,21 +643,6 @@ class OutputDataset(Dataset, NeedDevice):
             revision.writes.append((box, values[(slice(None), *changed)].copy()))  # not a view of the whole block
         return True
 
-    def __str__(self) -> str:
-        params = {
-            "filename": self.filename,
-            "group": self.group,
-            "before_reduction_transforms": self.before_reduction_transforms,
-            "after_reduction_transforms": self.after_reduction_transforms,
-            "final_transforms": self.final_transforms,
-            "patch_combine": self.patch_combine,
-            "reduction": self.reduction,
-        }
-        return str(params)
-
-    def __repr__(self) -> str:
-        return str(self)
-
     @_records_oom
     def add_layer(
         self,
@@ -685,20 +670,12 @@ class OutputDataset(Dataset, NeedDevice):
             # The case opens on what the fold holds, on the patch's grid; a patch inverse keeps the patch's shape, so
             # one pixel of the first patch entered as it came sizes it, a copy (an enter may work in place, and the
             # patch enters once) spread over the patch's grid.
-            opening = index_augmentation not in self.output_layer_accumulator.get(index_dataset, {})
-            self._ensure_case_state(
-                index_dataset,
-                index_augmentation,
-                (
-                    fold.enter(layer[(slice(None),) + (slice(0, 1),) * (layer.dim() - 1)].clone()).expand(
-                        -1, *layer.shape[1:]
-                    )
-                    if fold is not None and opening
-                    else layer
-                ),
-                dataset,
-                attribute,
-            )
+            if index_augmentation not in self.output_layer_accumulator.get(index_dataset, {}):
+                held = layer
+                if fold is not None:
+                    pixel = layer[(slice(None),) + (slice(0, 1),) * (layer.dim() - 1)].clone()
+                    held = fold.enter(pixel).expand(-1, *layer.shape[1:])
+                self._ensure_case_state(index_dataset, index_augmentation, held, dataset, attribute)
             attributes = self.attributes[index_dataset][index_augmentation]
             for transform in self._inverses(dataset, patch=True):  # the model's output, undone before the fold
                 layer = transform.inverse(self.names[index_dataset], layer, attributes[index_patch])
@@ -736,11 +713,6 @@ class OutputDataset(Dataset, NeedDevice):
     ) -> None:
         """First patch of a (case, augmentation): build the inherited-then-declared header, decide
         the stream plan once per case, and open this augmentation's accumulator."""
-        if (
-            index_dataset in self.output_layer_accumulator
-            and index_augmentation in self.output_layer_accumulator[index_dataset]
-        ):
-            return
         input_dataset = dataset.get_dataset_from_index(self.group_dest, index_dataset)
         source_attribute = (
             Attribute(attribute) if attribute is not None else Attribute(input_dataset.cache_attributes[0])
@@ -1937,8 +1909,6 @@ class OutputLayerDataset(OutputDataset):
         dataset: DatasetIter,
         attribute: Attribute | None,
     ) -> None:
-        if index_augmentation in self.output_layer_accumulator.get(index_dataset, {}):
-            return
         input_dataset = dataset.get_dataset_from_index(self.group_dest, index_dataset)
         slots = input_dataset.patch.get_patch_slices(index_augmentation)
         extent = [s.stop - s.start for s in slots[0]]

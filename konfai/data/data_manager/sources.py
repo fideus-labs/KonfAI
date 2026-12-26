@@ -434,20 +434,6 @@ class DataSources(ABC):
                 for group_dest in self.groups_src[group_src]
             }
 
-    def _params(self) -> dict[str, object]:
-        return {
-            "dataset_filenames": self.dataset_filenames,
-            "groups_src": self.groups_src,
-            "memory_budget": self.memory_budget,
-            "subset": self.subset,
-        }
-
-    def __str__(self) -> str:
-        return str(self._params())
-
-    def __repr__(self) -> str:
-        return str(self)
-
 
 class Data(DataSources):
     """The batch-loading layer over :class:`DataSources`, shared by training, prediction and
@@ -1166,18 +1152,6 @@ class Data(DataSources):
     def _batching(self, sampler: Sampler[int]) -> dict[str, Any]:
         """How a loader batches ``sampler``'s order: the configured batch size."""
         return {"sampler": sampler, "batch_size": self.batch_size}
-
-    def _params(self) -> dict[str, object]:
-        return {
-            **super()._params(),
-            "patch": self.patch,
-            "use_cache": self.use_cache,
-            "batch_size": self.batch_size,
-            "validation": self.validation,
-            "validation_augmentations": self.validation_augmentations,
-            "inline_augmentations": self.inline_augmentations,
-            "data_augmentations_list": self.data_augmentations_list,
-        }
 
 
 @config("Dataset")

@@ -43,6 +43,7 @@ from konfai.data.reduction import Concat
 from konfai.data.transform import Transform, TransformInverse
 from konfai.data.transform.resample import CoarseLabelDilate, Resample, coarse_spacing
 from konfai.network.network import Model, ModelLoader, Network, place_graph
+from konfai.network.network.base import strip_accumulated
 from konfai.predictor.ensemble import ModelComposite
 from konfai.predictor.loop import _Predictor
 from konfai.predictor.output import OutputDatasetLoader, OutputLayerDataset
@@ -176,11 +177,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             self.model = model.get_model(train=False)
         self._composite_sources: tuple | None = None  # what its composite was built and loaded from (a session's)
         self._model_loader = model
-        self.it = 0
-        self.outputs_dataset_loader = outputs_dataset if outputs_dataset else {}
         self.outputs_dataset = {
-            name.replace(":", "."): value.get_output_dataset(name)
-            for name, value in self.outputs_dataset_loader.items()
+            name.replace(":", "."): value.get_output_dataset(name) for name, value in (outputs_dataset or {}).items()
         }
 
         self.datasets_filename = []
@@ -210,23 +208,22 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.gpu_checkpoints = gpu_checkpoints
         # Cut the grids with the model's downsampling multiple known, so each case's free axis rounds up
         # to a valid input size.
-        self.dataset.set_free_axis_multiple(self.model.downsampling_factor(), self.model.convolved_axes())
+        self._downsampling_factor = self.model.downsampling_factor()
+        self.dataset.set_free_axis_multiple(self._downsampling_factor, self.model.convolved_axes())
         # The TTA draws happen in prepare(), before the run seeds anything: keyed by this seed and the
         # case name, a case's copies depend neither on the cases drawn before it nor on the caller's RNG.
         for augmentations in self.dataset.data_augmentations_list.values():
             augmentations.draw_seed = 0 if manual_seed is None else manual_seed
         self.dataset.prepare()
         self._bind_model()
-        # The per-axis multiple a free patch axis rounds up to, read off the model's downsampling graph.
-        self._downsampling_factor = self.model.downsampling_factor()
-        self.output_modules = [name for name, _, _ in self.model.named_module_args_dict()]
+        output_modules = [name for name, _, _ in self.model.named_module_args_dict()]
 
         for output_group in self.outputs_dataset.keys():
-            if output_group.replace(";accu;", "") not in self.output_modules:
+            if strip_accumulated(output_group) not in output_modules:
                 raise PredictorError(
                     f"The output group '{output_group}' under 'outputs_dataset' "
                     "does not correspond to any module in the model.",
-                    f"Available modules: {self.output_modules}",
+                    f"Available modules: {output_modules}",
                     "Please check that the name matches exactly a submodule or output of your model architecture.",
                 )
 
@@ -310,7 +307,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         # The kept cases' recipe, config and weights, is the archived one: a changed recipe is not written
         # over it, and the new cases are not computed with it.
         archived, weights = self.predict_path / "Prediction.yml", self.predict_path / "Weights.json"
-        identity = [weights_identity(source) for source in checkpoint_sources(self.path_to_models)]
+        checkpoints = checkpoint_sources(self.path_to_models)
+        identity = [weights_identity(source) for source in checkpoints]
         if self._done_cases:
             if archived.exists() and weights.exists():
                 recipe = config_file()
@@ -333,7 +331,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         weights.write_text(json.dumps(identity))
 
         # the devices are the run's here, set by the launcher after the predictor was built
-        sources = (identity, self._load(), cuda_visible_devices())
+        sources = (identity, checkpoints, cuda_visible_devices())
         if self._composite_sources != sources:  # else its own, built and loaded by its last run: a session's
             self.model_composite = ModelComposite(
                 self.model, self.combine, checkpoint_cache_gib=self.checkpoint_cache_gib
@@ -348,7 +346,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     "Without a checkpoint its weights are random and prediction would silently produce garbage.",
                 )
             with startup_clock().phase("checkpoint"):
-                self.model_composite.load(self._load())
+                self.model_composite.load(checkpoints)
             self._composite_sources = sources
 
         self.dataset.leave_out(self._done_cases, ())
@@ -377,10 +375,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
 
     def set_models(self, path_to_models: list[Path | str]) -> None:
         self.path_to_models = path_to_models
-
-    def _load(self) -> list[dict[str, Any] | Path | str]:
-        """The checkpoint sources for ensemble prediction, one per model (:func:`checkpoint_sources`)."""
-        return [*checkpoint_sources(self.path_to_models)]
 
     def run_process(
         self,
@@ -723,7 +717,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         elem = 4 if getattr(self.model, "full_precision_outputs", False) else 2
         reserve = 0.0
         for name, writer in self.outputs_dataset.items():
-            out_channels = trace.get(name.replace(";accu;", ""))
+            out_channels = trace.get(strip_accumulated(name))
             if not out_channels:
                 return None
             if isinstance(self.combine, Concat):
@@ -733,23 +727,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             voxels = candidate[0] * np.prod(worst[1:], dtype=np.int64) if streams else np.prod(worst, dtype=np.int64)
             reserve += float((out_channels + 1) * voxels * elem * nb_augmentation)
         return reserve
-
-    def __str__(self) -> str:
-        params = {
-            "model": self.model,
-            "dataset": self.dataset,
-            "combine": self.combine,
-            "train_name": self.name,
-            "manual_seed": self.manual_seed,
-            "gpu_checkpoints": self.gpu_checkpoints,
-            "autocast": self.autocast,
-            "outputs_dataset": self.outputs_dataset,
-            "data_log": self.data_log,
-        }
-        return str(params)
-
-    def __repr__(self) -> str:
-        return str(self)
 
 
 def checkpoint_sources(path_to_models: Sequence[Path | str]) -> list[Path | str]:

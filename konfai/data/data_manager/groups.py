@@ -195,13 +195,6 @@ class GroupTransform:
         for transform in (*self.transforms, *self.patch_transforms):
             transform.to(device)
 
-    def __str__(self) -> str:
-        params = {"transforms": self.transforms, "patch_transforms": self.patch_transforms}
-        return str(params)
-
-    def __repr__(self) -> str:
-        return str(self)
-
 
 class GroupTransformMetric(GroupTransform):
     """Metric-specific group transform that omits patch-time transforms. No chain by default: a metric

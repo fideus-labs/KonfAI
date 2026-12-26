@@ -281,12 +281,10 @@ def test_invalid_cache_budget_is_refused(budget) -> None:
 
 
 def test_predictor_keeps_urls_reloadable_instead_of_retaining_downloaded_payloads(monkeypatch) -> None:
-    from konfai.predictor.workflow import Predictor
+    from konfai.predictor.workflow import checkpoint_sources
 
-    predictor = object.__new__(Predictor)
-    predictor.path_to_models = ["https://example.invalid/fold.pt"]
     monkeypatch.setattr(torch.hub, "load_state_dict_from_url", lambda **kwargs: pytest.fail("eager download"))
-    assert predictor._load() == predictor.path_to_models
+    assert checkpoint_sources(["https://example.invalid/fold.pt"]) == ["https://example.invalid/fold.pt"]
 
 
 def test_checkpoint_cache_budget_binds_from_real_prediction_config_and_reaches_composite(tmp_path, monkeypatch) -> None:

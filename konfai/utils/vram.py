@@ -40,7 +40,13 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 import torch
 
-from konfai.utils.budget import host_limited, host_out_of_memory, resolve_memory_budget
+from konfai.utils.budget import (
+    AUTO_MEMORY_SAFETY_FRACTION,
+    host_limited,
+    host_out_of_memory,
+    rank_budget_bytes,
+    resolve_memory_budget,
+)
 from konfai.utils.errors import ConfigError, DatasetManagerError
 from konfai.utils.utils import (
     OverlapSpec,
@@ -114,12 +120,9 @@ def peak_bytes(run: Callable[[], _T], device: torch.device | str) -> tuple[_T, i
     return result, int(torch.cuda.max_memory_allocated(device) - before)
 
 
-def usable_vram(free_bytes: float, resident_bytes: float = 0.0, margin: float = VRAM_BUDGET_SAFETY_FRACTION) -> float:
-    """The VRAM a step's transient may claim: free memory under the safety margin, minus what must
-    stay resident alongside the step (accumulators and the streamed assembly window for prediction;
-    nothing extra for training, whose resident set is already allocated when ``free_bytes`` is read).
-    """
-    return free_bytes * margin - resident_bytes
+def usable_vram(free_bytes: float) -> float:
+    """The VRAM a step's transient may claim: free memory under the safety margin."""
+    return free_bytes * VRAM_BUDGET_SAFETY_FRACTION
 
 
 def max_voxels(
@@ -141,8 +144,6 @@ def max_voxels(
         used, total = get_vram([gpu], remote_server)
         caps.append(usable_vram((total - used) * 2**30) / vram_bytes_per_voxel)
     if ram_bytes_per_voxel:
-        from konfai.utils.budget import AUTO_MEMORY_SAFETY_FRACTION, rank_budget_bytes
-
         if remote_server is not None:
             from konfai import get_ram
 
