@@ -360,7 +360,7 @@ class SitkFile(AbstractFile):
         path = self._resolve_data_path(name)
         if path is not None:
             _require_sitk(path)
-        block = (_pixel_block(path) or decompressed.servable(path)) if path is not None else None
+        block = (_pixel_block(path) or decompressed.servable(path, self.case)) if path is not None else None
         if block is None:
             return None
         shape = [int(extent) for extent in block.shape]
@@ -569,7 +569,7 @@ class SitkFile(AbstractFile):
         if path.endswith((".itk.txt", ".fcsv", ".xml", ".vtk")):
             return False
         # A compressed file is read by region from its uncompressed twin, decompressed once.
-        return self._supports_region_read(path) or decompressed.servable(path) is not None
+        return self._supports_region_read(path) or decompressed.servable(path, self.case) is not None
 
     def is_vtk_polydata(self, obj) -> bool:
         try:

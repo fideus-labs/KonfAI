@@ -246,17 +246,6 @@ def _writable(root: Path) -> bool:
     return existing.is_dir() and os.access(existing, os.W_OK | os.X_OK)
 
 
-def servable(path: str) -> _Layout | None:
-    """The twin a region read of ``path`` would be served from, or ``None`` when it would decode
-    ``path`` instead: not a file served this way, a cache directory that cannot be written, or a
-    disk that has not the room :func:`twin` will ask for, so a plan never counts on a twin it will
-    not get."""
-    found = layout(path)
-    if found is None or not _writable(_root()):
-        return None
-    return found if _fits(_run_directory(), found.nbytes) else None
-
-
 def _case_prefix(case: str) -> str:
     """What the twins of ``case`` are named after in the run directory: a digest, whatever the name."""
     return hashlib.sha256(case.encode()).hexdigest()[:16] + "-"
@@ -275,6 +264,20 @@ def _target(path: str, case: str) -> tuple[Path, _Layout] | None:
     digest = hashlib.sha256("\0".join(identity).encode()).hexdigest()[:32]
     suffix = next(twin for compressed, twin in _TWIN_SUFFIXES if path.lower().endswith(compressed))
     return _run_directory() / f"{_case_prefix(case)}{digest}{suffix}", found
+
+
+def servable(path: str, case: str) -> _Layout | None:
+    """The twin a region read of ``path`` for ``case`` would be served from, or ``None`` when it would decode
+    ``path`` instead: not a file served this way, or no twin yet and either a cache directory that cannot be
+    written or a disk that has not the room :func:`twin` will ask for. A plan never counts on a twin it will
+    not get, and a twin already made is served whatever room is left."""
+    target = _target(path, case)
+    if target is None:
+        return None
+    twin_path, found = target
+    if twin_path.exists() or (_writable(_root()) and _fits(twin_path.parent, found.nbytes)):
+        return found
+    return None
 
 
 def twin(path: str, case: str, make: bool = True) -> str | None:
