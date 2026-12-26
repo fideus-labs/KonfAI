@@ -486,8 +486,9 @@ def pca_project(
     k = min(components, channels)
 
     def sampled(feature: torch.Tensor) -> torch.Tensor:
-        """The pixels ``[C, N]`` of a map its basis and its mean are taken over."""
-        if dimension != 3 and feature.dim() == 4:  # sampled points: every point, as itk-impact
+        """The pixels ``[C, N]`` of a map its basis and its mean are taken over: ``PCA_SLICES`` slices of a volume a
+        2-D model ran on, every pixel of any other map and every sampled point, as itk-impact."""
+        if dimension != 3 and feature.dim() == 4:
             depth = feature.shape[1]
             index = torch.linspace(0, depth - 1, min(depth, PCA_SLICES)).round().long().to(feature.device)
             feature = feature.detach().index_select(1, index)
@@ -975,7 +976,7 @@ class ImpactFeatureModel:
         dimension; an entry ``<= 0`` scores the whole tensor instead."""
         model_path = str(fetch_model(filename if ":" in filename else f"{repo_id}:{filename}"))
         tile = shape if all(s > 0 for s in shape) else None
-        _check_feature_model(model_path, in_channels, tile or [224] * len(shape), weights)
+        _check_feature_model(model_path, in_channels, tile or [224 if len(shape) == 2 else 128] * len(shape), weights)
         return cls(model_path, in_channels, weights, tile, len(shape), denormalize)
 
     @classmethod

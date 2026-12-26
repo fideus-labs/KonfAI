@@ -19,6 +19,7 @@
 """The criterion contract: losses and metrics, with or without init and attributes; masking."""
 
 import importlib
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from types import ModuleType
@@ -52,6 +53,24 @@ def _require_optional(module: str, *, criterion: str, extra: str) -> ModuleType:
             f"The '{criterion}' criterion requires the optional dependency '{package}'.",
             f"Install it with `pip install konfai[{extra}]` (or `pip install {package}`).",
         ) from exc
+
+
+class LastRead:
+    """What several criteria read off the same tensors, computed for the first one: the last value, kept while those
+    tensors live and answered under the same ``key``."""
+
+    def __init__(self) -> None:
+        self._last: tuple[list[weakref.ref], Any, Any] | None = None
+
+    def _forget(self, _: weakref.ref) -> None:
+        self._last = None
+
+    def of(self, tensors: list[torch.Tensor], key: Any, compute: Callable[[], Any]) -> Any:
+        last = self._last
+        if last is None or last[1] != key or any(ref() is not held for ref, held in zip(last[0], tensors, strict=True)):
+            last = self._last = None  # the value kept goes before the next one is made
+            last = self._last = ([weakref.ref(held, self._forget) for held in tensors], key, compute())
+        return last[2]
 
 
 class Criterion(torch.nn.Module, ABC):

@@ -873,6 +873,14 @@ instead of hashing them: 0.5 s less on SAM2's 898 MB.
 - **network**: a branch of the graph is freed once no later module reads it. A 96 × 96 × 96 window on the CPU peaks at
 540 MiB instead of 875 MiB for a `PlainConvUNet` of 6 stages, and at 911 MiB instead of 1381 MiB with a final softmax
 over 118 classes.
+- **metric**: the metrics of a displacement field's Jacobian share one pass over it: three of them on a field of
+300 × 512 × 512 pixels take 13 s instead of 102 s, and the statistics of `PointDistance` 9 s instead of 16 s
+- **metric**: `LNCC` sums its windows by differences of running sums, a slab at a time: 0.65 s instead of 1.7 s on
+300 × 512 × 512 pixels on an RTX 3080, in 1.8 GiB instead of 5.9, and 3.2 s instead of 33 s on 64 × 512 × 512 pixels on
+8 cores
+- **metric**: a loss or a metric on the 3-D features of a pretrained network checks the network on 128 pixels a side
+instead of 224: 3.5 s instead of 18 s on a busy computer. `Anatomix/AnatomixDevViT.pt`, which takes 128, is no longer
+refused
 - **impact-reg**: an IMPACT preset on a pair not along LPS brings its field back by reordering its pixels: 0.13 s instead
 of 0.51 s on 384 × 384 × 200 pixels
 - **impact-reg**: a linear or elastix transform is written as a field in float32 all along: 354 MB instead of 708 on

@@ -19,10 +19,9 @@
 """Pointwise, structural and information criteria over intensities."""
 
 import math
-import weakref
 from collections.abc import Callable, Iterator
 from functools import partial
-from typing import Any, ClassVar
+from typing import Any
 
 import numpy as np
 import torch
@@ -35,6 +34,7 @@ from konfai.metric.measure.base import (
     CriterionWithAttribute,
     CriterionWithInit,
     LabelledValues,
+    LastRead,
     MaskedLoss,
     _require_optional,
 )
@@ -42,7 +42,13 @@ from konfai.metric.measure.segmentation import Dice
 from konfai.network.blocks import LatentDistribution
 from konfai.network.network import Network
 from konfai.utils.errors import MeasureError
-from konfai.utils.ITK import JacobianSums, field_jacobian_sums, field_regularity_statistics, jacobian_statistics
+from konfai.utils.ITK import (
+    JacobianSums,
+    field_jacobian_determinants,
+    field_jacobian_sums,
+    field_regularity_statistics,
+    jacobian_statistics,
+)
 
 #: The 12-bit CT convention, -1024..3071 HU: the one default dynamic range PSNR and SSIM share, written
 #: into a resolved config as a number, and what a ``dynamic_range: None`` in a published config names.
@@ -702,20 +708,27 @@ class LNCC(Criterion):
         self.halo = self.kernel // 2
 
     def _map(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        """The squared local correlation at each pixel of ``a`` and ``b``, ``[N, C, (Z), Y, X]``."""
-        pool = {4: F.avg_pool2d, 5: F.avg_pool3d}.get(a.dim())
-        if pool is None:
+        """The squared local correlation at each pixel of ``a`` and ``b``, ``[N, C, (Z), Y, X]``, by slabs along the
+        first axis, each read with the window's halo."""
+        if a.dim() not in (4, 5):
             raise MeasureError(f"LNCC reads 2-D or 3-D images, got {list(a.shape[1:])} (channels first).")
+        extent, thick = a.shape[2], max(self.kernel, 2**23 // math.prod(a.shape[3:]))  # 64 MiB a map
+        slabs = []
+        for start in range(0, extent, thick):
+            low, stop = max(start - self.halo, 0), min(start + thick, extent)
+            read = slice(low, min(stop + self.halo, extent))
+            slabs.append(self._slab(a[:, :, read].double(), b[:, :, read].double())[:, :, start - low : stop - low])
+        return torch.cat(slabs, dim=2)
 
-        def total(values: torch.Tensor) -> torch.Tensor:
-            # The sum over each window, cut at the faces: padded by hand, since the pool refuses an image smaller
-            # than its kernel (a thin volume, a boundary patch).
-            return pool(F.pad(values, (self.halo,) * (2 * (a.dim() - 2))), self.kernel, stride=1, divisor_override=1)
+    def _slab(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        """In float64: the moments' differences cancel in float32 on intensities far from 0 (an MR at 1000 with a local
+        spread of a few units scored 1672 against itself plus noise)."""
 
-        # In float64: the moments' differences cancel in float32 on intensities far from 0 (an MR at 1000 with a
-        # local spread of a few units scored 1672 against itself plus noise).
-        a, b = a.double(), b.double()
-        count = total(torch.ones_like(a))
+        def total(values: torch.Tensor) -> torch.Tensor:  # over each window, cut at the faces
+            padded = F.pad(values, (self.halo,) * (2 * (values.dim() - 2)))
+            return SSIM._box_sum(padded.flatten(0, 1), self.kernel).view_as(values)
+
+        count = total(torch.ones_like(a[:1, :1]))
         mean_a, mean_b = total(a) / count, total(b) / count
         covariance = total(a * b) / count - mean_a * mean_b
         variance = (total(a * a) / count - mean_a**2).clamp_min(0) * (total(b * b) / count - mean_b**2).clamp_min(0)
@@ -751,6 +764,9 @@ def _statistic_name(criterion: str, statistic: str, name: str | None) -> str:
     return name or f"{criterion}{statistic.capitalize()}"
 
 
+_DISTANCES = LastRead()
+
+
 class PointDistance(Criterion):
     """The distance between the output's and the target's vectors (one per pixel, its components on the channel
     axis): their ``mean``, 95th percentile (``p95``) or maximum (``max``) over the pixels where both are finite. On
@@ -767,18 +783,21 @@ class PointDistance(Criterion):
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, float]:
         self._require_target(targets)
-        distance = torch.linalg.norm(output.double() - targets[0].to(output.device).double(), dim=1)
-        values = distance[torch.isfinite(distance)]
-        if not values.numel():
+
+        def distances() -> np.ndarray:
+            distance = torch.linalg.norm(output.double() - targets[0].to(output.device).double(), dim=1)
+            return distance[torch.isfinite(distance)].cpu().numpy()
+
+        array = _DISTANCES.of([output, targets[0]], None, distances)
+        if not array.size:
             return torch.tensor(float("nan")), float("nan")
-        array = values.cpu().numpy()
         value = {"mean": array.mean, "p95": lambda: np.percentile(array, 95), "max": array.max}[self.statistic]()
         return torch.tensor(float(value)), float(value)
 
 
 def _field_of(field: torch.Tensor, attribute: Any, name: str) -> tuple[np.ndarray, np.ndarray]:
-    """One displacement field ``[C, (Z), Y, X]`` as the ``[3, Z, Y, X]`` float64 array :func:`field_jacobian_sums`
-    and :func:`field_regularity_statistics` take, with the matrix taking a world offset to indices of the grid its
+    """One displacement field ``[C, (Z), Y, X]`` as the ``[3, Z, Y, X]`` array :func:`field_jacobian_determinants` and
+    :func:`field_regularity_statistics` take, with the matrix taking a world offset to indices of the grid its
     ``attribute`` describes. A 2-D field is one plane thick, with no z displacement: the z row of J is the identity's
     and every z derivative 0."""
     rank = field.dim() - 1
@@ -787,7 +806,7 @@ def _field_of(field: torch.Tensor, attribute: Any, name: str) -> tuple[np.ndarra
             f"{name} measures a displacement field, one component per spatial axis; got {list(field.shape)}.",
             "Score the group of a dense field read with its geometry: an affine's Jacobian is its matrix, everywhere.",
         )
-    values = field.detach().cpu().numpy().astype(np.float64)
+    values = field.detach().cpu().numpy()
     spacing = attribute.get_np_array("Spacing").astype(np.float64)
     direction = attribute.get_np_array("Direction").astype(np.float64).reshape(rank, rank)
     if rank == 2:
@@ -805,6 +824,14 @@ class _FieldStatistic(CriterionWithAttribute):
     any_target_grid = True
     loss_capable = False  # a statistic of a numpy pass, no gradient
     statistic = ""
+
+    def _fields(self, output: torch.Tensor, attributes: list[Any] | None) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        for field, attribute in zip(output, attributes or [None] * output.shape[0], strict=True):
+            yield _field_of(field, attribute, self.get_name())
+
+
+_DETERMINANTS = LastRead()
+_REGULARITIES = LastRead()
 
 
 class _JacobianStatistic(_FieldStatistic):
@@ -842,8 +869,6 @@ class _JacobianStatistic(_FieldStatistic):
     ) -> list[JacobianSums]:
         """The sums of each sample's field over ``core``, its slot within a patch read with the halo (the whole
         tensor when ``None``), the derivatives running through the pixels around it; within the masks given."""
-        per_sample = output_attributes if output_attributes is not None else [None] * output.shape[0]
-        spatial = tuple(core) if core is not None else ()
         grid = (1, *output.shape[2:])
         for target in targets:  # each on its own: combined, a mask of another shape would broadcast onto the grid
             if tuple(target.shape[1:]) != grid:
@@ -853,13 +878,27 @@ class _JacobianStatistic(_FieldStatistic):
                     "Name the target None for the whole field, or a mask stored on the field's grid.",
                 )
         masks = MaskedLoss.get_mask(list(targets))
-        sums = []
-        for index, (field, attribute) in enumerate(zip(output, per_sample, strict=True)):
-            values, to_index = _field_of(field, attribute, self.get_name())
-            inside = None if masks is None else masks[index].cpu().numpy().reshape(values.shape[1:])
-            slot = (slice(None),) * (3 - len(spatial)) + spatial
-            sums.append(field_jacobian_sums(values, slot, to_index, inside, self.offset, self.margin))
-        return sums
+        slot = (slice(None),) * (3 - len(core or ())) + tuple(core or ())
+        determinants = _DETERMINANTS.of(
+            [output],
+            slot,
+            lambda: [
+                field_jacobian_determinants(values, slot, to_index)
+                for values, to_index in self._fields(output, output_attributes)
+            ],
+        )
+        spatial = grid[-3:]  # a 2-D field is one plane thick
+        return [
+            field_jacobian_sums(
+                determinant,
+                slot,
+                spatial,
+                None if masks is None else masks[index].cpu().numpy().reshape(spatial),
+                self.offset,
+                self.margin,
+            )
+            for index, determinant in enumerate(determinants)
+        ]
 
     def combine_metric(self, states: list[list[JacobianSums]]) -> torch.Tensor:
         """The statistic of each sample from the sums of every patch, averaged over the batch."""
@@ -871,10 +910,6 @@ class _RegularityStatistic(_FieldStatistic):
     """One statistic of :func:`konfai.utils.ITK.field_regularity_statistics`, the field read whole: a percentile of
     the displacements has no partial state."""
 
-    # ponytail: a one-slot memo, so the regularity criteria of one field share one pass; a case at a time, as
-    # evaluation runs.
-    _last: ClassVar[tuple[Any, list[dict[str, float]]] | None] = None
-
     def forward(  # type: ignore[override]
         self,
         output: torch.Tensor,
@@ -883,16 +918,14 @@ class _RegularityStatistic(_FieldStatistic):
         output_attributes: list[Any] | None = None,
     ) -> torch.Tensor:
         del targets, attributes
-        last = _RegularityStatistic._last
-        if last is None or last[0]() is not output:
-            per_sample = output_attributes if output_attributes is not None else [None] * output.shape[0]
-            stats = []
-            for field, attribute in zip(output, per_sample, strict=True):
-                values, to_index = _field_of(field, attribute, self.get_name())
-                stats.append(field_regularity_statistics(values.__getitem__, list(values.shape), to_index))
-            _RegularityStatistic._last = (weakref.ref(output), stats)
-        else:
-            stats = last[1]
+        stats = _REGULARITIES.of(
+            [output],
+            None,
+            lambda: [
+                field_regularity_statistics(values.__getitem__, list(values.shape), to_index)
+                for values, to_index in self._fields(output, output_attributes)
+            ],
+        )
         return torch.tensor(float(np.mean([case[self.statistic] for case in stats])))
 
 

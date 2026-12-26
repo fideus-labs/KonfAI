@@ -18,7 +18,6 @@
 
 """Overlap criteria over label maps."""
 
-import weakref
 from functools import partial, reduce
 from typing import Any
 
@@ -32,6 +31,7 @@ from konfai.metric.measure.base import (
     CriterionOutput,
     CriterionWithAttribute,
     LabelledValues,
+    LastRead,
     MaskedLoss,
     _require_optional,
 )
@@ -450,8 +450,8 @@ class VolumeDifference(_LabelRatio):
         return abs(predicted - reference) / reference
 
 
-#: The last pair's surface distances, so HD95, ASSD and SurfaceDice of one case share one computation.
-_LAST_SURFACES: tuple[Any, Any, tuple, Any] | None = None
+#: HD95, ASSD and SurfaceDice of one case share its surface distances.
+_SURFACES = LastRead()
 
 
 def _surface_distances(
@@ -467,11 +467,6 @@ def _surface_distances(
     MedPy and DeepMind's surface-distance count it), and every contour lies inside the crop, so the distances are
     exact. The boxes of a map's labels are found in one pass over it: a label is never looked for in the whole map.
     """
-    global _LAST_SURFACES
-    key = (tuple(labels) if labels is not None else None, tuple(spacing))
-    last = _LAST_SURFACES
-    if last is not None and last[0]() is output and last[1]() is target and last[2] == key:
-        return last[3]
     sitk = _require_optional("SimpleITK", criterion="HD95, ASSD and SurfaceDice", extra="itk")
     predicted = output[0, 0].detach().cpu().numpy()
     reference = target[0, 0].detach().cpu().numpy()
@@ -527,7 +522,6 @@ def _surface_distances(
         (edge_a, voxels_a), (edge_b, voxels_b) = contour(np.pad(a, 1)), contour(np.pad(b, 1))
         distances[label] = (distance_to(edge_b)[voxels_a], distance_to(edge_a)[voxels_b])
     diagonal = float(np.linalg.norm(np.array(predicted.shape[::-1]) * np.array(xyz_spacing)))
-    _LAST_SURFACES = (weakref.ref(output), weakref.ref(target), key, (distances, diagonal))
     return distances, diagonal
 
 
@@ -554,7 +548,12 @@ class _SurfaceDistance(CriterionWithAttribute):
                 "Evaluate one case at a time, on a label map (Argmax a probability map first).",
             )
         spacing = attributes[0][0].get_np_array("Spacing").tolist()
-        per_label, diagonal = _surface_distances(output, Dice.on_grid(output, targets[0]), spacing, self.labels)
+        target = Dice.on_grid(output, targets[0])
+        per_label, diagonal = _SURFACES.of(
+            [output, target],
+            (self.labels, spacing),
+            lambda: _surface_distances(output, target, spacing, self.labels),
+        )
         labels = list(per_label) if self.labels is None else self.labels
         result = {label: self._of(per_label[label], diagonal) if label in per_label else np.nan for label in labels}
         scored = [value for value in result.values() if not np.isnan(value)]

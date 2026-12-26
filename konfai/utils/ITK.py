@@ -121,17 +121,40 @@ def field_reach(dataset: Dataset, group: str, name: str) -> float:
     return longest
 
 
+def _along(values: np.ndarray, axis: int) -> np.ndarray:
+    """The central differences of ``values`` along ``axis`` (``np.gradient``), 0 where it is one pixel thick."""
+    return np.gradient(values, axis=axis) if values.shape[axis] > 1 else np.zeros_like(values)
+
+
 def field_jacobian_determinant(block: np.ndarray, to_index: np.ndarray) -> np.ndarray:
     """``det(I + du/dx)`` at every pixel of a field block ``[c, z, y, x]`` (components x, y, z in world units):
     central differences along the grid's axes (one-sided at the block's faces, as ``np.gradient`` takes them),
     taken to world axes through ``to_index``, the matrix from a world offset to grid indices. A block one pixel
     thick along an axis has no derivative there."""
-    by_index = np.stack(
-        [np.gradient(block, axis=axis) if block.shape[axis] > 1 else np.zeros_like(block) for axis in (3, 2, 1)],
-        axis=-1,
+    # With G the derivatives along the grid's axes and T = to_index, I + G T = (T^-1 + G) T.
+    a, b, c = (
+        [_along(component, axis) + shift for axis, shift in zip((2, 1, 0), row, strict=True)]
+        for component, row in zip(block, np.linalg.inv(to_index), strict=True)
     )
-    jacobian = np.moveaxis(by_index, 0, -2) @ to_index + np.eye(3)
-    return np.linalg.det(jacobian)
+    determinant = a[0] * (b[1] * c[2] - b[2] * c[1])
+    determinant -= a[1] * (b[0] * c[2] - b[2] * c[0])
+    determinant += a[2] * (b[0] * c[1] - b[1] * c[0])
+    return determinant * np.linalg.det(to_index)
+
+
+def field_jacobian_determinants(values: np.ndarray, core: tuple[slice, ...], to_index: np.ndarray) -> np.ndarray:
+    """:func:`field_jacobian_determinant` over the ``core`` (z, y, x slices) of a displacement field ``values``
+    (``[c, z, y, x]``). The differences run through the pixels around the core: a patch read with one pixel of halo past
+    its slot, clamped at the field's faces, gets the whole field's. Slabs of planes with one plane of halo on each side
+    bound the working set to ``FIELD_SLAB_VOXELS``."""
+    determinant = np.empty(values[0][core].shape)
+    first, last = core[0].indices(values.shape[1])[:2]
+    planes = _slab_planes(list(values.shape))
+    for start in range(first, last, planes):
+        low, stop = max(start - 1, 0), min(start + planes, last)
+        slab = field_jacobian_determinant(values[:, low : stop + 1].astype(np.float64), to_index)
+        determinant[start - first : stop - first] = slab[(slice(start - low, stop - low), *core[1:])]
+    return determinant
 
 
 #: The sufficient statistics of a field's Jacobian determinant over some pixels: how many, how many folded
@@ -141,52 +164,36 @@ JacobianSums = tuple[int, int, float, int, float, float]
 
 
 def field_jacobian_sums(
-    values: np.ndarray,
+    determinant: np.ndarray,
     core: tuple[slice, ...],
-    to_index: np.ndarray,
+    spatial: tuple[int, ...],
     mask: np.ndarray | None = None,
     offset: float = 0.0,
     margin: int = 0,
 ) -> JacobianSums:
-    """The :data:`JacobianSums` of a displacement field ``values`` (``[c, z, y, x]``, float64) over its ``core``
-    (z, y, x slices), from the determinant of its Jacobian ``J = I + du/dx``; with a ``mask`` (``[z, y, x]``, bool),
-    over the pixels of the core inside it.
+    """The :data:`JacobianSums` of the ``determinant`` (:func:`field_jacobian_determinants`) over the ``core`` (z, y, x
+    slices) of a field of ``spatial`` shape; with a ``mask`` (of that shape, bool), over the pixels of the core inside
+    it.
 
-    ``du/dx`` is in world axes: central differences along the grid's axes (one-sided at the array's faces, as
-    ``np.gradient`` takes them) mapped through ``to_index``, the inverse of the grid's direction times its spacing,
-    so an oblique grid reads the same map as an axis-aligned one. The differences run through the pixels around the
-    core: a patch read with one pixel of halo past its slot, clamped at the field's faces, gets the whole field's.
-    Slabs of planes with one plane of halo on each side bound the working set to ``FIELD_SLAB_VOXELS``.
-
-    The logs are of the determinant plus ``offset``, over the pixels at least ``margin`` from the array's faces: a
+    The logs are of the determinant plus ``offset``, over the pixels at least ``margin`` from the field's faces: a
     patch read with ``margin`` pixels of halo, clamped at the field's faces, then leaves out the field's own border
     and nothing inside it, so patches log the pixels the whole field does. An axis one pixel thick (a 2-D field's
     third) has no border; a field no thicker than twice the margin along another has no log.
     """
-    spatial = values.shape[1:]
-    bounds = [axis.indices(extent)[:2] for axis, extent in zip(core, spatial, strict=True)]
-    kept = [
-        (max(start, margin), min(stop, extent - margin)) if extent > 1 else (start, stop)
-        for (start, stop), extent in zip(bounds, spatial, strict=True)
-    ]
-    (first, last), rows, columns = bounds[0], slice(*bounds[1]), slice(*bounds[2])
-    planes = _slab_planes(list(values.shape))
+    inner = []
+    for axis, extent in zip(core, spatial, strict=True):
+        start, stop = axis.indices(extent)[:2]
+        low, high = (max(start, margin), min(stop, extent - margin)) if extent > 1 else (start, stop)
+        inner.append(slice(low - start, max(high - start, 0)))
+    inside = np.ones(determinant.shape, dtype=bool) if mask is None else mask[core]
     count = folded = logged = 0
     lowest, log_sum, log_squares = float("inf"), 0.0, 0.0
-    for start in range(first, last, planes):
-        stop = min(start + planes, last)
-        low, high = max(start - 1, 0), min(stop + 1, values.shape[1])
-        determinant = field_jacobian_determinant(values[:, low:high], to_index)[start - low : stop - low, rows, columns]
-        inside = np.ones(determinant.shape, dtype=bool) if mask is None else mask[start:stop, rows, columns]
-        scored = determinant[inside]
+    for plane, held in zip(determinant, inside, strict=True):
+        scored = plane[held]
         count, folded = count + scored.size, folded + int((scored <= 0).sum())
         lowest = min(lowest, float(scored.min(initial=np.inf)))
-        inner = (
-            slice(max(kept[0][0] - start, 0), max(min(kept[0][1], stop) - start, 0)),
-            slice(kept[1][0] - bounds[1][0], max(kept[1][1] - bounds[1][0], 0)),
-            slice(kept[2][0] - bounds[2][0], max(kept[2][1] - bounds[2][0], 0)),
-        )
-        logs = np.log(np.clip(determinant[inner][inside[inner]] + offset, 1e-9, 1e9))
+    for plane, held in zip(determinant[tuple(inner)], inside[tuple(inner)], strict=True):
+        logs = np.log(np.clip(plane[held] + offset, 1e-9, 1e9))
         logged += logs.size
         log_sum, log_squares = log_sum + float(logs.sum()), log_squares + float((logs**2).sum())
     return count, folded, lowest, logged, log_sum, log_squares
@@ -220,21 +227,18 @@ def field_regularity_statistics(
     planes of halo on each side, so every derivative is the whole field's.
     """
 
-    def along(values: np.ndarray, axis: int) -> np.ndarray:
-        return np.gradient(values, axis=axis) if values.shape[axis] > 1 else np.zeros_like(values)
-
     planes = max(1, _slab_planes(shape) // 3)  # a pixel holds nine second derivatives per component
     bending, lengths = 0.0, []
     for first in range(0, shape[1], planes):
         last = min(first + planes, shape[1])
         low, high = max(first - 2, 0), min(last + 2, shape[1])
-        block = read((slice(None), slice(low, high), slice(None), slice(None)))
+        block = read((slice(None), slice(low, high), slice(None), slice(None))).astype(np.float64, copy=False)
         core = slice(first - low, last - low)
         # [c, z, y, x, a, b]: d2u_c / d(index_a) d(index_b), a and b along x, y, z, then to world axes.
-        first_derivatives = [along(block, axis) for axis in (3, 2, 1)]
+        first_derivatives = [_along(block, axis) for axis in (3, 2, 1)]
         hessian = np.stack(
             [
-                np.stack([along(derivative, axis)[:, core] for axis in (3, 2, 1)], axis=-1)
+                np.stack([_along(derivative, axis)[:, core] for axis in (3, 2, 1)], axis=-1)
                 for derivative in first_derivatives
             ],
             axis=-2,
