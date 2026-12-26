@@ -62,6 +62,7 @@ from ruamel.yaml.constructor import SafeConstructor
 
 from .bundle import REQUIRED_APP_JSON_KEYS, exported_graphs
 from .errors import AppMetadataError, AppRepositoryError
+from .options import installed_version
 from .presets import (
     PRESET_NAME,
     Preset,
@@ -2048,11 +2049,6 @@ class LocalAppRepository(AppRepositoryInfo):
         protected = {
             canonicalize_name(name) for name in ("torch", "torchvision", "torchaudio", "konfai", "konfai-apps")
         }
-        installed = {
-            canonicalize_name(dist.metadata["Name"]): dist.version
-            for dist in importlib.metadata.distributions()
-            if dist.metadata["Name"]
-        }
 
         def missing_or_outdated(lines: list[str]) -> list[str]:
             found = []
@@ -2062,7 +2058,7 @@ class LocalAppRepository(AppRepositoryInfo):
                 except InvalidRequirement:
                     continue
                 name = canonicalize_name(req.name)
-                version = installed.get(name)
+                version = installed_version(name, "")
                 if name in ("konfai", "konfai-apps"):
                     # A working tree's `.dev` build stands for the release it leads to.
                     if version and not req.specifier.contains(Version(version).base_version, prereleases=True):
@@ -2074,14 +2070,14 @@ class LocalAppRepository(AppRepositoryInfo):
                 if name in protected:
                     print(f"[KonfAI-Apps] Skipping protected requirement '{line}'.")
                     continue
-                if version is None or (req.specifier and not req.specifier.contains(version, prereleases=True)):
+                if not version or (req.specifier and not req.specifier.contains(version, prereleases=True)):
                     found.append(line)
             return found
 
-        pins = [f"{name}=={installed[name]}" for name in sorted(protected) if name in installed]
         for lines, flags in ((required_lines, []), (no_deps, ["--no-deps"])):
             to_install = missing_or_outdated(lines)
             if to_install:
+                pins = [f"{name}=={held}" for name in sorted(protected) if (held := installed_version(name, ""))]
                 self._pip_install(to_install, flags, pins)
 
     @staticmethod
@@ -2125,7 +2121,7 @@ class LocalAppRepository(AppRepositoryInfo):
         while apps:
             app = apps.pop()
             filenames = app._all_repo_filenames()
-            for filename in filenames:
+            for filename in [*_weight_files(filenames), *app._fetched(filenames)]:
                 app._download(filename)
                 print(f"[KonfAI-Apps] {filename} is ready.")
             for model in app._manifest.get("model_files", []):

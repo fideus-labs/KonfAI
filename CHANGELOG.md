@@ -881,6 +881,10 @@ over 118 classes.
 - **metric**: a loss or a metric on the 3-D features of a pretrained network checks the network on 128 pixels a side
 instead of 224: 3.5 s instead of 18 s on a busy computer. `Anatomix/AnatomixDevViT.pt`, which takes 128, is no longer
 refused
+- **apps**: an app without requirements starts 0.15 s sooner: the installed packages are no longer listed at each step
+- **apps**: opening an interactive session on a server starts one process there instead of two (1.1 s less on a small
+app), and a session started again keeps it
+- **apps**: `konfai-apps download` leaves out the graphs and the `web/` folder of an app, which no KonfAI run reads
 - **impact-reg**: an IMPACT preset on a pair not along LPS brings its field back by reordering its pixels: 0.13 s instead
 of 0.51 s on 384 × 384 × 200 pixels
 - **impact-reg**: a linear or elastix transform is written as a field in float32 all along: 354 MB instead of 708 on

@@ -926,8 +926,8 @@ def test_konfai_apps_infer_of_a_lot_writes_the_cases_it_reads_and_fails_naming_t
 
 
 def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hub) -> None:
-    """`konfai-apps download` takes the app, the apps it needs and the model files its app.json lists, and installs
-    each app's requirements: an inference then runs with the Hub offline."""
+    """`konfai-apps download` takes the app, the apps it needs and the model files its app.json lists, not the graph of
+    an export, and installs each app's requirements: an inference then runs with the Hub offline."""
     from huggingface_hub import try_to_load_from_cache
     from konfai.utils.hub import MODELS_REPO, MODELS_REVISION
     from konfai_apps.app_repository import LocalAppRepository
@@ -946,6 +946,8 @@ def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPa
         for repo_id, revision in pinned.items()
     ]
     (hub.root / "org/tiny/needing/app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (hub.root / "org/tiny/needing/manifest.json").write_text('{"konfai_edge_manifest": 8, "model": "model.onnx"}')
+    (hub.root / "org/tiny/needing/model.onnx").write_bytes(b"graph")
     installed: list[str] = []
     monkeypatch.setattr(
         LocalAppRepository, "_install_requirements", lambda app, files: installed.append(app.get_name())
@@ -954,6 +956,7 @@ def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPa
     run_download_cli({"app": "org/tiny:needing"})
 
     assert sorted(installed) == ["org/tiny:needed", "org/tiny:needing"]
+    assert try_to_load_from_cache("org/tiny", "needing/model.onnx", cache_dir=hub.cache) is None
     for repo_id, revision in pinned.items():
         at = revision or MODELS_REVISION
         assert isinstance(try_to_load_from_cache(repo_id, "net.pt", cache_dir=hub.cache, revision=at), str)

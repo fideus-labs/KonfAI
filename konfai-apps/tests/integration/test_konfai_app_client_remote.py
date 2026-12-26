@@ -367,6 +367,24 @@ def test_a_closed_session_is_gone_from_the_server(running_app_server: RunningApp
         runner._call("POST", f"/apps/{running_app_server.app_id}-not-served/sessions", 30)
 
 
+def test_a_session_event_starts_the_server_s_session_again_and_another_once_it_is_closed(
+    running_app_server: RunningAppServer, tmp_path: Path
+) -> None:
+    from konfai_apps.interactive import Events, RemoteRunner, event
+
+    server = RemoteServer("127.0.0.1", running_app_server.port, running_app_server.token)
+    runner = RemoteRunner(server, running_app_server.app_id, [], tmp_path / "out")
+    session = Events(runner, tmp_path / "out")
+    session.start()
+    held = runner.session_id
+    session.handle(json.dumps(event("Session", "add", "/session", {"incremental": True})))
+    assert runner.session_id == held and session.relay
+    runner._call("DELETE", f"/sessions/{held}", 30)
+    session.handle(json.dumps(event("Session", "add", "/session", {})))
+    assert runner.session_id not in (None, held)
+    session.close()
+
+
 def test_a_session_the_server_closed_ends_and_a_session_event_opens_another(
     running_app_server: RunningAppServer, tmp_path: Path
 ) -> None:

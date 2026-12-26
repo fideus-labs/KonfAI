@@ -421,6 +421,10 @@ class _Boxes(_Runner):
         self.incremental, self.store, self.states, self.records = False, None, frozenset({"State"}), [self.record]
         self.history_bytes, self.runs = history_bytes, 0
 
+    def open(self) -> dict:
+        self.reset()
+        return super().open()
+
     def image(self, image: str, path: Path) -> dict:
         from konfai.utils.dataset.memory_file import RevisedStore
 
@@ -949,7 +953,8 @@ def test_a_session_s_write_names_its_own_file_and_publishes_before_another_predi
 
 
 @pytest.mark.parametrize(
-    ("asked", "file"), [("mha.gz", "seg.mha"), ("nrrd.gz", "seg.nrrd"), ("nii.gz", "seg.nii.gz"), ("zarr", "seg.ome.zarr")]
+    ("asked", "file"),
+    [("mha.gz", "seg.mha"), ("nrrd.gz", "seg.nrrd"), ("nii.gz", "seg.nii.gz"), ("zarr", "seg.ome.zarr")],
 )
 def test_a_session_s_write_names_the_file_of_a_format_spelled_otherwise(tmp_path: Path, asked: str, file: str) -> None:
     session, _, _ = _writing_session(tmp_path, asked)

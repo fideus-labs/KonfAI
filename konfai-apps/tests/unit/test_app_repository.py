@@ -1588,8 +1588,7 @@ def test_an_app_that_needs_another_konfai_is_refused_with_the_version_it_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     app_root = tmp_path / "repo" / "demo_app"
-    installed = [SimpleNamespace(metadata={"Name": name}, version="1.9.2.dev5") for name in ("konfai", "konfai_apps")]
-    monkeypatch.setattr(app_repository_module.importlib.metadata, "distributions", lambda: installed)
+    monkeypatch.setattr(app_repository_module.importlib.metadata, "version", lambda name: "1.9.2.dev5")
     monkeypatch.delenv("KONFAI_APPS_INSTALL_REQUIREMENTS", raising=False)
     captured = _capture_pip(monkeypatch)
 

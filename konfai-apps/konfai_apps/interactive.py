@@ -451,7 +451,6 @@ class Events:
 
     def _session(self, sent: dict) -> None:
         self._incremental(sent)  # refused before anything goes
-        self.runner.reset()
         self.seen.clear()  # an earlier session's answers are not this one's
         self.answers.append(self.start(sent))
 
@@ -831,6 +830,7 @@ class LocalRunner:
         self.cases: dict[str, str] = {}
 
     def open(self) -> dict:
+        self.reset()
         return opened(self.app.app_repository.record(self.options.get("config_overrides")), self.options, self.gpu)
 
     def _session(self) -> Any:
@@ -967,8 +967,15 @@ class RemoteRunner:
         return target
 
     def open(self) -> dict:
+        """Another session: in the process of the last one, which has imported all it needs, while the server holds it."""
         from urllib.parse import quote
 
+        self.objects.clear()
+        if self.session_id is not None:
+            try:
+                return self._started()
+            except Exception:  # closed there
+                self.reset()
         opened = self._call(
             "POST",
             f"/apps/{quote(self.app, safe='/:@')}/sessions",  # an app#preset's preset is no URL fragment
@@ -976,9 +983,15 @@ class RemoteRunner:
             data={"gpu": ",".join(str(g) for g in self.gpu)},
         ).json()
         self.session_id = opened["session_id"]
-        if self.incremental:  # the server's session says boxes too
-            self._send(event("Session", "add", "/session", {"incremental": True}), every=True)
-        return {**opened["session"]["data"], "server": self.server.get_url()}  # the app as the server runs it
+        return self._started() if self.incremental else self._ran(opened["session"])
+
+    def _started(self) -> dict:
+        """The server's session started again, for a client that says boxes or not."""
+        sent = event("Session", "add", "/session", {"incremental": self.incremental})
+        return self._ran(self._send(sent, every=True)[-1])
+
+    def _ran(self, session: dict) -> dict:
+        return {**session["data"], "server": self.server.get_url()}  # the app as the server runs it
 
     def image(self, image: str, path: Path) -> dict:
         with tempfile.TemporaryDirectory() as scratch:
