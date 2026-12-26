@@ -1196,6 +1196,7 @@ class ImpactFeatureModel:
         self,
         image: torch.Tensor,
         normalization: str = "none",
+        *,
         statistics: Attribute | None = None,
         norms: Sequence[torch.Tensor] | None = None,
     ) -> list[torch.Tensor]:

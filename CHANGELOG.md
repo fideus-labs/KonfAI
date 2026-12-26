@@ -40,6 +40,13 @@ They run on itk-impact 0.2.3, whose wheels are built against torch 2.14 (0.2.2: 
 
 `install_evaluation` and `install_uncertainty` put the same files in the workspace.
 
+#### `KonfAIApp.fine_tune` and `ImpactFeatureModel.volume` lose two arguments each
+
+`fine_tune` no longer takes `keep_training_artifacts` nor `artifacts_root`: the training's `Checkpoints/` and
+`Statistics/` are not kept. `volume` no longer takes `patch` nor `overlap`: it reads the image in one pass, and takes
+`statistics` and `norms` by name. Update impact-reg-konfai together with konfai: the one of 1.9.1 passes the two
+arguments that are gone.
+
 #### IMPACT's models are read at a fixed revision
 
 The losses (`IMPACTReg`, `IMPACTSynth`, `SAM_Perceptual`) read their models at the revision KonfAI pins, as registration

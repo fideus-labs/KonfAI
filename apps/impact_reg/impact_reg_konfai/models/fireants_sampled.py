@@ -965,7 +965,7 @@ def static_feature_sources(
     ) -> list[tuple[list[int], torch.Tensor]]:
         """The layers of ``box``, each on its own grid, its stride along every axis and its cells covering ``own``
         (slices of the block's pixels)."""
-        layers = core.model.volume(box, core.normalization, statistics, norms)
+        layers = core.model.volume(box, core.normalization, statistics=statistics, norms=norms)
         strides = core.model.layer_strides(box.device)
         return [
             (list(stride), layer[own_cells(own, stride)].float()) for stride, layer in zip(strides, layers, strict=True)
