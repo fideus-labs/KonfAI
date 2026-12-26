@@ -108,9 +108,10 @@ class RegionGrowth:
 
     def halve_below_first(self) -> int:
         """Half the height, the first region's included: the answer to an OutOfMemoryError. The new
-        height is the floor from here on."""
+        height is the floor and the cap from here on: doubled again, it would fail again."""
         self.rows = max(1, self.rows // 2)
-        self.first, self._at_height = self.rows, 0
+        self.first = self.cap = self.rows
+        self._at_height = 0
         return self.rows
 
     def halve_after_device_oom(self, device: "torch.device | None", who: str, failed_rows: int) -> bool:

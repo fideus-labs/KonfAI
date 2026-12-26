@@ -553,3 +553,5 @@ def test_a_one_row_region_that_does_not_fit_ends_the_recovery(monkeypatch) -> No
     assert growth.rows == 4
     assert not growth.halve_after_device_oom(None, "test", failed_rows=1)
     assert growth.rows == 4
+    # what it holds is read against the budget, which the device could not give: the height that failed stays out
+    assert growth.after(1) == 4
