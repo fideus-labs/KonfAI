@@ -38,7 +38,6 @@ from konfai.data.patching.budget import (
     _STREAM_STATS,
     _UNRESOLVED,
     CASE_ELEMENT_BYTES,
-    SWEEP_SLAB_ROWS,
     RegionGrowth,
     open_held_meter,
 )
@@ -90,7 +89,7 @@ from konfai.data.transform import (
 )
 from konfai.data.transform.base import MEASURING_STATISTICS
 from konfai.data.transform.resample import _host_array
-from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes, rank_budget_bytes
+from konfai.utils.budget import BUDGET_SHARES, host_out_of_memory, per_rank_budget_bytes, rank_budget_bytes
 from konfai.utils.dataset import Attribute, Dataset, decompressed, is_an_image
 from konfai.utils.dataset.statistics import (
     asks_nonzero,
@@ -106,7 +105,7 @@ from konfai.utils.runtime import return_freed_heap
 from konfai.utils.utils import env_flag
 from konfai.utils.vram import out_of_memory_as_torch
 
-#: The most a sequential reader's landed slab holds, whatever its rows.
+#: The most a sequential reader's landed slabs hold, those of a case's copies together.
 _SLAB_BYTES = 256 << 20
 
 #: The refusal of a statistic whose input an earlier stage changes: the one a statistic declared on
@@ -2041,7 +2040,7 @@ class DatasetManager:
         target_slices = self._region_target(index, a, is_input)
         held = self._landed_slabs.get(a)
         if held is None or held[0] is not stream_source or not _covers(held[1], target_slices):
-            region = self._slab_target(a, target_slices) if self.sequential_patches else target_slices
+            region = self._slab_target(index, a, is_input) if self.sequential_patches else target_slices
             held = (stream_source, region, *self._landed_region(stream_source, region, a))
             if self.sequential_patches:
                 self._landed_slabs[a] = held
@@ -2096,22 +2095,24 @@ class DatasetManager:
         shape = torch.Size([*voxel.shape[: voxel.dim() - len(case)], *(side.stop for side in case)])
         return OnDemand(read, shape, voxel.dtype, voxel.device, len(case))
 
-    def _slab_target(self, a: int, target: tuple[slice, ...]) -> tuple[slice, ...]:
-        """The slab a sequential reader replays for ``target``: from its first row along the sweep axis,
-        ``SWEEP_SLAB_ROWS`` rows (at least the target's, at most what ``_SLAB_BYTES`` holds, never past
-        the volume), whole on every other axis, so the patches that follow in grid order fall in it."""
+    def _slab_target(self, index: int, a: int, is_input: bool) -> tuple[slice, ...]:
+        """The slab a sequential reader replays for patch ``index``: from its first row along the sweep axis to the
+        last row of the patches after it that ``_SLAB_BYTES`` holds whole, and whole on every other axis. A
+        chain that coarsens reads more than it lands: what the rows read, at the case's own ratio, held as
+        stored and as the chain takes it, stays in the budget's share for the chains."""
         spatial = [int(extent) for extent in self.shapes[a]]
         axis = self.patch.get_sweep_axis(a)
         plane = int(np.prod([e for i, e in enumerate(spatial) if i != axis], dtype=np.int64))
         # The slab held is the landed one, which a chain may widen (a one-hot).
         channels = max(int(self.base_shape[0]), self.landed_channels)
-        plane_bytes = max(1, plane * max(1, channels) * CASE_ELEMENT_BYTES)
-        rows = max(target[axis].stop - target[axis].start, min(SWEEP_SLAB_ROWS, _SLAB_BYTES // plane_bytes))
-        start = target[axis].start
-        return tuple(
-            slice(start, min(extent, start + rows)) if i == axis else slice(0, extent)
-            for i, extent in enumerate(spatial)
-        )
+        landed = max(1, len(self.shapes) * plane * max(1, channels) * CASE_ELEMENT_BYTES)
+        read = max(1, 2 * int(np.prod(self.base_shape, dtype=np.int64)) * CASE_ELEMENT_BYTES) / spatial[axis]
+        rows = min(_SLAB_BYTES // landed, int(rank_budget_bytes() * BUDGET_SHARES["chains"] / read))
+        first = self._region_target(index, a, is_input)[axis]
+        # Past the last patch it holds whole, a row would be read for nothing: the next slab starts with that patch.
+        ends = (self._region_target(i, a, is_input)[axis].stop for i in range(index + 1, self.patch.get_size(a)))
+        stop = max([first.stop, *itertools.takewhile(lambda end: end <= first.start + rows, ends)])
+        return tuple(slice(first.start, stop) if i == axis else slice(0, extent) for i, extent in enumerate(spatial))
 
     def _refold_copy_records(self, a: int, stream_source: _PatchStreamSource) -> None:
         """Re-fold copy ``a``'s chain state before replaying a region of it.

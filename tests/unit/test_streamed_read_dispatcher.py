@@ -671,3 +671,23 @@ def test_a_sequential_reader_cuts_its_patches_from_slabs(build_streaming_manager
                 np.testing.assert_allclose(a.numpy(), b.numpy(), atol=atol)
         assert replays["count"] < replayed_alone
         assert not plain._landed_slabs
+
+
+def test_a_sequential_slab_holds_whole_patches_within_its_bounds(build_streaming_manager, monkeypatch) -> None:
+    # 160 rows stored land as 80 of 256 bytes: each lands from two stored rows, held twice, 1024 bytes.
+    volume = np.zeros((1, 160, 8, 8), dtype=np.float32)
+    manager = build_streaming_manager(volume, [Resample(shape=[80, 8, 8])], [4, 8, 8])
+
+    def rows(index: int = 0) -> slice:
+        return manager._slab_target(index, 0, True)[0]
+
+    assert rows() == slice(0, 80), "a case under the bounds is one slab, however many rows it has"
+    monkeypatch.setattr("konfai.data.patching.manager._SLAB_BYTES", 22 * 256)
+    assert rows() == slice(0, 20), "no row past the last patch the slab holds whole"
+    assert rows(18) == slice(72, 80)
+    monkeypatch.setattr("konfai.data.patching.manager.rank_budget_bytes", lambda: 13 * 1024 / 0.35 + 1)
+    assert rows() == slice(0, 12), "what a slab reads stays in the budget's share"
+    monkeypatch.setattr(manager, "shapes", manager.shapes * 2)
+    assert rows() == slice(0, 8), "the copies of a case share the bound"
+    monkeypatch.setattr("konfai.data.patching.manager.rank_budget_bytes", lambda: 1.0)
+    assert rows() == slice(0, 4), "never less than the patch"

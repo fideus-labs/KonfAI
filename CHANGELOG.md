@@ -758,6 +758,11 @@ was loaded, whatever the budget. On a scan of 512 × 512 × 799 pixels with a bu
 a pass of its own, then read again.
 - **data**: a compressed input is decompressed once, for the plan of its case and for its read, while the uncompressed
 copies fit the memory budget and the disk has room for as much again. The read of a CT of 512 × 512 × 325 pixels takes 0.1 s instead of 0.8 s after the plan.
+- **data**: a prediction reads a streamed case in slabs of whole patches, as many as 256 MiB hold, instead of 64 rows:
+the rows two patches share are read and resampled once. On an RTX 3080, DentalSegmentator on a CBCT of 400 × 512 × 512
+pixels takes 5.4 s instead of 6.0 s, and TotalSegmentator's `total-3mm` on a CT of 1,598 slices 10 s instead of 14 s,
+with the same pixels. What a slab reads stays within the memory budget: that CT peaks at 5.3 GB of host memory instead
+of 2.3 GB, at 4.5 GB with a budget of 8 GB, and still at 2.3 GB with one of 1.5 GB.
 - **data**: `Crop(handed: true)` finds the box above the 5th percentile region by region too, where the volume does not
 fit the memory budget. A stage of your own measures its input the same way with `Transform.measure_handed`.
 - **resample**: a B-spline transform (elastix's, FireANTs' B-spline) and a displacement field are read by torch's linear
