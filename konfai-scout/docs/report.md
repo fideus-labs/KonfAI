@@ -9,7 +9,8 @@ An inspection leaves one directory:
   case.json          the case as inspected (task, roles, labels, prior evaluation, notes)
   transcript.json    the conversation with the model, images replaced by their byte count
   evidence/vNNN.png  every view rendered, sent to the model or not
-  work/              what was derived (a registration's warped data) and every KonfAI Eval workspace (mNNN/)
+  work/              what was derived (a registration's warped data) and every KonfAI Eval workspace (mNNN/);
+                     the next inspection in this folder empties it
 ```
 
 ## report.json

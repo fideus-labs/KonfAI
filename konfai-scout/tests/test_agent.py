@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 from konfai_scout import InspectionCase, ScoutConfig, inspect
-from konfai_scout.agent import parse_second_reading
+from konfai_scout.agent import Inspector, parse_second_reading
+from konfai_scout.case import CaseError
 from konfai_scout.config import Budget
 from konfai_scout.planes import box_to_dict
 from konfai_scout.prompts import PROMPT_VERSION
@@ -190,10 +191,60 @@ def test_a_case_json_round_trip_and_a_registration_from_a_transform_file(fixture
     from konfai_scout.case import Volume
     from konfai_scout.planes import same_grid
 
-    # the sampled field is written as the image SimpleITK made, on the fixed grid, one copy in memory
+    # the transform sampled on the fixed grid
     field = Volume(Dataset(tmp_path / "affine" / "work" / "derived" / "Dataset", "mha"), "FIELD", "affine", "field")
     assert field.components == 3 and same_grid(field.grid, affine.grid)
     assert np.allclose(field.region((0, 0, 0), (2, 2, 2)).reshape(3, -1).T, [1.5, -2.0, 0.5], atol=1e-5)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_an_inspection_reads_nothing_an_earlier_one_left_in_its_folder(fixtures, tmp_path, linked):
+    import SimpleITK as sitk
+
+    out, inputs = tmp_path / "out", tmp_path / "inputs"
+    inputs.mkdir()
+    if linked:  # the work folder kept on another disk
+        (tmp_path / "scratch").mkdir()
+        out.mkdir()
+        (out / "work").symlink_to(tmp_path / "scratch", target_is_directory=True)
+    registration, segmentation = fixtures["registration_no_ref"][0].inputs, fixtures["segmentation"][0].inputs
+    for x in (1.0, 5.0):
+        sitk.WriteTransform(sitk.TranslationTransform(3, (x, 0.0, 0.0)), str(inputs / f"{x}.tfm"))
+    sitk.WriteImage(sitk.ReadImage(str(segmentation["prediction"])), str(inputs / "a.mha"))
+    sitk.WriteImage(sitk.ReadImage(str(segmentation["prediction"])) * 0 + 1, str(inputs / "b.nii.gz"))
+    sources = [*inputs.iterdir(), *registration.values(), *segmentation.values()]
+    before = [path.read_bytes() for path in sources]
+
+    def corner(task: str, role: str, **given: Path) -> float:
+        case = InspectionCase(task, "again", given)
+        volume = Inspector(case, ScoutConfig(), out).renderer.volume(role)
+        return float(volume.region((0, 0, 0), (1, 1, 1)).flat[0])
+
+    images = {"fixed": registration["fixed"], "moving": registration["moving"]}
+    fields = [corner("registration", "field", **images, transform=inputs / f"{x}.tfm") for x in (1.0, 5.0)]
+    images = {"image": segmentation["image"]}
+    labels = [corner("segmentation", "prediction", **images, prediction=inputs / n) for n in ("a.mha", "b.nii.gz")]
+    assert (fields, labels) == ([1.0, 5.0], [0.0, 1.0])
+    assert [path.read_bytes() for path in sources] == before  # the links went, not what they point at
+
+
+def test_an_input_kept_in_the_work_folder_is_refused_not_erased(fixtures, tmp_path):
+    images = fixtures["registration"][0].inputs
+    left = tmp_path / "work" / "derived" / "field.mha"
+    left.parent.mkdir(parents=True)
+    left.write_bytes(images["field"].read_bytes())
+    case = InspectionCase("registration", "again", {**images, "field": left})
+    with pytest.raises(CaseError, match="another output folder"):
+        Inspector(case, ScoutConfig(), tmp_path)
+    assert left.exists()
+
+
+def test_a_reader_made_from_the_config_passes_the_privacy_gate(fixtures, tmp_path):
+    case, _ = fixtures["segmentation"]
+    config = ScoutConfig(provider="anthropic")
+    with pytest.raises(ProviderError, match="allow_cloud_images"):
+        Inspector(case, config, tmp_path, provider=HeuristicProvider())
+    Inspector(case, config, tmp_path, provider=HeuristicProvider(), reader=HeuristicProvider)  # neither is made from it
 
 
 def test_relative_inputs_are_staged_from_where_they_are(fixtures, tmp_path, monkeypatch):

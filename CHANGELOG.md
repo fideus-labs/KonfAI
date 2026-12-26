@@ -808,6 +808,13 @@ slice scored with SSIM stopped on an `IndexError`; the error map of a 96 × 96 �
   a `Resample`'s `transforms`, ...), and reads its relative paths from the session.
 - **mcp**: `describe_extension_points` gives the signatures an augmentation has, and says that a class of another library
   is named directly.
+- **scout**: `side_by_side` keeps the synthetic image on the left when the grid is flipped, as that of a RAS NIfTI is: the
+two images were swapped under the same legend, and `px_to_mm` was off by the width of one of them
+- **scout**: an inspection run again in the same folder reads nothing of the one before: the field, its Jacobian and
+their measurements were those of the first transform file, and a result given under another extension was not read. An
+input that lies in the folder's `work/` is refused, not erased
+- **scout**: from Python, `inspect(provider=...)` asks for `allow_cloud_images` when the blind reader, made from the
+config, is a cloud model: it was sent views without it
 
 ### ⚡ Performance
 

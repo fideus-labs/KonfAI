@@ -10,7 +10,7 @@ from functools import cached_property
 from pathlib import Path
 
 import numpy as np
-from konfai.utils.dataset import Dataset, read_landmarks
+from konfai.utils.dataset import Dataset, is_displacement_entry, read_landmarks
 from konfai.utils.errors import KonfAIError
 
 from .case import CaseError, InspectionCase, Volume
@@ -57,7 +57,7 @@ class Derived:
         if self._ran:
             return
         from konfai import transform
-        from konfai.data.transform import Resample, TransformPoints, Write
+        from konfai.data.transform import Resample, TransformPoints, TransformToField, Write
 
         out = f"{self.root / 'Dataset'}:mha"
         onto_fixed = {"reference": "{case}", "reference_group": "FIXED"}
@@ -81,6 +81,14 @@ class Derived:
                     Write(dataset=out, group=MOVED_LANDMARKS),
                 ]
             }
+        if "field" not in self.case.inputs:
+            entry = self.case.dataset_of("transform").get_infos("TRANSFORM", self.case.slug)
+            on_fixed = (  # a transform file that holds a field holds it on a grid of its own
+                Resample(**onto_fixed)
+                if is_displacement_entry(*entry)
+                else TransformToField(group="TRANSFORM", reference_group="FIXED")
+            )
+            chains["TRANSFORM"] = {FIELD: [on_fixed, Write(dataset=out, group=FIELD)]}
         roots = self.case.dataset_roots()
         if "fixed_landmarks" in self.case.inputs:  # points are read by the SimpleITK backend from their own root
             roots.append(f"{self._points_root()}:mha")
@@ -132,29 +140,5 @@ class Derived:
         return np.asarray(read_landmarks(path)[0], dtype=np.float64).reshape(-1, 3)
 
     def field(self) -> Volume:
-        """The displacement field on the fixed grid: the given one, or the transform file sampled on it once."""
-        if "field" in self.case.inputs:
-            return self.case.volume("field")
-        if FIELD not in self._volumes:
-            if not self.dataset.is_dataset_exist(FIELD, self.case.slug):
-                self._sample_transform()
-            self._volumes[FIELD] = Volume(self.dataset, FIELD, self.case.slug, "field")
-        return self._volumes[FIELD]
-
-    def _sample_transform(self) -> None:
-        """A dense field of a transform file on the fixed grid, for the views that draw a field; the transform is
-        read by KonfAI's transform backend, sampled by SimpleITK (KonfAI resamples through a transform but writes
-        no field of it)."""
-        import SimpleITK as sitk
-
-        fixed = self.case.volume("fixed")
-        transform = self.case.dataset_of("transform").read_transform("TRANSFORM", self.case.slug)
-        grid = fixed.grid
-        reference = sitk.Image([int(n) for n in reversed(grid.size_zyx)], sitk.sitkUInt8)
-        reference.SetSpacing([float(s) for s in grid.spacing_xyz])
-        reference.SetOrigin([float(o) for o in grid.origin_xyz])
-        reference.SetDirection([float(v) for v in np.asarray(grid.direction_xyz).ravel()])
-        sampler = sitk.TransformToDisplacementFieldFilter()
-        sampler.SetReferenceImage(reference)
-        sampler.SetOutputPixelType(sitk.sitkVectorFloat32)
-        self.dataset.write(FIELD, self.case.slug, sampler.Execute(transform))  # the image carries its geometry
+        """The displacement field on the fixed grid: the given one, or the transform file sampled on it."""
+        return self.case.volume("field") if "field" in self.case.inputs else self._derived(FIELD)

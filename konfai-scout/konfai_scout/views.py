@@ -560,6 +560,8 @@ class Renderer:
                 extra["legend"] = "alternating tiles of the source and the synthetic image: an edge that breaks moved"
             elif mode == "side_by_side":
                 left, right = gray("synthetic", "target"), gray("target")
+                if frame.flip_cols:  # the display mirrors the pair as one image
+                    left, right = right, left
                 rgb = np.concatenate([left, np.ones((left.shape[0], 2, 3)), right], axis=1)
                 extra["legend"] = "synthetic on the left, real target on the right"
             else:
@@ -654,7 +656,8 @@ class Renderer:
         array = np.asarray(rgb, dtype=np.float32)
         rows0 = crop[0].start if crop is not None else 0
         cols0 = crop[1].start if crop is not None else 0
-        height0, width0 = array.shape[:2]
+        height0 = array.shape[0]
+        width0 = crop[1].stop - cols0 if crop is not None else self.grid.size_zyx[frame.cols_axis]
         u_step = axis_world_vector(self.grid, frame.cols_axis)
         v_step = axis_world_vector(self.grid, frame.rows_axis)
         first = np.zeros(3)

@@ -12,6 +12,7 @@ import json
 import platform
 import random
 import re
+import shutil
 import sys
 import time
 from collections.abc import Callable
@@ -21,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from .case import InspectionCase
+from .case import CaseError, InspectionCase
 from .config import ScoutConfig
 from .evaluation import RegionEvaluator, load_prior
 from .measure import label_stats
@@ -126,16 +127,22 @@ class Inspector:
         self.config = config
         self.out = Path(out)
         self.out.mkdir(parents=True, exist_ok=True)
-        if provider is None:
+        if provider is None or reader is None:  # either is made from the config, and is sent images
             check_privacy(config)
         self.provider = provider or make_provider(config)
         #: A fresh session per blind second reading: the same model by default, never the inspecting session.
         self.reader = reader or (lambda: make_provider(config))
         self.second_reading: dict[str, Any] | None = None
         self.lead_views: dict[str, list[str]] = {}
-        case.stage(
-            self.out / "work" / "stage"
-        )  # the case as KonfAI reads it: every read, warp and measure goes through it
+        # what an earlier inspection made in this folder would be read again as this one's
+        made = [self.out / "work" / name for name in ("stage", "derived", "konfai")]
+        for path in case.inputs.values():
+            if any(path.is_relative_to(folder.resolve()) for folder in made):
+                raise CaseError(f"{path} lies in the work folder this inspection empties: give another output folder")
+        for folder in made:
+            if folder.exists():
+                shutil.rmtree(folder)
+        case.stage(made[0])  # the case as KonfAI reads it: every read, warp and measure goes through it
         self.renderer = Renderer(case, self.out / "work", config, self.out / "evidence")
         self.evaluator = RegionEvaluator(case, config, self.out / "work", self.renderer.derived)
         self.toolbox = Toolbox(case, config, self.renderer, self.evaluator)
