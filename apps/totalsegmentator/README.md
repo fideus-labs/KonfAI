@@ -36,28 +36,14 @@ It provides **fast and efficient inference** for segmentation tasks, including o
 
 ### 🔬 Performance comparison
 
-Same input, same weights (Datasets 291–295, 1.5 mm, 5-model `total`), same PyTorch build
-(2.12.1, cu13.0), single **NVIDIA RTX PRO 5000 (24 GB)**, TotalSegmentator 2.18.0. Peak RAM =
-process-tree resident set; peak VRAM = over baseline. Measured with
-KonfAI's `benchmarks/perf/bench_apps.py` (2026-09-09).
+One CT of 512 × 512 × 325 pixels, `total` with its five models and one file of labels on both sides, the average of two runs, the time from the command to the written file. NVIDIA RTX PRO 5000 (24 GB), PyTorch 2.12.1, KonfAI 1.9.2, TotalSegmentator 2.18.0, measured on 2026-12-26. Peak RAM is that of all the processes, peak VRAM what the run adds on the card.
 
-| Case (voxels) | Tool | Time | Peak RAM | Peak VRAM |
-|---|---|---|---|---|
-| **S** (240 × 220 × 200) | **KonfAI** | **7.6 s** | **5.0 GB** | 12.3 GB |
-| | Original | 29.9 s | 22.6 GB | 3.3 GB |
-| **M** (249 × 246 × 246) | **KonfAI** | **17.7 s** | **5.2 GB** | 15.4 GB |
-| | Original | 58.3 s | 25.2 GB | 7.1 GB |
-| **L** (512 × 512 × 531) | **KonfAI** | **212 s** | **17.6 GB** | **10.6 GB** |
-| | Original | 377 s | 47.9 GB | 23.1 GB |
+| Tool | Time | Peak RAM | Peak VRAM |
+|---|---|---|---|
+| KonfAI | 28 s | 2.6 GiB | 9.4 GiB |
+| Original | 121 s | 32.0 GiB | 11.7 GiB |
 
-### 📈 Key observations
-
-- **1.8–3.9× faster** whole-body inference across sizes, **2.7–4.8× less host RAM**.
-- KonfAI trades **more VRAM on small/medium cases** (larger patches, GPU accumulation)
-  for the speed-up, while it stays inside a 24 GB card.
-- On **large** cases the streaming reassembly **bounds VRAM** (10.6 GB) where the
-  original nears the card limit (23.1 GB / 24 GB), so KonfAI is then lighter on **both**
-  RAM and VRAM.
+**4.4 times faster on this CT.** The batch size follows the free memory of the card. Override with `--patch-size` / `--batch-size`.
 
 ---
 
@@ -142,20 +128,6 @@ If you use **TotalSegmentator-KonfAI** in your work, please cite the original To
 - Boussot, V., & Dillenseger, J.-L. (2025).  
   **KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging**.  
   arXiv preprint [arXiv:2508.09823](https://arxiv.org/abs/2508.09823)
-
----
-
-## ⚡ Performance & VRAM
-
-Benchmarked on a single **NVIDIA RTX PRO 5000 (24 GB)** with a real whole-body CT (295 × 259 × 219, 2 mm), patch `[96, 128, 160]`, 5-model ensemble (`total`), half precision (autocast). The app **measures its batch size on your GPU** (a forward of one patch, then of two, then the largest power of two that fits half of the free VRAM); override it in SlicerKonfAI (⚙ **Advanced**) or on the CLI with `--patch-size` / `--batch-size`.
-
-| Free VRAM | Batch (auto) | Peak VRAM | Time / case |
-|:--|:--|:--|:--|
-| 8 GB  | 2 | n/a | n/a |
-| 16 GB | 4 | n/a | n/a |
-| 24 GB | 4 | ~20 GB | **~42 s** |
-
-The 5-model `total` head (117 classes) needs **~20 GB** for its forward, so the ensemble targets a **24 GB card**; on smaller cards use **`total-3mm`** (1 model, 3 mm). Its whole-volume accumulator is too large for the GPU, so reassembly runs on the host (~19 GB RAM). A larger batch saturates the card and *slows* inference. Inference scales with the case size.
 
 ---
 

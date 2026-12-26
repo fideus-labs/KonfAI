@@ -105,7 +105,7 @@ takes the same commands (`infer`, `eval`,
 
 | App | What it does |
 | --- | --- |
-| [**TotalSegmentator-KonfAI**](https://huggingface.co/VBoussot/TotalSegmentator-KonfAI) | The TotalSegmentator models: 117 structures on CT, 50 on MRI. Up to 3.9× faster than the original, with up to 4.8× less memory |
+| [**TotalSegmentator-KonfAI**](https://huggingface.co/VBoussot/TotalSegmentator-KonfAI) | The TotalSegmentator models: 117 structures on CT, 50 on MRI. 4.4× faster than the original on a standard CT, with 12× less memory |
 | [**MRSegmentator-KonfAI**](https://huggingface.co/VBoussot/MRSegmentator-KonfAI) | 40 structures on an MR or a CT, a five-fold ensemble |
 | [**DentalSegmentator-KonfAI**](https://huggingface.co/VBoussot/DentalSegmentator-KonfAI) | Jaws, teeth and mandibular canal of a CT or a CBCT |
 | [**IMPACT-Seg**](https://huggingface.co/HCedric/IMPACTSeg) | 126 structures on CT, CBCT and MRI, with one network |
@@ -282,8 +282,8 @@ metrics do not.
       <sub><a href="https://github.com/vboussot/Synthrad2025_Task_1">SynthRAD2025 Task 1</a> · <a href="https://github.com/vboussot/Synthrad2025_Task_2">Task 2</a> · <a href="https://github.com/vboussot/CurvasPDACVI">CURVAS PDACVI</a> · <a href="https://github.com/vboussot/TrackRAD2025">TrackRAD2025</a> · <a href="https://github.com/vboussot/Panther">PANTHER</a> · <a href="https://github.com/vboussot/CURVAS">CURVAS</a></sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <h2>3.9×</h2>
-      faster than the original TotalSegmentator, with up to 4.8× less host memory<br>
+      <h2>4.4×</h2>
+      faster than the original TotalSegmentator on a standard CT, with 12× less host memory<br>
       <sub><a href="https://github.com/fideus-labs/KonfAI/tree/main/apps/totalsegmentator">the measurements</a></sub>
     </td>
     <td width="33%" align="center" valign="top">
