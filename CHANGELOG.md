@@ -701,6 +701,8 @@ checkpoint of a training that holds no optimizer state, it says that a new optim
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's
 predictions, or an app that writes two groups a case, was refused on a count of volumes
+- **apps**: `inspect` leaves the files of yours in `<output>/<case>/work`: it emptied that folder once Scout had read
+the case
 - **apps**: `pipeline` refuses two inference stacks of one case: the stack an earlier run left was measured as a second
 case
 - **apps**: an ensemble member whose case folder holds two outputs and one stack is refused, and the message says to
@@ -893,7 +895,7 @@ instead of hashing them: 0.5 s less on SAM2's 898 MB.
 over 118 classes.
 - **metric**: the metrics of a displacement field's Jacobian share one pass over it: three of them on a field of
 300 × 512 × 512 pixels take 13 s instead of 102 s, and the statistics of `PointDistance` 9 s instead of 16 s
-- **metric**: `LNCC` sums its windows by differences of running sums, a slab at a time: 0.65 s instead of 1.7 s on
+- **metric**: `LNCC` sums its windows one axis after the other, a slab at a time: 0.65 s instead of 1.7 s on
 300 × 512 × 512 pixels on an RTX 3080, in 1.8 GiB instead of 5.9, and 3.2 s instead of 33 s on 64 × 512 × 512 pixels on
 8 cores
 - **metric**: a loss or a metric on the 3-D features of a pretrained network checks the network on 128 pixels a side

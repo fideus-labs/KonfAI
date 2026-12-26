@@ -65,11 +65,14 @@ def test_a_result_is_inspected_as_the_app_declares_it(tmp_path: Path) -> None:
     assert report["conclusion"]["verdict"] == "defective"  # the case's planted defects, measured on its reference
     assert (out / "P000" / "report.md").is_file() and not (out / "P000" / "work").exists()
 
-    # a viewer's own numbering of the labels names them instead
+    # a viewer's own numbering of the labels names them instead; a file of the user's in Scout's folder stays
+    (out / "P000" / "work").mkdir()
+    (out / "P000" / "work" / "notes.txt").touch()
     _app(tmp_path / "Named", "segmentation").inspect(
         [[files["image"]], [files["prediction"]]], None, out, provider="mock", labels="1=sphere,2=cube"
     )
     assert json.loads((out / "P000" / "report.json").read_text())["case"]["labels"] == {"1": "sphere", "2": "cube"}
+    assert [file.name for file in (out / "P000" / "work").iterdir()] == ["notes.txt"]
 
 
 def test_the_devices_of_the_process_are_its_own_again_after_an_inspection(

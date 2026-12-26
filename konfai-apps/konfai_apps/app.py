@@ -1962,8 +1962,12 @@ class KonfAIApp(AbstractKonfAIApp):
                     report = konfai_scout.inspect(
                         konfai_scout.InspectionCase(task, name, roles, names), config, output / name
                     )
-                    # Scout's links to the images, which are not the output's to keep
-                    shutil.rmtree(output / name / "work", ignore_errors=True)
+                    # Scout's links to the images, which are not the output's to keep; any other file there is the user's
+                    work = output / name / "work"
+                    for made in ("stage", "derived", "konfai"):
+                        shutil.rmtree(work / made, ignore_errors=True)
+                    with suppress(OSError):
+                        work.rmdir()
                     if report.conclusion is None:
                         raise AppRepositoryError(f"The inspection of {name} did not conclude: {report.error}")
                     errors = sum(observation.kind != "measured_property" for observation in report.observations)
