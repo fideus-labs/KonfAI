@@ -58,6 +58,7 @@ from konfai.models.python.segmentation._nnunet_common import (
     as_kernel_list,
     as_stage_list,
     build_unet_decoder,
+    conv_block_config,
     validate_topology,
 )
 from konfai.network import blocks, network
@@ -117,13 +118,12 @@ class ResidualEncoderUNet(network.Network):
         # The stem is one non-strided conv block (nnU-Net's ResidualEncoder stem never downsamples)
         # and produces ``features_per_stage[0]`` channels feeding stage 0. Its output lives on branch
         # ``stem`` and is consumed by stage 0 only (it is NOT a decoder skip).
-        activation = f"LeakyReLU;{negative_slope}"
         self.add_module(
             "Stem",
             blocks.ConvBlock(
                 in_channels=in_channels,
                 out_channels=features_per_stage[0],
-                block_configs=[blocks.conv_block_config(1, kernel_list[0], conv_bias, activation, norm_mode)],
+                block_configs=[conv_block_config(1, kernel_list[0], conv_bias, negative_slope, norm_mode)],
                 dim=dim,
             ),
             in_branch=[0],
@@ -173,8 +173,6 @@ class ResidualEncoderUNet(network.Network):
             num_classes=num_classes,
             dim=dim,
             conv_bias=conv_bias,
-            block_config=lambda stride, kernel: blocks.conv_block_config(
-                stride, kernel, conv_bias, activation, norm_mode
-            ),
+            block_config=lambda stride, kernel: conv_block_config(stride, kernel, conv_bias, negative_slope, norm_mode),
             build_head=lambda j: deep_supervision or j == n_stages - 2,
         )
