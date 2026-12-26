@@ -39,8 +39,8 @@ from konfai.utils.dataset.staging import _retire_dead_debris
 from konfai.utils.errors import DatasetManagerError
 
 if TYPE_CHECKING:
+    from konfai.utils.dataset.abstract import AbstractFile
     from konfai.utils.dataset.attribute import Attribute
-    from konfai.utils.dataset.backend import File
 
 
 class DataStream(ABC):
@@ -74,7 +74,7 @@ class DataStream(ABC):
         stem, _, extension = filename.partition(".")
         return os.path.join(directory, f".{stem}.{DataStream.temporary_suffix()}.{extension}")
 
-    _file: File | None = None
+    _file: AbstractFile | None = None
     #: Called once the stream is closed or aborted: the dataset that opened it drops its memoized paths.
     _on_finish: Callable[[], None] | None = None
     #: Called before a closed stream publishes its entry: a refusal raised here removes the partial entry.

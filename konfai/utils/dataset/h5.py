@@ -301,7 +301,7 @@ class H5File(AbstractFile):
             self._lock.release()
             self._lock = None
             raise
-        return self.h5
+        return self
 
     def _create_empty_store(self) -> None:
         """Put an empty, closed store under the final name. HDF5 writes a new file's root group out

@@ -24,9 +24,10 @@ and a :class:`RevisedStore` one whose entries change by revisions (a prediction 
 It is the process's own: a spawned rank or loader worker sees none of it, so a workflow on it runs in one process.
 
 The store owns what it holds: :func:`put` copies what it is handed (a read-only array is shared as it is), a write
-keeps its array (a view is copied), and a read hands a copy, since a stage may write into the tensor it is handed and the entry is read again by the next
-prediction. A store is named as a ``Dataset`` root spells it: ``x/`` and ``./x`` are ``x``. A point set is an entry like any other: its ``[N, 3]`` physical points, in LPS as a fiducial file reads
-them, and their kinds as the ``Labels`` attribute (JSON), the form :class:`~konfai.utils.dataset.SitkFile` gives a
+keeps its array (a view is copied), and a read hands a copy, since a stage may write into the tensor it is handed and
+the entry is read again by the next prediction. A store is named as a ``Dataset`` root spells it: ``x/`` and ``./x`` are
+``x``. A point set is an entry like any other: its ``[N, 3]`` physical points, in LPS as a fiducial file reads them, and
+their kinds as the ``Labels`` attribute (JSON), the form :class:`~konfai.utils.dataset.sitk_file.SitkFile` gives a
 ``.fcsv``.
 """
 

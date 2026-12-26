@@ -564,33 +564,14 @@ def masked_statistics(blocks: Iterable[Sequence[np.ndarray]]) -> dict[str, Any]:
     return _finalize_running_statistics(state)
 
 
-def _walk_slabs(entries: Sequence[tuple[Any, str]], name: str, shape: list[int]) -> Iterator[list[np.ndarray]]:
-    """The entries (``(dataset, group)``, duck typed) read at the same steps along the first spatial axis,
-    one slab of each per step, the step sized and refused as ``Dataset.iter_data_blocks`` sizes and
-    refuses its block, with the entries held together. A store that cannot serve bounded region reads
-    is read whole ONCE and sliced in memory, as ``Dataset.iter_data_blocks`` serves such stores."""
+def _walk_slabs(entries: Sequence[tuple[Any, str]], name: str, shape: list[int]) -> Iterator[tuple[np.ndarray, ...]]:
+    """The entries (``(dataset, group)``, duck typed) read side by side, block by block, the block sized and refused
+    with the entries held together."""
     by_region = [
         (dataset, group) for dataset, group in entries if len(shape) >= 2 and dataset.bounded_region_reads(group, name)
     ]
-
-    def slab_reader(dataset: Any, group: str) -> Callable[[tuple[slice, ...]], np.ndarray]:
-        if (dataset, group) in by_region:
-            return lambda slices: dataset.read_data_slice(group, name, slices)[0]
-        resident = dataset.read_data(group, name)[0]
-        return lambda slices: resident[slices]
-
-    readers = [slab_reader(dataset, group) for dataset, group in entries]
     rows = _block_rows(by_region, name, shape)
-    extent = int(shape[1]) if len(shape) >= 2 else 1
-    for start in range(0, extent, rows):
-        slices: tuple[slice, ...] = (
-            slice(None),
-            slice(start, min(extent, start + rows)),
-            *(slice(None) for _ in shape[2:]),
-        )
-        if len(shape) < 2:
-            slices = (slice(None),)
-        yield [read(slices) for read in readers]
+    yield from zip(*(dataset.iter_data_blocks(group, name, rows=rows)() for dataset, group in entries), strict=True)
 
 
 def _finalize_running_statistics(state: dict[str, Any] | None) -> dict[str, Any]:

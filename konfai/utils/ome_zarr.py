@@ -268,7 +268,7 @@ def store_identity(store_path: str | Path) -> str:
     """The string a store is keyed by, wherever it is named.
 
     A reader keys its decoded chunks by the forward-slashed path
-    :meth:`~konfai.utils.dataset.OmeZarrFile._path` builds; a writer names the same store with a
+    :meth:`~konfai.utils.dataset.ome_zarr_file.OmeZarrFile._path` builds; a writer names the same store with a
     ``Path``, backslashed on Windows. One spelling, taken here.
     """
     return str(store_path).replace("\\", "/")

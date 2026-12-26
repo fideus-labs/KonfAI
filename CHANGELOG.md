@@ -220,6 +220,13 @@ and `Standardize` were the only stages of KonfAI that set it.
 `Subset.__call__` takes `names` and no longer `infos`, each case's shape and header, which no `subset` of a config read:
 an override drops the argument.
 
+#### The storage backends are named on `Dataset`
+
+`konfai.utils.dataset` no longer exports `SitkFile`, `H5File`, `OmeZarrFile`, `DicomFile` and `ItkTransformFile`: write
+`Dataset.SitkFile`, as the backends were already addressed. `File` and `backend_for` are in
+`konfai.utils.dataset.backend`, `region_geometry` and `displacement_field_to_data` in `konfai.utils.dataset.attribute`,
+and `entry_links` in `konfai.utils.dataset.staging`.
+
 ### 🔀 Behavior changes
 
 - a position or a slice of `subset` counts on the cases every group holds, as one of `validation` does. It counted on

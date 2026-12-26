@@ -245,7 +245,7 @@ class Dataset:
     OmeZarrFile = OmeZarrFile
     DicomFile = DicomFile
     ItkTransformFile = ItkTransformFile
-    File = _File
+    File = staticmethod(_File)
 
     #: The cases a manifest root names (``None`` for a directory root): their entries are known up front, so
     #: nothing walks or probes a path for them. A class default: a test builds a dataset without ``__init__``.
@@ -324,7 +324,7 @@ class Dataset:
                 "Point the Write (or the output dataset) at a directory root.",
             )
 
-    def _file(self, filename: str, read: bool) -> _File:
+    def _file(self, filename: str, read: bool) -> _AbstractFile:
         """One entry's backing file, opened as this dataset's root is."""
         return self.File(filename, read, self.file_format, self.level)
 
@@ -397,7 +397,7 @@ class Dataset:
         self._entry_paths.clear()
         self.case_facts.clear()
 
-    def _write_target(self, group: str, name: str) -> tuple[_File, str]:
+    def _write_target(self, group: str, name: str) -> tuple[_AbstractFile, str]:
         """The file a ``(group, name)`` write lands in and the entry name inside it, caches dropped.
 
         A directory dataset routes any sub-directory prefix of ``group`` into the file path (one file
@@ -423,7 +423,7 @@ class Dataset:
         attributes: Attribute | None = None,
     ) -> None:
         attributes = attributes if attributes is not None else Attribute()
-        if TRANSFORM_FILE_ATTRIBUTE in attributes and self.file_format.split("@")[0] != "itktransform":
+        if TRANSFORM_FILE_ATTRIBUTE in attributes and self.file_format != "itktransform":
             # Only a transform file holds it: another format takes the field it was sampled as.
             attributes = Attribute(attributes)
             drop_native_form(attributes)
@@ -622,7 +622,7 @@ class Dataset:
             self._resolve_entry(groups, name, lambda file, _group, entry: file.plan_region_reads(entry, windows))
 
     def iter_data_blocks(
-        self, groups: str, name: str, halo: int = 0, fold_bytes: int = 0
+        self, groups: str, name: str, halo: int = 0, fold_bytes: int = 0, rows: int | None = None
     ) -> Callable[[], Iterator[np.ndarray]]:
         """A factory of passes over one entry, block by block along the first spatial axis, each
         block about ``_STATISTICS_CHUNK_ELEMENTS`` elements: what the statistics fold and the
@@ -631,7 +631,8 @@ class Dataset:
         the same blocks: a fold holds the volume as stored and one block of its own. With ``halo``,
         each block carries ``halo`` pixels more on both sides of every spatial axis: its neighbors
         where the volume has them, its edge replicated past the volume's border. A caller holding ``fold_bytes`` an
-        element of the block it takes gets blocks that fit the budget with it."""
+        element of the block it takes gets blocks that fit the budget with it. Entries read side by side are handed the
+        ``rows`` of a block."""
         shape, _ = self.get_infos(groups, name)
         bounded = len(shape) >= 2 and self.bounded_region_reads(groups, name)
         resident: list[np.ndarray] = []
@@ -651,11 +652,13 @@ class Dataset:
         if fold_bytes and not bounded:
             _block_rows([], name, shape, halo, fold_bytes, 1)
         stored = read((slice(None),) * len(shape)).dtype.itemsize if fold_bytes and not bounded else None
-        rows = _block_rows([(self, groups)] if bounded else [], name, shape, halo, fold_bytes, *filter(None, [stored]))
+        step = rows or _block_rows(
+            [(self, groups)] if bounded else [], name, shape, halo, fold_bytes, *filter(None, [stored])
+        )
 
         def slabs() -> Iterator[np.ndarray]:
-            for start in range(0, int(shape[1]), rows):
-                stop = min(int(shape[1]), start + rows)
+            for start in range(0, int(shape[1]), step):
+                stop = min(int(shape[1]), start + step)
                 low, high = max(0, start - halo), min(int(shape[1]), stop + halo)
                 slices = (slice(None), slice(low, high), *(slice(None) for _ in shape[2:]))
                 block = read(slices)
