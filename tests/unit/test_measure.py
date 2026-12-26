@@ -517,6 +517,10 @@ class TestSaveMaps:
         assert map_.dtype == torch.uint8
         assert map_.tolist() == [[[[3, 3, 0]]]]
 
+        # Labels 2 and 1026 are 1024 apart: 255, not the 0 of a match that a wrap wrote.
+        far = DiceSaveMap().partial_map(torch.tensor([[[[2, 1]]]]), torch.tensor([[[[1026, 256]]]]))
+        assert far.tolist() == [[[[255, 255]]]]
+
     @pytest.mark.parametrize("dtype", [torch.uint8, torch.float32])
     def test_dice_masked_map_is_bit_identical_to_the_promoted_spelling(self, dtype):
         from konfai.metric.measure import DiceSaveMap

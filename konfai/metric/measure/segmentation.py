@@ -385,9 +385,9 @@ class DiceSaveMap(Dice):
 
     @staticmethod
     def _map(output: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """Per-pixel label disagreement ``|output - target|`` as uint8, from ``max - min``: it needs
+        """Per-pixel label disagreement ``|output - target|`` as uint8, 255 at most, from ``max - min``: it needs
         no signed intermediate, where a uint8 ``output - target`` wraps (|0 - 3| came out 253)."""
-        return (torch.maximum(output, target) - torch.minimum(output, target)).to(torch.uint8).cpu()
+        return (torch.maximum(output, target) - torch.minimum(output, target)).clamp(max=255).to(torch.uint8).cpu()
 
     def partial_map(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
         """Per-pixel label disagreement (masked where a mask is given). VOXEL-LOCAL by construction:

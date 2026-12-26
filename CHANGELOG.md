@@ -686,6 +686,8 @@ and the volume was written whole
 value it holds (`-1024` on `uint16` clips at 0): both stopped on a torch error. The volume keeps its type
 - **data**: when a `Save` sweep fails, the whole case is loaded in its place only within the memory budget, as TRANSFORM
 does
+- **metric**: the map `DiceSaveMap` writes holds 255 where two labels are further apart: the difference wrapped, and labels
+2 and 1026 showed no error
 - **impact**: the LNCC distance is bounded at 1, as the `LNCC` criterion is: on maps far from 0, a map compared with
 itself scored -39062504. `IMPACTReg(distance="LNCC")` and the FireANTs engine of impact-reg read it
 - **predictor**: in `mode: resample`, a card too small for a network that brings every image to one size ends the run on
