@@ -115,6 +115,13 @@ torch.save(checkpoint, "checkpoint.pt")
 `konfai RESUME --model checkpoint.pt` then continues from its weights and its epoch, with new optimizers at the
 config's learning rate (`--lr` gives another).
 
+#### A training of `ResNet` with basic blocks resumes without its optimizer's state
+
+`ResNet` and `ResNet.yml` run the shortcut of a basic block (ResNet-18 and 34) where torchvision does. The weights of an
+earlier checkpoint load as before, for a prediction as for a training. The state of its optimizer follows the order of
+the layers, which changed, so `konfai RESUME` stops at the first step: remove that state from the file, as the last loop
+of the script above does, and the training continues with a new optimizer.
+
 #### A command-line option is written with dashes
 
 `konfai`, `konfai-cluster`, `konfai-apps` and `impact-reg-konfai` took some of their options with underscores as well
@@ -388,8 +395,10 @@ Edge refuses a run that changes one, where it answered with the exported one wit
 graph, `model_<n>.onnx`, one per shape
 - **export**: `manifest.json` states what a run pads an image read whole to (`forward.multiples`) for a model naming its
 sub-networks (`Model.graphs`): KonfAI Edge ran the forward on the image as it came
-- **export**: declare the config's classes in the prediction manifest
-- **export**: export an app Fold's enter as a graph the manifest names
+- **export**: `manifest.json` states the parameters of the config's own classes, with their types, defaults and
+descriptions: KonfAI Edge, which imports no Python class, reads them there
+- **export**: an app whose `patch_combine` is a class of its own has its `enter` exported as a graph that `manifest.json`
+names
 - **apps**: `check_extension` refuses a bundle whose extension states of a class that it reads otherwise around
 the pixel (the pixel alone, a halo or the whole volume), other groups read beside the volume or another dtype written
 than the Python class has, and names the class
@@ -457,11 +466,9 @@ stored under another format than the one declared
 - **apps**: an app's configs are read from its complete listing, not from what the cache holds (#405)
 - **apps**: `--max-voxels` or `--patch-size` on an app whose `Patch` is not a mapping (`Patch: None`) is refused with what
 to write, where it ended on Python's `'str' object does not support item assignment`
-- **reduction**: vote on wide unsigned labels under torch 2.12
-- **reduction**: keep the vote within the planes it declares
-- **schema**: resolve default markers in declared_defaults
-- **export**: end the graph on the outputs the config writes
-- **export**: check the patch size the override leaves
+- **reduction**: `Vote` takes label maps in uint16, uint32 and uint64 with torch 2.12, which orders none of them, and
+holds the memory it declares: five planes instead of eight on three maps in uint8
+- **apps**: a parameter whose default is written `default|X` is listed with the value a run takes, `X`
 - **export**: a graph takes every checkpoint of the app: a bias of zeros, or two equal weights, were dropped from it, and
 KonfAI Edge then refused the checkpoint that holds them. A buffer no checkpoint holds (`persistent=False`) is a constant
 of the graph, no longer a weight the checkpoint misses
@@ -612,10 +619,7 @@ loss was looked for under a name no config gives it, so the augmentation only gr
 validations included.
 - **models**: `LinearVAE` keeps the channel axis, `[B, 1, N]`. It gave `[B, N]`, which a loss compared with the targets of
 every case of the batch.
-- **models**: `ResNet` and `ResNet.yml` run the shortcut of a basic block where torchvision does, so `pretrained_from`
-takes torchvision's ResNet-18 and 34, which it refused. The weights of an earlier checkpoint load as before. The state of
-its optimizer follows the order of the layers, so its `RESUME` stops at the first step: remove that state from the file,
-with the script given for `features.mind.MIND` above, and the training goes on with a new optimizer.
+- **models**: `ResNet` and `ResNet.yml` take torchvision's ResNet-18 and 34 with `pretrained_from`, which refused them
 - **models**: `NestedUNet` refuses an `activation` it does not have; it gave raw values without a word.
 - **network**: a model made of networks alone, a GAN, reloads from a `.safetensors` file; it was refused for the weights
 the model itself does not have
@@ -911,8 +915,7 @@ over 118 classes.
 300 × 512 × 512 pixels on an RTX 3080, in 1.8 GiB instead of 5.9, and 3.2 s instead of 33 s on 64 × 512 × 512 pixels on
 8 cores
 - **metric**: a loss or a metric on the 3-D features of a pretrained network checks the network on 128 pixels a side
-instead of 224: 3.5 s instead of 18 s on a busy computer. `Anatomix/AnatomixDevViT.pt`, which takes 128, is no longer
-refused
+instead of 224: 3.5 s instead of 18 s on a busy computer
 - **apps**: an app without requirements starts 0.15 s sooner: the installed packages are no longer listed at each step
 - **apps**: opening an interactive session on a server starts one process there instead of two (1.1 s less on a small
 app), and a session started again keeps it
@@ -940,9 +943,9 @@ and the index stays int32, the integer WebGPU has. A model no longer has to move
 ANTs_Denoise more than half of its time on the CPU.
 - **data**: a result that fits the memory budget whole is priced once before it is written in regions. On a chest pair of
 223 × 151 × 210 pixels, the B-spline of an elastix preset spent 34 s of 73 s pricing smaller regions first.
-- **data**: the percentiles of a stored volume are found by counting its values 16 bits at a time, all in the same
-passes. On one thread, 52 million pixels take 0.15 s instead of 1.2 s in int16 and 0.55 s instead of 3.4 s in float32,
-with the same answers.
+- **data**: the percentiles of a stored volume are found by counting its values 16 bits at a time, in the same passes
+for all those a stage asks for. On one thread, 52 million pixels take 0.15 s instead of 1.2 s in int16 and 0.55 s instead
+of 3.4 s in float32, with the same answers. konfai-mcp and konfai-scout read theirs so too.
 - **data**: a percentile, a mean, a deviation or a `Standardize(nonzero=True)` that follows a stage changing the values
 is measured region by region where the case does not fit the memory budget, and the case then streams. The whole volume
 was loaded, whatever the budget. On a scan of 512 × 512 × 799 pixels with a budget of 2 GB, a CBCT to CT synthesis holds
@@ -975,9 +978,6 @@ each patch: 500 cases of 3 groups and 100 slices, cut into slices, are prepared 
 - **evaluator**: an evaluation without a patch size reads the headers of the cases it evaluates alone: 20 instead of
 1,010 for 10 predictions beside a folder of 1,000 references. `mode: resample` does the same with the stores of an
 OME-Zarr folder: one case among 1,000 is planned in 0.7 s instead of 3.8 s.
-- **data**: the percentiles a stage asks for are found in the same passes: two of 512 × 512 × 300 pixels take 0.16 s
-instead of 0.34 s in int16 and 0.40 s instead of 0.77 s in float32, with the same answers. konfai-mcp and konfai-scout
-read theirs so too.
 - **omezarr**: a displacement field in millimeters is written as it is held, with no copy in float64: 512 × 512 × 300
 pixels take 0.9 s instead of 1.4 s, and 1.5 GiB less.
 
