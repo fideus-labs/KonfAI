@@ -105,6 +105,7 @@ test("FidLab and Scout open on a page of their own, and Studio links to them", a
   await expect(page.getByRole("link", { name: "FidLab" })).toHaveAttribute("href", "?app=fidlab");
 
   // Same tab, and Studio stays alive behind: what was typed is still there on the way back, by the link or by Back.
+  await expect(page.getByRole("button", { name: "Lung study" })).toBeVisible(); // its composer replaces the one before the list
   const draft = page.locator("textarea").first();
   await draft.fill("half a question");
   await page.getByRole("link", { name: "FidLab" }).click();
