@@ -1538,6 +1538,8 @@ def test_default_selection_scores_what_the_losses_minimized(tmp_path: Path, monk
     assert reported == {"CE": 0.2, "Dice": 0.9, "MAE": 5.0}  # what the boards and the description show
     assert trainer._loss_score == {"CE": 0.2, "Dice": pytest.approx(0.1)}  # what selects the checkpoint
     assert trainer._score(reported) == pytest.approx(0.3)
+    trainer._loss_score["Dice"] = float("nan")  # as over windows of background alone: later scores have to beat it
+    assert trainer._score(reported) is None
 
 
 def test_the_data_log_draws_the_groups_once_and_the_layers_of_every_model(tmp_path: Path, monkeypatch) -> None:

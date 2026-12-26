@@ -484,9 +484,9 @@ class _Trainer:
 
     def _score(self, values: dict[str, float]) -> float | None:
         """The score of the window logged last, which logged ``values``: the sum of the losses, or of what early
-        stopping monitors, in the direction of its mode. ``None`` before the first of them starts, and while one
-        fills its first window. Once it sums other criteria, early stopping starts over and the best is looked for
-        again."""
+        stopping monitors, in the direction of its mode. ``None`` before the first of them starts, while one
+        fills its first window, and where it is not finite. Once it sums other criteria, early stopping starts
+        over and the best is looked for again."""
         scored = self._scored()
         window = self.it_validation if self.dataloader_validation is None else len(self.dataloader_validation)
         filling = any(
@@ -501,7 +501,8 @@ class _Trainer:
             self.early_stopping.restart(scored)
             self._best_checkpoint_path = self._best_checkpoint_loss = None
         logged = values if self._monitored() else self._loss_score
-        return sum(logged[name] for name in scored)
+        score = sum(logged[name] for name in scored)
+        return score if math.isfinite(score) else None  # a Dice of windows without its labels is NaN: no score beats it
 
     def _declare_measure_window(self) -> None:
         """The widest window the logs read from a criterion's history: the training window or the

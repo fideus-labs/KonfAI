@@ -388,6 +388,8 @@ a TotalSegmentator app's labels was a pixel off the authors' tool
 axis alone
 - **resample**: a result brought back from `shape`, `scale` or `grid: zoom` is right for a case whose header lacks a
 spacing, an origin or a direction: most of it came back as zeros
+- **train**: a score that is NaN, as a Dice over background alone, is no score: as the first one, it stayed the best, so
+`save_checkpoint_mode: BEST` deleted every later checkpoint and early stopping ended the run
 - **predictor**: a prediction keeps the weights it began with. Run with `resume_latest.pt` beside its training, it read
 each new epoch's weights between two patches, and it stopped on a checkpoint the training had deleted. An ensemble that has
 to read a member again stops if its file changed
