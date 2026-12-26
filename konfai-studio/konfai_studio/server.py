@@ -1027,9 +1027,12 @@ async def app_picture(ref: str = Query(...), name: str = Query("preview")) -> Fi
             get_app_repository_info,
             get_downloaded_apps_on_hf_repo,
         )
+        from konfai_apps.presets import split_preset
     except ImportError as exc:  # pragma: no cover - konfai-apps not installed
         raise HTTPException(503, "konfai-apps is not installed") from exc
     try:
+        # Without its preset, which would import the app's model code to check it: every preset has the app's pictures.
+        ref = split_preset(ref)[0]
         resolved: str | None = ref
         repo, _, app_name = ref.partition(":")
         if ref.count(":") == 1 and "/" in repo and not Path(ref).expanduser().exists():

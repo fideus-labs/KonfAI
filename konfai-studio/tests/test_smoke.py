@@ -183,3 +183,23 @@ def test_an_hf_app_picture_comes_from_what_the_catalogue_downloaded(
     assert (response.status_code, response.content) == (200, b"webp")
     assert outside.status_code == 404  # the pictures of the contract, not the files of the app
     assert "hf_hub_download" not in calls and "snapshot_download" not in calls
+
+
+def test_an_app_picture_imports_no_code_of_the_app(tmp_path: Path) -> None:
+    """The route answers a GET any page can make: a preset in the reference does not run the app's ``model.py``."""
+    import json
+
+    bundle = tmp_path / "seg"
+    bundle.mkdir()
+    manifest = {"display_name": "CT", "description": "CT", "short_description": "CT", "tta": 0, "mc_dropout": 0}
+    manifest["presets"] = {"fast": {"description": "fast", "set": ["width=2"]}}
+    (bundle / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (bundle / "preview.webp").write_text("webp", encoding="utf-8")
+    config = "Predictor:\n  Model:\n    classpath: model:Net\n    Net:\n      width: 1\n"
+    (bundle / "Prediction.yml").write_text(config, encoding="utf-8")
+    code = f"open({str(tmp_path / 'ran')!r}, 'w').close()\n\nclass Net:\n    def __init__(self, width: int = 1): ...\n"
+    (bundle / "model.py").write_text(code, encoding="utf-8")
+    with TestClient(app) as client:
+        response = client.get("/api/apps/picture", params={"ref": f"{bundle}#fast"})
+    assert (response.status_code, response.content) == (200, b"webp")
+    assert not (tmp_path / "ran").exists()
