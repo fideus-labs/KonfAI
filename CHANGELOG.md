@@ -601,6 +601,9 @@ backward through the reassembled output; torch refused the blend, which wrote ea
 its loss went backward, so no step moved them: a GAN trained with 1.5.5 to 1.9.1, that of `examples/Synthesis` included,
 kept the discriminator it started with. Train it again. One read patch by patch, under a `ModelPatch` of its own with
 `;accu;` criteria, trains too
+- **models**: the adaptive augmentation of `DiffusionGan`'s discriminator follows its `PatchGanLoss` on the real images. The
+loss was looked for under a name no config gives it, so the augmentation only grew, to its maximum in 1,333 iterations,
+validations included.
 - **network**: a model made of networks alone, a GAN, reloads from a `.safetensors` file; it was refused for the weights
 the model itself does not have
 - **network**: the networks of a model step after the last backward: a generator declared after its

@@ -318,6 +318,40 @@ def test_a_gan_step_moves_both_networks_from_the_weights_of_its_forward(
     assert not any(torch.equal(held[name], moved[name]) for name in held if name.startswith("Discriminator_B"))
 
 
+def test_the_adaptive_augmentation_follows_the_loss_on_the_real_images(write_config, monkeypatch) -> None:
+    """Under the target of 0.25 the discriminator is winning, and the augmentation grows; above it, it lowers."""
+    monkeypatch.setenv("KONFAI_ROOT", "Trainer")
+    loss = "{targets_criterions: {B: {criterions_loader: {PatchGanLoss: {is_loss: true, target: 1}}}}}"
+    write_config(
+        f"""
+Trainer:
+  Model:
+    DiffusionGan:
+      GeneratorV1: {{dim: 2, outputs_criterions: None}}
+      DiscriminatorADA:
+        dim: 2
+        outputs_criterions: {{"Discriminator_B:DiscriminatorModel:Head:Conv": {loss}}}
+"""
+    )
+    model = ModelLoader("generation.diffusionGan.DiffusionGan").get_model(train=True)
+    model.bind(False, State.TRAIN, ["A", "B"])
+    model.load({}, init=True)
+    discriminator = model["Discriminator_B"]
+    controller = discriminator.get_submodule("DiscriminatorModel.Prob")
+    ((name, _),) = discriminator.measure._records()
+
+    def moved(value: float) -> float:
+        controller.p, controller._it = 0.5, 0
+        for _ in range(controller.n):
+            discriminator.measure._loss[0][name].add(1.0, torch.tensor(value))
+        return controller(torch.zeros(1)).item() - 0.5
+
+    assert controller(torch.zeros(1)).item() == 0  # nothing measured yet
+    assert moved(0.1) > 0 > moved(0.9)
+    controller.eval()
+    assert moved(0.1) == 0
+
+
 def test_the_time_table_of_a_diffusion_discriminator_stays_fixed() -> None:
     """A GAN sets every flag of its discriminator: the table takes no gradient whatever its own says."""
     table = diffusionGan.DiscriminatorADA.TimeEmbedding().requires_grad_(True)

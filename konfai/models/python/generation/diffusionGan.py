@@ -18,7 +18,6 @@
 from functools import partial
 from typing import Any, Literal, cast
 
-import numpy as np
 import torch
 from konfai.data import augmentation
 from konfai.data.patching import ModelPatch
@@ -156,9 +155,10 @@ class DiscriminatorADA(network.Network):
     class UpdateP(torch.nn.Module):
         """Adaptive-augmentation (ADA) probability controller.
 
-        `p` and `_it` are intentional running training state: every `n` calls the
-        augmentation probability `p` is nudged toward `ada_target` based on the
-        discriminator measure. They are deliberately kept as plain Python scalars
+        `p` and `_it` are intentional running training state: every `n` training calls the
+        augmentation probability `p` rises where the discriminator's `PatchGanLoss` on the real
+        images falls under `ada_target`, and lowers above it, whatever group the config names as
+        that loss's target. They are deliberately kept as plain Python scalars
         (not registered buffers) so the checkpoint format stays compatible with
         existing pretrained weights. `_it` only matters modulo `n`, so it is never
         reset; `p` accumulates by design.
@@ -171,21 +171,21 @@ class DiscriminatorADA(network.Network):
             self.ada_target = 0.25
             self.ada_interval = 0.001
 
-            self.measure = None
-            self.names = []
-            self.p = 0
-
-        def set_measure(self, measure: network.Measure | None, names: list[str]):
-            self.measure = measure
-            self.names = names
+            self.measure: network.Measure | None = None
+            self.p = 0.0
 
         def forward(self, tensor: torch.Tensor) -> torch.Tensor:
-            if self.measure is not None and self._it % self.n == 0:
-                value = sum([v for k, v in self.measure.get_last_values(self.n).items() if k in self.names])
-                adjust = np.sign(self.ada_target - value) * (self.ada_interval)
-                self.p += adjust
-                self.p = np.clip(self.p, 0, 1)
-            self._it += 1
+            if self.training and self.measure is not None:
+                if self._it % self.n == 0:
+                    values = [
+                        value
+                        for name, value in self.measure.get_last_values(self.n).items()
+                        if name.startswith("Discriminator_B.") and ":PatchGanLoss" in name
+                    ]
+                    if values:
+                        step = self.ada_interval if sum(values) < self.ada_target else -self.ada_interval
+                        self.p = min(max(self.p + step, 0.0), 1.0)
+                self._it += 1
             return torch.tensor(self.p).to(tensor.device)
 
     class DiscriminatorAugmentation(torch.nn.Module):
@@ -285,10 +285,7 @@ class DiscriminatorADA(network.Network):
         )
 
     def initialized(self):
-        cast(DiscriminatorADA.UpdateP, self.get_submodule("DiscriminatorModel.Prob")).set_measure(
-            self.measure,
-            ["Discriminator_B.DiscriminatorModel.Head.Conv:None:PatchGanLoss"],
-        )
+        cast(DiscriminatorADA.UpdateP, self.get_submodule("DiscriminatorModel.Prob")).measure = self.measure
 
 
 @config()
