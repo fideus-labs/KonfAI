@@ -690,14 +690,14 @@ def download_app_repository_configs(app_id: str, background_tasks: BackgroundTas
     _require_configured_app(app_id)
     try:
         app = get_app_repository_info(app_id, False)
-    except AppRepositoryError as exc:
+    except (AppRepositoryError, AppMetadataError) as exc:
         raise HTTPException(404, f"Unknown app '{app_id}'") from exc
 
     files = app.download_config_file()
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="konfai_app_"))
-    zip_root = tmp_dir / f"{app_id}_configs"
-    zip_root.mkdir(parents=True, exist_ok=True)
+    zip_root = tmp_dir / "configs"  # never after the app: an absolute path would leave tmp_dir
+    zip_root.mkdir()
 
     root = os.path.commonpath([path.parent for path in files])  # the app's folder: its app.json is one of them
     for path in files:
@@ -705,13 +705,12 @@ def download_app_repository_configs(app_id: str, background_tasks: BackgroundTas
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target)
 
-    zip_path = tmp_dir / f"{app_id}_configs.zip"
-    shutil.make_archive(str(zip_path.with_suffix("")), "zip", zip_root)
+    zip_path = shutil.make_archive(str(zip_root), "zip", zip_root)
 
     background_tasks.add_task(shutil.rmtree, tmp_dir, ignore_errors=True)
 
     return FileResponse(
-        str(zip_path),
+        zip_path,
         media_type="application/zip",
         filename=f"{app_id}_configs.zip",
     )

@@ -1019,7 +1019,10 @@ def test_an_app_s_configs_reach_a_client_with_the_folders_they_include_from(
     served = SimpleNamespace(download_config_file=lambda: [path for path in app.rglob("*") if path.is_file()])
     monkeypatch.setattr(app_server, "_require_configured_app", lambda app_id: None)
     monkeypatch.setattr(app_server, "get_app_repository_info", lambda app_id, force_update: served)
-    payload = Path(app_server.download_app_repository_configs("demo", BackgroundTasks()).path).read_bytes()
+    archive = Path(app_server.download_app_repository_configs(str(app), BackgroundTasks()).path)
+    assert not archive.is_relative_to(tmp_path)  # an app served by its absolute path: nothing written beside it
+    assert [path.name for path in tmp_path.iterdir()] == ["app"]
+    payload = archive.read_bytes()
     monkeypatch.setattr(
         app_repository.requests,
         "get",
