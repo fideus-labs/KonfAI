@@ -97,5 +97,6 @@ impact-reg-konfai apply --transform Output/P000/Transform.h5 -f fixed.nii.gz \
     -i moving_organs.nii.gz --labels -o Output/P000
 ```
 
-Each image is written as `<output>/<its name>`, in its own format. The transform goes from the fixed side to the
+Each image is written as `<output>/<its name>`, in its own format. Where the transform leaves the image, it holds
+`--fill` (0 when unset, `-1000` for air in a CT), and a label map holds 0. The transform goes from the fixed side to the
 moving side, so it only brings moving-side data onto the fixed grid.

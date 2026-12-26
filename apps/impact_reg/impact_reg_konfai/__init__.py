@@ -19,9 +19,9 @@
 import os
 
 #: How a case registers (``--out-of-core``): auto, whole where it fits the device and sampled where it does not (a
-#: preset of another engine than elastix, ConvexAdam and FireANTs: tiled where it declares a tile pass, else whole on
-#: a resampled pair); whole, in one piece on its native grid; tiled, a global pass on the pair resampled to fit, then
-#: the deformable stage on native tiles; sampled, at native resolution, by boxes.
+#: preset of another engine than elastix, ConvexAdam and FireANTs: whole on a resampled pair); whole, in one piece on
+#: its native grid; tiled, a global pass on the pair resampled to fit, then the deformable stage on native tiles;
+#: sampled, at native resolution, by boxes.
 ROUTES = ("auto", "whole", "tiled", "sampled")
 
 #: Where the presets are resolved from: ``KONFAI_IMPACTREG_REPO`` when set (a local directory of preset folders,

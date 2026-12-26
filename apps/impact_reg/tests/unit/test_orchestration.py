@@ -31,6 +31,7 @@ import numpy as np
 import pytest
 import SimpleITK as sitk
 from impact_reg_konfai import impact_reg as reg
+from konfai import RemoteServer
 from konfai.utils.errors import KonfAIError
 from konfai.utils.ITK import field_reach, read_displacement_field
 from konfai_apps.ensemble import combine
@@ -175,7 +176,7 @@ def _stub_infer(app: reg.ImpactRegKonfAIApp, moving_image: Path, dvf_by_preset: 
     app._infer_preset = fake  # type: ignore[method-assign]
 
 
-def test_a_tta_run_hands_its_copies_to_the_stack(tmp_path: Path) -> None:
+def test_a_tta_run_hands_its_copies_to_the_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Under --uncertainty a preset run with TTA is asked for its copies' stack (-uncertainty), and every copy is a
     member: one preset's stack holds its two copies, an ensemble's its copies and the other preset's field."""
     moving = tmp_path / "moving.mha"
@@ -183,6 +184,8 @@ def test_a_tta_run_hands_its_copies_to_the_stack(tmp_path: Path) -> None:
     fixed = tmp_path / "fixed.mha"
     sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32)), str(fixed))
     reference = sitk.ReadImage(str(moving))
+    manifest = reg._manifest
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {**manifest(preset), "tta": 1})
     asked = {}
 
     def fake(preset, fixed, moving, fixed_masks, moving_masks, work, *args, **kwargs):
@@ -1266,6 +1269,12 @@ def test_every_preset_is_sized_from_both_costs_it_declares(monkeypatch: pytest.M
     assert reg._plan(manifest, [2], None) == (10**6, 10**6) and asked[-1] == (100.0, 40.0, 2)
 
 
+def test_a_run_on_several_cards_is_sized_from_the_smallest(monkeypatch: pytest.MonkeyPatch) -> None:
+    free = {0: 900, 1: 300}
+    monkeypatch.setattr("konfai.utils.vram.max_voxels", lambda vram, ram, gpu, remote_server=None: free[gpu])
+    assert reg._plan({"vram_bytes_per_voxel": 100}, [0, 1], None) == (300, 300)
+
+
 def test_a_pair_too_large_runs_its_global_stages_resampled_then_native_tiles_and_composes_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1309,6 +1318,37 @@ def test_a_pair_too_large_runs_its_global_stages_resampled_then_native_tiles_and
     np.testing.assert_allclose(field[5, 6, 7], (3.0, 0.0, 0.0), atol=1e-4)  # the two composed
     moved = sitk.GetArrayFromImage(sitk.ReadImage(str(tmp_path / "Output" / "P000" / "Moved.mha")))
     np.testing.assert_allclose(moved[5, 6, 7], 256 * 5 + 16 * 6 + 7 + 3, atol=1e-3)
+
+
+@pytest.mark.parametrize("cards", [0, 1])
+def test_what_is_resampled_beside_a_server_takes_the_cards_of_this_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int
+) -> None:
+    # --gpu names the server's card: the grids and the moved image, made here, asked a machine without one for it once
+    # the server had registered.
+    given, run = {}, reg._run_transform
+
+    def transform(name, datasets, chains, work, gpu, cpu, quiet) -> None:
+        given[name] = gpu
+        run(name, datasets, chains, work, [], cpu, quiet)
+
+    def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, gpu, *args, **kwargs):
+        assert gpu == [0]  # the server's
+        out = Path(work) / kwargs["label"] / "P000"
+        out.mkdir(parents=True, exist_ok=True)
+        return "DVF", {"P000": _write_dvf(out / "DVF.mha", (1.0, 0.0, 0.0), sitk.ReadImage(str(fixed_images[0])))}
+
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150})
+    monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: [*share, "Predictor.Dataset.Patch.mode=tile"])
+    monkeypatch.setattr(reg, "_run_transform", transform)
+    monkeypatch.setattr("torch.cuda.device_count", lambda: cards)
+    fixed, moving = _ramp(tmp_path / "fixed.mha", 16), _ramp(tmp_path / "moving.mha", 16)
+    app = reg.ImpactRegKonfAIApp(remote_server=RemoteServer("gpu-box", 8000, None))
+    app._infer_preset = preset  # type: ignore[method-assign]
+    app.register(
+        ["P"], [fixed], [moving], output=tmp_path / "Output", gpu=[0], max_voxels=1000, out_of_core="tiled", quiet=True
+    )
+    assert len(given) == 4 and all(gpu == [0][:cards] for gpu in given.values()), given
 
 
 def test_the_tiles_get_a_fixed_mask_on_the_fixed_grid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1371,16 +1411,17 @@ def test_the_tiled_route_refuses_a_preset_with_no_cost_to_size_its_tiles_by(
 
 
 @pytest.mark.parametrize(
-    ("flags", "onto_fixed"),
+    ("flags", "allowed", "onto_fixed"),
     [
-        ({}, False),  # registered whole: the moving as it came, its field of view and resolution kept
-        ({"tta": 2}, True),  # test-time flips
+        ({}, 0, False),  # registered whole: the moving as it came, its field of view and resolution kept
+        ({"tta": 2}, 2, True),  # test-time flips
+        ({"tta": 2}, 0, False),  # asked, and the app allows none: registered as without --tta
         # the global pass on the pair as it came, coarse; its tiles on the moving it pre-warped onto the fixed grid
-        ({"max_voxels": 500, "out_of_core": "tiled"}, False),
+        ({"max_voxels": 500, "out_of_core": "tiled"}, 0, False),
     ],
 )
 def test_a_pair_on_two_grids_is_patched_or_flipped_only_on_the_fixed_grid(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags, onto_fixed
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags, allowed, onto_fixed
 ) -> None:
     """KonfAI cuts each image into patches by voxel index and hands every patch the case's geometry: a moving on
     another grid had each patch registered against another region of the fixed. It now goes onto the fixed grid
@@ -1392,12 +1433,13 @@ def test_a_pair_on_two_grids_is_patched_or_flipped_only_on_the_fixed_grid(
     image.SetSpacing((1.25, 1.25, 1.25))
     image.SetOrigin((-2.0, 1.0, 0.0))
     sitk.WriteImage(image, str(moving))
-    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150})
+    monkeypatch.setattr(reg, "_manifest", lambda preset: {"ram_bytes_per_voxel": 1150, "tta": allowed})
     monkeypatch.setattr(reg, "_tile_pass", lambda preset, share: [*share, "Predictor.Dataset.Patch.mode=tile"])
     seen: list = []
 
     def preset(name, fixed_images, moving_images, fixed_masks, moving_masks, work, *args, **kwargs):
         seen.append(sitk.ReadImage(str(moving_images[0])))
+        assert args[3] == min(flags.get("tta", 0), allowed)
         grid = sitk.ReadImage(str(fixed_images[0]))
         out = Path(work) / (kwargs.get("label") or name) / "P000"
         out.mkdir(parents=True, exist_ok=True)
@@ -1554,7 +1596,7 @@ def test_a_pass_out_of_gpu_memory_ends_the_run_and_the_global_pass_runs_once(
     ("choice", "engine", "sampled", "tiled"),
     [
         ("auto", "fireants", [1], False),  # the case over the budget sampled, the other whole
-        ("auto", None, [], True),  # an engine the sampled route does not drive: two passes
+        ("auto", None, [], False),  # an engine the sampled route does not drive: whole, on a pair resampled to fit
         ("whole", "fireants", [], False),
         ("tiled", "fireants", [], True),
         ("sampled", "fireants", [0, 1], False),  # the case that fits too
@@ -1675,6 +1717,32 @@ def test_register_derives_the_moved_image_through_an_affine(tmp_path: Path, name
     np.testing.assert_allclose(moved[1, 1, 0], 74.0, atol=1e-6)
     record = json.loads((out / "register.json").read_text(encoding="utf-8"))
     assert record["cases"]["P000"]["transform"].replace("\\", "/") == f"P000/{name}"  # Windows writes backslashes
+
+
+@pytest.mark.parametrize("name", ["DVF.mha", "Transform.h5"])
+def test_the_fill_is_the_value_of_a_warped_image_outside_the_moving_one(tmp_path: Path, name: str) -> None:
+    """``fill`` reaches the moved image, through a field and through an affine, and what apply warps; a label map holds
+    0 there all the same."""
+    ones = sitk.GetImageFromArray(np.ones((8, 8, 8), dtype=np.int16))
+    fixed, moving, out = tmp_path / "fixed.mha", tmp_path / "moving.mha", tmp_path / "Output"
+    for path in (fixed, moving):
+        sitk.WriteImage(ones, str(path))
+
+    def preset(preset, fixed, moving, fixed_masks, moving_masks, work, *args, **kwargs):
+        path = Path(work) / preset / "P000" / name
+        path.parent.mkdir(parents=True)
+        shift = (6.0, 0.0, 0.0)
+        return path.stem, {
+            "P000": _write_dvf(path, shift, ones) if path.suffix == ".mha" else _write_affine(path, shift)
+        }
+
+    app = reg.ImpactRegKonfAIApp()
+    app._infer_preset = preset  # type: ignore[method-assign]
+    app.register(["A"], [fixed], [moving], output=out, quiet=True, fill=-1000)
+    (image,) = app.apply(out / "P000" / name, fixed, [moving], tmp_path / "Image", quiet=True, fill=-1000)
+    (labels,) = app.apply(out / "P000" / name, fixed, [moving], tmp_path / "Labels", True, quiet=True, fill=-1000)
+    for path, outside in ((out / "P000" / "Moved.mha", -1000), (image, -1000), (labels, 0)):
+        np.testing.assert_array_equal(sitk.GetArrayFromImage(sitk.ReadImage(str(path)))[0, 0], [1, 1] + [outside] * 6)
 
 
 def test_an_averaged_affine_preset_writes_its_field(tmp_path: Path) -> None:

@@ -100,7 +100,7 @@ from konfai_apps.options import installed_version
 from konfai_apps.presets import merge_presets, read_presets, split_preset, user_presets_file
 
 from impact_reg_konfai import PRESETS_REPO, ROUTES
-from impact_reg_konfai.plane import is_flat, lift_field, lift_plane, project_field, project_image
+from impact_reg_konfai.plane import is_flat, lift_plane, project_field, project_image
 
 IMPACT_REG_KONFAI_REPO = PRESETS_REPO
 
@@ -162,22 +162,6 @@ def _write_moved(root: Path, backend: str) -> "Write":
     return Write(dataset=f"{root}:{backend}", scale_factors="auto" if backend == "omezarr" else None)
 
 
-def _is_flat_field(path: Path) -> bool:
-    """Whether a stored registration, a transform file, an OME-Zarr store or a field stored as an image, is 2-D, read
-    off its header alone."""
-    if token_of(path) == "omezarr":
-        from konfai.utils.ome_zarr import get_ome_zarr_info, is_affine_store, read_ome_zarr_affine
-
-        if is_affine_store(path):
-            return read_ome_zarr_affine(path).GetDimension() == 2
-        return "z" not in get_ome_zarr_info(path)["axes"]
-    if _is_transform_file(path):
-        return _transform_kinds(path)[0].endswith("_2_2")
-    from .native import read_information
-
-    return read_information(path).GetDimension() == 2
-
-
 def _is_field(path: Path) -> bool:
     """Whether a stored registration is a displacement field: an image, a field store or a field transform file. A
     linear transform file, an RFC-5 affine store or a B-spline (a preset's native form) is not one."""
@@ -195,8 +179,6 @@ def _is_bspline(path: Path) -> bool:
 
 def _field(path: Path, work: Path) -> tuple[Dataset, str, str]:
     """A stored displacement field staged as a dataset entry, for KonfAI's field readers."""
-    if _is_flat_field(path):  # See plane.py.
-        path = lift_field(path, work / "plane_field")
     root, _, backend = _stage_group(work / "field", "Reg", {"P000": path}).rpartition(":")
     return Dataset(root, backend), "Reg", "P000"
 
@@ -412,10 +394,13 @@ def _plan(
         device = "vram" if gpu else "ram"
         ratio = whole.get(device, 0) / tile[device] if tile.get(device) else 0
         return max_voxels, int(max_voxels * ratio) if ratio else max_voxels
-    at = gpu[0] if gpu else None
-    return voxels_on(whole.get("vram"), whole.get("ram"), at, remote_server), voxels_on(
-        tile.get("vram"), tile.get("ram"), at, remote_server
-    )
+
+    def held(cost: dict[str, float]) -> int | None:
+        """What the smallest device holds: the cases are spread over them all."""
+        budgets = [voxels_on(cost.get("vram"), cost.get("ram"), at, remote_server) for at in gpu or [None]]
+        return min(budgets, key=lambda voxels: voxels or 0)
+
+    return held(whole), held(tile)
 
 
 @dataclass(frozen=True)
@@ -435,8 +420,8 @@ def _route(
 ) -> _Route:
     """Each case's route under ``choice`` (``ROUTES``), from ``voxels``, the largest image of each case, the
     preset's ``plan`` and its ``--set`` ``share``. Under auto, a case over the budget goes where the preset can take
-    it: sampled for an engine the sampled route drives, else in two passes where the preset has a tile pass, else
-    whole on a grid KonfAI resamples to fit. tiled refuses a preset with no tile pass or no cost to size one by."""
+    it: sampled for an engine the sampled route drives, else whole on a grid KonfAI resamples to fit. tiled refuses a
+    preset with no tile pass or no cost to size one by."""
     budget, tile_budget = plan
     over = [index for index, size in enumerate(voxels) if budget and size > budget]
     if choice == "sampled":
@@ -444,7 +429,7 @@ def _route(
     if choice == "auto" and over and _sampled_engine(preset, share):
         return _Route(budget, tile_budget, over)
     tile = None
-    if budget and tile_budget and (choice == "tiled" or (choice == "auto" and over)):
+    if budget and tile_budget and choice == "tiled":
         tile = _tile_pass(preset, list(share))
     if choice == "tiled" and tile is None:
         raise KonfAIError(
@@ -993,15 +978,18 @@ def _run_transform(
         transforms_dir=work / "Workspaces",
     )
     if gpu:
-        import gc
+        _release_card()
 
-        import torch
 
-        if torch.cuda.is_initialized():
-            # A preset runs next in a child process and sizes its tiles from the whole card: what this
-            # process's transform leaves in torch's cache would be missing from it.
-            gc.collect()
-            torch.cuda.empty_cache()
+def _release_card() -> None:
+    """Give back what this process keeps of the card in torch's cache: the next preset runs in a child process, which
+    sizes its pass from what is free."""
+    import gc
+
+    import torch
+
+    gc.collect()
+    torch.cuda.empty_cache()
 
 
 #: The engines whose presets run by the sampled strategy, as the module of ``impact_reg_konfai.models`` a preset's
@@ -1355,6 +1343,15 @@ class ImpactRegKonfAIApp:
         group = _find_output_group(out / "predictions")
         return group, _find_outputs(out / "predictions", group)
 
+    def _here(self, gpu: list[int]) -> list[int]:
+        """The cards for what is resampled on this machine: under ``--host``, ``gpu`` names the server's, and this
+        machine may have none of them."""
+        if self._remote is None:
+            return gpu
+        import torch
+
+        return [card for card in gpu if card < torch.cuda.device_count()]
+
     def register(
         self,
         presets: list[str],
@@ -1377,6 +1374,7 @@ class ImpactRegKonfAIApp:
         out_of_core: str = "auto",
         region_size: int = 64,
         samples: int | None = None,
+        fill: float = 0.0,
     ) -> None:
         """Register every case with the selected presets and ensemble their DVFs.
 
@@ -1410,6 +1408,8 @@ class ImpactRegKonfAIApp:
         caller that wants a registration to look at, waste for one that composes the field with
         another and derives its own. A caller that reads only the fields should be able to say so
         rather than pay for an output it deletes.
+
+        ``fill`` is what the moved image holds where the transform leaves the moving image.
         """
         # The cases are konfai-apps' to define, not ours to count. It expands each input GROUP into
         # units: a file, a store, a DICOM series, or every volume inside a plain directory, and pairs
@@ -1442,6 +1442,16 @@ class ImpactRegKonfAIApp:
         if samples is not None and samples < 1:  # the CLI's bound, for the Python API and the remote runner too
             raise KonfAIError("ImpactReg", f"--samples {samples} draws no point.", "Give 1 or more, or leave it out.")
         overrides = _preset_overrides(presets, config_overrides, seed)
+        copies: dict[str, int] = {}  # each preset's test-time copies: --tta, up to those its app allows
+        for preset in presets:
+            allowed = int(_manifest(preset).get("tta") or 0)
+            if tta > allowed:
+                print(
+                    f"[ImpactReg] {preset}: {tta} test-time augmentation(s) asked, but it allows {allowed}"
+                    f" (app.json 'tta'): running {allowed}.",
+                    flush=True,
+                )
+            copies[preset] = min(tta, allowed)
         self._run_args = ["--seed", str(seed)] if seed is not None else []
         self._seed = seed  # the sampled route runs here: its engine takes it from its share
         self._moved_format = None
@@ -1458,7 +1468,7 @@ class ImpactRegKonfAIApp:
                 self._run_args += ["--output-format", spec]
         # A transform keeps its native form (an affine, elastix's rigid then B-spline) where it is the result: one
         # preset, no TTA, registered whole. An ensemble averages fields, and so does a TTA; a tiled run composes them.
-        self._dense = len(presets) > 1 or bool(tta)
+        self._dense = len(presets) > 1 or any(copies.values())
         self._applied, self._plans, self._ran, self._compact = {}, {}, {}, {}
 
         work = _work_dir(tmp_dir, output, "impact_reg_")
@@ -1508,17 +1518,6 @@ class ImpactRegKonfAIApp:
                     for group, units in inputs.items()
                 }
                 headers = self._headers(lifted, work / "planes")
-            copies: dict[str, int] = {}  # each sampled preset's test-time copies
-            for preset in sampled_presets if tta else []:
-                # --tta as konfai-apps takes it on the other routes: up to the copies the app allows (app.json 'tta').
-                allowed = int(_manifest(preset).get("tta") or 0)
-                if tta > allowed:
-                    print(
-                        f"[ImpactReg] {preset}: {tta} test-time augmentation(s) asked, but it allows {allowed}"
-                        f" (app.json 'tta'): running {allowed}.",
-                        flush=True,
-                    )
-                copies[preset] = min(tta, allowed)
             # The twins of a sampled run are written where it runs: on the server, with --host.
             _check_space(work, headers, presets, bool(sampled_presets) and self._remote is None)
             on_grid: dict[tuple[int, ...], tuple] = {}  # the cases registered whole, onto their fixed grids, by cases
@@ -1547,7 +1546,7 @@ class ImpactRegKonfAIApp:
                             overrides[preset],
                             region_size,
                             samples,
-                            copies.get(preset, 0),
+                            copies[preset],
                         )
                     if not rest:
                         continue
@@ -1559,7 +1558,7 @@ class ImpactRegKonfAIApp:
                     )
                 # KonfAI patches each image on its own grid, and a test-time flip turns each about its own center:
                 # the pair goes onto the fixed grid wherever it is flipped.
-                onto_fixed = bool(tta)
+                onto_fixed = copies[preset] > 0
                 # The cases that fit, as a cohort of their own when others went sampled; onto the fixed grid alone.
                 pair = (_some_cases(lifted, rest), [headers[index] for index in rest]) if over else (lifted, headers)
                 if onto_fixed:
@@ -1578,7 +1577,7 @@ class ImpactRegKonfAIApp:
                         gpu,
                         cpu,
                         quiet,
-                        tta,
+                        copies[preset],
                         overrides[preset],
                     )
                     continue
@@ -1593,10 +1592,10 @@ class ImpactRegKonfAIApp:
                     gpu,
                     cpu,
                     quiet,
-                    tta,
+                    copies[preset],
                     overrides[preset],
                     max_voxels=max(voxels[index] for index in rest) if native else route.budget,
-                    uncertainty=uncertainty and bool(tta) and not flat,
+                    uncertainty=uncertainty and copies[preset] > 0 and not flat,
                 )
                 resampled = [
                     plan["resample_voxels"] for plan in self._ran.get(preset, []) if plan.get("resample_voxels")
@@ -1711,6 +1710,7 @@ class ImpactRegKonfAIApp:
                     gpu,
                     cpu,
                     quiet,
+                    fill,
                 )
             if flat:
                 for case, moving in zip(cases, moving_units, strict=True):
@@ -1761,6 +1761,7 @@ class ImpactRegKonfAIApp:
             "ran": self._ran,
             "compacts": compacts,
             "tta": tta,
+            "fill": fill,
             "out_of_core": out_of_core,
             "device": f"cuda:{','.join(map(str, gpu))}" if gpu else f"cpu ({cpu or 1} worker(s))",
             "versions": {
@@ -1849,7 +1850,7 @@ class ImpactRegKonfAIApp:
             roots,
             {group: {group: [resample, Write(dataset=f"{out}:{backend}")]}},
             work,
-            gpu,
+            self._here(gpu),
             cpu,
             quiet,
         )
@@ -1888,6 +1889,7 @@ class ImpactRegKonfAIApp:
             TensorCast(dtype="float32"),
             Write(dataset=f"{read}:omezarr"),
         ]
+        gpu = self._here(gpu)
         _run_transform("impact_reg_compose_global", roots, {"Global": {"Global": chain}}, work, gpu, cpu, quiet)
         global_on_native = {case: read / case / "Global.ome.zarr" for case in global_fields}
         out, composed = work / "composed", {}
@@ -2031,6 +2033,8 @@ class ImpactRegKonfAIApp:
                     sitk.WriteTransform(world_transform(sitk.ReadTransform(str(compact)), voxel), str(compact))
                 else:
                     to_millimetres(compact, voxel)
+        if gpu:
+            _release_card()
         return run.output_group, fields
 
     def _register_sampled_remote(
@@ -2566,14 +2570,15 @@ class ImpactRegKonfAIApp:
             max_voxels=tile_budget,
         )
         # Volume-sized intermediates go as soon as nothing reads them: the pre-warped images before the composition,
-        # the tiles' field after it.
+        # both passes' fields after it.
         shutil.rmtree(work / _workspace(f"{preset}_prewarp"), ignore_errors=True)
         reach = max(field_reach(*_field(field, work / _workspace(f"{preset}_reach"))) for field in tile_fields.values())
         padding = _compose_padding(headers, budget, reach)
         composed = self._compose(
             tile_fields, global_fields, fixed, group, padding, work / _workspace(f"{preset}_compose"), gpu, cpu, quiet
         )
-        shutil.rmtree(work / _workspace(f"{preset}_tiles"), ignore_errors=True)
+        for passed in ("global", "tiles"):
+            shutil.rmtree(work / _workspace(f"{preset}_{passed}"), ignore_errors=True)
         return group, composed
 
     def _derive_moved(
@@ -2587,6 +2592,7 @@ class ImpactRegKonfAIApp:
         gpu: list[int],
         cpu: int | None,
         quiet: bool,
+        fill: float,
     ) -> None:
         """The moved images, derived from the transforms, one streamed run over the cohort for each form its
         transforms and moving images take: a cohort routed case by case holds the dense field of a case registered
@@ -2619,12 +2625,16 @@ class ImpactRegKonfAIApp:
             roots = [_stage_group(stage, "Moving", moving), _stage_group(stage, "DVF", members)]
             if dense:
                 resample = Resample(
-                    reference="{case}", reference_group="DVF", field_group="DVF", interpolation="linear"
+                    reference="{case}", reference_group="DVF", field_group="DVF", interpolation="linear", fill=fill
                 )
             else:
                 roots.append(_stage_group(stage, "Fixed", {case: fixed[case] for case in members}))
                 resample = Resample(
-                    reference="{case}", reference_group="Fixed", transforms={"DVF": False}, interpolation="linear"
+                    reference="{case}",
+                    reference_group="Fixed",
+                    transforms={"DVF": False},
+                    interpolation="linear",
+                    fill=fill,
                 )
             # Written apart, then published: a root has one backend, read off what it holds (_stage_group), so beside
             # a store, here or left by an earlier run, a moved file would come out as a store.
@@ -2633,7 +2643,7 @@ class ImpactRegKonfAIApp:
                 roots,
                 {"Moving": {"Moved": [resample, _write_moved(root, backend)]}},
                 work,
-                gpu,
+                self._here(gpu),
                 cpu,
                 quiet,
             )
@@ -2806,6 +2816,7 @@ class ImpactRegKonfAIApp:
         gpu: list[int],
         cpu: int | None,
         quiet: bool,
+        fill: float,
     ) -> Path:
         """The moving warped onto the fixed grid, one streamed Resample; nearest for a ``seg``.
 
@@ -2814,38 +2825,6 @@ class ImpactRegKonfAIApp:
         exact affine box or its coefficient-derived bound sizing what each slab reads.
         Written in the moving's own form (file, OME-Zarr store, DICOM series).
         """
-        shape, attributes = _read_header(work / f"plane_{kind}", "Fixed", fixed)
-        if not is_flat(shape):
-            return self._warp_volume(work, kind, fixed, moving, transform_path, gpu, cpu, quiet)
-        # Through the 3-D stream one plane thick, as register runs a 2-D pair: see plane.py.
-        planes = work / f"planes_{kind}"
-        z_mm = float(min(attributes.get_np_array("Spacing")))
-        moved = self._warp_volume(
-            work,
-            kind,
-            lift_plane(fixed, planes / "Fixed", z_mm),
-            lift_plane(moving, planes / "Moving", z_mm),
-            lift_field(transform_path, planes) if _is_flat_field(transform_path) else transform_path,
-            gpu,
-            cpu,
-            quiet,
-        )
-        target = moved.with_name(f"Moved{_form(moving)}")
-        project_image(moved, target)
-        return target
-
-    def _warp_volume(
-        self,
-        work: Path,
-        kind: str,
-        fixed: Path,
-        moving: Path,
-        transform_path: Path,
-        gpu: list[int],
-        cpu: int | None,
-        quiet: bool,
-    ) -> Path:
-        """``_warp_onto_fixed`` on volumes."""
         from konfai.data.transform import Resample
 
         base = work / f"warp_{kind}"
@@ -2858,6 +2837,7 @@ class ImpactRegKonfAIApp:
             "reference": "{case}",
             "reference_group": "Fixed",
             "interpolation": "nearest" if kind == "seg" else "linear",
+            "fill": fill,
             **({"field_group": "Reg"} if _is_field(transform_path) else {"transforms": {"Reg": False}}),
         }
         out_root = work / f"moved_{kind}"
@@ -2948,6 +2928,7 @@ class ImpactRegKonfAIApp:
         cpu: int | None = None,
         quiet: bool = False,
         tmp_dir: Path | None = None,
+        fill: float = 0.0,
     ) -> list[Path]:
         """Warp more images of the moving side onto the fixed grid, through a transform ``register`` wrote.
 
@@ -2957,6 +2938,7 @@ class ImpactRegKonfAIApp:
         and is written as ``<output>/<its name>``, in its own form as ``register`` writes ``Moved`` (a store stays
         a store, a DICOM series a series), replacing an earlier output of that name only. An output that would
         replace an input or the folder that holds one, or two images of one name, is refused before anything runs.
+        ``fill`` is what an image holds where the transform leaves it; a label map holds 0 there.
         The transform maps fixed points to moving points: it brings images from the moving side, and no inverse is
         computed for the other direction.
         """
@@ -2983,7 +2965,9 @@ class ImpactRegKonfAIApp:
         written = []
         with _scratch(tmp_dir, output, "impact_reg_apply_") as work:
             for index, image in enumerate(units):
-                kind = "seg" if labels else "image"
-                moved = self._warp_onto_fixed(work / f"{index:03d}", kind, fixed, image, transform, gpu, cpu, quiet)
+                kind, outside = ("seg", 0.0) if labels else ("image", fill)
+                moved = self._warp_onto_fixed(
+                    work / f"{index:03d}", kind, fixed, image, transform, gpu, cpu, quiet, outside
+                )
                 written.append(_publish_output(moved, output / image.name, move=True))
         return written

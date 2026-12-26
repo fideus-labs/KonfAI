@@ -207,8 +207,7 @@ convention): resampling the moving image through it gives Moved.""",
         choices=ROUTES,
         default="auto",
         help="How a pair registers. auto (default): whole where it fits the device, sampled where it does not (a "
-        "preset of another engine than elastix, ConvexAdam and FireANTs: tiled where it declares a tile pass, else "
-        "whole on a pair KonfAI resamples to fit). "
+        "preset of another engine than elastix, ConvexAdam and FireANTs: whole on a pair KonfAI resamples to fit). "
         "whole: in one piece on its native grid, refused if it does not fit. tiled: the preset on the pair resampled "
         "to fit, then its deformable stage on native tiles (presets that declare a tile pass). sampled: the preset "
         "in one pass on the native pair, never resampled and never held whole in host memory: the images are read "
@@ -239,6 +238,12 @@ convention): resampling the moving image through it gives Moved.""",
         action="store_true",
         help="Write the transforms only: skip the moved image, which is derived from them. For a "
         "caller that composes the transform itself and would delete it.",
+    )
+    reg.add_argument(
+        "--fill",
+        type=float,
+        default=0.0,
+        help="Value of the moved image where the transform leaves the moving image, e.g. -1000 for a CT (default 0).",
     )
     add_run_options(reg)
     add_device(reg)
@@ -364,6 +369,13 @@ inverse is computed for the other direction.""",
         help="Moving-side image(s), or a directory of them.",
     )
     app_.add_argument("--labels", action="store_true", help="The images are label maps: nearest-neighbour.")
+    app_.add_argument(
+        "--fill",
+        type=float,
+        default=0.0,
+        help="Value of a warped image where the transform leaves it, e.g. -1000 for a CT (default 0). A label map "
+        "holds 0 there.",
+    )
     _add_output(app_)
     add_device(app_, download=False)
     add_tmp_dir(app_, tmp_dir_help)
@@ -453,6 +465,7 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
             out_of_core=args.out_of_core,
             region_size=args.region_size,
             samples=args.samples,
+            fill=args.fill,
         )
 
     elif args.command == "eval":
@@ -493,6 +506,7 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
             cpu=args.cpu,
             quiet=args.quiet,
             tmp_dir=args.tmp_dir,
+            fill=args.fill,
         ):
             if not args.quiet:
                 print(f"[ImpactReg] {path}")

@@ -389,6 +389,8 @@ than the Python class has, and names the class
 the dense warp, its control points every `bspline_spacing` pixels, with `bspline_bending`, elastix's bending energy
 penalty. A volume registered whole gets an ITK `BSplineTransform` with its affine; `--out-of-core tiled` and `sampled`
 take it too, and write a field
+- **impact-reg**: `--fill` of `register` and `apply` is what the moved image holds where the transform leaves the moving
+image, `-1000` for a CT (0 by default, as before; a label map of `apply --labels` holds 0)
 - **mcp**: `diff_run_configs` names a side by a run (`run_a`, `run_b`) as well as by a job: a run no job of the server
 launched is compared too
 - **mcp**: `read_scout_report` also returns `created_at`, `duration_s`, `second_reading` and, for each view, `sent` and
@@ -497,6 +499,18 @@ stopped before the registration.
 - **impact-reg**: `Elastix#impact_static` runs to its end; it stopped at the third level of its B-spline
 - **impact-reg**: `register --output-format h5`, or a `--set` of `dataset_filename` that names it, is refused before it
 runs; it registered, then failed, or with `--fields-only` wrote the field outside its case's folder
+- **impact-reg**: `--tta` above the copies a preset's app allows runs as the number it allows: with none allowed, the
+transform came out as a dense field and the pair was resampled onto the fixed grid, as for a run with copies
+- **impact-reg**: `apply` on a 2-D image keeps every channel, and takes a 2-D B-spline: it kept the first channel of an
+OME-Zarr store, and refused the B-spline
+- **impact-reg**: a 2-D pair registers with `--output-format mha` or `nii.gz`; it failed once registered
+- **impact-reg**: after a preset run by `--out-of-core sampled`, the next one finds the card free: up to 4.2 GiB stayed
+held, and it was sized without them
+- **impact-reg**: `register --host --gpu 1` resamples on this machine's card 1 if it has one, else on its processor: it
+stopped on a machine without that card once the server had registered
+- **impact-reg**: a run on several cards is sized from the smallest, which holds cases as the others do
+- **impact-reg**: elastix's own error is reported when its log cannot be kept (a full disk, a log of another user)
+- **impact-reg**: the LibTorch the elastix install downloads is checked against its sha256, as the elastix archive is
 - **apps**: an ensemble with `--output-format omezarr -uncertainty` no longer fails when the app writes its stack in
 another format, and a session writes each output in its own format beside an OME-Zarr store
 - **apps**: a session's `write` names the file of an output in a compressed format (`mha.gz`, `nrrd.gz`) or spelled

@@ -26,7 +26,6 @@ import numpy as np
 import SimpleITK as sitk
 from konfai.utils.dataset import as_affine, image_to_data
 from konfai.utils.dataset.staging import staged_entry
-from konfai.utils.errors import KonfAIError
 from konfai.utils.ITK import read_displacement_field
 from konfai.utils.ome_zarr import (
     NO_UNIT,
@@ -38,7 +37,7 @@ from konfai.utils.ome_zarr import (
     write_ome_zarr,
     write_ome_zarr_affine,
 )
-from konfai.utils.utils import path_format_token, storage_form
+from konfai.utils.utils import path_format_token
 
 
 def is_flat(shape: list[int]) -> bool:
@@ -74,49 +73,9 @@ def lift_plane(path: Path, dest: Path, z_mm: float) -> Path:
     return target
 
 
-def _read_2d_transform(path: Path) -> sitk.Transform | sitk.Image:
-    """What the 2-D transform ``path`` stores: a linear transform, or a field as its vector image. A file an image
-    reader takes is a field stored as an image; any other, a transform file."""
-    if path.is_dir():
-        return read_ome_zarr_affine(path) if is_affine_store(path) else read_displacement_field(path)
-    if sitk.ImageFileReader.GetImageIOFromFileName(str(path)):
-        return read_displacement_field(path)
-    transform = sitk.ReadTransform(str(path))
-    if transform.IsLinear():
-        return transform
-    if transform.GetName() != "DisplacementFieldTransform":
-        raise ValueError(
-            f"'{path}' is a 2-D {transform.GetName()}: the 2-D pipeline reads displacement fields and linear transforms."
-        )
-    return sitk.DisplacementFieldTransform(transform).GetDisplacementField()
-
-
-def lift_field(path: Path, dest: Path) -> Path:
-    """The 2-D transform ``path``, a transform file, an OME-Zarr store or a field stored as an image, as a transform
-    file one plane thick under ``dest``: a field one plane thick, or a 3-D affine acting on the plane. A
-    registration's later steps read it as they read every transform."""
-    dest.mkdir(parents=True, exist_ok=True)
-    target = dest / f"{path.name.removesuffix(storage_form(path))}.h5"
-    field = _read_2d_transform(path)
-    if isinstance(field, sitk.Transform):
-        sitk.WriteTransform(_lifted_affine(field), str(target))
-        return target
-    array = sitk.GetArrayFromImage(field)
-    volume = sitk.GetImageFromArray(
-        np.concatenate([array, np.zeros_like(array[..., :1])], axis=-1)[None], isVector=True
-    )
-    direction = np.eye(3)
-    direction[:2, :2] = np.reshape(field.GetDirection(), (2, 2))
-    volume.SetSpacing((*field.GetSpacing(), min(field.GetSpacing())))
-    volume.SetOrigin((*field.GetOrigin(), 0.0))
-    volume.SetDirection(direction.ravel().tolist())
-    sitk.WriteTransform(sitk.DisplacementFieldTransform(volume), str(target))
-    return target
-
-
 def _plane_of(field: sitk.Image) -> sitk.Image:
     """The 2-D field of a field one plane thick: its plane, without its component along z."""
-    plane = field[:, :, 0]
+    plane = field[:, :, 0] if field.GetDimension() == 3 else field  # NIfTI reads a one-plane field as its plane
     flat = sitk.GetImageFromArray(sitk.GetArrayFromImage(plane)[..., :2].astype(np.float64), isVector=True)
     flat.CopyInformation(plane)
     return flat
@@ -129,17 +88,6 @@ def _plane_affine(transform: sitk.Transform) -> sitk.AffineTransform:
     plane.SetMatrix(np.reshape(affine.GetMatrix(), (3, 3))[:2, :2].ravel().tolist())
     plane.SetTranslation(list(affine.GetTranslation()[:2]))
     return plane
-
-
-def _lifted_affine(transform: sitk.Transform) -> sitk.AffineTransform:
-    """A 2-D linear transform as the 3-D affine acting on the plane, the identity along z."""
-    affine = as_affine(transform)
-    matrix = np.eye(3)
-    matrix[:2, :2] = np.reshape(affine.GetMatrix(), (2, 2))
-    lifted = sitk.AffineTransform(3)
-    lifted.SetMatrix(matrix.ravel().tolist())
-    lifted.SetTranslation([*affine.GetTranslation(), 0.0])
-    return lifted
 
 
 def _write_store(path: Path, write: Callable[[Path], None]) -> None:
@@ -183,8 +131,8 @@ def _project_affine_store(path: Path) -> None:
 
 
 def project_field(path: Path) -> None:
-    """Rewrite the one-plane transform ``path``, a transform file or an OME-Zarr store, as the 2-D transform it is: a
-    field's plane, or an affine without its row and column along z."""
+    """Rewrite the one-plane transform ``path``, a transform file, an OME-Zarr store or a field stored as an image, as
+    the 2-D transform it is: a field's plane, or an affine without its row and column along z."""
     if path.is_dir():
         _project_affine_store(path) if is_affine_store(path) else _project_store(path)
     elif path.suffix.lower() in (".h5", ".tfm", ".txt"):
@@ -195,12 +143,8 @@ def project_field(path: Path) -> None:
             field = sitk.DisplacementFieldTransform(transform).GetDisplacementField()
             sitk.WriteTransform(sitk.DisplacementFieldTransform(_plane_of(field)), str(path))
     else:
-        raise KonfAIError(
-            "ImpactReg",
-            f"a 2-D image needs a preset that writes its transform as an ITK transform file or an OME-Zarr store, not "
-            f"'{path.name}'.",
-            "Declare 'Transform:itktransform' or 'Transform:omezarr' in the preset's output dataset.",
-        )
+        field = sitk.ReadImage(str(path))
+        sitk.WriteImage(sitk.Cast(_plane_of(field), field.GetPixelID()), str(path))
 
 
 def project_image(path: Path, target: Path) -> None:

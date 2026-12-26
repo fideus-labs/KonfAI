@@ -186,7 +186,8 @@ impact-reg-konfai uncertainty -i ./Output/P000/InferenceStack.mha --gt-fixed-fid
 | `--tta` | Test-time-augmentation draws per preset | `0` |
 | `--uncertainty` | Keep the ensemble's stack, every preset's field, as `<case>/InferenceStack.mha` (`.ome.zarr` beside a store) for `uncertainty` | `False` |
 | `--fields-only` | Write the transforms and stop; skip deriving the moved images | `False` |
-| `--out-of-core ROUTE` | `auto`: whole where the pair fits the device, sampled where it does not (tiled or resampled for a preset of another engine); `whole`, `tiled` or `sampled` for every pair (see *Large images*) | `auto` |
+| `--fill VALUE` | Value of the moved image where the transform leaves the moving image, `-1000` for a CT | `0` |
+| `--out-of-core ROUTE` | `auto`: whole where the pair fits the device, sampled where it does not (resampled for a preset of another engine); `whole`, `tiled` or `sampled` for every pair (see *Large images*) | `auto` |
 | `--set [PRESET:]NAME=VALUE` | Tune a preset parameter (repeatable); `PRESET:` limits it to one preset of an ensemble; checked before anything runs | *unset* |
 | `--tmp-dir` | Where the volume-sized intermediates are staged, the engines' temporary files included | hidden beside the output |
 | `--gpu` / `--cpu` | GPU id(s) / CPU worker processes | CPU if unset |
