@@ -386,6 +386,10 @@ a TotalSegmentator app's labels was a pixel off the authors' tool
 198 pixels of 1.49999988 mm gave 197 of 1.5 mm
 - **resample**: a volume holding NaN or infinities reads the same region by region as whole when the resample leaves an
 axis alone
+- **resample**: a result brought back from `shape`, `scale` or `grid: zoom` is right for a case whose header lacks a
+spacing, an origin or a direction: most of it came back as zeros
+- **dataset**: a group is read from its own file only: `CT.mask.nii.gz` could be read as `CT`, where `CT` was missing or
+stored under another format than the one declared
 - **apps**: an app's configs are read from its complete listing, not from what the cache holds (#405)
 - **apps**: `--max-voxels` or `--patch-size` on an app whose `Patch` is not a mapping (`Patch: None`) is refused with what
 to write, where it ended on Python's `'str' object does not support item assignment`
@@ -678,6 +682,7 @@ over the others'
 - **augmentation**: `GaussianBlur(in_plane: true)` blurs both axes of a 2D image: the first one stayed sharp
 - **memory**: the budget reads a cgroup's use on Linux before 5.18, whose `memory.stat` has no `kernel` line
 - **studio**: the scores table lists the metric files the leaderboard ranks: a region Scout measured was shown as a run
+- **studio**: an app's picture is served without importing the app's `model.py`, which a preset in the reference did
 - **studio**: a text begun before the experiments were listed was lost when Studio opened the latest one: it stays on
 the new experiment being written
 - **studio**: FastAPI 0.132 or later is required: an older one read a JSON body of no stated type, so a web page open in
