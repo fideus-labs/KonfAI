@@ -37,6 +37,7 @@ from konfai.metric.measure import (
     Variance,
 )
 from konfai.metric.measure.base import _require_optional
+from konfai.models.python.generation.vae import LinearVAE
 from konfai.network.network import CriterionsAttr, ModuleArgsDict
 from konfai.utils.errors import MeasureError
 
@@ -1117,6 +1118,16 @@ def test_kl_divergence_is_taken_against_the_configured_prior() -> None:
     prior = torch.distributions.Normal(torch.tensor(1.0), torch.tensor(2.0))
     expected = torch.distributions.kl_divergence(posterior, prior).sum(dim=1).mean()
     assert torch.allclose(KLDivergence(shape=[4], dim=5, mu=1.0, std=2.0)(output), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("output_group", ["Latent.Concat", "Latent.mu"])
+def test_kl_divergence_scores_the_latent_distribution_a_network_already_has(output_group: str) -> None:
+    model = LinearVAE(in_features=32, hidden_features=16, latent_dim=4)
+    latent = model.get_submodule("Latent")
+    before = list(latent.state_dict())
+    assert KLDivergence(shape=[16], dim=4).init(model, output_group, "None") == "Latent.Concat"
+    assert list(latent.state_dict()) == before
+    assert dict(model.named_forward(torch.randn(2, 32)))["Latent.Concat"].shape == (2, 3, 4)
 
 
 def test_kl_divergence_against_the_standard_normal_is_the_closed_form() -> None:

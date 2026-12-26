@@ -986,6 +986,8 @@ class KLDivergence(CriterionWithInit):
         model._compute_channels_trace(model, model.in_channels, None, None)
 
         last_module = model.get_submodule(".".join(output_group.split(".")[:-1]))
+        if isinstance(last_module, LatentDistribution):  # the network already gives mu and the log-variance
+            return ".".join([*output_group.split(".")[:-1], "Concat"])
 
         modules = last_module._modules.copy()
         last_module._modules.clear()

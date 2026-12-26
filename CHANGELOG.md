@@ -503,6 +503,8 @@ stopped before the registration.
 - **impact-reg**: `Elastix#impact_static` runs to its end; it stopped at the third level of its B-spline
 - **impact-reg**: `register --output-format h5`, or a `--set` of `dataset_filename` that names it, is refused before it
 runs; it registered, then failed, or with `--fields-only` wrote the field outside its case's folder
+- **metric**: `KLDivergence` on an output of a `LatentDistribution` the network has, as `Latent.Concat` of `LinearVAE`,
+scores that distribution; it added a second one after it, and trained that one
 - **impact-reg**: `--tta` above the copies a preset's app allows runs as the number it allows: with none allowed, the
 transform came out as a dense field and the pair was resampled onto the fixed grid, as for a run with copies
 - **impact-reg**: `apply` on a 2-D image keeps every channel, and takes a 2-D B-spline: it kept the first channel of an
