@@ -437,11 +437,12 @@ def run_distributed_app(
         params = sig.parameters
         # A kwarg the entrypoint does not declare is refused. Tolerated beside the signature: the cluster
         # kwargs (read from the raw kwargs below) and 'command', which only the TRAIN/RESUME entrypoint declares.
-        unknown = set(kwargs) - set(params) - {"name", "memory", "num_nodes", "time_limit", "command"}
+        unknown = set(kwargs) - set(params) - {"name", "memory", "num_nodes", "time_limit", "cpus_per_task", "command"}
         if unknown:
             raise ConfigError(
                 f"{func.__name__}() does not accept {sorted(unknown)}.",
-                f"It accepts {sorted(params)}; a cluster submission adds name/memory/num_nodes/time_limit.",
+                f"It accepts {sorted(params)}; a cluster submission adds"
+                " name/memory/num_nodes/time_limit/cpus_per_task.",
             )
         kwargs_fun = {k: v for k, v in kwargs.items() if k in params}
 
@@ -469,6 +470,7 @@ def run_distributed_app(
                         "memory": kwargs["memory"],
                         "num_nodes": kwargs["num_nodes"],
                         "time_limit": kwargs["time_limit"],
+                        "cpus_per_task": kwargs.get("cpus_per_task", 1),
                     }
                     if is_cluster
                     else None
@@ -633,7 +635,7 @@ def execute_distributed_object(
                             mem_gb=cluster_config["memory"],
                             gpus_per_node=len(gpu_ids),
                             tasks_per_node=len(gpu_ids) // configured_object.size,
-                            cpus_per_task=1,
+                            cpus_per_task=cluster_config["cpus_per_task"],
                             nodes=cluster_config["num_nodes"],
                             timeout_min=cluster_config["time_limit"],
                         )

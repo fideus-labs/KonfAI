@@ -52,6 +52,7 @@ class ClusterKwargs(TypedDict):
     memory: int
     num_nodes: int
     time_limit: int
+    cpus_per_task: int
 
 
 def description(model, model_ema=None, show_memory: bool = True, train: bool = True) -> str:

@@ -467,13 +467,13 @@ def _validate_cluster(cluster: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     required = {"name", "memory", "num_nodes", "time_limit"}
     missing = sorted(required - set(cluster))
-    unknown = sorted(set(cluster) - required)
+    unknown = sorted(set(cluster) - required - {"cpus_per_task"})
     if missing or unknown:
         raise ValueError(
-            f"cluster expects exactly the keys {sorted(required)} (submitit SLURM submission); "
+            f"cluster expects the keys {sorted(required)}, and takes cpus_per_task (submitit SLURM submission); "
             f"missing: {missing or 'none'}, unknown: {unknown or 'none'}."
         )
-    return cluster
+    return {"cpus_per_task": 1, **cluster}
 
 
 def _device_args(gpu: int | list[int] | None, cpu: int | None) -> list[str]:
@@ -2713,7 +2713,7 @@ def run_train(
     cluster: Annotated[
         dict[str, Any] | None,
         Field(
-            description="SLURM submission via submitit: exactly the keys {name, memory, num_nodes, time_limit}; omit to run locally."
+            description="SLURM submission via submitit: the keys {name, memory, num_nodes, time_limit}, and cpus_per_task (default 1): the CPU cores of each GPU's process, its loader workers included; omit to run locally."
         ),
     ] = None,
     wait: Annotated[bool, Field(description=_WAIT_DESC)] = False,

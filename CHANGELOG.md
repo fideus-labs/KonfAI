@@ -416,6 +416,10 @@ launched is compared too
 `size_px`
 - **models**: the catalog's `SegResNet.yml` takes `dropout`, MONAI's `dropout_prob`: the probability of dropping a whole
 channel after the first convolution, in training (0 by default)
+- **cli**: `konfai-cluster --cpus-per-task` asks SLURM for that many processors a GPU, 1 by default as before, for the
+loader's workers and the transforms. The loader of the Segmentation example, its cases read from disk, hands out 185
+batches a second on 8 processors and 42 on 1, without the model. The `cluster` of a konfai-mcp job takes
+`cpus_per_task` too
 - **data**: `patch_size: []` is the whole case whatever its axes: one config takes 2-D and 3-D images, cut or coarsened
 when a case holds more than `max_voxels`
 

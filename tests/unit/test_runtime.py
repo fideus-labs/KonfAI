@@ -204,6 +204,7 @@ def test_cluster_kwargs_route_the_run_through_submitit_instead_of_spawning(
 ) -> None:
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     submitted = []
+    parameters: dict[str, object] = {}
 
     class DummyContext:
         def __init__(self, *_args, **_kwargs) -> None:
@@ -219,8 +220,8 @@ def test_cluster_kwargs_route_the_run_through_submitit_instead_of_spawning(
         def __init__(self, *_args, **_kwargs) -> None:
             pass
 
-        def update_parameters(self, *_args, **_kwargs) -> None:
-            pass
+        def update_parameters(self, **kwargs) -> None:
+            parameters.update(kwargs)
 
         def submit(self, *args, **_kwargs) -> None:
             submitted.append(args)
@@ -240,10 +241,11 @@ def test_cluster_kwargs_route_the_run_through_submitit_instead_of_spawning(
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=DummyExecutor))
     monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
 
-    cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 1, "time_limit": 60}
+    cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 1, "time_limit": 60, "cpus_per_task": 8}
     execute_distributed_object(DummyDistributed(), gpu=[0], cpu=1, quiet=True, cluster_kwargs=cluster_kwargs)
 
     assert len(submitted) == 1
+    assert parameters["cpus_per_task"] == 8  # the loader workers run on them
 
 
 def test_a_cluster_submission_without_gpus_is_refused_before_setup(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -274,7 +276,7 @@ def test_a_cluster_submission_without_gpus_is_refused_before_setup(monkeypatch: 
     monkeypatch.setattr(rt_dist, "TensorBoard", lambda *_args, **_kwargs: contextlib.nullcontext())
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=Executor))
 
-    cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 2, "time_limit": 60}
+    cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 2, "time_limit": 60, "cpus_per_task": 8}
     with pytest.raises(ConfigError, match="--gpu"):
         execute_distributed_object(Workflow("job"), gpu=[], cpu=1, quiet=True, cluster_kwargs=cluster_kwargs)
     assert setups == [] and parameters == {}
@@ -291,7 +293,7 @@ def test_a_cluster_submission_without_submitit_names_the_extra_before_setup(monk
     monkeypatch.setitem(sys.modules, "submitit", None)  # as an installation without the extra
     monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
 
-    cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 1, "time_limit": 60}
+    cluster_kwargs = {"name": "job", "memory": 8, "num_nodes": 1, "time_limit": 60, "cpus_per_task": 8}
     with pytest.raises(ConfigError, match=r"konfai\[cluster\]"):
         execute_distributed_object(Workflow("job"), gpu=[0], cpu=1, quiet=True, cluster_kwargs=cluster_kwargs)
 

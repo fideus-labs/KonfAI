@@ -126,6 +126,7 @@ top-level parser, so putting them after it fails with `the following arguments a
 | `--name NAME` | *(required)* | Job name. |
 | `--num-nodes N` | `1` | Number of nodes. |
 | `--memory GB` | `16` | Memory per node. |
+| `--cpus-per-task N` | `1` | CPU cores of each process, which its data loading shares. |
 | `--time-limit MIN` | `1440` | Job time limit (minutes). |
 
 ```bash

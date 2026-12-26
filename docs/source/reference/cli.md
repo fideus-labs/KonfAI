@@ -296,6 +296,7 @@ konfai-cluster --name my_job --num-nodes 2 TRAIN -y --gpu 0 1 --config Config.ym
 | `--name` | required | Job name. |
 | `--num-nodes` | `1` | Nodes. |
 | `--memory` | `16` | Memory per node, in GB. |
+| `--cpus-per-task` | `1` | CPU cores of each process, which its data loading shares. |
 | `--time-limit` | `1440` | Time limit, in minutes. |
 
 `--gpu` is required: the job runs one process per listed GPU on each node. `--plan` is refused (a plan

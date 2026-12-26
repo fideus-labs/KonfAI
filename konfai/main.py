@@ -415,6 +415,9 @@ def cluster():
     cluster_args.add_argument("--num-nodes", default=1, type=int, help="Number of nodes")
     cluster_args.add_argument("--memory", type=int, default=16, help="Amount of memory per node")
     cluster_args.add_argument(
+        "--cpus-per-task", type=int, default=1, help="CPU cores of each process, its loader workers included"
+    )
+    cluster_args.add_argument(
         "--time-limit",
         type=int,
         default=1440,

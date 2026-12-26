@@ -371,10 +371,10 @@ def test_run_train_config_file_and_cluster(
             with pytest.raises(Exception, match="must define the 'Trainer' root key"):
                 await client.call_tool("run_train", {"config_file": "Bad.yml"})
 
-            with pytest.raises(Exception, match="cluster expects exactly the keys"):
+            with pytest.raises(Exception, match="cluster expects the keys"):
                 await client.call_tool("run_train", {"cluster": {"name": "gpu-queue"}})
 
-            cluster = {"name": "gpu-queue", "memory": 64, "num_nodes": 1, "time_limit": 120}
+            cluster = {"name": "gpu-queue", "memory": 64, "num_nodes": 1, "time_limit": 120, "cpus_per_task": 8}
             slurm_job = await client.call_tool("run_train", {"cluster": cluster, "overwrite": True})
             slurm_payload = slurm_job.structured_content
             assert slurm_payload["devices"] == ["slurm:gpu-queue"]
