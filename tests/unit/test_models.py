@@ -406,25 +406,23 @@ DOCUMENTED_MODEL_SPECS: dict = {
         [(1, 1, 16, 16)],
     ),
     "ResNet": (
-        lambda: ResNet(patch=None, dim=2, in_channels=1, widths=[4, 4, 8, 16, 32], num_classes=5),
+        lambda: ResNet(dim=2, in_channels=1, widths=[4, 4, 8, 16, 32], num_classes=5),
         [(1, 1, 32, 32)],
     ),
     "ConvNeXt": (
-        lambda: ConvNeXt(patch=None, dim=2, in_channels=1, depths=[1, 1, 1, 1], widths=[4, 8, 16, 32], num_classes=[2]),
+        lambda: ConvNeXt(dim=2, in_channels=1, depths=[1, 1, 1, 1], widths=[4, 8, 16, 32], num_classes=[2]),
         [(1, 1, 32, 32)],
     ),
     "VAE": (lambda: VAE(dim=2, channels=[1, 4, 8]), [(1, 1, 16, 16)]),
     "LinearVAE": (lambda: LinearVAE(in_features=32, hidden_features=16, latent_dim=4), [(2, 1, 32)]),
-    "gan.Generator": (lambda: gan.Generator(dim=2, patch=None), [(1, 1, 16, 16)]),
+    "gan.Generator": (lambda: gan.Generator(dim=2), [(1, 1, 16, 16)]),
     "gan.Discriminator": (lambda: gan.Discriminator(dim=2), [(1, 1, 32, 32)]),
     "gan.Gan": (
-        lambda: gan.Gan(gan.Generator(dim=2, patch=None), gan.Discriminator(dim=2)),
+        lambda: gan.Gan(gan.Generator(dim=2), gan.Discriminator(dim=2)),
         [(1, 1, 32, 32), (1, 1, 32, 32)],
     ),
     "DiffusionGan": (
-        lambda: diffusionGan.DiffusionGan(
-            diffusionGan.GeneratorV1(dim=2, patch=None), diffusionGan.DiscriminatorADA(dim=2)
-        ),
+        lambda: diffusionGan.DiffusionGan(diffusionGan.GeneratorV1(dim=2), diffusionGan.DiscriminatorADA(dim=2)),
         [(1, 3, 32, 32), (1, 1, 32, 32)],
     ),
     "DiffusionGanV2": (

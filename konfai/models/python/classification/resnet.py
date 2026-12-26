@@ -205,7 +205,7 @@ class ResNet(network.Network):
             "default|ReduceLROnPlateau": network.LRSchedulersLoader(0)
         },
         outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
-        patch: ModelPatch = ModelPatch(),
+        patch: ModelPatch | None = None,
         dim: int = 3,
         in_channels: int = 1,
         depths: list[int] = [2, 2, 2, 2],

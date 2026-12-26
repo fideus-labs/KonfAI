@@ -209,7 +209,7 @@ class Generator(network.Network):
         schedulers: dict[str, network.LRSchedulersLoader] = {
             "default|ReduceLROnPlateau": network.LRSchedulersLoader(0)
         },
-        patch: ModelPatch = ModelPatch(),
+        patch: ModelPatch | None = None,
         outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
         nb_batch_per_step: int = 64,
         dim: int = 3,

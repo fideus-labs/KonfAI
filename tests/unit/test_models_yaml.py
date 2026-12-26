@@ -486,7 +486,7 @@ def _build_resnet_pair() -> tuple[Network, Network]:
         yaml_path=str(RESNET_YML),
         parameters={"dim": 2, "in_channels": 1, "widths": RESNET_WIDTHS, "num_classes": 5},
     )
-    python_net = ResNet(patch=None, dim=2, in_channels=1, widths=RESNET_WIDTHS, num_classes=5)
+    python_net = ResNet(dim=2, in_channels=1, widths=RESNET_WIDTHS, num_classes=5)
     return yaml_net, python_net
 
 
