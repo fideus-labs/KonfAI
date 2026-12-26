@@ -697,6 +697,8 @@ every case's grid: a pair whose images differ in shape was coarsened although ea
 `impact-reg-konfai --out-of-core whole` computed its field, then refused it
 - **dataset**: a compressed case goes on being read region by region once its uncompressed copy is written. Where that
 copy took more than a quarter of the disk's free space, KonfAI answered yes before writing it and no after.
+- **evaluator**: an image with a one-pixel axis is evaluated on its own grid. Larger than the `memory_budget`, a single
+slice scored with SSIM stopped on an `IndexError`; the error map of a 96 × 96 × 1 image was written 1 × 96 × 96.
 
 ### ⚡ Performance
 

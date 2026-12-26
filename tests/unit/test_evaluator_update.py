@@ -455,6 +455,7 @@ def test_a_map_lands_on_its_output_s_grid(tmp_path: Path) -> None:
     header["Origin"], header["Spacing"], header["Direction"] = np.array([1.0, 2.0, 3.0]), np.ones(3), np.eye(3).ravel()
     evaluator = _evaluator({"MOVED": {"FIXED": {MAESaveMap(dataset=f"{tmp_path / 'Maps'}:mha"): None}}})
     evaluator._warn_other_geometries = lambda *args: None  # reads the dataset managers this fake has not
+    evaluator._manager = lambda *args: SimpleNamespace(shapes=[[4, 5, 6]])
 
     evaluator.update(batch, Statistics(None))
 

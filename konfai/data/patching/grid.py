@@ -158,10 +158,11 @@ class Patch(ABC):
 
     def core_in_read(self, a: int, index: int) -> tuple[slice, ...]:
         """Where patch ``index``'s grid slot sits within its read: the halo in from each face, less
-        where the volume's own face cut the halo short."""
+        where the volume's own face cut the halo short. An axis ``apply_read_plan`` drops has no slice."""
         return tuple(
             slice(min(self.halo, s.start), min(self.halo, s.start) + s.stop - s.start)
-            for s in self._grid(a).slices[index]
+            for s, size, extent in zip(self._grid(a).slices[index], self.patch_size, self._shapes[a], strict=True)
+            if not size == extent == 1
         )
 
     def get_read_plan(

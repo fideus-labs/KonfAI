@@ -481,7 +481,10 @@ class Evaluator(DistributedObject):
         """Write a metric's whole-case map beside the case, on its output's grid."""
         filename, _, file_format = split_path_spec(metric.dataset)
         group = metric.group if metric.group else output_group
-        Dataset(filename, file_format).write(group, output.name[0], map_.squeeze(0).numpy(), output.attribute[0])
+        # The case was read without its one-pixel axes: given back here, or the writer takes the channel for one.
+        dropped = [d for d, extent in enumerate(self._manager(output_group, output).shapes[0], 1) if extent == 1]
+        array = np.expand_dims(map_.squeeze(0).numpy(), tuple(dropped))
+        Dataset(filename, file_format).write(group, output.name[0], array, output.attribute[0])
 
     def _voxelwise_pairs(self, tensors: dict[str, torch.Tensor]) -> dict[tuple[str, str], list[str]]:
         """Each output and target group a metric compares pixel to pixel, with those metrics' names. A metric
@@ -673,7 +676,8 @@ class Evaluator(DistributedObject):
         """Write one patch's per-pixel map into its case's region-write sink: ``partial_map`` is
         voxel-local and the disjoint unpadded grid writes every pixel once."""
         manager = self._manager(output_group, item)
-        array = patch_map.numpy()
+        region = manager.patch.get_patch_slices(int(item.a[0]))[int(item.p[0])]
+        array = patch_map.numpy().reshape(-1, *(s.stop - s.start for s in region))  # a one-pixel axis was dropped
         sink = self._map_sinks.get(key)
         if sink is None:
             filename, _, file_format = split_path_spec(metric.dataset)
@@ -694,7 +698,6 @@ class Evaluator(DistributedObject):
                     "evaluate whole volumes.",
                 )
             self._map_sinks[key] = sink
-        region = manager.patch.get_patch_slices(int(item.a[0]))[int(item.p[0])]
         sink.write_slice((slice(0, array.shape[0]), *region), array)
 
     def _set_aside(self, batch_sample: BatchSample, statistics: Statistics) -> bool:
