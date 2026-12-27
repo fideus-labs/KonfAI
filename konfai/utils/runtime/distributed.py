@@ -21,6 +21,7 @@
 import ctypes
 import gc
 import hashlib
+import importlib
 import inspect
 import multiprocessing.util
 import os
@@ -865,6 +866,9 @@ def setup_gpu(world_size: int, rank: int | None = None, process_group: bool = Tr
         return None, None
     if os.name == "nt" or not process_group:
         return global_rank, local_rank
+    # Its functions take the default group as an argument's default, read when the module is imported. torch imports it
+    # with dynamo, during the run: they would then hold the group past ``cleanup``.
+    importlib.import_module("torch.distributed.nn.functional")
     try:
         nodelist = os.getenv("SLURM_JOB_NODELIST")
         if nodelist is None:

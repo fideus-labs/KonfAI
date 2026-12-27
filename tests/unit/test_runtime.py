@@ -458,6 +458,24 @@ def _gloo_rendezvous(monkeypatch) -> dict[str, object]:
 
 
 @pytest.mark.skipif(os.name == "nt", reason="setup_gpu builds no process group on Windows")
+def test_cleanup_frees_the_process_group_whatever_torch_imported_during_the_run() -> None:
+    """A group kept past ``cleanup`` leaves its threads to the interpreter's exit, where the rank may abort."""
+    script = """
+import weakref
+import torch.distributed as dist
+from konfai.utils.runtime.distributed import cleanup, setup_gpu
+setup_gpu(1, 0)
+group = weakref.ref(dist.distributed_c10d._get_default_group())
+import torch._dynamo
+cleanup()
+assert group() is None
+"""
+    environment = {**os.environ, "CUDA_VISIBLE_DEVICES": ""}
+    run = subprocess.run([sys.executable, "-c", script], env=environment, capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="setup_gpu builds no process group on Windows")
 def test_a_single_node_gloo_world_is_pinned_to_the_loopback_interface(monkeypatch):
     """gloo resolves the host's name to choose an interface, and a macOS runner's ``.local`` name
     resolves to nothing: the single-node world rendezvous over the loopback that carries it."""

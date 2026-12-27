@@ -429,6 +429,8 @@ patch of that window did
 
 ### 🐛 Bug Fixes
 
+- **runtime**: a training on several processes no longer risks an abort at its very end (`terminate called without an
+  active exception`), once its work was done: a module torch imports during the run kept the process group alive.
 - **impact**: an image thinner than the smallest input of an IMPACT feature model is padded up to it, and the padding is
 left out of the features and of their normalization. Anatomix stopped on a cardiac MR of 10 slices, and the ImpactSeg and
 TotalSegmentator models ran on less than their registry asks for
