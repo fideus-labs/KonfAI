@@ -40,9 +40,6 @@ class Budget:
     #: and conclude. A local model's window is small, and its overflow ends an inspection before the model concludes.
     max_context_tokens: int | None = None
 
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
-
 
 @dataclass
 class ScoutConfig:

@@ -11,6 +11,7 @@ import numpy as np
 import SimpleITK as sitk
 from konfai.data.geometry import Grid
 from konfai.utils.dataset import data_to_image, write_landmarks
+from scipy import ndimage
 
 from .case import InspectionCase
 from .evaluation import _attribute_of
@@ -214,8 +215,6 @@ def synthesis_case(
     """An MR-like source and a CT-like target with a sphere; the synthetic image is the target blurred, with a
     +150 HU bias in a box and a small invented bright structure. ``clean`` makes it the target under fresh noise: a
     negative control."""
-    from scipy import ndimage
-
     folder = Path(folder)
     grid = _grid(shape, spacing, oblique)
     rng = np.random.default_rng(2)

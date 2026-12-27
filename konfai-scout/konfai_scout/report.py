@@ -70,8 +70,8 @@ class View:
     size_px: list[int]
     #: ``world = origin + col * u + row * v`` for a slice; a montage lists one per tile under ``extra["tiles"]``.
     px_to_mm: dict[str, list[float]] | None
-    path: str
-    sha256: str
+    path: str = ""
+    sha256: str = ""
     sent: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -246,8 +246,6 @@ class Report:
 
 def json_default(value: object) -> object:
     """numpy scalars and arrays as numbers and lists, anything else (a path) as its text."""
-    if hasattr(value, "item"):
-        return value.item()
     if hasattr(value, "tolist"):
         return value.tolist()
     return str(value)

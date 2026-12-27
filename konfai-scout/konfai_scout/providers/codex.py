@@ -24,6 +24,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from konfai.utils.runtime.distributed import find_free_port
+
 from .base import (
     SERVER,
     ImageContent,
@@ -34,7 +36,6 @@ from .base import (
     Turn,
     Usage,
     b64,
-    free_port,
     without_image_data,
 )
 
@@ -150,7 +151,7 @@ class CodexProvider(ToolDriver):
         server = FastMCP(SERVER)
         for spec in self.tools:
             server.add_tool(_scout_tool_class().of(spec, self._execute))
-        port = free_port()
+        port = find_free_port()
         threading.Thread(
             target=lambda: server.run(
                 transport="http", host="127.0.0.1", port=port, show_banner=False, log_level="warning"

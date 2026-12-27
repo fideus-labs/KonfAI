@@ -147,15 +147,7 @@ def _output_key(job: dict[str, Any]) -> str | None:
 def _newest_claims(jobs: list[dict[str, Any]], key_of: Callable[[dict[str, Any]], str | None]) -> dict[str, _Claim]:
     """The claim of the newest job under each key: one run directory is often written by several jobs
     (re-runs share one ``log_0.txt``), and a fresh run must win over an old one."""
-    newest: dict[str, tuple[float, dict[str, Any]]] = {}
-    for job in jobs:
-        key = key_of(job)
-        if key is None:
-            continue
-        created = _job_created(job)
-        if created >= newest.get(key, (float("-inf"), {}))[0]:
-            newest[key] = (created, job)
-    return {key: _claim_of(job) for key, (_, job) in newest.items()}
+    return {key: _claim_of(job) for job in sorted(jobs, key=_job_created) if (key := key_of(job)) is not None}
 
 
 def _status_for(job: dict[str, Any], log: Path | None) -> str:
@@ -185,7 +177,6 @@ def _live_status(job: dict[str, Any]) -> str:
         first_seen = _DEAD_SINCE.setdefault(key, time.time())
         if time.time() - first_seen >= _DEAD_GRACE_S:
             return "error"  # a terminal status the UI renders red; the log tail shows the traceback
-        return status
     return status
 
 
@@ -255,22 +246,9 @@ def _discover_run_logs(job: dict[str, Any]) -> list[tuple[Path, str, str]]:
         return []
     base = Path(output)
     job_kind = _job_kind(job)
-    found: list[tuple[Path, str, str]] = []
-    seen: set[Path] = set()
-    for pattern in (
-        "*/log_0.txt",
-        "Statistics/*/log_0.txt",
-        "Predictions/*/log_0.txt",
-        "Evaluations/*/log_0.txt",
-        "Uncertainties/*/log_0.txt",
-        "Transforms/*/log_0.txt",
-    ):
-        for log in sorted(base.glob(pattern)):
-            if log in seen:
-                continue
-            seen.add(log)
-            root = log.parent.parent.name if log.parent.parent != base else ""
-            found.append((log, log.parent.name, _RUN_ROOT_KIND.get(root, job_kind)))
+    found = [(log, log.parent.name, job_kind) for log in sorted(base.glob("*/log_0.txt"))]
+    for root, kind in _RUN_ROOT_KIND.items():
+        found += [(log, log.parent.name, kind) for log in sorted(base.glob(f"{root}/*/log_0.txt"))]
     return found
 
 

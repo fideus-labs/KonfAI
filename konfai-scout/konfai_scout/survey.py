@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import numpy as np
 from konfai.utils.ITK import field_jacobian_determinant
@@ -47,9 +47,6 @@ class Lead:
     box_mm: dict[str, list[float]]
     reason: str
     label: int | None = None  # the label a disagreement with the reference is about
-
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
 
 
 #: Kind, region (array order), reason, and the label of a disagreement.

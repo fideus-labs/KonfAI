@@ -14,6 +14,7 @@ from collections.abc import Iterable
 import numpy as np
 from konfai.data.geometry import Grid
 from konfai.utils.budget import rank_budget_bytes
+from scipy import ndimage
 
 from .planes import box_of
 
@@ -47,8 +48,6 @@ def label_stats(
     labels: np.ndarray, grid: Grid, names: dict[int, str] | None = None, offset_zyx: tuple[int, int, int] = (0, 0, 0)
 ) -> dict[str, dict[str, object]]:
     """Per label: voxels, volume in mm³, connected components (26-connectivity), bounding box in mm."""
-    from scipy import ndimage
-
     array = np.asarray(labels)
     voxel_mm3 = float(np.prod(np.asarray(grid.spacing_xyz, dtype=np.float64)))
     out: dict[str, dict[str, object]] = {}

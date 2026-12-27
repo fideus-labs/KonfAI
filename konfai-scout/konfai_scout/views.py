@@ -203,7 +203,6 @@ class Renderer:
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.derived = Derived(case, Path(work)) if case.task == "registration" else None
         self._windows: dict[str, tuple[float, float]] = {}
-        self._count = 0
         self.views: list[View] = []
         self.font = ImageFont.load_default(size=11)
 
@@ -311,8 +310,7 @@ class Renderer:
             raise ViewError(f"slice {index} is outside the {plane} range 0..{self.grid.size_zyx[axis] - 1}")
         crop = self._crop(zoom, frame) if zoom is not None else None
         rgb, extra, resolved_window = self._compose(frame, index, mode, window, label, crop, swap)
-        self._count += 1
-        view_id = f"v{self._count:03d}"  # on the image before anything else: a model cites what it reads there
+        view_id = f"v{len(self.views) + 1:03d}"  # on the image before anything else: a model cites what it reads there
         header = self._header_text(frame, index, mode, resolved_window, extra, crop).format(id=view_id)
         image, mapping = self._display(rgb, frame, index, crop, header)
         view = self._record(view_id, frame, index, mode, resolved_window, image, mapping, extra, crop, sent)
@@ -388,8 +386,7 @@ class Renderer:
         )
         if scale:
             title += " | " + ", ".join(f"{k}={v}" for k, v in scale.items() if k != "legend")
-        self._count += 1
-        view_id = f"v{self._count:03d}"
+        view_id = f"v{len(self.views) + 1:03d}"
         draw.text((4, 3), title.format(id=view_id), fill=(255, 255, 255), font=self.font)
         box = self.grid.world_box()
         view = View(
@@ -404,8 +401,6 @@ class Renderer:
             window=resolved_window,
             size_px=[sheet.width, sheet.height],
             px_to_mm=None,
-            path="",
-            sha256="",
             sent=sent,
             extra=extra,
         )
@@ -763,8 +758,6 @@ class Renderer:
             window=window,
             size_px=[image.width, image.height],
             px_to_mm=mapping,
-            path="",
-            sha256="",
             sent=sent,
             extra=extra,
         )

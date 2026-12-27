@@ -134,13 +134,7 @@ class SetTunables(BaseModel):
     stop_after_epoch: bool = False
 
 
-class BundleRequest(BaseModel):
-    session: str
-    output: str
-    name: str = ""
-
-
-class ExportRequest(BaseModel):
+class OutputRequest(BaseModel):
     session: str
     output: str
 
@@ -376,14 +370,14 @@ async def delete_session(req: DeleteSession) -> dict[str, Any]:
 
 
 @app.post("/api/sessions/bundle")
-async def bundle_session(req: BundleRequest) -> dict[str, Any]:
+async def bundle_session(req: OutputRequest) -> dict[str, Any]:
     """Package an experiment as a reusable app into a chosen folder: a direct MCP call, no LLM.
 
     Checkpoints/configs are discovered from the session; name/description default to its title.
     """
     name = _sane_session(req.session)
     title = _reg.title(name)
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", req.name or title).strip("_") or name
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", title).strip("_") or name
     ok, text = await call_mcp_tool(
         name,
         "package_app_from_session",
@@ -398,7 +392,7 @@ async def bundle_session(req: BundleRequest) -> dict[str, Any]:
 
 
 @app.post("/api/sessions/export")
-def export_session(req: ExportRequest) -> dict[str, Any]:
+def export_session(req: OutputRequest) -> dict[str, Any]:
     """Export an experiment as a self-contained copy of its workspace (config, code, checkpoints,
     statistics and metrics) minus the input Dataset (the user's data, which lives outside) and the
     Studio/MCP internals. A folder you can archive or share."""
@@ -641,17 +635,9 @@ async def set_device(req: DeviceChoice) -> dict[str, Any]:
     return {"device": _reg.device(name), "devices": _reg.devices()}
 
 
-def _cpu_percent() -> float:
-    """Host CPU load since the previous snapshot, averaged over all cores.
-
-    Interval-free, so polling never blocks the thread: psutil reports the load since its own last call,
-    which is exactly the gap between two snapshots. Primed at import below, so the first snapshot a
-    browser asks for already measures against a real baseline instead of reading a flat 0%.
-    """
-    return round(psutil.cpu_percent(interval=None), 1)
-
-
-psutil.cpu_percent(interval=None)  # start the counter; the first real poll measures from here
+# The load of every core since psutil's own last call, so polling never blocks: this first one starts the counter, or
+# the first snapshot a browser asks for would read a flat 0%.
+psutil.cpu_percent(interval=None)
 
 
 def _gpu_utilisation() -> dict[int, int]:
@@ -707,7 +693,7 @@ def _system_snapshot() -> dict[str, Any]:
     return {
         "gpus": gpus,
         "ram": {"used_gb": ram[0], "total_gb": ram[1]} if ram else None,
-        "cpu_percent": _cpu_percent(),
+        "cpu_percent": psutil.cpu_percent(interval=None),
     }
 
 
@@ -1308,7 +1294,7 @@ def _slicer_exec(code: str) -> bool:
         with urllib.request.urlopen(request, timeout=3) as response:  # nosec B310 - a fixed http://127.0.0.1 URL
             response.read()
         return True
-    except (OSError, urllib.error.URLError):
+    except OSError:
         return False
 
 

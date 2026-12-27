@@ -29,7 +29,7 @@ from konfai.utils.dataset import Dataset, entry_backend, link_entry, read_landma
 from konfai.utils.errors import KonfAIError
 from konfai.utils.utils import directory_volume_form, storage_form
 
-from .planes import promoted
+from .planes import describe_grid, promoted
 
 TASKS = ("segmentation", "registration", "synthesis")
 ROLES: dict[str, dict[str, bool]] = {
@@ -171,8 +171,6 @@ class Volume:
         return [float(value) for value in self.dataset.read_data_quantiles(self.group, self.name, qs)]
 
     def describe(self) -> dict[str, object]:
-        from .planes import describe_grid
-
         return {"components": self.components, "dimension": self.rank, **describe_grid(self.grid)}
 
 

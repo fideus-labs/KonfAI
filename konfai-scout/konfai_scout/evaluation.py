@@ -10,6 +10,7 @@ same code scores the whole case and the region.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -101,18 +102,13 @@ class RegionEvaluator:
         self.config = config
         self.work = Path(work) / "konfai"
         self.derived = derived
-        self.count = 0
         self._dropped: list[str] = []
 
     def criteria(self, kind: str) -> dict[str, dict[str, Any]]:
         return dict(self.config.criteria.get(kind) or DEFAULT_CRITERIA[kind])
 
-    def measure(
-        self, box: WorldBox, metrics: list[str] | None = None, measurement_id: str | None = None
-    ) -> Measurement:
+    def measure(self, box: WorldBox, metrics: list[str] | None = None, identifier: str = "m001") -> Measurement:
         started = time.time()
-        self.count += 1
-        identifier = measurement_id or f"m{self.count:03d}"
         grid = self.case.grid
         window = window_of(grid, box)
         if window is None:
@@ -155,8 +151,6 @@ class RegionEvaluator:
             if isinstance(per_case, dict) and self.case.slug in per_case:
                 values[key] = per_case[self.case.slug]
         if not self.config.keep_evaluations:
-            import shutil
-
             shutil.rmtree(root, ignore_errors=True)
         return Measurement(
             id=identifier,
@@ -195,16 +189,6 @@ class RegionEvaluator:
         attribute = _attribute_of(volume.grid.sub_grid(window), volume.rank)
         dataset.write(group, self.case.slug, np.ascontiguousarray(data), attribute)
         return array
-
-    def _volume(self, role: str) -> Volume | None:
-        if self.case.task == "registration" and self.derived is not None:
-            if role == "warped":
-                return self.derived.warped()
-            if role == "field":
-                return self.derived.field()
-            if role == "warped_labels":
-                return self.derived.warped_labels()
-        return self.case.volume(role) if role in self.case.inputs else None
 
     @staticmethod
     def _with_labels(criteria: dict[str, dict[str, Any]], labels: list[int]) -> dict[str, dict[str, Any]]:
@@ -271,12 +255,12 @@ class RegionEvaluator:
                     tree["PRED"] = {f"TRUTH{mask_group}": criteria}
                     reference = True
         elif task == "registration":
-            field = self._volume("field")
+            assert self.derived is not None
             field_criteria = self._criteria_for("registration_field", metrics)
-            if field is not None and field_criteria:
-                self._write(dataset, "FIELD", field, window, "float32")
+            if field_criteria:
+                self._write(dataset, "FIELD", self.derived.field(), window, "float32")
                 tree["FIELD"] = {"None": field_criteria}
-            warped_labels = self._volume("warped_labels")
+            warped_labels = self.derived.warped_labels()
             if warped_labels is not None and "fixed_labels" in self.case.inputs:
                 warped = self._write(dataset, "WARPED_LABELS", warped_labels, window, "int32")
                 fixed = self._write(dataset, "FIXED_LABELS", self.case.volume("fixed_labels"), window, "int32")
@@ -286,34 +270,23 @@ class RegionEvaluator:
                     tree["WARPED_LABELS"] = {f"FIXED_LABELS{mask_group}": criteria}
                     reference = True
             image_criteria = self._criteria_for("registration_images", metrics)
-            warped_image = self._volume("warped")
-            if image_criteria and warped_image is not None:
-                self._write(dataset, "WARPED", warped_image, window, "float32")
+            if image_criteria:
+                self._write(dataset, "WARPED", self.derived.warped(), window, "float32")
                 self._write(dataset, "FIXED", self.case.volume("fixed"), window, "float32")
                 tree["WARPED"] = {f"FIXED{mask_group}": image_criteria}
-            if (
-                "fixed_landmarks" in self.case.inputs
-                and "moving_landmarks" in self.case.inputs
-                and self.derived is not None
-            ):
-                landmark_criteria = self._criteria_for("registration_landmarks", metrics)
-                fixed_points = self.case.landmarks("fixed_landmarks")
-                moving_points = self.case.landmarks("moving_landmarks")
-                moved = self.derived.moved_landmarks()
+            landmark_criteria = self._criteria_for("registration_landmarks", metrics)
+            fixed_points = self.case.landmarks("fixed_landmarks")
+            moving_points = self.case.landmarks("moving_landmarks")
+            if landmark_criteria and fixed_points is not None and moving_points is not None:
                 measured = self.case.grid.world_box(window)
-                inside = [
-                    i
-                    for i, p in enumerate(fixed_points if fixed_points is not None else [])
-                    if np.all(p >= measured.low_xyz)
-                    and np.all(p <= measured.high_xyz)
-                    and moving_points is not None
-                    and i < len(moving_points)
-                ]
-                if landmark_criteria and inside and moved is not None and moving_points is not None:
+                paired = fixed_points[: len(moving_points)]
+                inside = np.all((paired >= measured.low_xyz) & (paired <= measured.high_xyz), axis=1)
+                moved = self.derived.moved_landmarks()
+                if inside.any() and moved is not None:
                     case_dir = Path(str(dataset.filename)) / self.case.slug
                     case_dir.mkdir(parents=True, exist_ok=True)
-                    write_landmarks(moved[inside], case_dir / "MOVED_LANDMARKS.fcsv")
-                    write_landmarks(moving_points[inside], case_dir / "MOVING_LANDMARKS.fcsv")
+                    write_landmarks(moved[: len(paired)][inside], case_dir / "MOVED_LANDMARKS.fcsv")
+                    write_landmarks(moving_points[: len(paired)][inside], case_dir / "MOVING_LANDMARKS.fcsv")
                     tree["MOVED_LANDMARKS"] = {"MOVING_LANDMARKS": landmark_criteria}
                     reference = True
         else:

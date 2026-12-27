@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from .agent import inspect, main_version
+from .agent import inspect, scout_version
 from .case import TASKS, CaseError, InspectionCase, label_names
 from .config import DEPTHS, MODES, PROVIDERS, ScoutConfig
 from .providers import ProviderError
@@ -21,7 +21,9 @@ def _parser() -> argparse.ArgumentParser:
         description="Visual inspection of segmentation, registration "
         "and synthesis results by a vision-language model, with KonfAI Eval measurements.",
     )
-    parser.add_argument("--version", action="version", version=main_version())
+    parser.add_argument(
+        "--version", action="version", version=f"konfai-scout {scout_version()} (python {sys.version.split()[0]})"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
     p = commands.add_parser("inspect", help="Inspect one case and write a report.")
@@ -134,12 +136,9 @@ def _config_from_args(args: argparse.Namespace) -> ScoutConfig:
         value = getattr(args, key)
         if value is not None:
             setattr(config.budget, key, value)
-    if args.allow_cloud_images:
-        config.allow_cloud_images = True
-    if args.local_provider:
-        config.local_provider = True
-    if args.second_reading:
-        config.second_reading = True
+    config.allow_cloud_images |= args.allow_cloud_images
+    config.local_provider |= args.local_provider
+    config.second_reading |= args.second_reading
     if args.blind is not None:
         config.blind = args.blind
     return config

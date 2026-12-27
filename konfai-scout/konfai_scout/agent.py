@@ -13,10 +13,9 @@ import platform
 import random
 import re
 import shutil
-import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -527,7 +526,7 @@ class Inspector:
             conclusion=conclusion,
             usage=self.usage,
             budget={
-                "limits": self.config.budget.to_dict(),
+                "limits": asdict(self.config.budget),
                 "exhausted": exhausted,
                 "not_enforced": self._unenforced(),
                 "spent": {
@@ -540,7 +539,7 @@ class Inspector:
             },
             error=self.error,
             transcript_path="transcript.json",
-            leads=[{**lead.to_dict(), "views": self.lead_views.get(lead.id, [])} for lead in self.toolbox.leads],
+            leads=[{**asdict(lead), "views": self.lead_views.get(lead.id, [])} for lead in self.toolbox.leads],
             second_reading=self.second_reading,
         )
         report.save(self.out)
@@ -584,7 +583,3 @@ def inspect(
 ) -> Report:
     """Inspect one case; write ``report.json``, ``report.md``, the evidence images and the transcript under ``out``."""
     return Inspector(case, config or ScoutConfig(), Path(out), provider, reader).run()
-
-
-def main_version() -> str:
-    return f"konfai-scout {scout_version()} (python {sys.version.split()[0]})"

@@ -189,17 +189,7 @@ def _next_actions(text: str) -> list[str]:
     except (TypeError, ValueError):
         return []
     actions = payload.get("next_actions") if isinstance(payload, dict) else None
-    if not isinstance(actions, list):
-        return []
-    names: list[str] = []
-    for action in actions:
-        if isinstance(action, str):
-            names.append(action)
-        elif isinstance(action, dict):
-            name = action.get("tool") or action.get("action") or action.get("name")
-            if isinstance(name, str):
-                names.append(name)
-    return names[:6]
+    return [name for name in actions if isinstance(name, str)][:6] if isinstance(actions, list) else []
 
 
 # The UI only needs a short preview of a tool result; the full text is parsed here first.

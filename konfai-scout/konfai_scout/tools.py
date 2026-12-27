@@ -252,7 +252,7 @@ class Toolbox:
         self, record: ToolCallRecord, box_mm: object, metrics: list[str] | None = None
     ) -> tuple[dict[str, Any], list[ImageContent]]:
         box = box_from_dict(box_mm)
-        measurement = self.evaluator.measure(box, metrics, measurement_id=f"m{len(self.measurements) + 1:03d}")
+        measurement = self.evaluator.measure(box, metrics, identifier=f"m{len(self.measurements) + 1:03d}")
         self.measurements.append(measurement)
         record.measurements.append(measurement.id)
         values = ", ".join(f"{k} = {value_text(v)}" for k, v in measurement.values.items())
@@ -452,7 +452,7 @@ class Toolbox:
         if kind != "measured_property" and self.config.measure:
             # Scout's own check of the box: every criterion this case allows, recorded on the observation
             try:
-                check = self.evaluator.measure(box, None, measurement_id=f"m{len(self.measurements) + 1:03d}")
+                check = self.evaluator.measure(box, None, identifier=f"m{len(self.measurements) + 1:03d}")
             except Exception as error:  # the check is Scout's own: it never costs the model its note
                 notes.append(f"Scout's check of the box: {type(error).__name__}: {error}")
             else:
