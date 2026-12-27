@@ -89,7 +89,7 @@ includes the batch KonfAI sizes itself, which depends on the free VRAM. See
 | `augmentations` | Test-time augmentation. A `Flip` gives each copy one of the distinct mirrors its `f_prob` allows, in turn, instead of drawing them (7 copies: all seven). |
 | `Patch` | How the volume is cut (below). |
 | `subset` | Which cases to predict. |
-| `batch_size` | Patches per batch. `0`, the default, measures the largest batch that fits on the GPU. A `0` patch axis then takes the largest extent among the cases, the smaller ones padded up to it, so the patches share one shape. |
+| `batch_size` | Patches per batch. `0`, the default, measures the largest batch that fits on the GPU. In a batch of several patches, a `0` patch axis takes the largest extent among the cases, the smaller ones padded up to it, so the patches share one shape: a small case predicted beside a larger one can differ by about 0.1% of its labels from the same case predicted alone. |
 | `num_workers` | Loader workers (`null`: 0, or up to 4 when the format cannot read regions). Each worker holds the case it prepares, so more workers use more RAM. |
 | `pin_memory`, `prefetch_factor`, `persistent_workers` | DataLoader settings, as in training. |
 

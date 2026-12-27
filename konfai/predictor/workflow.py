@@ -709,17 +709,13 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         return natives
 
     def _presize_free_axes(self) -> bool:
-        """The shared pre-sizing, and where the batch is measured, every free axis pinned to the largest extent
-        among the cases: the patches then share one shape, a smaller case padded up to it, and the batch grows
-        over all of them. Measured on a GPU only; one patch per batch needs no common shape."""
+        """The shared pre-sizing, and where a batch takes several patches, every free axis pinned to the largest
+        extent among the cases: the patches then share one shape, a smaller case padded up to it, and stack. A
+        measured batch takes one off a GPU, and one patch per batch needs no common shape."""
         if super()._presize_free_axes():
             return True
-        if (
-            self._vram_patch_template is None
-            or not self.dataset.measures_batch
-            or not cuda_visible_devices()
-            or self.dataset.patches_stack()
-        ):
+        batched = cuda_visible_devices() if self.dataset.measures_batch else self.dataset.batch_size > 1
+        if self._vram_patch_template is None or not batched or self.dataset.patches_stack():
             return False
         worst = self.dataset.worst_case_shape()
         if worst is None:

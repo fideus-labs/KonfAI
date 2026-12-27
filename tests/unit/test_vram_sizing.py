@@ -236,14 +236,19 @@ class TestPresizeFreeAxes:
         assert sizer._presize_free_axes() is False
 
 
-@pytest.mark.parametrize(("visible", "pinned"), [(["0"], [100, 120, 90]), ([], None)], ids=["gpu", "cpu"])
-def test_a_measured_batch_pins_each_free_axis_to_the_largest_case(monkeypatch, visible, pinned):
-    """Where the batch is measured, free axes the cases fill to different extents take the largest, so every
-    patch has one shape and several stack, a smaller case padded up to it. Off a GPU one patch runs per
-    batch, and each case keeps its own extent."""
+@pytest.mark.parametrize(
+    ("visible", "batch", "pinned"),
+    [(["0"], 0, [100, 120, 90]), ([], 0, None), ([], 16, [100, 120, 90]), (["0"], 1, None)],
+    ids=["measured on a gpu", "measured on the cpu", "a batch of 16", "a batch of 1"],
+)
+def test_a_batch_of_several_pins_each_free_axis_to_the_largest_case(monkeypatch, visible, batch, pinned):
+    """Where a batch takes several patches, free axes the cases fill to different extents take the largest, so every
+    patch has one shape and they stack, a smaller case padded up to it. Off a GPU a measured batch is one patch, and
+    each case keeps its own extent."""
 
     class Dataset:
-        measures_batch = True
+        measures_batch = batch == 0
+        batch_size = max(1, batch)
         replanned = None
 
         def worst_case_shape(self):
