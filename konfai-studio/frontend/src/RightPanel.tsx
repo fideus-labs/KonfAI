@@ -169,7 +169,7 @@ function CurveZoom({ id, series, runName, onClose }: { id: string; series: Serie
   );
 }
 
-type Preview = { label: string; steps: number[]; step: number };
+type Preview = { label: string; steps: number[] };
 
 // One output montage with its step history: the latest by default, a slider to scrub back. Frames are
 // fetched lazily per step (never inlined), so a long history stays cheap.
@@ -306,13 +306,11 @@ function worstFirst(r: EvalRun): EvalCase[] | null {
 function EvaluationView({
   session,
   refresh,
-  onHasData,
   onOpenCase,
   onCaseMenu,
 }: {
   session: string;
   refresh: number;
-  onHasData?: (has: boolean) => void;
   onOpenCase?: (run: string, caseName: string) => void;
   onCaseMenu: (e: React.MouseEvent, run: string, caseName: string) => void;
 }) {
@@ -323,107 +321,106 @@ function EvaluationView({
   );
   const runs: EvalRun[] = data?.runs ?? [];
   const worst = new Map(runs.map((r) => [r, worstFirst(r)]));
-  useEffect(() => {
-    if (loading || !data) return; // report only on a real load, never on the error path
-    onHasData?.((data.runs ?? []).length > 0);
-  }, [loading, data, onHasData]);
 
   if (error) return <LoadError label="evaluation scores" error={error} onRetry={() => setRetry((n) => n + 1)} />;
   if (runs.length === 0) return null;
 
   return (
-    <div className="evals">
-      {runs.map((r, i) => (
-        <div key={`${r.run}-${r.split}-${i}`} className="evrun">
-          <div className="evrun-head">
-            <span className="evname" title={r.run}>
-              {r.run}
-            </span>
-            <span className="evsplit">{r.split}</span>
-            <span className="evcases">
-              {r.case_rows.length} case{r.case_rows.length === 1 ? "" : "s"}
-            </span>
-          </div>
-          <table className="evtable">
-            <thead>
-              <tr>
-                <th>metric</th>
-                <th>mean</th>
-                <th>std</th>
-                <th>min</th>
-                <th>median</th>
-                <th>max</th>
-              </tr>
-            </thead>
-            <tbody>
-              {r.metrics.map((m) => (
-                <tr key={m.name} title={m.name}>
-                  <td className="evm">
-                    {shortMetric(m.name)}
-                    {m.direction === "max" && <span className="dir up">↑</span>}
-                    {m.direction === "min" && <span className="dir down">↓</span>}
-                  </td>
-                  <td className="num strong">{fmt(m.mean)}</td>
-                  <td className="num">{fmt(m.std)}</td>
-                  <td className="num">{fmt(m.min)}</td>
-                  <td className="num">{fmt(m["50pc"])}</td>
-                  <td className="num">{fmt(m.max)}</td>
+    <>
+      <div className="feed-label">Evaluation scores</div>
+      <div className="evals">
+        {runs.map((r, i) => (
+          <div key={`${r.run}-${r.split}-${i}`} className="evrun">
+            <div className="evrun-head">
+              <span className="evname" title={r.run}>
+                {r.run}
+              </span>
+              <span className="evsplit">{r.split}</span>
+              <span className="evcases">
+                {r.case_rows.length} case{r.case_rows.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <table className="evtable">
+              <thead>
+                <tr>
+                  <th>metric</th>
+                  <th>mean</th>
+                  <th>std</th>
+                  <th>min</th>
+                  <th>median</th>
+                  <th>max</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {r.case_rows.length > 0 && (
-            <details className="evcase-wrap">
-              <summary>
-                Per case{" "}
-                <span className="dim">
-                  ({r.case_rows.length}
-                  {worst.get(r) && ", worst first"})
-                </span>
-              </summary>
-              <div className="evcase-scroll">
-                <table className="evtable cases">
-                  <thead>
-                    <tr>
-                      <th>case</th>
-                      {r.metrics.map((m) => (
-                        <th key={m.name} title={m.name}>
-                          {shortMetric(m.name)}
-                        </th>
-                      ))}
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(worst.get(r) ?? r.case_rows).map((c) => (
-                      <tr
-                        key={c.case}
-                        className={onOpenCase ? "case-row" : undefined}
-                        onClick={onOpenCase ? () => onOpenCase(r.run, c.case) : undefined}
-                        onContextMenu={(e) => onCaseMenu(e, r.run, c.case)}
-                        title={onOpenCase ? "Open this case's prediction" : c.case}
-                      >
-                        <td className="evcase" title={c.case}>
-                          {c.case}
-                        </td>
+              </thead>
+              <tbody>
+                {r.metrics.map((m) => (
+                  <tr key={m.name} title={m.name}>
+                    <td className="evm">
+                      {shortMetric(m.name)}
+                      {m.direction === "max" && <span className="dir up">↑</span>}
+                      {m.direction === "min" && <span className="dir down">↓</span>}
+                    </td>
+                    <td className="num strong">{fmt(m.mean)}</td>
+                    <td className="num">{fmt(m.std)}</td>
+                    <td className="num">{fmt(m.min)}</td>
+                    <td className="num">{fmt(m["50pc"])}</td>
+                    <td className="num">{fmt(m.max)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {r.case_rows.length > 0 && (
+              <details className="evcase-wrap">
+                <summary>
+                  Per case{" "}
+                  <span className="dim">
+                    ({r.case_rows.length}
+                    {worst.get(r) && ", worst first"})
+                  </span>
+                </summary>
+                <div className="evcase-scroll">
+                  <table className="evtable cases">
+                    <thead>
+                      <tr>
+                        <th>case</th>
                         {r.metrics.map((m) => (
-                          <td key={m.name} className="num">
-                            {fmt(c.values[m.name])}
-                          </td>
+                          <th key={m.name} title={m.name}>
+                            {shortMetric(m.name)}
+                          </th>
                         ))}
-                        <td className="row-more">
-                          <MoreButton label={`Actions on ${c.case}`} size={14} onOpen={(e) => onCaseMenu(e, r.run, c.case)} />
-                        </td>
+                        <th />
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          )}
-        </div>
-      ))}
-    </div>
+                    </thead>
+                    <tbody>
+                      {(worst.get(r) ?? r.case_rows).map((c) => (
+                        <tr
+                          key={c.case}
+                          className={onOpenCase ? "case-row" : undefined}
+                          onClick={onOpenCase ? () => onOpenCase(r.run, c.case) : undefined}
+                          onContextMenu={(e) => onCaseMenu(e, r.run, c.case)}
+                          title={onOpenCase ? "Open this case's prediction" : c.case}
+                        >
+                          <td className="evcase" title={c.case}>
+                            {c.case}
+                          </td>
+                          {r.metrics.map((m) => (
+                            <td key={m.name} className="num">
+                              {fmt(c.values[m.name])}
+                            </td>
+                          ))}
+                          <td className="row-more">
+                            <MoreButton label={`Actions on ${c.case}`} size={14} onOpen={(e) => onCaseMenu(e, r.run, c.case)} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            )}
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -1611,7 +1608,6 @@ export default function RightPanel({
   const [browse, setBrowse] = useState<Browse | null>(null);
   const [auto, setAuto] = useState(true);
   const [light, setLight] = useState<string | null>(null);
-  const [hasEval, setHasEval] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [expand, setExpand] = useState<{ runKey: string; seriesKey: string } | null>(null); // curve-zoom modal
   const [validating, setValidating] = useState(false);
@@ -1626,7 +1622,6 @@ export default function RightPanel({
   };
 
   useEffect(() => {
-    setHasEval(false);
     setStopping(false);
     setValidating(false);
     setNote(""); // a refusal belongs to the session it happened in
@@ -2080,11 +2075,9 @@ export default function RightPanel({
               )}
               {(sel.kind === "evaluation" || sel.kind === "uncertainty") && (
                 <section className="feed-sec">
-                  {hasEval && <div className="feed-label">Evaluation scores</div>}
                   <EvaluationView
                     session={session}
                     refresh={stream.doneNonce}
-                    onHasData={setHasEval}
                     onOpenCase={openCase}
                     onCaseMenu={(e, run, caseName) =>
                       openMenu(e, [

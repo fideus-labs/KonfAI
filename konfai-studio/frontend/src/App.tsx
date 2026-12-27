@@ -263,7 +263,7 @@ function Studio({ remote }: { remote: boolean }) {
     sessionsRef.current = sessions;
   }, [sessions]);
 
-  function refreshSessions() {
+  function refreshSessions(then?: (sessions: string[]) => void) {
     // The rail's list, refetched without touching `active`: catching up on another browser's work must
     // never yank this one off the experiment it is reading.
     getJson("/api/sessions")
@@ -271,6 +271,7 @@ function Studio({ remote }: { remote: boolean }) {
         setSessions(d.sessions ?? []);
         setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
         setUi((u) => replaceSessionField(u, "dataset", d.datasets ?? {}));
+        then?.(d.sessions ?? []);
       })
       .catch(() => {});
   }
@@ -388,17 +389,10 @@ function Studio({ remote }: { remote: boolean }) {
         setTools(d.tools ?? 0);
       })
       .catch(() => setStatus("offline"));
-    getJson("/api/sessions")
-      .then((d) => {
-        if (d.sessions?.length) {
-          setSessions(d.sessions);
-          // land on the most recent experiment (its Live), not an empty draft; one being written stays
-          if (!document.querySelector("textarea")?.value) setActive(d.sessions[0]);
-        }
-        setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
-        setUi((u) => replaceSessionField(u, "dataset", d.datasets ?? {}));
-      })
-      .catch(() => {});
+    refreshSessions((list) => {
+      // land on the most recent experiment (its Live), not an empty draft; one being written stays
+      if (list.length && !document.querySelector("textarea")?.value) setActive(list[0]);
+    });
     getJson("/api/datasets")
       .then((d) => setRecent(d.datasets ?? []))
       .catch(() => {});
@@ -407,13 +401,7 @@ function Studio({ remote }: { remote: boolean }) {
       .catch(() => {});
     refreshApps();
     getJson("/api/llm")
-      .then((d) => {
-        setBrains(d.options ?? []);
-        setBrain(d.current ?? "");
-        setModel(d.model ?? "");
-        setModelText(d.model ?? "");
-        setEffort(d.effort ?? "");
-      })
+      .then(applyLlm)
       .catch(() => {});
     getJson("/api/device")
       .then((d) => setUi((u) => replaceSessionField(u, "device", d.devices ?? {})))

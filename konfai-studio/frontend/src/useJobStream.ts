@@ -11,7 +11,6 @@ export type Progress = {
   percent: number;
   step: number;
   total: number;
-  elapsed: string;
   remaining: string;
   rate: number;
   rate_unit: string;
@@ -154,7 +153,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
         const next = prev.slice();
         let i = next.findIndex((feed) => feed.key === key);
         if (i < 0) {
-          next.push({
+          i = next.push({
             key,
             run: r,
             kind: k,
@@ -165,8 +164,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
             series: {},
             controls: [],
             live: null,
-          });
-          i = next.findIndex((feed) => feed.key === key);
+          }) - 1;
         }
         next[i] = mutate({ ...next[i] });
         return next;

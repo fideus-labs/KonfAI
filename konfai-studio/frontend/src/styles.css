@@ -615,7 +615,7 @@ dialog.modal-back::backdrop {
   flex-direction: column;
   gap: 1px;
 }
-.modal-list .dir {
+.modal-list :is(.dir, .file) {
   text-align: left;
   background: none;
   border: none;
@@ -626,7 +626,7 @@ dialog.modal-back::backdrop {
   font-size: 12.5px;
   cursor: pointer;
 }
-.modal-list .dir:hover {
+.modal-list :is(.dir, .file):hover {
   background: var(--inset);
 }
 .modal-list .dir.up {
@@ -1213,21 +1213,9 @@ dialog.modal-back::backdrop {
 }
 
 .modal-list .file {
-  text-align: left;
-  background: none;
-  border: none;
-  border-radius: 6px;
-  padding: 8px 10px;
-  color: var(--ink-2);
-  font-family: var(--fmono);
-  font-size: 12.5px;
-  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.modal-list .file:hover {
-  background: var(--inset);
 }
 .modal-list .file .fdot {
   width: 6px;

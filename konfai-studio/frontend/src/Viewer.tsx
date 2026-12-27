@@ -5,7 +5,7 @@ import { Niivue } from "@niivue/niivue";
 import { failure, postJson } from "./api";
 import { ExpandIcon } from "./icons";
 import { labelColours } from "./labels";
-import type { MenuItem } from "./Menu";
+import { useEscapeToClose, type MenuItem } from "./Menu";
 
 // The 3D Slicer mark, inlined so the button needs no asset and no network. 3D Slicer is a trademark
 // of its project; shown here to name the application this hands the volume over to.
@@ -230,12 +230,7 @@ export default function Viewer({
   }
 
   // Escape leaves fullscreen: the whole app is covered while it's on.
-  useEffect(() => {
-    if (!full) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setFull(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [full]);
+  useEscapeToClose(() => setFull(false));
 
   return (
     <section className={full ? "pane viewer fullscreen" : "pane viewer"}>

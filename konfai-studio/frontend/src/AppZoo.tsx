@@ -8,7 +8,6 @@ export type StudioApp = {
   source?: string;
   repo?: string;
   app_name?: string;
-  display_name?: string;
   short_description?: string;
   task?: string;
   preview?: string; // a picture of its result, and of the scan it came from

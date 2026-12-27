@@ -19,7 +19,6 @@ const page1 = {
   history: ["h0", "h1", "h1"],
   tries: [candidate("h1", "smooth", 1, 4), candidate("h2", "coarse", 1, -0.5), candidate("h3", "smoother", 2, 4.5)],
   noise: { LungCT: { measure: "tre", threshold: 0.5 } },
-  pairs: { LungCT: 10 },
   submission: null,
   documents: { report: "# What the rounds showed", request: "- **Question**: does a smoother field\n  register better?\n- **Lever**: tune" },
 };

@@ -40,7 +40,6 @@ type Page = Summary & {
   history: string[]; // the incumbent after each round, the baseline first
   tries: Try[];
   noise: Record<string, { measure: string; threshold?: number }>;
-  pairs: Record<string, number>;
   submission?: { verdict?: string; pick?: string; means?: Record<string, { pick?: Means; baseline?: Means }>; submissions_on_family?: number } | null;
   documents: Record<string, string>;
 };

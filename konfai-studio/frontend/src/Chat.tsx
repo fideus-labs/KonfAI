@@ -510,9 +510,7 @@ export default function Chat({
       queued.current.push(text);
       if (override === undefined) setInput("");
       setMessages((prev) => [...prev, { id: nextId++, role: "user", text }]);
-      postJson("/api/chat/interrupt", { session }).catch(() => {
-        /* nothing to interrupt, or a backend without the channel: the queue covers it */
-      });
+      stop();
       return;
     }
     if (onSubmit?.(text)) return; // a draft: the parent creates the task and re-sends there, or fails and the text stays

@@ -179,6 +179,18 @@ export default function Scout({
     `/api/scout/evidence?session=${encodeURIComponent(session)}&name=${encodeURIComponent(selected ?? "")}&view=${view}`;
 
   const viewsById = useMemo(() => new Map((report?.views_meta ?? []).map((v) => [v.id, v] as const)), [report]);
+  const thumbnail = (view: string) => (
+    <figure key={view}>
+      <img
+        src={evidence(view)}
+        alt={caption(viewsById.get(view), view)}
+        loading="lazy"
+        decoding="async"
+        onClick={() => setShown(view)}
+      />
+      <figcaption>{caption(viewsById.get(view), view)}</figcaption>
+    </figure>
+  );
   const measurementsById = useMemo(
     () => new Map((report?.measurements ?? []).map((m) => [m.id, m] as const)),
     [report],
@@ -380,18 +392,7 @@ export default function Scout({
                   )}
                   {o.views.length > 0 && (
                     <div className="filmstrip">
-                      {o.views.map((v) => (
-                        <figure key={v}>
-                          <img
-                            src={evidence(v)}
-                            alt={caption(viewsById.get(v), v)}
-                            loading="lazy"
-                            decoding="async"
-                            onClick={() => setShown(v)}
-                          />
-                          <figcaption>{caption(viewsById.get(v), v)}</figcaption>
-                        </figure>
-                      ))}
+                      {o.views.map(thumbnail)}
                     </div>
                   )}
                 </li>
@@ -405,18 +406,7 @@ export default function Scout({
                 {uncited.length} more view{uncited.length === 1 ? "" : "s"} the model looked at, cited by no observation
               </summary>
               <div className="filmstrip">
-                {uncited.map((v) => (
-                  <figure key={v.id}>
-                    <img
-                      src={evidence(v.id)}
-                      alt={caption(v, v.id)}
-                      loading="lazy"
-                      decoding="async"
-                      onClick={() => setShown(v.id)}
-                    />
-                    <figcaption>{caption(v, v.id)}</figcaption>
-                  </figure>
-                ))}
+                {uncited.map((v) => thumbnail(v.id))}
               </div>
             </details>
           )}
