@@ -1533,8 +1533,8 @@ def export_prediction(
     placement and padding come from ``Dataset.Patch``, the groups the graph reads from the input groups of
     ``groups_src`` (one channel each past the first), the input channels from the model block, the heads the graph
     ends on from ``outputs_dataset`` (the last floating-point output for none). ``patch_size``, ``in_channels`` and
-    ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice; a patch
-    of zeros, the whole case. A model naming sub-networks (``Model.graphs``) exports each as a graph of its own
+    ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice, free under ``[1, 0, 0]``; a
+    patch of zeros, the whole case. A model naming sub-networks (``Model.graphs``) exports each as a graph of its own
     instead, as its forward calls them on the dataset's cases, which KonfAI predicts here until each was called
     (:func:`export_graphs`), and the manifest's ``forward.graphs`` names them; the path returned is then the
     manifest's, and the manifest returned lists under ``unnamed``, which ``manifest.json`` does not, the sub-networks
@@ -1575,13 +1575,13 @@ def export_prediction(
     window = _window(dataset)
     declared = window or []
     asked = list(patch_size or declared)  # none: the model reads the case whole, sized below by its dimension
-    whole = all(side <= 0 for side in asked)
-    if not whole and any(side <= 0 for side in asked):
+    size = [max(0, side) for side in asked if side != 1] or asked  # an axis of 1 is not the network's
+    whole = not any(size)
+    if not whole and 0 in size:
         raise ConfigError(
             f"patch_size {asked} frees some axes and fixes others; the export fixes every axis, or frees them all.",
-            "Set every axis of patch_size, or every axis to 0.",
+            "Set every axis of patch_size, or every axis to 0 (but an axis of 1, the slice a 2-D network reads).",
         )
-    size = [0] * len(asked) if whole else [side for side in asked if side > 1] or asked
     raw_overlap = _clean(patch.get("overlap"))
     if isinstance(raw_overlap, list) and len(raw_overlap) == len(declared) != len(size):
         sides = asked if len(asked) == len(declared) else declared

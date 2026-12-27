@@ -2588,6 +2588,9 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
     export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[1, *[64] * (len(patch_size) - 1)])
     assert tuple(seen["examples"][0].shape) == (1, 2, *[64] * (len(patch_size) - 1))
     assert len(seen["patch_overlap"]) == len(patch_size) - 1
+    # The slice's own axes free: the 2-D network reads each slice whole.
+    export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[1, 0, 0])
+    assert seen["dynamic"] and seen["patch_overlap"] == [0, 0] and seen["examples"][0].shape == (1, 2, 64, 64)
     seen.clear()
     seen.update(window)
     slices = get_patch_slices_from_shape(patch_size, [1000] * len(patch_size), overlap)

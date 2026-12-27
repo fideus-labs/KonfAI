@@ -422,6 +422,7 @@ batches a second on 8 processors and 42 on 1, without the model. The `cluster` o
 `cpus_per_task` too
 - **data**: `patch_size: []` is the whole case whatever its axes: one config takes 2-D and 3-D images, cut or coarsened
 when a case holds more than `max_voxels`
+- **export**: `patch_size: [1, 0, 0]` exports the 2-D network with both sides free
 
 ### 🐛 Bug Fixes
 
