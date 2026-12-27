@@ -214,6 +214,10 @@ def jacobian_statistics(sums: Iterable[JacobianSums]) -> dict[str, float]:
     }
 
 
+#: Where each second derivative of a pair of axes sits among the six distinct ones.
+_HESSIAN = np.array([[0, 1, 2], [1, 3, 4], [2, 4, 5]])
+
+
 def field_regularity_statistics(
     read: Callable[[tuple[slice, ...]], np.ndarray], shape: list[int], to_index: np.ndarray
 ) -> dict[str, float]:
@@ -227,24 +231,22 @@ def field_regularity_statistics(
     planes of halo on each side, so every derivative is the whole field's.
     """
 
-    planes = max(1, _slab_planes(shape) // 3)  # a pixel holds nine second derivatives per component
+    planes = max(1, _slab_planes(shape) // 3)  # a pixel holds six second derivatives per component
+    metric = to_index @ to_index.T
     bending, lengths = 0.0, []
     for first in range(0, shape[1], planes):
         last = min(first + planes, shape[1])
         low, high = max(first - 2, 0), min(last + 2, shape[1])
         block = read((slice(None), slice(low, high), slice(None), slice(None))).astype(np.float64, copy=False)
         core = slice(first - low, last - low)
-        # [c, z, y, x, a, b]: d2u_c / d(index_a) d(index_b), a and b along x, y, z, then to world axes.
+        # d2u_c / d(index_a) d(index_b), a and b along x, y, z: derivatives along two axes commute, so six are taken of
+        # the nine. The squares in world axes come from their products over the slab: |T' H T|^2 = sum G G H H, G = T T'.
         first_derivatives = [_along(block, axis) for axis in (3, 2, 1)]
         hessian = np.stack(
-            [
-                np.stack([_along(derivative, axis)[:, core] for axis in (3, 2, 1)], axis=-1)
-                for derivative in first_derivatives
-            ],
-            axis=-2,
+            [_along(first_derivatives[a], 3 - b)[:, core].ravel() for a in range(3) for b in range(a, 3)]
         )
-        world = to_index.T @ hessian @ to_index
-        bending += float((world**2).sum())
+        products = (hessian @ hessian.T)[_HESSIAN][:, :, _HESSIAN]
+        bending += float(np.einsum("ac,bd,abcd->", metric, metric, products))
         lengths.append(np.sqrt((block[:, core] ** 2).sum(0)).ravel().astype(np.float32))
     length = np.concatenate(lengths)
     return {
