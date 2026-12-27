@@ -848,7 +848,8 @@ class Data(DataSources):
             return None
         # A group of a lower rank (a set of points beside its image) has no extent to size a patch on.
         rank = max(len(shape) for shape in shapes)
-        return [max(int(shape[axis]) for shape in shapes if len(shape) == rank) for axis in range(rank)]
+        worst = [max(int(shape[axis]) for shape in shapes if len(shape) == rank) for axis in range(rank)]
+        return worst if self.patch is None else self.patch.at_least(worst)
 
     def worst_case_voxels(self) -> int:
         """The most pixels one group of a prepared case or copy holds: what a case taken whole holds. The product of
@@ -1279,9 +1280,9 @@ class DataPrediction(Data):
         copies = slice(None) if self.patch is not None else slice(1)
 
         def extents(shape: list[int]) -> tuple[int, ...]:
-            if patch_size is None or len(shape) != len(patch_size):
+            if self.patch is None or patch_size is None or len(shape) != len(patch_size):
                 return tuple(shape)
-            sizes = concretize_patch_size(patch_size, shape, multiple)
+            sizes = concretize_patch_size(patch_size, self.patch.at_least(shape), multiple)
             return tuple(size if declared == 0 else declared for size, declared in zip(sizes, patch_size, strict=True))
 
         # With the case's channels: a set of points has as many as it has points, and those stack only when equal.

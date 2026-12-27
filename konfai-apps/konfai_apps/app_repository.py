@@ -1495,6 +1495,8 @@ class LocalAppRepository(AppRepositoryInfo):
                 existing = tmp["Patch"].get("patch_size")
                 dim = len(existing) if isinstance(existing, list) and len(existing) > 1 else 3
                 patch_size = patch_size * dim
+            if patch_size != tmp["Patch"].get("patch_size"):
+                tmp["Patch"].pop("min_size", None)  # what the config's own free axes are padded to
             tmp["Patch"]["patch_size"] = patch_size
         if max_voxels is not None:
             tmp["Patch"]["max_voxels"] = max_voxels

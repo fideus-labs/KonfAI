@@ -2702,6 +2702,13 @@ def test_max_voxels_lands_in_the_prediction_patch(tmp_path: Path) -> None:
     app_repository_module.LocalAppRepository._set_patch_size_and_batch_size(None, str(config), max_voxels=5000)
 
     assert YAML(typ="safe").load(config.read_text())["Predictor"]["Dataset"]["Patch"]["max_voxels"] == 5000
+
+    # The least size of the config's free axes leaves with them, and stays with a patch size that is the config's own.
+    config.write_text("Predictor:\n  Dataset:\n    Patch: {patch_size: [1, 0, 0], min_size: [1, 288, 288]}\n")
+    for patch_size, kept in (([1, 0, 0], [1, 288, 288]), ([1, 96, 96], None)):
+        app_repository_module.LocalAppRepository._set_patch_size_and_batch_size(None, str(config), patch_size)
+        patch = YAML(typ="safe").load(config.read_text())["Predictor"]["Dataset"]["Patch"]
+        assert patch["patch_size"] == patch_size and patch.get("min_size") == kept
     assert collect_remote_options("infer", {"max_voxels": 5000}) == {"max_voxels": 5000}
 
 

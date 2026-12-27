@@ -607,6 +607,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     budget,
                     self._downsampling_factor,
                     self._vram_patch_overlap,
+                    patch.min_size,
                 )
                 if shrunk is not None:
                     self._adopt_patch_candidate(shrunk)

@@ -273,13 +273,13 @@ def balanced_patch(extent: int, count: int, overlap: OverlapSpec) -> int:
     return bisect_left(range(extent + 1), True, key=covers)
 
 
-def _split(extent: int, size: int, overlap: OverlapSpec, multiple: int) -> int | None:
+def _split(extent: int, size: int, overlap: OverlapSpec, multiple: int, least: int) -> int | None:
     """The patch an axis takes with one more patch along it: the balanced patch of the next count that is shorter
-    than ``size``, rounded up to the model's ``multiple``; ``None`` at the floor."""
-    if size <= multiple:
+    than ``size``, no shorter than ``least``, rounded up to the model's ``multiple``; ``None`` at the floor."""
+    if size <= max(least, multiple):
         return None
     for count in range(max(2, extent // size + 1), extent + 1):
-        shorter = -(-balanced_patch(extent, count, overlap) // multiple) * multiple
+        shorter = -(-max(least, balanced_patch(extent, count, overlap)) // multiple) * multiple
         if shorter < size:
             return shorter
     return None
@@ -293,6 +293,7 @@ def next_patch_candidate(
     usable_bytes: float,
     snap: list[int] | None = None,
     overlap: OverlapSpec = None,
+    min_size: list[int] | None = None,
 ) -> list[int] | None:
     """One shrink step toward a patch whose step fits ``usable_bytes``; ``None`` = nothing smaller.
 
@@ -304,8 +305,9 @@ def next_patch_candidate(
     With a measured transient the axes split until the patch's pixels fit ``usable / measured`` of the
     failed one (activations are ~linear in pixels: one restart); without one, or when the measurement
     claims the candidate already fits, one split per restart. Sizes round up to the model's valid
-    multiples (``snap``). ``None`` means no smaller candidate exists (every free axis at its floor, or
-    ``usable_bytes`` leaves the step no memory at all): the caller owns the error message.
+    multiples (``snap``) and stop at the patch's ``min_size``. ``None`` means no smaller candidate exists
+    (every free axis at its floor, or ``usable_bytes`` leaves the step no memory at all): the caller owns
+    the error message.
     """
     free = [d for d, p in enumerate(patch_size) if p == 0] if patch_size else list(range(len(candidate)))
     if not free or usable_bytes <= 0:
@@ -319,7 +321,8 @@ def next_patch_candidate(
         for axis in free:
             axis_overlap = overlap[axis] if isinstance(overlap, list) else overlap
             multiple = free_axis_rounding(snap, axis, len(candidate))
-            shorter = _split(int(shape[axis]), sizes[axis], axis_overlap, multiple)
+            least = min_size[axis] if min_size else 0
+            shorter = _split(int(shape[axis]), sizes[axis], axis_overlap, multiple, least)
             if shorter is not None:
                 splits[axis] = shorter
         if not splits:
@@ -401,4 +404,5 @@ class VramAutoPatchMixin:
             usable,
             self._downsampling_factor,
             self._vram_patch_overlap,
+            self.dataset.patch.min_size,
         )

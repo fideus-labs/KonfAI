@@ -1270,6 +1270,30 @@ def test_the_default_pads_after_the_volume():
 
 
 @pytest.mark.parametrize("placement", ["pad", "end", "spread"])
+@pytest.mark.parametrize(("shape", "window"), [([5, 6, 7], [8, 12]), ([5, 8, 17], [8, 20]), ([5, 13, 3], [16, 12])])
+def test_a_free_axis_is_padded_as_a_patch_of_min_size_pads_it(placement, shape, window):
+    """The slice is read whole and never smaller than ``min_size``, both rounded to the network's multiple: what a
+    patch of that window reads, stack of neighbors and padding included."""
+    volume = torch.randn(1, *shape)
+    free = DatasetPatch([1, 0, 0], pad_value=-2, extend_slice=2, placement=placement, min_size=[1, 8, 10])
+    free.free_axis_multiple = [4, 4]
+    fixed = DatasetPatch([1, *window], pad_value=-2, extend_slice=2, placement=placement)
+    for patch in (free, fixed):
+        patch.load(shape)
+    assert free.get_size() == fixed.get_size() == shape[0]
+    for index in range(shape[0]):
+        assert torch.equal(free.get_data(volume, index, 0, True), fixed.get_data(volume, index, 0, True))
+
+
+@pytest.mark.parametrize(
+    ("patch_size", "min_size"), [([1, 0, 0], [288, 288]), ([1, 96, 0], [1, 288, 288]), ([], [8, 8])]
+)
+def test_a_min_size_that_fits_no_free_axis_is_refused(patch_size, min_size):
+    with pytest.raises(ConfigError, match="min_size"):
+        DatasetPatch(patch_size, min_size=min_size)
+
+
+@pytest.mark.parametrize("placement", ["pad", "end", "spread"])
 @pytest.mark.parametrize("combine_cls", [None, Trim, Mean, Cosinus, Gaussian])
 def test_each_placement_streams_as_it_assembles_whole(placement, combine_cls):
     """Whatever the placement, the patches read off a volume reassemble it, whole and slab by slab alike."""

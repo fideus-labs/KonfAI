@@ -72,6 +72,7 @@ fixed floor.
 
 - **`Dataset.Patch`** cuts what the loader hands the model. Its keys:
   - `patch_size` (default `[128, 128, 128]`).
+  - `min_size`: the least size of a free (`0`) axis, one per axis; a shorter case is padded up to it.
   - `overlap`: voxels, a fraction or a per-axis list; `null` means 20%.
   - `pad_value`: `null` pads with the minimum, `edge` with the edge voxel.
   - `extend_slice`: 2.5-D context when `patch_size[0] == 1`.

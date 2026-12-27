@@ -24,6 +24,7 @@ primitive itself runs on a real CUDA device when one is present.
 
 import numpy as np
 import pytest
+from konfai.data.patching import DatasetPatch
 from konfai.data.reduction import Mean, Reduction
 from konfai.predictor import Predictor
 from konfai.utils.errors import DatasetManagerError
@@ -135,6 +136,15 @@ class TestShrinkLoop:
     def test_the_floor_is_reported_as_none_not_a_loop(self):
         assert run_until_fits([0, 0, 0], [64, 64, 64], _linear_probe(1e9), usable=10.0) is None
 
+    def test_no_patch_is_cut_shorter_than_min_size(self):
+        # 300 rounds up to the model's 320: the axes stop there, whatever the card still lacks.
+        def cut(candidate):
+            snap, least = [32, 32], [1, 300, 300]
+            return next_patch_candidate(candidate, [1, 0, 0], [90, 480, 512], 10**9, 1.0, snap, 0.5, least)
+
+        assert cut([1, 480, 512]) == [1, 320, 320]
+        assert cut([1, 320, 320]) is None
+
     def test_no_free_axis_means_nothing_to_shrink(self):
         assert next_patch_candidate([32, 32, 32], [32, 32, 32], [64, 64, 64], None, usable_bytes=1e9) is None
 
@@ -171,6 +181,8 @@ class _Writer:
 
 
 class _Data:
+    patch = DatasetPatch([0, 0, 0])
+
     def __init__(self, worst):
         self._worst = worst
 

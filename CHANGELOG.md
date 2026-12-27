@@ -422,6 +422,9 @@ batches a second on 8 processors and 42 on 1, without the model. The `cluster` o
 `cpus_per_task` too
 - **data**: `patch_size: []` is the whole case whatever its axes: one config takes 2-D and 3-D images, cut or coarsened
 when a case holds more than `max_voxels`
+- **data**: `min_size` of a `Patch` block is the least size of a free (`0`) axis. With `patch_size: [1, 0, 0]` and
+`min_size: [1, 288, 288]`, a 2.5-D model reads each slice whole, and pads a slice smaller than its training window as a
+patch of that window did
 - **export**: `patch_size: [1, 0, 0]` exports the 2-D network with both sides free
 
 ### 🐛 Bug Fixes

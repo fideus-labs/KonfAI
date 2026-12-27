@@ -2391,7 +2391,12 @@ def test_a_prediction_measures_its_batch_over_copies_of_another_shape_it_pads(
 
 def test_the_worst_case_voxels_are_those_of_one_case_not_of_the_per_axis_maximum() -> None:
     data = object.__new__(DataPrediction)
-    data._managers = {"Volume": [SimpleNamespace(shapes=[[202, 362, 362]]), SimpleNamespace(shapes=[[89, 512, 512]])]}
-    data._validation_managers = None
+    data._managers = {
+        "Volume": [SimpleNamespace(base_shape=[1], shapes=[shape]) for shape in ([202, 362, 362], [89, 512, 512])]
+    }
+    data._validation_managers = data.patch = None
     assert data.worst_case_shape() == [202, 512, 512]
     assert data.worst_case_voxels() == 202 * 362 * 362
+    # What a free axis is padded to counts, and two cases both shorter stack.
+    data.patch = DatasetPatch([1, 0, 0], min_size=[1, 600, 600])
+    assert data.worst_case_shape() == [202, 600, 600] and data.patches_stack()

@@ -96,11 +96,17 @@ class Patch(ABC):
         # The model's per-axis downsampling factor a FREE (``0``) axis rounds up to, set before the grids
         # are cut. ``None`` outside a model or for a network that never downsamples.
         self.free_axis_multiple: list[int] | None = None
+        #: The least extent a free axis is given, per axis (``at_least``); None for none.
+        self.min_size: list[int] | None = None
         # Whether a free (``0``) axis was DECLARED, captured before the OOM re-plan pins ``patch_size``
         # in place.
         self._declared_free_axis: bool = (
             patch_size is not None and any(p == 0 for p in patch_size) and not all(p == 0 for p in patch_size)
         )
+
+    def at_least(self, shape: Sequence[int]) -> list[int]:
+        """The spatial ``shape`` a free axis is sized on: its own, no axis under ``min_size``."""
+        return [max(extent, least) for extent, least in zip(shape, self.min_size or shape, strict=True)]
 
     def load(self, shape: list[int], a: int = 0) -> None:
         """Record the spatial shape copy ``a``'s grid is cut on; the cut itself waits for a consumer."""
@@ -185,6 +191,7 @@ class Patch(ABC):
         constant_padding = []
         if self.pad_to_patch and self.patch_size is not None:
             nspatial = len(slices)
+            sized_on = self.at_least(data_shape[-nspatial:])
             for dim_it, _slice in enumerate(reversed(slices)):
                 axis = nspatial - 1 - dim_it
                 extent = data_shape[-dim_it - 1]
@@ -192,8 +199,9 @@ class Patch(ABC):
                 if declared != 0:
                     target = declared
                 else:
-                    # A FREE axis pads up to THIS case's extent rounded to the model's downsampling multiple.
-                    target = free_axis_extent(extent, self.free_axis_multiple, axis, nspatial)
+                    # A FREE axis pads up to THIS case's extent (``min_size`` at least) rounded to the model's
+                    # downsampling multiple.
+                    target = free_axis_extent(sized_on[axis], self.free_axis_multiple, axis, nspatial)
                 p = 0 if _slice.start + target <= extent else target - (extent - _slice.start)
                 # Placed ``end`` or ``spread``, the volume sits in the middle of its patch: half the padding before
                 # it (the floor). Placed on the stride, all of it comes after.
@@ -285,6 +293,9 @@ class DatasetPatch(Patch):
     pixel to its last, each start rounded to a pixel and one that rounds onto the previous start placed once. Under
     ``end`` and ``spread`` only an axis shorter than the patch is padded, the floor of half the padding before the
     volume and the rest after.
+
+    ``min_size`` is the least extent a free (``0``) axis is given, one per axis: a shorter case is padded up to it, as a
+    patch of that size pads it, for a network that never saw a smaller window.
     """
 
     def __init__(
@@ -298,8 +309,18 @@ class DatasetPatch(Patch):
         vram_bytes_per_voxel: float | None = None,
         ram_bytes_per_voxel: float | None = None,
         placement: Placement = "pad",
+        min_size: list[int] | None = None,
     ) -> None:
         super().__init__(patch_size, overlap, pad_value, extend_slice, placement)
+        if min_size is not None and (
+            len(min_size) != len(patch_size or [])
+            or any(0 < size < least for size, least in zip(patch_size or [], min_size, strict=True))
+        ):
+            raise ConfigError(
+                f"Patch min_size {min_size} does not fit patch_size {patch_size}.",
+                "Give one size per axis, the axis's own where patch_size fixes it: min_size: [1, 288, 288] with"
+                " patch_size: [1, 0, 0].",
+            )
         if mode not in ("tile", "resample"):
             raise ConfigError(
                 f"Patch has an unknown mode '{mode}'.",
@@ -313,6 +334,7 @@ class DatasetPatch(Patch):
                 "Patch max_voxels has no axis to cut: patch_size is None.",
                 "Write 'patch_size: []' for the whole case, cut or coarsened when it holds more.",
             )
+        self.min_size = min_size
         self.mode = mode
         self.max_voxels = max_voxels
         self.vram_bytes_per_voxel = vram_bytes_per_voxel
