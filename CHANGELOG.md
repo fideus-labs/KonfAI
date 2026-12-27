@@ -738,8 +738,6 @@ app stopped on `No module named 'torchvision'` on a new installation. One alread
 - **apps**: the `requirements.txt` that `konfai-apps bundle` drafts names `scipy` and `torchvision` when the app imports
 them, and no longer what KonfAI installs (`SimpleITK`, `ruamel.yaml`, `safetensors`)
 - **apps**: a `KonfAIInference` stage whose app is not found prints the refusal alone: it came with a traceback
-- **apps**: a fine-tuning ended by a signal leaves no `konfai_finetune_*` folder, with its checkpoints, in the temporary
-directory
 - **impact-reg**: `register` refuses an app of 2-D images only (the keypoint matchers of `fidopt-registration`) with
 the `konfai-apps infer` command that runs it: it said nothing of it on a color pair, and failed inside the app on a gray
 one

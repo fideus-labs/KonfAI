@@ -29,12 +29,12 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
 import numpy as np
@@ -139,20 +139,6 @@ def _start_workspace_janitor(workspace_dir: Path) -> subprocess.Popen[bytes] | N
 
 
 @contextmanager
-def _temporary_folder(prefix: str) -> Iterator[Path]:
-    """A temporary folder, removed at the end even when a signal ends the process."""
-    folder = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
-    janitor = _start_workspace_janitor(folder)
-    try:
-        yield folder
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-        if janitor is not None:
-            janitor.kill()
-            janitor.communicate()  # reaps it and closes the pipe
-
-
-@contextmanager
 def _workspace(workspace: Path) -> Iterator[None]:
     """An app's run in ``workspace``: its working directory and its imports there, and the app's modules gone with it
     (the next app in this process has a ``model.py`` too), the caller's directory back."""
@@ -234,29 +220,42 @@ def checked_output(output: Path) -> Path:
 def _run_in_workspace(func: Callable[..., None], bound: inspect.BoundArguments) -> None:
     """``func`` run with its arguments resolved against the caller's directory, inside its workspace."""
     tmp_dir = bound.arguments.get("tmp_dir")
-    workspace = _temporary_folder("konfai_app_") if tmp_dir is None else nullcontext(Path(tmp_dir).resolve())
+    auto_created = tmp_dir is None
+    if auto_created:
+        workspace_dir = Path(tempfile.mkdtemp(prefix="konfai_app_"))
+    else:
+        workspace_dir = Path(cast(str | os.PathLike[str], tmp_dir))
+    workspace_dir = workspace_dir.resolve()
+    janitor = None
     try:
-        with workspace as workspace_dir:
-            # Resolve every caller-supplied path against the caller's directory before chdir'ing
-            # into the workspace: a relative path would otherwise be interpreted inside the
-            # (possibly auto-created and then deleted) temporary workspace. A URI names a store read
-            # in place: as a path it would resolve to '<cwd>/s3:/bucket/...'.
-            if bound.arguments.get("output") is not None:
-                bound.arguments["output"] = checked_output(bound.arguments["output"])
-            for key in ("inputs", "gt", "mask"):
-                value = bound.arguments.get(key)
-                if value is not None:
-                    bound.arguments[key] = [
-                        [str(p) if uri.is_uri(str(p)) else absolute_path(p) for p in group] for group in value
-                    ]
-            if bound.arguments.get("dataset") is not None:
-                bound.arguments["dataset"] = Path(bound.arguments["dataset"]).resolve()
-            repository = getattr(bound.arguments.get("self"), "app_repository", None)
-            with repository.held() if repository else nullcontext(), _workspace(workspace_dir), MinimalLog():
-                func(*bound.args, **bound.kwargs)
+        if auto_created:
+            janitor = _start_workspace_janitor(workspace_dir)
+        # Resolve every caller-supplied path against the caller's directory before chdir'ing
+        # into the workspace: a relative path would otherwise be interpreted inside the
+        # (possibly auto-created and then deleted) temporary workspace. A URI names a store read
+        # in place: as a path it would resolve to '<cwd>/s3:/bucket/...'.
+        if bound.arguments.get("output") is not None:
+            bound.arguments["output"] = checked_output(bound.arguments["output"])
+        for key in ("inputs", "gt", "mask"):
+            value = bound.arguments.get(key)
+            if value is not None:
+                bound.arguments[key] = [
+                    [str(p) if uri.is_uri(str(p)) else absolute_path(p) for p in group] for group in value
+                ]
+        if bound.arguments.get("dataset") is not None:
+            bound.arguments["dataset"] = Path(bound.arguments["dataset"]).resolve()
+        repository = getattr(bound.arguments.get("self"), "app_repository", None)
+        with repository.held() if repository else nullcontext(), _workspace(workspace_dir), MinimalLog():
+            func(*bound.args, **bound.kwargs)
     except KeyboardInterrupt:
         print("\n[KonfAI-Apps] Manual interruption (Ctrl+C)")
         raise SystemExit(130) from None
+    finally:
+        if auto_created:
+            shutil.rmtree(str(workspace_dir), ignore_errors=True)
+        if janitor is not None:
+            janitor.kill()
+            janitor.communicate()  # reaps it and closes the pipe
 
 
 def _detail(response: Any) -> str:
@@ -2126,14 +2125,12 @@ class KonfAIApp(AbstractKonfAIApp):
         # The training runs in a scratch folder, so the bundle stays a clean app. Relative classpaths ('classpath:
         # sub/UNet.yml') resolve against the config's parent: the app's support files sit beside the config copies.
         config_path = Path(config_file)
-        with ExitStack() as stack, _temporary_folder("konfai_finetune_") as work_dir:
-            stack.callback(self._clear_dataset)
-            _copy_workspace(
-                work_dir,
-                lambda file: (
-                    file.suffix.lower() in {".py", ".yml", ".yaml"} and file.resolve() != config_path.resolve()
-                ),
-            )
+        work_dir = Path(tempfile.mkdtemp(prefix="konfai_finetune_")).resolve()
+        _copy_workspace(
+            work_dir,
+            lambda file: file.suffix.lower() in {".py", ".yml", ".yaml"} and file.resolve() != config_path.resolve(),
+        )
+        try:
             for checkpoint_name, checkpoint_src in selected_models:
                 stem = Path(checkpoint_name).stem
                 train_name = f"{name}_{stem}"
@@ -2186,6 +2183,9 @@ class KonfAIApp(AbstractKonfAIApp):
                 # app.json, and the fine-tuned checkpoints): a root-only iterdir silently drops everything nested.
                 # The ./Dataset symlink is the user's input, not a bundle asset, so it is excluded.
                 _copy_workspace(output_dir, lambda file: "Dataset" not in file.parts)
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+            self._clear_dataset()
 
     def __str__(self) -> str:
         return str(self.app_repository)
