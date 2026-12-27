@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 import torch
 from konfai.utils.runtime import save_weights
+from konfai_apps.check import unstated
 from safetensors import safe_open
 
 pytestmark = pytest.mark.slow
@@ -761,6 +762,8 @@ def _check(tmp_path: Path, app_dir: Path, *arguments: str) -> tuple[subprocess.C
 def test_konfai_apps_check_says_what_the_app_supports(tmp_path: Path) -> None:
     app_dir = tmp_path / "TinySynthesisApp"
     _write_local_synthesis_app(app_dir)
+    for name, workflow in (("Prediction", "PREDICTION"), ("Evaluation", "EVALUATION"), ("Uncertainty", "EVALUATION")):
+        unstated(app_dir / f"{name}.yml", workflow, tmp_path / "log", timeout=120)  # a published config is complete
 
     result, lines = _check(tmp_path, app_dir, "--cpu", "1")  # no data: the check makes its case
 

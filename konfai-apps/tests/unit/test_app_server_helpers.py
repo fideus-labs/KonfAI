@@ -113,31 +113,26 @@ def test_save_uploads_cleans_previous_files_on_total_limit(tmp_path: Path) -> No
 
 
 def test_app_lifespan_initializes_gpu_semaphores(monkeypatch: pytest.MonkeyPatch) -> None:
-    old = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
+    old = app_server.SERVER_STATE.gpu_semaphores.copy()
+    app_server.SERVER_STATE.gpu_semaphores.clear()
     monkeypatch.setattr(app_server.konfai, "get_available_devices", lambda: ([0, 2], ["gpu0", "gpu2"]))
 
     async def scenario() -> None:
         async with app_server.lifespan(app_server.app):
-            assert sorted(app_server.GPU_SEM) == [0, 2]
+            assert sorted(app_server.SERVER_STATE.gpu_semaphores) == [0, 2]
 
     try:
         asyncio.run(scenario())
-        assert app_server.GPU_SEM == {}
+        assert app_server.SERVER_STATE.gpu_semaphores == {}
     finally:
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old)
-
-
-def test_server_state_keeps_backward_compatible_aliases() -> None:
-    assert app_server.GPU_SEM is app_server.SERVER_STATE.gpu_semaphores
-    assert app_server.JOBS is app_server.SERVER_STATE.jobs
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update(old)
 
 
 def test_active_job_count_ignores_finished_jobs() -> None:
-    old_jobs = dict(app_server.JOBS)
-    app_server.JOBS.clear()
-    app_server.JOBS.update(
+    old_jobs = dict(app_server.SERVER_STATE.jobs)
+    app_server.SERVER_STATE.jobs.clear()
+    app_server.SERVER_STATE.jobs.update(
         {
             "queued": _make_job("queued", "queued"),
             "running": _make_job("running", "running"),
@@ -147,29 +142,29 @@ def test_active_job_count_ignores_finished_jobs() -> None:
     try:
         assert app_server.active_job_count() == 2
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(old_jobs)
 
 
 def test_get_job_or_404_returns_registered_job() -> None:
-    old_jobs = dict(app_server.JOBS)
+    old_jobs = dict(app_server.SERVER_STATE.jobs)
     job = _make_job("known", "running")
-    app_server.JOBS.clear()
-    app_server.JOBS[job.job_id] = job
+    app_server.SERVER_STATE.jobs.clear()
+    app_server.SERVER_STATE.jobs[job.job_id] = job
     try:
         assert app_server.get_job_or_404(job.job_id) is job
         with pytest.raises(HTTPException, match="Unknown job_id"):
             app_server.get_job_or_404("missing")
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(old_jobs)
 
 
 def test_acquire_and_release_gpus_in_auto_mode() -> None:
     async def scenario() -> None:
-        old = app_server.GPU_SEM.copy()
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update({0: asyncio.Semaphore(1)})
+        old = app_server.SERVER_STATE.gpu_semaphores.copy()
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update({0: asyncio.Semaphore(1)})
         try:
             job = app_server.Job(
                 job_id="job",
@@ -184,10 +179,10 @@ def test_acquire_and_release_gpus_in_auto_mode() -> None:
             assert job.status == "waiting"
 
             app_server.release_gpus(acquired)
-            assert app_server.GPU_SEM[0].locked() is False
+            assert app_server.SERVER_STATE.gpu_semaphores[0].locked() is False
         finally:
-            app_server.GPU_SEM.clear()
-            app_server.GPU_SEM.update(old)
+            app_server.SERVER_STATE.gpu_semaphores.clear()
+            app_server.SERVER_STATE.gpu_semaphores.update(old)
 
     asyncio.run(scenario())
 
@@ -218,7 +213,7 @@ def test_submit_job_cleans_workspace_when_setup_fails(
             )
 
     asyncio.run(scenario())
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
     assert run_dir.exists() is False
 
 
@@ -254,7 +249,7 @@ def test_submit_job_rejects_app_not_in_allowlist(
     # Rejected before any workspace is created or the command builder runs.
     assert calls == []
     assert run_dir.exists() is False
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
 
 
 def test_submit_job_errors_when_gpu_requested_but_none_available(
@@ -265,8 +260,8 @@ def test_submit_job_errors_when_gpu_requested_but_none_available(
     monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
     monkeypatch.setattr(app_server, "_APPS", ["demo"])
 
-    old = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
+    old = app_server.SERVER_STATE.gpu_semaphores.copy()
+    app_server.SERVER_STATE.gpu_semaphores.clear()
 
     @app_server.submit_job()
     async def stub_job(*args, **kwargs):
@@ -288,10 +283,10 @@ def test_submit_job_errors_when_gpu_requested_but_none_available(
     try:
         asyncio.run(scenario())
     finally:
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old)
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update(old)
 
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
     assert run_dir.exists() is False
 
 
@@ -303,9 +298,9 @@ def test_submit_job_rejects_unknown_gpu_id(
     monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
     monkeypatch.setattr(app_server, "_APPS", ["demo"])
 
-    old = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
-    app_server.GPU_SEM.update({0: asyncio.Semaphore(1)})
+    old = app_server.SERVER_STATE.gpu_semaphores.copy()
+    app_server.SERVER_STATE.gpu_semaphores.clear()
+    app_server.SERVER_STATE.gpu_semaphores.update({0: asyncio.Semaphore(1)})
 
     @app_server.submit_job()
     async def stub_job(*args, **kwargs):
@@ -327,10 +322,10 @@ def test_submit_job_rejects_unknown_gpu_id(
     try:
         asyncio.run(scenario())
     finally:
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old)
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update(old)
 
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
     assert run_dir.exists() is False
 
 
@@ -390,7 +385,7 @@ def _capture_submit_cmd(
     async def stub_job(*args, **kwargs):  # type: ignore[no-untyped-def]
         return ["konfai-apps", "infer", "demo"]
 
-    old_jobs = dict(app_server.JOBS)
+    old_jobs = dict(app_server.SERVER_STATE.jobs)
 
     async def scenario() -> None:
         await stub_job(app_name="demo", **submit_kwargs)
@@ -399,8 +394,8 @@ def _capture_submit_cmd(
     try:
         asyncio.run(scenario())
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(old_jobs)
 
     return captured["cmd"]
 
@@ -427,11 +422,11 @@ def _capture_submit_gpu(
     async def stub_job(*args, **kwargs):  # type: ignore[no-untyped-def]
         return ["konfai-apps", "infer", "demo"]
 
-    old_jobs = dict(app_server.JOBS)
-    old_sem = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
+    old_jobs = dict(app_server.SERVER_STATE.jobs)
+    old_sem = app_server.SERVER_STATE.gpu_semaphores.copy()
+    app_server.SERVER_STATE.gpu_semaphores.clear()
     for gid in gpu_ids or []:
-        app_server.GPU_SEM[gid] = asyncio.Semaphore(1)
+        app_server.SERVER_STATE.gpu_semaphores[gid] = asyncio.Semaphore(1)
 
     async def scenario() -> None:
         await stub_job(app_name="demo", **submit_kwargs)
@@ -440,10 +435,10 @@ def _capture_submit_gpu(
     try:
         asyncio.run(scenario())
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old_sem)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(old_jobs)
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update(old_sem)
 
     return captured
 

@@ -320,7 +320,7 @@ def test_unknown_option_is_rejected_with_422_naming_the_key(monkeypatch: pytest.
 
     assert response.status_code == 422
     assert "mc" in response.json()["detail"]
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
 
 
 def test_option_valid_elsewhere_is_rejected_on_an_op_that_does_not_honour_it(

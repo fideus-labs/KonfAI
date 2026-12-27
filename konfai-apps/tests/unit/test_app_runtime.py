@@ -1263,7 +1263,6 @@ def test_a_run_whose_needed_apps_set_every_case_aside_predicts_nothing_and_is_re
 
 def test_a_refused_run_journals_the_records_it_wrote(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import konfai.predictor
-
     from konfai_apps.interactive import JOURNAL, read_journal
 
     for name in ("a", "b"):

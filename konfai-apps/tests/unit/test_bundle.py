@@ -320,30 +320,19 @@ def test_repackaging_refuses_previous_checkpoints_outside_the_bundle(tmp_path, r
     assert not list(bundle.parent.glob(".MR.staging-*"))
 
 
-def test_portable_asset_roles_preserve_other_native_onnx_dependencies(tmp_path, monkeypatch):
+def test_a_native_run_leaves_the_portable_assets_and_takes_the_app_s_own_graph(tmp_path, monkeypatch):
     from konfai_apps.app_repository import LocalAppRepositoryFromDirectory
-    from konfai_apps.bundle import _declare_portable_assets
 
     monkeypatch.setenv("KONFAI_APPS_INSTALL_REQUIREMENTS", "0")
     bundle = tmp_path / "MR"
     bundle.mkdir()
-    metadata = {**VALID_META, "models": ["best.safetensors"], "portable_assets": ["legacy.onnx.data"]}
+    roles = ["legacy.onnx.data", "manifest.json", "model.onnx", "model.onnx.data"]
+    metadata = {**VALID_META, "models": ["best.safetensors"], "portable_assets": roles}
     (bundle / "app.json").write_text(json.dumps(metadata))
     (bundle / "Prediction.yml").write_text("Predictor: {}\n")
-    for name in (
-        "best.safetensors",
-        "model.onnx",
-        "model.onnx.data",
-        "manifest.json",
-        "legacy.onnx.data",
-        "native_auxiliary.onnx",
-    ):
+    for name in ("best.safetensors", "native_auxiliary.onnx", *roles):
         (bundle / name).write_bytes(name.encode())
-    produced = {bundle / name for name in ("model.onnx", "model.onnx.data", "manifest.json")}
 
-    assert _declare_portable_assets(bundle, bundle / "model.onnx", produced) == bundle / "model.onnx"
-    roles = json.loads((bundle / "app.json").read_text())["portable_assets"]
-    assert roles == ["legacy.onnx.data", "manifest.json", "model.onnx", "model.onnx.data"]
     _, _, assets = LocalAppRepositoryFromDirectory(bundle.parent, bundle.name).download_inference(
         1, [], "Prediction.yml"
     )

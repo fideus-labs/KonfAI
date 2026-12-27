@@ -242,14 +242,6 @@ def test_a_user_s_presets_of_a_hub_app_are_kept_by_repository_and_app(tmp_path: 
     )
 
 
-def test_saving_defaults_never_bakes_the_chosen_preset_in(tmp_path: Path) -> None:
-    root = _app(tmp_path, _PRESETS)
-    info = app_repository_module.get_app_repository_info(f"{root}#fine_grid", False)
-    info.save_default_parameters(["iterations=99"])
-    model = _model(root / "Prediction.yml")
-    assert model["iterations"] == 99 and model["grid_spacing"] == 6
-
-
 def test_an_exported_preset_is_the_copy_s_base_and_its_presets_stay_behind(tmp_path: Path) -> None:
     root = _app(tmp_path, _PRESETS)
     info = app_repository_module.get_app_repository_info(f"{root}#coarse", False)

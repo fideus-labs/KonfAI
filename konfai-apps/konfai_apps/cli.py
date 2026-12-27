@@ -138,54 +138,6 @@ def member_counts(args: argparse.Namespace) -> dict[str, Any]:
     return {"ensemble": args.ensemble, "ensemble_models": [], "tta": args.tta, "mc": args.mc}
 
 
-def add_common_konfai_apps(parser: argparse.ArgumentParser, with_uncertainty: bool = True) -> dict[str, Any]:
-    """Add shared CLI arguments for app-focused commands and parse them."""
-    parser.add_argument(
-        "-i",
-        "--inputs",
-        type=_input_path,
-        nargs="+",
-        action="append",
-        required=True,
-        help="Input path(s): provide one or multiple volume files, or a dataset directory.",
-    )
-
-    parser.add_argument(
-        "--gt",
-        type=_input_path,
-        nargs="+",
-        action="append",
-        help="Ground-truth path(s): provide one or multiple data files, or a dataset directory.",
-    )
-
-    parser.add_argument(
-        "--mask",
-        type=_input_path,
-        nargs="+",
-        action="append",
-        help="Optional evaluation mask path: provide one or multiple volume files, or a dataset directory.",
-    )
-
-    parser.add_argument(
-        "-o",
-        "--output",
-        type=local_path,
-        default=Path("./Output").resolve(),
-        help="Output directory / file",
-    )
-    if with_uncertainty:
-        parser.add_argument("-uncertainty", action="store_true", help="Run uncertainty workflow.")
-
-    add_device(parser)
-
-    kwargs = vars(parser.parse_args())
-    if kwargs["cpu"] is not None:
-        kwargs["gpu"] = []
-    if not with_uncertainty:
-        kwargs["uncertainty"] = False
-    return kwargs
-
-
 def _input_path(value: str) -> Path | str:
     """An argparse type: an input, a local path made absolute, or a URI kept as it is (an OME-Zarr store the run
     reads in place, chunk by chunk)."""

@@ -425,8 +425,6 @@ class AppServerState:
 
 
 SERVER_STATE = AppServerState()
-JOBS = SERVER_STATE.jobs
-GPU_SEM = SERVER_STATE.gpu_semaphores
 
 
 def active_job_count() -> int:
@@ -497,9 +495,8 @@ RESULT_RETENTION_S = float(os.environ.get("KONFAI_APPS_RESULT_RETENTION", "600")
 def release_gpus(gpus: list[int]) -> None:
     """Release previously acquired GPU semaphores for a finished job."""
     for gid in gpus:
-        sem = SERVER_STATE.gpu_semaphores.get(gid)
-        if sem:
-            sem.release()
+        if gid in SERVER_STATE.gpu_semaphores:
+            SERVER_STATE.gpu_semaphores[gid].release()
 
 
 MAX_SSE_GLOBAL = 200
@@ -698,17 +695,9 @@ def q_put_drop_oldest(q: asyncio.Queue[str], item: str) -> None:
     This keeps SSE log streaming responsive even when producers are temporarily
     faster than consumers.
     """
-    try:
-        q.put_nowait(item)
-    except asyncio.QueueFull:
-        try:
-            q.get_nowait()
-        except asyncio.QueueEmpty:
-            return
-        try:
-            q.put_nowait(item)
-        except asyncio.QueueFull:
-            pass
+    if q.full():
+        q.get_nowait()
+    q.put_nowait(item)
 
 
 def emit_log(job: Job, line: str) -> None:

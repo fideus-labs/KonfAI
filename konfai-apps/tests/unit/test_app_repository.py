@@ -2193,28 +2193,6 @@ def test_get_parameters_constraints_from_an_installed_package_classpath(tmp_path
     }
 
 
-def test_save_default_parameters_persists_to_local_config(tmp_path: Path) -> None:
-    repo, prediction = _local_repo_with_config(tmp_path, _MODEL_CONFIG)
-    repo.save_default_parameters(["iterations=999"])  # bare model-parameter name
-    data = YAML().load(prediction.read_text())
-    assert data["Predictor"]["Model"]["RegistrationNet"]["iterations"] == 999  # persisted on disk
-
-
-def test_save_default_parameters_noop_when_empty(tmp_path: Path) -> None:
-    repo, prediction = _local_repo_with_config(tmp_path, _MODEL_CONFIG)
-    before = prediction.read_text()
-    repo.save_default_parameters(None)
-    repo.save_default_parameters([])
-    assert prediction.read_text() == before
-
-
-def test_save_default_parameters_missing_config_raises(tmp_path: Path) -> None:
-    repo, prediction = _local_repo_with_config(tmp_path, _MODEL_CONFIG)
-    prediction.unlink()
-    with pytest.raises(AppRepositoryError):
-        repo.save_default_parameters(["iterations=1"])
-
-
 def test_export_app_materialises_local_copy_with_overrides(tmp_path: Path) -> None:
     repo, prediction = _local_repo_with_config(tmp_path, _MODEL_CONFIG)
     (prediction.parent / "model.safetensors").write_text("weights", encoding="utf-8")
@@ -2235,14 +2213,12 @@ def test_export_app_materialises_local_copy_with_overrides(tmp_path: Path) -> No
     assert exported.get_parameters()["values"]["iterations"] == 777
 
 
-def test_the_tuned_values_reach_an_included_model_in_a_copy_and_are_refused_in_place(tmp_path: Path) -> None:
+def test_the_tuned_values_reach_an_included_model_in_a_copy(tmp_path: Path) -> None:
     repo, config = _local_repo_with_config(tmp_path, "Predictor:\n  Model: !include model.yml\n")
     block = config.with_name("model.yml")
     block.write_text("classpath: torch.nn:Dropout\nDropout:\n  p: 0.5\n", encoding="utf-8")
 
     repo.export_app(tmp_path / "copy", config_overrides=["p=0.25"])
-    with pytest.raises(AppRepositoryError, match="includes a block of another file"):
-        repo.save_default_parameters(["p=0.25"])
 
     exported = YAML().load(tmp_path / "copy" / "Prediction.yml")
     assert exported["Predictor"]["Model"]["Dropout"]["p"] == 0.25

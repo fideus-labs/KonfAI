@@ -292,11 +292,7 @@ def _multipart_body(files: list[tuple[str, Any]], data: dict[str, Any]) -> Any:
     return MultipartEncoder(fields=fields)
 
 
-class AbstractKonfAIApp:
-    """Common base class for local and remote KonfAI App runners."""
-
-
-class KonfAIAppClient(AbstractKonfAIApp):
+class KonfAIAppClient:
     """
     Client-side helper to submit jobs to a remote KonfAI app server.
 
@@ -1065,7 +1061,7 @@ def _copy_workspace(destination: Path, keep: Callable[[Path], bool]) -> None:
             shutil.copy2(file, target)
 
 
-class KonfAIApp(AbstractKonfAIApp):
+class KonfAIApp:
     """
     Local runner for KonfAI applications.
 
@@ -2186,9 +2182,6 @@ class KonfAIApp(AbstractKonfAIApp):
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
             self._clear_dataset()
-
-
-run_remote_job = KonfAIAppClient.run_remote_job
 
 
 def volumes(folder: Path) -> dict[str, Path]:

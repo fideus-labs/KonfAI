@@ -99,16 +99,16 @@ def test_job_result_endpoint_reports_pending_and_done_jobs(
     client: TestClient,
     tmp_path: Path,
 ) -> None:
-    previous_jobs = dict(app_server.JOBS)
+    previous_jobs = dict(app_server.SERVER_STATE.jobs)
     pending_job = _make_job("pending", "running")
     zip_path = tmp_path / "result.zip"
     zip_path.write_bytes(b"PK\x03\x04demo")
     done_job = _make_job("done", "done", zip_path=zip_path)
-    app_server.JOBS.clear()
-    app_server.JOBS[pending_job.job_id] = pending_job
-    app_server.JOBS[done_job.job_id] = done_job
+    app_server.SERVER_STATE.jobs.clear()
+    app_server.SERVER_STATE.jobs[pending_job.job_id] = pending_job
+    app_server.SERVER_STATE.jobs[done_job.job_id] = done_job
     killed_job = _make_job("killed", "running")
-    app_server.JOBS[killed_job.job_id] = killed_job
+    app_server.SERVER_STATE.jobs[killed_job.job_id] = killed_job
 
     try:
         assert client.post(f"/jobs/{killed_job.job_id}/kill").json()["status"] == "killed"
@@ -116,8 +116,8 @@ def test_job_result_endpoint_reports_pending_and_done_jobs(
         pending = client.get(f"/jobs/{pending_job.job_id}/result")
         done = client.get(f"/jobs/{done_job.job_id}/result")
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(previous_jobs)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(previous_jobs)
 
     assert pending.status_code == 202
     assert pending.json() == {"job_id": "pending", "status": "running"}
@@ -134,7 +134,7 @@ def test_a_second_log_stream_of_a_job_is_refused_with_its_own_status(
     monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
     job = _make_job("streamed", "running")
     job.log_q.put_nowait("__DONE__")
-    monkeypatch.setitem(app_server.JOBS, job.job_id, job)
+    monkeypatch.setitem(app_server.SERVER_STATE.jobs, job.job_id, job)
     monkeypatch.setattr(app_server.SERVER_STATE, "active_sse_jobs", {job.job_id})  # a stream of the job is open
 
     refused = client.get(f"/jobs/{job.job_id}/logs")
@@ -303,7 +303,7 @@ def test_group_sizes_that_do_not_cover_the_uploads_are_refused(submit, groups: s
 
     assert response.status_code == 422, [cmd for _, cmd in scheduled]
     assert scheduled == []
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
 
 
 @pytest.mark.parametrize(
@@ -341,7 +341,7 @@ def _finished(tmp_path: Path, script: str, monkeypatch: pytest.MonkeyPatch) -> a
     job = _make_job("ran", "queued", tmp_path / "result.zip")
     job.run_dir, job.output_dir = tmp_path, tmp_path / "Output"
     job.output_dir.mkdir()  # as the server makes it
-    monkeypatch.setitem(app_server.JOBS, job.job_id, job)
+    monkeypatch.setitem(app_server.SERVER_STATE.jobs, job.job_id, job)
     app_server._run_job_sync(job, [sys.executable, "-c", script])
     return job
 

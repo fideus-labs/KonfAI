@@ -660,8 +660,8 @@ def export_graph_into_bundle(
             source = next(source for source, named in zip(sources, stems, strict=True) if named == stem)
             path, own = export(source, staging / stem)
             path.replace(staging / f"{stem}.onnx")
-            for held, others in manifest["conditions"].items():
-                others += [condition for condition in own["conditions"][held] if condition not in others]
+            for kind, others in manifest["conditions"].items():
+                others += [condition for condition in own["conditions"][kind] if condition not in others]
             if manifest.get("patch_combine") and any(
                 own.get(key) != manifest.get(key) for key in ("output", "outputs")
             ):
@@ -682,7 +682,12 @@ def export_graph_into_bundle(
     stale = (portable & earlier) - produced
     for name in stale:
         (bundle / name).unlink(missing_ok=True)
-    return _declare_portable_assets(bundle, bundle / onnx_path.name, {bundle / name for name in produced}, stale)
+    if metadata.exists():
+        # The files only KonfAI Edge consumes: a native run does not copy them into its workspace
+        # (``download_inference``). Only what this export produced: a custom app can depend on an ONNX file of its own.
+        held["portable_assets"] = sorted((portable | produced) - stale)
+        owned_destination(metadata).write_text(json.dumps(held, indent=2))
+    return bundle / onnx_path.name
 
 
 def _read_weights_beside(graph: Path, checkpoint: Path) -> None:
@@ -727,18 +732,13 @@ def _graphs_named(node: Any, under: str = "") -> Iterator[str]:
                 yield from _graphs_named(value, under if under in ("members", "graphs", "enter") else key)
 
 
-def _written_by_export(file: Path, key: str) -> dict[str, Any]:
-    """What ``file`` holds where an export wrote it, which ``key`` tells: a file of the app's own holds nothing here."""
-    with suppress(OSError, ValueError, TypeError):
-        held = json.loads(file.read_text(encoding="utf-8"))
-        if key in held:
-            return held
-    return {}
-
-
 def exported_graphs(bundle: Path) -> set[str]:
     """The graphs the ``manifest.json`` of the export into ``bundle`` names; none for a manifest of the app's own."""
-    return {*_graphs_named(_written_by_export(bundle / "manifest.json", "konfai_edge_manifest"))}
+    with suppress(OSError, ValueError, TypeError):
+        manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+        if "konfai_edge_manifest" in manifest:
+            return {*_graphs_named(manifest)}
+    return set()
 
 
 def _shapes(checkpoint: Path) -> frozenset[tuple[str, tuple[int, ...]]]:
@@ -764,26 +764,6 @@ def _bundle_checkpoint(bundle: Path, name: str) -> Path:
         return bundle / published_checkpoint(path.name)
     candidates = [path.with_name(path.name + suffix) for suffix in WEIGHTS]
     return next((candidate for candidate in candidates if candidate.exists()), candidates[0])
-
-
-def _declare_portable_assets(bundle: Path, artifact: Path, produced: set[Path], gone: Collection[str] = ()) -> Path:
-    """Record in the bundle's ``app.json`` the files only KonfAI Edge consumes (the ONNX graph and its
-    manifest), so a native run does not copy them into its workspace
-    (``download_inference``), less those ``gone``. Only artifacts this export produced receive a role: a custom native
-    app can already depend on another ONNX file. The core exporter returns self-contained models
-    and removes their external-data sidecars. Returns ``artifact`` unchanged."""
-    metadata_path = bundle / "app.json"
-    if not metadata_path.exists():
-        return artifact
-    portable = {path.resolve().relative_to(bundle.resolve()).as_posix() for path in produced if path.is_file()}
-    try:
-        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return artifact
-    declared = [str(name) for name in metadata.get("portable_assets", [])]
-    metadata["portable_assets"] = sorted((set(declared) | portable) - set(gone))
-    owned_destination(metadata_path).write_text(json.dumps(metadata, indent=2))
-    return artifact
 
 
 def run_bundle_cli(args: dict[str, Any]) -> None:

@@ -1783,19 +1783,6 @@ class LocalAppRepository(AppRepositoryInfo):
                 return key, value
         return None, None
 
-    def save_default_parameters(self, overrides: list[str] | None, prediction_file: str = "Prediction.yml") -> None:
-        """Persist ``--set`` overrides into the app config so they become its defaults for the next run.
-
-        Only local-directory apps support this (their config file is edited in place). An app resolved from a
-        shared source such as the Hugging Face cache raises, because edits there are overwritten on refresh
-        and shared across every user of the cache: copy it into a local folder to keep tuned defaults.
-        """
-        raise AppRepositoryError(
-            f"Saving parameters as defaults is only supported for local-directory apps. App '{self._app_name}' "
-            "is resolved from a shared source (e.g. the Hugging Face cache), where edits are not durable: "
-            "copy it into a local folder and run against that to keep tuned defaults."
-        )
-
     def export_app(
         self,
         path: Path,
@@ -2317,31 +2304,6 @@ class LocalAppRepositoryFromDirectory(LocalAppRepository):
 
     def _sibling(self, app_name: str) -> str:
         return str(self._app_directory / app_name)
-
-    def save_default_parameters(self, overrides: list[str] | None, prediction_file: str = "Prediction.yml") -> None:
-        """Edit the app-folder config in place so the tuned ``--set`` values become its defaults.
-
-        The config file lives in the app directory, so applying the overrides to it persists them: the next
-        run of this local app uses the tuned values as its defaults. ``overrides`` use the same
-        ``PATH=VALUE`` syntax as ``--set`` / :meth:`_apply_config_overrides`.
-        """
-        if not overrides:
-            return
-        config = self._app_directory / self._app_name / prediction_file
-        if not config.is_file():
-            raise AppRepositoryError(f"Cannot save defaults: '{prediction_file}' not found in app '{self._app_name}'.")
-        from konfai.utils.config import _inline, _load_tree
-
-        if _inline(_load_tree(config)):  # its includes stay the author's: no block of another file is written here
-            raise AppRepositoryError(
-                f"Cannot save defaults: '{prediction_file}' of app '{self._app_name}' includes a block of another file.",
-                "Edit that file, or export the tuned app as a copy, which holds the block in place.",
-            )
-        preset, self._preset = self._preset, None  # the base config's defaults: the chosen preset is not baked in
-        try:
-            self._apply_config_overrides(str(config), overrides)
-        finally:
-            self._preset = preset
 
 
 @functools.cache
