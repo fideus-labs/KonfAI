@@ -63,7 +63,7 @@ def request(control_path: Path) -> dict[str, Any]:
     best-effort, never fatal."""
     try:
         data = json.loads(control_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # not JSON, or not UTF-8
         return {}
     return data if isinstance(data, dict) and isinstance(data.get("revision", 0), int) else {}
 
