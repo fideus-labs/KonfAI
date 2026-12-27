@@ -136,6 +136,18 @@ def _write_dvf(path: Path, vector, reference: sitk.Image) -> Path:
     return path
 
 
+def _field_only(reference: sitk.Image):
+    """A preset run that writes one field, 2 mm along x on ``reference``'s grid."""
+
+    def infer(preset, fixed, moving, fixed_masks, moving_masks, work, *args, **kwargs):
+        path = Path(work) / preset / "P000" / "DVF.mha"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_dvf(path, (2.0, 0.0, 0.0), reference)
+        return "DVF", {"P000": path}
+
+    return infer
+
+
 def test_ensemble_mean_is_the_voxelwise_mean_with_reference_geometry(tmp_path: Path) -> None:
     """konfai-apps' combine, as register calls it: the averaged DVF lands at <output>/<case>/DVF, on the members'
     shared grid."""
@@ -373,13 +385,7 @@ def test_register_reads_a_store_moving_against_an_itk_field(tmp_path: Path) -> N
     reference = sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32))  # the moving's grid
     app = reg.ImpactRegKonfAIApp()
 
-    def field_only(preset, fixed_i, moving_i, fixed_masks, moving_masks, work, *args, **kwargs):
-        out = Path(work) / preset / "P000"
-        out.mkdir(parents=True, exist_ok=True)
-        _write_dvf(out / "DVF.mha", (2.0, 0.0, 0.0), reference)
-        return "DVF", {"P000": out / "DVF.mha"}
-
-    app._infer_preset = field_only  # type: ignore[method-assign]
+    app._infer_preset = _field_only(reference)  # type: ignore[method-assign]
     out = tmp_path / "Output"
     app.register(["FireANTs"], [fixed], [moving], output=out)
 
@@ -419,13 +425,7 @@ def test_a_store_moving_named_without_a_suffix_keeps_its_moved_image(tmp_path: P
     reference = sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32))
     app = reg.ImpactRegKonfAIApp()
 
-    def field_only(preset, fixed_i, moving_i, fixed_masks, moving_masks, work, *args, **kwargs):
-        out = Path(work) / preset / "P000"
-        out.mkdir(parents=True, exist_ok=True)
-        _write_dvf(out / "DVF.mha", (2.0, 0.0, 0.0), reference)
-        return "DVF", {"P000": out / "DVF.mha"}
-
-    app._infer_preset = field_only  # type: ignore[method-assign]
+    app._infer_preset = _field_only(reference)  # type: ignore[method-assign]
     out = tmp_path / "Output"
     app.register(["FireANTs"], [fixed], [moving], output=out)
     assert (out / "P000" / "Moved.ome.zarr").is_dir()
@@ -503,13 +503,7 @@ def test_register_reads_a_dicom_series_as_the_moving(tmp_path: Path) -> None:
     reference = sitk.GetImageFromArray(np.zeros((8, 8, 8), dtype=np.float32))
     app = reg.ImpactRegKonfAIApp()
 
-    def field_only(preset, fixed_i, moving_i, fixed_masks, moving_masks, work, *args, **kwargs):
-        out = Path(work) / preset / "P000"
-        out.mkdir(parents=True, exist_ok=True)
-        _write_dvf(out / "DVF.mha", (2.0, 0.0, 0.0), reference)
-        return "DVF", {"P000": out / "DVF.mha"}
-
-    app._infer_preset = field_only  # type: ignore[method-assign]
+    app._infer_preset = _field_only(reference)  # type: ignore[method-assign]
     out = tmp_path / "Output"
     app.register(["FireANTs"], [fixed], [series], output=out)
 
@@ -529,13 +523,7 @@ def test_register_reads_a_moving_whose_stem_carries_a_dot(tmp_path: Path) -> Non
     reference = sitk.ReadImage(str(moving))
     app = reg.ImpactRegKonfAIApp()
 
-    def field_only(preset, fixed_i, moving_i, fixed_masks, moving_masks, work, *args, **kwargs):
-        out = Path(work) / preset / "P000"
-        out.mkdir(parents=True, exist_ok=True)
-        _write_dvf(out / "DVF.mha", (2.0, 0.0, 0.0), reference)
-        return "DVF", {"P000": out / "DVF.mha"}
-
-    app._infer_preset = field_only  # type: ignore[method-assign]
+    app._infer_preset = _field_only(reference)  # type: ignore[method-assign]
     out = tmp_path / "Output"
     app.register(["FireANTs"], [fixed], [moving], output=out)
 

@@ -107,6 +107,30 @@ def test_the_engine_of_a_config_carries_the_fine_stage_parameters(
         engine_of(config, convexadam.RegistrationNet, convexadam.LevelSpec)
 
 
+class _Engine:
+    """An elastix engine that takes files: a test gives it the transform it answers (``register_mapped``)."""
+
+    _feature_models: tuple[str, ...] = ()
+    _elastix_bin = "elastix"
+    _moments_init = "cof"
+
+    def supports_mapped_images(self) -> bool:
+        return True
+
+
+def _runs_on(engine: _Engine, presets: Path, folder: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """The preset ``Elx`` runs ``engine`` with one parameter map and writes its field as ``DVF``: its config, to edit."""
+    from impact_reg_konfai.models import intensity
+
+    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
+    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
+    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
+    monkeypatch.setattr(intensity, "engine_of", lambda *args: engine)
+    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: folder / name)
+    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
+    return config
+
+
 def _pair(tmp_path: Path) -> tuple[Path, Path]:
     paths = []
     for name in ("fixed", "moving"):
@@ -189,7 +213,6 @@ def test_sampled_mode_runs_elastix_on_the_twins_with_its_images_mapped(
     voxel and its voxel axes as a run on the whole pair hands them (along LPS for IMPACT's models, as they came for
     grey values: elastix's sampler draws by voxel index), and writes the transform it returns, in millimetres, as the
     field on the fixed image's own grid and beside it."""
-    from impact_reg_konfai.models import intensity
 
     paths = []
     for name in ("fixed", "moving"):
@@ -200,29 +223,17 @@ def test_sampled_mode_runs_elastix_on_the_twins_with_its_images_mapped(
         sitk.WriteImage(image, str(paths[-1]))
     seen = {}
 
-    class Engine:
-        _feature_models = ()
-        _elastix_bin = "elastix"
-        _moments_init = "cof"
-
-        def supports_mapped_images(self) -> bool:
-            return True
-
+    class Engine(_Engine):
         def register_mapped(self, fixed, moving, fixed_mask, moving_mask, device_index, work, spacing, voxels):
             seen.update(fixed=fixed, masks=(fixed_mask, moving_mask), spacing=spacing, voxels=voxels)
             seen["direction"] = sitk.ReadImage(str(fixed)).GetDirection()
             return sitk.TranslationTransform(3, (1.0, -2.0, 0.5))
 
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
+    config = _runs_on(Engine(), presets, tmp_path, monkeypatch)
     if impact:  # the preset's feature model
         Engine._feature_models = ("0",)
     else:
         del config["Predictor"]["Model"]["RegistrationNet"]["models"]
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     app = reg.ImpactRegKonfAIApp()
     app.register(
         ["Elx"],
@@ -251,7 +262,6 @@ def test_sampled_elastix_registers_a_volume_one_voxel_thick_as_its_plane(
     """A fixed volume one voxel thick is registered as its plane, as a run on the whole pair registers it: elastix
     gets the 2-D twins of the fixed plane and of the moving image's first slice, measured in the plane's finest voxel,
     and the field comes back one voxel thick, along the dropped axis the shift from one plane to the other."""
-    from impact_reg_konfai.models import intensity
 
     rng = np.random.default_rng(0)
     arrays = {"fixed": rng.random((1, 9, 10)).astype(np.float32), "moving": rng.random((3, 9, 10)).astype(np.float32)}
@@ -264,13 +274,8 @@ def test_sampled_elastix_registers_a_volume_one_voxel_thick_as_its_plane(
         sitk.WriteImage(image, str(paths[-1]))
     seen = {}
 
-    class Engine:
-        _feature_models = ()
-        _elastix_bin = "elastix"
+    class Engine(_Engine):
         _moments_init = "none"
-
-        def supports_mapped_images(self) -> bool:
-            return True
 
         def register_mapped(self, fixed, moving, fixed_mask, moving_mask, device_index, work, spacing, voxels):
             fixed_twin, moving_twin = sitk.ReadImage(str(fixed)), sitk.ReadImage(str(moving))
@@ -278,12 +283,8 @@ def test_sampled_elastix_registers_a_volume_one_voxel_thick_as_its_plane(
             seen["moving"] = sitk.GetArrayFromImage(moving_twin)
             return sitk.TranslationTransform(2, (1.0, -2.0))
 
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": group}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
+    config = _runs_on(Engine(), presets, tmp_path, monkeypatch)
+    config["Predictor"]["outputs_dataset"]["dvf"]["OutputDataset"]["group"] = group
     reg.ImpactRegKonfAIApp().register(
         ["Elx"], [paths[0]], [paths[1]], output=tmp_path / "out", out_of_core="sampled", fields_only=True
     )
@@ -304,7 +305,6 @@ def test_an_oblique_plane_registers_in_its_own_frame_whole_and_by_boxes(
     import math
 
     import torch
-    from impact_reg_konfai.models import intensity
     from impact_reg_konfai.models.intensity import EngineRegistration
     from konfai.utils.dataset import Attribute
 
@@ -346,14 +346,7 @@ def test_an_oblique_plane_registers_in_its_own_frame_whole_and_by_boxes(
     field = EngineRegistration(Whole())(*tensors, *(torch.ones_like(t) for t in tensors), attributes=attributes)
     np.testing.assert_allclose(field.numpy()[0, :, 0].reshape(3, -1).mean(1), expected, atol=1e-3)
 
-    class ByBoxes:
-        _feature_models = ()
-        _elastix_bin = "elastix"
-        _moments_init = "cof"
-
-        def supports_mapped_images(self) -> bool:
-            return True
-
+    class ByBoxes(_Engine):
         def register_mapped(self, fixed, moving, *args) -> sitk.Transform:
             return shift_of(sitk.ReadImage(str(fixed)), sitk.ReadImage(str(moving)))
 
@@ -361,12 +354,7 @@ def test_an_oblique_plane_registers_in_its_own_frame_whole_and_by_boxes(
     for name, image in (("fixed", fixed), ("moving", moving)):
         paths[name] = tmp_path / f"{name}.mha"
         sitk.WriteImage(image, str(paths[name]))
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: ByBoxes())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
+    _runs_on(ByBoxes(), presets, tmp_path, monkeypatch)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"], [paths["fixed"]], [paths["moving"]], output=tmp_path / "out", out_of_core="sampled", fields_only=True
     )
@@ -451,19 +439,11 @@ def test_sampled_mode_takes_an_empty_mask_as_the_engines_take_it_on_the_whole_pa
     """An empty fixed mask leaves nothing to register: a zero field, its images never written. An empty moving mask
     restricts nothing: the case registers as one without it."""
     from impact_reg_konfai import native
-    from impact_reg_konfai.models import intensity
 
     paths = _masked_cohort(tmp_path, side)
     registered = []
 
-    class Engine:
-        _feature_models = ()
-        _elastix_bin = "elastix"
-        _moments_init = "cof"
-
-        def supports_mapped_images(self) -> bool:
-            return True
-
+    class Engine(_Engine):
         def register_mapped(self, fixed, moving, fixed_mask, moving_mask, *args) -> sitk.Transform:
             registered.append((fixed_mask, moving_mask))
             return sitk.TranslationTransform(3, (1.0, 0.0, 0.0))
@@ -478,12 +458,7 @@ def test_sampled_mode_takes_an_empty_mask_as_the_engines_take_it_on_the_whole_pa
             write_twin(dataset, group, case, *args, **kwargs),
         )[1],
     )
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
+    _runs_on(Engine(), presets, tmp_path, monkeypatch)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"],
         paths["fixed"],
@@ -512,7 +487,6 @@ def test_sampled_mode_takes_the_test_time_copies_a_run_of_the_preset_whole_takes
     through the fixed grid's mirror planes, its field brought back through them and averaged with the original's. An
     engine that commutes with a reflection (here the translation between the images' centres of mass) gives every
     copy the original's field, whatever the moving image's grid and the images' axes."""
-    from impact_reg_konfai.models import intensity
 
     def blob(centre, origin, direction=None) -> sitk.Image:
         z, y, x = np.mgrid[:9, :10, :11].astype(np.float32)
@@ -542,30 +516,19 @@ def test_sampled_mode_takes_the_test_time_copies_a_run_of_the_preset_whole_takes
         paths[name] = tmp_path / f"{name}.mha"
         sitk.WriteImage(image, str(paths[name]))
 
-    class Engine:
-        _feature_models = ()
-        _elastix_bin = "elastix"
-        _moments_init = "cof"
-
-        def supports_mapped_images(self) -> bool:
-            return True
-
+    class Engine(_Engine):
         def register_mapped(self, fixed, moving, *args) -> sitk.Transform:
             shift = centre_of_mass(sitk.ReadImage(str(moving))) - centre_of_mass(sitk.ReadImage(str(fixed)))
             return sitk.TranslationTransform(3, shift.tolist())
 
     manifest = json.loads((presets / "Elx" / "app.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(reg, "_manifest", lambda preset: {**manifest, "tta": 2})  # an app that allows two copies
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
+    config = _runs_on(Engine(), presets, tmp_path, monkeypatch)
     if grids == "permuted moving":  # grey values: each image keeps its own axes
         del config["Predictor"]["Model"]["RegistrationNet"]["models"]
     flip = {"Flip": {"f_prob": [0.5, 0.5, 0], "vector_field": True, "prob": 1}}  # the copies flip z, then y
     config["Predictor"]["Dataset"] = {"augmentations": {"DataAugmentation_0": {"data_augmentations": flip, "nb": 2}}}
     config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF", "reduction": "Mean"}}}
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"], [paths["fixed"]], [paths["moving"]], output=tmp_path / "out", out_of_core="sampled", tta=tta,
         fields_only=True,
@@ -628,7 +591,6 @@ def test_sampled_elastix_starts_from_the_translation_between_the_centres_of_mass
 ) -> None:
     """With moments_init com the moving twin goes there by its origin, as the engine moves a pair registered whole,
     and the transform carries the shift."""
-    from impact_reg_konfai.models import intensity
 
     paths = []
     for name, start in (("fixed", (2, 2, 2)), ("moving", (3, 4, 5))):
@@ -640,13 +602,8 @@ def test_sampled_elastix_starts_from_the_translation_between_the_centres_of_mass
         sitk.WriteImage(image, str(paths[-1]))
     seen = {}
 
-    class Engine:
-        _feature_models = ()
-        _elastix_bin = "elastix"
+    class Engine(_Engine):
         _moments_init = "com"
-
-        def supports_mapped_images(self) -> bool:
-            return True
 
         def register_mapped(self, fixed, moving, fixed_mask, moving_mask, device_index, work, spacing, voxels):
             reader = sitk.ImageFileReader()
@@ -655,12 +612,7 @@ def test_sampled_elastix_starts_from_the_translation_between_the_centres_of_mass
             seen["origin"] = reader.GetOrigin()
             return sitk.TranslationTransform(3, (0.0, 0.0, 0.0))
 
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
+    _runs_on(Engine(), presets, tmp_path, monkeypatch)
     reg.ImpactRegKonfAIApp().register(
         ["Elx"],
         [paths[0]],
@@ -800,27 +752,16 @@ def test_a_compact_transform_never_outlives_its_field(
     """The compact transform beside a case's field is that field's: a run whose field fails to publish leaves none of
     its own beside the earlier field, and a run that publishes another field leaves no earlier transform beside it.
     A file the runs did not write stays, whatever its name."""
-    from impact_reg_konfai.models import intensity
 
     fixed, moving = _pair(tmp_path)
 
-    class Engine:
-        _feature_models = ()
-        _elastix_bin = "elastix"
+    class Engine(_Engine):
         _moments_init = "none"
-
-        def supports_mapped_images(self) -> bool:
-            return True
 
         def register_mapped(self, *args) -> sitk.Transform:
             return sitk.TranslationTransform(3, (1.0, 0.0, 0.0))
 
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
+    _runs_on(Engine(), presets, tmp_path, monkeypatch)
     out, compact = tmp_path / "out", tmp_path / "out" / "P000" / "Elx_Transform.h5"
 
     def run(app: reg.ImpactRegKonfAIApp, **options) -> None:
@@ -988,7 +929,6 @@ def test_sampled_mode_registers_a_plane_on_its_own_grid(
     """A 2-D pair is registered sampled as a volume is, on its own grid, never lifted to a plane thick volume (which
     reads it whole): the elastix route hands the engine 2-D twins along LPS and writes a 2-D field on the fixed grid,
     compressed when asked, an ensemble with its members' stack under --uncertainty."""
-    from impact_reg_konfai.models import intensity
 
     paths = []
     for name in ("fixed", "moving"):
@@ -999,26 +939,16 @@ def test_sampled_mode_registers_a_plane_on_its_own_grid(
         sitk.WriteImage(image, str(paths[-1]))
     seen = {}
 
-    class Engine:
-        _feature_models = ()
-        _elastix_bin = "elastix"
+    class Engine(_Engine):
         _moments_init = "none"
-
-        def supports_mapped_images(self) -> bool:
-            return True
 
         def register_mapped(self, fixed, moving, fixed_mask, moving_mask, device_index, work, spacing, voxels):
             twin = sitk.ReadImage(str(fixed))
             seen.update(size=twin.GetSize(), direction=twin.GetDirection(), spacing=spacing)
             return sitk.TranslationTransform(2, (1.0, -2.0))
 
-    monkeypatch.setattr(intensity, "engine_of", lambda *args: Engine())
-    monkeypatch.setattr(reg, "app_file", lambda repo, preset, name: tmp_path / name)
     monkeypatch.setattr(reg, "lift_plane", lambda *args: pytest.fail("the plane was lifted"))
-    config = json.loads((presets / "Elx" / "Prediction.yml").read_text(encoding="utf-8"))
-    config["Predictor"]["Model"]["RegistrationNet"]["parameter_maps"] = ["Rigid.txt"]
-    config["Predictor"]["outputs_dataset"] = {"dvf": {"OutputDataset": {"group": "DVF"}}}
-    monkeypatch.setattr(reg, "_preset_config", lambda preset: config)
+    _runs_on(Engine(), presets, tmp_path, monkeypatch)
     reg.ImpactRegKonfAIApp().register(
         ensemble,
         [paths[0]],

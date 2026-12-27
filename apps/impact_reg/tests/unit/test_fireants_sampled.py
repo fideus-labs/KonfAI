@@ -514,6 +514,75 @@ def test_mutual_information_runs_on_the_sampled_points():
     assert (mapped - centre)[0].item() == pytest.approx(-1.0, abs=0.4)
 
 
+def _level(shape: tuple[int, ...], channels: int, masked: bool, seed: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """A moving and a fixed level of ``channels`` random channels, and with ``masked`` a mask that keeps part of each."""
+    generator = torch.Generator().manual_seed(seed)
+    moved, fixed = (torch.rand((1, channels + 1, *shape), generator=generator) for _ in range(2))
+    for volume, cut in ((moved, 9), (fixed, 13)):
+        volume[:, -1] = 0.0
+        volume[:, -1, :, :cut] = 1.0
+    return (moved, fixed) if masked else (moved[:, :-1], fixed[:, :-1])
+
+
+def _box(low, high, core) -> tuple[tuple[slice, ...], torch.Tensor]:
+    """The crop of a box read with its halo, and ones on its own voxels."""
+    region = torch.zeros((1, 1, *(b - a for a, b in zip(low, high, strict=True))))
+    region[(slice(None), slice(None), *core)] = 1
+    return (slice(None), slice(None), *(slice(a, b) for a, b in zip(low, high, strict=True))), region
+
+
+def _gathered(loss, moved, fixed, masked: bool, boxes, value: float | None = None) -> torch.Tensor:
+    """The gradient of a level gathered from its ``boxes`` (low, high, core), each weighed as the deformable stage
+    weighs it: its support over the level's when masked, its voxels over the level's otherwise. ``value``: what every
+    box that scores must return."""
+    shape = moved.shape[2:]
+    cut = [(low, high, core, *_box(low, high, core)) for low, high, core in boxes]
+
+    def pieces():
+        for low, high, _, crop, region in cut:
+            loss.place(low, high, shape)
+            yield moved[crop], fixed[crop], region
+
+    loss.pool(pieces)
+    support = sum(
+        float(((moved[crop][:, -1:] * fixed[crop][:, -1:] >= 0.5) * region).sum()) for *_, crop, region in cut
+    )
+    gathered = torch.zeros_like(moved)
+    for low, high, core, crop, _ in cut:
+        loss.place(low, high, shape)
+        box = moved[crop].clone().requires_grad_()
+        found = loss(box, fixed[crop])
+        if masked:
+            weight = (box[:, -1:] * fixed[crop][:, -1:] >= 0.5).sum() / support
+        else:
+            weight = box[0, 0].numel() / moved[0, 0].numel()
+        if weight == 0:  # a box the masks miss scores nothing, which the stage weighs by 0
+            continue
+        assert value is None or math.isclose(float(found), value, rel_tol=1e-5)
+        (gradient,) = torch.autograd.grad(found * weight, box)
+        own = tuple(slice(lo + c.start, lo + c.stop) for lo, c in zip(low, core, strict=True))
+        gathered[(slice(None), slice(None), *own)] = gradient[(slice(None), slice(None), *core)]
+    return gathered
+
+
+def _assert_blocks_give_the_whole(loss, fixed: np.ndarray, moving: np.ndarray, folder, extents=None) -> None:
+    """The Static features predicted by blocks are those of the whole images, a PCA component's sign aside: it is free,
+    and the same for both images, the fixed one's basis projecting them."""
+    from impact_reg_konfai.models.fireants_sampled import static_feature_sources
+
+    fixed, moving = np.ascontiguousarray(fixed), np.ascontiguousarray(moving)
+    whole = loss.extract(*(torch.from_numpy(a)[None, None] for a in (fixed, moving)), 0, extents)
+    sources = static_feature_sources(
+        loss, *(ArraySource(a[None], "cpu") for a in (fixed, moving)), folder, block=8, extents=extents
+    )
+    blocks = [torch.from_numpy(np.asarray(source.array))[None] for source in sources]
+    signs = torch.sign((whole[0] * blocks[0]).sum((0, *range(2, whole[0].ndim)), keepdim=True))
+    if not loss.cores[0].pca:
+        signs = torch.ones_like(signs)
+    for reference, found in zip(whole, blocks, strict=True):
+        assert found.shape == reference.shape and torch.allclose(found * signs, reference, atol=1e-5)
+
+
 class _Pointwise(torch.nn.Module):
     def forward(
         self,
@@ -538,20 +607,14 @@ def test_a_level_s_normalisation_is_its_mean_however_its_boxes_cut_it(tmp_path, 
     spec = engine.ModelSpec(ref=str(path), distance=distance)
     loss = engine.ImpactFeatureLoss([[spec]], "Static", True, 5, 0, 0, False, masked=masked)
     loss._channels, loss._level = [[2]], 0
-    generator = torch.Generator().manual_seed(0)
     shape = (20, 24, 28)
-    moved, fixed = (torch.rand((1, 3, *shape), generator=generator) for _ in range(2))
-    for volume, cut in ((moved, 9), (fixed, 13)):
-        volume[:, -1] = 0.0
-        volume[:, -1, :, :cut] = 1.0  # masks that keep part of the level
+    moved, fixed = _level(shape, 2, True, seed=0)
 
     def factors(box: int) -> list[float]:
         pieces = []
         for tile in tiles(shape, box):
             low, high, core = box_region(tile, 4, shape)
-            region = torch.zeros((1, 1, *(b - a for a, b in zip(low, high, strict=True))))
-            region[(slice(None), slice(None), *core)] = 1
-            crop = (slice(None), slice(None), *(slice(a, b) for a, b in zip(low, high, strict=True)))
+            crop, region = _box(low, high, core)
             pieces.append((moved[crop], fixed[crop], region))
         if loss.pools:
             loss.pool(pieces)
@@ -573,41 +636,13 @@ def test_an_ncc_layer_by_boxes_has_the_level_s_gradient(tmp_path, masked):
     spec = engine.ModelSpec(ref=str(path), distance="NCC")
     loss = engine.ImpactFeatureLoss([[spec]], "Static", False, 5, 0, 0, False, masked=masked)
     loss._channels, loss._level = [[2]], 0
-    generator = torch.Generator().manual_seed(1)
     shape = (20, 24, 28)
-    moved, fixed = (torch.rand((1, 3, *shape), generator=generator) for _ in range(2))
-    for volume, cut in ((moved, 9), (fixed, 13)):
-        volume[:, -1] = 0.0
-        volume[:, -1, :, :cut] = 1.0
-    if not masked:
-        moved, fixed = moved[:, :2], fixed[:, :2]
+    moved, fixed = _level(shape, 2, masked, seed=1)
     whole = moved.clone().requires_grad_()
     (expected,) = torch.autograd.grad(loss(whole, fixed), whole)
-    boxes = []
-    for tile in tiles(shape, 9):
-        low, high, core = box_region(tile, 2, shape)
-        region = torch.zeros((1, 1, *(b - a for a, b in zip(low, high, strict=True))))
-        region[(slice(None), slice(None), *core)] = 1
-        crop = (slice(None), slice(None), *(slice(a, b) for a, b in zip(low, high, strict=True)))
-        boxes.append((low, core, crop, region))
-    loss.pool([(moved[crop], fixed[crop], region) for _, _, crop, region in boxes])
-    support = sum(
-        float(((moved[crop][:, -1:] * fixed[crop][:, -1:] >= 0.5) * region).sum()) for *_, crop, region in boxes
-    )
-    gathered = torch.zeros_like(moved)
-    for low, core, crop, _ in boxes:
-        box = moved[crop].clone().requires_grad_()
-        value = loss(box, fixed[crop])
-        if masked:  # the stage's masked weight: the box's support over the level's
-            weight = (box[:, -1:] * fixed[crop][:, -1:] >= 0.5).sum()
-            share = value * weight / support
-        else:
-            share = value * math.prod(box.shape[2:]) / math.prod(shape)
-        (gradient,) = torch.autograd.grad(share, box)
-        own = tuple(slice(lo + c.start, lo + c.stop) for lo, c in zip(low, core, strict=True))
-        gathered[(slice(None), slice(None), *own)] = gradient[(slice(None), slice(None), *core)]
-    channels = slice(None, 2)  # the features: a mask channel holds no gradient of the distance
-    assert torch.allclose(gathered[:, channels], expected[:, channels], atol=1e-6)
+    boxes = [box_region(tile, 2, shape) for tile in tiles(shape, 9)]
+    found = _gathered(loss, moved, fixed, masked, boxes)
+    assert torch.allclose(found[:, :2], expected[:, :2], atol=1e-6)
 
 
 class _Strided(torch.nn.Module):
@@ -647,7 +682,6 @@ def test_static_features_by_blocks_are_the_whole_image_s(tmp_path, shape, layers
     its components: an image that is no whole number of the layer's cells, or of the input multiple the network pads
     it to, and a network that anchors its cells at the end of an axis, included."""
     from impact_reg_konfai.models import fireants as engine
-    from impact_reg_konfai.models.fireants_sampled import static_feature_sources
 
     path = tmp_path / "strided.pt"
     torch.jit.script(_Strided(flipped, pool)).save(str(path))
@@ -656,19 +690,7 @@ def test_static_features_by_blocks_are_the_whole_image_s(tmp_path, shape, layers
     loss.cores[0].model.fov, loss.cores[0].model.multiple = [3, 4], multiple
     crop = tuple(slice(0, extent) for extent in shape)
     fixed, moving = texture()[crop], texture((1.5, -1.0, 0.5))[crop]
-    whole = loss.extract(*(torch.from_numpy(np.ascontiguousarray(a))[None, None] for a in (fixed, moving)), 0)
-    sources = static_feature_sources(
-        loss,
-        ArraySource(np.ascontiguousarray(fixed)[None], "cpu"),
-        ArraySource(np.ascontiguousarray(moving)[None], "cpu"),
-        tmp_path,
-        block=8,
-    )
-    blocks = [torch.from_numpy(np.asarray(source.array))[None] for source in sources]
-    # A component's sign is free, and the same for both images: the fixed one's basis projects them.
-    signs = torch.sign((whole[0] * blocks[0]).sum((0, 2, 3, 4))).view(1, -1, 1, 1, 1)
-    for reference, found in zip(whole, blocks, strict=True):
-        assert torch.allclose(found * signs, reference, atol=1e-5)
+    _assert_blocks_give_the_whole(loss, fixed, moving, tmp_path)
 
 
 @pytest.mark.parametrize("layers", ["10", "01"], ids=["full", "strided"])
@@ -676,7 +698,6 @@ def test_static_features_at_a_voxel_size_by_blocks_are_the_whole_image_s(tmp_pat
     """A model with a voxel_size reads the image resampled at it, by blocks of that grid, and its features come back
     onto the image's voxels: the whole image's, the moving image on its own extent."""
     from impact_reg_konfai.models import fireants as engine
-    from impact_reg_konfai.models.fireants_sampled import static_feature_sources
 
     path = tmp_path / "strided.pt"
     torch.jit.script(_Strided()).save(str(path))
@@ -692,19 +713,7 @@ def test_static_features_at_a_voxel_size_by_blocks_are_the_whole_image_s(tmp_pat
     loss.cores[0].model.fov, loss.cores[0].model.multiple = [3, 4], 2
     fixed, moving = texture()[:21, :25, :27], texture((1.5, -1.0, 0.5))[:20, :24, :26]
     extents = ([27.0, 25.0, 21.0], [26.0, 24.0, 20.0])  # mm along L, P, S: one voxel a mm
-    whole = loss.extract(*(torch.from_numpy(np.ascontiguousarray(a))[None, None] for a in (fixed, moving)), 0, extents)
-    sources = static_feature_sources(
-        loss,
-        ArraySource(np.ascontiguousarray(fixed)[None], "cpu"),
-        ArraySource(np.ascontiguousarray(moving)[None], "cpu"),
-        tmp_path,
-        block=8,
-        extents=extents,
-    )
-    blocks = [torch.from_numpy(np.asarray(source.array))[None] for source in sources]
-    signs = torch.sign((whole[0] * blocks[0]).sum((0, 2, 3, 4))).view(1, -1, 1, 1, 1)
-    for reference, found in zip(whole, blocks, strict=True):
-        assert found.shape == reference.shape and torch.allclose(found * signs, reference, atol=1e-5)
+    _assert_blocks_give_the_whole(loss, fixed, moving, tmp_path, extents)
 
 
 class _Counted(ArraySource):
@@ -767,7 +776,6 @@ def test_static_blocks_read_the_whole_receptive_field_around_them(tmp_path):
     # A layer reads half its receptive field around a voxel, here wider than half a block: blocks read all of it, so
     # their features are the whole image's.
     from impact_reg_konfai.models import fireants as engine
-    from impact_reg_konfai.models.fireants_sampled import static_feature_sources
 
     path = tmp_path / "dilated.pt"
     torch.jit.script(_Dilated()).save(str(path))
@@ -775,16 +783,7 @@ def test_static_blocks_read_the_whole_receptive_field_around_them(tmp_path):
     loss = engine.ImpactFeatureLoss([[spec]], "Static", True, 5, 0, 0, False)
     loss.cores[0].model.fov = [13]
     fixed, moving = texture()[:21, :25, :27], texture((1.5, -1.0, 0.5))[:21, :25, :27]
-    whole = loss.extract(*(torch.from_numpy(np.ascontiguousarray(a))[None, None] for a in (fixed, moving)), 0)
-    sources = static_feature_sources(
-        loss,
-        ArraySource(np.ascontiguousarray(fixed)[None], "cpu"),
-        ArraySource(np.ascontiguousarray(moving)[None], "cpu"),
-        tmp_path,
-        block=8,
-    )
-    for reference, source in zip(whole, sources, strict=True):
-        assert torch.allclose(torch.from_numpy(np.asarray(source.array))[None], reference, atol=1e-5)
+    _assert_blocks_give_the_whole(loss, fixed, moving, tmp_path)
 
 
 class _Convolved(torch.nn.Module):
@@ -812,7 +811,6 @@ def test_static_features_of_a_plane_by_blocks_are_the_whole_plane_s(tmp_path, di
     2-D network as planes: block by block either gives the whole plane's features, and the PCA fitted on them its
     components."""
     from impact_reg_konfai.models import fireants as engine
-    from impact_reg_konfai.models.fireants_sampled import static_feature_sources
 
     path = tmp_path / "convolved.pt"
     torch.jit.script(_Convolved()).save(str(path))
@@ -823,18 +821,7 @@ def test_static_features_of_a_plane_by_blocks_are_the_whole_plane_s(tmp_path, di
         core.model.model, core.model.dim, core.dimension = torch.jit.script(_Convolved(2)), 2, 2
     core.model.fov, core.model.planes = [3], True
     fixed, moving = texture(size=PLANE)[:21, :25], texture((1.5, -1.0, 0.5), PLANE)[:21, :25]
-    whole = loss.extract(*(torch.from_numpy(np.ascontiguousarray(a))[None, None] for a in (fixed, moving)), 0)
-    sources = static_feature_sources(
-        loss,
-        ArraySource(np.ascontiguousarray(fixed)[None], "cpu"),
-        ArraySource(np.ascontiguousarray(moving)[None], "cpu"),
-        tmp_path,
-        block=8,
-    )
-    blocks = [torch.from_numpy(np.asarray(source.array))[None] for source in sources]
-    signs = torch.sign((whole[0] * blocks[0]).sum((0, 2, 3))).view(1, -1, 1, 1)
-    for reference, found in zip(whole, blocks, strict=True):
-        assert found.shape == reference.shape and torch.allclose(found * signs, reference, atol=1e-5)
+    _assert_blocks_give_the_whole(loss, fixed, moving, tmp_path)
 
 
 @pytest.mark.parametrize("voxel_size", [None, [1.4, 0.7, 1.9]], ids=["native", "voxel_size"])
@@ -842,7 +829,6 @@ def test_static_features_of_a_volume_swept_by_a_2d_network_are_the_whole_volume_
     """A 2-D network on a volume reads each slice alone, as the whole run sweeps them: predicted by slabs of whole
     slices, of the volume resampled at its voxel_size when it has one, it gives the whole volume's features."""
     from impact_reg_konfai.models import fireants as engine
-    from impact_reg_konfai.models.fireants_sampled import static_feature_sources
 
     path = tmp_path / "convolved.pt"
     torch.jit.script(_Convolved()).save(str(path))
@@ -854,19 +840,7 @@ def test_static_features_of_a_volume_swept_by_a_2d_network_are_the_whole_volume_
     core.model.model, core.model.dim, core.dimension, core.model.fov = torch.jit.script(_Convolved(2)), 2, 2, [3]
     fixed, moving = texture()[:21, :25, :27], texture((1.5, -1.0, 0.5))[:21, :25, :27]
     extents = ([27.0, 25.0, 21.0], [27.0, 25.0, 21.0])  # mm along L, P, S: one voxel a mm
-    whole = loss.extract(*(torch.from_numpy(np.ascontiguousarray(a))[None, None] for a in (fixed, moving)), 0, extents)
-    sources = static_feature_sources(
-        loss,
-        ArraySource(np.ascontiguousarray(fixed)[None], "cpu"),
-        ArraySource(np.ascontiguousarray(moving)[None], "cpu"),
-        tmp_path,
-        block=8,
-        extents=extents,
-    )
-    blocks = [torch.from_numpy(np.asarray(source.array))[None] for source in sources]
-    signs = torch.sign((whole[0] * blocks[0]).sum((0, 2, 3, 4))).view(1, -1, 1, 1, 1)
-    for reference, found in zip(whole, blocks, strict=True):
-        assert found.shape == reference.shape and torch.allclose(found * signs, reference, atol=1e-5)
+    _assert_blocks_give_the_whole(loss, fixed, moving, tmp_path, extents)
 
 
 def test_a_2d_jacobian_model_at_a_voxel_size_reads_a_halo_for_every_axis_it_sweeps(tmp_path, monkeypatch):
@@ -1486,10 +1460,7 @@ def test_jacobian_boxes_normalise_by_the_level_s_intensities(tmp_path):
     boxes = []
     for tile in tiles(shape, 9):
         low, high, core = box_region(tile, 2, shape)
-        region = torch.zeros((1, 1, *(b - a for a, b in zip(low, high, strict=True))))
-        region[(slice(None), slice(None), *core)] = 1
-        crop = (slice(None), slice(None), *(slice(a, b) for a, b in zip(low, high, strict=True)))
-        boxes.append((low, core, crop, region))
+        boxes.append((low, core, *_box(low, high, core)))
     assert loss.pools
     loss.pool([(moved[crop], fixed[crop], region) for _, _, crop, region in boxes])
     gathered, value = torch.zeros_like(moved), 0.0
@@ -1536,47 +1507,15 @@ def test_a_jacobian_ncc_layer_by_boxes_has_the_level_s_value_and_gradient(tmp_pa
     spec = engine.ModelSpec(ref=str(path), distance="NCC", pca=pca)
     loss = engine.ImpactFeatureLoss([[spec]], "Jacobian", False, 5, 0, 0, False, masked=masked)
     loss._level = 0
-    generator = torch.Generator().manual_seed(3)
     shape = (20, 24, 28)
-    moved, fixed = (torch.rand((1, 2, *shape), generator=generator) for _ in range(2))
-    for volume, cut in ((moved, 9), (fixed, 13)):
-        volume[:, -1] = 0.0
-        volume[:, -1, :, :cut] = 1.0
-    if not masked:
-        moved, fixed = moved[:, :1], fixed[:, :1]
+    moved, fixed = _level(shape, 1, masked, seed=3)
     loss.draw()
     whole = moved.clone().requires_grad_()
     expected_value = loss(whole, fixed)
     (expected,) = torch.autograd.grad(expected_value, whole)
-    boxes = []
-    for tile in tiles(shape, 9):
-        low, high, core = box_region(tile, 2, shape)
-        region = torch.zeros((1, 1, *(b - a for a, b in zip(low, high, strict=True))))
-        region[(slice(None), slice(None), *core)] = 1
-        crop = (slice(None), slice(None), *(slice(a, b) for a, b in zip(low, high, strict=True)))
-        boxes.append((low, core, crop, region))
-    loss.pool(lambda: [(moved[crop], fixed[crop], region) for _, _, crop, region in boxes])
-    support = sum(
-        float(((moved[crop][:, -1:] * fixed[crop][:, -1:] >= 0.5) * region).sum()) for *_, crop, region in boxes
-    )
-    gathered = torch.zeros_like(moved)
-    for low, core, crop, _ in boxes:
-        box = moved[crop].clone().requires_grad_()
-        value = loss(box, fixed[crop])
-        # The stage's weight of the box: its support over the level's (masked), its voxels over the level's.
-        weight = (
-            (box[:, -1:] * fixed[crop][:, -1:] >= 0.5).sum() / support
-            if masked
-            else box[0, 0].numel() / whole[0, 0].numel()
-        )
-        if weight == 0:  # a box the masks miss scores nothing, which the stage weighs by 0
-            continue
-        assert math.isclose(float(value), float(expected_value), rel_tol=1e-5)
-        share = value * weight
-        (gradient,) = torch.autograd.grad(share, box)
-        own = tuple(slice(lo + c.start, lo + c.stop) for lo, c in zip(low, core, strict=True))
-        gathered[(slice(None), slice(None), *own)] = gradient[(slice(None), slice(None), *core)]
-    assert torch.allclose(gathered[:, :1], expected[:, :1], atol=1e-7)
+    boxes = [box_region(tile, 2, shape) for tile in tiles(shape, 9)]
+    found = _gathered(loss, moved, fixed, masked, boxes, value=float(expected_value))
+    assert torch.allclose(found[:, :1], expected[:, :1], atol=1e-7)
 
 
 @pytest.mark.parametrize("distance", ["L2", "NCC"])
@@ -1596,51 +1535,14 @@ def test_a_jacobian_model_at_a_voxel_size_by_boxes_has_the_level_s_gradient(tmp_
     )
     loss = engine.ImpactFeatureLoss([[spec]], "Jacobian", False, 5, 0, 0, False, masked=masked)
     loss._level, loss.cores[0].extent = 0, [28.0, 24.0, 20.0]  # one voxel a mm along L, P, S
-    generator = torch.Generator().manual_seed(4)
     shape = (20, 24, 28)
-    moved, fixed = (torch.rand((1, 2, *shape), generator=generator) for _ in range(2))
-    for volume, cut in ((moved, 9), (fixed, 13)):
-        volume[:, -1] = 0.0
-        volume[:, -1, :, :cut] = 1.0
-    if not masked:
-        moved, fixed = moved[:, :1], fixed[:, :1]
+    moved, fixed = _level(shape, 1, masked, seed=4)
     loss.draw()
     whole = moved.clone().requires_grad_()
     (expected,) = torch.autograd.grad(loss(whole, fixed), whole)
-    boxes = []
-    for tile in tiles(shape, 9):
-        low, high, core = box_region(tile, 10, shape)
-        region = torch.zeros((1, 1, *(b - a for a, b in zip(low, high, strict=True))))
-        region[(slice(None), slice(None), *core)] = 1
-        crop = (slice(None), slice(None), *(slice(a, b) for a, b in zip(low, high, strict=True)))
-        boxes.append((low, high, core, crop, region))
-
-    def pieces():
-        for low, high, _, crop, region in boxes:
-            loss.place(low, high, shape)
-            yield moved[crop], fixed[crop], region
-
-    loss.pool(pieces)
-    support = sum(
-        float(((moved[crop][:, -1:] * fixed[crop][:, -1:] >= 0.5) * region).sum()) for *_, crop, region in boxes
-    )
-    gathered = torch.zeros_like(moved)
-    for low, high, core, crop, _ in boxes:
-        loss.place(low, high, shape)
-        box = moved[crop].clone().requires_grad_()
-        value = loss(box, fixed[crop])
-        # The stage's weight of the box: its support over the level's (masked), its voxels over the level's.
-        weight = (
-            (box[:, -1:] * fixed[crop][:, -1:] >= 0.5).sum() / support
-            if masked
-            else box[0, 0].numel() / whole[0, 0].numel()
-        )
-        if weight == 0:
-            continue
-        (gradient,) = torch.autograd.grad(value * weight, box)
-        own = tuple(slice(lo + c.start, lo + c.stop) for lo, c in zip(low, core, strict=True))
-        gathered[(slice(None), slice(None), *own)] = gradient[(slice(None), slice(None), *core)]
-    assert torch.allclose(gathered[:, :1], expected[:, :1], atol=1e-7)
+    boxes = [box_region(tile, 10, shape) for tile in tiles(shape, 9)]
+    found = _gathered(loss, moved, fixed, masked, boxes)
+    assert torch.allclose(found[:, :1], expected[:, :1], atol=1e-7)
 
 
 def test_the_whole_syn_field_takes_the_inverse_onto_the_fixed_grid(monkeypatch):
@@ -1671,50 +1573,14 @@ def test_a_jacobian_strided_layer_by_aligned_boxes_has_the_level_s_gradient(tmp_
     loss = engine.ImpactFeatureLoss([[spec]], "Jacobian", False, 5, 0, 0, False, masked=masked)
     loss._level = 0
     assert loss.stride("cpu") == 2
-    generator = torch.Generator().manual_seed(5)
     shape = (20, 24, 27)
-    moved, fixed = (torch.rand((1, 2, *shape), generator=generator) for _ in range(2))
-    for volume, cut in ((moved, 9), (fixed, 13)):
-        volume[:, -1] = 0.0
-        volume[:, -1, :, :cut] = 1.0
-    if not masked:
-        moved, fixed = moved[:, :1], fixed[:, :1]
+    moved, fixed = _level(shape, 1, masked, seed=5)
     loss.draw()
     whole = moved.clone().requires_grad_()
     (expected,) = torch.autograd.grad(loss(whole, fixed), whole)
-    boxes = []
-    for start, stop in tiles(shape, 8):
-        low, high, core = block_region(start, stop, [4] * 3, shape, 2)
-        region = torch.zeros((1, 1, *(b - a for a, b in zip(low, high, strict=True))))
-        region[(slice(None), slice(None), *core)] = 1
-        crop = (slice(None), slice(None), *(slice(a, b) for a, b in zip(low, high, strict=True)))
-        boxes.append((low, high, core, crop, region))
-
-    def pieces():
-        for low, high, _, crop, region in boxes:
-            loss.place(low, high, shape)
-            yield moved[crop], fixed[crop], region
-
-    loss.pool(pieces)
-    support = sum(
-        float(((moved[crop][:, -1:] * fixed[crop][:, -1:] >= 0.5) * region).sum()) for *_, crop, region in boxes
-    )
-    gathered = torch.zeros_like(moved)
-    for low, high, core, crop, _ in boxes:
-        loss.place(low, high, shape)
-        box = moved[crop].clone().requires_grad_()
-        value = loss(box, fixed[crop])
-        weight = (
-            (box[:, -1:] * fixed[crop][:, -1:] >= 0.5).sum() / support
-            if masked
-            else box[0, 0].numel() / whole[0, 0].numel()
-        )
-        if weight == 0:
-            continue
-        (gradient,) = torch.autograd.grad(value * weight, box)
-        own = tuple(slice(lo + c.start, lo + c.stop) for lo, c in zip(low, core, strict=True))
-        gathered[(slice(None), slice(None), *own)] = gradient[(slice(None), slice(None), *core)]
-    assert torch.allclose(gathered[:, :1], expected[:, :1], atol=1e-7)
+    boxes = [block_region(start, stop, [4] * 3, shape, 2) for start, stop in tiles(shape, 8)]
+    found = _gathered(loss, moved, fixed, masked, boxes)
+    assert torch.allclose(found[:, :1], expected[:, :1], atol=1e-7)
 
 
 @pytest.mark.parametrize("distance", ["L2", "NCC"])
