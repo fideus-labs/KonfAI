@@ -25,6 +25,7 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -140,6 +141,22 @@ def latest_checkpoint(train_name: str) -> str:
     if not checkpoints:
         raise FileNotFoundError(f"no checkpoint under Checkpoints/{train_name}: did training run?")
     return str(checkpoints[-1].relative_to(_WORKDIR))
+
+
+def fetch_cases(dataset_dir: Path, subset: str) -> list[str]:
+    """Download the cases of `VBoussot/konfai-demo`, `Segmentation` (CT) or `Synthesis` (MR), unless they are there."""
+    from huggingface_hub import snapshot_download
+
+    if not any(dataset_dir.glob("*/CT.mha" if subset == "Segmentation" else "*/MR.mha")):
+        patterns = f"{subset}/**"
+        snapshot_download("VBoussot/konfai-demo", repo_type="dataset", allow_patterns=patterns, local_dir=dataset_dir)
+        for case in (dataset_dir / subset).iterdir():
+            shutil.move(case, dataset_dir / case.name)
+        shutil.rmtree(dataset_dir / subset)
+        shutil.rmtree(dataset_dir / ".cache", ignore_errors=True)
+    cases = sorted(path.name for path in dataset_dir.iterdir() if path.is_dir())
+    print(len(cases), "cases:", ", ".join(cases))
+    return cases
 
 
 def read(path: Path) -> Any:

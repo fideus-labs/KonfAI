@@ -36,8 +36,6 @@ jobs:
     timeout-minutes: 60
     env:
       HF_HOME: ${{ github.workspace }}/.cache/huggingface
-      HUGGINGFACE_HUB_CACHE: ${{ github.workspace }}/.cache/huggingface/hub
-      TRANSFORMERS_CACHE: ${{ github.workspace }}/.cache/huggingface/transformers
 
       HF_HUB_DOWNLOAD_TIMEOUT: "300"
       HF_HUB_ETAG_TIMEOUT: "60"
@@ -48,7 +46,6 @@ jobs:
       PYTHONFAULTHANDLER: "1"
 
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      HUGGINGFACE_HUB_TOKEN: ${{ secrets.HF_TOKEN }}
 
     strategy:
       fail-fast: false
@@ -130,7 +127,6 @@ jobs:
     env:
       HF_HOME: ${{ github.workspace }}/.cache/huggingface
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      HUGGINGFACE_HUB_TOKEN: ${{ secrets.HF_TOKEN }}
       # The tests fail rather than skip when an engine is missing.
       IMPACT_REG_ENGINE_TESTS: "1"
       # konfai-apps pip-installs a preset's requirements when it resolves one; this job installs them itself.
