@@ -72,6 +72,27 @@ def test_the_stage_runs_in_pieces_each_at_its_scale_and_level(tmp_path: Path, mo
     assert field.shape == (3, 32, 32, 32) and np.isfinite(field).all()
 
 
+@pytest.mark.parametrize("interval", [0, 2])
+def test_a_mask_follows_the_static_volumes_as_their_last_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interval: int
+) -> None:
+    pytest.importorskip("fireants")
+    masks: list[torch.Tensor] = []
+    total_field = fireants.FireANTsEngine._total_field
+
+    def recorded(engine, reg):
+        masks.extend(images()[:, 1] for images in (reg.fixed_images, reg.moving_images))
+        return total_field(engine, reg)
+
+    monkeypatch.setattr(fireants.FireANTsEngine, "_total_field", recorded)
+    inside = np.zeros((32, 32, 32), np.uint8)
+    inside[6:26, 6:26, 4:22] = 1
+    _engine(tmp_path, feature_map_update_interval=interval).register(
+        _blob(), _blob(2.0), -1, sitk.GetImageFromArray(inside)
+    )
+    assert np.array_equal(masks[0][0].cpu(), inside) and (masks[1] == 1).all()  # ones where a side has no mask
+
+
 def test_the_runs_fields_are_composed_each_after_the_ones_before(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

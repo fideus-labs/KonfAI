@@ -39,7 +39,7 @@ from konfai.utils.budget import host_limit_lifted
 from konfai.utils.dataset import as_affine
 from konfai.utils.vram import device_out_of_memory
 
-from .elastix import _RANDOM_SAMPLERS, generate_impact_parameter_map, has_impact_block, sampled_spatial_samples
+from .elastix import _RANDOM_SAMPLERS, _entry, generate_impact_parameter_map, has_impact_block, sampled_spatial_samples
 from .elastix_install import (
     GITHUB_TAG,
     cuda_upgrade_available,
@@ -70,12 +70,11 @@ def _iterations_of(text: str) -> int:
     """The iterations elastix runs for a parameter map: ``MaximumNumberOfIterations`` over its
     ``NumberOfResolutions`` levels, a level without an entry of its own reading the first one (elastix's
     default entry), so a single value counts once per level."""
-    budget = re.search(r"^\s*\(MaximumNumberOfIterations\s+([^)]*)\)", text, re.MULTILINE)
-    if budget is None:
+    tokens = [int(float(token)) for token in _entry(text, "MaximumNumberOfIterations") or []]
+    if not tokens:
         return 0
-    tokens = [int(float(token)) for token in budget.group(1).split()]
-    levels = re.search(r"^\s*\(NumberOfResolutions\s+(\d+)", text, re.MULTILINE)
-    count = int(levels.group(1)) if levels else len(tokens)
+    levels = _entry(text, "NumberOfResolutions")
+    count = int(levels[0]) if levels else len(tokens)
     return sum(tokens[k] if k < len(tokens) else tokens[0] for k in range(count))
 
 

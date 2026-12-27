@@ -101,8 +101,6 @@ CUDA_MIN_DRIVER = {
     "cu128": {"Linux": (570, 26), "Windows": (570, 65)},
     "cu130": {"Linux": (580, 65), "Windows": (580, 88)},
 }
-CUDA128_MIN_DRIVER_LINUX = CUDA_MIN_DRIVER["cu128"]["Linux"]
-CUDA128_MIN_DRIVER_WINDOWS = CUDA_MIN_DRIVER["cu128"]["Windows"]
 
 GITHUB_OWNER = "vboussot"
 GITHUB_REPO = "ImpactElastix"

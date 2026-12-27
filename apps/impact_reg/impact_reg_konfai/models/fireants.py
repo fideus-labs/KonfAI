@@ -126,6 +126,7 @@ from .intensity import (
     PairRegistration,
     center_of_mass_translation,
     check_transform_type,
+    field_on,
     is_partial_mask,
     winsorized,
 )
@@ -1269,6 +1270,24 @@ def _mask_on_grid(mask: "sitk.Image", image: "sitk.Image", device: str):
     )
 
 
+def _stage_images(fixed, moving, fixed_mask, moving_mask, device: str, metric: str, masked: bool) -> list:
+    """The fixed and moving FireANTs images of a stage scoring ``metric``: rescaled for MI (see ``_unit_range``), as
+    they are for the others. FireANTs' Image takes a SimpleITK image directly, so they cross in memory with their
+    geometry. Masked mode wants the mask as the last channel of BOTH images (all ones where one side has none) and a
+    ``masked_`` metric prefix."""
+    from fireants.io import Image
+    from fireants.io.imagemask import apply_mask_to_image, generate_image_mask_allones
+
+    pair = []
+    for image, mask in ((fixed, fixed_mask), (moving, moving_mask)):
+        stage_image = Image(_unit_range(image) if metric == "mi" else image, device=device)
+        if masked:
+            region = generate_image_mask_allones(stage_image) if mask is None else _mask_on_grid(mask, image, device)
+            stage_image = apply_mask_to_image(stage_image, region)
+        pair.append(stage_image)
+    return pair
+
+
 def _inverse_on(shape: tuple[int, ...]) -> Callable:
     """FireANTs' ``compositive_warp_inverse`` with its result brought onto ``shape`` by linear interpolation: SyN's
     ``get_warp_parameters``, handed an inverse of another size (an axis under 32 pixels, which FireANTs computes at
@@ -1426,12 +1445,17 @@ class FireANTsEngine:
         affine.SetTranslation(matrix[:dimension, dimension].astype(np.float64))
         return affine
 
-    @staticmethod
-    def _field_on(transform: sitk.Transform, grid: sitk.Image) -> sitk.Image:
-        """``transform`` as a float32 displacement field sampled on ``grid``."""
-        return sitk.TransformToDisplacementField(
-            transform, sitk.sitkVectorFloat32, grid.GetSize(), grid.GetOrigin(), grid.GetSpacing(), grid.GetDirection()
-        )
+    def _volumes(self, loss: ImpactFeatureLoss, pair: Sequence, extents: tuple, masked: bool) -> None:
+        """Static mode: the images of ``pair`` become the volumes of features ``loss`` extracts from their intensity
+        channel, a masked stage's mask kept as the last one so that ``masked_`` still means what it says."""
+        volumes = loss.extract(*(image.array[:, :1] for image in pair), self._feature_patch, extents)
+        for image, features in zip(pair, volumes, strict=True):
+            if masked:
+                features = torch.cat([features, image.array[:, -1:]], dim=1)
+            image.array = features
+            image.channels = features.shape[1]
+        del volumes, features  # the unmasked volumes, a copy each once the mask channel was appended
+        loss.release()
 
     def _refreshed_stage(
         self,
@@ -1453,8 +1477,7 @@ class FireANTsEngine:
         run starts a new SyN (or greedy) from the identity at one scale, on the moving image
         resampled through everything before it, and the fields are composed, the new run's first. Adam's state and SyN's
         midpoint start again at each run, and the layers are normalized again at the first evaluation of each run."""
-        from fireants.io import BatchedImages, Image
-        from fireants.io.imagemask import apply_mask_to_image, generate_image_mask_allones
+        from fireants.io import BatchedImages
 
         loss = self._impact_loss()
         loss._masked = masked
@@ -1472,28 +1495,8 @@ class FireANTsEngine:
                 if moving_mask is not None:
                     warped_mask = sitk.Resample(moving_mask, fixed, total, sitk.sitkNearestNeighbor, 0)
                 init = None
-            pair = []
-            for image, mask in ((fixed, fixed_mask), (warped, warped_mask)):
-                stage_image = Image(image, device=device)
-                if masked:
-                    region = _mask_on_grid(mask, image, device) if mask is not None else None
-                    if region is None:
-                        region = generate_image_mask_allones(stage_image)
-                    stage_image = apply_mask_to_image(stage_image, region)
-                pair.append(stage_image)
-            volumes = loss.extract(
-                pair[0].array[:, :1],
-                pair[1].array[:, :1],
-                self._feature_patch,
-                (_extent(fixed), _extent(warped)),
-            )
-            for stage_image, features in zip(pair, volumes, strict=True):
-                if masked:
-                    features = torch.cat([features, stage_image.array[:, -1:]], dim=1)
-                stage_image.array = features
-                stage_image.channels = features.shape[1]
-            del volumes
-            loss.release()
+            pair = _stage_images(fixed, warped, fixed_mask, warped_mask, device, "impact", masked)
+            self._volumes(loss, pair, (_extent(fixed), _extent(warped)), masked)
             loss.start_at(level)
             reg = deformable(
                 scales=[scale],
@@ -1521,10 +1524,10 @@ class FireANTsEngine:
                 so_far = sitk.Resample(
                     total.GetDisplacementField(), fixed, step, sitk.sitkLinear, 0.0, sitk.sitkVectorFloat64, True
                 )
-                step_field = sitk.Cast(self._field_on(step, fixed), sitk.sitkVectorFloat64)
+                step_field = sitk.Cast(field_on(fixed, step), sitk.sitkVectorFloat64)
                 total = sitk.DisplacementFieldTransform(so_far + step_field)
         assert total is not None
-        return self._field_on(total, fixed)
+        return field_on(fixed, total)
 
     def _total_field(self, reg) -> sitk.Image:
         """Optimize a deformable stage and return its TOTAL displacement field (affine baked in), float32, on
@@ -1617,8 +1620,7 @@ class FireANTsEngine:
             loss = self._impact_loss()  # before any compute: a model that cannot be had or probed fails here
             for core in loss.cores:  # the model grids and the sampled patches are laid out in mm
                 core.extent = _extent(fixed)
-        from fireants.io import BatchedImages, Image
-        from fireants.io.imagemask import apply_mask_to_image, generate_image_mask_allones
+        from fireants.io import BatchedImages
         from fireants.registration.affine import AffineRegistration
         from fireants.registration.rigid import RigidRegistration
 
@@ -1627,23 +1629,10 @@ class FireANTsEngine:
         self._check_fused(device, fixed.GetDimension())
         # Masked metric only when a mask genuinely restricts the region; the plain path is untouched when no
         # real mask is present.
-        use_fixed_mask = fixed_mask is not None
-        use_moving_mask = moving_mask is not None
-        masked = use_fixed_mask or use_moving_mask
+        masked = fixed_mask is not None or moving_mask is not None
 
-        def images(metric: str, with_masks: bool) -> tuple["Image", "Image"]:
-            """The fixed and moving FireANTs images of a stage scoring ``metric``: rescaled for MI (see
-            ``_unit_range``), as they are for the others. FireANTs' Image takes a SimpleITK image directly, so
-            they cross in memory with their geometry. Masked mode wants the mask as the last channel of BOTH
-            images (all ones where one side has none) and a ``masked_`` metric prefix."""
-            pair = []
-            for image, mask, partial in ((fixed, fixed_mask, use_fixed_mask), (moving, moving_mask, use_moving_mask)):
-                stage_image = Image(_unit_range(image) if metric == "mi" else image, device=device)
-                if with_masks:
-                    region = _mask_on_grid(mask, image, device) if partial else generate_image_mask_allones(stage_image)
-                    stage_image = apply_mask_to_image(stage_image, region)
-                pair.append(stage_image)
-            return pair[0], pair[1]
+        def images(metric: str, with_masks: bool) -> list:
+            return _stage_images(fixed, moving, fixed_mask, moving_mask, device, metric, with_masks)
 
         # The linear stages' images, for them alone: a tile (linear_method "none") goes straight to the deformable
         # stage, which builds its own.
@@ -1737,7 +1726,7 @@ class FireANTsEngine:
             linear = self._affine_to_sitk(affine_matrix)
             if self._writes_affine:
                 return linear
-            field = self._field_on(linear, grid)
+            field = field_on(grid, linear)
         else:
             if self._deformable_method == "syn":
                 from fireants.registration.syn import SyNRegistration as Deformable
@@ -1762,24 +1751,12 @@ class FireANTsEngine:
             else:
                 custom_loss: ImpactFeatureLoss | None = None
                 if self._deformable_metric == "impact" and self._mode == "Static":
-                    # Static: extract once from the images' intensity channel, then register the feature volumes,
-                    # with the mask channel concatenated back so ``masked_`` still means what it says. The loss then
-                    # compares the volumes layer by layer, as Jacobian mode compares the networks' outputs.
+                    # Static: extract once, then register the feature volumes, which the loss compares layer by layer,
+                    # as Jacobian mode compares the networks' outputs.
                     custom_loss = self._impact_loss()
                     fixed_img, moving_img = images("impact", deformable_masked)
-                    volumes = custom_loss.extract(
-                        fixed_img.array[:, :1],
-                        moving_img.array[:, :1],
-                        self._feature_patch,
-                        tuple(_extent(image) for image in (fixed, moving)),
-                    )
-                    for image, features in ((fixed_img, volumes[0]), (moving_img, volumes[1])):
-                        if deformable_masked:
-                            features = torch.cat([features, image.array[:, -1:]], dim=1)
-                        image.array = features
-                        image.channels = features.shape[1]
-                    del volumes, features  # the unmasked volumes, a copy each once the mask channel was appended
-                    custom_loss.release()
+                    extents = (_extent(fixed), _extent(moving))
+                    self._volumes(custom_loss, (fixed_img, moving_img), extents, deformable_masked)
                     custom_loss._masked = deformable_masked  # this registration's masks, not the last one's
                     bf, bm = BatchedImages([fixed_img]), BatchedImages([moving_img])
                     loss_type = "custom"
@@ -1854,7 +1831,7 @@ class FireANTsEngine:
             if isinstance(field, sitk.Transform):
                 if self._transform_type == "native":
                     return field
-                field = self._field_on(field, grid)
+                field = field_on(grid, field)
             elif fixed is not grid:
                 field = as_it_came(field, grid)  # FireANTs registered a reordered copy (the IMPACT metric)
 

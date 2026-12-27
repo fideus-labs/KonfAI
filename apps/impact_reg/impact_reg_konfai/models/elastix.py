@@ -184,8 +184,8 @@ def generate_impact_parameter_map(
             "under the preset's RegistrationNet."
         )
     mode_clean = mode.strip().strip('"') or "Static"
-    counted = re.search(r"^\s*\(NumberOfResolutions\s+(\d+)", template_text, re.MULTILINE)
-    n = len(levels) if levels else int(counted.group(1)) if counted else _ELASTIX_DEFAULT_RESOLUTIONS
+    counted = _entry(template_text, "NumberOfResolutions")
+    n = len(levels) if levels else int(counted[0]) if counted else _ELASTIX_DEFAULT_RESOLUTIONS
 
     impact: list[str] = []
     for k, specs in enumerate(level_models(models, levels, n, "elastix")):

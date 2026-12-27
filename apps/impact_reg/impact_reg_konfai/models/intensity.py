@@ -55,12 +55,16 @@ def check_transform_type(transform_type: str) -> None:
         raise ValueError(f"Unknown transform_type '{transform_type}': {' or '.join(map(repr, TRANSFORM_TYPES))}.")
 
 
-def displacement_on(grid: sitk.Image, transform: sitk.Transform) -> np.ndarray:
-    """``transform`` sampled as a displacement field on ``grid``, channel-first, float32."""
-    field = sitk.TransformToDisplacementField(
+def field_on(grid: sitk.Image, transform: sitk.Transform) -> sitk.Image:
+    """``transform`` sampled as a float32 displacement field on ``grid``."""
+    return sitk.TransformToDisplacementField(
         transform, sitk.sitkVectorFloat32, grid.GetSize(), grid.GetOrigin(), grid.GetSpacing(), grid.GetDirection()
     )
-    return image_to_data(field)[0]
+
+
+def displacement_on(grid: sitk.Image, transform: sitk.Transform) -> np.ndarray:
+    """``field_on`` as an array, channel-first."""
+    return image_to_data(field_on(grid, transform))[0]
 
 
 def world_transform(transform: sitk.Transform, voxel: float) -> sitk.Transform:
