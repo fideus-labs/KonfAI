@@ -121,6 +121,8 @@ class _SchemaBuilder:
             (MetricsLoader, "criterions_loader"): ("criterion",),
         }
         self.model_loader = ModelLoader
+        # Classes whose block is named and left open: what it holds is not described.
+        self.opaque: set[type] = set()
         # Blocks that also hold keys their class does not declare: a torch optimizer's arguments, a custom sink's.
         self.open_blocks = {OptimizerLoader, OutputDatasetLoader}
         # The classes bound in the same block as the key's own (the sink ``name_class`` names).
@@ -253,6 +255,8 @@ class _SchemaBuilder:
         return None
 
     def reference(self, cls: type) -> dict[str, Any]:
+        if cls in self.opaque:
+            return _OPEN
         name = f"{cls.__module__}.{cls.__qualname__}"
         if name not in self.definitions:
             self.definitions[name] = {}  # reserved first: a class may reach itself
@@ -290,6 +294,8 @@ class _SchemaBuilder:
 
     def mapping(self, value_type: type) -> dict[str, Any]:
         """A ``dict[str, X]`` of objects: free keys (group names) or, for a chain, component names."""
+        if value_type in self.opaque:
+            return _OPEN
         if value_type in self.chains:
             kinds, base = self.chains[value_type]
             return self.chain(kinds, base, lists=True)
@@ -364,8 +370,13 @@ class _SchemaBuilder:
 
 def class_schema(cls: type) -> dict[str, Any]:
     """The schema of the block ``cls`` binds (a model's arguments), the classes it nests in its own ``definitions``:
-    what KonfAI Edge, which imports no class, reads a model's types, defaults and hints from."""
+    what KonfAI Edge, which imports no class, reads a model's types, defaults and hints from. Its optimizer, schedulers,
+    criteria and patch are named only: the exported graph was trained, and KonfAI's own config schema describes them."""
+    from konfai.data.patching import ModelPatch
+    from konfai.network.network.loaders import LRSchedulersLoader, OptimizerLoader, TargetCriterionsLoader
+
     builder = _SchemaBuilder()
+    builder.opaque = {ModelPatch, OptimizerLoader, LRSchedulersLoader, TargetCriterionsLoader}
     properties, required, open_ = builder.parameters(cls)
     return {**builder._object(properties, required, open_, cls), "definitions": builder.definitions}
 

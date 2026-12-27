@@ -173,6 +173,16 @@ def test_a_class_s_schema_carries_its_types_defaults_and_hints() -> None:
         assert not validator.is_valid(wrong), wrong
 
 
+def test_a_network_s_schema_names_its_training_blocks_without_describing_them() -> None:
+    # Every manifest.json holds this schema: the criteria, optimizers and schedulers of KonfAI made 10 000 lines of each.
+    from konfai.models.python.segmentation.plainconvunet import PlainConvUNet
+
+    schema = class_schema(PlainConvUNet)
+    assert {"optimizer", "schedulers", "outputs_criterions", "ModelPatch", "num_classes"} <= set(schema["properties"])
+    assert schema["definitions"] == {}
+    assert jsonschema.Draft7Validator(schema).is_valid({"outputs_criterions": "None", "ModelPatch": None})
+
+
 def _offline() -> list[str]:
     raise OSError("the registry is out of reach")
 
