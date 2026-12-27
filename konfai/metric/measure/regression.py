@@ -979,7 +979,7 @@ class GradientImages(Criterion):
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
         gradients = [output.diff(dim=axis) for axis in range(2, output.ndim)]
-        if targets[0] is not None:
+        if targets:
             for axis, gradient in enumerate(gradients, 2):
                 gradient -= targets[0].diff(dim=axis)
         return sum((gradient.norm() for gradient in gradients), output.new_zeros(()))

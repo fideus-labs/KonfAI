@@ -700,6 +700,7 @@ does
 itself scored -39062504. `IMPACTReg(distance="LNCC")` and the FireANTs engine of impact-reg read it
 - **metric**: `Gram` stays finite under `autocast: true`: its products were summed in float16, and a large patch gave an
 infinite loss
+- **metric**: `GradientImages` runs without a target, as its reference says: it stopped on an `IndexError`
 - **predictor**: in `mode: resample`, a card too small for a network that brings every image to one size ends the run on
 the memory error, which says what the network needs. The run coarsened the case and started again, without end
 - **vram**: when a card runs out of memory and the groups of a case cannot be cut into smaller patches together (an

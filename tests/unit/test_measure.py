@@ -1008,7 +1008,7 @@ def test_gradient_images_sums_the_norm_of_each_axis_difference(spatial: tuple[in
 
     loss = GradientImages()
     assert float(loss(torch.tensor(output), torch.tensor(target))) == pytest.approx(norms(output - target), rel=1e-5)
-    assert float(loss(torch.tensor(output), None)) == pytest.approx(norms(output), rel=1e-5)
+    assert float(loss(torch.tensor(output))) == pytest.approx(norms(output), rel=1e-5)
 
 
 class _FakeFeatureModel(torch.nn.Module):
