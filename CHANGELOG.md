@@ -735,6 +735,7 @@ predictions, or an app that writes two groups a case, was refused on a count of 
 app stopped on `No module named 'torchvision'` on a new installation. One already there is left as it is
 - **apps**: the `requirements.txt` that `konfai-apps bundle` drafts names `scipy` and `torchvision` when the app imports
 them, and no longer what KonfAI installs (`SimpleITK`, `ruamel.yaml`, `safetensors`)
+- **apps**: a `KonfAIInference` stage whose app is not found prints the refusal alone: it came with a traceback
 - **apps**: `inspect` leaves the files of yours in `<output>/<case>/work`: it emptied that folder once Scout had read
 the case
 - **apps**: `pipeline` refuses two inference stacks of one case: the stack an earlier run left was measured as a second

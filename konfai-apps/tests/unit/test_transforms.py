@@ -84,6 +84,17 @@ def test_konfai_inference_forwards_configured_repo_and_model(monkeypatch):
     assert captured["infer"][1]["mc"] == 3  # refused there, as any run's
 
 
+def test_konfai_inference_prints_the_refusal_of_an_app_that_is_not_found(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The child exits 1 on a printed message, whether the app is refused as it is resolved or as it runs."""
+    monkeypatch.delenv("KONFAI_DEBUG", raising=False)
+    (tmp_path / "Repo").mkdir()
+    stage = KonfAIInference(repo_id=str(tmp_path / "Repo"), model_name="absent", checkpoints_name=[])
+    with pytest.raises(SystemExit) as stopped:
+        stage.infer_entry(tmp_path, tmp_path, [])
+    assert stopped.value.code == 1
+    assert "absent" in capsys.readouterr().err
+
+
 def test_konfai_inference_raises_clear_error_inside_daemon_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     transform = KonfAIInference(**_APP)
 

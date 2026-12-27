@@ -88,10 +88,10 @@ class KonfAIInference(Transform):
         os.environ.pop("KONFAI_MASTER_PORT", None)
         os.environ.pop("KONFAI_TENSORBOARD_PORT", None)
 
-        konfai_app = KonfAIApp(f"{self.repo_id}:{self.model_name}", False, False)
         # This runs in a spawned child, where multiprocessing would print a refusal as a traceback: print it
         # as the konfai CLI does, and exit 1.
         with _exit_on_refusal():
+            konfai_app = KonfAIApp(f"{self.repo_id}:{self.model_name}", False, False)
             konfai_app.infer(
                 [[dataset_path]],
                 output_path,
