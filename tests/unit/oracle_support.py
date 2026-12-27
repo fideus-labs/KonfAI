@@ -692,7 +692,10 @@ def stage_cases(rank: int = 3) -> dict[str, list[StageCase]]:
         "Reduce": [StageCase(Reduce(output="reduced"))],
         # Write is Save with a required destination: same boundary, same WHOLE_VOLUME declaration.
         "Write": [StageCase(Write("Dataset"))],
-        "SegmentationDisagreement": [StageCase(SegmentationDisagreement(), group="Ensemble")],
+        "SegmentationDisagreement": [
+            StageCase(SegmentationDisagreement(), group="Ensemble"),
+            StageCase(SegmentationDisagreement(ignore_background=True), group="Ensemble"),
+        ],
         "SelectLabel": [StageCase(SelectLabel(["(1,2)", "(3,1)"]), group="Labels")],
         "Softmax": [StageCase(Softmax(0), group="Ensemble")],
         "Squeeze": [StageCase(Squeeze(0))],

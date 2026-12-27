@@ -197,7 +197,7 @@ class StandardDeviation(_MemberSpread):
 
 
 class SegmentationDisagreement(Transform):
-    working_multiple = 24.5
+    working_multiple = 3.25
 
     # Per-pixel majority disagreement across the members.
     locality = LocalityKind.POINTWISE
@@ -212,27 +212,20 @@ class SegmentationDisagreement(Transform):
         if tensors.shape[0] <= 1:
             return torch.zeros_like(tensors[0], dtype=torch.float32).unsqueeze(0)
 
-        tensors = tensors.long()
-
-        if self.ignore_background:
-            valid = tensors != 0
-        else:
-            valid = torch.ones_like(tensors, dtype=torch.bool)
-
-        disagreement = torch.zeros_like(tensors[0], dtype=torch.float32)
-
-        # per-pixel disagreement = 1 - (majority label count / number of valid segmentations)
-        # A running maximum over the labels: one count is held at a time, whatever the label count.
-        labels = torch.unique(tensors)
-        max_count = torch.zeros_like(tensors[0])
-        for label in labels:
-            torch.maximum(max_count, ((tensors == label) & valid).sum(dim=0), out=max_count)
-        valid_count = valid.sum(dim=0)
-
-        non_empty = valid_count > 0
-        disagreement[non_empty] = 1.0 - (max_count[non_empty].float() / valid_count[non_empty].float())
-
-        return disagreement.unsqueeze(0)
+        if tensors.is_floating_point():
+            tensors = tensors.long()
+        # a pixel's majority label is one of its members': each member's label counted over the members, whatever the
+        # number of labels in the case
+        majority = torch.zeros(tensors.shape[1:], dtype=torch.int16, device=tensors.device)
+        for member in tensors:
+            votes = torch.zeros_like(majority)
+            for other in tensors:
+                votes += member == other
+            if self.ignore_background:
+                votes *= member != 0
+            torch.maximum(majority, votes, out=majority)
+        voting = (tensors != 0).sum(dim=0, dtype=torch.int16) if self.ignore_background else len(tensors)
+        return (1.0 - majority / voting).nan_to_num_(0.0).unsqueeze(0)  # 0 where no member votes
 
 
 class Percentage(Transform):

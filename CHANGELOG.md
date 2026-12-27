@@ -977,6 +977,9 @@ over 118 classes.
 300 × 512 × 512 pixels take 13 s instead of 102 s, and the statistics of `PointDistance` 9 s instead of 16 s
 - **metric**: `BendingEnergy` takes six second derivatives of the nine: 0.26 s instead of 1.1 s on a field of
 40 × 151 × 210 pixels, 4 threads, to the same value
+- **transform**: `SegmentationDisagreement` counts the votes of an ensemble by its members, whatever the number of labels:
+0.08 s instead of 19 s on 5 label maps of 30 × 512 × 512 pixels with 60 labels, 4 threads, to the same values. The
+uncertainty of an ImpactSynth app on 5 synthetic CTs of 151 × 160 × 192 pixels takes 5.8 s instead of 8.9 s
 - **metric**: `LNCC` sums its windows one axis after the other, a slab at a time: 0.65 s instead of 1.7 s on
 300 × 512 × 512 pixels on an RTX 3080, in 1.8 GiB instead of 5.9, and 3.2 s instead of 33 s on 64 × 512 × 512 pixels on
 8 cores
