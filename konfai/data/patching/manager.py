@@ -1313,9 +1313,10 @@ class DatasetManager:
                 source_dataset, source_group, source_entry, source_shape, stages, stage_plans, tuple(pending)
             )
         else:
-            if not self.loaded:
+            if not self.loaded and a not in self._stream_attributes_persisted:
                 # A loaded case keeps what its whole-volume pass recorded: the plan's measured statistics
                 # reach the attribute only through a streamed region, and none is read while it is loaded.
+                # A copy keeps what its first region recorded, which no later region records again.
                 self.cache_attributes[a] = Attribute(stream_cache_attribute)
             self.cache_attributes_bak[a] = Attribute(stream_cache_attribute)
             self._patch_stream_sources[key] = _PatchStreamSource(
