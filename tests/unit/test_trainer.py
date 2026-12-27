@@ -1175,6 +1175,22 @@ def test_a_seeded_train_starts_from_the_same_weights_whatever_the_process_state(
     assert torch.equal(tables[0], tables[1])
 
 
+def test_a_model_split_over_more_devices_than_the_run_has_is_refused(tmp_path: Path, monkeypatch) -> None:
+    from konfai import api
+
+    sitk = pytest.importorskip("SimpleITK")
+    (tmp_path / "EmbeddingSeedNet.py").write_text(_EMBEDDING_NET, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    dataset = tmp_path / "Dataset"
+    (dataset / "P000").mkdir(parents=True)
+    for group in ("MR", "CT"):
+        sitk.WriteImage(sitk.Image([8, 8, 2], sitk.sitkFloat32), str(dataset / "P000" / f"{group}.mha"))
+    config = _embedding_train_config(dataset)
+    config["Trainer"]["gpu_checkpoints"] = ["Head"]
+    with pytest.raises(ConfigError, match="more parts than this run has devices"):
+        api.train(config, cpu=1, quiet=True, checkpoints_dir=tmp_path / "C", statistics_dir=tmp_path / "S")
+
+
 def test_a_seeded_train_draws_the_same_order_whatever_the_worker_regime(tmp_path: Path, monkeypatch) -> None:
     """A persistent worker pool draws the loader's base seed once, a fresh iterator (no workers, or
     workers that do not persist, or a RESUME) draws it every epoch. Drawn from the global generator,

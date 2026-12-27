@@ -64,7 +64,7 @@ from konfai.utils.clock import startup_clock
 from konfai.utils.config import config, is_initializing
 from konfai.utils.dataset import Dataset
 from konfai.utils.dataset.attribute import is_an_image, region_geometry
-from konfai.utils.errors import CaseReadError, DatasetManagerError, KonfAIWarning, TransformerError
+from konfai.utils.errors import CaseReadError, ConfigError, DatasetManagerError, KonfAIWarning, TransformerError
 from konfai.utils.runtime import State
 from konfai.utils.utils import (
     DATASET_FLAGS,
@@ -1111,6 +1111,11 @@ class Data(DataSources):
         if self._managers is None:
             raise DatasetManagerError("Dataset configuration was not prepared before runtime data loading.")
 
+        if world_size < 1:
+            raise ConfigError(
+                "'gpu_checkpoints' splits the model into more parts than this run has devices.",
+                "Give one GPU per part (--gpu 0 1 for one entry), or remove 'gpu_checkpoints'.",
+            )
         self._resolve_cache_regime(world_size)
         cases = Data._split(self._prepared_mapping, world_size)
         left = [[entry for entry in shard if self.case_names[entry[0]] not in written] for shard in cases]

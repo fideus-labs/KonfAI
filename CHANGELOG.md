@@ -721,6 +721,8 @@ fine-tuning or a RESUME without the schedule's state: it repeated one epoch's ra
 - **train**: the validation that opens a fine-tuning runs under `autocast`, as the later ones do: it ran in full
 precision, which takes more memory
 - **train**: a live control file that is not UTF-8 is ignored, as any malformed one is: it ended the training
+- **network**: a model split by `gpu_checkpoints` into more parts than the run has devices is refused in those words: the
+run ended on `max() iterable argument is empty`
 - **network**: on a RESUME of a model split over two GPUs (`gpu_checkpoints`), the optimizer state of a parameter goes
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's
