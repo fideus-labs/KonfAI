@@ -32,7 +32,7 @@ Steer a RUNNING training without restarting it. lr, it_validation, stop_after_ep
 
 ### `delete_run`
 
-Delete one run's outputs of a kind (train: its Statistics and Checkpoints; prediction, evaluation, uncertainty: its folder; transform: its plan and log only), jailed to the session. Never a config or the dataset.
+Delete one run's outputs of a kind (train: its Statistics and Checkpoints; prediction, evaluation, uncertainty: its folder; transform: its plan and log only), jailed to the session. Never a config or the dataset. Refused while a job of the session runs.
 
 ### `describe_app`
 

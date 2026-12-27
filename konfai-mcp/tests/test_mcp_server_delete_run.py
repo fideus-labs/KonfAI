@@ -23,6 +23,8 @@ from types import ModuleType
 
 import fastmcp
 import pytest
+from fastmcp.exceptions import ToolError
+from konfai_mcp.server_jobs import Job
 
 
 @pytest.mark.usefixtures("workspace_root")
@@ -56,3 +58,23 @@ def test_delete_run_removes_one_run_and_stays_jailed(
     with pytest.raises(ValueError, match="run_name"):
         mcp_server.delete_run(run_name="../Statistics", kind="train")
     assert (session_dir / "Statistics").exists()
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_delete_run_is_refused_while_a_job_writes_the_run(load_mcp_server: Callable[[], ModuleType]) -> None:
+    mcp_server = load_mcp_server()
+
+    async def scenario() -> None:
+        async with fastmcp.Client(mcp_server.mcp) as client:
+            created = await client.call_tool("initialize_session", {"overwrite": True})
+            session_dir = Path(created.structured_content["path"])
+            checkpoints = session_dir / "Checkpoints" / "MR2CT_01"
+            checkpoints.mkdir(parents=True)
+            job = Job("j", "default", "train", [], session_dir, session_dir / "j.log", session_dir / "Config.yml")
+            job.status = "running"
+            mcp_server.JOB_REGISTRY.jobs[job.job_id] = job
+            with pytest.raises(ToolError, match="active job"):
+                await client.call_tool("delete_run", {"run_name": "MR2CT_01", "kind": "train"})
+            assert checkpoints.is_dir()
+
+    asyncio.run(scenario())

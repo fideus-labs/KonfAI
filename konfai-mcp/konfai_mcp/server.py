@@ -2478,6 +2478,7 @@ def delete_run(
     cleaned = run_name.strip()
     if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
         raise ValueError(f"Invalid run_name '{run_name}': a run is a single folder name, not a path.")
+    SESSION.ensure_no_active_job()  # it writes this run's outputs, or reads them (a prediction, its checkpoint)
     base = WORKSPACE_LAYOUT.ensure_session_workspace_exists().resolve()
     removed: list[str] = []
     for root in _RUN_OUTPUT_ROOTS.get(kind, ()):

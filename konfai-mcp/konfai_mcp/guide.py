@@ -213,7 +213,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "delete_run": (
         "Delete one run's outputs of a kind (train: its Statistics and Checkpoints; prediction, evaluation, "
         "uncertainty: its folder; transform: its plan and log only), jailed to the session. Never a config or "
-        "the dataset."
+        "the dataset. Refused while a job of the session runs."
     ),
     "run_train": (
         "Launch a training job from the session Config.yml (after check_config). Omitting gpu trains on CPU. "

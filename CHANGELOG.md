@@ -773,6 +773,7 @@ source experiment, and `run_train(overwrite=True)` removed its checkpoints
 - **mcp**: a job's end is read from its log after a server restart: a job that ended cleanly while the server was down
 became an error, and one killed without a trace became done. A job an earlier server launched and that still runs across
 the upgrade ends as an error
+- **mcp**: `delete_run` is refused while a job of the session runs: it removed the outputs the job was writing
 - **mcp**: `run_transform(dry_run=True)` answers with the plan the launch enforces: several GPUs on one single-file
 destination passed the dry run and were refused at launch
 - **mcp**: `check_config` on a transform opens no destination at `setup`: the plan, which probes each one, is
