@@ -27,6 +27,7 @@ import multiprocessing
 import os
 import re
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
 from pathlib import Path
@@ -37,10 +38,10 @@ import torch
 from torch.utils.data import DataLoader
 
 from konfai import config_file, cuda_visible_devices, konfai_root, predictions_directory
-from konfai.data.data_manager import DataPrediction, GrowingBatchSampler
+from konfai.data.data_manager import DataPrediction, GroupTransform, GrowingBatchSampler
 from konfai.data.geometry import Grid
 from konfai.data.reduction import Concat
-from konfai.data.transform import Transform, TransformInverse
+from konfai.data.transform import Normalize, Standardize, Transform, TransformInverse
 from konfai.data.transform.resample import CoarseLabelDilate, Resample, coarse_spacing
 from konfai.network.network import Model, ModelLoader, Network, place_graph
 from konfai.network.network.base import strip_accumulated
@@ -51,7 +52,7 @@ from konfai.utils import vram
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import startup_clock
 from konfai.utils.config import _record_tree, apply_config, config, snapshot, strict_config
-from konfai.utils.dataset import refuse_shared_single_file
+from konfai.utils.dataset import Attribute, refuse_shared_single_file
 from konfai.utils.errors import CaseReadError, ConfigError, PredictorError
 from konfai.utils.ome_zarr import bound_chunk_cache
 from konfai.utils.runtime import (
@@ -104,6 +105,19 @@ def _refuse_a_grid_half_undone(output: str, chain: Sequence[Transform]) -> None:
                 " 'inverse: false': its header would place it elsewhere.",
                 "Undo both, or give 'inverse: false' to the stages of the grid before it too.",
             )
+
+
+def _count_buried_statistics(group: GroupTransform) -> None:
+    """Tell each stage of ``group`` that is undone by its statistics how many records of them the stages after it leave
+    on the case's scope that no inverse pops: those of a stage that is not undone, or of a ``Clip`` that saves."""
+    over: Counter[str] = Counter()
+    for stages, recorded in ((group.patch_transforms, False), (group.transforms, True)):  # a patch's reach no case
+        for stage in reversed(stages):
+            if isinstance(stage, (Normalize, Standardize)) and stage.apply_inverse and not stage.lazy:
+                for key in stage._keys:
+                    stage.buried[key], over[key] = over[key], -1
+            if recorded:
+                over.update(stage.patch_locality(Attribute()).leaves)
 
 
 @config()
@@ -242,9 +256,9 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         boxed: dict[str, str] = {}
         for name, output_dataset in self.outputs_dataset.items():
             if not isinstance(output_dataset, OutputLayerDataset):  # tied to no input group, a layer undoes nothing
-                _refuse_a_grid_half_undone(
-                    name, self.dataset.groups_src[output_dataset.group_src][output_dataset.group_dest].transforms
-                )
+                group = self.dataset.groups_src[output_dataset.group_src][output_dataset.group_dest]
+                _refuse_a_grid_half_undone(name, group.transforms)
+                _count_buried_statistics(group)
             if output_dataset._placed is not None and boxed.setdefault(output_dataset.group_dest, name) != name:
                 raise PredictorError(
                     f"Outputs '{boxed[output_dataset.group_dest]}' and '{name}' are both declared a box of their case"

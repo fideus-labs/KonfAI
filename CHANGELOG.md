@@ -708,6 +708,9 @@ image and a prompt of shape `[3]`), a prediction or a training ends on the memor
 patch axes cannot be planned again: it ended on a refusal about the patch grid
 - **data**: a prediction that ran out of memory and started again writes the case whose chain changes its grid
 (`Resample` with `inverse: true`): it stopped at the end of that case on `'Size' is not in the case's attributes`
+- **data**: an output undoes a `Normalize` or a `Standardize` by the statistics that stage applied, and a `TensorCast` by
+the type it was given, when a later stage of the kind has `inverse: false` or a `Clip` saves its bounds: it took those of
+the later stage, and the output came back at another scale or type
 - **train**: a loss named by a dotted classpath (`regression.MSE`) takes the weight its `schedulers` give: it trained at
 weight 1. An output, a target or a group whose name holds a dot reads its own block too, in an evaluation as well
 - **train**: a YAML model whose `name` is not its file's reads its optimizer, its schedulers, its losses and its patch

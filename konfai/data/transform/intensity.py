@@ -364,6 +364,14 @@ def _handed(stage: "Normalize | Standardize", cache_attribute: Attribute) -> fro
     return handed.intersection(keys)
 
 
+def _uncover(stage: "Normalize | Standardize", cache_attribute: Attribute) -> None:
+    """Take off the scope the records that lie over the ones ``stage`` applied and that no inverse pops: its ``buried``,
+    which the prediction counts from the chain."""
+    for key, count in stage.buried.items():
+        for _ in range(count):
+            cache_attribute.pop(key)
+
+
 def _unknown(stage: "Normalize | Standardize", cache_attribute: Attribute, seeded: bool) -> list[str]:
     """The statistics ``stage`` measures as it runs: those neither handed to it nor ``seeded`` on a streamed region.
     One a stage before it left and the scope lost is refused: measured here, it would be another tensor's."""
@@ -422,6 +430,7 @@ class Normalize(TransformInverse):
         self.percentiles = percentiles
         #: The two statistics mapped onto ``min_value`` and ``max_value``, as the scope names them.
         self._keys = ("Min", "Max") if percentiles is None else tuple(percentile_key(float(p)) for p in percentiles)
+        self.buried: dict[str, int] = {}
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
         # Rescaling uses the volume-global statistics, seeded once so every patch sees the same range.
@@ -476,6 +485,7 @@ class Normalize(TransformInverse):
         if self.lazy:
             return tensor
         else:
+            _uncover(self, cache_attribute)
             input_min, input_max = (float(cache_attribute.pop(key)) for key in self._keys)
             norm, span = input_max - input_min, self.max_value - self.min_value
             if self.channels:  # the channels the forward rescaled, the others as they are
@@ -551,6 +561,7 @@ class Standardize(TransformInverse):
         self._masked_seed = _MaskedStatisticsSeed(mask) if mask is not None else None
         self.reads_input_only = self._masked_seed is None
         self._cases: dict[str, tuple[str, list[int]]] = {}
+        self.buried: dict[str, int] = {}
 
     def case_working_multiple(self, name: str) -> float:
         """Applying: under a mask, the mask; over the non-zero pixels, per channel, the mask, the gathered values and
@@ -674,6 +685,7 @@ class Standardize(TransformInverse):
         if self.lazy:
             return tensor
         else:
+            _uncover(self, cache_attribute)
             # The stats parse back as float64 on the CPU; float32 on the volume's device keeps an
             # fp16 output from being promoted.
             mean = self._broadcast(cache_attribute.pop_tensor("Mean").to(tensor.device, torch.float32), tensor)
@@ -776,7 +788,8 @@ class TensorCast(TransformInverse):
         )
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        cache_attribute["dtype"] = str(tensor.dtype).replace("torch.", "")
+        if self.apply_inverse:  # an entry no inverse pops would be popped by another cast's
+            cache_attribute["dtype"] = str(tensor.dtype).replace("torch.", "")
         if self.round and tensor.is_floating_point():
             tensor = torch.round(tensor)
         return tensor.type(self.dtype)
