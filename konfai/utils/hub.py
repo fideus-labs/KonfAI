@@ -21,7 +21,7 @@ MODELS_REPO = "VBoussot/impact-torchscript-models"
 
 #: The models and their registry are read at this revision of ``MODELS_REPO``, so a re-export on the Hub cannot change
 #: a result silently. A ref names another revision with ``repo@revision:path``.
-MODELS_REVISION = "d67725f812b622d345ed83b835fb508f063dee67"
+MODELS_REVISION = "3b95a6afdc0c074819a34756e443d5a7ca621f86"
 
 
 def split_model_ref(ref: str) -> tuple[str, str | None, str]:
