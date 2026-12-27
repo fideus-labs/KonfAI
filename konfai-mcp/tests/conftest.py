@@ -52,7 +52,7 @@ def load_mcp_server() -> Iterator[Callable[[], ModuleType]]:
     yield _load
 
     for module in reversed(loaded_modules):
-        jobs = list(getattr(module, "_JOBS", {}).values())
+        jobs = list(module.JOB_REGISTRY.jobs.values())
         for job in jobs:
             try:
                 module.cancel_job(job.job_id, wait_s=1.0)

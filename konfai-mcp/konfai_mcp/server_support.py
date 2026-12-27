@@ -389,18 +389,16 @@ def summarize_local_python_object(source_path: Path, object_name: str) -> dict[s
 
 
 def _inspect_parameter_payload(signature: inspect.Signature) -> list[dict[str, Any]]:
-    payload: list[dict[str, Any]] = []
-    for parameter in signature.parameters.values():
-        payload.append(
-            {
-                "name": parameter.name,
-                "kind": parameter.kind.name.lower(),
-                "has_default": parameter.default is not inspect.Signature.empty,
-                "default": parameter.default,
-                "annotation": None if parameter.annotation is inspect.Signature.empty else repr(parameter.annotation),
-            }
-        )
-    return payload
+    return [
+        {
+            "name": parameter.name,
+            "kind": parameter.kind.name.lower(),
+            "has_default": parameter.default is not inspect.Signature.empty,
+            "default": parameter.default,
+            "annotation": None if parameter.annotation is inspect.Signature.empty else repr(parameter.annotation),
+        }
+        for parameter in signature.parameters.values()
+    ]
 
 
 def _serialize_default(value: Any) -> Any:
@@ -414,15 +412,7 @@ def _serialize_default(value: Any) -> Any:
 
 
 def _normalize_signature_payload(parameters: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    normalized: list[dict[str, Any]] = []
-    for parameter in parameters:
-        normalized.append(
-            {
-                **parameter,
-                "default": _serialize_default(parameter.get("default")),
-            }
-        )
-    return normalized
+    return [{**parameter, "default": _serialize_default(parameter.get("default"))} for parameter in parameters]
 
 
 def _parse_classpath(classpath: str) -> tuple[str, str]:

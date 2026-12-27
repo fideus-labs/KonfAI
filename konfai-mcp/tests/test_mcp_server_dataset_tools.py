@@ -28,21 +28,7 @@ fastmcp = pytest.importorskip("fastmcp")
 sitk = pytest.importorskip("SimpleITK")
 
 from konfai_mcp.metrics_service import metric_direction  # noqa: E402
-from konfai_mcp.server_experiments import SessionService  # noqa: E402
-from konfai_mcp.server_jobs import JobRegistry  # noqa: E402
-from konfai_mcp.workspace import WorkspaceLayout  # noqa: E402
-from mcp_test_helpers import metric_json, write_image  # noqa: E402
-
-
-def _session_service(tmp_path: Path) -> SessionService:
-    repo_root = Path(__file__).resolve().parents[2]
-    layout = WorkspaceLayout(tmp_path)
-    layout.ensure_session_workspace()
-    return SessionService(
-        examples_root=repo_root / "examples",
-        workspace_layout=layout,
-        job_registry=JobRegistry(workspace_layout=layout),
-    )
+from mcp_test_helpers import metric_json, session_service, write_image  # noqa: E402
 
 
 def _create_alias_dataset(dataset_dir: Path) -> None:
@@ -923,7 +909,7 @@ def test_design_config_strategy_uses_per_root_extension(tmp_path: Path) -> None:
     (mha_case / "MR.mha").write_text("", encoding="utf-8")
     (nii_case / "MR.nii.gz").write_text("", encoding="utf-8")
 
-    payload = _session_service(tmp_path).design_config_strategy_payload(
+    payload = session_service(tmp_path).design_config_strategy_payload(
         dataset_dir=None,
         dataset_dirs=[mha_case.parent, nii_case.parent],
         task="synthesis",
@@ -937,7 +923,7 @@ def test_design_config_strategy_uses_per_root_extension(tmp_path: Path) -> None:
 def test_browse_dataset_depth_is_inclusive_and_bounded(tmp_path: Path) -> None:
     dataset = tmp_path / "root"
     (dataset / "A" / "B" / "C").mkdir(parents=True)
-    service = _session_service(tmp_path)
+    service = session_service(tmp_path)
 
     depth1 = service.browse_dataset_payload(dataset, depth=1)
     assert depth1["entries"], "depth=1 must still list the immediate children"

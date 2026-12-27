@@ -35,6 +35,6 @@ paths:
 
 **Proving it works**
 
-Drive a real objective through a `fastmcp.Client`, as `test_mcp_server_segmentation_pipeline.py` does, on the fixtures
-`konfai-mcp/tests/make_fixtures.py` builds. Then check the job's status is `done` and open what it wrote (the config,
+Drive a real objective through a `fastmcp.Client`, as `test_mcp_server_segmentation_pipeline.py` does, on the datasets
+`konfai-mcp/tests/mcp_test_helpers.py` builds. Then check the job's status is `done` and open what it wrote (the config,
 `Predictions/`, the `Metric_*.json`): a tool that returns without an error has proved nothing.

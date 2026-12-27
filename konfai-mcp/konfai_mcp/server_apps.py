@@ -161,9 +161,6 @@ class AppService:
             raise ValueError(f"App catalog {path} must be a JSON object with an 'apps' list.")
         return [str(item) for item in apps]
 
-    def _workspace_catalog_path(self) -> Path:
-        return self.workspace_layout.apps_catalog_path()
-
     def resolve_catalog(self) -> tuple[list[str], dict[str, Any]]:
         """Merge the shipped default, the workspace file, and the env override (in that precedence).
 
@@ -178,7 +175,7 @@ class AppService:
         provenance["default"] = {"path": str(self.default_catalog_path), "apps": default_refs}
         merged.extend(default_refs)
 
-        workspace_path = self._workspace_catalog_path()
+        workspace_path = self.workspace_layout.apps_catalog_path()
         if workspace_path.exists():
             workspace_refs = self._read_catalog_file(workspace_path)
             provenance["workspace"] = {"path": str(workspace_path), "apps": workspace_refs}
@@ -191,13 +188,7 @@ class AppService:
             provenance["env"] = {"path": str(env_path), "exists": env_path.exists(), "apps": env_refs}
             merged.extend(env_refs)
 
-        seen: set[str] = set()
-        deduped: list[str] = []
-        for ref in merged:
-            if ref not in seen:
-                seen.add(ref)
-                deduped.append(ref)
-        return deduped, provenance
+        return list(dict.fromkeys(merged)), provenance
 
     #: reference classification ---------------------------------------------------------------
 
@@ -941,7 +932,7 @@ class AppService:
             "cpu": cpu,
             "config_file": config_file,
             "force_update": force_update,
-            "catalog": str(self._workspace_catalog_path()),
+            "catalog": str(self.workspace_layout.apps_catalog_path()),
         }
         return self._job_spec("finetune", "run_finetune_api", label, output, "AppBundles", kwargs, ref)
 
@@ -1082,7 +1073,7 @@ class AppService:
         if onnx:
             result["onnx"] = str(bundle_path / exported[0])
         # The session's own model: it joins the catalogue, so list_apps finds it and run_app asks nothing.
-        self.add_source(self._workspace_catalog_path(), str(bundle_path.resolve()))
+        self.add_source(self.workspace_layout.apps_catalog_path(), str(bundle_path.resolve()))
         return result
 
     def _session_path(self, path: str) -> str:
@@ -1374,7 +1365,7 @@ class AppService:
         ref = str(ref).strip()
         if not ref:
             raise ValueError("App reference cannot be empty.")
-        path = self._workspace_catalog_path()
+        path = self.workspace_layout.apps_catalog_path()
         before = self._read_catalog_file(path)
         if not (allow_untrusted_code or self._is_remote(ref) or ref in before):
             raise ValueError(
@@ -1394,7 +1385,7 @@ class AppService:
     def unregister_app_source(self, ref: str) -> dict[str, Any]:
         """Remove an app reference from the workspace catalogue file."""
         ref = str(ref).strip()
-        path = self._workspace_catalog_path()
+        path = self.workspace_layout.apps_catalog_path()
         existing, updated = self._rewrite_catalog(path, lambda refs: [item for item in refs if item != ref])
         return {
             "ref": ref,

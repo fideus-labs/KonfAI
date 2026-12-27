@@ -67,6 +67,21 @@ def write_image(path: Path, array: np.ndarray, pixel_id: int) -> None:
     sitk.WriteImage(image, str(path))
 
 
+def session_service(root: Path) -> Any:
+    """The service of a session workspace under ``root``, on the repository's examples."""
+    from konfai_mcp.server_experiments import SessionService
+    from konfai_mcp.server_jobs import JobRegistry
+    from konfai_mcp.workspace import WorkspaceLayout
+
+    layout = WorkspaceLayout(root)
+    layout.ensure_session_workspace()
+    return SessionService(
+        examples_root=Path(__file__).resolve().parents[2] / "examples",
+        workspace_layout=layout,
+        job_registry=JobRegistry(workspace_layout=layout),
+    )
+
+
 def create_segmentation_dataset(dataset_dir: Path, image_group: str = "CT") -> None:
     import SimpleITK as sitk
 

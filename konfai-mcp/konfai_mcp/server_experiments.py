@@ -82,33 +82,15 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             ]
         return self.discover_model_paths(limit=limit, run_name=run_name)
 
-    def _workflow_runtime_root(self, workflow: str) -> Path:
-        return self.workspace_dir() / WORKFLOW_SPECS[self._normalize_workflow(workflow)].log_dir
-
-    def _workflow_statuses(self) -> dict[str, dict[str, Any]]:
-        return {workflow: self._workflow_status(workflow) for workflow in self.ordered_workflows()}
-
-    def _readiness_from_statuses(
-        self,
-        statuses: dict[str, dict[str, Any]],
-    ) -> dict[str, Any]:
-        model_paths = self.discover_model_paths(limit=5)
+    def _session_readiness(self) -> dict[str, Any]:
+        statuses = {workflow: self._workflow_status(workflow) for workflow in self.ordered_workflows()}
         return {
-            "train": statuses.get("train", {}).get("ready", False),
-            "prediction": statuses.get("prediction", {}).get("ready", False),
-            "evaluation": statuses.get("evaluation", {}).get("ready", False),
-            "transform": statuses.get("transform", {}).get("ready", False),
-            "configs_present": {
-                workflow: statuses.get(workflow, {}).get("config_present", False)
-                for workflow in self.ordered_workflows()
-            },
-            "available_models": [str(path) for path in model_paths],
+            **{workflow: status.get("ready", False) for workflow, status in statuses.items()},
+            "configs_present": {workflow: status.get("config_present", False) for workflow, status in statuses.items()},
+            "available_models": [str(path) for path in self.discover_model_paths(limit=5)],
             "blocked": {
-                workflow: {
-                    "missing_paths": statuses.get(workflow, {}).get("missing_paths", []),
-                    "missing_models": statuses.get(workflow, {}).get("missing_models", []),
-                }
-                for workflow in self.ordered_workflows()
+                workflow: {key: status.get(key, []) for key in ("missing_paths", "missing_models")}
+                for workflow, status in statuses.items()
             },
         }
 
@@ -119,14 +101,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         configs_present = readiness["configs_present"]
         if configs_present.get("train"):
             next_actions.append("check_config")
-        if readiness.get("train"):
-            next_actions.append("run_train")
-        if readiness.get("prediction"):
-            next_actions.append("run_prediction")
-        if readiness.get("evaluation"):
-            next_actions.append("run_evaluation")
-        if readiness.get("transform"):
-            next_actions.append("run_transform")
+        next_actions += [f"run_{workflow}" for workflow in self.ordered_workflows() if readiness.get(workflow)]
         if not all(configs_present.values()):
             next_actions.append("write_workflow_config")
         if any(readiness["blocked"][workflow]["missing_paths"] for workflow in self.ordered_workflows()):
@@ -871,7 +846,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         run_name = self.configured_run_name(kind, config_path)
         if run_name is None:
             return None
-        return self._workflow_runtime_root(kind) / run_name / "log_0.txt"
+        return self.workspace_dir() / WORKFLOW_SPECS[kind].log_dir / run_name / "log_0.txt"
 
     def _missing_dataset_paths(self, workflow: str, config_path: Path) -> list[str]:
         return [
@@ -955,11 +930,8 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             return None  # an app job has no session YAML, so there is no configured run to locate
         return self.runtime_log_path_for(cast("WorkflowKind", kind), job.config_path)
 
-    def discover_latest_job(self, kind: str | None = None) -> Job | None:
-        return self.job_registry.latest(kind=kind)
-
     def discover_log_path(self) -> Path | None:
-        latest_job = self.discover_latest_job("train")
+        latest_job = self.job_registry.latest(kind="train")
         if latest_job is not None:
             runtime_log = self.job_runtime_log_path(latest_job)
             if runtime_log is not None and runtime_log.exists():
@@ -997,29 +969,17 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
         root = checkpoints / run_name if run_name else checkpoints
         return self._newest_checkpoints(root, limit, for_resume=for_resume)
 
-    def active_jobs(self) -> list[Job]:
-        return self.job_registry.active()
-
-    def ensure_no_active_job(self) -> None:
-        self.job_registry.ensure_no_active_job()
-
-    def job_payload(self, job: Job) -> dict[str, Any]:
-        return self.job_registry.payload(job)
-
-    def _session_readiness(self) -> dict[str, Any]:
-        return self._readiness_from_statuses(self._workflow_statuses())
-
     def session_summary(self) -> dict[str, Any]:
         workspace = self.workspace_layout.ensure_session_workspace_exists()
         config_paths = self.config_paths()
         metrics_path = self.discover_metrics_path()
-        active_jobs = [self.job_payload(job) for job in self.active_jobs()]
-        latest_job = self.discover_latest_job()
+        active_jobs = [self.job_registry.payload(job) for job in self.job_registry.active()]
+        latest_job = self.job_registry.latest()
         readiness = self._session_readiness()
         # Where this experiment stands, read back from the workspace rather than remembered, so it is the
         # same answer for every client, and it survives a restart or a session driven entirely by hand.
         jobs = sorted(
-            (self.job_payload(job) for job in self.job_registry.jobs.values()),
+            (self.job_registry.payload(job) for job in self.job_registry.jobs.values()),
             key=lambda payload: str(payload.get("created_at") or ""),
             reverse=True,
         )
@@ -1038,7 +998,7 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
                 "evaluations_dir": str(self.workspace_layout.evaluations_dir()),
                 "metrics": str(metrics_path) if metrics_path is not None else None,
             },
-            "latest_job": self.job_payload(latest_job) if latest_job is not None else None,
+            "latest_job": self.job_registry.payload(latest_job) if latest_job is not None else None,
             "active_jobs": active_jobs,
             "next_actions": self._next_actions_for_readiness(readiness, state["stage"]),
             "resources": {
@@ -1064,6 +1024,6 @@ class SessionService(DatasetInspectionMixin, MetricsServiceMixin):
             "readiness": readiness,
             "semantic_reviews": semantic_reviews,
         }
-        validation["active_jobs"] = [self.job_payload(job) for job in self.active_jobs()]
+        validation["active_jobs"] = [self.job_registry.payload(job) for job in self.job_registry.active()]
         validation["next_actions"] = ["check_config", "summarize_session"]
         return validation

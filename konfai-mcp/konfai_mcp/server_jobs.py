@@ -563,16 +563,13 @@ class JobRegistry:
                 self.refresh(job)
             return [job for job in jobs if job.status in ACTIVE_STATUS]
 
-    @staticmethod
-    def _devices_conflict(a: list[str] | None, b: list[str] | None) -> bool:
-        """Unknown device sets (None) conflict with everything; otherwise conflict = overlap."""
-        if a is None or b is None:
-            return True
-        return bool(set(a) & set(b))
-
     def find_device_conflicts(self, devices: list[str] | None) -> list[Job]:
-        """Return the active jobs whose device set overlaps ``devices``."""
-        return [job for job in self.active() if self._devices_conflict(devices, job.devices)]
+        """Return the active jobs whose device set overlaps ``devices``. An unknown set (None) overlaps every one."""
+        return [
+            job
+            for job in self.active()
+            if None in (devices, job.devices) or set(devices or []) & set(job.devices or [])
+        ]
 
     def ensure_no_active_job(self) -> None:
         """Raise when the current session workspace already has queued or running jobs."""

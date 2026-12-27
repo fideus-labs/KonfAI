@@ -29,6 +29,7 @@ Two gaps this closes:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata as _metadata
 import importlib.util as _util
 import re
@@ -186,15 +187,10 @@ def _select_distribution(top: str, distributions: list[str], full: str | None = 
     for candidate in distributions:
         if _normalize_distribution_name(candidate) == normalized:
             return candidate
-    try:
-        origin = getattr(_util.find_spec(top), "origin", None)
-    except (ImportError, ModuleNotFoundError, ValueError):
-        origin = None
-    if origin is None and full is not None and full != top:
-        try:
-            origin = getattr(_util.find_spec(full), "origin", None)
-        except (ImportError, ModuleNotFoundError, ValueError):
-            origin = None
+    origin = None
+    for module in dict.fromkeys((top, full or top)):
+        with contextlib.suppress(ImportError, ValueError):
+            origin = origin or getattr(_util.find_spec(module), "origin", None)
     if origin:
         origin_path = Path(origin).resolve()
         for candidate in distributions:

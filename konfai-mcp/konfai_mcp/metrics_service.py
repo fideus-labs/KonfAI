@@ -32,7 +32,7 @@ from konfai.utils.utils import storage_form
 
 from .file_io import MAX_LOG_TAIL_LINES, read_text_tail
 from .live_parse import parse_live_metric_line
-from .server_jobs import Job, isoformat
+from .server_jobs import Job, JobRegistry, isoformat
 from .workspace import WorkspaceLayout
 
 # How to read a KonfAI metric file: what a row means, what a metric's direction is, and which run
@@ -141,10 +141,9 @@ class MetricsServiceMixin:
         # Type-only view of the members the host ``SessionService`` supplies; declared here so mypy
         # resolves cross-mixin references. No runtime state: ``SessionService`` owns the real ones.
         workspace_layout: WorkspaceLayout
+        job_registry: JobRegistry
 
         def job_runtime_log_path(self, job: Job) -> Path | None: ...
-
-        def job_payload(self, job: Job) -> dict[str, Any]: ...
 
     def _resolve_session_layout(self, session: str | None) -> WorkspaceLayout:
         """Resolve a metrics-lookup layout: the current session, or another named one."""
@@ -178,7 +177,7 @@ class MetricsServiceMixin:
         for entry in parsed_entries:
             latest_by_stage[entry["stage"].lower()] = entry
         return {
-            **self.job_payload(job),
+            **self.job_registry.payload(job),
             "metrics_source": metrics_source,
             "metrics_sources_checked": checked_sources,
             "latest": parsed_entries[-1] if parsed_entries else None,
@@ -348,20 +347,11 @@ class MetricsServiceMixin:
 
     def read_metrics_payload(self) -> dict[str, Any]:
         metrics_path = self.discover_metrics_path()
-        if metrics_path is None:
-            return {
-                "session": self.workspace_layout.current_session,
-                "path": None,
-                "metrics": None,
-                "summary": None,
-            }
-        payload = json.loads(metrics_path.read_text(encoding="utf-8"))
-        summary = self._extract_metric_scoreboards(metrics_path)
         return {
             "session": self.workspace_layout.current_session,
-            "path": str(metrics_path),
-            "metrics": payload,
-            "summary": summary,
+            "path": str(metrics_path) if metrics_path else None,
+            "metrics": json.loads(metrics_path.read_text(encoding="utf-8")) if metrics_path else None,
+            "summary": self._extract_metric_scoreboards(metrics_path) if metrics_path else None,
         }
 
     def discover_metrics_path(self) -> Path | None:

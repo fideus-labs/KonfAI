@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -143,7 +143,7 @@ class Diagnosis:
     recoverable: bool  # False = a decision only the user can make (which data, which run to overwrite)
 
     def as_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "summary": self.summary, "fix": self.fix, "recoverable": self.recoverable}
+        return asdict(self)
 
 
 # Ordered: the first match wins, so a specific cause is named before the bare traceback it arrived in.

@@ -259,8 +259,6 @@ WORKSPACES_ROOT = (
 WORKSPACES_ROOT.mkdir(parents=True, exist_ok=True)
 WORKSPACE_LAYOUT = WorkspaceLayout(WORKSPACES_ROOT)
 JOB_REGISTRY = JobRegistry(workspace_layout=WORKSPACE_LAYOUT)
-_JOBS_LOCK = JOB_REGISTRY.lock
-_JOBS = JOB_REGISTRY.jobs
 SESSION = SessionService(EXAMPLES_ROOT, WORKSPACE_LAYOUT, JOB_REGISTRY)
 APP_SERVICE = AppService(workspace_layout=WORKSPACE_LAYOUT)
 SCOUT_SERVICE = ScoutService(WORKSPACE_LAYOUT)
@@ -277,7 +275,7 @@ def _activate_session(name: str) -> None:
     active first, otherwise the live subprocess handle would be dropped. The lock serialises
     concurrent switches (relevant for SSE/HTTP transports; stdio has a single client).
     """
-    global WORKSPACE_LAYOUT, SESSION, APP_SERVICE, SCOUT_SERVICE, FIDOPT, JOB_REGISTRY, _JOBS_LOCK, _JOBS
+    global WORKSPACE_LAYOUT, SESSION, APP_SERVICE, SCOUT_SERVICE, FIDOPT, JOB_REGISTRY
     with _SESSION_SWITCH_LOCK:
         # Build the full replacement state locally, then swap every global in one consecutive block:
         # a concurrent tool (SSE/HTTP transports) must never observe a half-built mix (new layout
@@ -291,8 +289,6 @@ def _activate_session(name: str) -> None:
         fidopt = FidoptAdapter(workspace_layout)
         WORKSPACE_LAYOUT = workspace_layout
         JOB_REGISTRY = job_registry
-        _JOBS_LOCK = job_registry.lock
-        _JOBS = job_registry.jobs
         SESSION = session
         APP_SERVICE = app_service
         SCOUT_SERVICE = scout_service
@@ -325,31 +321,14 @@ def _normalize_string_list(value: str | list[str] | None, *, field_name: str) ->
     return normalized
 
 
-def _build_bearer_auth_provider(bearer_token: str | None) -> StaticTokenVerifier | None:
-    token = (bearer_token or "").strip()
-    if not token:
-        return None
-    return StaticTokenVerifier(
-        tokens={
-            token: {
-                "client_id": "konfai-mcp",
-                "scopes": [],
-            }
-        }
-    )
-
-
 def _configure_transport_auth(
     transport: Literal["stdio", "sse", "streamable-http"],
     *,
     bearer_token: str | None = None,
 ) -> StaticTokenVerifier | None:
-    if transport == "stdio":
-        mcp.auth = None
-        return None
-    auth_provider = _build_bearer_auth_provider(bearer_token)
-    mcp.auth = auth_provider
-    return auth_provider
+    token = "" if transport == "stdio" else (bearer_token or "").strip()
+    mcp.auth = StaticTokenVerifier(tokens={token: {"client_id": "konfai-mcp", "scopes": []}}) if token else None
+    return mcp.auth
 
 
 class _LoopbackHostsOnly:
@@ -804,8 +783,8 @@ def _environment_snapshot() -> dict[str, Any]:
 @mcp.resource("server://info")
 def server_info() -> dict[str, Any]:
     """Return a compact summary of the MCP server workspace and in-memory jobs."""
-    with _JOBS_LOCK:
-        jobs = list(_JOBS.values())
+    with JOB_REGISTRY.lock:
+        jobs = list(JOB_REGISTRY.jobs.values())
     for job in jobs:
         JOB_REGISTRY.refresh(job)
     capabilities = _runtime_capabilities()
@@ -1921,7 +1900,7 @@ def initialize_session(
                 "overwrite=True DELETES its entire contents (Checkpoints/Predictions included); "
                 "use session(action='create') to start another session and keep this one."
             )
-        SESSION.ensure_no_active_job()
+        JOB_REGISTRY.ensure_no_active_job()
         shutil.rmtree(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
     WORKSPACE_LAYOUT.jobs_dir().mkdir(parents=True, exist_ok=True)
@@ -1981,7 +1960,7 @@ def _tool_create_session(
     created = not session_dir.exists()
     session_dir.mkdir(parents=True, exist_ok=True)
     if switch and safe != WORKSPACE_LAYOUT.current_session:
-        SESSION.ensure_no_active_job()
+        JOB_REGISTRY.ensure_no_active_job()
         _activate_session(safe)
         WORKSPACE_LAYOUT.ensure_session_workspace()
     return {
@@ -2005,7 +1984,7 @@ def _tool_switch_session(
             "Use session(action='create') to create one."
         )
     if safe != WORKSPACE_LAYOUT.current_session:
-        SESSION.ensure_no_active_job()
+        JOB_REGISTRY.ensure_no_active_job()
         _activate_session(safe)
         WORKSPACE_LAYOUT.ensure_session_workspace()
     return {
@@ -2216,11 +2195,11 @@ def export_run_record(
     else:
         if run_name is None:
             raise ValueError("Provide run_name or job_id.")
-        with _JOBS_LOCK:
-            candidates = [job for job in _JOBS.values() if job.run_name == run_name]
+        with JOB_REGISTRY.lock:
+            candidates = [job for job in JOB_REGISTRY.jobs.values() if job.run_name == run_name]
         if not candidates:
-            with _JOBS_LOCK:
-                known = sorted({job.run_name for job in _JOBS.values() if job.run_name})
+            with JOB_REGISTRY.lock:
+                known = sorted({job.run_name for job in JOB_REGISTRY.jobs.values() if job.run_name})
             raise ValueError(f"No job recorded for run '{run_name}'. Known runs: {known or 'none'}.")
         job = max(candidates, key=lambda candidate: candidate.created_at)
     manifest: dict[str, Any] = {}
@@ -2411,7 +2390,7 @@ def _tool_delete_session(
     """Delete the current session workspace and optionally cancel active jobs first."""
     _refuse_if_session_pinned("session")
     workspace = WORKSPACE_LAYOUT.ensure_session_workspace_exists()
-    active_jobs = SESSION.active_jobs()
+    active_jobs = JOB_REGISTRY.active()
     if active_jobs and not force:
         running = ", ".join(f"{job.kind}:{job.job_id}" for job in active_jobs)
         raise RuntimeError(
@@ -2420,11 +2399,11 @@ def _tool_delete_session(
     for job in active_jobs:
         JOB_REGISTRY.cancel(job.job_id)
     shutil.rmtree(workspace)
-    with _JOBS_LOCK:
+    with JOB_REGISTRY.lock:
         # Only forget this session's jobs; other sessions' records must survive a delete.
-        for job_id, job in list(_JOBS.items()):
+        for job_id, job in list(JOB_REGISTRY.jobs.items()):
             if job.session == WORKSPACE_LAYOUT.current_session:
-                _JOBS.pop(job_id, None)
+                JOB_REGISTRY.jobs.pop(job_id, None)
     return {"deleted": WORKSPACE_LAYOUT.current_session, "path": str(workspace)}
 
 
@@ -2456,7 +2435,7 @@ def delete_run(
     cleaned = run_name.strip()
     if not cleaned or "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
         raise ValueError(f"Invalid run_name '{run_name}': a run is a single folder name, not a path.")
-    SESSION.ensure_no_active_job()  # it writes this run's outputs, or reads them (a prediction, its checkpoint)
+    JOB_REGISTRY.ensure_no_active_job()  # it writes this run's outputs, or reads them (a prediction, its checkpoint)
     base = WORKSPACE_LAYOUT.ensure_session_workspace_exists().resolve()
     removed: list[str] = []
     for root in _RUN_OUTPUT_ROOTS.get(kind, ()):
@@ -2647,8 +2626,8 @@ def write_workflow_config(
 
 def _tool_list_jobs() -> list[dict[str, Any]]:
     """List known jobs for the current session workspace."""
-    with _JOBS_LOCK:
-        jobs = list(_JOBS.values())
+    with JOB_REGISTRY.lock:
+        jobs = list(JOB_REGISTRY.jobs.values())
     jobs.sort(key=lambda job: job.created_at, reverse=True)
     return [_job_payload(job) for job in jobs]
 
@@ -3157,7 +3136,7 @@ def cancel_job(
 
 def _tool_request_validation(job_id: str | None = None) -> dict[str, Any]:
     """Ask a running training job to run a validation pass now, via SIGUSR1."""
-    job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job("train")
+    job = JOB_REGISTRY.get(job_id) if job_id is not None else JOB_REGISTRY.latest(kind="train")
     # Only a trainer handles SIGUSR1: sent to another job's group, it terminates the processes that job spawned.
     if job is None or job.kind != "train" or job.status not in ACTIVE_STATUS:
         return {"ok": False, "detail": "No running training job to validate."}
@@ -3217,7 +3196,7 @@ def _tool_set_live_tunables(
 ) -> dict[str, Any]:
     """Steer a running training job by writing a jailed, revisioned control file that names its ``source``, or with
     nothing to change read what its trainer answered to the requests so far."""
-    job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job("train")
+    job = JOB_REGISTRY.get(job_id) if job_id is not None else JOB_REGISTRY.latest(kind="train")
     runtime_log = SESSION.job_runtime_log_path(job) if job is not None and job.kind == "train" else None
     asked = {"lr": lr, "it_validation": it_validation, "set_parameters": set_parameters or None}
     request: dict[str, Any] = {key: value for key, value in asked.items() if value is not None}
@@ -3312,7 +3291,7 @@ def read_live_metrics(
     ] = 6,
 ) -> dict[str, Any]:
     """Read parsed live metrics from the current runtime log of a job."""
-    job = JOB_REGISTRY.get(job_id) if job_id is not None else SESSION.discover_latest_job(kind)
+    job = JOB_REGISTRY.get(job_id) if job_id is not None else JOB_REGISTRY.latest(kind=kind)
     if job is None:
         raise ValueError(f"No job found for session '{WORKSPACE_LAYOUT.current_session}' and kind '{kind}'.")
     return SESSION.read_live_metrics_payload(job, max_entries)
