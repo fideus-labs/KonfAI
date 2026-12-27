@@ -499,10 +499,7 @@ def release_gpus(gpus: list[int]) -> None:
     for gid in gpus:
         sem = SERVER_STATE.gpu_semaphores.get(gid)
         if sem:
-            try:
-                sem.release()
-            except ValueError:
-                pass
+            sem.release()
 
 
 MAX_SSE_GLOBAL = 200
@@ -750,7 +747,6 @@ def _run_job_sync(
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
-                universal_newlines=True,
                 start_new_session=True,
             )  # nosec B603
             job.proc = proc

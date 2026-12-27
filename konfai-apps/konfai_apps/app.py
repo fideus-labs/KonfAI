@@ -2187,9 +2187,6 @@ class KonfAIApp(AbstractKonfAIApp):
             shutil.rmtree(work_dir, ignore_errors=True)
             self._clear_dataset()
 
-    def __str__(self) -> str:
-        return str(self.app_repository)
-
 
 run_remote_job = KonfAIAppClient.run_remote_job
 

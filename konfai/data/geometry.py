@@ -112,14 +112,10 @@ class WorldBox:
     low_xyz: np.ndarray
     high_xyz: np.ndarray
 
-    def grown(self, radius_xyz: np.ndarray | float) -> WorldBox:
-        radius = np.broadcast_to(np.asarray(radius_xyz, dtype=np.float64), self.low_xyz.shape)
-        return WorldBox(self.low_xyz - radius, self.high_xyz + radius)
-
     def extended(self, low_xyz: np.ndarray, high_xyz: np.ndarray) -> WorldBox:
-        """This box plus a per-component interval: each end moved by its own end of it. The
-        asymmetric form of :meth:`grown`, and the one a signed displacement bound needs. An interval
-        that does not straddle zero MOVES the box instead of widening it."""
+        """This box plus a per-component interval: each end moved by its own end of it, as a signed
+        displacement bound needs. An interval that does not straddle zero MOVES the box instead of
+        widening it."""
         return WorldBox(
             self.low_xyz + np.asarray(low_xyz, dtype=np.float64),
             self.high_xyz + np.asarray(high_xyz, dtype=np.float64),

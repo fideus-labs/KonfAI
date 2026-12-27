@@ -294,10 +294,6 @@ class GeneratorV1(network.Network):
 
     GeneratorHead = gan.Generator.GeneratorHead
 
-    GeneratorDownSample = gan.Generator.GeneratorDownSample
-
-    GeneratorUpSample = gan.Generator.GeneratorUpSample
-
     GeneratorEncoder = gan.Generator.GeneratorEncoder
 
     GeneratorDecoder = gan.Generator.GeneratorDecoder

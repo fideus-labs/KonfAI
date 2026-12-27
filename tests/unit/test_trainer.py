@@ -32,7 +32,7 @@ import pytest
 import torch
 from konfai.metric.schedulers import PolyLRScheduler
 from konfai.network.network import Network
-from konfai.trainer import EarlyStopping, EarlyStoppingBase, Trainer, _Trainer
+from konfai.trainer import EarlyStopping, Trainer, _Trainer
 from konfai.utils.errors import ConfigError, TrainerError
 from konfai.utils.live_control import parse_answer
 from konfai.utils.runtime import NullSummaryWriter, State
@@ -429,16 +429,6 @@ def test_agreed_patch_diagnoses_a_crossed_collective_instead_of_a_type_error() -
 
 
 # ---- EarlyStopping ----
-
-
-def test_early_stopping_base_starts_running_and_can_be_stopped() -> None:
-    stopper = EarlyStoppingBase()
-
-    assert stopper.is_stopped() is False
-
-    stopper.stop()
-
-    assert stopper.is_stopped() is True
 
 
 def test_early_stopping_inherits_stop_from_base() -> None:

@@ -1122,24 +1122,6 @@ class AppRepositoryInfo(ABC):
         self._previews = previews or {}
         self._preset: Preset | None = None
 
-    def __str__(self) -> str:
-        return (
-            f"{self.__class__.__name__}(\n"
-            f"  app_name={self._app_name!r},\n"
-            f"  display_name={self._display_name!r},\n"
-            f"  description={self._description!r},\n"
-            f"  short_description={self._short_description!r}\n"
-            f"  checkpoints_name={self._checkpoints_name!r},\n"
-            f"  maximum_tta={self._maximum_tta!r},\n"
-            f"  mc_dropout={self._mc_dropout!r},\n"
-            f"  inputs={self._inputs!r},\n"
-            f"  outputs={self._outputs!r},\n"
-            f"  inputs_evaluations={self._inputs_evaluations!r},\n"
-            f"  inputs_uncertainties={self._inputs_uncertainties!r},\n"
-            f"  terminology={self._terminology!r}\n"
-            f")"
-        )
-
     def get_display_name(self) -> str:
         return self._display_name
 
@@ -2279,12 +2261,6 @@ class LocalAppRepository(AppRepositoryInfo):
         self._install_requirements(filenames)
 
         metadata_file = path / "app.json"
-        if not metadata_file.exists():
-            raise ConfigError(
-                f"Metadata file not found: '{metadata_file}'.",
-                "Ensure the metadata file exists and the provided path is correct.",
-            )
-
         with open(metadata_file, encoding="utf-8") as file:
             app_repository_metadata = json.load(file)
 
