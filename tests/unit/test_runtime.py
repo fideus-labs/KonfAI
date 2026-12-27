@@ -141,22 +141,23 @@ def test_confirm_overwrite_or_raise_rejects_decline(monkeypatch: pytest.MonkeyPa
         confirm_overwrite_or_raise(Path("/tmp/output"), "prediction", ConfigError)
 
 
+class _NoContext:
+    def __init__(self, *_args, **_kwargs) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, value, traceback) -> None:
+        return None
+
+
 def test_execute_distributed_object_sets_shared_master_port_without_forcing_launch_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.delenv("KONFAI_MASTER_PORT", raising=False)
     monkeypatch.delenv("CUDA_LAUNCH_BLOCKING", raising=False)
-
-    class DummyContext:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, value, traceback) -> None:
-            return None
 
     class DummyDistributed(DistributedObject):
         uses_collectives = False  # spawns two ranks on Windows too, which opens no process group
@@ -178,8 +179,8 @@ def test_execute_distributed_object_sets_shared_master_port_without_forcing_laun
         spawn_calls["master_port"] = os.environ["KONFAI_MASTER_PORT"]
         spawn_calls["cuda_visible_devices"] = os.environ["CUDA_VISIBLE_DEVICES"]
 
-    monkeypatch.setattr("konfai.utils.runtime.distributed.Log", DummyContext)
-    monkeypatch.setattr("konfai.utils.runtime.distributed.TensorBoard", DummyContext)
+    monkeypatch.setattr("konfai.utils.runtime.distributed.Log", _NoContext)
+    monkeypatch.setattr("konfai.utils.runtime.distributed.TensorBoard", _NoContext)
     monkeypatch.setattr("konfai.utils.runtime.distributed.mp.spawn", fake_spawn)
     # A GPU run needs a CUDA build of torch, which the CI's CPU wheel is not.
     monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
@@ -207,16 +208,6 @@ def test_cluster_kwargs_route_the_run_through_submitit_instead_of_spawning(
     submitted = []
     parameters: dict[str, object] = {}
 
-    class DummyContext:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, value, traceback) -> None:
-            return None
-
     class DummyExecutor:
         def __init__(self, *_args, **_kwargs) -> None:
             pass
@@ -237,8 +228,8 @@ def test_cluster_kwargs_route_the_run_through_submitit_instead_of_spawning(
         def run_process(self, world_size, global_rank, local_rank, dataloaders):
             raise AssertionError("run_process should not be called on the submitting side")
 
-    monkeypatch.setattr("konfai.utils.runtime.distributed.Log", DummyContext)
-    monkeypatch.setattr("konfai.utils.runtime.distributed.TensorBoard", DummyContext)
+    monkeypatch.setattr("konfai.utils.runtime.distributed.Log", _NoContext)
+    monkeypatch.setattr("konfai.utils.runtime.distributed.TensorBoard", _NoContext)
     monkeypatch.setitem(sys.modules, "submitit", SimpleNamespace(AutoExecutor=DummyExecutor))
     monkeypatch.setattr(rt_dist.torch.version, "cuda", "12.8")
 
@@ -583,20 +574,21 @@ def test_execute_seeds_parent_before_setup(monkeypatch):
     assert recorded[0] == recorded[1]
 
 
+class _SeededRun(rt_dist.DistributedObject):
+    def __init__(self) -> None:
+        super().__init__("fake-seeded")
+        self.manual_seed = 123
+
+    def setup(self, world_size: int) -> None:
+        pass
+
+    def run_process(self, *args, **kwargs) -> None:  # pragma: no cover - not spawned
+        pass
+
+
 def test_execute_puts_the_callers_rng_and_cudnn_flags_back(monkeypatch):
     """Inline (the single-rank default) the run seeds the CALLER's process: a notebook or Slicer
     whose own random draws must not become a function of having run a KonfAI workflow."""
-
-    class FakeObject(rt_dist.DistributedObject):
-        def __init__(self) -> None:
-            super().__init__("fake-seeded")
-            self.manual_seed = 123
-
-        def setup(self, world_size: int) -> None:
-            pass
-
-        def run_process(self, *args, **kwargs) -> None:  # pragma: no cover - not spawned
-            pass
 
     import numpy as np
     import torch
@@ -610,7 +602,7 @@ def test_execute_puts_the_callers_rng_and_cudnn_flags_back(monkeypatch):
     random.seed(7)
     np.random.seed(7)
     torch.manual_seed(7)
-    _run_execute(monkeypatch, FakeObject())
+    _run_execute(monkeypatch, _SeededRun())
     assert (random.random(), float(np.random.random()), float(torch.rand(1))) == expected
     assert (torch.backends.cudnn.benchmark, torch.backends.cudnn.deterministic) == (True, False)
 
@@ -635,22 +627,11 @@ def test_execute_puts_the_callers_cuda_rng_back(monkeypatch):
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA device")
 
-    class FakeObject(rt_dist.DistributedObject):
-        def __init__(self) -> None:
-            super().__init__("fake-seeded")
-            self.manual_seed = 123
-
-        def setup(self, world_size: int) -> None:
-            pass
-
-        def run_process(self, *args, **kwargs) -> None:  # pragma: no cover - not spawned
-            pass
-
     torch.cuda.init()
     torch.cuda.manual_seed_all(7)
     expected = float(torch.rand(1, device="cuda"))
     torch.cuda.manual_seed_all(7)
-    _run_execute(monkeypatch, FakeObject())
+    _run_execute(monkeypatch, _SeededRun())
     assert float(torch.rand(1, device="cuda")) == expected
 
 

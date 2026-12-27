@@ -1178,51 +1178,36 @@ def test_a_host_chain_gets_a_meter_and_a_kernel_without_one_gets_none(monkeypatc
     assert open_held_meter(None) is None
 
 
-def test_a_host_meter_does_not_charge_the_scope_for_the_chunk_cache_it_filled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The decoded-chunk cache sits inside the process's resident peak and outlives any one scope.
+@pytest.mark.parametrize("cached", ["chunk", "plane"])
+def test_a_host_meter_does_not_charge_the_scope_for_the_cache_it_filled(
+    monkeypatch: pytest.MonkeyPatch, cached: str
+) -> None:
+    """The decoded-chunk cache sits inside the process's resident peak and outlives any one scope, and the DICOM
+    plane cache claims the same budget line.
 
     A fold's probe read VmHWM over its ten members and charged the region 24.4 GiB, 13.2 of which
     was the cache filling from empty -- a budget line with a share of its own -- and cut every
     region after it to 78 % of the height that would have fit. What the cache gained during the
     scope is subtracted; what the scope held on its own is what it is charged.
     """
-    from konfai.data.patching import budget as patching_module
-    from konfai.utils import ome_zarr
+    from konfai.data.patching import budget
+    from konfai.utils import dicom, ome_zarr
 
-    cache = ome_zarr._DecodedChunkCache(1 << 30)
-    monkeypatch.setattr("konfai.data.patching.budget.resident_floor", lambda: None)  # no workflow holds a floor
-    monkeypatch.setattr(ome_zarr, "_CHUNK_CACHE", cache)
-    monkeypatch.setattr(patching_module, "reset_resident_peak", lambda: True)
-    monkeypatch.setattr(patching_module, "resident_bytes", lambda: 1_000_000)
-    peak = {"value": 1_000_000}
-    monkeypatch.setattr(patching_module, "peak_resident_bytes", lambda: peak["value"])
-
-    meter = open_held_meter(None)
-    chunk = np.ones((256, 256), np.float32)  # 256 KiB decoded, kept by the cache past the scope
-    cache.put(("store", 0), chunk)
-    peak["value"] = 1_000_000 + chunk.nbytes + 100_000  # the process grew by the chunk and by the scope's own 100 KB
-    assert meter is not None and meter.held() == 100_000, "the cache's growth is not the scope's cost"
-
-
-def test_a_host_meter_does_not_charge_the_scope_for_the_plane_cache_it_filled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The DICOM plane cache claims the same budget line as the chunk cache, so it comes off the
-    same peak. Only the chunk cache was subtracted, and a DICOM sweep paid for the cache it filled."""
-    from konfai.data.patching import budget as patching_module
-    from konfai.utils import dicom
-
-    monkeypatch.setattr("konfai.data.patching.budget.resident_floor", lambda: None)
+    monkeypatch.setattr(budget, "resident_floor", lambda: None)  # no workflow holds a floor
+    monkeypatch.setattr(ome_zarr, "_CHUNK_CACHE", ome_zarr._DecodedChunkCache(1 << 30))
     monkeypatch.setattr(dicom, "_plane_cache", dicom._DecodedPlaneCache())
-    monkeypatch.setattr(patching_module, "reset_resident_peak", lambda: True)
-    monkeypatch.setattr(patching_module, "resident_bytes", lambda: 1_000_000)
+    monkeypatch.setattr(budget, "reset_resident_peak", lambda: True)
+    monkeypatch.setattr(budget, "resident_bytes", lambda: 1_000_000)
     peak = {"value": 1_000_000}
-    monkeypatch.setattr(patching_module, "peak_resident_bytes", lambda: peak["value"])
+    monkeypatch.setattr(budget, "peak_resident_bytes", lambda: peak["value"])
 
     meter = open_held_meter(None)
-    plane = np.ones((256, 256), np.float32)  # 256 KiB decoded, kept by the cache past the scope
-    dicom._plane_cache.put(("slice", 0, 0), plane, 1.0, 0.0)
-    peak["value"] = 1_000_000 + plane.nbytes + 100_000
+    decoded = np.ones((256, 256), np.float32)  # 256 KiB, kept by the cache past the scope
+    if cached == "chunk":
+        ome_zarr._CHUNK_CACHE.put(("store", 0), decoded)
+    else:
+        dicom._plane_cache.put(("slice", 0, 0), decoded, 1.0, 0.0)
+    peak["value"] = 1_000_000 + decoded.nbytes + 100_000  # the process grew by the cache and by the scope's own 100 KB
     assert meter is not None and meter.held() == 100_000, "the cache's growth is not the scope's cost"
 
 

@@ -1032,6 +1032,21 @@ def identify(entry: tuple[str, StageCase, Route]) -> str:
     return f"{type(case.transform).__name__}-{case.group}-{geometry}-{route.name}"
 
 
+def placed_image(values: np.ndarray, oblique: bool = True):
+    """``values`` as an image off the origin, of three different spacings, turned on two axes when ``oblique``."""
+    import SimpleITK as sitk
+
+    image = sitk.GetImageFromArray(values)
+    image.SetSpacing((0.8, 1.2, 1.5))
+    image.SetOrigin((10.0, -5.0, 2.0))
+    if oblique:
+        a, b = np.deg2rad(20.0), np.deg2rad(15.0)
+        rz = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
+        ry = np.array([[np.cos(b), 0.0, np.sin(b)], [0.0, 1.0, 0.0], [-np.sin(b), 0.0, np.cos(b)]])
+        image.SetDirection(tuple((rz @ ry).ravel()))
+    return image
+
+
 def euler_map(image):
     """A rigid map about the image's centre: rotations on the three axes, a translation in mm."""
     import SimpleITK as sitk

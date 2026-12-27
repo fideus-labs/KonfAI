@@ -209,6 +209,14 @@ def test_load_state_dict_warm_starts_resized_layer_and_keeps_siblings() -> None:
     assert torch.equal(head.bias, checkpoint["head.bias"])
 
 
+def _network(name: str, optimizer: Any = None, **modules: torch.nn.Module) -> Network:
+    """A network of class ``name`` holding ``modules`` under their names."""
+    net = type(name, (Network,), {})(in_channels=1, optimizer=optimizer, dim=2)
+    for path, module in modules.items():
+        net.add_module(path, module)
+    return net
+
+
 class _ResizableNet(Network):
     def __init__(self, fc_out: int) -> None:
         super().__init__(in_channels=1)
@@ -286,34 +294,16 @@ def test_two_distinct_networks_sharing_a_name_raise_config_error() -> None:
         def get_name(self) -> str:
             return "Gen"
 
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("A", Leaf())
-            self.add_module("B", Leaf())
-
     with pytest.raises(ConfigError, match="share the name 'Gen'"):
-        Root().get_networks()
+        _network("Root", A=Leaf(), B=Leaf()).get_networks()
 
 
 def test_same_network_object_under_several_module_names_is_visited_once() -> None:
     """The shipped Gan adds ONE discriminator under three module names: identity dedup keeps
     that pattern working (one name, one visit, no collision)."""
 
-    class Leaf(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-
-    class Root(Network):
-        def __init__(self, leaf: Network) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("A", leaf)
-            self.add_module("B", leaf)
-            self.add_module("C", leaf)
-
-    leaf = Leaf()
-    networks = Root(leaf).get_networks()
+    leaf = _network("Leaf", Conv=torch.nn.Conv2d(1, 1, 1))
+    networks = _network("Root", A=leaf, B=leaf, C=leaf).get_networks()
     assert set(networks.keys()) == {"Root.Leaf", "Root"}
     assert networks["Root.Leaf"] is leaf
 
@@ -334,13 +324,7 @@ def test_torch_protocol_signatures_are_honoured_and_state_dict_skips_nested_netw
             super().__init__(in_channels=1, dim=2)
             self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
 
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
-            self.add_module("Sub", Sub())
-
-    root = Root()
+    root = _network("Root", Head=torch.nn.Conv2d(1, 1, 1), Sub=Sub())
 
     flat = root.state_dict(prefix="m.", keep_vars=True)
     assert set(flat) == {"m.Head.weight", "m.Head.bias"}  # nested Sub excluded, prefix honoured
@@ -366,15 +350,10 @@ def test_a_network_a_plain_module_holds_loads_with_its_parent() -> None:
     """A network inside a plain module is no checkpoint entry of its own: state_dict keeps its weights in its
     parent's, and the load must put them back, not leave it at its initialisation."""
 
-    class Sub(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-
     class Root(Network):
         def __init__(self) -> None:
             super().__init__(in_channels=1, dim=2)
-            self.add_module("Session", torch.nn.ModuleDict({"sub": Sub()}))
+            self.add_module("Session", torch.nn.ModuleDict({"sub": _network("Sub", Conv=torch.nn.Conv2d(1, 1, 1))}))
 
     saved = Root().state_dict()
     assert set(saved) == {"Session.sub.Conv.weight", "Session.sub.Conv.bias"}
@@ -386,13 +365,11 @@ def test_a_network_a_plain_module_holds_loads_with_its_parent() -> None:
 def test_a_nested_model_that_owns_its_weights_keeps_them_at_a_fresh_training() -> None:
     """TRAIN's ``load({}, init=True)`` draws a composite's own weights, not those a wrapped model arrived with."""
 
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Body", MinimalModel(cast(Any, torch.nn.Sequential(torch.nn.Conv2d(1, 1, 1)))))
-            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
-
-    net = Root()
+    net = _network(
+        "Root",
+        Body=MinimalModel(cast(Any, torch.nn.Sequential(torch.nn.Conv2d(1, 1, 1)))),
+        Head=torch.nn.Conv2d(1, 1, 1),
+    )
     body, head = (next(net[name].parameters()) for name in ("Body", "Head"))
     with torch.no_grad():
         body.fill_(7.0)
@@ -413,12 +390,6 @@ def test_alias_remap_is_segment_aligned_and_rewrites_only_the_leading_prefix() -
     """Checkpoint keys are remapped by module alias: 'layer1' must not claim 'layer10.*'
     (non-segment ``startswith`` did), and only the leading prefix is rewritten."""
 
-    class _Aliased(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("A", torch.nn.Conv2d(1, 1, 1), alias=["layer1"])
-            self.add_module("B", torch.nn.Conv2d(1, 1, 1), alias=["layer10"])
-
     checkpoint = {
         "Model": {
             "_Aliased": {
@@ -429,7 +400,9 @@ def test_alias_remap_is_segment_aligned_and_rewrites_only_the_leading_prefix() -
             }
         }
     }
-    net = _Aliased()
+    net = _network("_Aliased")
+    net.add_module("A", torch.nn.Conv2d(1, 1, 1), alias=["layer1"])
+    net.add_module("B", torch.nn.Conv2d(1, 1, 1), alias=["layer10"])
     net.load(cast(Any, checkpoint), init=False)
 
     assert torch.equal(net["A"].weight, torch.full((1, 1, 1, 1), 1.0))
@@ -441,15 +414,10 @@ def test_model_loader_enables_head_resize_on_every_network_and_never_disables() 
     (False) never overrides a model class that opted in through its own constructor."""
     from konfai.network.network import ModelLoader
 
-    class Sub(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-
     class Root(Network):
         def __init__(self) -> None:
             super().__init__(in_channels=1, dim=2)
-            self.add_module("Sub", Sub())
+            self.add_module("Sub", _network("Sub", Conv=torch.nn.Conv2d(1, 1, 1)))
 
     enabled = ModelLoader(allow_head_resize=True)._apply_options(Root())
     assert all(net.allow_head_resize for net in [enabled, *enabled.get_networks().values()])
@@ -488,13 +456,10 @@ def test_get_mapping_alias_shortfall_raises_config_error_naming_the_module() -> 
             super().__init__()
             self.add_module("L", torch.nn.Conv2d(1, 1, 1), alias=["a1", "a2"])
 
-    class _Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Child", _Child(), alias=["p"])
-
+    root = _network("_Root")
+    root.add_module("Child", _Child(), alias=["p"])
     with pytest.raises(ConfigError, match=r"Child.*1 alias"):
-        _Root().get_mapping()
+        root.get_mapping()
 
 
 # --------------------------------------------------------------------------------------
@@ -925,35 +890,35 @@ def test_model_patch_deep_supervision_heads_each_reassemble_their_own_patches() 
     assert torch.equal(outputs["Head"], x * 2.0)
 
 
+def _composite() -> tuple[Network, Network]:
+    """A root that owns no optimizer over a network that owns one, and that network."""
+    sub = _network("Sub", Conv=torch.nn.Conv2d(1, 1, 1))
+    sub.optimizer = torch.optim.AdamW(sub.parameters())
+    return _network("Root", Sub=sub), sub
+
+
+def _composite_of_a_trained_network() -> tuple[Network, Network]:
+    root, sub = _composite()
+    sum(param.sum() for param in sub.parameters()).backward()
+    sub.optimizer.step()
+    sub._it, sub._nb_lr_update = 123, 7
+    return root, sub
+
+
+def _assert_resumes(state_dict: dict, saved: Network) -> None:
+    root, sub = _composite()
+    root.load(state_dict, init=False)
+    assert (sub._it, sub._nb_lr_update) == (123, 7)
+    assert sub.optimizer.state_dict()["state"] == saved.optimizer.state_dict()["state"]
+
+
 def test_load_restores_nested_network_optimizer_and_counters() -> None:
     # checkpoint_save writes a nested network's optimizer/iteration/LR-schedule state under its DOTTED
     # get_networks() key ("Root.Sub_optimizer_state_dict"); load must consume that dotted key (injected
     # by _apply_network). A bare-class-name lookup ("Sub_...") silently resumes every composite model
     # (GAN family) with a fresh Adam and _it == 0.
-    from konfai.network.network import OptimizerLoader
 
-    class Sub(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=OptimizerLoader(), dim=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=None, dim=2)
-            self.add_module("Sub", Sub())
-
-    def with_optimizers(root: Network) -> Network:
-        for sub in root.get_networks().values():
-            if isinstance(sub, Sub):
-                sub.optimizer = torch.optim.AdamW(sub.parameters())
-        return root
-
-    source = with_optimizers(Root())
-    saved_sub = next(net for name, net in source.get_networks().items() if name.endswith(".Sub"))
-    sum(param.sum() for param in saved_sub.parameters()).backward()
-    saved_sub.optimizer.step()
-    saved_sub._it = 123
-    saved_sub._nb_lr_update = 7
+    source, saved_sub = _composite_of_a_trained_network()
 
     # Mirror checkpoint_save: dotted get_networks() keys.
     state_dict: dict = {"Model": source.network_states()}
@@ -964,44 +929,16 @@ def test_load_restores_nested_network_optimizer_and_counters() -> None:
             state_dict[f"{name}_nb_lr_update"] = net._nb_lr_update
     assert "Root.Sub_optimizer_state_dict" in state_dict  # the dotted key checkpoint_save actually writes
 
-    target = with_optimizers(Root())
-    target.load(state_dict, init=False)
-
-    loaded_sub = next(net for name, net in target.get_networks().items() if name.endswith(".Sub"))
-    assert loaded_sub._it == 123
-    assert loaded_sub._nb_lr_update == 7
-    assert loaded_sub.optimizer.state_dict()["state"] == saved_sub.optimizer.state_dict()["state"]
+    _assert_resumes(state_dict, saved_sub)
 
 
 def test_checkpoint_save_round_trip_restores_nested_network_state(tmp_path: Path, monkeypatch) -> None:
     """The real writer against the real reader: the checkpoint comes from ``checkpoint_save`` itself, so a
     key-convention drift on either side (save or ``Network.load``) breaks the pairing, not just the mirror."""
     import konfai.trainer as trainer_module
-    from konfai.network.network import OptimizerLoader
     from konfai.utils.runtime import NullSummaryWriter
 
-    class Sub(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=OptimizerLoader(), dim=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=None, dim=2)
-            self.add_module("Sub", Sub())
-
-    def with_optimizers(root: Network) -> Network:
-        for sub in root.get_networks().values():
-            if isinstance(sub, Sub):
-                sub.optimizer = torch.optim.AdamW(sub.parameters())
-        return root
-
-    source = with_optimizers(Root())
-    saved_sub = next(net for name, net in source.get_networks().items() if name.endswith(".Sub"))
-    sum(param.sum() for param in saved_sub.parameters()).backward()
-    saved_sub.optimizer.step()
-    saved_sub._it = 123
-    saved_sub._nb_lr_update = 7
+    source, saved_sub = _composite_of_a_trained_network()
 
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: tmp_path / "Statistics")
@@ -1033,13 +970,7 @@ def test_checkpoint_save_round_trip_restores_nested_network_state(tmp_path: Path
     trainer._checkpoint_writer.join()
 
     state_dict = torch.load(tmp_path / "Checkpoints" / "RUN" / "ckpt.pt", map_location="cpu", weights_only=False)
-    target = with_optimizers(Root())
-    target.load(state_dict, init=False)
-
-    loaded_sub = next(net for name, net in target.get_networks().items() if name.endswith(".Sub"))
-    assert loaded_sub._it == 123
-    assert loaded_sub._nb_lr_update == 7
-    assert loaded_sub.optimizer.state_dict()["state"] == saved_sub.optimizer.state_dict()["state"]
+    _assert_resumes(state_dict, saved_sub)
 
 
 def test_measure_validates_a_nested_loss_target_against_the_root_graph() -> None:
@@ -1049,23 +980,12 @@ def test_measure_validates_a_nested_loss_target_against_the_root_graph() -> None
     # only there does the GAN's cross-network target resolve.
     from konfai.network.network import Measure
 
-    class Generator(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
-
     class Discriminator(Network):
         def __init__(self) -> None:
             super().__init__(in_channels=1, dim=2)
             self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
 
-    class Gan(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Generator", Generator())
-            self.add_module("Discriminator", Discriminator())
-
-    gan = Gan()
+    gan = _network("Gan", Generator=_network("Generator", Head=torch.nn.Conv2d(1, 1, 1)), Discriminator=Discriminator())
     generator = next(net for name, net in gan.get_networks().items() if name.endswith(".Generator"))
 
     def adversarial_measure() -> Measure:
@@ -1088,12 +1008,7 @@ def test_measure_takes_a_model_output_named_with_colons_as_a_target(target: str)
             self.add_module("Left", torch.nn.Identity(), out_branch=["Left"])
             self.add_module("Right", torch.nn.Identity(), out_branch=["Right"])
 
-    class Net(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Branch", Branches())
-
-    model = Net()
+    model = _network("Net", Branch=Branches())
     measure = Measure("Net", {})
     measure.outputs_criterions = {"Branch.Left": {target: {torch.nn.L1Loss(): _criterion_attr()}}}
     measure.init(model, ["CT"])
@@ -1108,16 +1023,10 @@ def test_measure_refuses_a_target_that_is_neither_a_group_nor_a_named_output(tar
     ':' path names an output, the spelling the forward routes."""
     from konfai.network.network import Measure
 
-    class Net(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Left", torch.nn.Identity())
-            self.add_module("Right", torch.nn.Identity())
-
     measure = Measure("Net", {})
     measure.outputs_criterions = {"Left": {target: {torch.nn.L1Loss(): _criterion_attr()}}}
     with pytest.raises(MeasureError, match=f"target_group {target} "):
-        measure.init(Net(), ["CT"])
+        measure.init(_network("Net", Left=torch.nn.Identity(), Right=torch.nn.Identity()), ["CT"])
 
 
 class TestUnknownStringBranch:
@@ -1219,12 +1128,7 @@ def test_a_shared_discriminator_is_thawed_by_its_own_criteria(marker: str) -> No
     """The flags are set up to the last module the criteria name: past it, the generator's branch freezes the same
     weights. A criterion that reads the discriminator patch by patch names the module with a marker."""
 
-    class Discriminator(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
-
-    shared, root = Discriminator(), Network(in_channels=1, dim=2)
+    shared, root = _network("Discriminator", Head=torch.nn.Conv2d(1, 1, 1)), Network(in_channels=1, dim=2)
     root.add_module("Real", shared, requires_grad=True)
     root.add_module("Fake_detach", shared)
     root.add_module("Fake", shared, requires_grad=False)
@@ -1241,17 +1145,7 @@ def test_composite_criteria_are_scheduled_on_the_owning_networks_counter() -> No
     schedulers of a GAN never fire. Measure.update must receive the OWNING network's _it."""
     from konfai.network.network import Measure
 
-    class Generator(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
-
-    class Gan(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Generator", Generator())
-
-    root = Gan()
+    root = _network("Gan", Generator=_network("Generator", Head=torch.nn.Conv2d(1, 1, 1)))
     sub = next(net for name, net in root.get_networks().items() if name.endswith(".Generator"))
     measure = Measure("Generator", {})
     attr = _criterion_attr()
@@ -1289,13 +1183,7 @@ def test_a_target_group_is_moved_once_per_forward_and_not_for_a_criterion_outsid
     and a criterion outside its start/stop window still paid for the upload it never read."""
     from konfai.network.network import Measure
 
-    class Net(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Logits", torch.nn.Conv2d(1, 3, 1))
-            self.add_module("Softmax", torch.nn.Softmax(dim=1))
-
-    model = Net()
+    model = _network("Net", Logits=torch.nn.Conv2d(1, 3, 1), Softmax=torch.nn.Softmax(dim=1))
     measure = Measure("Net", {})
     measure.outputs_criterions = {
         "Logits": {
@@ -1337,12 +1225,7 @@ def test_forward_charges_the_criteria_to_the_clock_apart_from_the_walk() -> None
     from konfai.network.network import Measure
     from konfai.utils.clock import SweepClock
 
-    class Net(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Head", torch.nn.Conv2d(1, 1, 1))
-
-    model = Net()
+    model = _network("Net", Head=torch.nn.Conv2d(1, 1, 1))
     measure = Measure("Net", {})
     attr = _criterion_attr()
     measure.outputs_criterions = {"Head": {"CT": {torch.nn.L1Loss(): attr}}}
@@ -1368,12 +1251,7 @@ def test_measure_update_moves_the_criterion_onto_the_outputs_device_once() -> No
     must move the criterion onto the output's device, and only when the device changes."""
     from konfai.network.network import Measure
 
-    class Net(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, dim=2)
-            self.add_module("Head", torch.nn.Conv2d(1, 3, 1))
-
-    model = Net()
+    model = _network("Net", Head=torch.nn.Conv2d(1, 3, 1))
     criterion = torch.nn.CrossEntropyLoss(weight=torch.tensor([1.0, 5.0, 10.0]))
     attr = _criterion_attr()
     measure = Measure("Net", {})
@@ -1462,12 +1340,7 @@ def test_bind_refuses_a_train_whose_networks_resolve_no_optimizer() -> None:
 def test_bind_accepts_a_composite_whose_nested_network_owns_the_optimizer() -> None:
     from konfai.utils.runtime import State
 
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=None, dim=2)
-            self.add_module("Sub", _NoOptimizerNet())
-
-    root = Root()
+    root = _network("Root", Sub=_NoOptimizerNet())
     sub = cast(Network, root["Sub"])
     sub.optimizer = torch.optim.SGD(sub.parameters(), lr=0.1)  # what its own loader would build
     _attach_criterion(sub, is_loss=True)  # a loss on the nested network alone counts
@@ -1480,15 +1353,11 @@ def test_a_network_without_weights_trains_no_optimizer_in_a_model_that_has_one(w
     from konfai.network.network import OptimizerLoader
     from konfai.utils.runtime import State
 
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=OptimizerLoader(), dim=2)
-            self.add_module("Conv", torch.nn.Conv2d(1, 1, 1))
-            self.add_module("MIND", MIND(dim=2, outputs_criterions={}))
-
     write_config("Trainer: {}\n")
     monkeypatch.setenv("KONFAI_ROOT", "Trainer")
-    root = Root()
+    root = _network(
+        "Root", optimizer=OptimizerLoader(), Conv=torch.nn.Conv2d(1, 1, 1), MIND=MIND(dim=2, outputs_criterions={})
+    )
     _attach_criterion(root, is_loss=True)
     root.bind(False, State.TRAIN, [])
     assert root.optimizer is not None and cast(Network, root["MIND"]).optimizer is None
@@ -1536,12 +1405,7 @@ def test_bind_refuses_a_train_whose_optimizer_and_loss_sit_on_different_networks
     nested network's loss trained nothing."""
     from konfai.utils.runtime import State
 
-    class Root(Network):
-        def __init__(self) -> None:
-            super().__init__(in_channels=1, optimizer=None, dim=2)
-            self.add_module("Sub", _NoOptimizerNet())
-
-    root = Root()
+    root = _network("Root", Sub=_NoOptimizerNet())
     root.optimizer = torch.optim.SGD(root.parameters(), lr=0.1)
     _attach_criterion(cast(Network, root["Sub"]), is_loss=True)
     with pytest.raises(ConfigError, match="same network"):

@@ -27,6 +27,7 @@ import numpy as np
 import pytest
 from konfai.data.geometry import AffineStage, DisplacementStage, TransformBound, bound_of
 from konfai.utils.errors import TransformError
+from oracle_support import affine_map, euler_map, placed_image
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -36,31 +37,7 @@ SIZE = (32, 40, 48)
 
 
 def _image(oblique: bool = True) -> "sitk.Image":
-    image = sitk.GetImageFromArray(np.zeros(SIZE, np.float32))
-    image.SetSpacing((0.8, 1.2, 1.5))
-    image.SetOrigin((10.0, -5.0, 2.0))
-    if oblique:
-        a, b = np.deg2rad(20.0), np.deg2rad(15.0)
-        rz = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
-        ry = np.array([[np.cos(b), 0.0, np.sin(b)], [0.0, 1.0, 0.0], [-np.sin(b), 0.0, np.cos(b)]])
-        image.SetDirection(tuple((rz @ ry).ravel()))
-    return image
-
-
-def _euler(image: "sitk.Image") -> "sitk.Transform":
-    transform = sitk.Euler3DTransform()
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetRotation(0.11, -0.2, 0.31)
-    transform.SetTranslation((3.0, -2.0, 1.0))
-    return transform
-
-
-def _affine(image: "sitk.Image") -> "sitk.Transform":
-    transform = sitk.AffineTransform(3)
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetMatrix(np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.07], [0.02, 0.0, 1.2]]).ravel())
-    transform.SetTranslation((4.0, -3.0, 2.0))
-    return transform
+    return placed_image(np.zeros(SIZE, np.float32), oblique)
 
 
 def _bspline(image: "sitk.Image", mesh: int = 6, amplitude: float = 9.0) -> "sitk.Transform":
@@ -85,13 +62,13 @@ def _world_points(image: "sitk.Image", count: int = 4000, overshoot: float = 6.0
 
 def _cases(image: "sitk.Image") -> list[tuple[str, "sitk.Transform"]]:
     return [
-        ("euler", _euler(image)),
-        ("affine", _affine(image)),
+        ("euler", euler_map(image)),
+        ("affine", affine_map(image)),
         ("bspline coarse", _bspline(image, mesh=4)),
         ("bspline fine", _bspline(image, mesh=12)),
         ("field", _field(image)),
-        ("composite affine+bspline", sitk.CompositeTransform([_affine(image), _bspline(image)])),
-        ("composite affine+euler", sitk.CompositeTransform([_affine(image), _euler(image)])),
+        ("composite affine+bspline", sitk.CompositeTransform([affine_map(image), _bspline(image)])),
+        ("composite affine+euler", sitk.CompositeTransform([affine_map(image), euler_map(image)])),
     ]
 
 
@@ -130,7 +107,7 @@ def test_the_bound_is_not_vacuous(oblique: bool):
 def test_a_linear_transform_is_bounded_exactly():
     image = _image()
     world = _world_points(image)
-    for transform in (_euler(image), _affine(image), sitk.TranslationTransform(3, (5.0, -1.0, 2.0))):
+    for transform in (euler_map(image), affine_map(image), sitk.TranslationTransform(3, (5.0, -1.0, 2.0))):
         bound = bound_of(decode_transform_stages(transform), 3)
         np.testing.assert_array_equal(_reach(bound), np.zeros(3))
         truth = np.array([transform.TransformPoint(point) for point in world])
@@ -224,7 +201,7 @@ class TestCompositeOrder:
 class TestInverse:
     def test_an_all_affine_map_inverts_algebraically(self):
         image = _image()
-        transform = sitk.CompositeTransform([_affine(image), _euler(image)])
+        transform = sitk.CompositeTransform([affine_map(image), euler_map(image)])
         inverse = invert_stages(decode_transform_stages(transform), 3)
         assert inverse is not None
         forward = bound_of(decode_transform_stages(transform), 3).affine
@@ -257,7 +234,7 @@ class TestDisplacementStage:
         assert stage.grid.size_zyx == SIZE
 
     def test_an_affine_stage_carries_no_residual(self):
-        stages = decode_transform_stages(_euler(_image()))
+        stages = decode_transform_stages(euler_map(_image()))
         assert isinstance(stages[0], AffineStage)
         np.testing.assert_array_equal(_reach(stages[0].bound()), np.zeros(3))
 

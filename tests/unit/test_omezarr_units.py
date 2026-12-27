@@ -138,23 +138,31 @@ def test_an_unconvertible_unit_does_not_convert(unit: str | None) -> None:
     assert millimetres_per_unit(unit) is None
 
 
-def test_an_axis_the_source_left_silent_stays_silent(tmp_path: Path) -> None:
-    # NGFF states the unit per axis, and a store may state one only for some: filling the others in
-    # with millimetres would turn an absence into a claim, and the round trip would not be one.
-    source = tmp_path / "partial.ome.zarr"
+@pytest.mark.parametrize(
+    ("units", "spacing"),
+    [
+        # NGFF states the unit per axis, and a store may state one only for some: filling the others in with
+        # millimetres would turn an absence into a claim. Only z is converted; the silent axes keep their numbers.
+        ({"z": "micrometer"}, [30.08, 30.08, 0.04]),
+        # Not a unit that converts, so nothing about the geometry changed: dropping it, or replacing it with
+        # millimetres, would restate a claim never checked. Spelling included: a round trip restates it.
+        (dict.fromkeys("zyx", "Pixel"), [30.08, 30.08, 40.0]),
+    ],
+    ids=["silent axes", "unconvertible unit"],
+)
+def test_a_unit_that_was_not_converted_is_written_back_as_it_was(
+    tmp_path: Path, units: dict[str, str], spacing: list[float]
+) -> None:
+    source = tmp_path / "source.ome.zarr"
     image = nz.to_ngff_image(
-        np.zeros((4, 5, 6), np.uint16),
-        dims=["z", "y", "x"],
-        scale=MICRON_SPACING,
-        axes_units={"z": "micrometer"},
+        np.zeros((4, 5, 6), np.uint16), dims=["z", "y", "x"], scale=MICRON_SPACING, axes_units=units
     )
     nz.to_ngff_zarr(str(source), nz.to_multiscales(image, scale_factors=[], cache=False), version="0.4")
     clear_ome_zarr_cache(source)
     attributes = ome_zarr_attributes(get_ome_zarr_info(source))
-    # Only z is converted; the silent axes keep their numbers.
-    assert np.allclose(attributes.get_np_array("Spacing"), [30.08, 30.08, 0.04])
+    assert np.allclose(attributes.get_np_array("Spacing"), spacing)
 
-    destination = tmp_path / "partial-again.ome.zarr"
+    destination = tmp_path / "again.ome.zarr"
     write_ome_zarr(
         destination,
         np.zeros((1, 4, 5, 6), np.uint16),
@@ -163,36 +171,7 @@ def test_an_axis_the_source_left_silent_stays_silent(tmp_path: Path) -> None:
         attributes=dict(attributes),
     )
 
-    assert _axis_units(destination) == {"c": None, "z": "micrometer", "y": None, "x": None}
-    written = get_ome_zarr_info(destination)
-    assert np.allclose([written["geometry"][axis]["scale"] for axis in "zyx"], [40.0, 30.08, 30.08])
-
-
-def test_a_unit_that_cannot_be_converted_is_written_back_as_it_was(tmp_path: Path) -> None:
-    # Nothing was converted, so nothing about the geometry changed: dropping the unit, or replacing it
-    # with millimetres, would be this code restating a claim it never checked.
-    source = tmp_path / "pixels.ome.zarr"
-    image = nz.to_ngff_image(
-        np.zeros((4, 5, 6), np.uint16),
-        dims=["z", "y", "x"],
-        scale=MICRON_SPACING,
-        axes_units=dict.fromkeys("zyx", "Pixel"),  # spelling included: a round trip restates it
-    )
-    nz.to_ngff_zarr(str(source), nz.to_multiscales(image, scale_factors=[], cache=False), version="0.4")
-    clear_ome_zarr_cache(source)
-    attributes = ome_zarr_attributes(get_ome_zarr_info(source))
-    assert np.allclose(attributes.get_np_array("Spacing"), [30.08, 30.08, 40.0])
-
-    destination = tmp_path / "pixels-again.ome.zarr"
-    write_ome_zarr(
-        destination,
-        np.zeros((1, 4, 5, 6), np.uint16),
-        spacing=attributes.get_np_array("Spacing"),
-        origin=attributes.get_np_array("Origin"),
-        attributes=dict(attributes),
-    )
-
-    assert _axis_units(destination) == {"c": None, "z": "Pixel", "y": "Pixel", "x": "Pixel"}
+    assert _axis_units(destination) == {axis: units.get(axis) for axis in "czyx"}
     written = get_ome_zarr_info(destination)
     assert np.allclose([written["geometry"][axis]["scale"] for axis in "zyx"], [40.0, 30.08, 30.08])
 

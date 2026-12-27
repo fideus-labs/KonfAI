@@ -348,33 +348,40 @@ def test_chain_stages_is_the_one_definition_of_a_copy(tmp_path: Path) -> None:
 # ------------------------------------------------- streamed equals whole-volume
 
 
-def test_a_streamed_copy_equals_the_whole_volume_copy(tmp_path: Path) -> None:
+@pytest.mark.parametrize("store", ["h5", "mha"])
+def test_a_streamed_copy_equals_the_whole_volume_copy(tmp_path: Path, store: str) -> None:
+    """In one store of every copy and in a directory of one file per copy: the shared pass takes both."""
     source = _source(tmp_path)
     # ONE draw instance in both chains: a draw caches its parameters per case index, so the second
     # manager reuses the first one's rather than redrawing.
     draw = _draw(Brightness(b_std=0.3))
     streamed = _manager(
         source,
-        [Clip(0.0, 50.0), Expand(nb=3, pattern="{name}_r{a:02d}"), draw, Write(f"{tmp_path / 'streamed'}:h5")],
+        [Clip(0.0, 50.0), Expand(nb=3, pattern="{name}_r{a:02d}"), draw, Write(f"{tmp_path / 'streamed'}:{store}")],
     )
     assert CaseMaterializer(streamed).materialize_copies([1, 2, 3]) == {
         1: (Verdict.STREAM, Regime.SHARED),
         2: (Verdict.STREAM, Regime.SHARED),
         3: (Verdict.STREAM, Regime.SHARED),
     }
+    if store == "mha":
+        assert sorted(entry.name for entry in (tmp_path / "streamed").iterdir()) == [
+            f"CASE_000_r{a:02d}" for a in (1, 2, 3)
+        ]
 
     classic = _manager(
         source,
-        [Clip(0.0, 50.0), Expand(nb=3, pattern="{name}_r{a:02d}"), draw, Write(f"{tmp_path / 'classic'}:h5")],
+        [Clip(0.0, 50.0), Expand(nb=3, pattern="{name}_r{a:02d}"), draw, Write(f"{tmp_path / 'classic'}:{store}")],
     )
     for a in (1, 2, 3):
         CaseMaterializer(classic)._assemble_and_write(a)
 
     for a in (1, 2, 3):
         entry = f"CASE_000_r{a:02d}"
-        got, got_attributes = Dataset(tmp_path / "streamed", "h5").read_data("CT", entry)
-        expected, expected_attributes = Dataset(tmp_path / "classic", "h5").read_data("CT", entry)
-        np.testing.assert_allclose(got, expected, rtol=0, atol=1e-6)
+        got, got_attributes = Dataset(tmp_path / "streamed", store).read_data("CT", entry)
+        expected, expected_attributes = Dataset(tmp_path / "classic", store).read_data("CT", entry)
+        assert got.dtype == expected.dtype
+        np.testing.assert_array_equal(got, expected)
         for key in ("Origin", "Spacing", "Direction"):
             np.testing.assert_allclose(
                 got_attributes.get_np_array(key), expected_attributes.get_np_array(key), rtol=0, atol=1e-9
@@ -731,45 +738,6 @@ def test_interleaved_patch_reads_of_two_copies_each_keep_their_own_grid(tmp_path
 
 
 # ------------------------------------------------- other destinations, other draws
-
-
-def test_a_shared_pass_writes_an_mha_destination_like_the_whole_volume_copies(tmp_path: Path) -> None:
-    """The shared read pass is not an h5 privilege: a directory store of one file per copy takes
-    the same N write streams, and what lands equals the whole-volume copies, voxels and geometry."""
-    source = _source(tmp_path)
-    draw = _draw(Brightness(b_std=0.3))  # one instance, so the classic copies replay the same draw
-    streamed = _manager(
-        source,
-        [Clip(0.0, 50.0), Expand(nb=3, pattern="{name}_r{a:02d}"), draw, Write(f"{tmp_path / 'streamed'}:mha")],
-    )
-    assert CaseMaterializer(streamed).materialize_copies([1, 2, 3]) == {
-        1: (Verdict.STREAM, Regime.SHARED),
-        2: (Verdict.STREAM, Regime.SHARED),
-        3: (Verdict.STREAM, Regime.SHARED),
-    }
-    assert sorted(entry.name for entry in (tmp_path / "streamed").iterdir()) == [
-        "CASE_000_r01",
-        "CASE_000_r02",
-        "CASE_000_r03",
-    ]
-
-    classic = _manager(
-        source,
-        [Clip(0.0, 50.0), Expand(nb=3, pattern="{name}_r{a:02d}"), draw, Write(f"{tmp_path / 'classic'}:mha")],
-    )
-    for a in (1, 2, 3):
-        CaseMaterializer(classic)._assemble_and_write(a)
-
-    for a in (1, 2, 3):
-        entry = f"CASE_000_r{a:02d}"
-        got, got_attributes = Dataset(tmp_path / "streamed", "mha").read_data("CT", entry)
-        expected, expected_attributes = Dataset(tmp_path / "classic", "mha").read_data("CT", entry)
-        assert got.dtype == expected.dtype
-        np.testing.assert_array_equal(got, expected)
-        for key in ("Origin", "Spacing", "Direction"):
-            np.testing.assert_allclose(
-                got_attributes.get_np_array(key), expected_attributes.get_np_array(key), rtol=0, atol=1e-9
-            )
 
 
 class _GlobalNoise:

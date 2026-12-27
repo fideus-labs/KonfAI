@@ -36,7 +36,7 @@ from konfai.data.transform import LocalityKind, RegionContext, Resample
 from konfai.data.transform.resample import _optional_image_filler, _SitkInput
 from konfai.utils.dataset import DISPLACEMENT_FIELD_ATTRIBUTE, Attribute
 from konfai.utils.errors import TransformError
-from oracle_support import affine_map, euler_map
+from oracle_support import affine_map, euler_map, placed_image
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -51,15 +51,7 @@ def _phantom() -> np.ndarray:
 
 
 def _image(oblique: bool = True) -> "sitk.Image":
-    image = sitk.GetImageFromArray(_phantom())
-    image.SetSpacing((0.8, 1.2, 1.5))
-    image.SetOrigin((10.0, -5.0, 2.0))
-    if oblique:
-        a, b = np.deg2rad(20.0), np.deg2rad(15.0)
-        rz = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
-        ry = np.array([[np.cos(b), 0.0, np.sin(b)], [0.0, 1.0, 0.0], [-np.sin(b), 0.0, np.cos(b)]])
-        image.SetDirection(tuple((rz @ ry).ravel()))
-    return image
+    return placed_image(_phantom(), oblique)
 
 
 def _attribute(image: "sitk.Image") -> Attribute:

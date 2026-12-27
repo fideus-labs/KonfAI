@@ -786,24 +786,7 @@ _EXPAND_HEADER = """\
 
 
 def _write_expand_config(tmp_path: Path, transforms_yaml: str) -> Path:
-    source = tmp_path / "source"
-    config_path = tmp_path / "Transform.yml"
-    config_path.write_text(
-        "Transformer:\n"
-        "  name: TEST\n"
-        f"{_EXPAND_HEADER}"
-        "  Dataset:\n"
-        "    dataset_filenames:\n"
-        f"      - {source}:mha\n"
-        "    memory_budget: auto\n"
-        "    groups_src:\n"
-        "      CT:\n"
-        "        groups_dest:\n"
-        "          CT_out:\n"
-        "            transforms:\n"
-        f"{transforms_yaml}"
-    )
-    return config_path
+    return _write_config(tmp_path, transforms_yaml, header=_EXPAND_HEADER)
 
 
 _EXPAND_CHAIN = """\

@@ -257,12 +257,16 @@ def test_stream_a_crop_inverse_pads_the_box_back_as_the_whole_volume_does(seed: 
     assert "box" not in walked and "boxempty" not in walked
 
 
+@pytest.mark.parametrize("nearest", [True, False], ids=["nearest", "linear"])
 @pytest.mark.parametrize("seed", range(4))
-def test_stream_rescale_nearest_is_byte_identical_to_the_whole_volume_inverse(seed: int) -> None:
+def test_stream_rescale_is_the_whole_volume_inverse(seed: int, nearest: bool) -> None:
     # The streamed inverse runs the code the whole-volume inverse runs, over a region that happens
-    # to be smaller: byte-identical by construction rather than by agreement.
+    # to be smaller, and its coordinates are GLOBAL: a label map lands byte-identical, a float one to its rounding.
     rng = np.random.default_rng(seed)
-    volume = torch.from_numpy(rng.integers(0, 7, size=(C, Z, Y, X)).astype(np.uint8))
+    if nearest:
+        volume = torch.from_numpy(rng.integers(0, 7, size=(C, Z, Y, X)).astype(np.uint8))
+    else:
+        volume = torch.from_numpy(rng.standard_normal((C, Z, Y, X)).astype(np.float32)) * 100.0
     resample = Resample([1.0, 1.0, 1.0])
     attribute = Attribute()
     attribute["Spacing"] = torch.tensor([1.0, 1.0, 1.0])
@@ -285,38 +289,8 @@ def test_stream_rescale_nearest_is_byte_identical_to_the_whole_volume_inverse(se
         volume,
         _partitions(Z, rng),
     )
-    assert torch.equal(got, reference)
-
-
-@pytest.mark.parametrize("seed", range(4))
-def test_stream_rescale_linear_matches_the_whole_volume_inverse_to_float_rounding(seed: int) -> None:
-    # And a float one too: coordinates are GLOBAL, so a region and the whole volume put the same
-    # sample in the same place. There is no tolerance to negotiate here any more.
-    rng = np.random.default_rng(seed)
-    volume = torch.from_numpy(rng.standard_normal((C, Z, Y, X)).astype(np.float32)) * 100.0
-    resample = Resample([1.0, 1.0, 1.0])
-    attribute = Attribute()
-    attribute["Spacing"] = torch.tensor([1.0, 1.0, 1.0])
-    attribute["Size"] = np.asarray([12, 9, 7])
-    attribute["Size"] = np.asarray([Z, Y, X])
-    in_shape = [Z, Y, X]
-    out_shape = resample.inverse_transform_shape(in_shape, attribute)
-    reference = resample.inverse("case", volume.clone(), Attribute(attribute))
-    got = _run_stream(
-        lambda target: resample.stream_region_target("case", target, in_shape, Attribute(attribute)),
-        lambda window, target, source: resample.stream_region_inverse(
-            "case",
-            window,
-            RegionContext(tuple(source), tuple(target), tuple(in_shape)),
-            Attribute(attribute),
-        ),
-        in_shape,
-        out_shape,
-        volume,
-        _partitions(Z, rng),
-    )
-    assert got.shape == reference.shape
-    torch.testing.assert_close(got, reference, atol=1e-2, rtol=0)  # ~1e-4 relative on values ~100
+    # ~1e-4 relative on values ~100
+    torch.testing.assert_close(got, reference, atol=0 if nearest else 1e-2, rtol=0)
 
 
 @pytest.mark.parametrize("seed", range(2))

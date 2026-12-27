@@ -105,21 +105,6 @@ def _former_h5_walk(path: Path, group: str, name: str) -> Iterator[np.ndarray]:
             yield np.asarray(dataset[tuple(slices)])
 
 
-@pytest.mark.parametrize("channels", [None, [1]])
-def test_h5_folds_within_ulps_of_its_former_walk(
-    tmp_path: Path, image_attributes, small_blocks: None, channels: list[int] | None
-) -> None:
-    pytest.importorskip("h5py")
-    volume = _volume((2, 37, 12, 10))
-    dataset = Dataset(tmp_path / "store", "h5")
-    dataset.write("CT", "P0", volume, image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
-
-    got = dataset.read_data_statistics("CT", "P0", channels)
-
-    _assert_within_ulps(got, _former_walk(_former_h5_walk(tmp_path / "store.h5", "CT", "P0"), channels))
-    _assert_close_to_numpy(got, volume if channels is None else volume[channels])
-
-
 def test_a_vector_takes_the_whole_read_and_folds_within_ulps_of_its_former_pass(
     tmp_path: Path, small_blocks: None
 ) -> None:
@@ -227,17 +212,22 @@ def _former_zarr_walk(directory: Path, name: str, group: str) -> Iterator[np.nda
 
 
 @pytest.mark.parametrize("channels", [None, [1]])
-def test_an_ome_zarr_folds_within_ulps_of_its_former_walk(
-    tmp_path: Path, image_attributes, small_blocks: None, channels: list[int] | None
+@pytest.mark.parametrize(("file_format", "module"), [("h5", "h5py"), ("omezarr", "ngff_zarr")])
+def test_a_chunked_store_folds_within_ulps_of_its_former_walk(
+    tmp_path: Path, image_attributes, small_blocks: None, file_format: str, module: str, channels: list[int] | None
 ) -> None:
-    pytest.importorskip("ngff_zarr")
+    pytest.importorskip(module)
     volume = _volume((2, 37, 12, 10))
-    dataset = Dataset(tmp_path / "store", "omezarr")
+    dataset = Dataset(tmp_path / "store", file_format)
     dataset.write("CT", "P0", volume, image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
 
     got = dataset.read_data_statistics("CT", "P0", channels)
 
-    _assert_within_ulps(got, _former_walk(_former_zarr_walk(tmp_path / "store", "P0", "CT"), channels))
+    if file_format == "h5":
+        former = _former_h5_walk(tmp_path / "store.h5", "CT", "P0")
+    else:
+        former = _former_zarr_walk(tmp_path / "store", "P0", "CT")
+    _assert_within_ulps(got, _former_walk(former, channels))
     _assert_close_to_numpy(got, volume if channels is None else volume[channels])
 
 

@@ -1296,49 +1296,30 @@ def test_membership_is_asked_of_disk_not_of_the_listing(tmp_path: Path) -> None:
     assert not dataset.is_dataset_exist("MASK", "P999")
 
 
-def _write_mask_in_child(root: str, case: str) -> None:
+def _write_mask_in_child(root: str, file_format: str) -> None:
     from konfai.utils.dataset import Attribute as ChildAttribute
     from konfai.utils.dataset import Dataset as ChildDataset
 
-    ChildDataset(root, "mha").write("MASK", case, np.ones((4, 4, 4), dtype=np.uint8), ChildAttribute())
+    ChildDataset(root, file_format).write("MASK", "P001", np.ones((4, 4, 4), dtype=np.uint8), ChildAttribute())
 
 
-def test_membership_sees_an_entry_written_by_another_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("file_format", ["mha", "h5"])
+def test_membership_sees_an_entry_written_by_another_process(tmp_path: Path, file_format: str) -> None:
     """The loader's ``Save`` runs in a DataLoader worker while the output transform reads in the parent,
-    so no in-process memo can be invalidated across that boundary. Membership has to ask the disk."""
+    so no in-process memo can be invalidated across that boundary. Membership has to ask the disk.
+
+    A single store answers the same way a directory does: the pool closes a handle whose store changed underneath
+    it. Opening a second handle beside it is not enough: HDF5 shares a file's metadata state across the handles one
+    process holds, so a second handle inherits the first's view."""
+    if file_format == "h5":
+        pytest.importorskip("h5py")
     root = str(tmp_path / "ds") + "/"
     Path(root).mkdir()
-    reader = Dataset(root, "mha")
+    reader = Dataset(root, file_format)
     reader.write("MASK", "P000", np.ones((4, 4, 4), dtype=np.uint8), Attribute())
     assert reader.get_names("MASK") == ["P000"]  # the parent memoises its listing here
 
-    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child, args=(root, "P001"))
-    child.start()
-    child.join(120)
-    assert child.exitcode == 0, "the writer process failed; the assertion below would prove nothing"
-
-    assert reader.is_dataset_exist("MASK", "P001")
-
-
-def _write_mask_in_child_h5(root: str, case: str) -> None:
-    from konfai.utils.dataset import Attribute as ChildAttribute
-    from konfai.utils.dataset import Dataset as ChildDataset
-
-    ChildDataset(root, "h5").write("MASK", case, np.ones((4, 4, 4), dtype=np.uint8), ChildAttribute())
-
-
-def test_membership_sees_an_h5_entry_written_by_another_process(tmp_path: Path) -> None:
-    """A single store answers the same way a directory does: the pool closes a handle whose store
-    changed underneath it. Opening a second handle beside it is not enough: HDF5 shares a file's metadata
-    state across the handles one process holds, so a second handle inherits the first's view."""
-    pytest.importorskip("h5py")
-    root = str(tmp_path / "ds") + "/"
-    Path(root).mkdir()
-    reader = Dataset(root, "h5")
-    reader.write("MASK", "P000", np.ones((4, 4, 4), dtype=np.uint8), Attribute())
-    assert reader.get_names("MASK") == ["P000"]
-
-    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child_h5, args=(root, "P001"))
+    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child, args=(root, file_format))
     child.start()
     child.join(120)
     assert child.exitcode == 0, "the writer process failed; the assertion below would prove nothing"
@@ -1361,7 +1342,7 @@ def test_an_evicted_h5_handle_goes_back_with_the_view_it_had(tmp_path: Path) -> 
     store = dataset.filename + ".h5"
     pooled = _h5_read_pool._handles.pop(store)
 
-    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child_h5, args=(root, "P001"))
+    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child, args=(root, "h5"))
     child.start()
     child.join(120)
     assert child.exitcode == 0, "the writer process failed; the assertions below would prove nothing"

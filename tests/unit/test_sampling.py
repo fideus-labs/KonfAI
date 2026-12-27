@@ -27,7 +27,7 @@ import pytest
 import torch
 from konfai.data.geometry import Grid, bound_of
 from konfai.data.sampling import gather, source_index, source_window
-from oracle_support import affine_map, euler_map
+from oracle_support import affine_map, euler_map, placed_image
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -42,15 +42,7 @@ def _phantom(size=SIZE) -> np.ndarray:
 
 
 def _image(oblique: bool = True, size=SIZE) -> "sitk.Image":
-    image = sitk.GetImageFromArray(_phantom(size))
-    image.SetSpacing((0.8, 1.2, 1.5))
-    image.SetOrigin((10.0, -5.0, 2.0))
-    if oblique:
-        a, b = np.deg2rad(20.0), np.deg2rad(15.0)
-        rz = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
-        ry = np.array([[np.cos(b), 0.0, np.sin(b)], [0.0, 1.0, 0.0], [-np.sin(b), 0.0, np.cos(b)]])
-        image.SetDirection(tuple((rz @ ry).ravel()))
-    return image
+    return placed_image(_phantom(size), oblique)
 
 
 def _grid(image: "sitk.Image") -> Grid:
@@ -278,42 +270,31 @@ class TestSourceWindow:
                 )
 
 
-def test_an_outside_fill_does_not_depend_on_whether_the_region_holds_an_inside_sample() -> None:
-    """An int64 fill above 2**24 lands exact whether the region falls wholly outside or only in part:
-    no route fills through float32."""
+@pytest.mark.parametrize(
+    ("dtype", "fill", "expected"),
+    [(torch.int64, 16_777_217.0, 16_777_217), (torch.float16, 1e6, float("inf"))],
+    ids=["int64 above 2**24", "float16 past its range"],
+)
+def test_an_outside_fill_does_not_depend_on_whether_the_region_holds_an_inside_sample(
+    dtype: torch.dtype, fill: float, expected: float
+) -> None:
+    """An int64 fill above 2**24 lands exact whether the region falls wholly outside or only in part: no route fills
+    through float32. A float16 payload takes a fill of 1e6 as ITK's cast does, inf: no route raises the overflow
+    error torch's masked_fill would."""
     from konfai.data.sampling import gather_separable
 
-    source, fill = torch.tensor([[[5, 6], [7, 8]]], dtype=torch.int64), 16_777_217.0
+    source = torch.tensor([[[5, 6], [7, 8]]], dtype=dtype)
     outside = torch.full((2, 2, 2), 100.0, dtype=torch.float64)
     mixed = outside.clone()
     mixed[0, 0] = 0.0
     for mode, itk_blend in (("nearest", False), ("linear", False), ("linear", True), ("cubic", False)):
-        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).eq(16_777_217).all()
-        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1] == 16_777_217
+        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).eq(expected).all()
+        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1] == expected
     for mode in ("nearest", "linear", "cubic"):
         far = [torch.tensor([100.0, 101.0])] * 2
-        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).eq(16_777_217).all()
+        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).eq(expected).all()
         near = [torch.tensor([0.0, 101.0])] * 2
-        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1] == 16_777_217
-
-
-def test_a_fill_past_float16_s_range_is_inf_on_every_route() -> None:
-    """A float16 payload takes a fill of 1e6 as ITK's cast does, inf, whether the region falls wholly outside or
-    only in part: no route raises the overflow error torch's masked_fill would."""
-    from konfai.data.sampling import gather_separable
-
-    source, fill = torch.tensor([[[5, 6], [7, 8]]], dtype=torch.float16), 1e6
-    outside = torch.full((2, 2, 2), 100.0, dtype=torch.float64)
-    mixed = outside.clone()
-    mixed[0, 0] = 0.0
-    for mode, itk_blend in (("nearest", False), ("linear", False), ("linear", True), ("cubic", False)):
-        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).isinf().all()
-        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1].isinf()
-    for mode in ("nearest", "linear", "cubic"):
-        far = [torch.tensor([100.0, 101.0])] * 2
-        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).isinf().all()
-        near = [torch.tensor([0.0, 101.0])] * 2
-        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1].isinf()
+        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1] == expected
 
 
 def test_a_spline_reach_covers_a_point_the_evaluator_reads_just_below_the_valid_end() -> None:

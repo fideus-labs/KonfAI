@@ -1593,40 +1593,45 @@ def _build_resenc_reference() -> ResidualEncoderUNet:
     )
 
 
-def test_residualencoderunet_yaml_is_forward_exact() -> None:
-    """Transfer the parametric ResidualEncoderUNet into the YAML graph; the logits must match."""
-    yaml_net = _build_resenc()
-    reference = _build_resenc_reference()
-
-    x = seeded_input(1, RESENC_IN_CHANNELS, 128, 128)
-
+def _assert_same_forward(
+    yaml_net: Network, reference: Network, x: torch.Tensor, leaves: int, heads: tuple[str, str], classes: int
+) -> None:
+    """``reference``'s weights carried into the YAML graph, the head ``heads`` names in each gives the same logits."""
     # The bridge pairs weighted leaves in forward-execution order and raises if the two graphs are not
     # weight-exact (different leaf count or a shape mismatch), so a green transfer already proves the
-    # YAML stages line up with the parametric model leaf-for-leaf.
+    # YAML blocks line up with the parametric model leaf-for-leaf.
     transferred = transfer_weights_by_execution_order(
         yaml_net,
         reference,
         target_forward=lambda: list(yaml_net.named_forward(x)),
         source_forward=lambda: list(reference.named_forward(x)),
     )
-    assert transferred == RESENC_EXPECTED_WEIGHTED_LEAVES
+    assert transferred == leaves
 
-    # Equal weighted-leaf count AND equal total parameter count (the parametric deep_supervision=False
-    # model builds exactly the single head the YAML carries).
+    # Equal weighted-leaf count AND equal total parameter count (no built-but-unused module gap).
     assert sum(1 for _ in yaml_net.parameters()) == sum(1 for _ in reference.parameters())
     assert sum(p.numel() for p in yaml_net.parameters()) == sum(p.numel() for p in reference.parameters())
 
     yaml_net.eval()
     reference.eval()
     with torch.no_grad():
-        yaml_trace = dict(yaml_net.named_forward(x))
-        reference_trace = dict(reference.named_forward(x))
-
-    yaml_logits = yaml_trace["SegHead"]
-    reference_logits = reference_trace[f"SegHead_{RESENC_N_STAGES - 2}"]
-    assert yaml_logits.shape == reference_logits.shape == (1, RESENC_NUM_CLASSES, 128, 128)
+        yaml_logits = dict(yaml_net.named_forward(x))[heads[0]]
+        reference_logits = dict(reference.named_forward(x))[heads[1]]
+    assert yaml_logits.shape == reference_logits.shape == (1, classes, *x.shape[2:])
     max_diff = (yaml_logits - reference_logits).abs().max().item()
     assert max_diff < 1e-4, f"YAML diverges from the parametric model: maxdiff={max_diff:.2e}"
+
+
+def test_residualencoderunet_yaml_is_forward_exact() -> None:
+    """Transfer the parametric ResidualEncoderUNet into the YAML graph; the logits must match."""
+    _assert_same_forward(
+        _build_resenc(),
+        _build_resenc_reference(),
+        seeded_input(1, RESENC_IN_CHANNELS, 128, 128),
+        leaves=RESENC_EXPECTED_WEIGHTED_LEAVES,
+        heads=("SegHead", f"SegHead_{RESENC_N_STAGES - 2}"),
+        classes=RESENC_NUM_CLASSES,
+    )
 
 
 def test_residualencoderunet_yaml_builds_and_forwards() -> None:
@@ -1760,63 +1765,25 @@ def _build_unetpp_reference(encoder_name: str = "resnet34") -> UNetPlusPlus:
     )
 
 
-def test_unetplusplus_yaml_is_forward_exact() -> None:
+@pytest.mark.parametrize(
+    ("encoder", "blocks", "seed", "leaves"),
+    [
+        ("resnet34", {}, 0, UNETPP_EXPECTED_WEIGHTED_LEAVES),
+        # BasicBlock layers [2, 2, 2, 2]: 40 encoder + 44 decoder + 1 head = 85 weighted leaves.
+        ("resnet18", {"n_blocks_per_stage": [2, 2, 2, 2]}, 1, 85),
+    ],
+    ids=["resnet34", "resnet18"],
+)
+def test_unetplusplus_yaml_is_forward_exact(encoder: str, blocks: dict, seed: int, leaves: int) -> None:
     """Transfer the parametric UNetPlusPlus into the YAML graph; the logits must match."""
-    yaml_net = _build_unetpp()
-    reference = _build_unetpp_reference()
-
-    x = seeded_input(1, UNETPP_IN_CHANNELS, 64, 64)
-
-    # The bridge pairs weighted leaves in forward-execution order and raises if the two graphs are not
-    # weight-exact (different leaf count or a shape mismatch), so a green transfer already proves the
-    # YAML blocks line up with the parametric model leaf-for-leaf.
-    transferred = transfer_weights_by_execution_order(
-        yaml_net,
-        reference,
-        target_forward=lambda: list(yaml_net.named_forward(x)),
-        source_forward=lambda: list(reference.named_forward(x)),
+    _assert_same_forward(
+        _build_unetpp(**blocks),
+        _build_unetpp_reference(encoder),
+        seeded_input(1, UNETPP_IN_CHANNELS, 64, 64, seed=seed),
+        leaves=leaves,
+        heads=("SegmentationHead", "SegmentationHead"),
+        classes=UNETPP_NUM_CLASSES,
     )
-    assert transferred == UNETPP_EXPECTED_WEIGHTED_LEAVES
-
-    # Equal weighted-leaf count AND equal total parameter count (no built-but-unused module gap).
-    assert sum(1 for _ in yaml_net.parameters()) == sum(1 for _ in reference.parameters())
-    assert sum(p.numel() for p in yaml_net.parameters()) == sum(p.numel() for p in reference.parameters())
-
-    yaml_net.eval()
-    reference.eval()
-    with torch.no_grad():
-        yaml_trace = dict(yaml_net.named_forward(x))
-        reference_trace = dict(reference.named_forward(x))
-
-    yaml_logits = yaml_trace["SegmentationHead"]
-    reference_logits = reference_trace["SegmentationHead"]
-    assert yaml_logits.shape == reference_logits.shape == (1, UNETPP_NUM_CLASSES, 64, 64)
-    max_diff = (yaml_logits - reference_logits).abs().max().item()
-    assert max_diff < 1e-4, f"YAML diverges from the parametric model: maxdiff={max_diff:.2e}"
-
-
-def test_unetplusplus_yaml_is_forward_exact_resnet18() -> None:
-    """The block-count parameter scales the encoder down to resnet18 (BasicBlock layers [2, 2, 2, 2])."""
-    yaml_net = _build_unetpp(n_blocks_per_stage=[2, 2, 2, 2])
-    reference = _build_unetpp_reference(encoder_name="resnet18")
-
-    x = seeded_input(1, UNETPP_IN_CHANNELS, 64, 64, seed=1)
-
-    # resnet18 = 40 encoder + 44 decoder + 1 head = 85 weighted leaves.
-    transferred = transfer_weights_by_execution_order(
-        yaml_net,
-        reference,
-        target_forward=lambda: list(yaml_net.named_forward(x)),
-        source_forward=lambda: list(reference.named_forward(x)),
-    )
-    assert transferred == 85
-
-    yaml_net.eval()
-    reference.eval()
-    with torch.no_grad():
-        yaml_logits = dict(yaml_net.named_forward(x))["SegmentationHead"]
-        reference_logits = dict(reference.named_forward(x))["SegmentationHead"]
-    assert (yaml_logits - reference_logits).abs().max().item() < 1e-4
 
 
 def test_unetplusplus_yaml_builds_and_forwards() -> None:

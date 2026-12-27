@@ -273,9 +273,10 @@ def test_dataset_read_data_statistics_sitk_keeps_whole_read_for_compressed_volum
     assert stats["std"] == pytest.approx(float(compressed.std(ddof=1)))
 
 
-def test_dataset_iter_streams_patch_reads_when_cache_disabled(streaming_dataset_stub) -> None:
-    volume = np.arange(1 * 4 * 4, dtype=np.float32).reshape(1, 4, 4)
-    dataset_stub = streaming_dataset_stub(volume)
+def _streamed_sample(dataset_stub, transforms: list[Transform], corner: int = 1, copies: int = 0) -> torch.Tensor:
+    """The 2x2 patch ``corner`` of the stub's case, streamed: one patch read, no whole read. ``copies`` declares
+    augmented copies the iterator is told not to draw."""
+    augmentations = [DataAugmentationsList(nb=copies, data_augmentations={})] if copies else []
     manager = DatasetManager(
         index=0,
         group_src="CT",
@@ -283,26 +284,30 @@ def test_dataset_iter_streams_patch_reads_when_cache_disabled(streaming_dataset_
         name="CASE_000",
         dataset=cast(Dataset, dataset_stub),
         patch=DatasetPatch([2, 2]),
-        transforms=[],
-        data_augmentations_list=[],
+        transforms=transforms,
+        data_augmentations_list=augmentations,
     )
     dataset_iter = DatasetIter(
         data={"CT": [manager]},
-        mapping=[(0, 0, 1)],
+        mapping=[(0, 0, corner)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
         inline_augmentations=False,
-        data_augmentations_list=[],
+        data_augmentations_list=augmentations,
         patch_size=[2, 2],
         overlap=None,
         buffer_size=1,
+        apply_augmentations=not copies,
         use_cache=False,
     )
-
     sample = dataset_iter[0]["CT"].tensor
+    assert (dataset_stub.full_reads, dataset_stub.patch_reads, manager.loaded) == (0, 1, False)
+    return sample
 
-    assert dataset_stub.full_reads == 0
-    assert dataset_stub.patch_reads == 1
-    assert manager.loaded is False
+
+@pytest.mark.parametrize("copies", [0, 1], ids=["no augmentation", "augmentations disabled"])
+def test_dataset_iter_streams_patch_reads_when_cache_disabled(streaming_dataset_stub, copies: int) -> None:
+    volume = np.arange(1 * 4 * 4, dtype=np.float32).reshape(1, 4, 4)
+    sample = _streamed_sample(streaming_dataset_stub(volume), [], copies=copies)
     np.testing.assert_array_equal(sample.numpy(), volume[:, 0:2, 2:4])
 
 
@@ -339,109 +344,20 @@ def test_the_widenings_of_a_streamed_read_are_named_from_the_grid_and_the_plans(
     assert manager.streamed_read_widenings(0, is_input, True) == expected
 
 
-def test_dataset_iter_streams_base_patch_when_augmentations_are_disabled(streaming_dataset_stub) -> None:
-    volume = np.arange(1 * 4 * 4, dtype=np.float32).reshape(1, 4, 4)
-    dataset_stub = streaming_dataset_stub(volume)
-    augmentations = DataAugmentationsList(nb=1, data_augmentations={})
-    manager = DatasetManager(
-        index=0,
-        group_src="CT",
-        group_dest="CT",
-        name="CASE_000",
-        dataset=cast(Dataset, dataset_stub),
-        patch=DatasetPatch([2, 2]),
-        transforms=[],
-        data_augmentations_list=[augmentations],
-    )
-    dataset_iter = DatasetIter(
-        data={"CT": [manager]},
-        mapping=[(0, 0, 1)],
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
-        inline_augmentations=False,
-        data_augmentations_list=[augmentations],
-        patch_size=[2, 2],
-        overlap=None,
-        buffer_size=1,
-        apply_augmentations=False,
-        use_cache=False,
-    )
-
-    sample = dataset_iter[0]["CT"].tensor
-
-    assert dataset_stub.full_reads == 0
-    assert dataset_stub.patch_reads == 1
-    assert manager.loaded is False
-    assert torch.equal(sample, torch.from_numpy(volume[:, 0:2, 2:4]))
-
-
 def test_dataset_iter_streams_patch_reads_with_global_normalize_stats(streaming_dataset_stub) -> None:
     volume = np.arange(1 * 4 * 4, dtype=np.float32).reshape(1, 4, 4)
     dataset_stub = streaming_dataset_stub(volume)
-    normalize = Normalize()
-    manager = DatasetManager(
-        index=0,
-        group_src="CT",
-        group_dest="CT",
-        name="CASE_000",
-        dataset=cast(Dataset, dataset_stub),
-        patch=DatasetPatch([2, 2]),
-        transforms=[normalize],
-        data_augmentations_list=[],
-    )
-    dataset_iter = DatasetIter(
-        data={"CT": [manager]},
-        mapping=[(0, 0, 1)],
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
-        inline_augmentations=False,
-        data_augmentations_list=[],
-        patch_size=[2, 2],
-        overlap=None,
-        buffer_size=1,
-        use_cache=False,
-    )
-
-    sample = dataset_iter[0]["CT"].tensor
-    expected = (2 * volume[:, 0:2, 2:4] / (volume.max() - volume.min())) - 1
-
-    assert dataset_stub.full_reads == 0
-    assert dataset_stub.patch_reads == 1
+    sample = _streamed_sample(dataset_stub, [Normalize()])
     assert dataset_stub.stats_reads == 1
-    np.testing.assert_allclose(sample.numpy(), expected)
+    np.testing.assert_allclose(sample.numpy(), (2 * volume[:, 0:2, 2:4] / (volume.max() - volume.min())) - 1)
 
 
 def test_dataset_iter_streams_patch_reads_with_computed_standardize_stats(streaming_dataset_stub) -> None:
     volume = np.arange(1 * 4 * 4, dtype=np.float32).reshape(1, 4, 4)
     dataset_stub = streaming_dataset_stub(volume)
-    standardize = Standardize()
-    manager = DatasetManager(
-        index=0,
-        group_src="CT",
-        group_dest="CT",
-        name="CASE_000",
-        dataset=cast(Dataset, dataset_stub),
-        patch=DatasetPatch([2, 2]),
-        transforms=[standardize],
-        data_augmentations_list=[],
-    )
-    dataset_iter = DatasetIter(
-        data={"CT": [manager]},
-        mapping=[(0, 0, 3)],
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
-        inline_augmentations=False,
-        data_augmentations_list=[],
-        patch_size=[2, 2],
-        overlap=None,
-        buffer_size=1,
-        use_cache=False,
-    )
-
-    sample = dataset_iter[0]["CT"].tensor
-    expected = (volume[:, 2:4, 2:4] - volume.mean()) / volume.std(ddof=1)
-
-    assert dataset_stub.full_reads == 0
-    assert dataset_stub.patch_reads == 1
+    sample = _streamed_sample(dataset_stub, [Standardize()], corner=3)
     assert dataset_stub.stats_reads == 1
-    np.testing.assert_allclose(sample.numpy(), expected)
+    np.testing.assert_allclose(sample.numpy(), (volume[:, 2:4, 2:4] - volume.mean()) / volume.std(ddof=1))
 
 
 def test_transform_mask_caches_mha_read_and_reads_file_only_once(

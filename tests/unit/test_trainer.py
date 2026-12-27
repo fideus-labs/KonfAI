@@ -431,16 +431,6 @@ def test_agreed_patch_diagnoses_a_crossed_collective_instead_of_a_type_error() -
 # ---- EarlyStopping ----
 
 
-def test_early_stopping_inherits_stop_from_base() -> None:
-    stopper = EarlyStopping(monitor=[], patience=10)
-
-    assert stopper.is_stopped() is False
-
-    stopper.stop()
-
-    assert stopper.is_stopped() is True
-
-
 def test_early_stopping_triggers_after_patience_without_improvement() -> None:
     stopper = EarlyStopping(monitor=[], patience=2, mode="min")
 
