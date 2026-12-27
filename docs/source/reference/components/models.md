@@ -102,7 +102,7 @@ YAML catalog.
 | --- | --- | --- | --- | --- |
 | `ResNet` | `classification.resnet.ResNet` | ResNet-18 to 152, torchvision-compatible. | 2D/3D | yes |
 | `ConvNeXt` | `classification.convNeXt.ConvNeXt` | ConvNeXt with one classifier per task. | 2D/3D | no |
-| `VAE` | `generation.vae.VAE` | Convolutional auto-encoder (no latent sampling). | 2D/3D | yes |
+| `VAE` | `generation.vae.VAE` | Convolutional auto-encoder (no latent sampling). | 2D/3D | no |
 | `LinearVAE` | `generation.vae.LinearVAE` | Variational auto-encoder on vectors; pairs with `KLDivergence`. | 1D | no |
 | `Gan`, `Generator`, `Discriminator` | `generation.gan.*` | GAN with a PatchGAN discriminator. | 2D/3D | no |
 | `DiffusionGan`, `CycleGan*`, … | `generation.diffusionGan.*` | Adversarial, diffusion and CycleGAN models. | 2D/3D | no |
