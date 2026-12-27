@@ -107,13 +107,12 @@ def test_mean_over_the_channels_is_the_grey_numpy_gives(dtype) -> None:
 
 @pytest.mark.parametrize("cls", [Variance, StandardDeviation])
 def test_ensemble_dispersion_keeps_member_axis_for_single_member(cls) -> None:
-    # The N>1 branch does .var/.std(0).unsqueeze(0) -> [1, C, *spatial]; the single-member branch must
-    # unsqueeze too, or a 1-member ensemble yields an output one rank short of the multi-member case.
+    # One member spreads 0 in the shape and the dtype several members give.
     transform = cls()
-    multi = transform("x", torch.randn(3, 2, 4, 4), Attribute())
-    single = transform("x", torch.randn(1, 2, 4, 4), Attribute())
-    assert single.ndim == multi.ndim
-    assert tuple(single.shape) == tuple(multi.shape)
+    stack = torch.randint(0, 9, (3, 2, 4, 4), dtype=torch.int16)
+    multi, single = transform("x", stack, Attribute()), transform("x", stack[:1], Attribute())
+    assert (single.shape, single.dtype) == (multi.shape, multi.dtype)
+    assert not single.any()
 
 
 @pytest.mark.parametrize(
