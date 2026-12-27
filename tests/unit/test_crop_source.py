@@ -388,6 +388,25 @@ def test_a_handed_box_is_read_from_the_faces_inward(tmp_path: Path, box: list[li
     assert sum(read) == 2 + pixels
 
 
+@pytest.mark.parametrize("labels", [None, [7]])
+@pytest.mark.parametrize(
+    "box", [None, [[0, 59], [0, 49], [0, 39]], [[0, 56], [0, 49], [0, 39]], [[20, 31], [24, 24], [3, 30]]]
+)
+def test_a_stored_box_is_told_by_two_corners_or_by_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, box: list[list[int]] | None, labels: list[int] | None
+) -> None:
+    """Two pixels tell a box that is the volume, without a pass over it; any other box is the pass's."""
+    dataset, volume, passes = Dataset(tmp_path, "mha"), np.zeros((1, 60, 50, 40), dtype=np.int16), []
+    for corner in zip(*box or [], strict=True):
+        volume[(0, *corner)] = 7
+    dataset.write("CT", "P000", volume, Attribute())
+    blocks = dataset.iter_data_blocks
+    monkeypatch.setattr(dataset, "iter_data_blocks", lambda *args: passes.append(args) or blocks(*args))
+    found = Crop._foreground_box(dataset, "CT", "P000", labels, nonzero=True)
+    assert (None if found is None else found.tolist()) == box
+    assert len(passes) == (box != [[0, 59], [0, 49], [0, 39]])
+
+
 @pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("rule", [{}, {"nonzero": True}, {"labels": [3]}])
 def test_a_handed_box_over_the_memory_budget_is_found_region_by_region(

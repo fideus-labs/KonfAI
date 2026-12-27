@@ -687,7 +687,8 @@ class Crop(TransformInverse):
         if key not in memo:
             threshold = 0 if labels is not None or nonzero else source.read_data_quantile(group, name, 0.05)
             shape = [int(extent) for extent in source.get_infos(group, name)[0][1:]]
-            inside = [slice(0, extent) for extent in shape] if within is None else [slice(a, b + 1) for a, b in within]
+            whole = np.array([(0, extent - 1) for extent in shape]) if within is None else within
+            inside = [slice(a, b + 1) for a, b in whole.tolist()]
 
             def regions() -> Iterator[tuple[tuple[slice, ...], np.ndarray]]:
                 row = 0
@@ -698,7 +699,14 @@ class Crop(TransformInverse):
                         yield (slice(first, stop), *inside[1:]), block[(slice(None), rows, *inside[1:])]
                     row += int(block.shape[1])
 
-            memo[key] = Crop._box_over(regions(), labels, nonzero, threshold)
+            found = None
+            if source.bounded_region_reads(group, name):  # two opposite corners held tell a box that is the whole
+                corners = [tuple(slice(at, at + 1) for at in corner) for corner in whole.T.tolist()]
+                ends = ((at, source.read_data_slice(group, name, (slice(None), *at))[0]) for at in corners)
+                found = Crop._box_over(ends, labels, nonzero, threshold)
+            if found is None or not np.array_equal(found, whole):
+                found = Crop._box_over(regions(), labels, nonzero, threshold)
+            memo[key] = found
         return None if memo[key] is None else np.array(memo[key], copy=True)
 
     @staticmethod
