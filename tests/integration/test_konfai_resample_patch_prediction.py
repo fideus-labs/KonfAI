@@ -94,7 +94,7 @@ def main() -> None:
     refused = ""
     try:
         run("PredictionOneSize.yml", "Predictions_one_size", checkpoint)
-    except KonfAIError as error:
+    except (KonfAIError, torch.cuda.OutOfMemoryError) as error:  # KonfAI's own under Linux's host memory limit
         refused = str(error)
     (root / "shapes.txt").write_text(
         repr({"budget": budget, "oom": out_of_memory, "one_size": SHAPES, "refused": refused})
