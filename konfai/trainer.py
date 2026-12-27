@@ -973,17 +973,13 @@ class _Trainer:
         self._declare_measure_window()
         return applied
 
-    def _learning_rates(self) -> list[float]:
-        """The learning rate of every network that owns an optimizer: a composite's root owns none."""
-        return [
-            float(network.optimizer.param_groups[0]["lr"])
-            for network in self.model.module.get_networks().values()
-            if network.optimizer is not None
-        ]
-
     def _learning_rates_spent(self) -> bool:
         """Whether the schedulers have decayed every learning rate to zero: nothing is left to train."""
-        rates = self._learning_rates()
+        rates = [
+            float(network.optimizer.param_groups[0]["lr"])
+            for network in self.model.module.get_networks().values()
+            if network.optimizer is not None  # a composite's root owns none
+        ]
         return bool(rates) and max(rates) <= 0
 
     def checkpoint_save(self, loss: float | None, crash: bool = False) -> None:

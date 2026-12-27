@@ -176,10 +176,7 @@ class Patch(ABC):
 
         bottom = extend_slice // 2
         top = int(np.ceil(extend_slice / 2))
-        s = slice(
-            (slot[0].start - bottom if slot[0].start - bottom >= 0 else 0),
-            (slot[0].stop + top if slot[0].stop + top <= data_shape[len(slices_pre)] else data_shape[len(slices_pre)]),
-        )
+        s = slice(max(slot[0].start - bottom, 0), min(slot[0].stop + top, data_shape[len(slices_pre)]))
         slices = [s, *slot[1:]]
         reflect_padding = [0 for _ in range((len(slices) - 1) * 2)] + [0, 0]
         if extend_slice > 0 and (s.stop - s.start) < bottom + top + 1:

@@ -221,7 +221,13 @@ class _OverAxis(Transform):
         self.dim = dim
 
     def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
-        return _axis_reduction_locality(self.dim)
+        if self.dim == 0:
+            return PatchLocality(LocalityKind.POINTWISE)
+        return PatchLocality(
+            LocalityKind.WHOLE_VOLUME,
+            reason=f"dim {self.dim} reduces a spatial axis, which spans the whole extent; "
+            "dim: 0 reduces the channels and streams",
+        )
 
 
 class Sum(_OverAxis):
@@ -313,16 +319,6 @@ def _reduced_shape(shape: list[int], dim: int, keep: bool) -> list[int]:
     if axis == 0:
         return shape
     return [*shape[: axis - 1], *([1] if keep else []), *shape[axis:]]
-
-
-def _axis_reduction_locality(dim: int) -> PatchLocality:
-    """POINTWISE over the channel axis (dim 0); over a spatial axis the stage takes the whole volume."""
-    if dim == 0:
-        return PatchLocality(LocalityKind.POINTWISE)
-    return PatchLocality(
-        LocalityKind.WHOLE_VOLUME,
-        reason=f"dim {dim} reduces a spatial axis, which spans the whole extent; dim: 0 reduces the channels and streams",
-    )
 
 
 class Argmax(_OverAxis):

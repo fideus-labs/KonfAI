@@ -59,6 +59,10 @@ def _micrometre_store(path: Path) -> Path:
     return path
 
 
+def _by_axis(info: dict, key: str) -> dict[str, float]:
+    return dict(zip(info["axes"], info[key], strict=True))
+
+
 def _axis_units(store: Path) -> dict[str, str | None]:
     return {axis.name: axis.unit for axis in nz.from_ngff_zarr(str(store)).metadata.axes}
 
@@ -102,8 +106,8 @@ def test_a_micrometre_store_read_and_written_back_keeps_its_numbers(tmp_path: Pa
 
     written = get_ome_zarr_info(destination)
     assert _axis_units(destination) == {"c": None, "z": "micrometer", "y": "micrometer", "x": "micrometer"}
-    assert np.allclose(written["geometry"]["z"]["scale"], MICRON_SPACING["z"])
-    assert np.allclose(written["geometry"]["x"]["translation"], MICRON_ORIGIN["x"])
+    assert np.allclose(_by_axis(written, "scale")["z"], MICRON_SPACING["z"])
+    assert np.allclose(_by_axis(written, "translation")["x"], MICRON_ORIGIN["x"])
     assert np.allclose(written["standard_geometry"]["Origin"][0], MICRON_ORIGIN["x"] / 1000)
     # And read back through the same door, it is millimetres again.
     assert np.allclose(ome_zarr_attributes(written).get_np_array("Spacing"), [0.03008, 0.03008, 0.04])
@@ -121,7 +125,7 @@ def test_a_store_written_from_millimetres_says_so(tmp_path: Path) -> None:
         "y": DEFAULT_LENGTH_UNIT,
         "x": DEFAULT_LENGTH_UNIT,
     }
-    assert np.allclose(get_ome_zarr_info(store)["geometry"]["z"]["scale"], 1.0)
+    assert np.allclose(_by_axis(get_ome_zarr_info(store), "scale")["z"], 1.0)
 
 
 @pytest.mark.parametrize(
@@ -173,7 +177,7 @@ def test_a_unit_that_was_not_converted_is_written_back_as_it_was(
 
     assert _axis_units(destination) == {axis: units.get(axis) for axis in "czyx"}
     written = get_ome_zarr_info(destination)
-    assert np.allclose([written["geometry"][axis]["scale"] for axis in "zyx"], [40.0, 30.08, 30.08])
+    assert np.allclose([_by_axis(written, "scale")[axis] for axis in "zyx"], [40.0, 30.08, 30.08])
 
 
 @pytest.mark.parametrize("source_unit", ["micrometer", None])

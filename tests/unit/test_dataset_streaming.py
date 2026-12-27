@@ -24,6 +24,7 @@ GLOBAL_STAT seeding from the stored statistics)."""
 
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
 import numpy as np
@@ -389,7 +390,7 @@ def test_transform_mask_caches_mha_read_and_reads_file_only_once(
 
 def test_dataset_iter_lists_the_cases_it_holds() -> None:
     dataset_iter = DatasetIter(
-        data={"CT": [cast(DatasetManager, object())]},
+        data={"CT": [cast(DatasetManager, SimpleNamespace(unload=lambda: None))]},
         mapping=[],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
         inline_augmentations=False,
@@ -401,7 +402,6 @@ def test_dataset_iter_lists_the_cases_it_holds() -> None:
     )
 
     dataset_iter.load_data = lambda *args, **kwargs: True  # type: ignore[method-assign]
-    dataset_iter.unload_data = lambda *args, **kwargs: None  # type: ignore[method-assign]
 
     assert not dataset_iter._index_cache
 

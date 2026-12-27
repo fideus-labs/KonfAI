@@ -714,7 +714,7 @@ def test_apply_tunables_changes_it_validation_and_audits(tmp_path: Path, monkeyp
 def test_trainer_bounds_each_criterions_history_to_the_widest_window_it_reads(tmp_path: Path, monkeypatch) -> None:
     from konfai.network.network import Measure
 
-    record = Measure.Loss("l", "out", "tgt", 0, is_loss=True, accumulation=False)
+    record = Measure.Loss("l", is_loss=True, accumulation=False)
     measure = Measure.__new__(Measure)
     measure._loss = {0: {"l": record}}
     measure.outputs_criterions = {}

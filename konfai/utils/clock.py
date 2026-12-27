@@ -51,8 +51,7 @@ class SweepClock:
 
     def peak_held(self) -> int | None:
         """The most a region was measured to hold, in bytes, or ``None`` where no instrument read one."""
-        held = [bytes_ for _, bytes_ in self._regions if bytes_ is not None]
-        return max(held) if held else None
+        return max((held for _, held in self._regions if held is not None), default=None)
 
     def regions_line(self) -> str:
         """The regions the sweeps cut, first to last, and the most one of them was measured to hold:
@@ -163,10 +162,7 @@ _startup_clock: StartupClock | None = None
 
 def startup_clock() -> StartupClock:
     """This process's startup clock, built on first use."""
-    global _startup_clock
-    if _startup_clock is None:
-        _startup_clock = StartupClock()
-    return _startup_clock
+    return _startup_clock or restart_startup_clock()
 
 
 def restart_startup_clock() -> StartupClock:

@@ -732,8 +732,7 @@ class Transformer(DistributedObject):
         dropped = {group: len(held - kept) for group, held in (self.dataset.cohort_names or {}).items()}
         dtype_hypothesis = f"{'/'.join(sorted(planned_dtypes)) or 'float32'} / source channels"
         # The rule run_process applies, asked here so the plan names the ceiling the run will use.
-        resolved = get_device(0)
-        chain_device = torch.device(f"cuda:{resolved}") if isinstance(resolved, int) else resolved
+        chain_device = torch.device(get_device(0))
         return TransformPlan(
             entries,
             per_rank_budget,
@@ -929,8 +928,7 @@ class Transformer(DistributedObject):
         del dataloaders
         # The one caller that knows its device: cuda:<rank> when the launch requested GPUs, CPU
         # otherwise. Regions still land on the host for every write.
-        device = get_device(local_rank)
-        chain_device = torch.device(f"cuda:{device}") if isinstance(device, int) else device
+        chain_device = torch.device(get_device(local_rank))
         started = time.monotonic()
         SWEEP_CLOCK.reset()
         cache_counts = chunk_cache_counts()  # the cache outlives the run: its counts are read as a difference

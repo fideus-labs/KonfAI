@@ -207,18 +207,12 @@ class Measure:
         def __init__(
             self,
             name: str,
-            output_group: str,
-            target_group: str,
-            group: int,
             is_loss: bool,
             accumulation: bool,
         ) -> None:
             self.name = name
             self.is_loss = is_loss
             self.accumulation = accumulation
-            self.output_group = output_group
-            self.target_group = target_group
-            self.group = group
 
             # This iteration's (weight, loss) pairs: the gradient's, cleared by ``reset_loss``.
             self._loss: list[tuple[float, torch.Tensor]] = []
@@ -235,7 +229,8 @@ class Measure:
             self._mean = _RunningNanMean()
             self._mean_weight = _RunningNanMean()
             self._mean_loss = _RunningNanMean()
-            self._recorded = 0
+            # How many values this record has been given, read off their device or not.
+            self.recorded = 0
             # Values recorded but not yet in ``_values``: a loss is kept as its 0-d tensor (a
             # per-label metric as its LabelledValues), because reading it inside the forward stalls
             # the CPU on the whole graph before backward is enqueued. The consumers read them in one
@@ -244,11 +239,6 @@ class Measure:
 
         def reset_loss(self) -> None:
             self._loss.clear()
-
-        @property
-        def recorded(self) -> int:
-            """How many values this record has been given, read off their device or not."""
-            return self._recorded
 
         def set_window(self, n: int) -> None:
             """Keep at least the last ``n`` values and weights. Grows only; until it is called the
@@ -315,7 +305,7 @@ class Measure:
             self._unread.append((true_value, result.loss.detach(), patches))
             self._weight.append(weight)
             self._mean_weight.add(weight)
-            self._recorded += 1
+            self.recorded += 1
 
         def get_last_loss(self) -> torch.Tensor:
             if not len(self._loss):
@@ -364,7 +354,7 @@ class Measure:
             if criterion in before:
                 record = self._loss[attr.group][attr.name]
                 history = previous._loss[before[criterion].group][before[criterion].name]
-                history.group, history.accumulation = record.group, record.accumulation
+                history.accumulation = record.accumulation
                 self._loss[attr.group][attr.name] = history
         return before.keys() == dict(self.criteria()).keys()
 
@@ -441,9 +431,6 @@ class Measure:
                         self._loss[criterions_attr.group] = {}
                     self._loss[criterions_attr.group][key] = Measure.Loss(
                         criterion.__class__.__name__,
-                        output_group,
-                        target_group,
-                        criterions_attr.group,
                         criterions_attr.is_loss,
                         criterions_attr.accumulation,
                     )
@@ -562,7 +549,7 @@ class Measure:
                         "mean": (float(record._mean.total), record._mean.count),
                         "mean_weight": (float(record._mean_weight.total), record._mean_weight.count),
                         "mean_loss": (float(record._mean_loss.total), record._mean_loss.count),
-                        "recorded": record._recorded,
+                        "recorded": record.recorded,
                     }
                     for name, record in records.items()
                 }
@@ -589,7 +576,7 @@ class Measure:
                 record._mean.total, record._mean.count = entry["mean"]
                 record._mean_weight.total, record._mean_weight.count = entry["mean_weight"]
                 record._mean_loss.total, record._mean_loss.count = entry["mean_loss"]
-                record._recorded = entry["recorded"]
+                record.recorded = entry["recorded"]
                 record._unread.clear()
                 record.reset_loss()
 

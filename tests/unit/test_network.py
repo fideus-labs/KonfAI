@@ -468,7 +468,7 @@ def test_get_mapping_alias_shortfall_raises_config_error_naming_the_module() -> 
 
 
 def _loss_record() -> Measure.Loss:
-    return Measure.Loss("l", "out", "tgt", 0, is_loss=True, accumulation=False)
+    return Measure.Loss("l", is_loss=True, accumulation=False)
 
 
 def test_get_loss_uses_current_iteration_weight() -> None:
@@ -503,7 +503,7 @@ def test_get_loss_handles_multiple_accumulated_patches() -> None:
 def test_loss_add_summarises_dict_metric_payload() -> None:
     # Dice/TRE return (tensor, {label: value}); storing the dict in _values makes the
     # np.nanmean over _values in get_last_values/format_loss raise TypeError on every batch.
-    record = Measure.Loss("Dice", "out", "tgt", 0, is_loss=False, accumulation=False)
+    record = Measure.Loss("Dice", is_loss=False, accumulation=False)
 
     record.add(1.0, (torch.tensor([0.7]), {"1": 0.6, "2": 0.8, "3": float("nan")}))
 
@@ -517,7 +517,7 @@ def test_loss_add_summarises_dict_metric_payload() -> None:
 
 def test_loss_add_keeps_plain_scalar_metric() -> None:
     # A regular (tensor, float) metric is unchanged.
-    record = Measure.Loss("MSE", "out", "tgt", 0, is_loss=False, accumulation=False)
+    record = Measure.Loss("MSE", is_loss=False, accumulation=False)
     record.add(1.0, (torch.tensor([0.5]), 0.5))
     assert record._unread[-1][0] == pytest.approx(0.5)
 
@@ -526,8 +526,8 @@ def test_the_minimized_value_of_a_loss_is_what_selects_a_checkpoint() -> None:
     # A Dice loss reports the coefficient (the board's number) and minimizes one minus it. The
     # selection score sums the minimized value with a cross entropy, so a better overlap reads as a
     # better score.
-    dice = Measure.Loss("Dice", "out", "tgt", 0, is_loss=True, accumulation=False)
-    entropy = Measure.Loss("CE", "out", "tgt", 0, is_loss=True, accumulation=False)
+    dice = Measure.Loss("Dice", is_loss=True, accumulation=False)
+    entropy = Measure.Loss("CE", is_loss=True, accumulation=False)
     dice.add(1.0, (torch.tensor(0.1), 0.9))
     entropy.add(1.0, torch.tensor(0.2))
     measure = _measure_of(dice, entropy)
@@ -566,8 +566,8 @@ def test_measure_reads_every_unread_value_in_one_transfer(monkeypatch: pytest.Mo
     # Two criteria over three batches, one of them handing a float in the middle: one concatenated
     # transfer per device reads the lot, each record keeps the order it recorded, and the floats
     # equal `.item()`.
-    loss = Measure.Loss("l", "out", "tgt", 0, is_loss=True, accumulation=False)
-    metric = Measure.Loss("m", "out", "tgt", 0, is_loss=False, accumulation=False)
+    loss = Measure.Loss("l", is_loss=True, accumulation=False)
+    metric = Measure.Loss("m", is_loss=False, accumulation=False)
     for i in range(3):
         loss.add(1.0, torch.tensor(float(i)))
         metric.add(1.0, (torch.tensor([11.0]), 11.5) if i == 1 else torch.tensor([10.0 + i]))
@@ -674,7 +674,7 @@ def _make_accumulating_measure(scaler) -> tuple[Measure, torch.Tensor]:
     criterion = torch.nn.MSELoss()
     key = f"out:tgt:{criterion.__class__.__name__}"
     measure.outputs_criterions = {"out": {"tgt": {criterion: _criterion_attr(accumulation=True, name=key)}}}
-    measure._loss = {0: {key: Measure.Loss(criterion.__class__.__name__, "out", "tgt", 0, True, True)}}
+    measure._loss = {0: {key: Measure.Loss(criterion.__class__.__name__, True, True)}}
     measure._targets = {}
     measure.scaler = scaler
     output = torch.zeros(1, 1, 2, 2, requires_grad=True)
@@ -728,8 +728,8 @@ def test_accumulation_backward_not_refired_by_plain_loss_in_same_group() -> None
     }
     measure._loss = {
         0: {
-            "out:tgt:MSELoss": Measure.Loss("MSELoss", "out", "tgt", 0, True, True),
-            "out:tgt:L1Loss": Measure.Loss("L1Loss", "out", "tgt", 0, True, False),
+            "out:tgt:MSELoss": Measure.Loss("MSELoss", True, True),
+            "out:tgt:L1Loss": Measure.Loss("L1Loss", True, False),
         }
     }
     measure._targets = {}

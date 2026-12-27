@@ -1257,7 +1257,7 @@ class TestCriterionResult:
         # accepting them, deferring the readout to the batched materialize.
         from konfai.network.network import Measure
 
-        record = Measure.Loss("L1Loss", "out", "target", 0, True, False)
+        record = Measure.Loss("L1Loss", True, False)
         expected = torch.nn.L1Loss()(torch.full((2, 3), 2.0), torch.zeros(2, 3))
         record.add(1.0, expected)
         assert record.recorded == 1 and record._unread  # deferred, not yet read
@@ -1271,7 +1271,7 @@ class TestCriterionResult:
     def test_a_labelled_metric_materializes_to_the_nan_mean_of_its_labels(self):
         from konfai.network.network import Measure
 
-        record = Measure.Loss("Dice", "out", "target", 0, False, False)
+        record = Measure.Loss("Dice", False, False)
         record.add(1.0, (torch.tensor(0.25), LabelledValues(torch.tensor([0.5, float("nan"), 1.0]), [1, 2, 3])))
 
         measure = object.__new__(Measure)
@@ -1752,7 +1752,7 @@ def test_checkpoint_preserves_bounded_measure_history_and_plateau_decisions(tmp_
         attr = CriterionsAttr()
         attr.name = "out:target:MAE"
         network.measure.outputs_criterions = {"out": {"target": {MAE(): attr}}}
-        record = Measure.Loss("MAE", "out", "target", 0, True, False)
+        record = Measure.Loss("MAE", True, False)
         network.measure._loss = {0: {attr.name: record}}
         network.measure.set_window(2)
         return network, record
@@ -1799,8 +1799,8 @@ def test_a_window_learns_while_any_step_of_its_losses_is_finite() -> None:
     from konfai.network.network import Measure
 
     def measure_of(losses, metrics=()):
-        loss = Measure.Loss("CE", "out", "target", 0, True, False)
-        metric = Measure.Loss("Dice", "out", "target", 0, False, False)
+        loss = Measure.Loss("CE", True, False)
+        metric = Measure.Loss("Dice", False, False)
         for value in losses:
             loss.add(1.0, torch.tensor(value))
         for value in metrics:

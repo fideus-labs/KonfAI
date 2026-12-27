@@ -1325,7 +1325,6 @@ def get_ome_zarr_info(store_path: str | Path, level: int = 0) -> dict[str, Any]:
     ``shape``, ``scale`` and ``translation`` follow the STORE's own axes, listed in ``axes``: a
     scalar volume written without a channel axis has three of each. ``canonical_shape`` is the
     C[Z]YX form the reader indexes, so ``scale[1:]`` is not the spacing of its spatial axes.
-    ``geometry`` maps each intrinsic axis NAME to its ``(scale, translation)``.
     ``standard_geometry`` is the complete physical geometry, in millimeters and xyz order.
     """
     image = _load_image(str(store_path), level)
@@ -1337,11 +1336,6 @@ def get_ome_zarr_info(store_path: str | Path, level: int = 0) -> dict[str, Any]:
         # The shape the slices of `read_ome_zarr_data_slice` are indexed against; "shape" is the
         # store's own order.
         "canonical_shape": _canonical_shape(dims, image.data.shape),
-        # Keyed by axis name, so no caller has to know which of the two orders it is holding.
-        "geometry": {
-            axis: {"scale": float(value), "translation": float(offset)}
-            for axis, value, offset in zip(dims, metadata["scale"], metadata["translation"], strict=True)
-        },
         "n_levels": len(_multiscales(str(store_path)).images),
     }
 

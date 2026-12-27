@@ -460,10 +460,7 @@ class DatasetIter(data.Dataset):
     def _unload_data(self, index: int) -> None:
         self._index_cache.pop(index, None)
         for _group_src, group_dest, _chain in _chains(self.groups_src):
-            self.unload_data(group_dest, index)
-
-    def unload_data(self, group_dest: str, index: int) -> None:
-        return self.data[group_dest][index].unload()
+            self.data[group_dest][index].unload()
 
     def _say_why_a_case_is_materialized(self, case: int, a: int) -> None:
         """Name the stage that costs a case its whole volume, once per run.
