@@ -718,6 +718,8 @@ in excess, as a prediction does: it ended on a Python traceback
 checkpoint of a training that holds no optimizer state, it says that a new optimizer starts
 - **train**: `PolyLRScheduler` goes on from the epoch it reached after `--lr`, a live change of the learning rate, a
 fine-tuning or a RESUME without the schedule's state: it repeated one epoch's rate, then stayed one behind
+- **train**: the validation that opens a fine-tuning runs under `autocast`, as the later ones do: it ran in full
+precision, which takes more memory
 - **network**: on a RESUME of a model split over two GPUs (`gpu_checkpoints`), the optimizer state of a parameter goes
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's

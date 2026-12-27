@@ -569,7 +569,8 @@ class _Trainer:
         if self.dataloader_validation is not None:
             _dataset(self.dataloader_validation).load("Validation")
             if State[konfai_state()] != State.TRAIN and self._resume_state is None:
-                self._validate()
+                with torch.amp.autocast("cuda", enabled=self.autocast):
+                    self._validate()
 
         if self._resume_state is not None:
             if self.model_ema is not None:

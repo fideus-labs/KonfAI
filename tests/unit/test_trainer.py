@@ -809,6 +809,21 @@ def test_a_live_stop_ends_the_run_at_the_end_of_the_epoch_under_way(tmp_path: Pa
     assert trainer._config["Interventions"] == [{"it": 0, "key": "epochs", "from": 5, "to": 2, "revision": 0}]
 
 
+def test_the_validation_before_a_fine_tuning_runs_under_autocast(tmp_path: Path, monkeypatch) -> None:
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
+    dataset = SimpleNamespace(load=lambda *_: None)
+    trainer.dataloader_training = trainer.dataloader_validation = cast(Any, SimpleNamespace(dataset=dataset))
+    trainer.epochs, trainer.autocast = 0, True
+    monkeypatch.setattr(trainer_module, "konfai_state", lambda: "RESUME")
+    monkeypatch.setattr(torch.cuda.amp.common, "amp_definitely_not_available", lambda: False)
+    seen: list[bool] = []
+    monkeypatch.setattr(trainer, "_validate", lambda: seen.append(torch.is_autocast_enabled("cuda")))
+
+    trainer.run()
+
+    assert seen == [True]
+
+
 def test_resume_with_override_restarts_polylr_from_value() -> None:
     override = 0.05
     max_steps = 100
