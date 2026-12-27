@@ -238,7 +238,7 @@ from a conversation too: a chat in KonfAI Studio, or your own AI assistant throu
   </tr>
   <tr>
     <td><strong>3D Slicer</strong>: the published apps and the registration presets, on the volumes of a scene.</td>
-    <td><strong>KonfAI Edge</strong> (coming): the same apps in a browser tab, on your GPU, with no server.</td>
+    <td><strong>KonfAI Edge</strong>: the same apps in a browser tab, on your GPU, with no server.</td>
   </tr>
 </table>
 
@@ -250,11 +250,11 @@ from a conversation too: a chat in KonfAI Studio, or your own AI assistant throu
 | **KonfAI MCP** | The whole loop as tools for Claude Code, Codex or any MCP client | `pip install konfai-mcp` |
 | **KonfAI Scout** | Visual inspection of one result, with located defects and their measurements | `pip install konfai-scout` |
 | **FidOpt** | The open benchmark: public datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
-| **KonfAI Edge** | The same apps in a browser tab, on your GPU, with no server | coming |
+| **KonfAI Edge** | The same apps in a browser tab, on your GPU, with no server | [open an app](https://fideus-labs.github.io/KonfAI/apps.html) |
 | **FidLab** | An agent that improves a method round after round, scored by FidOpt | coming |
 
-**Reproducible methods today, autonomous discovery next.** KonfAI, its apps, Studio, MCP, Scout and FidOpt are
-here today. Edge and FidLab are coming.
+**Reproducible methods today, autonomous discovery next.** KonfAI, its apps, Studio, MCP, Scout, Edge and
+FidOpt are here today. FidLab is coming.
 
 ## Research, from craft to scale
 

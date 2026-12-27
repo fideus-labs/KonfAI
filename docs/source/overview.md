@@ -108,7 +108,7 @@ See {doc}`usage/large-images`.
 | KonfAI Studio | A chat in your browser that does the same, with a viewer for the results. | {doc}`usage/studio` |
 | KonfAI Scout | An agent that inspects one result and reports located defects. | {doc}`usage/scout` |
 | 3D Slicer | [SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) runs the apps on the volumes of a scene. | {doc}`usage/apps` |
-| KonfAI Edge | The same YAML workflows run without Python, natively or in a browser. Not released yet. | |
+| KonfAI Edge | The published apps in a browser tab, on your GPU, with nothing to install and no server. | [KonfAI Edge](https://fideus-labs.github.io/KonfAI/edge.html) |
 | FidOpt | The open benchmark: public datasets, the same cases and the same scoring for every method. | [fidopt.io](https://fidopt.io/) |
 | FidLab | An agent that improves a method round after round, scored by FidOpt. Not released yet. | |
 
