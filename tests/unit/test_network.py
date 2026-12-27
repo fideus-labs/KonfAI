@@ -1162,8 +1162,8 @@ class TestUnknownStringBranch:
 # ---------------------------------------------------------------------------
 # Learning-rate schedulers in ``konfai.metric.schedulers`` (Network.load resync)
 # ---------------------------------------------------------------------------
-def test_polylr_resync_resumes_from_last_epoch() -> None:
-    """PolyLR must honour a resync that sets last_epoch (RESUME fast-forward)."""
+def test_polylr_resync_goes_on_as_the_uninterrupted_run() -> None:
+    """After a resync that sets last_epoch to the updates done, the next rate is the one the run would have had."""
     param = torch.nn.Parameter(torch.zeros(1))
     opt = torch.optim.SGD([param], lr=0.1)
     scheduler = PolyLRScheduler(opt, initial_lr=0.1, max_steps=100)
@@ -1171,13 +1171,17 @@ def test_polylr_resync_resumes_from_last_epoch() -> None:
     # A freshly built PolyLR keeps last_epoch == -1 so the network resync guard fires.
     assert scheduler.last_epoch == -1
 
-    # Network.load() resync: fast-forward to iteration 50.
-    scheduler.last_epoch = 50
-    scheduler.step()
+    whole_opt = torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr=0.1)
+    whole = PolyLRScheduler(whole_opt, initial_lr=0.1, max_steps=100)
+    for _ in range(50):
+        whole.step()
 
-    expected = 0.1 * (1 - 50 / 100) ** 0.9
-    assert opt.param_groups[0]["lr"] == expected
-    assert scheduler.last_epoch == 51
+    # Network.load() resync: 50 updates done.
+    scheduler.last_epoch = 50
+    for _ in range(2):
+        whole.step()
+        scheduler.step()
+        assert opt.param_groups[0]["lr"] == whole_opt.param_groups[0]["lr"]
 
 
 def test_polylr_fresh_run_unchanged() -> None:

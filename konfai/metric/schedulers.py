@@ -100,8 +100,8 @@ class PolyLRScheduler(torch.optim.lr_scheduler.LRScheduler):
     def step(self, current_step=None):
         if current_step is None:
             if self.last_epoch != -1:
-                current_step = self.last_epoch
                 self.last_epoch += 1
+                current_step = self.last_epoch
             else:
                 current_step = self.ctr
                 self.ctr += 1

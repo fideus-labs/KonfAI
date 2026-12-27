@@ -823,10 +823,9 @@ def test_resume_with_override_restarts_polylr_from_value() -> None:
     assert scheduler.initial_lr == override
     assert scheduler.last_epoch == 0
 
-    scheduler.step()
-    assert net.optimizer.param_groups[0]["lr"] == override * (1 - 0 / max_steps) ** exponent
-    scheduler.step()
-    assert net.optimizer.param_groups[0]["lr"] == override * (1 - 1 / max_steps) ** exponent
+    for epoch in (1, 2):
+        scheduler.step()
+        assert net.optimizer.param_groups[0]["lr"] == override * (1 - epoch / max_steps) ** exponent
 
 
 # ---- RESUME checkpoint URL ----

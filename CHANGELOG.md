@@ -713,6 +713,8 @@ under the file's name, where its other keys are: they were read under `name`, so
 in excess, as a prediction does: it ended on a Python traceback
 - **train**: a RESUME on a file without a `Model` entry is refused, as in a prediction: it trained from new weights. On a
 checkpoint of a training that holds no optimizer state, it says that a new optimizer starts
+- **train**: `PolyLRScheduler` goes on from the epoch it reached after `--lr`, a live change of the learning rate, a
+fine-tuning or a RESUME without the schedule's state: it repeated one epoch's rate, then stayed one behind
 - **network**: on a RESUME of a model split over two GPUs (`gpu_checkpoints`), the optimizer state of a parameter goes
 to that parameter's device: the first step raised
 - **apps**: `pipeline` evaluates and inspects what this run predicted: an output folder that held an earlier run's
