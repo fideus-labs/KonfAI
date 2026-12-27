@@ -25,6 +25,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest import mock
 
 import konfai.trainer as trainer_module
 import pytest
@@ -822,6 +823,25 @@ def test_the_validation_before_a_fine_tuning_runs_under_autocast(tmp_path: Path,
     trainer.run()
 
     assert seen == [True]
+
+
+def test_the_training_bar_shows_the_training_loss_at_a_validation(tmp_path: Path, monkeypatch) -> None:
+    network = mock.MagicMock()
+    network.module.get_networks.return_value = {}
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"], model=network, dataloader_validation=[object()])
+    trainer.it = trainer._LIVE_POLL_INTERVAL - 1
+    last = ["training"]  # what the network's measure recorded last
+    monkeypatch.setattr(trainer_module, "description", lambda *_: last[-1])
+    monkeypatch.setattr(trainer, "_validate", lambda: last.append("validation") or {})
+    monkeypatch.setattr(trainer, "_log", lambda *_: {})
+    monkeypatch.setattr(trainer, "checkpoint_save", lambda _: None)
+    shown: list[str] = []
+    monkeypatch.setattr(trainer_module.ProgressBar, "set_description", lambda _, text, **__: shown.append(text))
+
+    trainer.train()
+
+    assert last[-1] == "validation"
+    assert shown == ["Training : training"]
 
 
 def test_resume_with_override_restarts_polylr_from_value() -> None:

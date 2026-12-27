@@ -745,6 +745,12 @@ class _Trainer:
                     if (self.it) % self.it_lr_update == 0:
                         self.model.module.update_lr()
 
+                    if self.it % self._LIVE_POLL_INTERVAL == 0:  # before a validation, which records its own losses
+                        with clock.phase("telemetry"):
+                            batch_iter.set_description(
+                                f"Training : {description(self.model, self.model_ema)}", refresh=False
+                            )
+
                     if self.dataloader_validation is not None and validate_now:
                         with clock.phase("validation"):
                             self._validate()  # on-demand (SIGUSR1): metrics only, no checkpoint / early-stopping
@@ -796,11 +802,6 @@ class _Trainer:
 
                     self._epoch_complete = batch_index + 1 == len(self.dataloader_training)
 
-                if self.it % self._LIVE_POLL_INTERVAL == 0:
-                    with clock.phase("telemetry"):
-                        batch_iter.set_description(
-                            f"Training : {description(self.model, self.model_ema)}", refresh=False
-                        )
         report = self._epoch_report(clock)
         if self.global_rank == 0 and report is not None:
             tqdm.tqdm.write(report)

@@ -724,6 +724,8 @@ stayed one epoch behind, as it did after `--lr`, a live change, a fine-tuning or
 Its `current_step` holds past the first epoch, where the rate went back to the start of the schedule
 - **train**: the validation that opens a fine-tuning runs under `autocast`, as the later ones do: it ran in full
 precision, which takes more memory
+- **train**: the training's progress bar shows the training loss when an iteration validates: it showed the
+validation's
 - **train**: a live control file that is not UTF-8 is ignored, as any malformed one is: it ended the training
 - **network**: a model split by `gpu_checkpoints` into more parts than the run has devices is refused in those words: the
 run ended on `max() iterable argument is empty`
