@@ -993,6 +993,11 @@ def test_gram_compares_the_channel_products_of_any_spatial_rank() -> None:
     torch.testing.assert_close(Gram()(output, target), (products(output) - products(target)).abs().sum())
 
 
+def test_gram_of_half_precision_features_is_finite() -> None:
+    features = torch.full((1, 2, 128, 128), 10.0, dtype=torch.float16)  # autocast's; their product passes 65504
+    assert float(Gram()(features, 0 * features)) == pytest.approx(4 * 100 / 2)
+
+
 @pytest.mark.parametrize("spatial", [(4, 5), (4, 5, 6)])
 def test_gradient_images_sums_the_norm_of_each_axis_difference(spatial: tuple[int, ...]) -> None:
     rng = np.random.default_rng(0)

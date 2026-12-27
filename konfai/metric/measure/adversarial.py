@@ -51,6 +51,7 @@ class Gram(Criterion):
     def compute_gram(tensor: torch.Tensor):
         (_b, ch, w) = tensor.size()
         with torch.amp.autocast("cuda", enabled=False):
+            tensor = tensor.float()  # a sum over the pixels, past what float16 holds
             return tensor.bmm(tensor.transpose(1, 2)).div(ch * w)
 
     def __init__(self) -> None:
