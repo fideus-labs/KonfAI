@@ -579,9 +579,10 @@ def _write_evaluation_summary(path: Path, scored: list[tuple[str, Path]]) -> Non
 
 
 def _check_presets(presets: list[str]) -> None:
-    """Refuse a repeated or unknown preset name before anything runs, and two names that one work folder would
-    hold (``A#b`` and an app ``A_b``), and an app of 2-D images only. A preset whose ``app.json`` reads is known; otherwise the listing decides, and
-    an unreachable listing (offline, nothing cached) leaves the name to the preset's own resolution."""
+    """Refuse a repeated or unknown preset name before anything runs, two names that one work folder would hold
+    (``A#b`` and an app ``A_b``), and an app of 2-D images only. A preset whose ``app.json`` reads is known; otherwise
+    the listing decides, and an unreachable listing (offline, nothing cached) leaves the name to the preset's own
+    resolution."""
     folders = [_workspace(preset) for preset in presets]
     for preset, folder in zip(presets, folders, strict=True):
         if presets.count(preset) > 1:
