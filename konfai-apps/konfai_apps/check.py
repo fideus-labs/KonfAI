@@ -39,6 +39,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess  # nosec B404
 import sys
@@ -309,6 +310,10 @@ def check(
             if found[name] is None:
                 report(name, False, "missing")
         known = {"Config.yml", *found.values()}
+        own = work / "configs"  # the app's configs and code, which --init rewrites
+        for name, path in files.items():
+            (own / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, own / name)
         for name, path in sorted(files.items()):
             if name not in known and path.suffix not in (".yml", ".yaml"):
                 continue
@@ -326,7 +331,12 @@ def check(
                 logs / f"{name.replace('/', '_')}.log",
                 timeout,
             )
-            report(name, code == 0, tail.split(" | ")[-1] if code else "")
+            said = (
+                tail.split(" | ")[-1]
+                if code
+                else unstated(own / name, workflow, logs / f"init_{path.name}.log", timeout)
+            )
+            report(name, not said, said)
 
         if not models:
             report("weights", None, "the app has no weights of its own")
@@ -507,6 +517,24 @@ def check(
                 report("fine-tune", not why, why or "one epoch, then the new app's inference")
 
         return _verdict(report)
+
+
+def unstated(config: Path, workflow: str, log: Path, timeout: float) -> str:
+    """The values a run would add to ``config``, an app's own copy (it is rewritten), or "". A published config states
+    every one: its readers see the whole run, and running it changes nothing in it."""
+    from konfai.utils.config import _load_tree
+
+    def keys(node: Any, under: str = "") -> set[str]:
+        if not isinstance(node, dict):
+            return set()
+        return {f"{under}{key}" for key in node}.union(*(keys(value, f"{under}{key}.") for key, value in node.items()))
+
+    before = _load_tree(config)
+    _run([sys.executable, "-c", _KONFAI, workflow, "--init", "-c", str(config)], log, timeout, cwd=config.parent)
+    added = sorted(keys(_load_tree(config)) - keys(before))
+    if not added:
+        return ""
+    return f"a run adds {len(added)} key(s) ({', '.join(added[:3])}...): konfai {workflow} --init writes them"
 
 
 def weights_faults(info: LocalAppRepository, models: list[str], folder: Path) -> str:

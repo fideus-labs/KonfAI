@@ -1694,11 +1694,13 @@ def test_the_prediction_gets_the_cost_app_json_declares_for_its_patch_mode(tmp_p
     with pytest.raises(AppRepositoryError, match=r"'tiling' in app\.json holds"):
         app_repository_module.pass_cost({"tiling": {"vram": 620}})
 
-    for mode, vram in (("resample", 1150), ("tile", 620), (None, 620)):  # a Patch without mode runs in tiles
+    # a Patch without mode runs in tiles; a config that states every default states an unset cost
+    for mode, vram, unset in (("resample", 1150, ""), ("tile", 620, "None"), (None, 620, "null")):
         _, prediction = _local_repo_with_config(
             tmp_path / str(mode),
             "Predictor:\n  Dataset:\n    Patch:\n"
             + ("" if mode is None else f"      mode: {mode}\n")
+            + (f"      vram_bytes_per_voxel: {unset}\n" if unset else "")
             + "      ram_bytes_per_voxel: 10\n",
         )
         app_json = prediction.with_name("app.json")

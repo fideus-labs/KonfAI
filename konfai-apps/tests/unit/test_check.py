@@ -26,7 +26,7 @@ import numpy as np
 import psutil
 import pytest
 from konfai.utils.dataset import Attribute, Dataset
-from konfai_apps.check import _run, killed, make_case, stage_training, streaming
+from konfai_apps.check import _run, killed, make_case, stage_training, streaming, unstated
 
 _STREAMED = (
     "[KonfAI] streaming: case 'P000' takes the streamed path: every stage after the reduction runs slab by slab into"
@@ -88,6 +88,14 @@ def test_a_command_out_of_time_takes_what_it_started_with_it(tmp_path: Path) -> 
         time.sleep(0.1)
     os.kill(started, signal.SIGKILL)
     pytest.fail("the process the command started outlived it")
+
+
+def test_a_config_that_leaves_defaults_out_says_what_a_run_adds(tmp_path: Path) -> None:
+    config = tmp_path / "Evaluation.yml"
+    config.write_text("Evaluator:\n  train_name: app\n")
+    said = unstated(config, "EVALUATION", tmp_path / "log", timeout=120)
+    assert said.startswith("a run adds ") and "konfai EVALUATION --init" in said
+    assert unstated(config, "EVALUATION", tmp_path / "log", timeout=120) == ""  # completed, it is what a run leaves
 
 
 def test_a_runner_that_is_not_there_fails_its_line(tmp_path: Path) -> None:

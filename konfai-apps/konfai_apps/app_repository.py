@@ -1509,7 +1509,8 @@ class LocalAppRepository(AppRepositoryInfo):
         if not costs:
             return
         for device, cost in costs.items():
-            patch.setdefault(f"{device}_bytes_per_voxel", cost)
+            if patch.get(key := f"{device}_bytes_per_voxel") in (None, "None"):  # a config states what it leaves unset
+                patch[key] = cost
         _dump_yaml(data, prediction_file)
 
     def _apply_config_overrides(

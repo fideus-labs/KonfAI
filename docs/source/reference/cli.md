@@ -201,7 +201,7 @@ failed.
 
 | Line | What is checked |
 | --- | --- |
-| `app.json`, each config, `weights`, `settings` | read from the app alone: the manifest, every config by `konfai <WORKFLOW> --check`, the weights as safetensors, `konfai-apps show` |
+| `app.json`, each config, `weights`, `settings` | read from the app alone: the manifest, every config by `konfai <WORKFLOW> --check`, its defaults all written so that a run changes nothing in it (`--init` writes them), the weights as safetensors, `konfai-apps show` |
 | `infer` | one inference on the case: every output finite, a label map's labels named by the terminology, on the input's grid |
 | `streaming` | how far the case streamed, as the run's log says: `streamed`, `buffered` or held whole, with the stage that holds it; the streamed run writes the values of the run held whole |
 | `eval`, `fine-tune` | `Evaluation.yml` gives a finite score; one epoch of fine-tuning, then the new app's inference |
