@@ -21,7 +21,7 @@
 import contextlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Protocol, TypeGuard
+from typing import Protocol
 
 import torch
 
@@ -79,11 +79,6 @@ class Stage(Protocol):
     def plan_region_reads(self, name: str, contexts: Sequence[RegionContext]) -> None: ...
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor: ...
-
-
-def _is_draw(stage: object) -> TypeGuard[DataAugmentation]:
-    """Whether this chain entry is an augmentation: a stage the manager binds to a copy."""
-    return isinstance(stage, DataAugmentation)
 
 
 @contextlib.contextmanager

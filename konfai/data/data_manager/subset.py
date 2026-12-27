@@ -62,9 +62,7 @@ class Subset:
 
     @staticmethod
     def _is_slice_selector(subset: str) -> bool:
-        start, sep, end = subset.partition(":")
-        if sep == "":
-            return False
+        start, _, end = subset.partition(":")
         return start.lstrip("-").isdigit() and end.lstrip("-").isdigit()
 
     def _resolve_selector(self, subset: str | int, names: list[str]) -> tuple[set[int], bool]:
@@ -141,13 +139,10 @@ class Subset:
         names = sorted(names)
 
         if self.subset is None:
-            index = list(range(0, len(names)))
-        elif isinstance(self.subset, list):
-            # An empty list selects nothing: only a list of ONLY exclusions reads as "everything but".
-            index = self._resolve_selectors(self.subset, names) if self.subset else []
-        else:
-            index = self._resolve_selectors([self.subset], names)
-        return {names[i] for i in index}
+            return set(names)
+        selectors = self.subset if isinstance(self.subset, list) else [self.subset]
+        # An empty list selects nothing: only a list of ONLY exclusions reads as "everything but".
+        return {names[i] for i in self._resolve_selectors(selectors, names)} if selectors else set()
 
     def __str__(self):
         return f"Subset : {self.subset} shuffle : {self.shuffle} shuffle_window : {self.shuffle_window}"

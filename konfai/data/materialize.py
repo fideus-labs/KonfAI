@@ -165,14 +165,11 @@ class CaseMaterializer:
                 "Nothing was written for this case. Raise 'memory_budget' or make the chain streamable.",
             )
 
+    @_stage_failures_explained()
     def _assemble_and_write(self, a: int) -> None:
         """The whole-volume fallback: assemble and write every Save. The caller releases. With an
         :class:`Expand`, the shared part is assembled once and only the copy's draw and the per-copy
         stages run per copy, writing their Saves under the copy's name."""
-        with _stage_failures_explained():
-            self._assemble_and_write_chain(a)
-
-    def _assemble_and_write_chain(self, a: int) -> None:
         manager = self.manager
         if manager._expand is None:
             manager.load(manager.transforms, [], load_augmentations=False)

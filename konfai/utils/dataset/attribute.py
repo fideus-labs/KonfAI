@@ -349,10 +349,7 @@ def as_affine(transform: sitk.Transform) -> sitk.AffineTransform:
     from konfai.utils.ITK import _linear_map
 
     linear = _linear_map(transform)
-    affine = sitk.AffineTransform(int(transform.GetDimension()))
-    affine.SetMatrix(linear.matrix.ravel().tolist())
-    affine.SetTranslation(linear.translation.tolist())
-    return affine
+    return sitk.AffineTransform(linear.matrix.ravel().tolist(), linear.translation.tolist())
 
 
 def affine_to_attribute(transform: sitk.Transform) -> np.ndarray:
@@ -374,10 +371,7 @@ def affine_from_attributes(attributes: Attribute) -> sitk.AffineTransform:
         )
     rank = 3 if len(values) == 12 else 2
     matrix = values.reshape(rank, rank + 1)
-    affine = sitk.AffineTransform(rank)
-    affine.SetMatrix(matrix[:, :rank].ravel().tolist())
-    affine.SetTranslation(matrix[:, rank].tolist())
-    return affine
+    return sitk.AffineTransform(matrix[:, :rank].ravel().tolist(), matrix[:, rank].tolist())
 
 
 def push_geometry(attributes: Attribute, key: str, value: Any) -> None:
@@ -487,8 +481,6 @@ def _encode_transform_leaves(transform: sitk.Transform, name: str, attributes: A
     into ``attributes`` (``{i}:Transform`` / ``{i}:FixedParameters``) and return the leaves'
     parameters, one row per leaf in application order, the shorter rows padded with NaN. A linear leaf the codec has
     no tag for (a translation, a versor, a similarity) is stored as the affine map it is, exactly."""
-    from konfai.utils.ITK import _linear_map
-
     datas: list[np.ndarray] = []
     for i, leaf in enumerate(_flatten_transforms(transform)):
         rank = leaf.GetDimension()
@@ -496,8 +488,7 @@ def _encode_transform_leaves(transform: sitk.Transform, name: str, attributes: A
         if type_tag not in _transform_codec():
             if not leaf.IsLinear():
                 raise DatasetManagerError(f"Unsupported transform type '{type(leaf).__name__}' for entry '{name}'.")
-            linear = _linear_map(leaf)
-            leaf = sitk.AffineTransform(linear.matrix.ravel().tolist(), linear.translation.tolist())
+            leaf = as_affine(leaf)
             type_tag = f"AffineTransform_double_{rank}_{rank}"
         attributes[f"{i}:Transform"] = type_tag
         attributes[f"{i}:FixedParameters"] = leaf.GetFixedParameters()

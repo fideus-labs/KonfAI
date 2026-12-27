@@ -43,6 +43,9 @@ class PathCombine:
     #: grid placed ``end`` only. The weight is then no longer a product of one vector per axis, and ``Accumulator``
     #: normalizes it pixel by pixel.
     min_weight: float | None = None
+    #: Whether the combine picks ONE patch per pixel rather than weighting several: a partition of the volume, which
+    #: assembly writes region by region instead of accumulating a weighted sum (``Accumulator._blend``).
+    selects = False
 
     def __init__(self) -> None:
         self.windows_1d: list[torch.Tensor]
@@ -55,15 +58,6 @@ class PathCombine:
         # on a zero overlap too: a grid placed ``end`` or ``spread`` overlaps where the stride does not, and a
         # Gaussian weighs that band as any other.
         self.windows_1d = [self._window_1d(size, o) for size, o in zip(patch_size, self.overlaps, strict=True)]
-
-    @property
-    def selects(self) -> bool:
-        """Whether the combine picks ONE patch per pixel rather than weighting several.
-
-        A selection is a partition of the volume: assembly writes each region instead of accumulating
-        a weighted sum (``Accumulator._blend``).
-        """
-        return False
 
     def _window_1d(self, size: int, overlap: int) -> torch.Tensor:
         """Return the 1-D blend weight along one axis (length ``size``, ``overlap`` pixels tapered per side)."""
@@ -122,9 +116,7 @@ class Trim(PathCombine):
     argmax) survives reassembly.
     """
 
-    @property
-    def selects(self) -> bool:
-        return True
+    selects = True
 
 
 class Fold(PathCombine, ABC):

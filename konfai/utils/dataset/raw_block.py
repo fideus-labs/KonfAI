@@ -85,18 +85,6 @@ class _PixelBlock(NamedTuple):
     # handing the printed text over.
     geometry_text: dict[str, str]
 
-    @property
-    def origin(self) -> np.ndarray:
-        return np.asarray(self.probe.GetOrigin())
-
-    @property
-    def spacing(self) -> np.ndarray:
-        return np.asarray(self.probe.GetSpacing())
-
-    @property
-    def direction(self) -> np.ndarray:
-        return np.asarray(self.probe.GetDirection())
-
 
 def _mha_header(path: str) -> tuple[dict[str, str], int] | None:
     """A MetaImage header's fields in order, up to ``ElementDataFile`` (MetaIO's last), and the offset
@@ -371,7 +359,10 @@ def _pixel_block_attributes(block: _PixelBlock, spatial_slices: tuple[slice, ...
     push_geometry(attributes, "Spacing", block.geometry_text["Spacing"])
     push_geometry(attributes, "Direction", block.geometry_text["Direction"])
     if spatial_slices is not None:
-        origin, spacing = region_geometry(block.origin, block.spacing, block.direction, spatial_slices)
+        origin, spacing, direction = (
+            np.asarray(part) for part in (block.probe.GetOrigin(), block.probe.GetSpacing(), block.probe.GetDirection())
+        )
+        origin, spacing = region_geometry(origin, spacing, direction, spatial_slices)
         attributes["Origin"] = origin
         if stepped:
             attributes["Spacing"] = spacing

@@ -769,9 +769,8 @@ class Data(DataSources):
         batch for one volume, a channel or a case for an axis of it, and write a wrong result."""
         squeezed = self.patch.patch_size.count(1) if self.patch is not None and self.patch.patch_size else 0
         axes: dict[str, int] = {}
-        for prepared in (self._managers, self._validation_managers):
-            for manager in (manager for managers in (prepared or {}).values() for manager in managers):
-                axes[manager.name] = max(axes.get(manager.name, 0), len(manager.shapes[0]) - squeezed)
+        for manager in self._every_manager():
+            axes[manager.name] = max(axes.get(manager.name, 0), len(manager.shapes[0]) - squeezed)
         for name, given in axes.items():
             if given < self.convolved_axes:
                 raise DatasetManagerError(
@@ -831,13 +830,7 @@ class Data(DataSources):
 
     def _prepared_shapes(self) -> list:
         """The spatial shape of every group of every prepared case and augmentation copy."""
-        return [
-            shape
-            for prepared in (self._managers, self._validation_managers)
-            for managers in (prepared or {}).values()
-            for manager in managers
-            for shape in manager.shapes
-        ]
+        return [shape for manager in self._every_manager() for shape in manager.shapes]
 
     def worst_case_shape(self) -> list[int] | None:
         """Per-axis maximum spatial extent over every prepared case and augmentation copy. A

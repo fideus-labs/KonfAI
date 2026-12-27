@@ -20,6 +20,7 @@ overwrite confirmation, distributed-launch bookkeeping, and progress/DDP
 synchronisation."""
 
 import contextlib
+import functools
 import os
 import random
 import subprocess
@@ -1186,9 +1187,10 @@ def test_available_cpus_is_the_tighter_of_affinity_and_cgroup_quota(monkeypatch,
     proc.write_text("0::/a/b\n")
     monkeypatch.setattr(bd, "_CGROUP_ROOT", str(root))
     monkeypatch.setattr(bd, "_PROC_SELF_CGROUP", str(proc))
+    monkeypatch.setattr(bd, "_cgroup_cpu_ceiling", functools.cache(bd._cgroup_cpu_ceiling.__wrapped__))
 
     def available_cpus() -> int:
-        bd.forget_cgroup_cpu_ceiling()  # the quota is read once per process: re-read it here
+        bd._cgroup_cpu_ceiling.cache_clear()  # the quota is read once per process: re-read it here
         return bd.available_cpus()
 
     assert available_cpus() == 8  # no quota file: the affinity mask
@@ -1219,13 +1221,14 @@ def test_available_cpus_reads_a_cgroup_v1_quota(monkeypatch, tmp_path, mount: st
     proc.write_text("3:cpu,cpuacct:/docker/abc\n1:memory:/docker/abc\n")
     monkeypatch.setattr(bd, "_CGROUP_ROOT", str(root))
     monkeypatch.setattr(bd, "_PROC_SELF_CGROUP", str(proc))
+    monkeypatch.setattr(bd, "_cgroup_cpu_ceiling", functools.cache(bd._cgroup_cpu_ceiling.__wrapped__))
     (root / mount / "docker" / "abc" / "cpu.cfs_quota_us").write_text("-1\n")
     (root / mount / "docker" / "abc" / "cpu.cfs_period_us").write_text("100000\n")
-    bd.forget_cgroup_cpu_ceiling()
+    bd._cgroup_cpu_ceiling.cache_clear()
     assert bd.available_cpus() == 16  # unbounded
     (root / mount / "docker" / "cpu.cfs_quota_us").write_text("250000\n")  # the ancestor's quota
     (root / mount / "docker" / "cpu.cfs_period_us").write_text("100000\n")
-    bd.forget_cgroup_cpu_ceiling()
+    bd._cgroup_cpu_ceiling.cache_clear()
     assert bd.available_cpus() == 3  # 2.5 CPUs round up
 
 

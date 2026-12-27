@@ -480,11 +480,10 @@ def encode_transform_stages(stages: SpatialStages) -> sitk.Transform:
     members: list[sitk.Transform] = []
     for stage in stages:
         if isinstance(stage, AffineStage):
-            rank = stage.map.rank
-            affine = sitk.AffineTransform(rank)
-            affine.SetMatrix(np.asarray(stage.map.matrix, dtype=np.float64).ravel().tolist())
-            affine.SetTranslation(np.asarray(stage.map.translation, dtype=np.float64).tolist())
-            members.append(affine)
+            matrix, translation = (
+                np.asarray(part, dtype=np.float64) for part in (stage.map.matrix, stage.map.translation)
+            )
+            members.append(sitk.AffineTransform(matrix.ravel().tolist(), translation.tolist()))
             continue
         grid = stage.grid
         origin, spacing, direction = grid.itk_geometry()

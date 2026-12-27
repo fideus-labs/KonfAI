@@ -61,10 +61,7 @@ class NullSummaryWriter:
     ``close`` call is absorbed; only the curves are lost."""
 
     def __getattr__(self, name: str):
-        def _absorb(*args, **kwargs) -> None:
-            return None
-
-        return _absorb
+        return lambda *args, **kwargs: None
 
 
 def summary_writer(log_dir: Path, rank: int) -> "SummaryWriter | NullSummaryWriter":
@@ -100,22 +97,15 @@ def _log_image_format(array: np.ndarray) -> np.ndarray:
     b = -np.min(array)
     if (np.max(array) + b) > 0:
         return (array + b) / (np.max(array) + b)
-    else:
-        return 0 * array
+    return 0 * array
 
 
 def _log_images_format(array: np.ndarray) -> np.ndarray:
-    result = []
-    for n in range(array.shape[0]):
-        result.append(_log_image_format(array[n]))
-    return np.stack(result, axis=0)
+    return np.stack([_log_image_format(image) for image in array], axis=0)
 
 
 def _log_video_format(array: np.ndarray) -> np.ndarray:
-    result_list = []
-    for t in range(array.shape[1]):
-        result_list.append(_log_images_format(array[:, t, ...]))
-    result = np.stack(result_list, axis=1)
+    result = np.stack([_log_images_format(array[:, t]) for t in range(array.shape[1])], axis=1)
 
     # [B, T, C, Y, X]: the channels (axis 2) become the three colors of each sample's frame.
     nb_channel = result.shape[2]
@@ -167,8 +157,7 @@ class DataLog(Enum):
             return tb.add_video(name, _log_video_format(layer), it)
         elif self == DataLog.AUDIO:
             return tb.add_audio(name, _log_image_format(layer), it)
-        else:
-            raise ValueError(f"Unsupported DataLog type: {self}")
+        raise ValueError(f"Unsupported DataLog type: {self}")
 
 
 def draw_data_log(
@@ -292,7 +281,8 @@ class MinimalLog:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         # The throttled frames are emitted here, so the sink ends on the bar's final state.
-        self._mirror_emit_pending()
+        if held := self._mirror_take_pending():
+            self._mirror_write(held)
         if self._owns_handler:
             logging.getLogger("konfai").removeHandler(_CONSOLE_HANDLER)
         warnings.showwarning = self._show_warning_bak
@@ -367,11 +357,6 @@ class MinimalLog:
         lines = [line for key, line in self._mirror_pending.items() if key != exclude]
         self._mirror_pending.clear()
         return "".join(f"{line}\n" for line in lines)
-
-    def _mirror_emit_pending(self) -> None:
-        held = self._mirror_take_pending()
-        if held:
-            self._mirror_write(held)
 
     def fileno(self):
         if sys.__stdout__ is None:

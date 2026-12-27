@@ -17,6 +17,7 @@
 """Where a run's wall clock went, phase by phase: one accounting vocabulary for every workflow."""
 
 import contextlib
+import itertools
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -110,13 +111,7 @@ class SweepClock:
 
 def _runs(values: list[int]) -> list[tuple[int, int]]:
     """``values`` as (value, count) runs of equal neighbors: 64, 64, 128, 128, 128 -> (64, 2), (128, 3)."""
-    runs: list[tuple[int, int]] = []
-    for value in values:
-        if runs and runs[-1][0] == value:
-            runs[-1] = (value, runs[-1][1] + 1)
-        else:
-            runs.append((value, 1))
-    return runs
+    return [(value, len(list(run))) for value, run in itertools.groupby(values)]
 
 
 class StartupClock:

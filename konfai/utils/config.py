@@ -839,9 +839,6 @@ def _annotation_namespace(function) -> dict[str, Any]:
 
 
 def _resolve_annotation(function, annotation, section_key: str, name: str):
-    if annotation in {"int", "float", "bool", "str"}:
-        return {"int": int, "float": float, "bool": bool, "str": str}[annotation]
-
     if not isinstance(annotation, str):
         return annotation
 
@@ -854,13 +851,6 @@ def _resolve_annotation(function, annotation, section_key: str, name: str):
                 "Literal": Literal,
                 "Sequence": Sequence,
                 "Union": Union,
-                "bool": bool,
-                "dict": dict,
-                "float": float,
-                "int": int,
-                "list": list,
-                "str": str,
-                "tuple": tuple,
                 "typing": typing,
                 **({"torch": sys.modules["torch"]} if "torch" in sys.modules else {}),
             },

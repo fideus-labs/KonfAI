@@ -22,6 +22,7 @@ ranks sharing that node split it; a declared budget is the caller's per-rank fig
 
 from __future__ import annotations
 
+import functools
 import math
 import os
 import re
@@ -561,27 +562,12 @@ def _cpu_quota(directory: Path, v2: bool) -> float | None:
     return quota_us / period_us
 
 
-_cpu_quota_cores: dict[tuple[str, str], int | None] = {}
-
-
-def forget_cgroup_cpu_ceiling() -> None:
-    """Drop the memoized CPU quota, so the next :func:`available_cpus` reads the cgroup again."""
-    _cpu_quota_cores.clear()
-
-
+@functools.cache
 def _cgroup_cpu_ceiling() -> int | None:
     """The tightest CPU quota over this process's cpu cgroup and its ancestors, in cores; ``None``
     when unbounded. Read once per process: the walk opens a file per ancestor."""
-    key = (_PROC_SELF_CGROUP, _CGROUP_ROOT)
-    if key not in _cpu_quota_cores:
-        ceiling: int | None = None
-        for directory, v2 in _cpu_cgroup_paths():
-            quota = _cpu_quota(directory, v2)
-            if quota is not None:
-                cores = max(1, math.ceil(quota))
-                ceiling = cores if ceiling is None else min(ceiling, cores)
-        _cpu_quota_cores[key] = ceiling
-    return _cpu_quota_cores[key]
+    quotas = [quota for directory, v2 in _cpu_cgroup_paths() if (quota := _cpu_quota(directory, v2)) is not None]
+    return max(1, math.ceil(min(quotas))) if quotas else None
 
 
 def available_cpus() -> int:

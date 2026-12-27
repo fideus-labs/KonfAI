@@ -32,7 +32,7 @@ from typing import Any, cast
 import numpy as np
 import torch
 
-from konfai.data.augmentation import DataAugmentationsList
+from konfai.data.augmentation import DataAugmentation, DataAugmentationsList
 from konfai.data.patching.budget import (
     _STREAM_STAT_KEYS,
     _STREAM_STATS,
@@ -50,7 +50,6 @@ from konfai.data.patching.stage import (
     _drawn_from,
     _halo_radii,
     _HaloPull,
-    _is_draw,
     _ReadStagePlan,
     _RemapPull,
     _stage_name,
@@ -230,7 +229,7 @@ class DatasetManager:
         # The un-augmented landing of the per-copy tail. A draw is the identity here, because copy 0
         # carries none: the real per-copy grids are folded in reset_augmentation, stage by stage.
         for transform_function in self._expand_post:
-            if _is_draw(transform_function):
+            if isinstance(transform_function, DataAugmentation):
                 continue
             _shape = self._fold_case_state(transform_function, _shape, folding)
         self._adopt_case_facts(folding, cache_attribute)
@@ -375,7 +374,7 @@ class DatasetManager:
         foldings = [Attribute(self._folding_at_expand) for _ in range(expand.nb)]
         drawn: dict[str, int] = {}
         for stage in self._expand_post:
-            if _is_draw(stage):
+            if isinstance(stage, DataAugmentation):
                 if reset_state:
                     stage.reset_state(self.index)
                 kind = type(stage).__name__
@@ -691,9 +690,9 @@ class DatasetManager:
         if a == 0:
             # Copy 0 is the case itself: it carries no draw, so the tail is its transforms alone --
             # the same landing __init__ folds, and what a probe or a header asks for by default.
-            return [stage for stage in self._expand_post if not _is_draw(stage)]
+            return [stage for stage in self._expand_post if not isinstance(stage, DataAugmentation)]
         return [
-            AugmentedStage(stage, self.index, a - 1, expanded=True) if _is_draw(stage) else stage
+            AugmentedStage(stage, self.index, a - 1, expanded=True) if isinstance(stage, DataAugmentation) else stage
             for stage in self._expand_post
         ]
 
