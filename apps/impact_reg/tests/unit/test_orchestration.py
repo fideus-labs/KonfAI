@@ -636,6 +636,19 @@ def test_register_refuses_what_is_not_a_scalar_image_or_mixes_kinds(
         app.register(["A"], [fixed], [moving], output=tmp_path / "Output", quiet=True)
 
 
+@pytest.mark.parametrize("color", [False, True])
+def test_register_names_the_command_of_an_app_of_2d_images(tmp_path: Path, color: bool) -> None:
+    (tmp_path / "apps" / "Matcher").mkdir(parents=True)
+    (tmp_path / "apps" / "Matcher" / "app.json").write_text(json.dumps({"task": "registration", "dimensions": [2]}))
+    image = tmp_path / "image.png"
+    sitk.WriteImage(sitk.GetImageFromArray(np.zeros((8, 8, 3)[: 2 + color], np.uint8), isVector=color), str(image))
+    app = reg.ImpactRegKonfAIApp()
+    app._infer_preset = lambda *args, **kwargs: pytest.fail("a preset ran")  # type: ignore[method-assign]
+
+    with pytest.raises(KonfAIError, match=r"konfai-apps infer .*Matcher -i FIXED -i MOVING"):
+        app.register([f"{tmp_path / 'apps'}:Matcher"], [image], [image], output=tmp_path / "Output", quiet=True)
+
+
 def test_register_refuses_a_store_of_several_time_points(tmp_path: Path) -> None:
     """The refusal is KonfAI's, before a preset runs, and for a store replaced since this process read it too."""
     ngff_zarr = pytest.importorskip("ngff_zarr")

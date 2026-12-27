@@ -580,7 +580,7 @@ def _write_evaluation_summary(path: Path, scored: list[tuple[str, Path]]) -> Non
 
 def _check_presets(presets: list[str]) -> None:
     """Refuse a repeated or unknown preset name before anything runs, and two names that one work folder would
-    hold (``A#b`` and an app ``A_b``). A preset whose ``app.json`` reads is known; otherwise the listing decides, and
+    hold (``A#b`` and an app ``A_b``), and an app of 2-D images only. A preset whose ``app.json`` reads is known; otherwise the listing decides, and
     an unreachable listing (offline, nothing cached) leaves the name to the preset's own resolution."""
     folders = [_workspace(preset) for preset in presets]
     for preset, folder in zip(presets, folders, strict=True):
@@ -594,9 +594,15 @@ def _check_presets(presets: list[str]) -> None:
                 "Run them one at a time.",
             )
         app = split_preset(preset)[0]
-        if _manifest(app):
-            continue
         repository, name = _located(app)
+        if manifest := _manifest(app):
+            if manifest.get("dimensions") == [2]:  # the keypoint matchers
+                raise KonfAIError(
+                    "ImpactReg",
+                    f"'{app}' registers 2-D images only, gray or color, and register runs the apps of volumes.",
+                    f"Run it alone: konfai-apps infer {app_id(repository, name)} -i FIXED -i MOVING -o OUTPUT",
+                )
+            continue
         try:
             available = app_names(repository, force_update=True)
         except Exception:
