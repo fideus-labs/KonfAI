@@ -399,13 +399,8 @@ class H5File(AbstractFile):
             raise DatasetManagerError(
                 f"'{self.filename}' is written before it is opened.", "Write inside the `with` block that opens it."
             )
-        h5_group: h5py.Group = h5
-        if len(name.split("/")) > 1:
-            group = "/".join(name.split("/")[:-1])
-            if group not in h5:
-                h5.create_group(group)
-            h5_group = h5[group]
-        return h5_group, name.split("/")[-1]
+        group, _, leaf = name.rpartition("/")
+        return (h5.require_group(group) if group else h5), leaf
 
     def open_data_stream(
         self,
@@ -443,15 +438,10 @@ class H5File(AbstractFile):
         return backups[0]
 
     def is_exist(self, group: str, name: str | None = None) -> bool:
-        if self.h5 is not None:
-            if group in self.h5:
-                if isinstance(self.h5[group], h5py.Dataset):
-                    return True
-                elif name is not None:
-                    return self._recovered_key(self.h5[group], name) is not None
-                else:
-                    return False
-        return False
+        if self.h5 is None or group not in self.h5:
+            return False
+        held = self.h5[group]
+        return isinstance(held, h5py.Dataset) or (name is not None and self._recovered_key(held, name) is not None)
 
     def get_names(self, groups: str) -> list[str]:
         h5_group = self._group(groups)

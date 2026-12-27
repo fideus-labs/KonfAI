@@ -41,9 +41,9 @@ import os
 import shutil
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
-from functools import cache, partial
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -139,18 +139,6 @@ def _slice_position(ds: DicomDataset) -> float:
             return 0.0
 
 
-def sort_series(files: list[Path], *, stop_before_pixels: bool = False) -> list[DicomDataset]:
-    """Read and sort slices in anatomical order (ascending slice position).
-
-    ``files`` is an unsorted list of paths belonging to one DICOM series; the datasets come back
-    sorted by their position along the acquisition normal.
-    """
-    _require_pydicom()
-    datasets: list[DicomDataset] = [pydicom.dcmread(str(f), stop_before_pixels=stop_before_pixels) for f in files]
-    datasets.sort(key=_slice_position)
-    return datasets
-
-
 def _select_series(directory: str | Path, series_uid: str | None = None) -> tuple[str, list[tuple[Path, DicomDataset]]]:
     """The series ``series_uid`` names, or the folder's only one: its UID, and its files with their headers."""
     all_series = _discover_headers(directory)
@@ -179,7 +167,7 @@ def extract_geometry(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Extract origin, spacing and direction from a sorted DICOM series.
 
-    ``datasets`` are the slice datasets in anatomical order (from :func:`sort_series`). Returns
+    ``datasets`` are the slice datasets in anatomical order (:func:`get_dicom_info`'s ``sorted_files``). Returns
     ``origin`` (3,), the physical position of the first pixel in mm; ``spacing`` (3,), in
     KonfAI/SimpleITK ``(x, y, z)`` order in mm; and ``direction`` (9,), the row-major 3-by-3
     direction cosine matrix flattened. Raises ``DatasetManagerError`` when required geometry tags
@@ -283,69 +271,8 @@ def extract_geometry(
     return origin, spacing, direction
 
 
-# Pixel reading with CT rescale
-
-
-def read_volume(
-    datasets: list[DicomDataset],
-    *,
-    apply_rescale: bool = True,
-) -> np.ndarray:
-    """Stack sorted slices into a channel-first (1, Z, Y, X) float32 array.
-
-    ``datasets`` are sorted DICOM datasets (from :func:`sort_series`). ``apply_rescale`` applies
-    RescaleSlope / RescaleIntercept to convert stored pixel values to Hounsfield Units for CT, or to
-    physical signal units for modalities providing these tags; False keeps the raw stored integers.
-    Raises ``DatasetManagerError`` when pixel data cannot be read or slices have inconsistent shapes.
-    """
-
-    def read(i: int) -> tuple[np.ndarray, Callable[[], tuple[float, float]]]:
-        return datasets[i].pixel_array, partial(_rescale_tags, datasets[i])
-
-    return _stack_planes(len(datasets), read, (slice(None), slice(None)), apply_rescale)[np.newaxis]
-
-
 def _rescale_tags(ds: DicomDataset) -> tuple[float, float]:
     return float(getattr(ds, "RescaleSlope", 1.0)), float(getattr(ds, "RescaleIntercept", 0.0))
-
-
-def _stack_planes(
-    count: int,
-    read: Callable[[int], tuple[np.ndarray, Callable[[], tuple[float, float]]]],
-    window: tuple[slice, slice],
-    apply_rescale: bool,
-) -> np.ndarray:
-    """The ``window`` (rows, columns) of ``count`` slices, stacked ``(Z, y, x)`` in float32, into one
-    buffer. ``read`` gives a slice's plane and what answers its rescale slope and intercept. Each plane
-    is cut to the window BEFORE the cast and the rescale, which is the same operation on the same values
-    as on the whole plane: bit-identical."""
-    volume: np.ndarray | None = None
-    expected_shape: tuple[int, ...] | None = None
-    for i in range(count):
-        try:
-            plane, rescale = read(i)
-        except Exception as exc:
-            raise CaseReadError(
-                f"Cannot read pixel data from DICOM slice {i}.",
-                f"Transfer syntax or compression may be unsupported: {exc}",
-            ) from exc
-        if expected_shape is None:
-            expected_shape = plane.shape
-        elif plane.shape != expected_shape:
-            raise DatasetManagerError(
-                f"Inconsistent slice shape at index {i}: expected {expected_shape}, got {plane.shape}.",
-                "All slices in a series must have the same rows and columns.",
-            )
-        arr = plane[window].astype(np.float32)
-        if apply_rescale:
-            slope, intercept = rescale()
-            arr = arr * slope + intercept
-        if volume is None:
-            volume = np.empty((count, *arr.shape), dtype=np.float32)
-        volume[i] = arr
-    if volume is None:
-        raise DatasetManagerError("Series contains no readable slices.")
-    return volume
 
 
 #: What the plane cache may hold when no budget is declared; a declared budget gives it the cache
@@ -436,14 +363,36 @@ def _decoded_plane(path: Path, keep: bool = True) -> tuple[np.ndarray, float, fl
 def _decode_cached_planes(
     files: list[Path], window: tuple[slice, slice], apply_rescale: bool, keep: bool = True
 ) -> np.ndarray:
-    """:func:`_stack_planes` off the plane cache: each plane is parsed and decoded at most once per pass
-    instead of once per touching region."""
-
-    def read(i: int) -> tuple[np.ndarray, Callable[[], tuple[float, float]]]:
-        plane, *tags = _decoded_plane(files[i], keep)
-        return plane, lambda: (tags[0], tags[1])
-
-    return _stack_planes(len(files), read, window, apply_rescale)
+    """The ``window`` (rows, columns) of the slices in ``files``, stacked ``(Z, y, x)`` in float32, each plane
+    parsed and decoded at most once per pass instead of once per touching region. A plane is cut to the window
+    BEFORE the cast and the rescale, which is the same operation on the same values as on the whole plane:
+    bit-identical."""
+    volume: np.ndarray | None = None
+    expected_shape: tuple[int, ...] | None = None
+    for i, file in enumerate(files):
+        try:
+            plane, slope, intercept = _decoded_plane(file, keep)
+        except Exception as exc:
+            raise CaseReadError(
+                f"Cannot read pixel data from DICOM slice {i}.",
+                f"Transfer syntax or compression may be unsupported: {exc}",
+            ) from exc
+        if expected_shape is None:
+            expected_shape = plane.shape
+        elif plane.shape != expected_shape:
+            raise DatasetManagerError(
+                f"Inconsistent slice shape at index {i}: expected {expected_shape}, got {plane.shape}.",
+                "All slices in a series must have the same rows and columns.",
+            )
+        arr = plane[window].astype(np.float32)
+        if apply_rescale:
+            arr = arr * slope + intercept
+        if volume is None:
+            volume = np.empty((len(files), *arr.shape), dtype=np.float32)
+        volume[i] = arr
+    if volume is None:
+        raise DatasetManagerError("Series contains no readable slices.")
+    return volume
 
 
 def get_dicom_info(
@@ -471,8 +420,7 @@ def get_dicom_info(
 @cache
 def _dicom_info(directory: str, series_uid: str | None, _state: tuple[tuple[int, int], ...]) -> dict[str, Any]:
     selected_uid, members = _select_series(directory, series_uid)
-    # The headers the discovery parsed, in the order sort_series puts them in: a stable sort on the
-    # slice position.
+    # The headers the discovery parsed, in anatomical order: a stable sort on the slice position.
     ordered = sorted(members, key=lambda member: _slice_position(member[1]))
     datasets = [header for _, header in ordered]
     origin, spacing, direction = extract_geometry(datasets)
@@ -729,8 +677,8 @@ def read_dicom_series(
     """
     _require_pydicom()
 
-    _selected_uid, members = _select_series(directory, series_uid)
-    datasets = sort_series([path for path, _ in members])
-    origin, spacing, direction = extract_geometry(datasets)
-    volume = read_volume(datasets, apply_rescale=apply_rescale)
+    info = get_dicom_info(directory, series_uid=series_uid)
+    whole = (slice(None), slice(None))
+    volume = _decode_cached_planes(info["sorted_files"], whole, apply_rescale, keep=False)[np.newaxis]
+    origin, spacing, direction = (np.array(info[key], np.float64) for key in ("origin", "spacing", "direction"))
     return volume, origin, spacing, direction

@@ -220,7 +220,7 @@ class UNetPlusPlus(network.Network):
                 blocks.ConvBlock(
                     in_channels=conv_in,
                     out_channels=conv_out,
-                    block_configs=[_decoder_block_config() for _ in range(2)],
+                    block_configs=[blocks.conv_block_config(1, 3, False, "ReLU", "BATCH") for _ in range(2)],
                     dim=dim,
                 ),
                 in_branch=[conv_input],
@@ -265,22 +265,6 @@ class UNetPlusPlus(network.Network):
                 in_branch=["seg"],
                 out_branch=[-1],
             )
-
-
-def _decoder_block_config() -> blocks.BlockConfig:
-    """One smp ``Conv2dReLU``: Conv(3x3, bias=False) -> BatchNorm -> ReLU.
-
-    The kernel/stride/padding are dimension-agnostic; ``ConvBlock`` materializes this config into
-    ``dim``-d layers.
-    """
-    return blocks.BlockConfig(
-        kernel_size=3,
-        stride=1,
-        padding=1,
-        bias=False,
-        activation="ReLU",
-        norm_mode="BATCH",
-    )
 
 
 def _activation_module(activation: str) -> torch.nn.Module:

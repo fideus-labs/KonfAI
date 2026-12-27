@@ -39,13 +39,10 @@ class MappingNetwork(network.ModuleArgsDict):
 
         self.add_module("Concat_1", blocks.Concat(), in_branch=[0, 1])
 
-        features = [z_dim + embed_features if c_dim > 0 else 0] + [layer_features] * (num_layers - 1) + [w_dim]
-        if c_dim > 0:
-            self.add_module("Linear", torch.nn.Linear(c_dim, embed_features), out_branch=["Embed"])
-
+        features = [z_dim + embed_features] + [layer_features] * (num_layers - 1) + [w_dim]
+        self.add_module("Linear", torch.nn.Linear(c_dim, embed_features), out_branch=["Embed"])
         self.add_module("Noise", blocks.NormalNoise(z_dim), in_branch=["Embed"])
-        if c_dim > 0:
-            self.add_module("Concat", blocks.Concat(), in_branch=[0, "Embed"])
+        self.add_module("Concat", blocks.Concat(), in_branch=[0, "Embed"])
 
         for i, (in_features, out_features) in enumerate(itertools.pairwise(features)):
             self.add_module(f"Linear_{i}", torch.nn.Linear(in_features, out_features))
@@ -135,7 +132,6 @@ class UNetBlock(network.ModuleArgsDict):
         block_config: blocks.BlockConfig,
         downsample_mode: blocks.DownsampleMode,
         upsample_mode: blocks.UpsampleMode,
-        attention: bool,
         dim: int,
         i: int = 0,
     ) -> None:
@@ -169,7 +165,6 @@ class UNetBlock(network.ModuleArgsDict):
                     block_config,
                     downsample_mode,
                     upsample_mode,
-                    attention,
                     dim,
                     i + 1,
                 ),
@@ -193,13 +188,6 @@ class UNetBlock(network.ModuleArgsDict):
                 in_branch=[0, 1],
             )
         if i > 0:
-            if attention:
-                self.add_module(
-                    "Attention",
-                    blocks.Attention(f_g=channels[1], f_l=channels[0], f_int=channels[0], dim=dim),
-                    in_branch=["Skip", 0],
-                    out_branch=["Skip"],
-                )
             self.add_module(
                 upsample_mode.name,
                 ModulatedConv(
@@ -293,7 +281,6 @@ class Generator(network.Network):
                 block_config,
                 downsample_mode=blocks.DownsampleMode.MAXPOOL,
                 upsample_mode=blocks.UpsampleMode.CONV_TRANSPOSE,
-                attention=False,
                 dim=dim,
             ),
             in_branch=[0, "Style"],

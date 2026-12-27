@@ -42,6 +42,8 @@ class StreamingDatasetStub:
     windows it was told to expect, in order, for a test that they are the same sequence.
     """
 
+    filename, file_format = "memory", "memory"
+
     def __init__(self, volume: np.ndarray) -> None:
         self.volume = volume
         # The stored block reads are served in: an in-memory volume has none, a test that exercises

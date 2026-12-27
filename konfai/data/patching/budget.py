@@ -48,11 +48,6 @@ _STREAM_STAT_KEYS = frozenset(_STREAM_STATS)
 # a budget.
 SWEEP_SLAB_ROWS = 64
 
-
-# "Not looked up yet", where None is itself an answer. ``Ellipsis`` and not an ``object()``: the manager
-# is pickled into every DataLoader worker, where a plain object comes back as a new instance.
-_UNRESOLVED = ...
-
 # What a streamed case holds beside its regions: the manager's state, the chain's stage objects, the
 # store handles, the allocator's slack. Measured at up to 27 MiB above the interpreter floor. The
 # TRANSFORM plan's header states it.

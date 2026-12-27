@@ -468,7 +468,7 @@ def test_a_region_under_one_stored_block_is_priced_at_the_block_it_decodes(
     ungranular = _priced(manager, (), 4)
 
     _chunked(monkeypatch, (16, 128, 128))
-    manager._read_granularity = budget_module._UNRESOLVED
+    manager._granularities.clear()
     assert _priced(manager, (), 4) > ungranular, "the block it decodes is charged"
     # Halving the rows does not halve the price: both cut inside one stored block, and that block is
     # decoded whole either way.
@@ -481,7 +481,7 @@ def test_the_sizing_lands_on_the_store_grid_when_a_block_fits(tmp_path: Path, mo
     source, _volume = _sheared_fixture(tmp_path)
     manager = _manager(source, [Save(f"{tmp_path / 'out'}:h5")])
     _chunked(monkeypatch, (16, 128, 128))
-    manager._read_granularity = budget_module._UNRESOLVED
+    manager._granularities.clear()
     manager.set_memory_budget(float(_priced(manager, (), 20)) * 2)  # half of it holds 20 rows: one block and a bit
 
     assert chain_sizer(manager, list(LANDING)).sweep_tile()[0] == 16
@@ -511,7 +511,7 @@ def test_a_region_read_is_charged_only_for_what_the_block_grid_adds(
     assert manager.region_sizer().slab_reads(6).widest_excess == 0, "a store with no block grid adds nothing"
 
     _chunked(monkeypatch, (16, 128, 128))
-    manager._read_granularity = budget_module._UNRESOLVED
+    manager._granularities.clear()
     assert manager.region_sizer().slab_reads(16).widest_excess < manager.region_sizer().slab_reads(4).widest_excess, (
         "a region under one stored block wastes more of the block it decodes, not less"
     )

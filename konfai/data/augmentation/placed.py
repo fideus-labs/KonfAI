@@ -27,6 +27,7 @@ from konfai.data.augmentation.base import DataAugmentation, _hashed_normal_field
 from konfai.data.sampling import _where
 from konfai.data.transform import LocalityKind, PatchLocality, RegionContext
 from konfai.utils.dataset import Attribute
+from konfai.utils.dataset.attribute import get_infos
 from konfai.utils.errors import AugmentationError
 from konfai.utils.ITK import _require_simpleitk
 
@@ -194,12 +195,7 @@ class PlacedMask(DataAugmentation):
         self.mask_path = Path(mask)
         if not self.mask_path.is_file():
             raise AugmentationError(f"Mask file '{self.mask_path}' does not exist.")
-        import SimpleITK as sitk
-
-        reader = sitk.ImageFileReader()
-        reader.SetFileName(str(self.mask_path))
-        reader.ReadImageInformation()
-        self.mask_shape = tuple(reversed(reader.GetSize()))
+        self.mask_shape = tuple(get_infos(self.mask_path)[0][1:])
         self._mask: torch.Tensor | None = None
         self.positions: dict[int, list[torch.Tensor]] = {}
         self.value = value

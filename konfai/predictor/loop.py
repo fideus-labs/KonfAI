@@ -427,16 +427,9 @@ class _Predictor:
 
         for name, network in self.model_composite.module.get_networks().items():
             if network.measure is not None:
-                self.tb.add_scalars(
-                    f"Prediction/{name}/Loss",
-                    {k.replace(":", "."): v[1] for k, v in measures[name][0].items()},
-                    self.it,
-                )
-                self.tb.add_scalars(
-                    f"Prediction/{name}/Metric",
-                    {k.replace(":", "."): v[1] for k, v in measures[name][1].items()},
-                    self.it,
-                )
+                for kind, values in zip(("Loss", "Metric"), measures[name], strict=False):
+                    scalars = {k.replace(":", "."): v[1] for k, v in values.items()}
+                    self.tb.add_scalars(f"Prediction/{name}/{kind}", scalars, self.it)
 
         # Images and a module-layer target (get_layers re-runs a forward) throttle to the status cadence.
         if self.it % _DESCRIPTION_EVERY == 0:

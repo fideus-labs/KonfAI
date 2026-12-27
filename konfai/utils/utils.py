@@ -468,10 +468,13 @@ SUPPORTED_BACKEND_FORMATS = ["itktransform", "memory", *(f"{extension}.gz" for e
 SUPPORTED_FORMATS = [*SUPPORTED_EXTENSIONS, *SUPPORTED_BACKEND_FORMATS]
 
 # Every spelling of an OME-Zarr store, plus the compound `.ome.zarr` no single token covers.
-_STORE_FORMS = {".ome.zarr", ".ome-zarr", ".ome_zarr", ".omezarr", ".zarr"}
+# Longest first, so `.ome.zarr` wins over its `.zarr` tail wherever a name is matched or stripped.
+STORE_FORMS = (".ome.zarr", ".ome-zarr", ".ome_zarr", ".omezarr", ".zarr")
 
 # Longest first, so a compound extension wins over its tail: `.ome.zarr` over `.zarr`.
-_STORAGE_FORMS = sorted({f".{extension}" for extension in SUPPORTED_EXTENSIONS} | _STORE_FORMS, key=len, reverse=True)
+_STORAGE_FORMS = sorted(
+    {f".{extension}" for extension in SUPPORTED_EXTENSIONS}.union(STORE_FORMS), key=len, reverse=True
+)
 
 
 def is_dicom_file(path: Path) -> bool:
@@ -500,17 +503,13 @@ def storage_form(path: Path) -> str:
     return "" if path.is_dir() else path.suffix
 
 
-#: Longest first, so `.ome.zarr` wins over its `.zarr` tail wherever a name is matched or stripped.
-STORE_FORMS = sorted(_STORE_FORMS, key=len, reverse=True)
-
 #: The files at the root of a zarr store (v3, then v2): what tells a store from a plain directory.
 ZARR_METADATA = ("zarr.json", ".zgroup", ".zattrs")
 
 
 def is_store_name(name: str) -> bool:
     """Whether ``name`` is spelled as an OME-Zarr store, by its extension alone: no disk is probed."""
-    lowered = name.lower()
-    return any(lowered.endswith(form) for form in _STORE_FORMS)
+    return name.lower().endswith(STORE_FORMS)
 
 
 def directory_volume_form(path: Path) -> str | None:
@@ -522,7 +521,7 @@ def directory_volume_form(path: Path) -> str | None:
     if not path.is_dir():
         return None
     form = storage_form(path)
-    if form.lower() in _STORE_FORMS:
+    if form.lower() in STORE_FORMS:
         return form
     with os.scandir(path) as listing:
         return listed_volume_form(list(listing))
@@ -569,7 +568,7 @@ def format_token(form: str, *, directory: bool = False) -> str:
     series rather than the default file format.
     """
     lowered = form.lower()
-    if lowered in _STORE_FORMS:
+    if lowered in STORE_FORMS:
         return "omezarr"
     if not lowered:
         return "dicom" if directory else "mha"

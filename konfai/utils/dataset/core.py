@@ -764,15 +764,10 @@ class Dataset:
                 if file.is_exist(group):
                     yield name.removesuffix(suffix) if suffix else name
 
-    def get_names(self, groups: str, index: list[int] | None = None) -> list[str]:
-        if index is None and groups in self._names_cache:
-            return self._names_cache[groups]
-
-        sorted_names = sorted(self._iter_names(groups))
-        if index is None:
-            self._names_cache[groups] = sorted_names
-            return sorted_names
-        return [name for i, name in enumerate(sorted_names) if i in index]
+    def get_names(self, groups: str) -> list[str]:
+        if groups not in self._names_cache:
+            self._names_cache[groups] = sorted(self._iter_names(groups))
+        return self._names_cache[groups]
 
     def select_names(self, groups: str, requested: set[str] | None) -> list[str]:
         """The names of ``groups`` this root holds, narrowed to ``requested``.

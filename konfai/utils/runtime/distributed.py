@@ -36,7 +36,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
@@ -840,13 +840,8 @@ def pin_gloo_to_loopback(local: bool) -> Iterator[None]:
     if local and not os.environ.get("GLOO_SOCKET_IFNAME"):
         interfaces = {name for _, name in socket.if_nameindex()}
         loopback = next((name for name in ("lo", "lo0") if name in interfaces), None)
-    if loopback is not None:
-        os.environ["GLOO_SOCKET_IFNAME"] = loopback
-    try:
+    with environment_variable("GLOO_SOCKET_IFNAME", loopback) if loopback else nullcontext():
         yield
-    finally:
-        if loopback is not None:
-            os.environ.pop("GLOO_SOCKET_IFNAME", None)
 
 
 def setup_gpu(world_size: int, rank: int | None = None, process_group: bool = True) -> tuple[int | None, int | None]:

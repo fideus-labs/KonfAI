@@ -36,7 +36,6 @@ from konfai.data.augmentation import DataAugmentation, DataAugmentationsList
 from konfai.data.patching.budget import (
     _STREAM_STAT_KEYS,
     _STREAM_STATS,
-    _UNRESOLVED,
     CASE_ELEMENT_BYTES,
     RegionGrowth,
     open_held_meter,
@@ -299,10 +298,8 @@ class DatasetManager:
         self._rewrite_saves = False
         # The per-rank budget the sweeps size their slabs against (None = the fixed budget.SWEEP_SLAB_ROWS).
         self._sweep_budget_bytes: float | None = None
-        # The store's own read granularity, resolved on first use (None is an answer, not a miss).
-        self._read_granularity: object = _UNRESOLVED
-        # Per-segment store grains, keyed by (store, group, entry): a segment past a Save boundary
-        # reads its own store, never the raw source's (SegmentSizer's whole reason to exist).
+        # Per-segment store grains, keyed by (store, group, entry), None an answer: a segment past a Save
+        # boundary reads its own store, never the raw source's (SegmentSizer's whole reason to exist).
         self._granularities: dict[tuple[str, str, int | None, str, str], tuple[int, ...] | None] = {}
         #: One walk of a decomposition per (decomposition, plans), shared by every sizer this
         #: manager builds, keyed with the plans held beside the answer so no identity under the
@@ -1861,10 +1858,7 @@ class DatasetManager:
     def read_granularity(self) -> tuple[int, ...] | None:
         """The stored block this case's source reads are served in, spatial axes only, or ``None``
         when a read costs what it asks for. Read from the store's metadata once per case."""
-        if self._read_granularity is _UNRESOLVED:
-            granularity = self.dataset.read_granularity(self.group_src, self.name)
-            self._read_granularity = None if granularity is None else tuple(granularity[1:])
-        return cast(tuple[int, ...] | None, self._read_granularity)
+        return self._entry_granularity(self.dataset, self.group_src, self.name)
 
     def region_sizer(self) -> SegmentSizer | None:
         """The pricing view of the regions this chain serves, from the chain's own pull maps and the store's
@@ -1922,10 +1916,6 @@ class DatasetManager:
         )
 
     def _entry_granularity(self, dataset: Dataset, group: str, entry: str) -> tuple[int, ...] | None:
-        # The raw source keeps its own resolved-once slot (read_granularity), which is also the one
-        # knob tests and callers already reset; the memo below is for the other segment sources.
-        if dataset is self.dataset and group == self.group_src:
-            return self.read_granularity()
         key = (str(dataset.filename), dataset.file_format, getattr(dataset, "level", None), group, entry)
         if key not in self._granularities:
             # A cache this run has still to write has no metadata to ask. That answer is not

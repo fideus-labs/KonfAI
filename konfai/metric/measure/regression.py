@@ -92,25 +92,16 @@ class MAE(_PointwiseLoss):
         return (output - target).abs() if self.reducible else None
 
 
-class ME(MaskedLoss):
-    reducible = True
-    batch_mean = True
-
+class ME(_PointwiseLoss):
     @staticmethod
-    def _loss(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    def _loss(reduction: str, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         return (x - y).mean()
 
     def __init__(self) -> None:
-        super().__init__(ME._loss, False)
+        super().__init__()
 
     def _kernel(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
         return output - target
-
-    def _value(self, total: torch.Tensor, count: torch.Tensor) -> torch.Tensor:
-        return total / count
-
-    def _finish(self, total: float, count: int) -> float:
-        return total / count
 
 
 class MAESaveMap(MAE):

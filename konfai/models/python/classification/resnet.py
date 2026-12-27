@@ -15,7 +15,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-from abc import ABC
 
 import torch
 from konfai.data.patching import ModelPatch
@@ -60,10 +59,7 @@ def _conv(
     return blocks.ConvBlock(in_channels, out_channels, [config], dim=dim, alias=alias)
 
 
-class AbstractResBlock(network.ModuleArgsDict, ABC):
-    def __init__(self, in_channels: int, out_channels: int, downsample: bool, dim: int):
-        super().__init__()
-
+class _ResidualBlock(network.ModuleArgsDict):
     def _add_shortcut(self, in_channels: int, out_channels: int, downsample: bool, dim: int) -> None:
         # As in torchvision: project the shortcut whenever the block is strided OR changes channel
         # count, otherwise the residual Add receives mismatched tensors. Called where torchvision
@@ -78,9 +74,9 @@ class AbstractResBlock(network.ModuleArgsDict, ABC):
             )
 
 
-class ResBlock(AbstractResBlock):
+class ResBlock(_ResidualBlock):
     def __init__(self, in_channels: int, out_channels: int, downsample: bool, dim: int):
-        super().__init__(in_channels, out_channels, downsample, dim)
+        super().__init__()
         stride = 2 if downsample else 1
         self.add_module(
             "ConvBlock_0", _conv(in_channels, out_channels, 3, stride, "ReLU", dim, [["conv1"], ["bn1"], []])
@@ -91,9 +87,9 @@ class ResBlock(AbstractResBlock):
         self.add_module("ReLU", torch.nn.ReLU())
 
 
-class ResBottleneckBlock(AbstractResBlock):
+class ResBottleneckBlock(_ResidualBlock):
     def __init__(self, in_channels: int, out_channels: int, downsample: bool, dim: int):
-        super().__init__(in_channels, out_channels, downsample, dim)
+        super().__init__()
         width = out_channels // 4
         stride = 2 if downsample else 1
         self.add_module("ConvBlock_0", _conv(in_channels, width, 1, 1, "ReLU", dim, [["conv1"], ["bn1"], []]))
@@ -111,7 +107,7 @@ class ResNetStage(network.ModuleArgsDict):
         in_channels: int,
         out_channels: int,
         depth: int,
-        block: type[AbstractResBlock],
+        block: type[ResBlock | ResBottleneckBlock],
         downsample: bool,
         dim: int,
     ):

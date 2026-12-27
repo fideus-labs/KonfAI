@@ -311,48 +311,13 @@ class TestDicomSeriesTheReaderRefuses:
         self._assert_refused(tmp_path, "orientation")
 
 
-class TestDicomReadVolume:
-    def _make_ds(self, value: float = 0.0) -> MagicMock:
-        ds = MagicMock()
-        ds.pixel_array = np.full((4, 4), value, dtype=np.int16)
-        ds.RescaleSlope = 1.0
-        ds.RescaleIntercept = -1000.0
-        return ds
+def test_slices_of_two_shapes_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai.utils import dicom
 
-    def test_stacks_slices_channel_first(self) -> None:
-        from konfai.utils import dicom
-
-        datasets = [self._make_ds(0.0), self._make_ds(1.0)]
-        volume = dicom.read_volume(datasets)
-        assert volume.shape == (1, 2, 4, 4)
-
-    def test_applies_ct_rescale(self) -> None:
-        from konfai.utils import dicom
-
-        datasets = [self._make_ds(0.0)]
-        volume = dicom.read_volume(datasets, apply_rescale=True)
-        assert volume[0, 0, 0, 0] == pytest.approx(-1000.0)
-
-    def test_skips_rescale_when_disabled(self) -> None:
-        from konfai.utils import dicom
-
-        datasets = [self._make_ds(500.0)]
-        volume = dicom.read_volume(datasets, apply_rescale=False)
-        assert volume[0, 0, 0, 0] == pytest.approx(500.0)
-
-    def test_raises_on_inconsistent_shapes(self) -> None:
-        from konfai.utils import dicom
-
-        ds0 = MagicMock()
-        ds0.pixel_array = np.zeros((4, 4), dtype=np.int16)
-        ds0.RescaleSlope = 1.0
-        ds0.RescaleIntercept = 0.0
-        ds1 = MagicMock()
-        ds1.pixel_array = np.zeros((8, 8), dtype=np.int16)
-        ds1.RescaleSlope = 1.0
-        ds1.RescaleIntercept = 0.0
-        with pytest.raises(DatasetManagerError, match="Inconsistent slice shape"):
-            dicom.read_volume([ds0, ds1])
+    planes = {"a": np.zeros((4, 4), np.int16), "b": np.zeros((8, 8), np.int16)}
+    monkeypatch.setattr(dicom, "_decoded_plane", lambda file, keep: (planes[file], 1.0, 0.0))
+    with pytest.raises(DatasetManagerError, match="Inconsistent slice shape"):
+        dicom._decode_cached_planes(["a", "b"], (slice(None), slice(None)), True)
 
 
 class TestDicomRegionDecode:
@@ -399,18 +364,10 @@ class TestDicomRegionDecode:
         volume = np.arange(1 * 5 * 4 * 4, dtype=np.int16).reshape(1, 5, 4, 4)
         dicom.write_dicom_series(root, volume, origin=(0.0,) * 3, spacing=(1.0,) * 3)
         dicom.get_dicom_info(root)
-        sorts = {"count": 0}
-        real_sort = dicom.sort_series
-
-        def counting(*args, **kwargs):
-            sorts["count"] += 1
-            return real_sort(*args, **kwargs)
-
-        monkeypatch.setattr(dicom, "sort_series", counting)
+        monkeypatch.setattr(dicom, "_slice_position", None)
         got, *_ = dicom.read_dicom_series_slice(root, (slice(None), slice(1, 4, 2), slice(None), slice(None)))
 
         np.testing.assert_array_equal(got, volume[:, 1:4:2])
-        assert sorts["count"] == 0
 
     def test_overlapping_region_reads_decode_each_plane_once(self, tmp_path: Path, monkeypatch) -> None:
         """A series stores one file per plane, and a region read touching a z index decodes that

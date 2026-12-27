@@ -712,9 +712,8 @@ class _Trainer:
         self._deferred_score = None
         self._resume_cursor = _EPOCH_NOT_COMPLETED
         self.model.train()
-        self.model.module.set_state(NetState.TRAIN)
-        if self.model_ema is not None:
-            _ema_network(self.model_ema).set_state(NetState.TRAIN)
+        for model in self._models():
+            model.set_state(NetState.TRAIN)
 
         clock = SweepClock()
         with (
@@ -831,14 +830,12 @@ class _Trainer:
         if self.dataloader_validation is None:
             return {}
         self.model.eval()
-        self.model.module.set_state(NetState.PREDICTION)
-        if self.model_ema is not None:
-            _ema_network(self.model_ema).set_state(NetState.PREDICTION)
+        for model in self._models():
+            model.set_state(NetState.PREDICTION)
         if dist.is_initialized():
             # The batch statistics are each rank's own: what is scored is the model rank 0 saves.
-            ema = [] if self.model_ema is None else [_ema_network(self.model_ema)]
-            for module in (self.model.module, *ema):
-                for buffer in module.buffers():
+            for model in self._models():
+                for buffer in model.buffers():
                     dist.broadcast(buffer, 0)
 
         batch_sample: BatchSample = {}
@@ -875,9 +872,8 @@ class _Trainer:
             # Named, or NCCL warns that it guesses the device.
             dist.barrier(device_ids=[self._collective_device] if dist.get_backend() == "nccl" else None)
         self.model.train()
-        self.model.module.set_state(NetState.TRAIN)
-        if self.model_ema is not None:
-            _ema_network(self.model_ema).set_state(NetState.TRAIN)
+        for model in self._models():
+            model.set_state(NetState.TRAIN)
         return self._log("Validation", batch_sample)
 
     @property

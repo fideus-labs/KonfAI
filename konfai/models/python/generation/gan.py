@@ -16,6 +16,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import itertools
+from collections.abc import Callable
 from functools import partial
 
 import torch
@@ -173,13 +174,10 @@ class Generator(network.Network):
             self.add_module("Residual", blocks.Add(), in_branch=[0, 1])
 
     class GeneratorNResnetBlock(network.ModuleArgsDict):
-        def __init__(self, channels: int, nb_conv: int, dim: int) -> None:
+        def __init__(self, channels: int, nb_conv: int, dim: int, block: Callable[..., network.ModuleArgsDict]) -> None:
             super().__init__()
             for i in range(nb_conv):
-                self.add_module(
-                    f"ResnetBlock_{i}",
-                    Generator.GeneratorResnetBlock(channels=channels, dim=dim),
-                )
+                self.add_module(f"ResnetBlock_{i}", block(channels=channels, dim=dim))
 
     class GeneratorDecoder(network.ModuleArgsDict):
         def __init__(self, channels: list[int], dim: int) -> None:
@@ -193,13 +191,14 @@ class Generator(network.Network):
                 )
 
     class GeneratorAutoEncoder(network.ModuleArgsDict):
-        def __init__(self, ngf: int, dim: int) -> None:
+        def __init__(self, ngf: int, dim: int, block: Callable[..., network.ModuleArgsDict] | None = None) -> None:
             super().__init__()
+            block = block or Generator.GeneratorResnetBlock
             channels = [ngf, ngf * 2]
             self.add_module("Encoder", Generator.GeneratorEncoder(channels, dim))
             self.add_module(
                 "NResBlock",
-                Generator.GeneratorNResnetBlock(channels=channels[-1], nb_conv=6, dim=dim),
+                Generator.GeneratorNResnetBlock(channels=channels[-1], nb_conv=6, dim=dim, block=block),
             )
             self.add_module("Decoder", Generator.GeneratorDecoder(channels, dim))
 

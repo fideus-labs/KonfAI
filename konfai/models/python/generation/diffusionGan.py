@@ -315,31 +315,13 @@ class GeneratorV1(network.Network):
             self.add_module("Norm_1", torch.nn.SyncBatchNorm(channels))
             self.add_module("Residual", blocks.Add(), in_branch=[0, 1])
 
-    class GeneratorNResnetBlock(network.ModuleArgsDict):
-        def __init__(self, channels: int, nb_conv: int, dim: int) -> None:
-            super().__init__()
-            for i in range(nb_conv):
-                self.add_module(
-                    f"ResnetBlock_{i}",
-                    GeneratorV1.GeneratorResnetBlock(channels=channels, dim=dim),
-                )
-
-    class GeneratorAutoEncoder(network.ModuleArgsDict):
-        def __init__(self, ngf: int, dim: int) -> None:
-            super().__init__()
-            channels = [ngf, ngf * 2]
-            self.add_module("Encoder", GeneratorV1.GeneratorEncoder(channels, dim))
-            self.add_module(
-                "NResBlock",
-                GeneratorV1.GeneratorNResnetBlock(channels=channels[-1], nb_conv=6, dim=dim),
-            )
-            self.add_module("Decoder", GeneratorV1.GeneratorDecoder(channels, dim))
-
     class GeneratorBlock(network.ModuleArgsDict):
         def __init__(self, ngf: int, dim: int, in_channels: int = 3) -> None:
             super().__init__()
             self.add_module("Stem", GeneratorV1.GeneratorStem(in_channels, ngf, dim))
-            self.add_module("AutoEncoder", GeneratorV1.GeneratorAutoEncoder(ngf, dim))
+            self.add_module(
+                "AutoEncoder", gan.Generator.GeneratorAutoEncoder(ngf, dim, GeneratorV1.GeneratorResnetBlock)
+            )
             self.add_module(
                 "Head",
                 GeneratorV1.GeneratorHead(in_channels=ngf, out_channels=1, dim=dim),

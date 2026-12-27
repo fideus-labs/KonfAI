@@ -772,20 +772,16 @@ class _DisplacementSource:
         self.group = group
         #: The run's own roots, handed over by the owner; only consulted when there is no path.
         self.roots: list[Dataset] = []
-        self._scanned = False
-        self._unreadable: str | None = None
         self._probed: set[str] = set()
 
+    @functools.cached_property
     def unreadable_header(self) -> str | None:
-        """Why a field entry's HEADER does not open, or ``None`` when every one does, memoized: the
-        plan's one probe of the group.
+        """Why a field entry's HEADER does not open, or ``None`` when every one does: the plan's one
+        probe of the group.
 
         An unreadable entry fails both routes on whichever case reaches it, so the group is scanned
         here, one entry at a time, before any case is chosen.
         """
-        if self._scanned:
-            return self._unreadable
-        self._scanned = True
         try:
             group = self.group_for(None)
             roots = [self.dataset] if self.dataset is not None else list(self.roots)
@@ -795,14 +791,12 @@ class _DisplacementSource:
                         root.get_infos(group, entry)
                     except CaseReadError as error:
                         # The dataset's own sentence names the entry, where it is and why.
-                        self._unreadable = str(error.args[0])
-                        return self._unreadable
+                        return str(error.args[0])
                     except Exception as error:
-                        self._unreadable = f"entry '{entry}' of '{group}': {type(error).__name__}: {error}"
-                        return self._unreadable
+                        return f"entry '{entry}' of '{group}': {type(error).__name__}: {error}"
         except Exception as error:  # an unreadable field dataset is a whole-volume answer, not a crash
-            self._unreadable = f"{type(error).__name__}: {error}"
-        return self._unreadable
+            return f"{type(error).__name__}: {error}"
+        return None
 
     def group_for(self, name: str | None) -> str:
         if self.group is not None:
@@ -1618,7 +1612,7 @@ class Resample(TransformInverse):
         # under it fails both routes. A field that merely records no bound streams: its windows are
         # sized from the values the run reads (measured_region_source).
         if self.displacement is not None and self._probed < 0:
-            unreadable = self.displacement.unreadable_header()
+            unreadable = self.displacement.unreadable_header
             if unreadable is not None:
                 return (
                     f"a field header could not be read ({unreadable.rstrip('.')}), so what any region"

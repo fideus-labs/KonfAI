@@ -76,20 +76,12 @@ class VoxelMorph(network.Network):
             out_branch=["unet"],
         )
 
-        if rigid:
-            self.add_module(
-                "Flow",
-                Rigid(channels[1], shape, dim),
-                in_branch=["unet"],
-                out_branch=["pos_flow"],
-            )
-        else:
-            self.add_module(
-                "Flow",
-                Flow(channels[1], int_steps, int_downsize, shape, dim),
-                in_branch=["unet"],
-                out_branch=["pos_flow"],
-            )
+        self.add_module(
+            "Flow",
+            Rigid(channels[1], shape, dim) if rigid else Flow(channels[1], int_steps, int_downsize, shape, dim),
+            in_branch=["unet"],
+            out_branch=["pos_flow"],
+        )
         self.add_module(
             "MovingImageResample",
             SpatialTransformer(shape, rigid=rigid),
