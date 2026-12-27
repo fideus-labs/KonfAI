@@ -17,6 +17,11 @@
 """``--lr`` learning-rate override plumbing for fine-tuning (local, remote client, server)."""
 
 import asyncio
+import os
+import signal
+import subprocess
+import sys
+import time
 import types
 from contextlib import nullcontext
 from pathlib import Path
@@ -107,6 +112,40 @@ def test_local_fine_tune_reads_and_writes_its_config_in_utf_8_whatever_the_local
 def test_local_fine_tune_forwards_lr_to_train(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     captured = _run_local_fine_tune(monkeypatch, tmp_path, lr=0.03, pass_lr=True)
     assert captured == [0.03]
+
+
+# A fine-tuning whose training is killed: every step before it is stubbed.
+_KILLED_FINE_TUNE = """
+import os, signal, sys, types
+from contextlib import nullcontext
+import konfai.trainer
+import konfai_apps.app as app_module
+
+konfai.trainer.train = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGKILL)
+app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
+app.app_repository = types.SimpleNamespace(held=nullcontext, install_fine_tune=lambda *a, **k: [("CV_0.pt", "CV_0.pt")])
+app.fine_tune(dataset=sys.argv[1], output=sys.argv[2], tmp_dir=sys.argv[2], gpu=[], cpu=1, quiet=True)
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the janitor is POSIX only")
+def test_a_killed_fine_tune_leaves_no_temporary_folder(tmp_path: Path) -> None:
+    scratch, dataset, output = (tmp_path / name for name in ("tmp", "Dataset", "Output"))
+    for folder in (scratch, dataset, output):
+        folder.mkdir()
+    (output / "Config.yml").write_text(_MIN_CONFIG, encoding="utf-8")
+    _write_src_checkpoint(output / "CV_0.pt")
+    ended = subprocess.run(
+        [sys.executable, "-c", _KILLED_FINE_TUNE, str(dataset), str(output)],
+        env={**os.environ, "TMPDIR": str(scratch)},
+        check=False,
+    )
+    assert ended.returncode == -signal.SIGKILL
+    for _ in range(100):  # removed by another process, a moment later
+        if not list(scratch.glob("konfai_finetune_*")):
+            return
+        time.sleep(0.1)
+    pytest.fail("the killed fine-tuning left its temporary folder")
 
 
 def test_local_fine_tune_forwards_config_overrides_to_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

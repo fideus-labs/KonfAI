@@ -736,6 +736,8 @@ app stopped on `No module named 'torchvision'` on a new installation. One alread
 - **apps**: the `requirements.txt` that `konfai-apps bundle` drafts names `scipy` and `torchvision` when the app imports
 them, and no longer what KonfAI installs (`SimpleITK`, `ruamel.yaml`, `safetensors`)
 - **apps**: a `KonfAIInference` stage whose app is not found prints the refusal alone: it came with a traceback
+- **apps**: a fine-tuning ended by a signal leaves no `konfai_finetune_*` folder, with its checkpoints, in the temporary
+directory
 - **apps**: `inspect` leaves the files of yours in `<output>/<case>/work`: it emptied that folder once Scout had read
 the case
 - **apps**: `pipeline` refuses two inference stacks of one case: the stack an earlier run left was measured as a second
