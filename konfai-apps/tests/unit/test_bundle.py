@@ -224,14 +224,19 @@ def test_derive_requirements_keeps_only_extra(tmp_path):
         "import os\n"
         "import torch\n"
         "import numpy as np\n"
+        "import SimpleITK as sitk\n"
+        "from ruamel.yaml import YAML\n"
+        "import scipy.ndimage\n"
+        "import torchvision\n"
         "import segmentation_models_pytorch as smp\n"
         "from konfai.network import network\n"
         "import skimage\n"
     )
-    # stdlib (os), konfai-provided (torch/numpy), and konfai itself are excluded.
-    assert derive_requirements([model_py]) == ["scikit-image", "segmentation-models-pytorch"]
+    # stdlib (os), what konfai depends on (torch, numpy, SimpleITK, ruamel), and konfai itself are excluded.
+    extra = ["segmentation-models-pytorch", "scipy", "torchvision"]
+    assert derive_requirements([model_py]) == sorted(["scikit-image", *extra])
     # A module of the bundle's own is none, by the name it is imported under.
-    assert derive_requirements([model_py], local={"skimage"}) == ["segmentation-models-pytorch"]
+    assert derive_requirements([model_py], local={"skimage"}) == sorted(extra)
 
 
 def test_colliding_bundle_filenames_are_refused_before_anything_is_written(tmp_path):
@@ -417,9 +422,7 @@ def test_the_graph_export_declares_only_its_own_outputs(tmp_path, monkeypatch, a
         return {"patch_combine": {"fusion:Surest": {"enter": "model.fusion.Surest.enter"}}}
 
     monkeypatch.setattr(exporter, "_export_enters", entered)
-    export_graph_into_bundle(
-        tmp_path, checkpoints=checkpoints, patch_size=[4, 4], in_channels=1, output_module="Head"
-    )
+    export_graph_into_bundle(tmp_path, checkpoints=checkpoints, patch_size=[4, 4], in_channels=1, output_module="Head")
     declared = set(json.loads((tmp_path / "app.json").read_text())["portable_assets"])
     assert declared == {"model.onnx", "manifest.json", "previous.onnx", "model.fusion.Surest.enter.onnx"}
     # the bundle carries what KonfAI Edge reads of the app's classes in the manifest
@@ -830,9 +833,7 @@ def test_an_app_json_lists_the_portable_assets_the_bundle_holds(tmp_path):
     def package(value, **options):
         _weights(tmp_path / "a.safetensors", value)
         configs, checkpoints = [tmp_path / "Prediction.yml"], [tmp_path / "a.safetensors"]
-        return assemble_bundle(
-            "Seg", tmp_path / "out", app_json, configs=configs, checkpoints=checkpoints, **options
-        )
+        return assemble_bundle("Seg", tmp_path / "out", app_json, configs=configs, checkpoints=checkpoints, **options)
 
     bundle = package(0.0, support_files={"tool.bin": "tool.bin"}, support_root=tmp_path)
     assert json.loads((bundle / "app.json").read_text())["portable_assets"] == ["tool.bin"]

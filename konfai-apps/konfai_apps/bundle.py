@@ -49,8 +49,11 @@ _IMPORT_TO_PYPI = {
     "skimage": "scikit-image",
     "sklearn": "scikit-learn",
 }
-# Already provided by konfai / konfai-apps (and their deps): never emitted as a requirement.
-_PROVIDED_MODULES = {"torch", "torchvision", "numpy", "scipy", "yaml", "konfai", "konfai_apps"}
+# What konfai and konfai-apps depend on, by import name (``yaml`` through huggingface_hub): never emitted.
+_PROVIDED_MODULES = {
+    *("torch", "tqdm", "numpy", "ruamel", "psutil", "safetensors", "yaml"),
+    *("SimpleITK", "requests", "requests_toolbelt", "huggingface_hub"),
+}
 
 
 def derive_requirements(py_files: list[str | Path], local: Collection[str] = ()) -> list[str]:
