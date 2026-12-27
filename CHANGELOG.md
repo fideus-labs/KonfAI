@@ -975,8 +975,8 @@ instead of hashing them: 0.5 s less on SAM2's 898 MB.
 over 118 classes.
 - **metric**: the metrics of a displacement field's Jacobian share one pass over it: three of them on a field of
 300 × 512 × 512 pixels take 13 s instead of 102 s, and the statistics of `PointDistance` 9 s instead of 16 s
-- **metric**: `BendingEnergy` takes six second derivatives of the nine: 0.26 s instead of 1.1 s on a field of
-40 × 151 × 210 pixels, 4 threads, to the same value
+- **metric**: `BendingEnergy` takes six second derivatives of the nine, and reads the planes around a slab for the one
+along z alone: 3 s instead of 15 s on a field of 40 × 512 × 512 pixels, 4 threads, to the same value
 - **transform**: `SegmentationDisagreement` counts the votes of an ensemble by its members, whatever the number of labels:
 0.08 s instead of 19 s on 5 label maps of 30 × 512 × 512 pixels with 60 labels, 4 threads, to the same values. The
 uncertainty of an ImpactSynth app on 5 synthetic CTs of 151 × 160 × 192 pixels takes 5.8 s instead of 8.9 s

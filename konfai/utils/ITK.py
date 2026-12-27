@@ -240,14 +240,18 @@ def field_regularity_statistics(
         block = read((slice(None), slice(low, high), slice(None), slice(None))).astype(np.float64, copy=False)
         core = slice(first - low, last - low)
         # d2u_c / d(index_a) d(index_b), a and b along x, y, z: derivatives along two axes commute, so six are taken of
-        # the nine. The squares in world axes come from their products over the slab: |T' H T|^2 = sum G G H H, G = T T'.
-        first_derivatives = [_along(block, axis) for axis in (3, 2, 1)]
-        hessian = np.stack(
-            [_along(first_derivatives[a], 3 - b)[:, core].ravel() for a in range(3) for b in range(a, 3)]
-        )
+        # the nine, and only those along z read the halo. The squares in world axes come from their products over the
+        # slab: |T' H T|^2 = sum G G H H, G = T T'.
+        along_z = _along(block, 1)
+        zz = _along(along_z, 1)[:, core]
+        block, along_z = block[:, core], along_z[:, core]
+        along_x, along_y = _along(block, 3), _along(block, 2)
+        xx, xy, xz = (_along(first, 3) for first in (along_x, along_y, along_z))
+        yy, yz = (_along(first, 2) for first in (along_y, along_z))
+        hessian = np.stack([second.ravel() for second in (xx, xy, xz, yy, yz, zz)])
         products = (hessian @ hessian.T)[_HESSIAN][:, :, _HESSIAN]
         bending += float(np.einsum("ac,bd,abcd->", metric, metric, products))
-        lengths.append(np.sqrt((block[:, core] ** 2).sum(0)).ravel().astype(np.float32))
+        lengths.append(np.sqrt((block**2).sum(0)).ravel().astype(np.float32))
     length = np.concatenate(lengths)
     return {
         "bending_energy": bending / length.size,
