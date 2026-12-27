@@ -23,7 +23,9 @@ import numpy as np
 import pytest
 import torch
 from konfai import api
-from konfai.data.transform import Clip, Normalize, Standardize, TensorCast, Transform
+from konfai.data.transform import Clip, Normalize, PatchLocality, Standardize, TensorCast, Transform
+from konfai.data.transform.base import LocalityKind
+from konfai.utils.dataset import Attribute
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -121,3 +123,30 @@ def test_a_cast_is_undone_by_the_type_it_was_given(tmp_path: Path, monkeypatch: 
     monkeypatch.chdir(tmp_path)
     chain = [TensorCast(dtype="int16"), TensorCast(dtype="float32", inverse=False)]
     assert _predict(chain, [0, 0, 0], monkeypatch).dtype == VOLUME.dtype
+
+
+class NeedsAHeader(Transform):
+    """A stage of the user's, whose locality reads the case's header without a word for a case that has none."""
+
+    def patch_locality(self, cache_attribute: Attribute) -> PatchLocality:
+        cache_attribute.get_np_array("Spacing")
+        return PatchLocality(LocalityKind.POINTWISE)
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        return tensor
+
+
+@pytest.mark.parametrize(
+    ("chain", "expected"),
+    [
+        (lambda: [NeedsAHeader(), Normalize(inverse=False)], _onto(VOLUME, -1, 1)),
+        (lambda: [NeedsAHeader(), Normalize()], VOLUME),
+        (lambda: [Normalize(), NeedsAHeader()], VOLUME),
+    ],
+)
+def test_a_stage_that_reads_the_header_predicts(
+    chain: Callable[[], list[Transform]], expected: np.ndarray, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    written = _predict([TensorCast(**FLOAT), *chain()], [4, 8, 8], monkeypatch)
+    np.testing.assert_allclose(written, expected, atol=4 if expected is VOLUME else 0.01)

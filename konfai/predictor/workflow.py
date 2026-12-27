@@ -31,7 +31,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 import numpy as np
 import torch
@@ -41,7 +41,7 @@ from konfai import config_file, cuda_visible_devices, konfai_root, predictions_d
 from konfai.data.data_manager import DataPrediction, GroupTransform, GrowingBatchSampler
 from konfai.data.geometry import Grid
 from konfai.data.reduction import Concat
-from konfai.data.transform import Normalize, Standardize, Transform, TransformInverse
+from konfai.data.transform import Clip, Normalize, Standardize, Transform, TransformInverse
 from konfai.data.transform.resample import CoarseLabelDilate, Resample, coarse_spacing
 from konfai.network.network import Model, ModelLoader, Network, place_graph
 from konfai.network.network.base import strip_accumulated
@@ -110,13 +110,22 @@ def _refuse_a_grid_half_undone(output: str, chain: Sequence[Transform]) -> None:
 def _count_buried_statistics(group: GroupTransform) -> None:
     """Tell each stage of ``group`` that is undone by its statistics how many records of them the stages after it leave
     on the case's scope that no inverse pops: those of a stage that is not undone, or of a ``Clip`` that saves."""
+
+    def undone(stage: Transform) -> TypeGuard[Normalize | Standardize]:
+        return isinstance(stage, (Normalize, Standardize)) and stage.apply_inverse and not stage.lazy
+
+    first = next(filter(undone, group.transforms), None)
+    if first is None:
+        return
     over: Counter[str] = Counter()
     for stages, recorded in ((group.patch_transforms, False), (group.transforms, True)):  # a patch's reach no case
         for stage in reversed(stages):
-            if isinstance(stage, (Normalize, Standardize)) and stage.apply_inverse and not stage.lazy:
+            if undone(stage):
                 for key in stage._keys:
                     stage.buried[key], over[key] = over[key], -1
-            if recorded:
+            if stage is first:  # nothing before it is undone, and a stage of the user's may ask for a real header
+                return
+            if recorded and isinstance(stage, (Clip, Normalize, Standardize)):
                 over.update(stage.patch_locality(Attribute()).leaves)
 
 
