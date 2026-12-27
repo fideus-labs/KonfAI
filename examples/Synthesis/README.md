@@ -205,6 +205,10 @@ Train the GAN variant:
 konfai TRAIN -y --gpu 0 --config Config_GAN.yml
 ```
 
+As written, this config needs more than 24 GB of GPU memory. With a chunk of 16 slices
+(`Dataset.Patch.patch_size: [16, 128, 128]`) and `strides = [2, 2, 1, 1, 1]` in the `Discriminator` of
+`Model.py`, it trains in 16.6 GB.
+
 Set `train_name` in `Prediction.yml` to `TRAIN_GAN_01`, so the outputs are written to the right folder.
 Then predict with the generator weights saved inside the GAN checkpoint:
 
