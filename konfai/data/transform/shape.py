@@ -38,6 +38,7 @@ from konfai.data.geometry import (
     remap_shape,
     signed_permutation,
 )
+from konfai.data.reduction import norm_over
 from konfai.data.sampling import default_interpolation
 from konfai.data.transform.base import (
     _RANK_CHANGE,
@@ -1301,7 +1302,7 @@ class Gradient(Transform):
             return result.flatten(0, 1)
         # In place where the dtype has the arithmetic: an integer difference takes the widening one.
         result = result.mul_(3).sigmoid_() if result.is_floating_point() else torch.sigmoid(result * 3)
-        return result.norm(dim=1)
+        return norm_over(result, 1)
 
 
 class Flatten(Transform):

@@ -18,7 +18,7 @@
 
 """Folds over a stacked member axis: spread, disagreement, magnitudes, inference stacks."""
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from itertools import chain
 from typing import Any, cast
@@ -26,7 +26,7 @@ from typing import Any, cast
 import numpy as np
 import torch
 
-from konfai.data.reduction import Median, Vote
+from konfai.data.reduction import Median, Std, Vote, norm_over
 from konfai.data.transform.base import _RANK_CHANGE, STACKED, LocalityKind, PatchLocality, Transform
 from konfai.utils.dataset import (
     AFFINE_ATTRIBUTE,
@@ -172,28 +172,24 @@ def _stack_attributes(cache_attribute: Attribute, members: int, dataset: Dataset
     return attributes
 
 
-class _MemberSpread(Transform):
-    """A per-pixel spread across the leading member axis (no spatial neighbor); one member spreads 0."""
+class StandardDeviation(Transform):
+    """The per-pixel standard deviation across the leading member axis (no spatial neighbor); one member spreads 0."""
 
-    working_multiple = 2.0
-    _spread: Callable[[torch.Tensor, int], torch.Tensor]
+    working_multiple = 3.0  # Std's buffers, a member each
 
     locality = LocalityKind.POINTWISE
 
     def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         members = stack_members(tensors, cache_attribute)
         _no_field(cache_attribute)  # a spread of fields is no field
-        if members.shape[0] > 1:
-            return self._spread(members.float(), 0)
-        return torch.zeros_like(members[0])
+        return Std()(list(members))
 
 
-class Variance(_MemberSpread):
-    _spread = staticmethod(torch.var)
+class Variance(StandardDeviation):
+    """The square of :class:`StandardDeviation`."""
 
-
-class StandardDeviation(_MemberSpread):
-    _spread = staticmethod(torch.std)
+    def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        return super().__call__(name, tensors, cache_attribute).square_()
 
 
 class SegmentationDisagreement(Transform):
@@ -253,7 +249,7 @@ class Magnitude(Transform):
 
     def __call__(self, name: str, tensors: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         _no_field(cache_attribute)  # a field's magnitude is an image, in its unit: a reader must not take it for one
-        return torch.linalg.norm(tensors.float(), dim=0, keepdim=True)
+        return norm_over(tensors.float(), 0).unsqueeze(0)
 
 
 class Norm(Transform):

@@ -86,6 +86,16 @@ class Reduction(ABC):
         return result
 
 
+def norm_over(values: torch.Tensor, axis: int) -> torch.Tensor:
+    """The Euclidean norm of ``values`` over ``axis``, a component at a time. On the CPU, ``torch.linalg.norm`` over an
+    axis before the spatial ones takes 20 to 100 times as long."""
+    first, *others = values.unbind(axis)
+    total = first.square()
+    for component in others:
+        total += component.square()  # no addcmul_: see Std
+    return total.sqrt_()
+
+
 def _averaged_dtype(reference: torch.dtype) -> torch.dtype:
     """The dtype an average of ``reference`` values belongs in: floating inputs keep their own,
     integer inputs widen to float32."""

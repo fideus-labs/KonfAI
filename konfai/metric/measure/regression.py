@@ -28,6 +28,7 @@ import torch
 import torch.nn.functional as F
 
 from konfai.data.patching import ModelPatch
+from konfai.data.reduction import norm_over
 from konfai.metric.measure.base import (
     Criterion,
     CriterionOutput,
@@ -785,7 +786,7 @@ class PointDistance(Criterion):
         self._require_target(targets)
 
         def distances() -> np.ndarray:
-            distance = torch.linalg.norm(output.double() - targets[0].to(output.device).double(), dim=1)
+            distance = norm_over(output.double() - targets[0].to(output.device).double(), 1)
             return distance[torch.isfinite(distance)].cpu().numpy()
 
         array = _DISTANCES.of([output, targets[0]], None, distances)
