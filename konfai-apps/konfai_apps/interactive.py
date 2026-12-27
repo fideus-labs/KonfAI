@@ -891,7 +891,7 @@ class LocalRunner:
         written = self._session().write({case: self._handed(inputs)}, folder)[case]
         outputs = {
             group: {
-                "path": (file.relative_to(self.output) if file.is_relative_to(self.output) else file).as_posix(),
+                "path": _journaled(file, self.output),
                 "hash": digest,
             }
             for group, (file, digest) in written.items()

@@ -252,81 +252,20 @@ def test_submit_job_rejects_app_not_in_allowlist(
     assert app_server.SERVER_STATE.jobs == {}
 
 
-def test_submit_job_errors_when_gpu_requested_but_none_available(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+@pytest.mark.parametrize(("present", "asked", "status"), [([], "0", 503), ([0], "5", 400)], ids=["no gpu", "unknown"])
+def test_submit_job_refuses_a_gpu_the_server_has_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, present: list[int], asked: str, status: int
 ) -> None:
-    run_dir = tmp_path / "job"
-    monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
-    monkeypatch.setattr(app_server, "_APPS", ["demo"])
-
-    old = app_server.SERVER_STATE.gpu_semaphores.copy()
-    app_server.SERVER_STATE.gpu_semaphores.clear()
-
-    @app_server.submit_job()
-    async def stub_job(*args, **kwargs):
-        return ["konfai-apps", "infer", "demo"]
-
-    async def scenario() -> None:
-        with pytest.raises(HTTPException) as exc:
-            await stub_job(
-                app_name="demo",
-                inputs=None,
-                gt=None,
-                mask=None,
-                gpu="0",
-                cpu=1,
-                quiet=False,
-            )
-        assert exc.value.status_code == 503
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        app_server.SERVER_STATE.gpu_semaphores.clear()
-        app_server.SERVER_STATE.gpu_semaphores.update(old)
-
+    with pytest.raises(HTTPException) as refused:
+        _capture_submit_gpu(
+            monkeypatch,
+            tmp_path,
+            {"inputs": None, "gt": None, "mask": None, "gpu": asked, "cpu": 1, "quiet": False},
+            gpu_ids=present,
+        )
+    assert refused.value.status_code == status
     assert app_server.SERVER_STATE.jobs == {}
-    assert run_dir.exists() is False
-
-
-def test_submit_job_rejects_unknown_gpu_id(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    run_dir = tmp_path / "job"
-    monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
-    monkeypatch.setattr(app_server, "_APPS", ["demo"])
-
-    old = app_server.SERVER_STATE.gpu_semaphores.copy()
-    app_server.SERVER_STATE.gpu_semaphores.clear()
-    app_server.SERVER_STATE.gpu_semaphores.update({0: asyncio.Semaphore(1)})
-
-    @app_server.submit_job()
-    async def stub_job(*args, **kwargs):
-        return ["konfai-apps", "infer", "demo"]
-
-    async def scenario() -> None:
-        with pytest.raises(HTTPException) as exc:
-            await stub_job(
-                app_name="demo",
-                inputs=None,
-                gt=None,
-                mask=None,
-                gpu="5",
-                cpu=1,
-                quiet=False,
-            )
-        assert exc.value.status_code == 400
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        app_server.SERVER_STATE.gpu_semaphores.clear()
-        app_server.SERVER_STATE.gpu_semaphores.update(old)
-
-    assert app_server.SERVER_STATE.jobs == {}
-    assert run_dir.exists() is False
+    assert not (tmp_path / "job").exists()
 
 
 def test_q_put_drop_oldest_drops_oldest_when_full() -> None:
@@ -363,41 +302,6 @@ def test_save_upload_groups_isolates_colliding_basenames(tmp_path: Path) -> None
     assert saved[1][0].read_bytes() == b"second"
     assert saved[0][0].parent.name == "g0"
     assert saved[1][0].parent.name == "g1"
-
-
-def _capture_submit_cmd(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    submit_kwargs: dict,
-) -> list[str]:
-    run_dir = tmp_path / "job"
-    monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
-    monkeypatch.setattr(app_server, "_APPS", ["demo"])
-
-    captured: dict[str, list[str]] = {}
-
-    async def fake_start_job(job, cmd, gpus):  # type: ignore[no-untyped-def]
-        captured["cmd"] = cmd
-
-    monkeypatch.setattr(app_server, "start_job", fake_start_job)
-
-    @app_server.submit_job()
-    async def stub_job(*args, **kwargs):  # type: ignore[no-untyped-def]
-        return ["konfai-apps", "infer", "demo"]
-
-    old_jobs = dict(app_server.SERVER_STATE.jobs)
-
-    async def scenario() -> None:
-        await stub_job(app_name="demo", **submit_kwargs)
-        await asyncio.sleep(0)
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        app_server.SERVER_STATE.jobs.clear()
-        app_server.SERVER_STATE.jobs.update(old_jobs)
-
-    return captured["cmd"]
 
 
 def _capture_submit_gpu(
@@ -516,7 +420,7 @@ def test_submit_job_emits_one_inputs_flag_per_group(
         SimpleNamespace(filename="mr.nii.gz", file=io.BytesIO(b"m")),
     ]
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -528,7 +432,7 @@ def test_submit_job_emits_one_inputs_flag_per_group(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert cmd.count("--inputs") == 2
     input_paths = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--inputs"]
@@ -543,7 +447,7 @@ def test_submit_job_mono_input_emits_single_group(
 ) -> None:
     inputs = [SimpleNamespace(filename="ct.nii.gz", file=io.BytesIO(b"c"))]
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -555,7 +459,7 @@ def test_submit_job_mono_input_emits_single_group(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert cmd.count("--inputs") == 1
     input_path = Path(cmd[cmd.index("--inputs") + 1])
@@ -657,7 +561,7 @@ def test_submit_job_extracts_dataset_and_appends_dataset_flag(
 ) -> None:
     dataset_upload = _make_dataset_upload(tmp_path)
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -669,7 +573,7 @@ def test_submit_job_extracts_dataset_and_appends_dataset_flag(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert "--inputs" not in cmd
     assert cmd.count("--dataset") == 1
@@ -684,7 +588,7 @@ def test_submit_job_without_dataset_emits_no_dataset_flag(
 ) -> None:
     inputs = [SimpleNamespace(filename="ct.nii.gz", file=io.BytesIO(b"c"))]
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -696,7 +600,7 @@ def test_submit_job_without_dataset_emits_no_dataset_flag(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert "--dataset" not in cmd
     assert cmd.count("--inputs") == 1

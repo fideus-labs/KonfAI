@@ -41,7 +41,7 @@ from konfai_apps.app_repository import (
 )
 from konfai_apps.ensemble import infer_references
 from konfai_apps.errors import AppMetadataError, AppRepositoryError
-from multipart_support import decode_multipart
+from multipart_support import stub_remote_submission
 
 
 def test_run_distributed_app_uses_requested_workspace_and_restores_cwd(
@@ -940,47 +940,6 @@ def test_dataset_writers_pair_cases_by_sorted_name_across_directories(
         assert _case_name(case / "Volume_0.nii.gz") == _case_name(case / "Mask_0.nii.gz")
 
 
-class _FakePostResponse:
-    def __init__(self, captured: dict, files: list, data: dict) -> None:
-        self.status_code = 200
-        captured["files"] = files
-        captured["data"] = data
-
-    def raise_for_status(self) -> None:
-        return None
-
-    def json(self) -> dict:
-        return {"job_id": "job-1"}
-
-    def __enter__(self) -> "_FakePostResponse":
-        return self
-
-    def __exit__(self, *exc: object) -> bool:
-        return False
-
-
-def _stub_remote_submission(monkeypatch: pytest.MonkeyPatch) -> dict:
-    captured: dict = {}
-
-    def fake_post(url, data, headers, timeout, verify=True):  # type: ignore[no-untyped-def]
-        files, form = decode_multipart(data)
-        return _FakePostResponse(captured, files, form)
-
-    monkeypatch.setattr(app_module.requests, "post", fake_post)
-    monkeypatch.setattr(app_module.KonfAIAppClient, "stream_logs", lambda self, job_id: None)
-    monkeypatch.setattr(app_module.KonfAIAppClient, "download_result", lambda self, job_id, output: None)
-
-    client = app_module.KonfAIAppClient.__new__(app_module.KonfAIAppClient)
-    client.app = "demo"  # type: ignore[attr-defined]
-    client.remote_server = types.SimpleNamespace(  # type: ignore[attr-defined]
-        get_url=lambda: "http://server",
-        get_headers=lambda: {},
-        verify=True,
-    )
-    captured["client"] = client
-    return captured
-
-
 def test_run_remote_job_encodes_group_boundaries_and_preserves_order(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -990,7 +949,7 @@ def test_run_remote_job_encodes_group_boundaries_and_preserves_order(
     first.write_bytes(b"a")
     second.write_bytes(b"b")
 
-    captured = _stub_remote_submission(monkeypatch)
+    captured = stub_remote_submission(monkeypatch)
     client = captured["client"]
 
     # Two multi-channel groups of one file each -> "1,1", files sent in order.
@@ -1010,7 +969,7 @@ def test_a_remote_inference_carries_the_need_for_a_field(monkeypatch: pytest.Mon
 
     source = tmp_path / "a.nii.gz"
     source.write_bytes(b"a")
-    captured = _stub_remote_submission(monkeypatch)
+    captured = stub_remote_submission(monkeypatch)
     monkeypatch.delenv(DENSE_TRANSFORMS_ENV, raising=False)
     captured["client"].infer(inputs=[[source]], output=tmp_path / "out")
     assert "dense_transforms" not in captured["data"]
@@ -1028,7 +987,7 @@ def test_run_remote_job_counts_directory_expansion_in_group_sizes(
     (data_dir / "case_a.nii.gz").write_bytes(b"a")
     (data_dir / "case_b.nii.gz").write_bytes(b"b")
 
-    captured = _stub_remote_submission(monkeypatch)
+    captured = stub_remote_submission(monkeypatch)
     client = captured["client"]
 
     # A single group holding a directory expands to two files -> "2".
@@ -1050,7 +1009,7 @@ def test_run_remote_job_packs_directory_volume_as_single_unit(
     (series / "s0.dcm").write_bytes(b"")
     (series / "s1.dcm").write_bytes(b"")
 
-    captured = _stub_remote_submission(monkeypatch)
+    captured = stub_remote_submission(monkeypatch)
     client = captured["client"]
 
     # A DICOM series directory travels as ONE zipped unit, not two slice files.
@@ -1068,7 +1027,7 @@ def test_run_remote_job_encodes_gpu_ids_as_csv(
     volume = tmp_path / "a.nii.gz"
     volume.write_bytes(b"a")
 
-    captured = _stub_remote_submission(monkeypatch)
+    captured = stub_remote_submission(monkeypatch)
     client = captured["client"]
 
     client.infer(inputs=[[volume]], output=tmp_path / "out", gpu=[0, 1])
@@ -1084,7 +1043,7 @@ def test_run_remote_job_encodes_empty_gpu_selection_as_empty_string(
     volume = tmp_path / "a.nii.gz"
     volume.write_bytes(b"a")
 
-    captured = _stub_remote_submission(monkeypatch)
+    captured = stub_remote_submission(monkeypatch)
     client = captured["client"]
 
     client.infer(inputs=[[volume]], output=tmp_path / "out")
@@ -1104,7 +1063,7 @@ def test_run_remote_job_packs_dataset_directory_as_single_zip(
     (dataset / "P000" / "Volume_0.mha").write_bytes(b"v0")
     (dataset / "P000" / "Volume_1.mha").write_bytes(b"v1")
 
-    captured = _stub_remote_submission(monkeypatch)
+    captured = stub_remote_submission(monkeypatch)
     captured["client"].fine_tune(dataset=dataset, output=tmp_path / "out")
 
     # The dataset directory travels as exactly one zip file field, never as text.

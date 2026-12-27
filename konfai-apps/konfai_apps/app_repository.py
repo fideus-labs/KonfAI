@@ -43,7 +43,6 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, Union, get_args, get_origin
 
-import numpy as np
 import requests
 from huggingface_hub import HfApi, constants, hf_hub_download, snapshot_download
 from huggingface_hub.hf_api import RepoFolder
@@ -1386,7 +1385,7 @@ class LocalAppRepository(AppRepositoryInfo):
                 f"[KonfAI-Apps] {new_value} test-time augmentation(s) asked, but app '{self._app_name}' allows"
                 f" {self._maximum_tta} (app.json 'tta'): running {self._maximum_tta}."
             )
-        new_value = int(np.clip(new_value, 0, self._maximum_tta))
+        new_value = max(0, min(int(new_value), self._maximum_tta))
         data = _load_yaml(inference_file_path)
 
         dataset = data["Predictor"]["Dataset"]

@@ -112,16 +112,9 @@ class KonfAIInference(Transform):
             )
         with tempfile.TemporaryDirectory() as tmpdir:
             dataset_path = Path(tmpdir) / "Dataset"
-            if self.per_channel:
-                for i, channel in enumerate(tensor):
-                    image = data_to_image(channel.unsqueeze(0), cache_attribute)
-                    (dataset_path / f"P{i:03d}").mkdir(parents=True, exist_ok=True)
-                    sitk.WriteImage(image, str(dataset_path / f"P{i:03d}" / "Volume.mha"))
-            else:
-                image = data_to_image(tensor, cache_attribute)
-
-                (dataset_path / "P000").mkdir(parents=True, exist_ok=True)
-                sitk.WriteImage(image, str(dataset_path / "P000" / "Volume.mha"))
+            for i, case in enumerate(tensor.unsqueeze(1) if self.per_channel else [tensor]):
+                (dataset_path / f"P{i:03d}").mkdir(parents=True)
+                sitk.WriteImage(data_to_image(case, cache_attribute), str(dataset_path / f"P{i:03d}" / "Volume.mha"))
 
             ctx = get_context("spawn")
 

@@ -17,6 +17,8 @@ from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+import torch
 from konfai.export import _clean
 from konfai.network.network import ModelLoader
 
@@ -169,8 +171,6 @@ class _Opened:
 
     def _asked(self, caller: Any, at: int, count: int) -> tuple[int, int, tuple[slice, ...]]:
         """The `count` words at `at` of the caller's memory: two numbers, then the start of a box and its extents."""
-        import numpy as np
-
         at &= 0xFFFFFFFF
         words = np.frombuffer(bytes(caller.get("memory").read(caller, at, at + 4 * count)), np.uint32)
         first, second, *placed = (int(word) for word in words)
@@ -181,8 +181,6 @@ class _Opened:
 
     def _read(self, caller: Any, at: int, count: int, out: int, capacity: int) -> int:
         """Channel `channel` of a box of volume `source`, written at `out`."""
-        import numpy as np
-
         sources = self.lent[0] if self.lent else []
         source, channel, box = self._asked(caller, at, count)
         if source >= len(sources) or channel >= sources[source].shape[0]:
@@ -195,8 +193,6 @@ class _Opened:
 
     def _write(self, caller: Any, at: int, count: int, *_: int) -> int:
         """The values at `values` of the caller's memory, written over a box of channel `channel` of the output."""
-        import numpy as np
-
         output = self.lent[1] if self.lent else None
         channel, values, box = self._asked(caller, at, count)
         shape = tuple(part.stop - part.start for part in box)
@@ -213,15 +209,11 @@ class _Opened:
         return self.call("ext_buffer", count) & 0xFFFFFFFF
 
     def _text(self, text: str) -> tuple[int, int]:
-        import numpy as np
-
         data = text.encode()
         return self.put(np.frombuffer(data, np.uint8), "uint8"), len(data)
 
     def put(self, values: Any, dtype: str = "float32") -> int:
         """``values`` in a buffer of the extension's memory."""
-        import numpy as np
-
         array = np.ascontiguousarray(values, dtype=dtype)
         at = self.buffer(-(-array.nbytes // 4))
         self.exports["memory"].write(self.store, array.tobytes(), at)
@@ -229,8 +221,6 @@ class _Opened:
 
     def get(self, at: int, shape: tuple[int, ...], dtype: str = "float32") -> Any:
         """The volume of ``shape`` at ``at``."""
-        import numpy as np
-
         data = self.exports["memory"].read(self.store, at, at + np.dtype(dtype).itemsize * math.prod(shape))
         return np.frombuffer(bytes(data), dtype).reshape(shape)
 
@@ -288,8 +278,6 @@ def _built(classpath: str, given: dict[str, Any], kinds: tuple[type, ...]) -> tu
 
 
 def _close(name: str, what: str, konfai: Any, extension: Any) -> None:
-    import numpy as np
-
     konfai = np.asarray(konfai, dtype=np.float32)
     if konfai.shape != extension.shape or not np.allclose(konfai, extension, rtol=1e-5, atol=1e-6, equal_nan=True):
         raise AppMetadataError(
@@ -316,8 +304,6 @@ class _Served:
         self.case_facts.clear()
 
     def is_dataset_exist(self, group: str, name: str) -> bool:
-        import numpy as np
-
         if group not in self.volumes:
             self.read.append(group)
             generator = np.random.default_rng(len(self.read))
@@ -335,7 +321,6 @@ class _Served:
 def _geometry(rank: int) -> tuple[dict[str, Any], Any]:
     """A grid of ``rank`` axes, and the attribute konfai's class reads it from: a spacing and a direction no axis
     shares, so a class that reads the wrong one is told apart."""
-    import numpy as np
     from konfai.utils.dataset import Attribute
 
     geometry = {
@@ -352,7 +337,6 @@ def _geometry(rank: int) -> tuple[dict[str, Any], Any]:
 def _check_transform(extension: Path, name: str, stage: Any, params: dict[str, Any], shape: tuple[int, ...]) -> None:
     """The extension is handed the volume with its grid, and says the grid it writes, where konfai's class records it
     in the attribute."""
-    import numpy as np
     from konfai.data.transform import LocalityKind, TransformInverse
 
     stage, volume = _taken(name, stage, params, shape)
@@ -439,7 +423,6 @@ def _check_locality(opened: _Opened, name: str, stage: Any, rank: int) -> None:
     """What the extension says it reads around the pixel it writes, against the class's ``patch_locality``, each asked
     as KonfAI Edge asks it: on a grid of one pixel, placed as the case is, and on three axes placed nowhere for a case
     that states no geometry."""
-    import numpy as np
     from konfai.data.transform import LocalityKind
     from konfai.utils.dataset import Attribute
 
@@ -506,8 +489,6 @@ def _taken(name: str, stage: Any, params: dict[str, Any], shape: tuple[int, ...]
     """``stage``, new after a try it refused, and a random volume of ``shape`` holding the first count of channels, up
     to 1024, the class takes, in float32 or, where it takes none, in int64 labels (past an Argmax): what its place in
     a chain hands it, which no config states."""
-    import torch
-
     generator = torch.Generator().manual_seed(0)
     refused: Exception | None = None
     for dtype, channels in ((dtype, channels) for dtype in (torch.float32, torch.int64) for channels in range(1, 1025)):
@@ -533,9 +514,6 @@ def _taken(name: str, stage: Any, params: dict[str, Any], shape: tuple[int, ...]
 
 
 def _check_reduction(extension: Path, name: str, fold: Any, params: dict[str, Any], shape: tuple[int, ...]) -> None:
-    import numpy as np
-    import torch
-
     generator = torch.Generator().manual_seed(0)
     copies = [torch.rand((1, *shape), generator=generator) for _ in range(3)]
     opened = _Opened(extension, REDUCTION, name, params)
@@ -547,9 +525,6 @@ def _check_reduction(extension: Path, name: str, fold: Any, params: dict[str, An
 
 
 def _check_fold(extension: Path, name: str, fold: Any, params: dict[str, Any], shape: tuple[int, ...]) -> None:
-    import numpy as np
-    import torch
-
     generator = torch.Generator().manual_seed(0)
     # What a patch enters the fold as depends on the head's channels, which no config states: the first count the
     # class takes.
@@ -579,9 +554,6 @@ def _check_fold(extension: Path, name: str, fold: Any, params: dict[str, Any], s
 def _check_criterion(
     extension: Path, name: str, criterion: Any, params: dict[str, Any], shape: tuple[int, ...]
 ) -> None:
-    import numpy as np
-    import torch
-
     generator = torch.Generator().manual_seed(0)
     # As many targets as the class's forward names, one for a variadic `*targets`.
     named = [
