@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#080b12">
 <title>KonfAI Apps</title>
-<meta name="description" content="Published KonfAI applications: segmentation, synthesis and registration systems packaged with one contract.">
+<meta name="description" content="The published KonfAI apps: choose a segmentation, registration or synthesis method, then run it on your images.">
 <link rel="stylesheet" href="design/fonts.css">
 <link rel="stylesheet" href="design/tokens.css">
 <link rel="stylesheet" href="design/components.css">
@@ -32,14 +32,15 @@
 
 <section class="hero small">
   <h1>KonfAI Apps</h1>
-  <p>A trained method in one folder. Give it a scan, get the result: there is no YAML to write, and all of it is there when you want to read it or fine-tune it.</p>
+  <p>Choose a method, then give it your images.</p>
 </section>
 
-<section class="shelf" aria-labelledby="every-published-app">
-  <div class="head"><h2 id="every-published-app">Every published app</h2><p role="status"></p></div>
-  <p class="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="find" type="search" placeholder="Search an organ, a scan, a method" aria-label="Search the apps" autocomplete="off"></p>
-  <p class="chips have" role="group" aria-label="Show the apps that read"><small>I have</small><button type="button" aria-pressed="true" data-have="">Any scan</button></p>
-  <div>
+<section class="shelf" aria-label="The published apps">
+  <div class="seek">
+    <p class="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="find" type="search" placeholder="Search an organ, a scan, a method" aria-label="Search the apps" autocomplete="off"></p>
+    <p class="chips have" role="group" aria-label="Show"><button type="button" aria-pressed="true" data-task="">All</button><button type="button" aria-pressed="false" data-task="segmentation">Segmentation</button><button type="button" aria-pressed="false" data-task="registration">Registration</button><button type="button" aria-pressed="false" data-task="synthesis">Synthesis</button></p>
+  </div>
+  <p role="status"></p>
   <div class="apps">
     <div class="app k-card wait"><div class="viz"></div></div>
     <div class="app k-card wait"><div class="viz"></div></div>
@@ -47,36 +48,50 @@
     <div class="app k-card wait"><div class="viz"></div></div>
     <div class="app k-card wait"><div class="viz"></div></div>
     <div class="app k-card wait"><div class="viz"></div></div>
-    <a class="app k-card yours hue-apps" href="https://konfai.readthedocs.io/en/latest/usage/packaging-apps.html#how-it-appears"><b>Yours</b><span>Publish it with one command and it takes its place here, with the picture and the words of its own folder.</span><code>konfai-apps publish ./my_app you/my-apps</code><em>What to put in the folder ↗</em></a>
+    <div class="app k-card wait"><div class="viz"></div></div>
+    <div class="app k-card wait"><div class="viz"></div></div>
   </div>
-  </div>
+  <p class="more" hidden><button type="button" class="k-btn ghost">Show all <b></b></button></p>
   <div hidden>
-    <h3>From other authors</h3>
+    <h2>From other authors</h2>
     <p>An app runs its author's code: run those you trust.</p>
     <div class="apps"></div>
   </div>
   <p class="silent">Hugging Face does not answer. The apps are listed <a href="https://huggingface.co/models?library=konfai">on its own page ↗</a>.</p>
-  <dialog id="open" aria-labelledby="open-t">
-    <button type="button" class="shut" aria-label="Close">×</button>
-    <div class="face"></div>
-    <div class="what">
-      <span class="k-kicker"></span>
-      <h3 id="open-t" tabindex="-1" autofocus></h3>
-      <div class="picks chips" role="group" aria-label="Choose an app"></div>
-      <p class="says" aria-live="polite"></p>
-      <h4>Where do you want to run it?</h4>
-      <div class="cmd" id="cmd" data-way="terminal">
-        <div class="as" role="group" aria-label="Where to run it"><button type="button" data-way="edge" data-edge="" aria-pressed="false">Browser <small class="tag">Soon</small></button><button type="button" data-way="terminal" aria-pressed="true">Terminal</button><button type="button" data-way="python" aria-pressed="false">Python</button><button type="button" data-way="slicer" aria-pressed="false">3D Slicer</button><button type="button" data-way="studio" aria-pressed="false">In words</button></div>
-        <pre id="run" aria-live="polite"><code></code></pre>
-        <div class="to" data-for="edge"><p>KonfAI Edge runs the model in this browser, and your scan stays on this machine.</p><a class="k-btn fill" href="edge.html">Open it in KonfAI Edge →</a></div>
-        <div class="to" data-for="slicer"><p>An extension runs it in 3D Slicer, beside your images.</p><a class="k-btn fill" href="https://github.com/vboussot/SlicerKonfAI">Get the extension ↗</a></div>
-        <div class="to" data-for="studio"><p>KonfAI Studio runs it for you in a conversation, and shows the result.</p><a class="k-btn fill" href="studio.html" data-studio="">Ask KonfAI Studio →</a></div>
-      </div>
-      <a class="hub" href="https://huggingface.co/models?library=konfai">Its files on Hugging Face ↗</a>
-    </div>
-  </dialog>
   <noscript><p>The apps are listed <a href="https://huggingface.co/models?library=konfai">on Hugging Face ↗</a>.</p></noscript>
+  <p class="ends"><a href="apps.html#training">Train your own network →</a><a href="https://konfai.readthedocs.io/en/latest/usage/packaging-apps.html">Publish your app ↗</a></p>
 </section>
+
+<dialog id="app" closedby="any" aria-labelledby="named">
+<header class="who">
+  <h2 id="named" tabindex="-1" autofocus></h2><select class="which" aria-label="Its model" hidden></select>
+  <nav class="uses" aria-label="Task"><a href="#inference" data-task="inference">Inference</a><a href="#evaluation" data-task="evaluation" hidden>Evaluation</a><a href="#uncertainty" data-task="uncertainty" hidden>Uncertainty</a><a href="#training" data-task="training" hidden>Training</a></nav>
+  <p class="says"></p>
+  <form method="dialog"><button aria-label="Close">×</button></form>
+</header>
+<p class="wait" role="status"></p>
+<div class="desk" hidden>
+  <p class="needs" hidden>It runs in this page with Chrome or Edge 137 or later, on a computer. Elsewhere:</p>
+  <p class="weighs" role="status" hidden></p>
+  <div class="as what" role="group" aria-label="What to score"><button type="button" data-alone="false">Run it, then score</button><button type="button" data-alone="true">Score a result I have</button></div>
+  <div class="tools">
+    <konfai-app class="run"></konfai-app>
+    <konfai-evaluation class="score"></konfai-evaluation>
+    <konfai-fine-tuning></konfai-fine-tuning>
+  </div>
+  <konfai-workflow data-title="Your own network"></konfai-workflow>
+  <konfai-app class="trained" data-title="Your own network" hidden></konfai-app>
+  <figure class="face"></figure>
+  <details class="cmd">
+    <summary>Run it elsewhere</summary>
+    <div class="as" role="group" aria-label="Where to run it"><button type="button" data-way="terminal">Terminal</button><button type="button" data-way="python">Python</button><button type="button" data-way="slicer">3D Slicer</button></div>
+    <div class="as from" role="group" aria-label="What the training starts from"><button type="button" data-from="weights">From its weights</button><button type="button" data-from="scratch">From scratch</button></div>
+    <pre aria-live="polite"><code></code></pre>
+    <p class="to" data-for="slicer">An extension runs it in 3D Slicer, beside your images. <a href="https://github.com/vboussot/SlicerKonfAI">Get the extension ↗</a></p>
+    <a class="hub" href="https://huggingface.co/models?library=konfai">Its files on Hugging Face ↗</a>
+  </details>
+</div>
+</dialog>
 
 </main>
 <footer class="foot">

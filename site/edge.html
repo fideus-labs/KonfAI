@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#080b12">
 <title>KonfAI Edge</title>
-<meta name="description" content="KonfAI Edge: KonfAI apps in a browser tab, no server. Under construction.">
+<meta name="description" content="KonfAI Edge: run KonfAI apps, score them, measure their uncertainty and train networks in a browser tab, no server.">
 <link rel="stylesheet" href="design/fonts.css">
 <link rel="stylesheet" href="design/tokens.css">
 <link rel="stylesheet" href="design/components.css">
@@ -32,26 +32,23 @@
 
 <section class="hero home">
   <canvas id="volume" aria-hidden="true"></canvas>
-  <p class="mark"><img src="assets/konfai-logo.png" alt="KonfAI" width="113" height="34"> Edge<span data-edge=""><span class="k-kicker tag">Soon</span></span></p>
-  <h1>Medical-imaging apps, <em>in your browser</em></h1>
-  <p class="lead">The model runs on the machine that opens the page. No server, and the images stay on it.</p>
+  <p class="mark"><img src="assets/konfai-logo.png" alt="KonfAI" width="113" height="34"> Edge</p>
+  <h1>Medical-imaging AI, <em>in your browser</em></h1>
+  <p class="lead">KonfAI apps run in a browser tab. Nothing to install, and your images stay on your machine.</p>
+  <p class="acts"><a class="k-btn fill" href="apps.html">Choose an app →</a><a class="k-btn ghost" href="apps.html#training">Train your own</a></p>
 </section>
 
-<section id="bench" aria-label="Run an app" hidden>
-  <div class="tabs" role="group" aria-label="Method"></div>
-  <p class="address"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v6.5h-9z"/></svg><code></code><span>Stays on this machine</span></p>
-  <div class="stage">
-    <figure class="screen"></figure>
-    <form>
-      <fieldset class="app"><legend class="k-kicker">App</legend><div class="opts"></div><small></small></fieldset>
-      <fieldset class="inputs"><legend class="k-kicker">Your image</legend><div></div></fieldset>
-      <fieldset class="preset" hidden><legend class="k-kicker">Preset</legend><div class="opts"></div><small></small></fieldset>
-      <fieldset class="then" hidden><legend class="k-kicker">After the run</legend><div class="opts"></div><small></small></fieldset>
-      <div class="run"><button type="button" class="k-btn" disabled>Run in this tab<small>Soon</small></button><button type="button" class="k-btn fill">Copy the command</button></div>
-    </form>
-  </div>
+<ul class="trio">
+  <li class="k-card"><h2>The same files</h2><p>The page reads the app's own configuration and network, as its author published them on Hugging Face.</p></li>
+  <li class="k-card"><h2>Your graphics card</h2><p>WebGPU does the computing, in Chrome or Edge 137 or later on a computer.</p></li>
+  <li class="k-card"><h2>No server</h2><p>The model is downloaded once and kept by your browser. No image is ever sent.</p></li>
+</ul>
+
+<section id="embed" class="then k-reveal">
+  <h2>Put it in your page</h2>
+  <p>Two lines, in any web page. <a href="https://www.npmjs.com/package/@fideus-labs/konfai-edge">The package</a> has an element for each task: inference, evaluation, uncertainty and training.</p>
+  <pre><code></code></pre>
 </section>
-<noscript><p>The choices need JavaScript. <a href="apps.html">The gallery of apps</a> gives each command.</p></noscript>
 
 </main>
 <footer class="foot">

@@ -122,32 +122,31 @@ and `--force-update` fetches it again over an earlier download.
 
 ## How it appears
 
-The [Apps page](https://fideus-labs.github.io/KonfAI/apps.html), KonfAI Edge and KonfAI Studio draw a card from the
-files of the repository. No app is written in them, so yours looks like the others as soon as it is published.
+The [Apps page](https://fideus-labs.github.io/KonfAI/apps.html) and KonfAI Studio draw a card from the files of the
+repository. No app is written in them, so yours looks like the others as soon as it is published.
 
 ```{figure} ../_static/apps/contract.webp
-:alt: The files of VBoussot/ImpactSynth beside the card drawn from them. Numbers link each file or key to what it shows.
+:alt: The files of VBoussot/ImpactSynth beside the app's window on the page. Numbers link each file or key to what it shows.
 :width: 100%
 
-A repository is a card, and each app folder in it is a button.
+A repository is a card of the page. The card opens the app, and each app folder is one of its models.
 ```
 
-| On the card | Comes from | Without it |
+| On the page | Comes from | Without it |
 | --- | --- | --- |
 | The picture | `preview.webp` (or `.png`) in the app folder | The app's name, in colours |
 | The other side of the light | `preview_input.webp` (or `.png`) | The same picture, in grey |
 | The sentence | `short_description` in `app.json` | Required |
-| The kind | `task` in `app.json`: `segmentation`, `synthesis` or `registration` | "App" |
-| The scans it reads | `display_name` of the inputs, such as `Image (CT or MR)` | The tags of the repository |
-| Evaluation, uncertainty | An `Evaluation.yml`, an `Uncertainty.yml` in the app folder | Not offered |
+| The kind, written in Studio, a colour on the page | `task` in `app.json`: `segmentation`, `synthesis` or `registration` | "App" |
+| Evaluation, uncertainty, training | An `Evaluation.yml`, an `Uncertainty.yml`, a `Config.yml` in the app folder | Not offered |
 | The title and the line under it | `title` and `short_description` at the top of the repository's `README.md` | The repository's name |
 
 **One picture or two.** A segmentation needs one: its structures show in colour on one side of the light, and in grey
 on the other. A synthesis needs two, the result and what it started from, framed the same way. A registration needs
-two as well: the moving image once moved, with a grid the field bends, and the fixed image.
+two as well: the two scans one over the other, once registered and as they were given.
 
 **A good picture** is a real result on a transparent ground, 800 pixels high or so, with no text and no margin. One
-more than twice as wide as it is high, such as a whole body lying down, gets a wide card and passes under the light.
+more than twice as wide as it is high, such as a whole body lying down, passes under the light.
 Use a scan you may publish, and credit it in the `README.md`.
 
 The page lists the public repositories whose card declares `library_name: konfai`, which `konfai-apps publish` sets.

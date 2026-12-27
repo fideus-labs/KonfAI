@@ -109,5 +109,5 @@ I/O performance.
 
 ## The card of an app
 
-`contract.webp` is the tile of `VBoussot/ImpactSynth` as the site draws it, beside the names of the files it comes from.
+`contract.webp` is the window of `VBoussot/ImpactSynth` as the site draws it, beside the names of the files it comes from.
 Its two pictures are the MR of case `1HNA001` of the public demo dataset and what `VBoussot/ImpactSynth:MR` made of it.
