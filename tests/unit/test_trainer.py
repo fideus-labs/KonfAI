@@ -843,6 +843,17 @@ def test_resume_with_override_restarts_polylr_from_value() -> None:
         assert net.optimizer.param_groups[0]["lr"] == override * (1 - epoch / max_steps) ** exponent
 
 
+@pytest.mark.parametrize("first", [None, 40])
+def test_a_new_training_follows_polylr_from_its_second_epoch(first: int | None) -> None:
+    net, _, _ = _make_net(lambda opt: PolyLRScheduler(opt, initial_lr=0.1, max_steps=100, current_step=first))
+
+    net.load({}, init=False)  # what TRAIN calls
+
+    for epoch in range(4):
+        assert net.optimizer.param_groups[0]["lr"] == 0.1 * (1 - ((first or 0) + epoch) / 100) ** 0.9
+        net.update_lr()
+
+
 # ---- RESUME checkpoint URL ----
 
 

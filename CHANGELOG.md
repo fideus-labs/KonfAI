@@ -719,8 +719,9 @@ under the file's name, where its other keys are: they were read under `name`, so
 in excess, as a prediction does: it ended on a Python traceback
 - **train**: a RESUME on a file without a `Model` entry is refused, as in a prediction: it trained from new weights. On a
 checkpoint of a training that holds no optimizer state, it says that a new optimizer starts
-- **train**: `PolyLRScheduler` goes on from the epoch it reached after `--lr`, a live change of the learning rate, a
-fine-tuning or a RESUME without the schedule's state: it repeated one epoch's rate, then stayed one behind
+- **train**: `PolyLRScheduler` follows its formula from the second epoch of any training: it repeated the first rate, then
+stayed one epoch behind, as it did after `--lr`, a live change, a fine-tuning or a RESUME without the schedule's state.
+Its `current_step` holds past the first epoch, where the rate went back to the start of the schedule
 - **train**: the validation that opens a fine-tuning runs under `autocast`, as the later ones do: it ran in full
 precision, which takes more memory
 - **train**: a live control file that is not UTF-8 is ignored, as any malformed one is: it ended the training

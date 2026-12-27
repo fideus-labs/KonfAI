@@ -89,7 +89,7 @@ class PolyLRScheduler(torch.optim.lr_scheduler.LRScheduler):
         self.initial_lr = initial_lr
         self.max_steps = max_steps
         self.exponent = exponent
-        self.ctr = 0 if current_step is None else current_step
+        self.first_step = self.ctr = current_step or 0
 
         for param_group in optimizer.param_groups:
             param_group["lr"] = initial_lr
@@ -101,7 +101,7 @@ class PolyLRScheduler(torch.optim.lr_scheduler.LRScheduler):
         if current_step is None:
             if self.last_epoch != -1:
                 self.last_epoch += 1
-                current_step = self.last_epoch
+                current_step = self.first_step + self.last_epoch
             else:
                 current_step = self.ctr
                 self.ctr += 1
