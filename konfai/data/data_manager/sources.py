@@ -529,7 +529,6 @@ class Data(DataSources):
             overlap=self.patch.overlap if self.patch is not None else None,
             buffer_size=self._buffer_size,
             use_cache=use_cache,
-            batch_size=self.batch_size,
             single_pass=self._reads_each_case_once,
         )
         resolved_num_workers = self._num_workers
@@ -1139,6 +1138,7 @@ class Data(DataSources):
                 dataset_iter = self.datasetIter(
                     data={group: [items[index] for index in indices] for group, items in managers.items()},
                     mapping=mapping,
+                    batch_size=self.batch_size,
                     data_augmentations_list=self._get_data_augmentations(
                         loader_index == 0 or self.validation_augmentations
                     ),

@@ -846,6 +846,8 @@ image needs, how much was free and what to do; PyTorch's own message is in the r
 for an app, which keeps no log of a run that failed
 - **predictor**: `batch_size: 2` or more with a free (`0`) patch axis takes cases of different sizes: each patch is
 padded to the largest case, as under `batch_size: 0`. The patches did not stack, and the run stopped
+- **predictor**: a `batch_size` the GPU cannot hold is halved before any patch is cut smaller, and where no axis is free,
+which ended the run
 - **predictor**: with `mode: resample`, the pixel budget is compared with the largest case, no longer with the box around
 every case's grid: a pair whose images differ in shape was coarsened although each fits, and
 `impact-reg-konfai --out-of-core whole` computed its field, then refused it

@@ -501,9 +501,9 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 elif self.model_composite.release_resident():
                     # The resident members give their room back before the batch or the patch shrinks.
                     change = "checkpoints reload, restarting."
-                elif measure_batch_on is not None and predictor.batch > 1:
-                    # A measured batch over what the device holds halves before any patch shrinks.
-                    batch_cap = predictor.batch // 2
+                elif predictor.batch > 1:
+                    # A batch over what the device holds halves before any patch shrinks: the patches stay whole.
+                    batch_cap = self.dataset.batch_size = predictor.batch // 2
                     change = f"batch {batch_cap}, restarting."
                 elif self.dataset.patch is None and device is not None and self.size == 1:
                     raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory

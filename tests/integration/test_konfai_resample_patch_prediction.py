@@ -112,6 +112,7 @@ def resample_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
     paths = prepare_experiment_dir(experiment_dir, TRAIN_NAME)
     base = (experiment_dir / "Prediction.yml").read_text(encoding="utf-8")
     resample = replace_once(base, "patch_size: [1, 16, 16]", "patch_size: [1, 0, 0]\n      mode: resample")
+    resample = replace_once(resample, "batch_size: 16", "batch_size: 1")
     budget = replace_once(resample, "extend_slice: 0", "extend_slice: 0\n      max_voxels: 200")
     (experiment_dir / "PredictionBudget.yml").write_text(budget, encoding="utf-8")
     (experiment_dir / "PredictionOom.yml").write_text(resample, encoding="utf-8")

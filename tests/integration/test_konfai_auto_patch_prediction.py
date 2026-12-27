@@ -49,12 +49,12 @@ ATTEMPTS = []
 
 
 def install_auto_patch_probes() -> None:
-    """Force the first attempt to OOM and stub the CUDA readings (this is a CPU-only run)."""
+    """Force the first two attempts to OOM and stub the CUDA readings (this is a CPU-only run)."""
     original_run = predictor_loop._Predictor.run
 
     def run_with_forced_oom(self):
-        ATTEMPTS.append(list(self.dataset.get_patch_config()[0]))
-        if len(ATTEMPTS) == 1:
+        ATTEMPTS.append((self.batch, list(self.dataset.get_patch_config()[0])))
+        if len(ATTEMPTS) <= 2:
             raise torch.cuda.OutOfMemoryError("forced OOM: pretend the full-slice forward does not fit")
         return original_run(self)
 
@@ -89,10 +89,10 @@ def main() -> None:
     with predictor as configured:
         configured.setup(1)
         configured(0)
-    # Attempt 1: the free axes at full extent; attempt 2: one more patch along the first free axis, its
-    # 16 voxels cut into two equal parts (the pinned Z=1 never moves). Anything else means the restart
-    # loop did not do its job.
-    if ATTEMPTS != [[1, 0, 0], [1, 8, 16]]:
+    # Attempt 1: the free axes at full extent; attempt 2: half the batch, the patches whole; attempt 3: one more
+    # patch along the first free axis, its 16 voxels cut into two equal parts (the pinned Z=1 never moves).
+    # Anything else means the restart loop did not do its job.
+    if ATTEMPTS != [(2, [1, 0, 0]), (1, [1, 0, 0]), (1, [1, 8, 16])]:
         raise RuntimeError(f"unexpected restart sequence: {ATTEMPTS}")
 
 
@@ -109,6 +109,7 @@ def auto_patch_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str,
     base = (experiment_dir / "Prediction.yml").read_text(encoding="utf-8")
     auto = replace_once(base, "patch_size: [1, 16, 16]", "patch_size: [1, 0, 0]")
     auto = replace_once(auto, "overlap: None", "overlap: 0")
+    auto = replace_once(auto, "batch_size: 16", "batch_size: 2")
     (experiment_dir / "PredictionAuto.yml").write_text(auto, encoding="utf-8")
 
     runner_path = experiment_dir / "run_auto_patch_prediction.py"
