@@ -810,7 +810,9 @@ class AppService:
                 " the transform, so they would score the pair before registration. Register with run_app (action"
                 " 'infer'), then score the result with run_registration_evaluate, which applies the transform."
             )
-        read = {name: options.pop(name) for name in ("tta", "max_voxels", "config_overrides") if name in options}
+        read: dict[str, Any] = {
+            name: options.pop(name) for name in ("tta", "max_voxels", "config_overrides") if name in options
+        }
         if any(options.values()):
             raise ValueError(
                 f"{ref!r} is a registration app: it has no checkpoints to ensemble, no batch and no stack to keep,"
