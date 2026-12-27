@@ -889,28 +889,16 @@ def read_template_summary(name: str) -> dict[str, Any]:
     name="solve_task",
     description="Route a dataset+goal request: use an existing app, fine-tune one, or train from scratch.",
 )
-def prompt_solve_task(task: str, dataset_summary: str = "") -> list[dict[str, Any]]:
-    return [
-        {
-            "role": "user",
-            "content": SOLVE_TASK_PROMPT.format(task=task, dataset_summary=dataset_summary or "(not provided)"),
-        }
-    ]
+def prompt_solve_task(task: str, dataset_summary: str = "") -> str:
+    return SOLVE_TASK_PROMPT.format(task=task, dataset_summary=dataset_summary or "(not provided)")
 
 
 @mcp.prompt(
     name="clarify_task_and_groups",
     description="Ask the user the minimum questions needed to map dataset groups to a KonfAI task.",
 )
-def prompt_clarify_task_and_groups(task: str, dataset_summary: str = "") -> list[dict[str, Any]]:
-    return [
-        {
-            "role": "user",
-            "content": CLARIFY_TASK_AND_GROUPS_PROMPT.format(
-                task=task, dataset_summary=dataset_summary or "(not provided)"
-            ),
-        }
-    ]
+def prompt_clarify_task_and_groups(task: str, dataset_summary: str = "") -> str:
+    return CLARIFY_TASK_AND_GROUPS_PROMPT.format(task=task, dataset_summary=dataset_summary or "(not provided)")
 
 
 @mcp.prompt(
@@ -921,15 +909,10 @@ def prompt_design_config_strategy(
     task: str,
     dataset_summary: str,
     modeling_intent: str = "undecided",
-) -> list[dict[str, Any]]:
-    return [
-        {
-            "role": "user",
-            "content": PLAN_CONFIG_STRATEGY_PROMPT.format(
-                task=task, modeling_intent=modeling_intent, dataset_summary=dataset_summary
-            ),
-        }
-    ]
+) -> str:
+    return PLAN_CONFIG_STRATEGY_PROMPT.format(
+        task=task, modeling_intent=modeling_intent, dataset_summary=dataset_summary
+    )
 
 
 @mcp.prompt(
@@ -939,15 +922,10 @@ def prompt_design_config_strategy(
 def prompt_debug_config_warning(
     warning_summary: str,
     config_summary: str = "",
-) -> list[dict[str, Any]]:
-    return [
-        {
-            "role": "user",
-            "content": DEBUG_CONFIG_WARNING_PROMPT.format(
-                warning_summary=warning_summary, config_summary=config_summary or "(not provided)"
-            ),
-        }
-    ]
+) -> str:
+    return DEBUG_CONFIG_WARNING_PROMPT.format(
+        warning_summary=warning_summary, config_summary=config_summary or "(not provided)"
+    )
 
 
 @mcp.resource("sessions://list")

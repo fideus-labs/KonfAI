@@ -779,6 +779,8 @@ found by its header: the pixel file was taken, which nothing reads alone
 - **mcp**: `session(action='import')` keeps a job's writes inside the session: `include_artifacts='link'` links the
 dataset alone and copies the checkpoints, predictions, evaluations and statistics. A job of the session wrote into the
 source experiment, and `run_train(overwrite=True)` removed its checkpoints
+- **mcp**: a client gets the server's four prompts (`solve_task`, `clarify_task_and_groups`, `plan_config_strategy`,
+`debug_config_warning`): each one ended on an error, in 1.9.1 too
 - **mcp**: a job's end is read from its log after a server restart: a job that ended cleanly while the server was down
 became an error, and one killed without a trace became done. A job an earlier server launched and that still runs across
 the upgrade ends as an error

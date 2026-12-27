@@ -639,9 +639,23 @@ def test_package_from_session_runs_onnx_export_in_subprocess(tmp_path: Path, mon
 
 @pytest.mark.usefixtures("workspace_root")
 def test_the_solve_task_prompt_names_the_app_tools(load_mcp_server: Callable[[], ModuleType]) -> None:
-    content = load_mcp_server().prompt_solve_task("segment the liver", "one CT group")[0]["content"]
+    content = load_mcp_server().prompt_solve_task("segment the liver", "one CT group")
     for tool in ("run_app", "fine_tune_app", "fetch_app", "design_config_strategy"):
         assert tool in content
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_a_client_gets_every_prompt(load_mcp_server: Callable[[], ModuleType]) -> None:
+    async def texts() -> list[str]:
+        async with fastmcp.Client(load_mcp_server().mcp) as client:
+            answers = [
+                await client.get_prompt(prompt.name, {argument.name: "liver" for argument in prompt.arguments or []})
+                for prompt in await client.list_prompts()
+            ]
+        return [answer.messages[0].content.text for answer in answers]
+
+    prompts = asyncio.run(texts())
+    assert len(prompts) == 4 and all("liver" in text for text in prompts)
 
 
 def test_set_parameters_preserve_value_types(
