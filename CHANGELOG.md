@@ -703,6 +703,8 @@ the memory error, which says what the network needs. The run coarsened the case 
 - **vram**: when a card runs out of memory and the groups of a case cannot be cut into smaller patches together (an
 image and a prompt of shape `[3]`), a prediction or a training ends on the memory error, after a line that says the
 patch axes cannot be planned again: it ended on a refusal about the patch grid
+- **data**: a prediction that ran out of memory and started again writes the case whose chain changes its grid
+(`Resample` with `inverse: true`): it stopped at the end of that case on `'Size' is not in the case's attributes`
 - **train**: a loss named by a dotted classpath (`regression.MSE`) takes the weight its `schedulers` give: it trained at
 weight 1. An output, a target or a group whose name holds a dot reads its own block too, in an evaluation as well
 - **train**: a YAML model whose `name` is not its file's reads its optimizer, its schedulers, its losses and its patch
