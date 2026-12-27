@@ -594,6 +594,19 @@ def test_init_in_an_empty_folder_writes_the_configuration_and_succeeds(tmp_path:
     assert "dataset_filenames" in written.read_text(encoding="utf-8")
 
 
+def test_init_writes_the_defaults_of_an_augmentation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run binds the augmentations after it read the dataset: --init stopped before, and left their defaults out."""
+    config = tmp_path / "Config.yml"
+    config.write_text(
+        "Trainer:\n  Dataset:\n    augmentations:\n      A:\n        data_augmentations:\n"
+        "          Flip: {f_prob: [0, 0.5, 0.5]}\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["konfai", "TRAIN", "--init"])
+    main_module.main()
+    assert "vector_field: false" in config.read_text()
+
+
 def test_check_lists_every_mistake_and_leaves_the_config_as_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

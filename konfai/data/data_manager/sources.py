@@ -588,6 +588,9 @@ class Data(DataSources):
         )
 
     def prepare(self) -> None:
+        if self._managers is None:
+            for key, data_augmentations in self.data_augmentations_list.items():
+                data_augmentations.prepare(key)
         super().prepare()
         # The managers are what says how each case is read, which is what the worker default turns on.
         self._configure_data_loading(self.use_cache)
@@ -739,10 +742,8 @@ class Data(DataSources):
         return datasets
 
     def _prepare_datasets(self) -> None:
-        """Bind the augmentations, then split the selected cases and build both
-        partitions: a manager copies the patch and counts the draws at construction."""
-        for key, data_augmentations in self.data_augmentations_list.items():
-            data_augmentations.prepare(key)
+        """Split the selected cases and build both partitions: a manager copies the patch and counts the draws at
+        construction."""
         names, dataset_name = self._select_cases()
         managers = counts = None
         if isinstance(self.validation, float):
