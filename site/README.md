@@ -58,8 +58,11 @@ The plane of light over a picture is `design/scan.css`.
 
 `edge.html` presents KonfAI Edge and gives the two lines that put an app in another page. In the window of an app, one
 `<konfai-app>` serves the inference, the evaluation and the uncertainty: its `chain` names the task, its parts are
-laid on the page's grid, and the image given stays from one task to the next. `<konfai-fine-tuning>` and
-`<konfai-workflow>` serve the trainings.
+laid on the page's grid, and the image given stays from one task to the next. The preset chosen there goes into the
+commands of the window and into its address (`&preset=`). The star of a card keeps the method among the visitor's
+favorites, in this browser alone (`localStorage`, `konfai-favorites`): they come first, and a chip shows them alone.
+An app of ours runs in the page when its folder holds the graph, and when each app it `needs` does too.
+`<konfai-fine-tuning>` and `<konfai-workflow>` serve the trainings.
 
 That training opens on the example of the dataset `VBoussot/konfai-demo` (`EXAMPLE` and `FOLDER` in `landing.js`): its
 `Config.yml`, its network `UNet.yml` and five small scans. The checkpoint it leaves joins the files of the example's `App/`
