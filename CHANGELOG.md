@@ -259,6 +259,19 @@ A name of `groups_src` that holds a `*` is refused by a message that gives it: d
 `konfai.utils.dataset.backend`, `region_geometry` and `displacement_field_to_data` in `konfai.utils.dataset.attribute`,
 and `entry_links` in `konfai.utils.dataset.staging`.
 
+#### Helpers of the Python API that nothing called are gone
+
+| Gone | Instead |
+|---|---|
+| `LocalAppRepository.save_default_parameters` | `save_preset`: the tuned values under a name, the app's defaults kept |
+| `konfai_apps.app.AbstractKonfAIApp` | `KonfAIApp` and `KonfAIAppClient`, which no longer share a base |
+| `konfai_apps.app.run_remote_job` | `KonfAIAppClient.run_remote_job` |
+| `konfai_apps.cli.add_common_konfai_apps` | the `konfai-apps` command |
+| `konfai.utils.dicom.sort_series` and `read_volume` | `read_dicom_series`, or `read_dicom_series_slice` for a region |
+| `get_ome_zarr_info(...)["geometry"]` | its `axes`, `scale` and `translation`, in the store's order |
+| `index` of `Dataset.get_names` | the list it returns, sorted, indexed by the caller |
+| `classification.resnet.AbstractResBlock` | `ResBlock` or `ResBottleneckBlock` |
+
 ### 🔀 Behavior changes
 
 - `konfai[monai]` installs MONAI below 1.6: six of its losses give other values from 1.6 on, and a training keeps the
