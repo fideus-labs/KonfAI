@@ -554,7 +554,7 @@ if (shelf) (function () {
       tile.classList.toggle("off", !first); if (first) tile.querySelector("a").href = address(first, "inference");
       return first;
     }).length;
-    racks[0].classList.toggle("few", few); more.hidden = !few; more.querySelector("b").textContent = left;
+    shelf.classList.toggle("few", few); more.hidden = !few; more.querySelector("b").textContent = left;
     racks[1].parentNode.hidden = !racks[1].querySelector(".app:not(.off)");
     said.textContent = left || !tiles.length ? "" : "No app matches. Try an organ, a scan or a method.";
   };
@@ -654,7 +654,7 @@ if (desk) (function () {
       [page, tuner, score].forEach(function (part) { part.dataset.title = app.title; });
       [page].concat(app.tunes ? tuner : [], app.offers.includes("evaluation") && app.task !== "registration" ? score : []).forEach(function (part) { if (part.getAttribute("ref") !== app.ref) part.setAttribute("ref", app.ref); });
       if (app.said.protocols) page.setAttribute("prompts", asks(app.said)); // clicks, a box or both, on the image
-      page.inference.options = task === "uncertainty" && copies(app) ? { tta: copies(app) } : {};
+      if (!page.running) page.inference.options = task === "uncertainty" && copies(app) ? { tta: copies(app) } : {};
     }).catch(function () {});
   };
   var put = function (next) { // an app: its name, its picture
