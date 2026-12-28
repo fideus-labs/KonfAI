@@ -46,7 +46,7 @@ revision). An output's events, at ``<object>/outputs/<group>``, each with its ``
 
 - ``OutputDescription`` add: the output made anew, its ``size`` (x, y, z), ``channels``, ``dtype`` (NumPy's), its
   ``origin``, ``spacing`` and ``direction``; its values follow as the update of its whole grid.
-- ``OutputUpdate`` update: ``box``, ``[start, stop)`` voxels of each axis (x, y, z) of the output's grid, in place of
+- ``OutputUpdate`` update: ``box``, ``[start, stop)`` pixels of each axis (x, y, z) of the output's grid, in place of
   what it held there; its values in ``path``, a MetaImage on the box's grid; their ``hash`` (:func:`content_hash`).
 - ``OutputRemoved`` remove: the output is gone (its object removed, or its image, or a revert).
 
@@ -84,6 +84,8 @@ import numpy as np
 from konfai import RemoteServer
 from konfai.utils.dataset import memory_file
 
+from .options import installed_version
+
 PREFIX = "konfai-session:"
 #: The protocol's version, said by every Session event
 SCHEMA = 1
@@ -101,7 +103,7 @@ EVENTS: dict[str, tuple[tuple[str, ...], list[str | None]]] = {
 #: The events an incremental session says of its outputs, which a client applies to its copy of them (:func:`apply`): a
 #: response whose files did not come says none of them, a description alone would make an output anew, of zeros.
 OUTPUT_EVENTS = ("OutputDescription", "OutputUpdate", "OutputRemoved")
-#: The side, in voxels, of the tiles an incremental session hashes an output by (:func:`tiled_hash`)
+#: The side, in pixels, of the tiles an incremental session hashes an output by (:func:`tiled_hash`)
 TILE = 64
 SESSION_PREDICT_SECONDS = 3600.0  # a server's deadline for one prediction, the first building and loading the model
 #: The apps being run as another's needs, by the sessions that run them: a need met twice is a cycle.
@@ -146,7 +148,7 @@ def tile_digests(
     values: np.ndarray, digests: dict[tuple, bytes] | None = None, boxes: list[tuple[slice, ...]] | None = None
 ) -> dict[tuple, bytes]:
     """Each tile's BLAKE2b-256 (its values in C order, little-endian, channel first), by its index on the grid of
-    :data:`TILE`-voxel tiles of ``values``' spatial axes: every tile, or those ``boxes`` reach, in ``digests``."""
+    :data:`TILE`-pixel tiles of ``values``' spatial axes: every tile, or those ``boxes`` reach, in ``digests``."""
     little = values.dtype.newbyteorder("<") if values.dtype.byteorder == ">" else values.dtype
     if digests is None or boxes is None:
         digests, boxes = {}, [tuple(slice(0, extent) for extent in values.shape[1:])]
@@ -179,7 +181,7 @@ def _hashed_header(prefix: bytes, values: np.ndarray, attributes: Mapping[str, A
 
 def file_signature(path: str | Path) -> tuple[str, int, int] | None:
     """What names a file's values while it does not change: its path, size and time; None for a detached header (.mhd,
-    .hdr) or a folder (a DICOM series, an OME-Zarr store), whose voxels are in files of their own that it does not
+    .hdr) or a folder (a DICOM series, an OME-Zarr store), whose pixels are in files of their own that it does not
     follow."""
     if str(path).lower().endswith((".mhd", ".hdr")) or Path(path).is_dir():
         return None
@@ -201,14 +203,8 @@ def given(key: str, value: Any) -> bool:
 def opened(record: dict, options: dict[str, Any], gpu: list[int]) -> dict:
     """What a Session event says of the app as it runs: its record (its revision, preset and ``--set``), the options
     it runs with, the versions of KonfAI and konfai-apps, its device."""
-    from importlib.metadata import PackageNotFoundError, version
-
     import konfai
 
-    try:
-        apps_version = version("konfai-apps")
-    except PackageNotFoundError:  # a checkout run from its folder
-        apps_version = "unknown"
     device = "cpu"
     if gpu:
         import torch
@@ -218,7 +214,7 @@ def opened(record: dict, options: dict[str, Any], gpu: list[int]) -> dict:
     return {
         "app": record,
         "options": {k: v for k, v in options.items() if k != "config_overrides" and given(k, v)},
-        "versions": {"konfai": konfai.__version__, "konfai_apps": apps_version},
+        "versions": {"konfai": konfai.__version__, "konfai_apps": installed_version("konfai-apps", "unknown")},
         "device": device,
     }
 
@@ -246,7 +242,7 @@ def _kept_copy(path: Path, folder: Path) -> Path:
 
 
 def _prompts(path: Path) -> dict | None:
-    """A .fcsv's points in clear when they are prompts, each labelled a kind of point; None for landmarks."""
+    """A .fcsv's points in clear when they are prompts, each labeled a kind of point; None for landmarks."""
     from konfai.utils.dataset.landmarks import read_landmarks
 
     points, labels = read_landmarks(path)
@@ -273,8 +269,9 @@ def ask(stdin: TextIO, stdout: Any, sent: dict, log: MutableSequence[str], every
     """Send ``sent`` to a session and read its answer, the other lines kept in ``log``: its refusal, the Prediction it
     caused (an Object add or update), or the event as the session took it. With ``every``, the list of every message
     it said of ``sent``, the answer last: an Object as taken, an incremental session's events of its outputs."""
-    stdin.write(json.dumps(sent) + "\n")
-    stdin.flush()
+    with suppress(OSError):  # the pipe of a session that stopped: what it last said, read below, tells why
+        stdin.write(json.dumps(sent) + "\n")
+        stdin.flush()
     predicting = sent.get("type") == "Object" and sent.get("kind") != "remove"  # a malformed one: refused
     said = []
     for line in stdout:
@@ -455,7 +452,6 @@ class Events:
 
     def _session(self, sent: dict) -> None:
         self._incremental(sent)  # refused before anything goes
-        self.runner.reset()
         self.seen.clear()  # an earlier session's answers are not this one's
         self.answers.append(self.start(sent))
 
@@ -835,6 +831,7 @@ class LocalRunner:
         self.cases: dict[str, str] = {}
 
     def open(self) -> dict:
+        self.reset()
         return opened(self.app.app_repository.record(self.options.get("config_overrides")), self.options, self.gpu)
 
     def _session(self) -> Any:
@@ -894,7 +891,7 @@ class LocalRunner:
         written = self._session().write({case: self._handed(inputs)}, folder)[case]
         outputs = {
             group: {
-                "path": (file.relative_to(self.output) if file.is_relative_to(self.output) else file).as_posix(),
+                "path": _journaled(file, self.output),
                 "hash": digest,
             }
             for group, (file, digest) in written.items()
@@ -971,8 +968,15 @@ class RemoteRunner:
         return target
 
     def open(self) -> dict:
+        """Another session: in the process of the last one, which has imported all it needs, while the server holds it."""
         from urllib.parse import quote
 
+        self.objects.clear()
+        if self.session_id is not None:
+            try:
+                return self._started()
+            except Exception:  # closed there
+                self.reset()
         opened = self._call(
             "POST",
             f"/apps/{quote(self.app, safe='/:@')}/sessions",  # an app#preset's preset is no URL fragment
@@ -980,9 +984,15 @@ class RemoteRunner:
             data={"gpu": ",".join(str(g) for g in self.gpu)},
         ).json()
         self.session_id = opened["session_id"]
-        if self.incremental:  # the server's session says boxes too
-            self._send(event("Session", "add", "/session", {"incremental": True}), every=True)
-        return {**opened["session"]["data"], "server": self.server.get_url()}  # the app as the server runs it
+        return self._started() if self.incremental else self._ran(opened["session"])
+
+    def _started(self) -> dict:
+        """The server's session started again, for a client that says boxes or not."""
+        sent = event("Session", "add", "/session", {"incremental": self.incremental})
+        return self._ran(self._send(sent, every=True)[-1])
+
+    def _ran(self, session: dict) -> dict:
+        return {**session["data"], "server": self.server.get_url()}  # the app as the server runs it
 
     def image(self, image: str, path: Path) -> dict:
         with tempfile.TemporaryDirectory() as scratch:
@@ -1097,7 +1107,7 @@ def journal_run(
     ``set_aside``: what is there is an earlier run's), the images removed after it. It holds no data: each file is
     named by its signature."""
 
-    from .app import KonfAIApp
+    from .app import KonfAIApp, case_volumes
     from .ensemble import group_of
 
     cases = [list(case) for case in zip(*units, strict=True)]
@@ -1105,7 +1115,7 @@ def journal_run(
     roots = roots or [output]  # another run's folder in output is not this run's
     found: dict[str, list[Path]] = {name: [] for name in names}
     for root in roots:
-        for case, volumes in KonfAIApp._case_volumes(root, names).items():
+        for case, volumes in case_volumes(root, len(names)).items():
             found[case] += volumes
     (output / JOURNAL).unlink(missing_ok=True)  # an earlier run's: a journal is one run's recipe
     journal = Journal(output, said=False)
@@ -1322,7 +1332,7 @@ def _compare(before: Path, after: Path) -> dict:
 
 def _differ(before: tuple[np.ndarray, Any], after: tuple[np.ndarray, Any]) -> dict:
     """Two outputs, ``(values, attributes)``: the same values on the same grid, or how they differ: the geometry keys
-    that do not match (to a micrometre), the shapes, else a Dice for masks (integer values: their non-zero voxels) or
+    that do not match (to a micrometer), the shapes, else a Dice for masks (integer values: their non-zero pixels) or
     the largest difference."""
     (a, first), (b, second) = before, after
     moved = [
@@ -1408,7 +1418,8 @@ def _comparable(events: list[dict], after: dict, folder: Path) -> dict:
     record = (
         YAML(typ="safe").load((folder / record_file("Prediction.yml", digest)).read_text("utf-8")) if digest else {}
     )
-    return {**same, "seeded": ((record or {}).get("Predictor") or {}).get("manual_seed") is not None}
+    seed = ((record or {}).get("Predictor") or {}).get("manual_seed")
+    return {**same, "seeded": seed not in (None, "None")}  # KonfAI writes an unset seed as the text None
 
 
 class Worker:

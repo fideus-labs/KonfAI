@@ -3,7 +3,7 @@ name: konfai_apps_ci
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - ".github/workflows/konfai_apps_ci.yml"
       - ".github/ci-constraints.txt"
       - "konfai-apps/**"
@@ -13,15 +13,7 @@ on:
       - "pyproject.toml"
       - "README.md"
   pull_request:
-    paths:
-      - ".github/workflows/konfai_apps_ci.yml"
-      - ".github/ci-constraints.txt"
-      - "konfai-apps/**"
-      - "apps/**"
-      - "konfai/**"
-      - "tests/assets/Workflows/**"
-      - "pyproject.toml"
-      - "README.md"
+    paths: *paths
   schedule:
     - cron: "37 3 * * 1" # the full OS x Python matrix, weekly
   workflow_dispatch:
@@ -44,8 +36,6 @@ jobs:
     timeout-minutes: 60
     env:
       HF_HOME: ${{ github.workspace }}/.cache/huggingface
-      HUGGINGFACE_HUB_CACHE: ${{ github.workspace }}/.cache/huggingface/hub
-      TRANSFORMERS_CACHE: ${{ github.workspace }}/.cache/huggingface/transformers
 
       HF_HUB_DOWNLOAD_TIMEOUT: "300"
       HF_HUB_ETAG_TIMEOUT: "60"
@@ -56,7 +46,6 @@ jobs:
       PYTHONFAULTHANDLER: "1"
 
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      HUGGINGFACE_HUB_TOKEN: ${{ secrets.HF_TOKEN }}
 
     strategy:
       fail-fast: false
@@ -138,7 +127,6 @@ jobs:
     env:
       HF_HOME: ${{ github.workspace }}/.cache/huggingface
       HF_TOKEN: ${{ secrets.HF_TOKEN }}
-      HUGGINGFACE_HUB_TOKEN: ${{ secrets.HF_TOKEN }}
       # The tests fail rather than skip when an engine is missing.
       IMPACT_REG_ENGINE_TESTS: "1"
       # konfai-apps pip-installs a preset's requirements when it resolves one; this job installs them itself.
@@ -163,7 +151,7 @@ jobs:
         # scipy, the one it imports beyond SimpleITK and torch, beside it.
         run: |
           python -m pip install -U pip
-          pip install -e ".[dev]" -e ./konfai-apps -e ./apps/impact_reg "itk-impact==0.1.6" scipy \
+          pip install -e ".[dev]" -e ./konfai-apps -e ./apps/impact_reg "itk-impact==0.2.3" scipy \
             --extra-index-url https://download.pytorch.org/whl/cpu
           pip install --no-deps fireants
 

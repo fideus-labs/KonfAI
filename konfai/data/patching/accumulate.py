@@ -20,7 +20,8 @@
 
 import math
 from collections.abc import Callable, Iterator
-from itertools import pairwise, product
+from functools import reduce
+from itertools import pairwise
 from typing import cast
 
 import torch
@@ -28,6 +29,10 @@ import torch
 from konfai.data.patching.blend import Fold, GaussianFloat16, PathCombine, outer_product
 from konfai.utils.errors import PatchError
 from konfai.utils.utils import Placement
+
+# Values a released slab holds: 128 MiB in half precision. A quarter of it made the finalize chain, run once a slab,
+# four times as long on 122 channels.
+SLAB_VALUES = 1 << 26
 
 
 class Accumulator:
@@ -41,31 +46,24 @@ class Accumulator:
         batch: bool = True,
         sweep_axis: int = 0,
         placement: Placement = "pad",
-        cuts: list[list[int]] | None = None,
     ) -> None:
-        #: The grid's ``Patch.placement``: where a padded patch holds its in-volume voxels (``_inside``), and whether
+        #: The grid's ``Patch.placement``: where a padded patch holds its in-volume pixels (``_inside``), and whether
         #: a floored blend weight applies (``end``).
         self.placement = placement
-        #: Per axis, where each cut of the grid the patches were scaled from starts, repeated where two cuts round to
-        #: one start (a coarse layer of a tiled network): the blend's totals count each cut. The patches' starts when
-        #: None.
-        self._cuts = cuts
         # Which spatial axis the window slides along: the patch grid is emitted with this axis outermost.
         self.sweep_axis = sweep_axis
         self.patch_slices: list[tuple[slice, ...]] = []
         self.shape = max([[v.stop for v in patch] for patch in patch_slices])
 
         if patch_size is not None and not all(p == 0 for p in patch_size):
-            # A free axis (0) spans the full extent: concretise it, or ``s.start + 0`` is a zero-width slice.
+            # A free axis (0) spans the full extent: concretize it, or ``s.start + 0`` is a zero-width slice.
             concrete = [size if size > 0 else self.shape[dim] for dim, size in enumerate(patch_size)]
             for patch in patch_slices:
                 slices = [slice(s.start, s.start + concrete[dim]) for dim, s in enumerate(patch)]
                 self.patch_slices.append(tuple(slices))
         else:
             self.patch_slices = patch_slices
-        self.patch_size = patch_size
         self.patch_combine = patch_combine
-        self.batch = batch
         self._n = 2 if batch else 1
         self._count = len(patch_slices)
         self._filled = 0
@@ -75,7 +73,6 @@ class Accumulator:
         #: Where the running buffers are allocated, the first patch's device when None. A patch on another device is
         #: copied into them as it is written, and moved there first when the blend weighs it.
         self.device: torch.device | None = None
-        self._weighted: torch.Tensor | None = None
         #: Under a ``float16_sums`` blend: ``_result`` is the float16 sum, this the float16 sum of the windows.
         self._float16_sums = getattr(patch_combine, "float16_sums", False)
         self._window_sums: torch.Tensor | None = None
@@ -88,6 +85,8 @@ class Accumulator:
         self._grid: list[dict[int, int]] | None = None
         self._shares: dict[tuple[int, int, int, torch.dtype, torch.device], torch.Tensor | None] = {}
         self._kept: dict[tuple[int, int], slice] = {}
+        # The rows the last floored patch covers, a patch's floored weight, and the grid's sum over those rows.
+        self._floored: tuple[slice, torch.Tensor, torch.Tensor] | None = None
 
     def add_layer(self, index: int, layer: torch.Tensor) -> list[tuple[slice, torch.Tensor]]:
         """Blend one patch in; returns the slabs this completes (none for the whole-volume base).
@@ -157,26 +156,31 @@ class Accumulator:
             kept = [slice(d.start + b.start, d.start + b.stop) for d, b in zip(dest, box, strict=True)]
             result[(*lead, *kept)] = data[(*lead, *box)]
         else:
-            result[slices_dest] += self._weighted_patch(data, patch_slice)
+            weight = self._weight(data, patch_slice)
+            if weight is None:
+                result[slices_dest] += data
+            elif data.is_floating_point():
+                result[slices_dest].addcmul_(data, weight)
+            else:  # whole weights alone (``_castable``); a bool layer blends as a union, which addcmul does not take
+                result[slices_dest] += data * weight
 
     def _inside(self, length: int, extent: int) -> slice:
-        """Where the ``extent`` in-volume voxels of a patch of ``length`` sit in it (``Patch.get_read_plan``): first
+        """Where the ``extent`` in-volume pixels of a patch of ``length`` sit in it (``Patch.get_read_plan``): first
         under ``pad``, else in its middle, the floor of the padding before them."""
         start = 0 if self.placement == "pad" else max(length - extent, 0) // 2
         return slice(start, start + extent)
 
     def _kept_box(self, patch_slice: tuple[slice, ...]) -> tuple[slice, ...]:
-        """The sub-box a selection keeps of this patch: the run of ones in its window, per axis, read
-        from the host-side windows and cached per grid position."""
+        """The sub-box a selection keeps of this patch."""
         return tuple(self._kept_span(dim, s.start) for dim, s in enumerate(patch_slice))
 
     def _kept_span(self, dim: int, start: int) -> slice:
-        """The run of the patch at ``start`` that holds voxels nearer its centre than any neighbour's: it reaches
-        halfway between the two centres, so the runs tile the axis however unevenly the patches sit (the last one
-        ends on the volume's end, nearer its neighbour than the stride). On an even grid it is ``Trim``'s band."""
+        """The run of the patch at ``start`` that holds pixels nearer its center than any neighbor's: it reaches
+        halfway between the two centers, so the runs tile the axis however unevenly the patches sit (the last one
+        ends on the volume's end, nearer its neighbor than the stride). On an even grid it is ``Trim``'s band."""
         key = (dim, start)
         if key not in self._kept:
-            starts, position = list(self._positions()[dim]), self._position(dim, start)
+            starts, position = list(self._positions()[dim]), self._positions()[dim][start]
             length = self.patch_slices[0][dim].stop - self.patch_slices[0][dim].start
             low = (starts[position - 1] + start + length) // 2 - start if position > 0 else 0
             high = (start + starts[position + 1] + length) // 2 - start if position < len(starts) - 1 else length
@@ -186,7 +190,7 @@ class Accumulator:
     def _weight_geometry(self) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
         """Per axis: the blend window, the same for every patch, and its sum over the patch grid.
 
-        The outer product of those sums is the total weight covering each voxel
+        The outer product of those sums is the total weight covering each pixel
         (``sum_p prod_d w_d == prod_d sum_k w_d``), so the total is one vector per axis. The patch
         extent comes from the slices, not from the window: a free axis carries a single broadcast
         entry that must cover the whole extent.
@@ -199,7 +203,7 @@ class Accumulator:
                 window = combine.windows_1d[dim]
                 window = window.expand(length) if window.numel() == 1 else window
                 total = torch.zeros(extent)
-                for start in self._cuts[dim] if self._cuts is not None else self._positions()[dim]:
+                for start in self._positions()[dim]:
                     stop = min(start + length, extent)
                     total[start:stop] += window[self._inside(length, stop - start)]
                 windows.append(window)
@@ -220,13 +224,10 @@ class Accumulator:
             ]
         return self._grid
 
-    def _position(self, dim: int, start: int) -> int:
-        return self._positions()[dim][start]
-
     def _share(self, dim: int, start: int, data: torch.Tensor) -> torch.Tensor | None:
         """This patch's fraction of the blend weight along one axis, ``w / sum_k w``, cached per axis.
 
-        ``None`` where that fraction is exactly one on every voxel of the axis (an axis holding a
+        ``None`` where that fraction is exactly one on every pixel of the axis (an axis holding a
         single grid position): the blend then skips a pass over the patch.
         """
         extent = data.shape[self._n + dim]
@@ -252,73 +253,51 @@ class Accumulator:
             )
         return share
 
-    def _weighted_patch(self, data: torch.Tensor, patch_slice: tuple[slice, ...]) -> torch.Tensor:
-        """``data`` scaled by its SHARE of the blend weight at each voxel, one axis at a time.
-
-        The shares sum to one per voxel, and each factor lives in [0, 1]. Only the axes whose share
-        is not identically one are applied (``_share``). Out of place, into a staging buffer the
-        patches share: the caller's tensor is never touched, so the OOM retry never re-weights it.
-        """
+    def _weight(self, data: torch.Tensor, patch_slice: tuple[slice, ...]) -> torch.Tensor | None:
+        """This patch's SHARE of the blend weight at each pixel, broadcast over the channels: the shares sum to one
+        per pixel. ``None`` where it is one everywhere (``_share``)."""
         if self.placement == "end" and cast(PathCombine, self.patch_combine).min_weight is not None:
-            return data * self._castable(self._floored_share(data, patch_slice), data).to(data.dtype)
+            return self._castable(self._floored_share(data, patch_slice), data).to(data.dtype)
         shares = []
         for dim, s in enumerate(patch_slice):
             share = self._share(dim, s.start, data)
             if share is not None:
-                view = [1] * data.ndim
-                view[self._n + dim] = -1
-                shares.append(share.view(view))
-        if not shares:
-            return data
-        if (
-            self._weighted is None
-            or self._weighted.shape != data.shape
-            or self._weighted.dtype != data.dtype
-            or self._weighted.device != data.device
-        ):
-            self._weighted = torch.empty_like(data)
-        torch.mul(data, shares[0], out=self._weighted)
-        for share in shares[1:]:
-            self._weighted.mul_(share)
-        return self._weighted
+                shares.append(share.view([-1] + [1] * (len(patch_slice) - 1 - dim)))
+        return reduce(torch.mul, shares) if shares else None
+
+    def _placed(self, patch: tuple[slice, ...]) -> tuple[list[slice], list[slice]]:
+        """Where the in-volume pixels of ``patch`` go in the volume, and where they sit in it."""
+        dest = [slice(s.start, min(s.stop, extent)) for s, extent in zip(patch, self.shape, strict=True)]
+        return dest, [self._inside(s.stop - s.start, d.stop - d.start) for s, d in zip(patch, dest, strict=True)]
 
     def _floored_share(self, data: torch.Tensor, patch_slice: tuple[slice, ...]) -> torch.Tensor:
-        """This patch's share of a floored weight (``PathCombine.min_weight``) at each of its in-volume voxels.
+        """This patch's share of a floored weight (``PathCombine.min_weight``) at each of its in-volume pixels.
 
-        A patch weighs ``max(prod_d w_d, floor)``, which no longer factorises into one vector per axis, so its
-        share is that over the same sum across every patch covering the voxel: the grid is the product of one
-        list of starts per axis, so those are the combinations of the starts covering this patch on each axis.
-        ponytail: recomputed per patch (2^d products for an overlap under half the patch); cache it by the
-        patch's neighbourhood if a blend shows up in a profile.
+        A patch weighs ``max(prod_d w_d, floor)``, which no longer factorizes into one vector per axis, so its
+        share is that over the same sum across every patch covering the pixel. The patches over the same rows of
+        the sweep axis share one sum, kept until a patch covers others.
         """
-        windows, _ = self._weight_geometry()
-        floor = cast(float, cast(PathCombine, self.patch_combine).min_weight)
-        device = data.device
-        own: list[torch.Tensor] = []
-        covering: list[list[tuple[torch.Tensor, torch.Tensor]]] = []
-        for dim, s in enumerate(patch_slice):
-            length = s.stop - s.start
-            voxels = torch.arange(s.start, s.start + data.shape[self._n + dim], device=device)
-            axis = []
-            window = windows[dim].to(device=device, dtype=torch.float32)
-            for start in self._positions()[dim]:
-                inside = self._inside(length, min(start + length, self.shape[dim]) - start)
-                index = voxels - start
-                hit = (index >= 0) & (index < inside.stop - inside.start)
-                if not bool(hit.any()):
-                    continue
-                values = torch.where(hit, window[(index + inside.start).clamp(0, length - 1)], 0.0)
-                axis.append((values, hit.float()))
-                if start == s.start:
-                    own.append(values)
-            covering.append(axis)
-
-        total = torch.zeros(tuple(vector.numel() for vector in own), device=device)
-        for combination in product(*covering):
-            total += outer_product([values for values, _ in combination]).clamp_min(floor) * outer_product(
-                [hit for _, hit in combination]
-            )
-        return outer_product(own).clamp_min(floor) / total
+        sweep = self.sweep_axis
+        dest, crop = self._placed(patch_slice)
+        rows = dest[sweep]
+        if self._floored is None or self._floored[0] != rows or self._floored[1].device != data.device:
+            windows, _ = self._weight_geometry()
+            floor = cast(float, cast(PathCombine, self.patch_combine).min_weight)
+            vectors = [window.to(device=data.device, dtype=torch.float32) for window in windows]
+            weight = outer_product(vectors).clamp_min(floor)
+            total = torch.zeros(self._sweep_shape(rows.stop - rows.start), device=data.device)
+            for patch in self.patch_slices:
+                start, stop = max(patch[sweep].start, rows.start), min(patch[sweep].stop, rows.stop)
+                if start < stop:
+                    at, inside = self._placed(patch)
+                    first = inside[sweep].start + start - at[sweep].start
+                    inside[sweep] = slice(first, first + stop - start)
+                    at[sweep] = slice(start - rows.start, stop - rows.start)
+                    total[tuple(at)] += weight[tuple(inside)]
+            self._floored = (rows, weight, total)
+        _, weight, total = self._floored
+        dest[sweep] = slice(0, rows.stop - rows.start)
+        return weight[tuple(crop)] / total[tuple(dest)]
 
     def _finished(self, result: torch.Tensor) -> torch.Tensor:
         """What is handed back of ``result``: a ``Fold``'s ``leave`` of it."""
@@ -356,14 +335,14 @@ class Accumulator:
         result = self._finished(self._result)
         if self._float16_sums:
             torch.div(result, cast(torch.Tensor, self._window_sums), out=result)
-        # Nothing to normalise or crop: both happened at blend time.
+        # Nothing to normalize or crop: both happened at blend time.
         self._reset()
         return result
 
     def _reset(self) -> None:
         self._result = None
-        self._weighted = None
         self._window_sums = None
+        self._floored = None
         self._filled = 0
         self._done = [False] * self._count
 
@@ -375,7 +354,7 @@ class StreamingAccumulator(Accumulator):
     Patches must arrive with non-decreasing starts along the sweep axis (the order
     ``get_patch_slices_from_shape`` emits): a patch starting at ``z`` finalizes every row before
     ``z``. ``add_layer`` returns those slabs (``assemble()``'s values, slab by slab) and
-    ``finalize()`` flushes the tail.
+    ``finalize()`` flushes the tail. ``release`` hands them out one at a time, ahead of either.
     """
 
     def __init__(
@@ -403,6 +382,19 @@ class StreamingAccumulator(Accumulator):
             )
         self._flushed = 0
 
+    def slab_rows(self, channels: int) -> int:
+        """The rows of a released slab, of ``SLAB_VALUES`` values at most, one row at least."""
+        plane = math.prod(self.footprint_shape) // self._window
+        return min(self._window, max(1, SLAB_VALUES // (channels * plane)))
+
+    def release(self, index: int | None = None) -> Iterator[tuple[slice, torch.Tensor]]:
+        """The slabs patch ``index`` finalizes, or every one left when None, each cut as it is asked for: a caller
+        that drops one before the next holds one beside the window. To exhaust before the patch is added."""
+        if index is None:
+            yield from self._advance_to(self.shape[self.sweep_axis])
+        elif not self._done[index]:
+            yield from self._advance_to(self.patch_slices[index][self.sweep_axis].start)
+
     def add_layer(self, index: int, layer: torch.Tensor) -> list[tuple[slice, torch.Tensor]]:
         if self._done[index]:
             return []
@@ -415,7 +407,7 @@ class StreamingAccumulator(Accumulator):
                 f"{self._flushed}: patches must arrive in non-decreasing first-spatial-axis order.",
                 "Add patches in the order get_patch_slices_from_shape generates them (no shuffling).",
             )
-        slabs = self._advance_to(patch_slice[self.sweep_axis].start)
+        slabs = list(self.release(index))
         if self._result is None:
             self._allocate(layer, self._sweep_shape(self._window))
         self._blend(layer, patch_slice, row_offset=self._flushed)
@@ -425,7 +417,7 @@ class StreamingAccumulator(Accumulator):
 
     def finalize(self) -> list[tuple[slice, torch.Tensor]]:
         """Flush the remaining window and reset for reuse; call once ``is_full()``."""
-        slabs = self._advance_to(self.shape[self.sweep_axis])
+        slabs = list(self.release())
         self._reset()
         self._flushed = 0
         return slabs
@@ -441,11 +433,11 @@ class StreamingAccumulator(Accumulator):
             "Consume the slabs returned by add_layer() and finalize() instead.",
         )
 
-    def _advance_to(self, z: int) -> list[tuple[slice, torch.Tensor]]:
-        """Finalize the window up to ``z`` (absolute) and shift the window origin there."""
+    def _advance_to(self, z: int) -> Iterator[tuple[slice, torch.Tensor]]:
+        """Finalize the window up to ``z`` (absolute), slab by slab, and shift the window origin there."""
         z = min(z, self.shape[self.sweep_axis])
         if self._result is None or z <= self._flushed:
-            return []
+            return
         n = self._n
         length = z - self._flushed
         if length > self._window:
@@ -453,22 +445,34 @@ class StreamingAccumulator(Accumulator):
                 f"StreamingAccumulator asked to finalize {length} rows at once with a {self._window}-row window.",
                 "Patch starts may advance by at most one patch extent per step (checked at construction).",
             )
-        # Cloned: the window slides over these rows right after, so the slab handed out must not be a view.
-        slab = self._finished(self._result[self._along_sweep(slice(0, length), n)]).clone()
-        keep = self._window - length
-        # .clone(): source and destination views overlap when length < window.
-        self._result[self._along_sweep(slice(0, keep), n)] = self._result[
-            self._along_sweep(slice(length, self._window), n)
-        ].clone()
-        self._result[self._along_sweep(slice(keep, self._window), n)] = 0
-        if self._float16_sums:
-            sums = cast(torch.Tensor, self._window_sums)
-            slab = torch.div(slab, sums[self._along_sweep(slice(0, length), 0)])
-            sums[self._along_sweep(slice(0, keep), 0)] = sums[self._along_sweep(slice(length, self._window), 0)].clone()
-            sums[self._along_sweep(slice(keep, self._window), 0)] = 0
-        region = slice(self._flushed, z)
+        step = self.slab_rows(self._result.shape[0])
+        for start in range(0, length, step):
+            rows = slice(start, min(start + step, length))
+            # Cloned: the window slides over these rows right after, so the slab handed out must not be a view.
+            slab = self._finished(self._result[self._along_sweep(rows, n)]).clone()
+            if self._window_sums is not None:
+                slab.div_(self._window_sums[self._along_sweep(rows, 0)])
+            yield slice(self._flushed + rows.start, self._flushed + rows.stop), slab
+            del slab  # before the next one is cut
+        for buffer, lead in ((self._result, n), (self._window_sums, 0)):
+            if buffer is None:
+                continue
+            # ``length`` rows at a time: a block never lands on rows still to move.
+            for start in range(0, self._window - length, length):
+                rows = slice(start, min(start + length, self._window - length))
+                source = slice(rows.start + length, rows.stop + length)
+                buffer[self._along_sweep(rows, lead)] = buffer[self._along_sweep(source, lead)]
+            buffer[self._along_sweep(slice(self._window - length, self._window), lead)] = 0
         self._flushed = z
-        return [(region, slab)]
+
+
+def _rows(slabs: list[tuple[int, torch.Tensor]], dim: int, rows: slice) -> list[torch.Tensor]:
+    """The part of each of ``slabs``, ``(first row, tensor)`` in order, that lies in ``rows`` of dimension ``dim``."""
+    return [
+        slab.narrow(dim, low - start, high - low)
+        for start, slab in slabs
+        if (low := max(start, rows.start)) < (high := min(start + slab.shape[dim], rows.stop))
+    ]
 
 
 class SlabRegionStream:
@@ -499,7 +503,7 @@ class SlabRegionStream:
     ) -> None:
         self._pull = pull
         self._produce = produce
-        #: The most voxels of the output grid a block holds, a row at least: what a slab completes may be many times
+        #: The most pixels of the output grid a block holds, a row at least: what a slab completes may be many times
         #: the slab (the fill a window is put back in). None: one block.
         self._block_voxels = block_voxels
         self._in_shape = [int(s) for s in in_spatial_shape]
@@ -604,13 +608,7 @@ class SlabRegionStream:
         other axes sliced in place."""
         wanted = source[self._in_axis]
         dim = self._slabs[0][1].dim() - len(self._in_shape) + self._in_axis
-        lead = (slice(None),) * dim
-        pieces = []
-        for start, slab in self._slabs:
-            stop = start + slab.shape[dim]
-            lo, hi = max(start, wanted.start), min(stop, wanted.stop)
-            if lo < hi:
-                pieces.append(slab[(*lead, slice(lo - start, hi - start))])
+        pieces = _rows(self._slabs, dim, wanted)
         window = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=dim)
         if window.shape[dim] != wanted.stop - wanted.start:
             raise PatchError(
@@ -631,10 +629,10 @@ class SlabAligner:
     carrying every stream's rows. Only the inter-stream skew is buffered.
     """
 
-    def __init__(self, nb_streams: int, lead_dims: int = 1, axis: int = 0) -> None:
+    def __init__(self, nb_streams: int, axis: int = 0) -> None:
         self._nb_streams = nb_streams
-        # The tensor dimension the slabs are cut along: past the lead dimensions, the spatial axis.
-        self._dim = lead_dims + axis
+        # The tensor dimension the slabs are cut along: past the channels, the spatial axis.
+        self._dim = 1 + axis
         self._pending: dict[int, list[tuple[int, torch.Tensor]]] = {}
         self._frontiers: dict[int, int] = {}
         self._consumed = 0
@@ -660,19 +658,10 @@ class SlabAligner:
         joint = min(self._frontiers.values())
         if joint <= self._consumed:
             return []
-        lead = (slice(None),) * self._dim
+        interval = slice(self._consumed, joint)
         rows: dict[int, torch.Tensor] = {}
         for key in sorted(self._pending):
-            pieces = [
-                slab[
-                    (
-                        *lead,
-                        slice(max(start, self._consumed) - start, min(start + slab.shape[self._dim], joint) - start),
-                    )
-                ]
-                for start, slab in self._pending[key]
-                if start < joint and start + slab.shape[self._dim] > self._consumed
-            ]
+            pieces = _rows(self._pending[key], self._dim, interval)
             if not pieces:
                 raise PatchError(
                     f"SlabAligner stream {key} holds no rows for [{self._consumed}, {joint}).",
@@ -682,6 +671,5 @@ class SlabAligner:
             self._pending[key] = [
                 (start, slab) for start, slab in self._pending[key] if start + slab.shape[self._dim] > joint
             ]
-        interval = slice(self._consumed, joint)
         self._consumed = joint
         return [(interval, rows)]

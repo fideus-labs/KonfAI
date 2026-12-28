@@ -786,24 +786,7 @@ _EXPAND_HEADER = """\
 
 
 def _write_expand_config(tmp_path: Path, transforms_yaml: str) -> Path:
-    source = tmp_path / "source"
-    config_path = tmp_path / "Transform.yml"
-    config_path.write_text(
-        "Transformer:\n"
-        "  name: TEST\n"
-        f"{_EXPAND_HEADER}"
-        "  Dataset:\n"
-        "    dataset_filenames:\n"
-        f"      - {source}:mha\n"
-        "    memory_budget: auto\n"
-        "    groups_src:\n"
-        "      CT:\n"
-        "        groups_dest:\n"
-        "          CT_out:\n"
-        "            transforms:\n"
-        f"{transforms_yaml}"
-    )
-    return config_path
+    return _write_config(tmp_path, transforms_yaml, header=_EXPAND_HEADER)
 
 
 _EXPAND_CHAIN = """\
@@ -818,6 +801,23 @@ _EXPAND_CHAIN = """\
               Write:
                 dataset: {out}:h5
 """
+
+
+def test_a_run_s_config_copy_holds_the_blocks_it_included(tmp_path: Path) -> None:
+    _write_source(tmp_path, cases=1)
+    config = _write_config(tmp_path, _STREAMABLE.format(out=tmp_path / "out"))
+    text = config.read_text(encoding="utf-8")
+    head, clip, tail = text.partition(
+        "              Clip:\n                min_value: 0.0\n                max_value: 50.0\n"
+    )
+    assert clip
+    config.write_text(head + "              Clip: !include clip.yml\n" + tail, encoding="utf-8")
+    (tmp_path / "clip.yml").write_text("min_value: 0.0\nmax_value: 50.0\n", encoding="utf-8")
+
+    _build(tmp_path).setup(1)
+
+    record = (tmp_path / "Transforms" / "TEST" / config.name).read_text(encoding="utf-8")
+    assert "!include" not in record and "max_value: 50.0" in record
 
 
 def test_the_run_seed_reaches_the_draws_through_the_real_config(tmp_path: Path) -> None:

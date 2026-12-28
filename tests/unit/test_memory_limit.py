@@ -30,6 +30,7 @@ instead of streaming it breaks both.
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -48,7 +49,7 @@ pytestmark = pytest.mark.skipif(
 _ADDRESS_SPACE_MULTIPLE = 3
 #: Resident bytes a route may hold above the interpreter floor, as a multiple of its declared budget
 #: and over the floor below. Measured over a 667 MiB interpreter floor: 0.41x (PREDICTION at 128
-#: MiB), 0.33x / 1.05x / 1.17x (TRANSFORM at 512, 128, 64), 0.55x / 1.42x (EVALUATION at 512, 128).
+#: MiB), 0.27x / 0.64x / 0.65x (TRANSFORM at 512, 128, 72), 0.55x / 1.42x (EVALUATION at 512, 128).
 #: A whole-volume read of the cohort's case is 2 x 78 MiB before its working copies: over both.
 _RESIDENT_MULTIPLE = 2
 #: What a route holds that no budget shrinks: the workflow's objects, the chain's stages, the store
@@ -341,17 +342,23 @@ def test_a_streamed_transform_tracks_the_budget_it_declared(floor: dict, cohort:
     the kernel counts them: sized on the voxels it asked for, the search answered a cube under
     96 MiB and the run HELD MORE at a smaller budget, 77 MiB at both 80 and 64 against 58 at 96.
     ``SitkFile.read_granularity`` now declares that band the way a chunked store declares its
-    chunk, and one mechanism prices both: 152 / 121 / 63 / 57 / 46 / 38 MiB held over the floor
-    at 512 / 256 / 128 / 96 / 80 / 64, monotone, every region a full-plane slab.
-    """
-    held = {}
-    for budget_mib in (512, 128, 64):
-        measured = _within_its_budget(_TRANSFORM, budget_mib * _MIB, floor, cohort)
-        held[budget_mib] = (measured["resident_kib"] - floor["resident_kib"]) * 1024
+    chunk, and one mechanism prices both, every region a full-plane slab.
 
-    assert held[64] < held[128] < held[512], f"flat against the budget: {held}"
-    plan = (cohort / "Transforms" / "MEMORY_LIMIT" / "log_0.txt").read_text(encoding="utf-8")
-    assert "1 STREAM" in plan and "0 WHOLE-VOLUME" in plan
+    Ordered on what the run says it held above its own floor, 120 / 63 / 28 MiB: the kernel's figure
+    over another process's floor moves by 15 MiB between two runs. The regions start at 32, 5 and 1
+    rows. 64 would not do for the last budget: half of its share holds no row, so it starts from the
+    whole of it, at 5 rows as 128 does, and holds as much unless 128 doubles its regions.
+    """
+    held, resident = {}, {}
+    for budget_mib in (512, 128, 72):
+        measured = _within_its_budget(_TRANSFORM, budget_mib * _MIB, floor, cohort)
+        resident[budget_mib] = measured["resident_kib"] - floor["resident_kib"]
+        log = (cohort / "Transforms" / "MEMORY_LIMIT" / "log_0.txt").read_text(encoding="utf-8")
+        assert "1 STREAM" in log and "0 WHOLE-VOLUME" in log
+        held[budget_mib] = float(re.findall(r"held ([\d.]+) MiB above the process floor", log)[-1])
+
+    assert held[72] < held[128] < held[512], f"flat against the budget: {held} MiB"
+    assert max(resident[72], resident[128]) < 0.8 * resident[512], f"flat against the budget: {resident} KiB"
 
 
 def test_a_transform_refuses_a_budget_no_region_of_its_chain_fits(floor: dict, cohort: Path) -> None:

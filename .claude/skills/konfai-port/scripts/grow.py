@@ -24,6 +24,7 @@ import sys
 import numpy as np
 import SimpleITK as sitk
 import torch
+from konfai.data.geometry import nearest_remap
 from konfai.data.transform.shape import Canonical
 
 source, out, how = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -31,7 +32,7 @@ pad = how.startswith("pad")  # padN: the volume and as many slices of its minimu
 image = sitk.ReadImage(source)
 direction = torch.tensor(image.GetDirection(), dtype=torch.double).reshape(3, 3)
 # the input axis Canonical reads into its first array axis (S), by its own choice, an oblique case's too
-long_axis = Canonical._nearest_remap(direction.inverse() @ Canonical().canonical_direction)[0][0]
+long_axis = nearest_remap(direction.inverse() @ Canonical().canonical_direction)[0][0]
 axes = [long_axis if a == "s" else int(a) for a in ([how[3:]] if pad else how.split(","))]
 array = sitk.GetArrayFromImage(image)
 for axis in axes:

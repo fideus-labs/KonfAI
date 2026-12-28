@@ -16,7 +16,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
-import json
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -28,31 +27,8 @@ import pytest
 fastmcp = pytest.importorskip("fastmcp")
 sitk = pytest.importorskip("SimpleITK")
 
-from konfai_mcp.server_experiments import SessionService  # noqa: E402
-from konfai_mcp.server_jobs import JobRegistry  # noqa: E402
-from konfai_mcp.server_support import WorkspaceLayout  # noqa: E402
-
-
-def _session_service(tmp_path: Path) -> SessionService:
-    repo_root = Path(__file__).resolve().parents[2]
-    layout = WorkspaceLayout(tmp_path)
-    layout.ensure_session_workspace()
-    return SessionService(
-        examples_root=repo_root / "examples",
-        workspace_layout=layout,
-        job_registry=JobRegistry({"queued", "running"}, workspace_layout=layout),
-        max_log_tail_lines=20,
-        active_job_states={"queued", "running"},
-        validation_levels={"instantiate", "setup"},
-        workflows={"train", "prediction", "evaluation"},
-    )
-
-
-def _write_image(path: Path, array: np.ndarray, pixel_id: int) -> None:
-    image = sitk.GetImageFromArray(array)
-    image.SetSpacing((1.0, 1.0, 1.0))
-    image = sitk.Cast(image, pixel_id)
-    sitk.WriteImage(image, str(path))
+from konfai_mcp.metrics_service import metric_direction  # noqa: E402
+from mcp_test_helpers import metric_json, session_service, write_image  # noqa: E402
 
 
 def _create_alias_dataset(dataset_dir: Path) -> None:
@@ -63,35 +39,14 @@ def _create_alias_dataset(dataset_dir: Path) -> None:
         img = np.full((3, 8, 8), fill_value=idx + 1, dtype=np.float32)
         seg = np.zeros((3, 8, 8), dtype=np.uint8)
         seg[:, 2:6, 2:6] = idx + 1
-        _write_image(case_dir / "IMG.mha", img, sitk.sitkFloat32)
-        _write_image(case_dir / "SEG.mha", seg, sitk.sitkUInt8)
-
-
-def _metric_json(value: float, metric_name: str) -> str:
-    return json.dumps(
-        {
-            "case": {metric_name: {"CASE_000": value}},
-            "aggregates": {
-                metric_name: {
-                    "max": value,
-                    "min": value,
-                    "std": 0.0,
-                    "25pc": value,
-                    "50pc": value,
-                    "75pc": value,
-                    "mean": value,
-                    "count": 1.0,
-                }
-            },
-        },
-        indent=2,
-    )
+        write_image(case_dir / "IMG.mha", img, sitk.sitkFloat32)
+        write_image(case_dir / "SEG.mha", seg, sitk.sitkUInt8)
 
 
 def _write_run_metrics(workspace: Path, run_name: str, metric_name: str, value: float, split: str = "TRAIN") -> None:
     metrics = workspace / "Evaluations" / run_name / f"Metric_{split}.json"
     metrics.parent.mkdir(parents=True, exist_ok=True)
-    metrics.write_text(_metric_json(value, metric_name), encoding="utf-8")
+    metrics.write_text(metric_json(metric_name, {"CASE_000": value}), encoding="utf-8")
 
 
 @pytest.mark.usefixtures("workspace_root")
@@ -121,7 +76,7 @@ def test_directory_backed_dataset_entries_are_discovered(
             )
             data = inferred.structured_content
             assert set(data["groups"]) == {"CT", "MR", "SEG"}
-            assert data["groups"]["CT"]["extensions"] == ["zarr"]
+            assert data["groups"]["CT"]["extensions"] == ["omezarr"]
             assert data["groups"]["MR"]["extensions"] == ["dicom"]
             assert data["groups"]["CT"]["count"] == 2
 
@@ -161,30 +116,29 @@ def test_layout_hint_tells_a_per_case_dataset_from_an_inverted_one(
 
 
 @pytest.mark.usefixtures("workspace_root")
-def test_h5_internal_groups_are_discovered(
+def test_a_transform_file_beside_the_images_is_one_group(
     tmp_path: Path,
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
-    h5py = pytest.importorskip("h5py")
-
+    """A case's ``.h5`` is one transform, and does not decide how the images are read."""
+    pytest.importorskip("h5py")
     dataset_dir = tmp_path / "dataset"
     for idx in range(2):
         case_dir = dataset_dir / f"CASE_{idx:03d}"
         case_dir.mkdir(parents=True)
-        with h5py.File(case_dir / "data.h5", "w") as handle:
-            handle.create_dataset("CT", data=np.zeros((2, 4, 4), dtype=np.float32))
-            handle.create_dataset("SEG", data=np.zeros((2, 4, 4), dtype=np.uint8))
-
-    mcp_server = load_mcp_server()
+        write_image(case_dir / "CT.mha", np.full((2, 4, 4), idx, dtype=np.float32), sitk.sitkFloat32)
+        field = sitk.GetImageFromArray(np.full((2, 4, 4, 3), 5.0), isVector=True)
+        sitk.WriteTransform(sitk.DisplacementFieldTransform(field), str(case_dir / "DVF.h5"))
 
     async def scenario() -> None:
-        async with fastmcp.Client(mcp_server.mcp) as client:
-            inferred = await client.call_tool(
-                "inspect_dataset", {"dataset_dir": str(dataset_dir), "include_stats": False}
-            )
-            data = inferred.structured_content
-            assert set(data["groups"]) == {"CT", "SEG"}
-            assert data["groups"]["CT"]["extensions"] == ["h5"]
+        async with fastmcp.Client(load_mcp_server().mcp) as client:
+            data = (await client.call_tool("inspect_dataset", {"dataset_dir": str(dataset_dir)})).structured_content
+            assert {name: group["extensions"] for name, group in data["groups"].items()} == {
+                "CT": ["mha"],
+                "DVF": ["itktransform"],
+            }
+            assert data["dataset_entry"] == f"{dataset_dir}:a:mha"
+            assert not data["statistics_missing_groups"]
 
     asyncio.run(scenario())
 
@@ -296,6 +250,31 @@ def test_mcp_server_dataset_inspection_and_aliasing(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("mode", ["copy", "symlink", "move"])
+@pytest.mark.parametrize(
+    "rename_map", [{"CT": "CT"}, {"LINK": "CT"}, {"LINK": "LINK"}, {"CT": "LINK"}, {"CT.v2": "CT2"}]
+)
+def test_overwriting_an_alias_never_removes_the_image_it_names(
+    tmp_path: Path, load_mcp_server: Callable[[], ModuleType], rename_map: dict[str, str], mode: str
+) -> None:
+    case = tmp_path / "dataset" / "CASE_000"
+    case.mkdir(parents=True)
+    (case / "CT.mha").write_text("the patient", encoding="utf-8")
+    if "CT.v2" in rename_map:
+        (case / "CT.mha").rename(case / "CT.v2.mha")
+    else:
+        (case / "LINK.mha").symlink_to("CT.mha")
+
+    load_mcp_server().prepare_dataset_aliases(
+        str(case.parent), rename_map, mode=mode, overwrite=True, allow_destructive=True
+    )
+
+    target = case / f"{next(iter(rename_map.values()))}.mha"
+    assert target.read_text(encoding="utf-8") == "the patient"
+    if rename_map == {"CT": "LINK"}:  # a link to the source is replaced as asked
+        assert target.is_symlink() == (mode == "symlink")
+
+
 @pytest.mark.usefixtures("workspace_root")
 def test_mcp_server_prepare_dataset_aliases_rejects_path_traversal(
     tmp_path: Path,
@@ -357,7 +336,6 @@ Trainer:
           MR:
             transforms: None
             patch_transforms: None
-            is_input: true
     Patch:
       patch_size:
       - 1
@@ -406,6 +384,7 @@ Trainer:
             assert review_data["strategy_hint"] == "2d"
             assert "input_channel_context_mismatch" in warning_codes
             assert "no_non_input_groups_declared" in warning_codes
+            assert review_data["summary"]["dataset"]["input_groups"] == ["MR"]  # is_input left out is true
             assert review_data["summary"]["model"]["local_metadata"]["detected_contract"]["in_channels"] == 5
             assert "check_config" in review_data["next_actions"]
 
@@ -549,9 +528,9 @@ def test_mcp_server_leaderboard_ranks_runs_by_metric(
         async with client_cls(mcp_server.mcp) as client:
             await client.call_tool("initialize_session", {"overwrite": True})
             metrics = {
-                "run_low": _metric_json(0.61, "PRED:SEG:Dice"),
-                "run_high": _metric_json(0.82, "PRED:SEG:Dice"),
-                "run_mid": _metric_json(0.73, "PRED:SEG:Dice"),
+                "run_low": metric_json("PRED:SEG:Dice", {"CASE_000": 0.61}),
+                "run_high": metric_json("PRED:SEG:Dice", {"CASE_000": 0.82}),
+                "run_mid": metric_json("PRED:SEG:Dice", {"CASE_000": 0.73}),
             }
             for run_name, content in metrics.items():
                 await client.call_tool(
@@ -584,10 +563,10 @@ def test_metric_direction_and_leaderboard_controls(
     mcp_server = load_mcp_server()
 
     # A criterion named DiceLoss must rank as minimize despite the 'dice' token.
-    direction, source = mcp_server.SESSION._metric_direction("PRED:SEG:DiceLoss")
+    direction, source = metric_direction("PRED:SEG:DiceLoss")
     assert direction == "min"
     assert source == "heuristic:min"
-    assert mcp_server.SESSION._metric_direction("PRED:SEG:Dice")[0] == "max"
+    assert metric_direction("PRED:SEG:Dice")[0] == "max"
 
     async def scenario() -> None:
         async with fastmcp.Client(mcp_server.mcp) as client:
@@ -666,9 +645,9 @@ def test_mcp_server_browse_dataset_surfaces_nested_candidate_root(
     for index in range(2):
         case_dir = nested_root / f"CASE_{index:03d}"
         case_dir.mkdir()
-        _write_image(case_dir / "MR.nii.gz", image, sitk.sitkFloat32)
-        _write_image(case_dir / "CT.nii.gz", image, sitk.sitkFloat32)
-        _write_image(case_dir / "MASK.nii.gz", mask, sitk.sitkUInt8)
+        write_image(case_dir / "MR.nii.gz", image, sitk.sitkFloat32)
+        write_image(case_dir / "CT.nii.gz", image, sitk.sitkFloat32)
+        write_image(case_dir / "MASK.nii.gz", mask, sitk.sitkUInt8)
 
     mcp_server = load_mcp_server()
     client_cls = fastmcp.Client
@@ -809,6 +788,14 @@ def test_mcp_server_read_file_answers_a_volume_with_its_header(
             preview = (await client.call_tool("preview_volume", {"path": str(volume)})).structured_content
             registered = set((await mcp_server.read_tool_index())["tools"])
 
+            await client.call_tool("initialize_session", {"overwrite": True})
+            predicted = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir()) / "Predictions" / "CT.mha"
+            predicted.parent.mkdir()
+            predicted.write_bytes(volume.read_bytes())
+            for path in ("Predictions/CT.mha", str(predicted)):  # inside the session, as outside of it
+                read = (await client.call_tool("read_file", {"path": path})).structured_content
+                assert read["kind"] == "volume_header" and read["volume"] == header["volume"], path
+
         assert header["kind"] == "volume_header"
         assert header["volume"]["size_xyz"] == [8, 6, 4]
         assert header["volume"]["spacing_xyz"] == [1.0, 2.0, 3.0]
@@ -844,6 +831,9 @@ def test_mcp_server_read_dataset_file_summarises_an_itk_transform_h5(
         rigid = handle.create_group("TransformGroup/1")
         rigid.create_dataset("TransformType", data=[b"Euler3DTransform_double_3_3"])
         rigid.create_dataset("TransformParameters", data=np.array([0.0, 0.0, 0.0, 0.0, 5.0, 0.0]))
+        spline = handle.create_group("TransformGroup/2")
+        spline.create_dataset("TransformType", data=[b"BSplineTransform_double_3_3"])
+        spline.create_dataset("TransformParameters", data=field.reshape(-1))
     plain = tmp_path / "features.h5"
     with h5py.File(plain, "w") as handle:
         handle.create_dataset("data", data=np.ones(8))
@@ -855,11 +845,12 @@ def test_mcp_server_read_dataset_file_summarises_an_itk_transform_h5(
             read = await client.call_tool("read_file", {"path": str(transform)})
             data = read.structured_content
             assert data["kind"] == "itk_transform"
-            dense, linear = data["transforms"]
+            dense, linear, spline = data["transforms"]
             assert dense["type"] == "DisplacementFieldTransform_double_3_3"
             assert dense["displacement_summary"]["mean_xyz"] == [0.0, 5.0, 0.0]
             assert dense["displacement_summary"]["max_magnitude"] == 5.0
             assert linear["parameters"] == [0.0, 0.0, 0.0, 0.0, 5.0, 0.0]
+            assert spline["parameter_count"] == 96 and "displacement_summary" not in spline  # stored axis by axis
 
             # An HDF5 that is NOT an ITK transform keeps the binary refusal.
             with pytest.raises(Exception, match="binary"):
@@ -869,6 +860,13 @@ def test_mcp_server_read_dataset_file_summarises_an_itk_transform_h5(
             in_session = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir()) / "Predictions" / "case" / "Transform.h5"
             in_session.parent.mkdir(parents=True)
             in_session.write_bytes(transform.read_bytes())
+            diverged = in_session.with_name("Diverged.h5")
+            with h5py.File(diverged, "w") as handle:
+                group = handle.create_group("TransformGroup/0")
+                group.create_dataset("TransformType", data=[b"TranslationTransform_double_3_3"])
+                group.create_dataset("TransformParameters", data=np.array([np.nan, 0.0, 1.0]))
+            read = await client.call_tool("read_file", {"path": str(diverged)})
+            assert read.structured_content["transforms"][0]["parameters"] == [None, 0.0, 1.0]
             for path in ("Predictions/case/Transform.h5", str(in_session)):
                 read = await client.call_tool("read_file", {"path": path})
                 assert read.structured_content["kind"] == "itk_transform", path
@@ -911,7 +909,7 @@ def test_design_config_strategy_uses_per_root_extension(tmp_path: Path) -> None:
     (mha_case / "MR.mha").write_text("", encoding="utf-8")
     (nii_case / "MR.nii.gz").write_text("", encoding="utf-8")
 
-    payload = _session_service(tmp_path).design_config_strategy_payload(
+    payload = session_service(tmp_path).design_config_strategy_payload(
         dataset_dir=None,
         dataset_dirs=[mha_case.parent, nii_case.parent],
         task="synthesis",
@@ -925,7 +923,7 @@ def test_design_config_strategy_uses_per_root_extension(tmp_path: Path) -> None:
 def test_browse_dataset_depth_is_inclusive_and_bounded(tmp_path: Path) -> None:
     dataset = tmp_path / "root"
     (dataset / "A" / "B" / "C").mkdir(parents=True)
-    service = _session_service(tmp_path)
+    service = session_service(tmp_path)
 
     depth1 = service.browse_dataset_payload(dataset, depth=1)
     assert depth1["entries"], "depth=1 must still list the immediate children"

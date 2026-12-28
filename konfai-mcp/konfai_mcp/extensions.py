@@ -29,12 +29,16 @@ Two gaps this closes:
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata as _metadata
 import importlib.util as _util
 import re
 from email.message import Message
+from importlib.machinery import PathFinder
 from pathlib import Path
 from typing import Any, cast
+
+from .catalog import COMPONENT_KINDS, list_components
 
 # How a component name/classpath is written in a KonfAI YAML config.
 YAML_REFERENCE_SYNTAX = {
@@ -44,7 +48,7 @@ YAML_REFERENCE_SYNTAX = {
 }
 
 # Curated, code-grounded extension contract per kind (see konfai/metric/measure/, konfai/network/network/,
-# konfai/data/transform/, konfai/data/augmentation/, konfai/metric/schedulers.py, AGENTS.md section 7c).
+# konfai/data/transform/, konfai/data/augmentation/, konfai/metric/schedulers.py).
 EXTENSION_POINTS: dict[str, dict[str, Any]] = {
     "loss": {
         "base_class": "konfai.metric.measure:Criterion",
@@ -58,11 +62,11 @@ EXTENSION_POINTS: dict[str, dict[str, Any]] = {
     },
     "metric": {
         "base_class": "konfai.metric.measure:Criterion",
-        "required_methods": ["forward(self, output, *targets) -> tuple[value, dict]"],
-        "return_contract": "Return the (value, dict) metric tuple, not a bare Tensor.",
+        "required_methods": ["forward(self, output, *targets) -> tuple[Tensor, float | dict[str, float]]"],
+        "return_contract": "(loss Tensor, value), value a float or a dict of floats, plus an optional per-pixel map Tensor. A bare Tensor is accepted and is its own value.",
         "config_location": "Evaluator.metrics.<target_group>.targets_criterions.<group>.criterions_loader.<Name> (also usable as a monitored loss).",
-        "direct_external": "Possible if the external metric already returns the (value, dict) shape; usually needs a thin wrapper.",
-        "local_wrapper": "Subclass Criterion; return the metric tuple.",
+        "direct_external": "Possible when forward(output, target) returns a Tensor or that tuple.",
+        "local_wrapper": "Subclass Criterion; return the tuple.",
         "gotcha": "inspect_object_signature reports the forward signature: use it to confirm Tensor vs tuple return before wiring.",
         "list_tool": "list_components('criterion')",
     },
@@ -81,26 +85,27 @@ EXTENSION_POINTS: dict[str, dict[str, Any]] = {
     "augmentation": {
         "base_class": "konfai.data.augmentation:DataAugmentation",
         "required_methods": [
-            "_state_init(self, index, shapes, caches_attribute) -> list[int]  # sample params per case, cache by index",
-            "_compute(self, name, index, tensors) -> list[tensors]  # apply lazily",
+            "_state_init(self, index, shapes, caches_attribute) -> list[list[int]]  # draw one state per shape (one per copy of the case), kept under index; return the shapes",
+            "_compute(self, name, index, a, tensor) -> Tensor  # apply the case's draw a to one tensor",
+            "_inverse(self, index, a, tensor) -> Tensor  # undo it; abstract too: return the tensor when there is nothing to undo",
         ],
-        "return_contract": "One output tensor per input; same spatial shape (only PlacedMask, Permute and a quarter-turn Rotate may change shape).",
+        "return_contract": "One tensor, of the shape _state_init returned for it. A draw that changes the shape also gives it in _stream_shape.",
         "config_location": "Trainer.Dataset.augmentations.DataAugmentation_*.data_augmentations.<Name>",
-        "direct_external": "External aug libs (albumentations/torchvision.transforms) do not match the index-keyed lazy contract: almost always needs a wrapper.",
+        "direct_external": "Name the class: one callable on a tensor that keeps its shape (monai.transforms:RandGaussianNoise, torchvision, TorchIO) is wrapped by KonfAI, its seed drawn once per case. Give it the one group it belongs to (groups: [CT]).",
         "local_wrapper": "Subclass DataAugmentation; sample params in _state_init keyed by index so all patches of a case stay consistent; apply in _compute.",
-        "gotcha": "An external aug that randomizes per call breaks patch consistency silently. Keep per-case params in _state_init.",
+        "gotcha": "In your own subclass, draw in _state_init, never in _compute: it runs once per group, and once per patch when the case streams.",
         "list_tool": "list_components('augmentation')",
     },
     "transform": {
         "base_class": "konfai.data.transform:Transform",
         "required_methods": [
             "__call__(self, name, tensor, cache_attribute) -> Tensor",
-            "transform_shape(self, group_src, name, shape, cache_attribute) -> list[int]  # MUST be exact",
+            "transform_shape(self, group_src, name, shape, cache_attribute) -> list[int]  # when the shape changes: MUST be exact",
         ],
         "return_contract": "transform_shape must return the EXACT output spatial shape; pair inverse() if apply_inverse.",
         "config_location": "Trainer.Dataset.groups_src.<src>.groups_dest.<dest>.transforms.<Name> (or patch_transforms).",
-        "direct_external": "An external image op rarely satisfies transform_shape: wrap it.",
-        "local_wrapper": "Subclass Transform; implement __call__ AND transform_shape exactly.",
+        "direct_external": "Name the class: a deterministic one callable on a tensor that keeps its shape (monai.transforms:ScaleIntensity) is wrapped by KonfAI, which checks the shape.",
+        "local_wrapper": "Subclass Transform for a new shape, a locality or an inverse; implement __call__, and transform_shape exactly when the shape changes.",
         "gotcha": "Patch planning pre-computes slicing from transform_shape BEFORE data load. A wrong shape silently corrupts reassembly (no crash). A forward smoke test alone won't catch it: run check_component, which asserts transform_shape(shape) == __call__(...).shape for you.",
         "verify_tool": "check_component(classpath, kind='transform'): executes the transform_shape/__call__ contract on dummy tensors in an isolated spawn subprocess.",
         "list_tool": "list_components('transform')",
@@ -116,30 +121,15 @@ EXTENSION_POINTS: dict[str, dict[str, Any]] = {
         "list_tool": "list_components('scheduler')",
     },
     "pretrained": {
-        "base_class": "(none: ad hoc, inside a Network subclass)",
-        "required_methods": [
-            "Load weights in the model __init__ (torch.load / torch.hub) and apply via load_state_dict"
-        ],
-        "return_contract": "A Network whose submodules are initialised from external weights.",
-        "config_location": "No first-class config hook; the loading lives in the model's Python code.",
-        "direct_external": "No fetch/cache/verify path; HF/timm/torchvision weights are downloaded out of band or pre-saved as a .pt in the workspace.",
-        "local_wrapper": "Subclass Network, build the graph with add_module, then load_state_dict with positional alias remapping (Network.load_state_dict does not recurse into nested Networks).",
-        "gotcha": "No provenance/version capture for fetched weights: record the source/version yourself for reproducibility.",
+        "base_class": "(none: the Model.pretrained_from config block)",
+        "required_methods": [],
+        "return_contract": "A new TRAIN starts from the reference's weights: every tensor of the model is filled and the model reproduces the reference's outputs, or the run raises.",
+        "config_location": "Trainer.Model.pretrained_from: checkpoint (a state_dict file or https:// URL, or a checkpoint dict holding one under 'state_dict'), builder (the reference class, e.g. monai.networks.nets:SegResNet), args (its constructor arguments), input_shape (optional).",
+        "direct_external": "builder names the installed reference class by classpath; nothing is copied into the workspace.",
+        "local_wrapper": "None needed. From Python, konfai.utils.pretrained.transfer_weights_by_execution_order does the same copy.",
+        "gotcha": "Weights are copied layer by layer in execution order, so the KonfAI graph must run its layers in the reference's order (a catalog model such as default|SegResNet.yml does). RESUME and PREDICTION load their own checkpoint and ignore the block.",
         "list_tool": "list_components('model')",
     },
-}
-
-_KIND_ALIASES = {
-    "losses": "loss",
-    "criterion": "loss",
-    "metrics": "metric",
-    "models": "model",
-    "network": "model",
-    "networks": "model",
-    "augmentations": "augmentation",
-    "transforms": "transform",
-    "schedulers": "scheduler",
-    "pretrained_model": "pretrained",
 }
 
 
@@ -163,7 +153,7 @@ def describe_extension_points(kind: str | None = None) -> dict[str, Any]:
         payload["extension_points"] = EXTENSION_POINTS
         payload["kinds"] = list(EXTENSION_POINTS)
         return payload
-    canonical = _KIND_ALIASES.get(kind.strip().lower(), kind.strip().lower())
+    canonical = kind.strip().lower()
     if canonical not in EXTENSION_POINTS:
         raise ValueError(f"Unknown extension kind '{kind}'. Expected one of: {', '.join(EXTENSION_POINTS)}.")
     payload["kind"] = canonical
@@ -197,15 +187,10 @@ def _select_distribution(top: str, distributions: list[str], full: str | None = 
     for candidate in distributions:
         if _normalize_distribution_name(candidate) == normalized:
             return candidate
-    try:
-        origin = getattr(_util.find_spec(top), "origin", None)
-    except (ImportError, ModuleNotFoundError, ValueError):
-        origin = None
-    if origin is None and full is not None and full != top:
-        try:
-            origin = getattr(_util.find_spec(full), "origin", None)
-        except (ImportError, ModuleNotFoundError, ValueError):
-            origin = None
+    origin = None
+    for module in dict.fromkeys((top, full or top)):
+        with contextlib.suppress(ImportError, ValueError):
+            origin = origin or getattr(_util.find_spec(module), "origin", None)
     if origin:
         origin_path = Path(origin).resolve()
         for candidate in distributions:
@@ -222,58 +207,81 @@ def _select_distribution(top: str, distributions: list[str], full: str | None = 
     return distributions[0]
 
 
-def _konfai_required_distributions() -> set[str]:
+def _konfai_requirements() -> dict[str, str]:
+    """KonfAI's requirements, those of its extras included, by normalized distribution name."""
     try:
         requirements = _metadata.requires("konfai") or []
     except _metadata.PackageNotFoundError:
-        return set()
-    names: set[str] = set()
-    for requirement in requirements:
-        name = re.split(r"[<>=!~;\[ (]", requirement, maxsplit=1)[0].strip()
-        if name:
-            names.add(name.lower())
-    return names
+        return {}
+    return {
+        _normalize_distribution_name(re.split(r"[<>=!~;\[ (]", text, maxsplit=1)[0]): text.split(";")[0].strip()
+        for text in reversed(requirements)  # the core's own bound wins over an extra's
+    }
 
 
-def check_external_dependency(module: str, object_name: str | None = None) -> dict[str, Any]:
+def check_external_dependency(classpath: str, workspace_dir: Path | None = None) -> dict[str, Any]:
     """Pre-flight an external dependency before integrating a brick: is it installed, which version/license?
 
-    Uses importlib.util.find_spec + importlib.metadata only, so the external module is NEVER imported into
-    the server process (no registry population / CUDA probe / network fetch side effects run here).
+    A module of the session and a KonfAI component are told apart from a package first. Only find_spec and
+    importlib.metadata look at the rest, so the external module is NEVER imported into the server process
+    (no registry population / CUDA probe / network fetch side effects run here).
     """
-    cleaned = module.strip()
+    cleaned = classpath.strip()
     if not cleaned:
-        raise ValueError("module must not be empty.")
-    full, _, pointed = cleaned.partition(":")
-    object_name = object_name or pointed or None
+        raise ValueError("classpath must not be empty.")
+    full, _, object_name = cleaned.partition(":")
     top = full.split(".", 1)[0]
 
+    local = PathFinder.find_spec(top, [str(workspace_dir)]) if workspace_dir is not None else None
+    in_session = local is not None and local.origin is not None  # a plain folder has no origin
     try:
-        installed = _util.find_spec(top) is not None
+        installed = in_session or _util.find_spec(top) is not None
     except (ImportError, ModuleNotFoundError, ValueError):
         installed = False
+    if not installed:
+        for kind in COMPONENT_KINDS:
+            for entry in list_components(kind)["components"]:
+                reference = entry["config_reference"]
+                if cleaned in (entry["name"], reference, f"default|{reference}"):
+                    return {
+                        **check_external_dependency(entry.get("inspect_classpath") or "konfai"),
+                        "caution": f"'{cleaned}' is a KonfAI {kind}: nothing to install.",
+                    }
 
     version = license_name = distribution = None
-    if installed:
+    if installed and not in_session:
         distributions = _metadata.packages_distributions().get(top, [])
         distribution = _select_distribution(top, distributions, full)
         try:
             # metadata() returns an email.message.Message at runtime; the PackageMetadata stub omits .get.
             meta = cast(Message, _metadata.metadata(distribution))
             version = meta.get("Version")
-            license_name = meta.get("License") or next(
-                (
-                    classifier.split("::")[-1].strip()
-                    for classifier in (meta.get_all("Classifier") or [])
-                    if classifier.startswith("License")
-                ),
-                None,
+            license_name = (
+                meta.get("License-Expression")
+                or meta.get("License")
+                or next(
+                    (
+                        classifier.split("::")[-1].strip()
+                        for classifier in (meta.get_all("Classifier") or [])
+                        if classifier.startswith("License")
+                    ),
+                    None,
+                )
             )
         except _metadata.PackageNotFoundError:
             pass
 
-    konfai_deps = _konfai_required_distributions()
-    is_konfai_dependency = top.lower() in konfai_deps or (distribution or "").lower() in konfai_deps
+    # Every requirement of KonfAI imported under its own name: the one package name known without asking the index.
+    requirement = _konfai_requirements().get(_normalize_distribution_name(distribution or top))
+    install_hint = None
+    if not installed:
+        install_hint = (
+            f'pip install "{requirement}"'
+            if requirement
+            else f"'{top}' is neither installed, nor a module of the session, nor a KonfAI component. If a library "
+            "provides it, take the package's name from the library's own documentation: it can differ from the name "
+            f"imported, and an unrelated package can hold '{top}' on PyPI."
+        )
 
     payload: dict[str, Any] = {
         "module": top,
@@ -281,10 +289,12 @@ def check_external_dependency(module: str, object_name: str | None = None) -> di
         "version": version,
         "license": license_name,
         "distribution": distribution,
-        "is_konfai_dependency": is_konfai_dependency,
-        "install_hint": None if installed else f"pip install {distribution or top}",
+        "is_konfai_dependency": requirement is not None,
+        "install_hint": install_hint,
         "caution": (
-            "Adding a new dependency increases fragility and may carry a restrictive license. Prefer libraries with "
+            f"'{top}' is a module of this session: nothing to install."
+            if in_session
+            else "Adding a new dependency increases fragility and may carry a restrictive license. Prefer libraries with "
             "permissive licenses (Apache-2.0/MIT/BSD), record the version + source for reproducibility, and prefer "
             "referencing the class by classpath over copying its code."
         ),

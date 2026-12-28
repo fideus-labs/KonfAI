@@ -96,6 +96,26 @@ def test_a_zoom_on_an_oblique_grid_reports_where_it_looks(fixtures, tmp_path):
     assert straight._plane_name(plane_frame(straight.grid, "axial")) == "axial"
 
 
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_side_by_side_keeps_the_synthetic_on_the_left_whatever_the_grid(fixtures, tmp_path, sign):
+    """A RAS NIfTI reads as a direction of (-1, -1, 1), and every plane of it is drawn mirrored."""
+    import SimpleITK as sitk
+
+    case, _ = fixtures["synthesis"]
+    for role, path in case.inputs.items():
+        image = sitk.ReadImage(str(path))
+        image.SetDirection([sign, 0, 0, 0, sign, 0, 0, 0, 1])
+        sitk.WriteImage(image, str(tmp_path / f"{role}.mha"))
+    turned = type(case)("synthesis", "turned", {role: tmp_path / f"{role}.mha" for role in case.inputs})
+    r = renderer({"turned": (turned, {})}, "turned", tmp_path)
+    invented = np.array([10.0, 36.0, 17.0])  # the centre of a bright sphere the target does not have
+    for zoom in (None, box_from_dict({"center": r.grid.index_to_world.apply(invented).tolist(), "size": 24.0})):
+        png, view = r.render("axial", "side_by_side", index=17, zoom=zoom)
+        image = np.asarray(Image.open(io.BytesIO(png)).convert("L")).astype(int)
+        x, y = r._to_pixel(view, r.grid.index_to_world.apply(invented)[None])[0].round().astype(int)
+        assert 0 <= x < image.shape[1] // 2 and image[y, x] > image[y, x + image.shape[1] // 2] + 100
+
+
 def test_montage_tiles_cover_the_plane(fixtures, tmp_path):
     r = renderer(fixtures, "synthesis", tmp_path, max_px=600)
     png, view = r.montage("axial", "synthetic", count=9)

@@ -23,9 +23,10 @@ it back: the browser with the shorter history adopts it.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 from typing import Any
+
+from konfai_mcp.file_io import write_json_atomic
 
 _FILE = "transcript.json"
 _KEPT = 200  # the browser keeps as many; older turns age out of both copies together
@@ -67,10 +68,7 @@ def record_turn(session_dir: Path, user_text: str, parts: list[dict[str, Any]]) 
     messages.append({"role": "user", "text": user_text})
     messages.append({"role": "assistant", "parts": parts})
     session_dir.mkdir(parents=True, exist_ok=True)
-    path = session_dir / _FILE
-    staging = path.with_name(f"{_FILE}.{os.getpid()}.tmp")
-    staging.write_text(json.dumps({"messages": messages[-_KEPT:]}, ensure_ascii=False), encoding="utf-8")
-    os.replace(staging, path)
+    write_json_atomic(session_dir / _FILE, {"messages": messages[-_KEPT:]})
 
 
 def load_transcript(session_dir: Path) -> list[dict[str, Any]]:

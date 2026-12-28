@@ -15,7 +15,7 @@ impact-reg-konfai show Elastix#rigid_bspline
 `list` gives the available presets. `show` describes one preset's engine, requirements
 and adjustable parameters. The first run downloads its models and engine dependencies.
 The installation requirements differ between elastix, ConvexAdam and FireANTs; consult
-the [IMPACT-Reg installation guide](https://github.com/fideus-labs/KonfAI/blob/c621fa29577e44a26f259a7a2a747a7a9854d39d/apps/impact_reg/docs/troubleshooting.md)
+the [IMPACT-Reg installation guide](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/troubleshooting.md)
 before changing engines.
 
 ## Register the pair
@@ -40,7 +40,7 @@ For a single pair, inspect:
 - `register.json` under the output directory: the record of the run.
 
 Overlay the moved and fixed images and check anatomical alignment. Use the
-[evaluation guide](https://github.com/fideus-labs/KonfAI/blob/c621fa29577e44a26f259a7a2a747a7a9854d39d/apps/impact_reg/docs/evaluation.md)
+[evaluation guide](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/evaluation.md)
 when you have reference labels or landmarks.
 
 ## Apply the transform to labels
@@ -56,28 +56,30 @@ impact-reg-konfai apply \
 
 ## Large images and output resolution
 
-A large pair can be optimized on a coarser grid to fit the declared memory budget.
-Some presets then refine the result in native-resolution tiles. The output transform
-is placed on the fixed grid in either case: its grid alone does not tell you the
-resolution used for optimization. See the large-image guide below for each preset's
-route.
+A pair that fits the device registers whole. A larger one registers at native resolution,
+by boxes read as the engine needs them. The outputs are on the fixed grid in either case.
+`--out-of-core` chooses the route yourself: see the large-image guide below.
+
+`--fill` is the value of the moved image where the transform leaves the moving image: `0`
+by default, `--fill -1000` for a CT.
 
 Loading the moved image and ensemble fields into Slicer requires memory for those
-volumes, even when the registration itself used tiles.
+volumes, even when the registration itself read boxes.
 
 ## Combine several presets
 
 Several presets can be listed in one `register` command. Their displacement fields are
-averaged; pass `--keep-fields` to retain each field for a later uncertainty calculation.
+averaged; `--uncertainty` keeps every preset's field beside the result, in
+`<case>/InferenceStack.mha`, for `impact-reg-konfai uncertainty`.
 Field disagreement measures variation between those registrations, not registration accuracy.
 
 ## Choose the next step
 
-- [Presets](https://github.com/fideus-labs/KonfAI/blob/c621fa29577e44a26f259a7a2a747a7a9854d39d/apps/impact_reg/docs/presets.md):
+- [Presets](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/presets.md):
   choose an engine and feature model for your image pair.
-- [Large images](https://github.com/fideus-labs/KonfAI/blob/c621fa29577e44a26f259a7a2a747a7a9854d39d/apps/impact_reg/docs/large-images.md):
-  understand the coarse pass, native-resolution tiles and memory requirements.
-- [Parameters](https://github.com/fideus-labs/KonfAI/blob/c621fa29577e44a26f259a7a2a747a7a9854d39d/apps/impact_reg/docs/parameters.md):
+- [Large images](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/large-images.md):
+  the routes, what each engine does on them and the memory they take.
+- [Parameters](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/parameters.md):
   change a preset with `--set`.
 - [IMPACT-Reg notebook](https://github.com/fideus-labs/KonfAI/blob/main/examples/ImpactReg/register_demo.ipynb):
   download a demo pair and inspect its registration.

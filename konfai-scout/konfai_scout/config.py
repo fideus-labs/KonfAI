@@ -40,9 +40,6 @@ class Budget:
     #: and conclude. A local model's window is small, and its overflow ends an inspection before the model concludes.
     max_context_tokens: int | None = None
 
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
-
 
 @dataclass
 class ScoutConfig:
@@ -119,6 +116,7 @@ class ScoutConfig:
                 raise ValueError("Scout's own model (provider scout) was measured at the standard depth only")
             self.max_output_tokens, self.budget.max_context_tokens = 4096, 26000
         standard = ScoutConfig.__dataclass_fields__
+        self.firm = standard["firm"].default_factory() | self.firm  # type: ignore[misc]
         for key, value in DEPTHS[self.depth].items():
             if key == "budget":
                 for limit, amount in value.items():  # type: ignore[attr-defined]
@@ -132,8 +130,10 @@ class ScoutConfig:
 
     @staticmethod
     def from_dict(data: dict[str, object]) -> ScoutConfig:
-        known = {k: v for k, v in data.items() if k in ScoutConfig.__dataclass_fields__}
-        return ScoutConfig(**known)  # type: ignore[arg-type]
+        valid = ScoutConfig.__dataclass_fields__
+        if unknown := ", ".join(repr(key) for key in data if key not in valid):
+            raise ValueError(f"unknown setting {unknown}; a Scout config holds: {', '.join(valid)}")
+        return ScoutConfig(**data)  # type: ignore[arg-type]
 
     @staticmethod
     def load(path: Path | str) -> ScoutConfig:

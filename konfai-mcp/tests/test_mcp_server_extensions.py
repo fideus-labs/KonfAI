@@ -15,7 +15,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import importlib
 import importlib.metadata as _metadata
+import inspect
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -27,6 +29,7 @@ MODULE_ROOT = Path(__file__).resolve().parents[1]
 if str(MODULE_ROOT) not in sys.path:
     sys.path.insert(0, str(MODULE_ROOT))
 
+from konfai_mcp import extensions  # noqa: E402
 from konfai_mcp.extensions import (  # noqa: E402
     EXTENSION_POINTS,
     _select_distribution,
@@ -44,13 +47,26 @@ def test_describe_extension_points_lists_all_kinds() -> None:
     assert ":" in payload["yaml_reference_syntax"]["external_library"]
 
 
-def test_describe_extension_points_single_kind_and_aliases() -> None:
+def test_describe_extension_points_single_kind() -> None:
     loss = describe_extension_points("loss")["extension_point"]
     assert loss["base_class"] == "konfai.metric.measure:Criterion"
-    assert describe_extension_points("losses")["kind"] == "loss"
-    assert describe_extension_points("network")["kind"] == "model"
     # The MinimalModel gotcha must be surfaced for models.
     assert "MinimalModel" in describe_extension_points("model")["extension_point"]["gotcha"]
+
+
+@pytest.mark.parametrize("kind", ["transform", "augmentation"])
+def test_an_extension_point_gives_the_signatures_to_write(kind: str) -> None:
+    point = describe_extension_points(kind)["extension_point"]
+    module, _, name = point["base_class"].partition(":")
+    base = getattr(importlib.import_module(module), name)
+    for method in base.__abstractmethods__:
+        signature = f"{method}({', '.join(inspect.signature(getattr(base, method)).parameters)})"
+        assert any(line.startswith(signature) for line in point["required_methods"]), signature
+
+
+def test_pretrained_weights_are_described_by_the_config_block_that_loads_them() -> None:
+    location = describe_extension_points("pretrained")["extension_point"]["config_location"]
+    assert "Trainer.Model.pretrained_from" in location
 
 
 def test_describe_extension_points_rejects_unknown_kind() -> None:
@@ -67,10 +83,34 @@ def test_check_external_dependency_reports_installed_and_missing() -> None:
 
     # A package that will never exist: the missing-report shape must not depend on what the
     # local dev env happens to carry (monai, for instance, is installed locally as a test oracle).
-    missing = check_external_dependency("nonexistent_konfai_test_pkg.losses", "DiceLoss")
+    missing = check_external_dependency("nonexistent_konfai_test_pkg.losses:DiceLoss")
     assert missing["installed"] is False
-    assert missing["install_hint"] == "pip install nonexistent_konfai_test_pkg"
+    assert missing["inspect_classpath"] == "nonexistent_konfai_test_pkg.losses:DiceLoss"
     assert missing["is_konfai_dependency"] is False
+
+
+def test_a_name_of_the_session_or_of_konfai_is_no_package_to_install(tmp_path: Path) -> None:
+    """``pip install Loss`` would fetch whatever package a stranger published under the user's file name."""
+    (tmp_path / "Loss.py").write_text("raise RuntimeError('never imported here')\n", encoding="utf-8")
+
+    for classpath in ("Loss:MyDice", "Dice", "Standardize", "segmentation.UNet.UNet", "default|UNet.yml", "ConvBlock"):
+        own = check_external_dependency(classpath, tmp_path)
+        assert own["installed"] is True and own["install_hint"] is None, classpath
+        assert "nothing to install" in own["caution"], classpath
+    assert check_external_dependency("Dice", tmp_path)["inspect_classpath"] == "konfai.metric.measure:Dice"
+
+
+def test_an_install_hint_names_only_a_package_konfai_itself_requires(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(extensions._util, "find_spec", lambda name: None)
+    requirements = ["monai<1.6; extra == 'monai'", "segmentation-models-pytorch; extra == 'smp'"]
+    monkeypatch.setattr(extensions._metadata, "requires", lambda name: requirements)
+
+    assert check_external_dependency("monai.losses:DiceLoss")["install_hint"] == 'pip install "monai<1.6"'
+    smp = check_external_dependency("segmentation_models_pytorch:Unet")
+    assert smp["install_hint"] == 'pip install "segmentation-models-pytorch"'
+    for module in ("skimage", "cv2", "sklearn.metrics:f1_score", "Loss:MyDice"):
+        hint = check_external_dependency(module)["install_hint"]
+        assert "pip install" not in hint and "documentation" in hint, module
 
 
 def test_select_distribution_prefers_name_match_and_handles_single() -> None:

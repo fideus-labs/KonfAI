@@ -2,10 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Niivue } from "@niivue/niivue";
-import { postJson } from "./api";
+import { failure, postJson } from "./api";
 import { ExpandIcon } from "./icons";
 import { labelColours } from "./labels";
-import type { MenuItem } from "./Menu";
+import { useEscapeToClose, type MenuItem } from "./Menu";
 
 // The 3D Slicer mark, inlined so the button needs no asset and no network. 3D Slicer is a trademark
 // of its project; shown here to name the application this hands the volume over to.
@@ -42,7 +42,7 @@ function Canvas({
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const nvRef = useRef<Niivue | null>(null);
-  const [failed, setFailed] = useState("");
+  const [failed, setFailed] = useState<{ name: string; why?: string } | null>(null);
 
   useEffect(() => {
     const nv = new Niivue({ backColor: [0.035, 0.08, 0.09, 1], show3Dcrosshair: true });
@@ -51,6 +51,7 @@ function Canvas({
     onReady?.(nv);
     return () => {
       nvRef.current = null;
+      nv.cleanup(); // its listeners on the window would keep it, its volume and its WebGL context
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -63,21 +64,21 @@ function Canvas({
     if (!nv || !path) return;
     const name = path.split("/").pop() || "volume.nii.gz";
     const seq = ++loadSeqRef.current;
-    setFailed("");
+    setFailed(null);
     // Loads run one after another on a single chain, and only the latest request applies its
     // outcome: NiiVue mutates its volume list as a load resolves, so a request that finished after
     // a newer one put its volume on screen under the newer name, and its failure cleared the newer
     // selection. A request superseded before it started is never fetched.
-    // A file the reader cannot parse is reported through NiiVue's error handler, and the load
-    // promise may never settle: the handler fails this request, when it is still the latest.
-    const fail = () => {
+    const fail = async () => {
       if (seq !== loadSeqRef.current) return;
       // Leaving the previous volume on screen under a name that failed reads as a successful load.
       for (const loaded of [...nv.volumes]) nv.removeVolume(loaded);
       onDims?.("");
-      setFailed(name);
+      setFailed({ name });
+      const answer = await fetch(volumeUrl(path)); // NiiVue drops the reason the server gives
+      const why = answer.ok ? void answer.body?.cancel() : (await failure(answer)).message;
+      if (seq === loadSeqRef.current) setFailed({ name, why });
     };
-    nv.onError = fail;
     loadChainRef.current = loadChainRef.current
       .catch(() => undefined)
       .then(() => {
@@ -85,10 +86,10 @@ function Canvas({
         return nv
           .loadVolumes([{ url: volumeUrl(path), name }])
           .then(() => {
-            // NiiVue reports a file it cannot read through its error handler and resolves all the
-            // same: a load that landed no volume under the requested name failed.
+            // NiiVue may resolve on a file it cannot read: a load that landed no volume, or no pixels,
+            // under the requested name failed.
             const volume = nv.volumes.find((v) => v.name === name);
-            if (!volume) throw new Error(`no volume loaded from ${name}`);
+            if (!volume?.img?.length) throw new Error(`no volume loaded from ${name}`);
             if (seq === loadSeqRef.current) {
               const d = volume.hdr?.dims;
               // One value per voxel: a colour image holds three and is never a label map.
@@ -100,7 +101,7 @@ function Canvas({
               onLoaded?.(nv);
             }
           })
-          .catch(fail);
+          .catch(() => void fail().catch(() => undefined)); // the next load does not wait for the reason
       });
   }, [path, onDims]);
 
@@ -110,8 +111,9 @@ function Canvas({
       {failed && (
         <div className="v-failed">
           <p>
-            Could not open <b>{failed}</b>. The file may be missing, or in a format the viewer does not read
-            (NIfTI, MHA/MHD, NRRD, DICOM).
+            Could not open <b>{failed.name}</b>.{" "}
+            {failed.why ||
+              "The file may be missing, or in a format the viewer does not read (NIfTI, MHA/MHD, NRRD, DICOM)."}
           </p>
         </div>
       )}
@@ -198,6 +200,13 @@ export default function Viewer({
     }
   };
 
+  const second = compare && !!comparePath;
+  useEffect(() => {
+    if (second) return;
+    nvA.current?.broadcastTo([]); // the pane that closed is no longer drawn with the first one
+    nvB.current = null;
+  }, [second]);
+
   useEffect(() => {
     if (path) setField(path);
   }, [path]);
@@ -221,12 +230,7 @@ export default function Viewer({
   }
 
   // Escape leaves fullscreen: the whole app is covered while it's on.
-  useEffect(() => {
-    if (!full) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setFull(false);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [full]);
+  useEscapeToClose(() => setFull(false));
 
   return (
     <section className={full ? "pane viewer fullscreen" : "pane viewer"}>

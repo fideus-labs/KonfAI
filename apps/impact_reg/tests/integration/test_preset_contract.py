@@ -46,16 +46,17 @@ pytestmark = [
 
 
 def _presets() -> Path:
-    """The preset folders this package resolves: KONFAI_IMPACTREG_REPO's directory, or the pinned revision on HF."""
+    """The preset folders this package resolves: KONFAI_IMPACTREG_REPO's directory, or its revision on HF."""
     from impact_reg_konfai import PRESETS_REPO
 
     if Path(PRESETS_REPO).is_dir():
         return Path(PRESETS_REPO)
     from huggingface_hub import snapshot_download
+    from konfai_apps.app_repository import split_repo_reference
 
-    repo, _, revision = PRESETS_REPO.partition("@")
+    repo, revision = split_repo_reference(PRESETS_REPO)
     patterns = ["*/app.json", "*/*.yml", "*/*.txt"]
-    return Path(snapshot_download(repo, revision=revision or None, allow_patterns=patterns))  # nosec B615
+    return Path(snapshot_download(repo, revision=revision, allow_patterns=patterns))  # nosec B615
 
 
 def _unknown_keys(cls: type, block: dict, path: str) -> list[str]:
@@ -105,4 +106,24 @@ def test_every_preset_binds_to_the_models_of_this_package() -> None:
             if groups != {"Transform"}:
                 problems.append(f"{where}: writes {sorted(map(str, groups))}, not the Transform group")
     assert checked, f"no registration preset under {root}"
+    assert not problems, "\n".join(problems)
+
+
+def test_a_server_takes_the_set_of_every_published_preset() -> None:
+    """``register --host`` sends a server each preset's own ``set``: the model files it names are of a repository the
+    preset's config names or its app.json lists under ``model_files``, or the server refuses the preset."""
+    from konfai_apps.app_repository import check_client_overrides
+    from konfai_apps.presets import read_presets
+
+    root, problems, checked = _presets(), [], 0
+    for app_json in sorted(root.glob("*/app.json")):
+        manifest = json.loads(app_json.read_text(encoding="utf-8"))
+        config = YAML(typ="safe").load((app_json.parent / "Prediction.yml").read_text(encoding="utf-8"))
+        for name, preset in read_presets(manifest.get("presets"), str(app_json)).items():
+            checked += 1
+            try:
+                check_client_overrides(config, list(preset.overrides), manifest)
+            except AppRepositoryError as error:
+                problems.append(f"{app_json.parent.name}#{name}: {error.args[0]}")
+    assert checked >= 11, f"{checked} presets under {root}"
     assert not problems, "\n".join(problems)

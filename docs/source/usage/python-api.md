@@ -203,23 +203,48 @@ On a server, the `--apps` list decides which apps can run.
 
 ### Bundles and ONNX export
 
-`konfai_apps.bundle` builds an app folder from Python, and can export an ONNX model (experimental):
+`konfai_apps.bundle` builds an app folder from Python, and can export its model as an ONNX graph (experimental):
 
 ```python
-from konfai_apps.bundle import assemble_bundle, export_portable_into_bundle
+from konfai_apps.bundle import assemble_bundle, export_graph_into_bundle
 
 bundle = assemble_bundle(
     "MR", "dist", "app.json",
     ["Prediction.yml", "Evaluation.yml"], ["CV_0.pt", "CV_1.pt"],
     model_py="Model.py",
 )
-export_portable_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # one onnx per checkpoint + program.json
+export_graph_into_bundle(bundle, checkpoints=["CV_0.pt", "CV_1.pt"])   # model.onnx + manifest.json
 ```
 
-`konfai-apps bundle <name> --onnx` does the same from the command line. One checkpoint, with no test-time copy
-and no mask, writes `model.onnx` and `manifest.json`. Anything else writes one onnx per checkpoint and a
-`program.json`, compiled by `konfai.portable` from the inference config. The export takes one output of fixed
-shape from a feed-forward model. Models with a custom `forward` (diffusion, StyleGAN) do not export.
+`konfai-apps bundle <name> --onnx` does the same from the command line. It writes `model.onnx` and `manifest.json`, the
+graph reading the first checkpoint's weights in its `.safetensors`, which stays beside it: every checkpoint of the same
+shapes shares it. A checkpoint of other shapes (a model whose `load` builds a layer to the checkpoint's, as
+TotalSegmentator's parts differ in classes) gets a graph of its own, `model_<n>.onnx`, one per architecture, which the
+manifest's `members` names by the checkpoint's file.
+A bundle that holds a `Config.yml`, and whose model is one graph, also gets `model.train.onnx`, the graph KonfAI Edge
+fine-tunes the app from: every module a loss may name is one of its outputs, and it runs the dropouts. `model.valid.onnx` comes beside it when the
+network answers otherwise in validation. The manifest names both under `trained`, and they read the same `.safetensors`.
+Where a network does not export as it trains, a warning says why, and the bundle is the one prediction reads.
+Exported without a checkpoint, the graphs hold the weights a training starts from (`initial` in the manifest): those of
+`Model.pretrained_from`, else a draw of the network's `init_type`. KonfAI Edge starts a `TRAIN` of a Python class there.
+A buffer out of the model's `state_dict` (`persistent=False`) is a constant of the graph, named `const.<path>`: no
+checkpoint holds it. The window, the input groups and the outputs the graph ends on come from the inference config
+(`konfai.export.export_prediction`). The graph takes any number of patches at once. A model whose answer for a patch
+depends on the others of its batch is refused, or exported for one patch at a time when the config says `batch_size: 1`.
+So is a model whose answers hide whether it does (a mask that is empty on every window of the check) and whose layers do
+not rule it out, with a warning. The check runs on a few windows: a dependence that shows on none of them goes unseen. A
+`patch_size` of zeros, or `Patch: None`, exports a graph that takes each image whole, at the sizes its network takes.
+The export compares the graph with torch on a few of them, so a model that branches on a size none of them takes goes
+unseen. The manifest says whether the model keeps its outputs in float32 (`full_precision_outputs`), whether a
+checkpoint sets weights of the model (`parameters`), and of each sub-network (`forward.parameters`), and whether the
+model reads its inputs by parts (`forward.reads_on_host`). It also holds,
+under `defaults` and `schemas`, the default arguments and the schema of each class the config names by a classpath (the
+model's, an app's own stage such as `model:Crop`): KonfAI Edge reads a model's parameters there, since it imports no
+Python class. An output whose `patch_combine` is an app's own `Fold` with an `enter` of its own also gets that `enter`
+as a graph, `model.<classpath>.enter.onnx`, named under `patch_combine` with the channels and dtype it returns: KonfAI
+Edge runs `fold` and `leave` in the app's extension and `enter` from that graph. The export takes the outputs of a
+feed-forward model. A model with a custom `forward` (diffusion, StyleGAN) exports the sub-networks it names under
+`graphs` instead, each as a graph of its own ({doc}`../reference/components/models`).
 
 ### App signatures
 

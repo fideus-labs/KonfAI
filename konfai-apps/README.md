@@ -152,7 +152,7 @@ Common execution options:
 - `--gpu 0` or `--gpu 0 1`
 - `--cpu N`
 - `--download`
-- `--force_update`
+- `--force-update`
 - `--quiet`
 
 Workflow-specific config overrides:

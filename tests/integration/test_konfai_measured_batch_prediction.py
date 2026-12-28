@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from harness import prepare_experiment_dir, replace_once, run_workflow
+from harness import case_names, prediction_path, prepare_experiment_dir, replace_once, run_workflow
 
 pytestmark = pytest.mark.integration
 
@@ -42,7 +42,7 @@ import torch
 import konfai.predictor.loop as predictor_loop
 import konfai.utils.vram as vram_module
 from konfai.predictor import build_predict, predict
-from konfai.trainer import train
+from harness import train_once
 
 BATCHES = []
 
@@ -71,21 +71,9 @@ def install_measured_batch_probes() -> None:
 
 def main() -> None:
     root = Path.cwd()
-    train(
-        overwrite=True,
-        gpu=[],
-        cpu=1,
-        quiet=True,
-        tensorboard=False,
-        config=root / "Config.yml",
-        checkpoints_dir=root / "Checkpoints",
-        statistics_dir=root / "Statistics",
-    )
-    checkpoints = sorted((root / "Checkpoints" / "__TRAIN_NAME__").glob("*.pt"))
-    if not checkpoints:
-        raise RuntimeError("no checkpoints produced")
+    checkpoint = train_once(root, "__TRAIN_NAME__")
     predict(
-        models=[checkpoints[-1]],
+        models=[checkpoint],
         overwrite=True,
         gpu=[],
         cpu=1,
@@ -100,7 +88,7 @@ def main() -> None:
     os.environ["KONFAI_VERBOSE"] = "False"
     install_measured_batch_probes()
     predictor = build_predict(
-        models=[checkpoints[-1]],
+        models=[checkpoint],
         prediction_file=root / "PredictionMeasured.yml",
         predictions_dir=root / "Predictions_measured",
     )
@@ -136,20 +124,12 @@ def measured_batch_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[
     }
 
 
-def _prediction_path(predictions_dir: Path, case: str) -> Path:
-    path = predictions_dir / TRAIN_NAME / "Dataset" / case / "sCT.mha"
-    assert path.exists(), f"missing prediction output: {path}"
-    return path
-
-
 def test_a_measured_batch_is_voxel_identical_to_the_configured_one(
     measured_batch_experiment: dict[str, Path],
 ) -> None:
-    cases = sorted(path.name for path in measured_batch_experiment["dataset_dir"].iterdir() if path.is_dir())
-    assert cases, "synthetic dataset is empty"
-    for case in cases:
-        reference = SimpleITK.ReadImage(str(_prediction_path(measured_batch_experiment["reference"], case)))
-        measured = SimpleITK.ReadImage(str(_prediction_path(measured_batch_experiment["measured"], case)))
+    for case in case_names(measured_batch_experiment["dataset_dir"]):
+        reference = SimpleITK.ReadImage(str(prediction_path(measured_batch_experiment["reference"], TRAIN_NAME, case)))
+        measured = SimpleITK.ReadImage(str(prediction_path(measured_batch_experiment["measured"], TRAIN_NAME, case)))
         assert measured.GetOrigin() == reference.GetOrigin(), case
         assert measured.GetSpacing() == reference.GetSpacing(), case
         assert measured.GetDirection() == reference.GetDirection(), case

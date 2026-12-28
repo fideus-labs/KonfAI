@@ -24,15 +24,15 @@ and a :class:`RevisedStore` one whose entries change by revisions (a prediction 
 It is the process's own: a spawned rank or loader worker sees none of it, so a workflow on it runs in one process.
 
 The store owns what it holds: :func:`put` copies what it is handed (a read-only array is shared as it is), a write
-keeps its array (a view is copied), and a read hands a copy, since a stage may write into the tensor it is handed and the entry is read again by the next
-prediction. A store is named as a ``Dataset`` root spells it: ``x/`` and ``./x`` are ``x``. A point set is an entry like any other: its ``[N, 3]`` physical points, in LPS as a fiducial file reads
-them, and their kinds as the ``Labels`` attribute (JSON), the form :class:`~konfai.utils.dataset.SitkFile` gives a
+keeps its array (a view is copied), and a read hands a copy, since a stage may write into the tensor it is handed and
+the entry is read again by the next prediction. A store is named as a ``Dataset`` root spells it: ``x/`` and ``./x`` are
+``x``. A point set is an entry like any other: its ``[N, 3]`` physical points, in LPS as a fiducial file reads them, and
+their kinds as the ``Labels`` attribute (JSON), the form :class:`~konfai.utils.dataset.sitk_file.SitkFile` gives a
 ``.fcsv``.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import mmap
 from collections.abc import Sequence
@@ -149,7 +149,7 @@ def _apply(entries: dict[str, tuple[np.ndarray, Attribute]], write: Write) -> Wr
     data, held = entries[key]
     if not data.flags.writeable:  # shared with a caller or the history: the box goes into a copy
         data = np.array(data, order="C")
-    values = np.asarray(values, dtype=data.dtype)  # a cast that fails, before a voxel is written
+    values = np.asarray(values, dtype=data.dtype)  # a cast that fails, before a pixel is written
     region: tuple[EllipsisType | slice, ...] = (..., *box)
     replaced = data[region].copy()
     replaced.flags.writeable = False
@@ -260,22 +260,7 @@ class MemoryFile(AbstractFile):
     def store_exists(cls, root: str) -> bool:
         return uri.normalize(root) in _STORES
 
-    def __enter__(self) -> MemoryFile:
-        return self
-
-    def __exit__(self, exc_type, value, traceback) -> None:
-        pass
-
     def _entry(self, group: str, name: str) -> tuple[np.ndarray, Attribute]:
-        if "*" in group:  # a wildcard group: the case in the first group it matches, as get_names lists it
-            group = next(
-                (
-                    key.rpartition("/")[0]
-                    for key in self.entries
-                    if key.rpartition("/")[2] == name and fnmatch.fnmatchcase(key.rpartition("/")[0], group)
-                ),
-                group,
-            )
         return self.entries[f"{group}/{name}" if group else name]
 
     def file_to_data(self, group: str, name: str) -> tuple[np.ndarray, Attribute]:
@@ -311,8 +296,7 @@ class MemoryFile(AbstractFile):
         return f"{group}/{name}" in self.entries
 
     def get_names(self, group: str) -> list[str]:
-        # a wildcard group (``*``) lists the cases of every group it matches, as an HDF5 store does
-        return [key.rpartition("/")[2] for key in self.entries if fnmatch.fnmatchcase(key.rpartition("/")[0], group)]
+        return [key.rpartition("/")[2] for key in self.entries if key.rpartition("/")[0] == group]
 
     def get_group(self) -> list[str]:
         return sorted({key.rpartition("/")[0] for key in self.entries})

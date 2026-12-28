@@ -52,8 +52,8 @@ own arguments, a torch optimizer's, a `module:Class` stage.
 - Local `Module:Object` classpaths resolve **inside the current session workspace**, so a
   custom `.py` you added via `write_session_file` is referenceable immediately.
 
-Component kinds understood by `list_components`: `loss` / `metric` (both → criterion),
-`transform`, `augmentation`, `scheduler`, `model`, `block`. Get the exact reference string
+Component kinds understood by `list_components`: `criterion` (a loss or a metric), `transform`,
+`augmentation`, `reduction`, `scheduler`, `model`, `block`. Get the exact reference string
 for any component from the `config_reference` field of `list_components`: do not guess it.
 
 ## Losses, metrics, and named module outputs

@@ -38,7 +38,7 @@ from konfai.data.patching.sweep import (
     _sweep_resident_regions,
     _WriteBehind,
 )
-from konfai.data.transform import Clip, LocalityKind, PatchLocality, RegionContext, Resample, Save, Transform
+from konfai.data.transform import Clip, Gradient, LocalityKind, PatchLocality, RegionContext, Resample, Save, Transform
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import TransformError
 from oracle_support import geometry, manager
@@ -361,7 +361,7 @@ def test_a_uint16_case_through_a_chain_torch_cannot_run_says_so(
     source.write(
         "CT", "CASE_000", (np.arange(14 * 10 * 8).reshape(1, 14, 10, 8) % 900).astype(np.uint16), _attributes()
     )
-    manager = _manager(source, [Clip(min_value=10.0, max_value=90.0), Save(f"{tmp_path / 'out'}:h5")], tmp_path)
+    manager = _manager(source, [Gradient(), Save(f"{tmp_path / 'out'}:h5")], tmp_path)
 
     with pytest.warns(UserWarning, match="TensorCast"), pytest.raises(TransformError, match="TensorCast"):
         CaseMaterializer(manager).materialize()

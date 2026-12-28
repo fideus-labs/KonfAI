@@ -242,19 +242,8 @@ def _nrrd_layout(path: str) -> _Layout | None:
 def _writable(root: Path) -> bool:
     """Whether twins can be made under ``root``: its nearest existing ancestor is a directory this
     process may write. Asked once per root, and it creates nothing."""
-    existing = next(part for part in (root, *root.parents) if part.exists())
+    existing = next(part for part in (root, *root.parents) if os.path.exists(part))
     return existing.is_dir() and os.access(existing, os.W_OK | os.X_OK)
-
-
-def servable(path: str) -> _Layout | None:
-    """The twin a region read of ``path`` would be served from, or ``None`` when it would decode
-    ``path`` instead: not a file served this way, a cache directory that cannot be written, or a
-    disk that has not the room :func:`twin` will ask for, so a plan never counts on a twin it will
-    not get."""
-    found = layout(path)
-    if found is None or not _writable(_root()):
-        return None
-    return found if _fits(_run_directory(), found.nbytes) else None
 
 
 def _case_prefix(case: str) -> str:
@@ -277,6 +266,21 @@ def _target(path: str, case: str) -> tuple[Path, _Layout] | None:
     return _run_directory() / f"{_case_prefix(case)}{digest}{suffix}", found
 
 
+def servable(path: str, case: str) -> _Layout | None:
+    """The twin a region read of ``path`` for ``case`` would be served from, or ``None`` when it would decode
+    ``path`` instead: not a file served this way, or no twin yet and either a cache directory that cannot be
+    written or a disk that has not the room :func:`twin` will ask for. A plan never counts on a twin it will
+    not get, and a twin already made is served whatever room is left."""
+    target = _target(path, case)
+    if target is None:
+        return None
+    twin_path, found = target
+    # os.path.exists: Path's raises where this process may not enter the cache.
+    if os.path.exists(twin_path) or (_writable(_root()) and _fits(twin_path.parent, found.nbytes)):
+        return found
+    return None
+
+
 def twin(path: str, case: str, make: bool = True) -> str | None:
     """The uncompressed twin of ``path``, read for ``case``, decompressed by the first reader of the run.
 
@@ -293,7 +297,7 @@ def twin(path: str, case: str, make: bool = True) -> str | None:
     if target is None:
         return None
     twin_path, found = target
-    if twin_path.exists():
+    if os.path.exists(twin_path):
         return str(twin_path)
     if not make:
         return None
@@ -330,15 +334,21 @@ def twin(path: str, case: str, make: bool = True) -> str | None:
     return str(twin_path)
 
 
-def release(case: str) -> None:
-    """Remove the twins read for ``case``: a one-pass reader leaving it, whichever root and stage read them.
+def release(case: str, keep: float = 0) -> None:
+    """Remove the twins read for ``case``: a one-pass reader leaving it, whichever root and stage read them. None goes
+    while the run's twins hold ``keep`` bytes at most and the disk has room for as much again: a plan leaves them to
+    the read that follows it, not in the way of the next case's.
 
     A reader still mapping one keeps its pages (POSIX) and a reader asking again decompresses it again;
     a twin the system refuses to remove is left to the end of the run. A lock and a staging file stay
     for the writer that may hold them.
     """
+    run = _run_directory()
+    with contextlib.suppress(OSError):
+        if (held := _held(run)) <= keep and _fits(run, held):
+            return
     prefix, suffixes = _case_prefix(case), tuple(twin for _, twin in _TWIN_SUFFIXES)
-    with contextlib.suppress(OSError), os.scandir(_run_directory()) as listing:
+    with contextlib.suppress(OSError), os.scandir(run) as listing:
         for entry in listing:
             if entry.name.startswith(prefix) and entry.name.endswith(suffixes):
                 with contextlib.suppress(OSError):
@@ -358,15 +368,21 @@ def exclusive(lock: Path) -> Iterator[None]:
         yield
 
 
-def _fits(run: Path, needed: int) -> bool:
-    """Whether ``needed`` more bytes keep the run's twins within their share of the disk: the share is of
-    what is free, counting what the twins already hold as free."""
+def _held(run: Path) -> int:
+    """The bytes the twins of ``run`` hold."""
     held = 0
     if run.is_dir():
         with os.scandir(run) as listing:
             for entry in listing:
                 with contextlib.suppress(OSError):
                     held += entry.stat().st_size
+    return held
+
+
+def _fits(run: Path, needed: int) -> bool:
+    """Whether ``needed`` more bytes keep the run's twins within their share of the disk: the share is of
+    what is free, counting what the twins already hold as free."""
+    held = _held(run)
     disk = next(directory for directory in (run, *run.parents) if directory.exists())
     return held + needed <= FREE_SPACE_SHARE * (shutil.disk_usage(disk).free + held)
 

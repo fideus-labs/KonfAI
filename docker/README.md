@@ -114,16 +114,17 @@ docker run --rm -it \
   vboussot/konfai konfai-apps infer my_app -i input.mha -o ./Output
 ```
 
-Run the apps server:
+Run the apps server, where `apps.json` lists the apps it exposes:
 
 ```bash
+echo '{"apps": ["VBoussot/ImpactSynth:CBCT", "VBoussot/ImpactSynth:MR"]}' > apps.json
 docker run --rm -it -p 8000:8000 \
   --gpus all \
   -v "$(pwd):/workspace" \
   -v konfai-cache:/root/.cache/huggingface \
   -w /workspace \
   -e KONFAI_API_TOKEN=my-token \
-  vboussot/konfai konfai-apps-server --host 0.0.0.0 --port 8000 --apps konfai-apps/tests/assets/apps.json
+  vboussot/konfai konfai-apps-server --host 0.0.0.0 --port 8000 --apps apps.json
 ```
 
 ## Local build

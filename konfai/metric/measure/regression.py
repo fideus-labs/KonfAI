@@ -19,16 +19,16 @@
 """Pointwise, structural and information criteria over intensities."""
 
 import math
-import weakref
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
-from typing import Any, ClassVar
+from typing import Any
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
 from konfai.data.patching import ModelPatch
+from konfai.data.reduction import norm_over
 from konfai.metric.measure.base import (
     Criterion,
     CriterionOutput,
@@ -36,80 +36,72 @@ from konfai.metric.measure.base import (
     CriterionWithInit,
     LabelledValues,
     MaskedLoss,
+    _LastRead,
     _require_optional,
 )
 from konfai.metric.measure.segmentation import Dice
 from konfai.network.blocks import LatentDistribution
 from konfai.network.network import Network
 from konfai.utils.errors import MeasureError
-from konfai.utils.ITK import JacobianSums, field_jacobian_sums, field_regularity_statistics, jacobian_statistics
+from konfai.utils.ITK import (
+    JacobianSums,
+    field_jacobian_determinants,
+    field_jacobian_sums,
+    field_regularity_statistics,
+    jacobian_statistics,
+)
 
 #: The 12-bit CT convention, -1024..3071 HU: the one default dynamic range PSNR and SSIM share, written
 #: into a resolved config as a number, and what a ``dynamic_range: None`` in a published config names.
 CT_DYNAMIC_RANGE = 4095.0
 
 
-class MSE(MaskedLoss):
+class _PointwiseLoss(MaskedLoss):
+    """A torch pointwise loss under its ``reduction``."""
+
+    _loss: Callable[[str, torch.Tensor, torch.Tensor], torch.Tensor]
+
+    def __init__(self, reduction: str = "mean") -> None:
+        super().__init__(partial(self._loss, reduction), False)
+        self._reduction = reduction
+        self.reducible = reduction in ("mean", "sum")
+        self.batch_mean = reduction == "mean"
+
+    def _value(self, total: torch.Tensor, count: torch.Tensor) -> torch.Tensor:
+        return total / count if self._reduction == "mean" else total
+
+    def _finish(self, total: float, count: int) -> float:
+        return total / count if self._reduction == "mean" else total
+
+
+class MSE(_PointwiseLoss):
     @staticmethod
     def _loss(reduction: str, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         return torch.nn.MSELoss(reduction=reduction)(x, y)
 
-    def __init__(self, reduction: str = "mean") -> None:
-        super().__init__(partial(MSE._loss, reduction), False)
-        self._reduction = reduction
-        self.reducible = reduction in ("mean", "sum")
-        self.batch_mean = reduction == "mean"
-
     def _kernel(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
         return (output - target).pow(2) if self.reducible else None
 
-    def _value(self, total: torch.Tensor, count: torch.Tensor) -> torch.Tensor:
-        return total / count if self._reduction == "mean" else total
 
-    def _finish(self, total: float, count: int) -> float:
-        return total / count if self._reduction == "mean" else total
-
-
-class MAE(MaskedLoss):
+class MAE(_PointwiseLoss):
     @staticmethod
     def _loss(reduction: str, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         return torch.nn.L1Loss(reduction=reduction)(x, y)
 
-    def __init__(self, reduction: str = "mean") -> None:
-        super().__init__(partial(MAE._loss, reduction), False)
-        self._reduction = reduction
-        self.reducible = reduction in ("mean", "sum")
-        self.batch_mean = reduction == "mean"
-
     def _kernel(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
         return (output - target).abs() if self.reducible else None
 
-    def _value(self, total: torch.Tensor, count: torch.Tensor) -> torch.Tensor:
-        return total / count if self._reduction == "mean" else total
 
-    def _finish(self, total: float, count: int) -> float:
-        return total / count if self._reduction == "mean" else total
-
-
-class ME(MaskedLoss):
-    reducible = True
-    batch_mean = True
-
+class ME(_PointwiseLoss):
     @staticmethod
-    def _loss(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    def _loss(reduction: str, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         return (x - y).mean()
 
     def __init__(self) -> None:
-        super().__init__(ME._loss, False)
+        super().__init__()
 
     def _kernel(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
         return output - target
-
-    def _value(self, total: torch.Tensor, count: torch.Tensor) -> torch.Tensor:
-        return total / count
-
-    def _finish(self, total: float, count: int) -> float:
-        return total / count
 
 
 class MAESaveMap(MAE):
@@ -120,11 +112,11 @@ class MAESaveMap(MAE):
 
     @staticmethod
     def _difference(output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
-        """Per-voxel ``|output - target|``, zero outside the mask when one is given, and the bool mask.
+        """Per-pixel ``|output - target|``, zero outside the mask when one is given, and the bool mask.
 
         The one buffer both readouts come from: ``L1Loss`` reduces exactly this tensor, so the
-        scalar and the map agree by construction. The mask multiplies in place as bool: one byte
-        per voxel, once.
+        scalar and the map agree by construction. The mask applies in place as bool: one byte
+        per pixel, once.
         """
         target = targets[0].to(device=output.device)
         difference = (output.float() - target.float()).abs()
@@ -132,7 +124,7 @@ class MAESaveMap(MAE):
         if mask is None:
             return difference, None
         mask = mask.to(device=output.device)
-        return difference.mul_(mask), mask
+        return difference.masked_fill_(~mask, 0), mask
 
     @staticmethod
     def _reduce(difference: torch.Tensor, reduction: str) -> torch.Tensor:
@@ -144,7 +136,7 @@ class MAESaveMap(MAE):
         return difference
 
     def partial_map(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
-        """Per-voxel ``|output - target|`` (masked where a mask is given). VOXEL-LOCAL by construction:
+        """Per-pixel ``|output - target|`` (masked where a mask is given). VOXEL-LOCAL by construction:
         a patch's map equals the same region of the whole-case map, which is what lets the streamed
         evaluation write it region by region instead of needing the whole case."""
         return self._difference(output, *targets)[0].to(output.dtype).cpu()
@@ -162,7 +154,7 @@ class MAESaveMap(MAE):
             # reads the exact bits MAE reads: the scalar and the map agree by construction.
             loss, value = self._masked_forward(difference, mask)
             return loss, value, map_
-        # Per batch item over its masked voxels, averaged over the items that have any: the
+        # Per batch item over its masked pixels, averaged over the items that have any: the
         # structure of MaskedLoss.forward, read off the one difference buffer.
         scored = torch.any(mask.reshape(mask.shape[0], -1), dim=1).tolist()
         loss = output.new_tensor(0.0)
@@ -183,7 +175,7 @@ class MAESaveMap(MAE):
 class PSNR(MaskedLoss):
     reducible = True
     maximize = True  # reported value is the peak signal-to-noise ratio in dB (higher-is-better)
-    loss_capable = False  # a metric: minimising it would push the output away from the target
+    loss_capable = False  # a metric: minimizing it would push the output away from the target
 
     @staticmethod
     def _loss(dynamic_range: float, x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -204,7 +196,7 @@ class PSNR(MaskedLoss):
 
     def _finish(self, total: float, count: int) -> float:
         # The log is a function of the RUNNING mean, applied once at the end, never per patch.
-        return float(10 * np.log10(self._dynamic_range**2 / (total / count)))
+        return float(10 * np.log10(self._dynamic_range**2 / (total / count))) if total else math.inf
 
 
 class SSIM(MaskedLoss):
@@ -214,13 +206,13 @@ class SSIM(MaskedLoss):
     torch on the tensors' device. The map is built slab by slab along the first spatial axis, so the
     five window statistics it needs hold a few MiB at a time whatever the case.
 
-    Under a mask, both volumes are set to 0 outside it and the map is averaged over the mask's voxels
+    Under a mask, both volumes are set to 0 outside it and the map is averaged over the mask's pixels
     of the cropped extent, the map as it is (a window at the mask's edge reads the zeros past it): the
-    masked SSIM of SynthRAD's evaluation (``crop(ssim_map, 3)[crop(mask, 3)].mean()``). The voxels
+    masked SSIM of SynthRAD's evaluation (``crop(ssim_map, 3)[crop(mask, 3)].mean()``). The pixels
     outside the mask are not scored: each of them would compare two zeros and score 1.
 
-    A voxel's window reaches the window's radius past a patch's faces: reducible from patches read
-    with that radius of halo, each scoring the map voxels centred in its own grid slot.
+    A pixel's window reaches the window's radius past a patch's faces: reducible from patches read
+    with that radius of halo, each scoring the map pixels centered in its own grid slot.
 
     A metric unless its training config writes ``is_loss: true``; the loss is then ``1 - SSIM``, with
     its gradient, and the reported value stays the SSIM.
@@ -266,9 +258,9 @@ class SSIM(MaskedLoss):
     def _map_sum(
         x: torch.Tensor, y: torch.Tensor, data_range: float, keep: torch.Tensor | None
     ) -> tuple[torch.Tensor, torch.Tensor | int]:
-        """The sum (float64) and voxel count of skimage's SSIM map over the valid region of one
+        """The sum (float64) and pixel count of skimage's SSIM map over the valid region of one
         ``[N, *spatial]`` pair, its operations in skimage's order; with ``keep`` (bool, the valid
-        region's shape, broadcast over the channels), over the map voxels it keeps."""
+        region's shape, broadcast over the channels), over the map pixels it keeps."""
         window = SSIM.window
         voxels = window ** (x.dim() - 1)
         cov_norm = voxels / (voxels - 1)
@@ -316,16 +308,16 @@ class SSIM(MaskedLoss):
         data_range: float,
         core: tuple[slice, ...] | None,
     ) -> tuple[float, int]:
-        """The sum and voxel count of one ``[C, *spatial]`` pair's SSIM map over the map voxels
-        centred in ``core`` (slices of the spatial axes; ``None`` is the whole pair). Each slab reads
+        """The sum and pixel count of one ``[C, *spatial]`` pair's SSIM map over the map pixels
+        centered in ``core`` (slices of the spatial axes; ``None`` is the whole pair). Each slab reads
         the window's radius past the core and nothing more: a patch read with that radius of halo
         scores its grid slot exactly as the whole volume does. A mask sets both to 0 outside it, slab
-        by slab, and the sum and the count run over the map voxels centred in the mask."""
+        by slab, and the sum and the count run over the map pixels centered in the mask."""
         radius = (SSIM.window - 1) // 2
         spatial = x.shape[1:]
         if core is None:
             core = tuple(slice(0, extent) for extent in spatial)
-        # Per axis, the centres whose window lies inside the pair, restricted to the core.
+        # Per axis, the centers whose window lies inside the pair, restricted to the core.
         spans = [(max(c.start, radius), min(c.stop, extent - radius)) for c, extent in zip(core, spatial, strict=True)]
         if any(stop <= start for start, stop in spans):
             return 0.0, 0
@@ -341,7 +333,7 @@ class SSIM(MaskedLoss):
             centres = None
             if mask is not None:
                 # torch.where, not a float x bool product: on a cache-resident slab the mixed-dtype
-                # product runs an unvectorised cast path (10.4 ms per 14 MiB slab against 1.3).
+                # product runs an unvectorized cast path (10.4 ms per 14 MiB slab against 1.3).
                 keep = mask[(slice(None), rows, *inner)]
                 xs, ys = torch.where(keep, xs, 0.0), torch.where(keep, ys, 0.0)
                 centres = keep[(slice(None), *(slice(radius, size - radius) for size in keep.shape[1:]))]
@@ -361,7 +353,7 @@ class SSIM(MaskedLoss):
     @staticmethod
     def _ssim(x: torch.Tensor, y: torch.Tensor, mask: torch.Tensor | None, data_range: float) -> float:
         """The SSIM of one ``[C, *spatial]`` pair: the mean of its map over the cropped extent, or over
-        the mask's voxels in it."""
+        the mask's pixels in it."""
         SSIM._check_extent(x)
         total, count = SSIM._map_sum_over(x, y, mask, data_range, None)
         return total / count
@@ -382,7 +374,7 @@ class SSIM(MaskedLoss):
     def _pairs(
         self, output: torch.Tensor, targets: tuple[torch.Tensor, ...]
     ) -> Iterator[tuple[torch.Tensor, torch.Tensor, torch.Tensor | None] | None]:
-        """Per batch item, the float pair and its bool mask; ``None`` for an item whose mask holds no voxel of the
+        """Per batch item, the float pair and its bool mask; ``None`` for an item whose mask holds no pixel of the
         cropped extent, where the map is: the three reductions then score the same items."""
         self._require_target(targets)
         target = targets[0].to(device=output.device)
@@ -426,7 +418,7 @@ class SSIM(MaskedLoss):
                 items.append((0.0, 0, False))
             else:
                 total, count = SSIM._map_sum_over(*pair, self._dynamic_range, core)
-                # a masked item is scored where its mask holds a voxel of the cropped extent
+                # a masked item is scored where its mask holds a pixel of the cropped extent
                 items.append((total, count, pair[2] is None or count > 0))
         return ("items", items)
 
@@ -444,7 +436,7 @@ class LPIPS(MaskedLoss):
     of one is rescaled per image. The rescaling removes any global gain and offset of intensity. A
     constant output or target (a background patch in a batch of one) has no range: as a metric it
     scores NaN, which the averages skip; as a loss it is rescaled to 0, so its value and gradient stay
-    finite. Under a mask the voxels outside it are set to 0 in both, and each image of the batch is
+    finite. Under a mask the pixels outside it are set to 0 in both, and each image of the batch is
     rescaled and scored on its own.
     """
 
@@ -586,9 +578,6 @@ class Quantile(Criterion):
         self.q = float(q)
         self.name = name or f"Quantile{round(self.q * 100)}"
 
-    def get_name(self) -> str:
-        return self.name
-
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, float]:
         del targets
         values = output.detach().float().cpu().numpy().ravel()
@@ -600,8 +589,8 @@ class Quantile(Criterion):
 def _selected(
     criterion: Criterion, output: torch.Tensor, targets: tuple[torch.Tensor, ...]
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """The output's and the first target's voxels as two flat float64 vectors, inside the mask the other targets
-    make (every voxel without one)."""
+    """The output's and the first target's pixels as two flat float64 vectors, inside the mask the other targets
+    make (every pixel without one)."""
     criterion._require_target(targets)
     target = targets[0].to(output.device)
     mask = MaskedLoss.get_mask(list(targets[1:]))
@@ -612,7 +601,7 @@ def _selected(
 
 
 class NCC(Criterion):
-    """The normalised cross-correlation of the output and the target, over the image or inside a mask (a second
+    """The normalized cross-correlation of the output and the target, over the image or inside a mask (a second
     target): 1 when one is an increasing linear map of the other's intensities. For images of one modality. Its
     sums add up over disjoint patches, so it streams."""
 
@@ -639,7 +628,7 @@ class NCC(Criterion):
 
 
 class NMI(Criterion):
-    """The normalised mutual information ``(H(A) + H(B)) / H(A, B)`` of the output's and the target's intensities,
+    """The normalized mutual information ``(H(A) + H(B)) / H(A, B)`` of the output's and the target's intensities,
     over the image or inside a mask (a second target): 1 for independent images, 2 for one image a one-to-one map
     of the other's, whatever their modalities. Intensities fall in ``bins`` bins over each image's own range, or
     over ``output_range`` and ``target_range`` when both are given ([low, high], a value outside in the edge bin):
@@ -694,10 +683,10 @@ class NMI(Criterion):
 
 
 class LNCC(Criterion):
-    """The local normalised cross-correlation of the output and the target: the mean, over the image or inside a mask
-    (a second target), of the squared correlation of each ``kernel``-wide cube of voxels, ``cov^2 / (var_a var_b)``
+    """The local normalized cross-correlation of the output and the target: the mean, over the image or inside a mask
+    (a second target), of the squared correlation of each ``kernel``-wide cube of pixels, ``cov^2 / (var_a var_b)``
     (ANTs' and VoxelMorph's form, in [0, 1]). For images of one modality whose intensities drift across the field.
-    A window reaches ``kernel // 2`` voxels past a patch's faces: it streams from patches read with that halo."""
+    A window reaches ``kernel // 2`` pixels past a patch's faces: it streams from patches read with that halo."""
 
     maximize = True
     reducible = True
@@ -711,20 +700,27 @@ class LNCC(Criterion):
         self.halo = self.kernel // 2
 
     def _map(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        """The squared local correlation at each voxel of ``a`` and ``b``, ``[N, C, (Z), Y, X]``."""
-        pool = {4: F.avg_pool2d, 5: F.avg_pool3d}.get(a.dim())
-        if pool is None:
+        """The squared local correlation at each pixel of ``a`` and ``b``, ``[N, C, (Z), Y, X]``, by slabs along the
+        first axis, each read with the window's halo."""
+        if a.dim() not in (4, 5):
             raise MeasureError(f"LNCC reads 2-D or 3-D images, got {list(a.shape[1:])} (channels first).")
+        extent, thick = a.shape[2], max(self.kernel, 2**23 // math.prod(a.shape[3:]))  # 64 MiB a map
+        slabs = []
+        for start in range(0, extent, thick):
+            low, stop = max(start - self.halo, 0), min(start + thick, extent)
+            read = slice(low, min(stop + self.halo, extent))
+            slabs.append(self._slab(a[:, :, read].double(), b[:, :, read].double())[:, :, start - low : stop - low])
+        return torch.cat(slabs, dim=2)
 
-        def total(values: torch.Tensor) -> torch.Tensor:
-            # The sum over each window, cut at the faces: padded by hand, since the pool refuses an image smaller
-            # than its kernel (a thin volume, a boundary patch).
-            return pool(F.pad(values, (self.halo,) * (2 * (a.dim() - 2))), self.kernel, stride=1, divisor_override=1)
+    def _slab(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        """In float64: the moments' differences cancel in float32 on intensities far from 0 (an MR at 1000 with a local
+        spread of a few units scored 1672 against itself plus noise)."""
 
-        # In float64: the moments' differences cancel in float32 on intensities far from 0 (an MR at 1000 with a
-        # local spread of a few units scored 1672 against itself plus noise).
-        a, b = a.double(), b.double()
-        count = total(torch.ones_like(a))
+        def total(values: torch.Tensor) -> torch.Tensor:  # over each window, cut at the faces
+            padded = F.pad(values, (self.halo,) * (2 * (values.dim() - 2)))
+            return SSIM._box_sum(padded.flatten(0, 1), self.kernel).view_as(values)
+
+        count = total(torch.ones_like(a[:1, :1]))
         mean_a, mean_b = total(a) / count, total(b) / count
         covariance = total(a * b) / count - mean_a * mean_b
         variance = (total(a * a) / count - mean_a**2).clamp_min(0) * (total(b * b) / count - mean_b**2).clamp_min(0)
@@ -760,11 +756,14 @@ def _statistic_name(criterion: str, statistic: str, name: str | None) -> str:
     return name or f"{criterion}{statistic.capitalize()}"
 
 
+_DISTANCES = _LastRead()
+
+
 class PointDistance(Criterion):
-    """The distance between the output's and the target's vectors (one per voxel, its components on the channel
-    axis): their ``mean``, 95th percentile (``p95``) or maximum (``max``) over the voxels where both are finite. On
+    """The distance between the output's and the target's vectors (one per pixel, its components on the channel
+    axis): their ``mean``, 95th percentile (``p95``) or maximum (``max``) over the pixels where both are finite. On
     two coordinate images (``WorldCoordinates``), one sent through a registration and the one registered back, it is
-    the round trip's error, in mm; a voxel the round trip leaves the grid from (``Resample``'s ``fill: .nan``) is
+    the round trip's error, in mm; a pixel the round trip leaves the grid from (``Resample``'s ``fill: .nan``) is
     left out."""
 
     loss_capable = False  # a percentile of a readout, no gradient
@@ -774,23 +773,23 @@ class PointDistance(Criterion):
         self.statistic = statistic
         self.name = _statistic_name("PointDistance", statistic, name)
 
-    def get_name(self) -> str:
-        return self.name
-
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, float]:
         self._require_target(targets)
-        distance = torch.linalg.norm(output.double() - targets[0].to(output.device).double(), dim=1)
-        values = distance[torch.isfinite(distance)]
-        if not values.numel():
+
+        def distances() -> np.ndarray:
+            distance = norm_over(output.double() - targets[0].to(output.device).double(), 1)
+            return distance[torch.isfinite(distance)].cpu().numpy()
+
+        array = _DISTANCES.of([output, targets[0]], None, distances)
+        if not array.size:
             return torch.tensor(float("nan")), float("nan")
-        array = values.cpu().numpy()
         value = {"mean": array.mean, "p95": lambda: np.percentile(array, 95), "max": array.max}[self.statistic]()
         return torch.tensor(float(value)), float(value)
 
 
 def _field_of(field: torch.Tensor, attribute: Any, name: str) -> tuple[np.ndarray, np.ndarray]:
-    """One displacement field ``[C, (Z), Y, X]`` as the ``[3, Z, Y, X]`` float64 array :func:`field_jacobian_sums`
-    and :func:`field_regularity_statistics` take, with the matrix taking a world offset to indices of the grid its
+    """One displacement field ``[C, (Z), Y, X]`` as the ``[3, Z, Y, X]`` array :func:`field_jacobian_determinants` and
+    :func:`field_regularity_statistics` take, with the matrix taking a world offset to indices of the grid its
     ``attribute`` describes. A 2-D field is one plane thick, with no z displacement: the z row of J is the identity's
     and every z derivative 0."""
     rank = field.dim() - 1
@@ -799,7 +798,7 @@ def _field_of(field: torch.Tensor, attribute: Any, name: str) -> tuple[np.ndarra
             f"{name} measures a displacement field, one component per spatial axis; got {list(field.shape)}.",
             "Score the group of a dense field read with its geometry: an affine's Jacobian is its matrix, everywhere.",
         )
-    values = field.detach().cpu().numpy().astype(np.float64)
+    values = field.detach().cpu().numpy()
     spacing = attribute.get_np_array("Spacing").astype(np.float64)
     direction = attribute.get_np_array("Direction").astype(np.float64).reshape(rank, rank)
     if rank == 2:
@@ -818,22 +817,30 @@ class _FieldStatistic(CriterionWithAttribute):
     loss_capable = False  # a statistic of a numpy pass, no gradient
     statistic = ""
 
+    def _fields(self, output: torch.Tensor, attributes: list[Any] | None) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        for field, attribute in zip(output, attributes or [None] * output.shape[0], strict=True):
+            yield _field_of(field, attribute, self.get_name())
+
+
+_DETERMINANTS = _LastRead()
+_REGULARITIES = _LastRead()
+
 
 class _JacobianStatistic(_FieldStatistic):
     """One statistic of the determinant of a displacement field's Jacobian ``J = I + du/dx``, as
     :func:`konfai.utils.ITK.jacobian_statistics` takes it. Reducible under a memory budget: each patch, read with one
-    voxel of halo, carries the sums of its slot, so the field is never held whole.
+    pixel of halo, carries the sums of its slot, so the field is never held whole.
 
     Every target named is a mask on the field's grid, read as :class:`MaskedLoss` reads its own: the statistic is over
-    the voxels inside all of them, NaN when they hold none. Under the target ``None`` it is over the whole field. An
+    the pixels inside all of them, NaN when they hold none. Under the target ``None`` it is over the whole field. An
     evaluation checks a mask's grid as it checks a target's: refused on another shape, warned on another geometry."""
 
     reducible = True
     halo = 1
-    any_target_grid = False  # a mask is laid on the field's voxels
+    any_target_grid = False  # a mask is laid on the field's pixels
     voxelwise_targets = True
     offset = 0.0  # added to the determinant before its log
-    margin = 0  # the voxels the logs leave out at each face of the field
+    margin = 0  # the pixels the logs leave out at each face of the field
 
     def forward(  # type: ignore[override]
         self,
@@ -853,9 +860,7 @@ class _JacobianStatistic(_FieldStatistic):
         output_attributes: list[Any] | None = None,
     ) -> list[JacobianSums]:
         """The sums of each sample's field over ``core``, its slot within a patch read with the halo (the whole
-        tensor when ``None``), the derivatives running through the voxels around it; within the masks given."""
-        per_sample = output_attributes if output_attributes is not None else [None] * output.shape[0]
-        spatial = tuple(core) if core is not None else ()
+        tensor when ``None``), the derivatives running through the pixels around it; within the masks given."""
         grid = (1, *output.shape[2:])
         for target in targets:  # each on its own: combined, a mask of another shape would broadcast onto the grid
             if tuple(target.shape[1:]) != grid:
@@ -865,13 +870,27 @@ class _JacobianStatistic(_FieldStatistic):
                     "Name the target None for the whole field, or a mask stored on the field's grid.",
                 )
         masks = MaskedLoss.get_mask(list(targets))
-        sums = []
-        for index, (field, attribute) in enumerate(zip(output, per_sample, strict=True)):
-            values, to_index = _field_of(field, attribute, self.get_name())
-            inside = None if masks is None else masks[index].cpu().numpy().reshape(values.shape[1:])
-            slot = (slice(None),) * (3 - len(spatial)) + spatial
-            sums.append(field_jacobian_sums(values, slot, to_index, inside, self.offset, self.margin))
-        return sums
+        slot = (slice(None),) * (3 - len(core or ())) + tuple(core or ())
+        determinants = _DETERMINANTS.of(
+            [output],
+            slot,
+            lambda: [
+                field_jacobian_determinants(values, slot, to_index)
+                for values, to_index in self._fields(output, output_attributes)
+            ],
+        )
+        spatial = grid[-3:]  # a 2-D field is one plane thick
+        return [
+            field_jacobian_sums(
+                determinant,
+                slot,
+                spatial,
+                None if masks is None else masks[index].cpu().numpy().reshape(spatial),
+                self.offset,
+                self.margin,
+            )
+            for index, determinant in enumerate(determinants)
+        ]
 
     def combine_metric(self, states: list[list[JacobianSums]]) -> torch.Tensor:
         """The statistic of each sample from the sums of every patch, averaged over the batch."""
@@ -883,10 +902,6 @@ class _RegularityStatistic(_FieldStatistic):
     """One statistic of :func:`konfai.utils.ITK.field_regularity_statistics`, the field read whole: a percentile of
     the displacements has no partial state."""
 
-    # ponytail: a one-slot memo, so the regularity criteria of one field share one pass; a case at a time, as
-    # evaluation runs.
-    _last: ClassVar[tuple[Any, list[dict[str, float]]] | None] = None
-
     def forward(  # type: ignore[override]
         self,
         output: torch.Tensor,
@@ -895,21 +910,19 @@ class _RegularityStatistic(_FieldStatistic):
         output_attributes: list[Any] | None = None,
     ) -> torch.Tensor:
         del targets, attributes
-        last = _RegularityStatistic._last
-        if last is None or last[0]() is not output:
-            per_sample = output_attributes if output_attributes is not None else [None] * output.shape[0]
-            stats = []
-            for field, attribute in zip(output, per_sample, strict=True):
-                values, to_index = _field_of(field, attribute, self.get_name())
-                stats.append(field_regularity_statistics(values.__getitem__, list(values.shape), to_index))
-            _RegularityStatistic._last = (weakref.ref(output), stats)
-        else:
-            stats = last[1]
+        stats = _REGULARITIES.of(
+            [output],
+            None,
+            lambda: [
+                field_regularity_statistics(values.__getitem__, list(values.shape), to_index)
+                for values, to_index in self._fields(output, output_attributes)
+            ],
+        )
         return torch.tensor(float(np.mean([case[self.statistic] for case in stats])))
 
 
 class BendingEnergy(_RegularityStatistic):
-    """The bending energy of a displacement field: the mean over its voxels of every squared second derivative, in
+    """The bending energy of a displacement field: the mean over its pixels of every squared second derivative, in
     1/mm^2 for a field in mm. 0 for an affine map; how far from smooth the deformation is."""
 
     statistic = "bending_energy"
@@ -924,12 +937,9 @@ class Displacement(_RegularityStatistic):
         self.name = _statistic_name("Displacement", statistic, name)
         self.statistic = f"displacement_{statistic}"
 
-    def get_name(self) -> str:
-        return self.name
-
 
 class JacobianFolding(_JacobianStatistic):
-    """The fraction of a displacement field's voxels where the map folds: its Jacobian's determinant at or below 0."""
+    """The fraction of a displacement field's pixels where the map folds: its Jacobian's determinant at or below 0."""
 
     statistic = "folded_fraction"
 
@@ -944,7 +954,7 @@ class JacobianMin(_JacobianStatistic):
 class JacobianLogStd(_JacobianStatistic):
     """The standard deviation of the log of a displacement field's Jacobian determinant (clipped to ``[1e-9, 1e9]``,
     so a fold counts as a vanishing volume): how unevenly the map stretches. ``offset`` is added to the determinant
-    before its log and ``margin`` voxels are left out at each face of the field: Learn2Reg's SDlogJ is
+    before its log and ``margin`` pixels are left out at each face of the field: Learn2Reg's SDlogJ is
     ``offset: 3, margin: 2``."""
 
     statistic = "sd_log"
@@ -959,38 +969,12 @@ class GradientImages(Criterion):
     def __init__(self):
         super().__init__()
 
-    @staticmethod
-    def _image_gradient_2d(image: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        dx = image[:, :, 1:, :] - image[:, :, :-1, :]
-        dy = image[:, :, :, 1:] - image[:, :, :, :-1]
-        return dx, dy
-
-    @staticmethod
-    def _image_gradient_3d(
-        image: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        dx = image[:, :, 1:, :, :] - image[:, :, :-1, :, :]
-        dy = image[:, :, :, 1:, :] - image[:, :, :, :-1, :]
-        dz = image[:, :, :, :, 1:] - image[:, :, :, :, :-1]
-        return dx, dy, dz
-
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
-        target_0 = targets[0]
-        if len(output.shape) == 5:
-            dx, dy, dz = GradientImages._image_gradient_3d(output)
-            if target_0 is not None:
-                dx_tmp, dy_tmp, dz_tmp = GradientImages._image_gradient_3d(target_0)
-                dx -= dx_tmp
-                dy -= dy_tmp
-                dz -= dz_tmp
-            return dx.norm() + dy.norm() + dz.norm()
-        else:
-            dx, dy = GradientImages._image_gradient_2d(output)
-            if target_0 is not None:
-                dx_tmp, dy_tmp = GradientImages._image_gradient_2d(target_0)
-                dx -= dx_tmp
-                dy -= dy_tmp
-            return dx.norm() + dy.norm()
+        gradients = [output.diff(dim=axis) for axis in range(2, output.ndim)]
+        if targets:
+            for axis, gradient in enumerate(gradients, 2):
+                gradient -= targets[0].diff(dim=axis)
+        return sum((gradient.norm() for gradient in gradients), output.new_zeros(()))
 
 
 class BCE(Criterion):
@@ -1027,6 +1011,8 @@ class KLDivergence(CriterionWithInit):
         model._compute_channels_trace(model, model.in_channels, None, None)
 
         last_module = model.get_submodule(".".join(output_group.split(".")[:-1]))
+        if isinstance(last_module, LatentDistribution):  # the network already gives mu and the log-variance
+            return ".".join([*output_group.split(".")[:-1], "Concat"])
 
         modules = last_module._modules.copy()
         last_module._modules.clear()
@@ -1134,9 +1120,6 @@ class Variance(Criterion):
         super().__init__()
         self.name = name
 
-    def get_name(self):
-        return self.name
-
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         output = output.float()
         if output.shape[1] > 1:
@@ -1153,9 +1136,6 @@ class Mean(Criterion):
     def __init__(self, name: str = "Mean") -> None:
         super().__init__()
         self.name = name
-
-    def get_name(self):
-        return self.name
 
     def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         loss = output.float().mean()

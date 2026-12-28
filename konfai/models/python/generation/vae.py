@@ -25,7 +25,7 @@ class VAE(network.Network):
     """Convolutional encoder-decoder (deterministic autoencoder).
 
     Note: this network has no latent sampling, it is a plain autoencoder, not a
-    variational one. For a reparameterised latent (mu/log_std/z + KL-ready named
+    variational one. For a reparameterized latent (mu/log_std/z + KL-ready named
     outputs) use ``blocks.LatentDistribution`` as a bottleneck, as ``LinearVAE``
     demonstrates.
     """
@@ -156,9 +156,9 @@ class VAE(network.Network):
 class LinearVAE(network.Network):
     """Fully-connected variational autoencoder for flat feature vectors.
 
-    Encoder → variational bottleneck (``LatentDistribution``: reparameterised
+    Encoder → variational bottleneck (``LatentDistribution``: reparameterized
     sampling with addressable ``Latent.mu`` / ``Latent.log_std`` outputs for the
-    KL term) → decoder. Dimensions are parameterised; the variational sampling
+    KL term) → decoder. Dimensions are parameterized; the variational sampling
     is provided by ``LatentDistribution``.
     """
 
@@ -195,5 +195,5 @@ class LinearVAE(network.Network):
             nb_batch_per_step=1,
         )
         self.add_module("Encoder", LinearVAE.LinearVAEDenseLayer(in_features, hidden_features))
-        self.add_module("Latent", blocks.LatentDistribution(shape=[hidden_features], latent_dim=latent_dim))
+        self.add_module("Latent", blocks.LatentDistribution(shape=[1, hidden_features], latent_dim=latent_dim))
         self.add_module("Head", LinearVAE.LinearVAEHead(hidden_features, in_features))

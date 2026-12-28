@@ -228,3 +228,24 @@ def test_levels_appended_to_a_pre_05_store_keep_its_v2_layout(tmp_path: Path) ->
     group = zarr.open_group(str(store), mode="r")
     for key in ("scale0/image", "scale1/image"):
         assert group[key].metadata.to_dict()["zarr_format"] == 2, key
+
+
+def test_a_store_under_a_folder_named_with_a_hash_is_written_read_by_region_and_extended(tmp_path: Path) -> None:
+    """zarr parses a path handed as a string as a URL: a '#' in a folder's name cut the store's path there."""
+    from konfai.utils.dataset import Attribute, Dataset
+    from konfai.utils.ome_zarr import append_ome_zarr_levels
+
+    root = tmp_path / "run#2" / "Dataset"
+    attributes = Attribute()
+    attributes["Origin"], attributes["Spacing"], attributes["Direction"] = np.zeros(3), np.ones(3), np.eye(3).flatten()
+    data = np.arange(4 * 8 * 8, dtype=np.float32).reshape(1, 4, 8, 8)
+    Dataset(str(root), "omezarr").write("CT", "case", data, attributes)
+
+    region, _ = Dataset(str(root), "omezarr").read_data_slice(
+        "CT", "case", (slice(None), slice(1, 3), slice(2, 5), slice(0, 4))
+    )
+    np.testing.assert_array_equal(region, data[:, 1:3, 2:5, 0:4])
+    (store,) = root.rglob("CT.ome.zarr")
+    append_ome_zarr_levels(store, [2])
+    clear_ome_zarr_cache()
+    assert list(get_ome_zarr_info(store, level=1)["shape"][-3:]) == [2, 4, 4]

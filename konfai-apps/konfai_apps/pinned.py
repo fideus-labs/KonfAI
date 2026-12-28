@@ -16,7 +16,7 @@
 
 """What an app that runs its authors' tool needs to fetch it: the authors' repository at a commit, a release archive
 or a file checked by its hash, each once into a cache and reused; and the environment of a tool's subprocess on the
-app's GPU. The app's engine (``konfai.network.external``) calls them.
+app's GPU. The engine an app hands to ``konfai.network.external.ExternalNet`` calls them.
 """
 
 import contextlib

@@ -12,7 +12,7 @@ repos (which you must have for the grep step below).
 
 A bundle is a directory in **HF layout**: `app.json` (metadata) + one or more configs (`Prediction.yml`,
 optional `Evaluation.yml`) + `.safetensors` weights (one per model; `konfai-apps bundle` writes them from a run's `.pt`) + an optional custom `Model.py` + `requirements.txt`,
-optionally `model.onnx` + `manifest.json` for the portable runtime. Its configs use **bundle-relative
+optionally `model.onnx` + `manifest.json` for KonfAI Edge. Its configs use **bundle-relative
 classpaths** (`ResidualEncoderUNet.yml`, `Model:RegistrationNet`), never KonfAI's internal module paths, that is why the `models`→`models.python` move did not break bundles. A bundle resolves from a **Local dir**,
 an **HF repo** (`repo_id:app_name`), or a **Remote server**.
 
@@ -28,8 +28,10 @@ konfai-apps bundle <name> --out ./bundles --app-json app.json \
 
 - Omit `--requirements` and a draft is derived from `Model.py` imports: review it; the app runtime
   pip-installs it by default (trust boundary, opt out with `KONFAI_APPS_INSTALL_REQUIREMENTS=0`).
-- `--onnx` also exports `model.onnx` + `manifest.json` (patch size / channels read from the config unless
-  overridden). From an MCP session, `package_app_from_session` does the equivalent.
+- `--onnx` also exports the graphs KonfAI Edge runs and their `manifest.json` (patch size / channels read from the
+  config unless overridden): `model.onnx`, `model_<n>.onnx` for a checkpoint of other shapes, one graph per
+  sub-network a model names (`docs/source/usage/python-api.md`). From an MCP session, `package_app_from_session`
+  does the equivalent.
 
 ## Validate before publishing
 

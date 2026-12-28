@@ -21,7 +21,6 @@ from konfai.data.augmentation.base import DataAugmentation as DataAugmentation
 from konfai.data.augmentation.base import DataAugmentationsList as DataAugmentationsList
 from konfai.data.augmentation.base import Foreign as Foreign
 from konfai.data.augmentation.base import Prob as Prob
-from konfai.data.augmentation.base import sitk as sitk
 from konfai.data.augmentation.color import HUE as HUE
 from konfai.data.augmentation.color import Brightness as Brightness
 from konfai.data.augmentation.color import ColorTransform as ColorTransform
@@ -50,6 +49,7 @@ __all__ = [
     "Brightness",
     "ColorTransform",
     "Contrast",
+    "ContrastAroundMean",
     "CutOUT",
     "DataAugmentation",
     "DataAugmentationsList",
@@ -57,6 +57,9 @@ __all__ = [
     "EulerTransform",
     "Flip",
     "Foreign",
+    "Gamma",
+    "GaussianBlur",
+    "GaussianNoise",
     "LumaFlip",
     "Noise",
     "Permute",
@@ -66,5 +69,6 @@ __all__ = [
     "Rotate",
     "Saturation",
     "Scale",
+    "SimulateLowResolution",
     "Translate",
 ]

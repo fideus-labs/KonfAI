@@ -90,15 +90,6 @@ class Provider(Protocol):
     def sdk_version(self) -> str: ...
 
 
-def free_port() -> int:
-    """A port of this machine nothing listens on, for a server a provider starts."""
-    import socket
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def is_loopback(base_url: str | None) -> bool:
     """A server on this machine: images handed to it stay here."""
     if not base_url:
@@ -107,6 +98,12 @@ def is_loopback(base_url: str | None) -> bool:
 
     host = (urlparse(base_url).hostname or "").lower()
     return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".localhost")
+
+
+def sends_away(base_url: str | None, local: bool) -> bool:
+    """Whether an image sent there leaves this machine: the official API however the flags read; a server named by
+    ``base_url`` unless it is on a loopback address or the caller says it is local."""
+    return not (base_url and (local or is_loopback(base_url)))
 
 
 def b64(png: bytes) -> str:

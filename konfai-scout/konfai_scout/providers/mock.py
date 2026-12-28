@@ -6,13 +6,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from typing import Any, ClassVar
 
 from ..views import DEFAULT_MODE
 from .base import ImageContent, ToolCall, ToolResult, ToolSpec, Turn, Usage
-
-Policy = Callable[[str, list[dict[str, Any]], list[ToolSpec]], Turn]
 
 
 class ScriptedProvider:
@@ -104,7 +101,6 @@ class HeuristicProvider(ScriptedProvider):
     def __init__(self, model: str = "heuristic") -> None:
         super().__init__([], model=model)
         self.task = ""
-        self.card = ""
         self.step = 0
         self.n = 0
         self.coverage: list[str] = []
@@ -126,7 +122,6 @@ class HeuristicProvider(ScriptedProvider):
                 stop="end_turn",
                 usage=Usage(1, 1),
             )
-        self.card = text
         match = re.search(r"Task: (\w+)", text)
         self.task = match.group(1) if match else "segmentation"
         self.coverage = re.findall(r"^- (v\d+):", text, flags=re.MULTILINE)

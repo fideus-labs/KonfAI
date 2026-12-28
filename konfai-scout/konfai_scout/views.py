@@ -203,7 +203,6 @@ class Renderer:
         self.evidence.mkdir(parents=True, exist_ok=True)
         self.derived = Derived(case, Path(work)) if case.task == "registration" else None
         self._windows: dict[str, tuple[float, float]] = {}
-        self._count = 0
         self.views: list[View] = []
         self.font = ImageFont.load_default(size=11)
 
@@ -257,7 +256,7 @@ class Renderer:
         if role not in self._windows:  # KonfAI's bounded passes: the volume is never held for its window
             volume = self.volume(role)
             # the 99.9th: a hyperintense lesion (DWI, contrast) fills well under 1 % of a volume and must not saturate
-            low, high = volume.quantile(0.01), volume.quantile(0.999)
+            low, high = volume.quantiles(0.01, 0.999)
             self._windows[role] = (low, high if high > low else low + 1.0)
         return self._windows[role]
 
@@ -311,8 +310,7 @@ class Renderer:
             raise ViewError(f"slice {index} is outside the {plane} range 0..{self.grid.size_zyx[axis] - 1}")
         crop = self._crop(zoom, frame) if zoom is not None else None
         rgb, extra, resolved_window = self._compose(frame, index, mode, window, label, crop, swap)
-        self._count += 1
-        view_id = f"v{self._count:03d}"  # on the image before anything else: a model cites what it reads there
+        view_id = f"v{len(self.views) + 1:03d}"  # on the image before anything else: a model cites what it reads there
         header = self._header_text(frame, index, mode, resolved_window, extra, crop).format(id=view_id)
         image, mapping = self._display(rgb, frame, index, crop, header)
         view = self._record(view_id, frame, index, mode, resolved_window, image, mapping, extra, crop, sent)
@@ -388,8 +386,7 @@ class Renderer:
         )
         if scale:
             title += " | " + ", ".join(f"{k}={v}" for k, v in scale.items() if k != "legend")
-        self._count += 1
-        view_id = f"v{self._count:03d}"
+        view_id = f"v{len(self.views) + 1:03d}"
         draw.text((4, 3), title.format(id=view_id), fill=(255, 255, 255), font=self.font)
         box = self.grid.world_box()
         view = View(
@@ -404,8 +401,6 @@ class Renderer:
             window=resolved_window,
             size_px=[sheet.width, sheet.height],
             px_to_mm=None,
-            path="",
-            sha256="",
             sent=sent,
             extra=extra,
         )
@@ -512,7 +507,7 @@ class Renderer:
                 extra["legend"] = (
                     "alternating tiles of the fixed and the warped moving image: edges continue when aligned"
                 )
-            elif mode == "difference":
+            else:  # difference
                 resolved = self.resolve_window(window, "fixed")
                 rgb, scale = heat(
                     np.abs(
@@ -522,8 +517,6 @@ class Renderer:
                     "hot",
                 )
                 extra["scale"] = {"difference_max": scale, "legend": "black 0 to white at the 99th percentile"}
-            else:
-                raise ViewError(f"unknown mode {mode}")
             if mode == "field_magnitude":
                 field = self._plane("field", frame, index, crop).astype(np.float32)
                 colours, scale = heat(np.linalg.norm(field, axis=0), "viridis")
@@ -558,12 +551,12 @@ class Renderer:
             elif mode == "source_checkerboard":  # each in its own window: the comparison is of anatomy
                 rgb = np.repeat(checkerboard(unit("source"), unit("synthetic"))[..., None], 3, axis=-1)
                 extra["legend"] = "alternating tiles of the source and the synthetic image: an edge that breaks moved"
-            elif mode == "side_by_side":
+            else:  # side_by_side
                 left, right = gray("synthetic", "target"), gray("target")
+                if frame.flip_cols:  # the display mirrors the pair as one image
+                    left, right = right, left
                 rgb = np.concatenate([left, np.ones((left.shape[0], 2, 3)), right], axis=1)
                 extra["legend"] = "synthetic on the left, real target on the right"
-            else:
-                raise ViewError(f"unknown mode {mode}")
         return rgb, extra, (list(resolved) if resolved is not None else None)
 
     def _jacobian_overlay(
@@ -654,7 +647,8 @@ class Renderer:
         array = np.asarray(rgb, dtype=np.float32)
         rows0 = crop[0].start if crop is not None else 0
         cols0 = crop[1].start if crop is not None else 0
-        height0, width0 = array.shape[:2]
+        height0 = array.shape[0]
+        width0 = crop[1].stop - cols0 if crop is not None else self.grid.size_zyx[frame.cols_axis]
         u_step = axis_world_vector(self.grid, frame.cols_axis)
         v_step = axis_world_vector(self.grid, frame.rows_axis)
         first = np.zeros(3)
@@ -764,8 +758,6 @@ class Renderer:
             window=window,
             size_px=[image.width, image.height],
             px_to_mm=mapping,
-            path="",
-            sha256="",
             sent=sent,
             extra=extra,
         )

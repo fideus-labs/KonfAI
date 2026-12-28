@@ -76,8 +76,9 @@
   only shows on a case long enough for a second window count).
 - An output smaller than the window (a 288 mask from a 1008 input): a second destination group of the same source,
   `is_input: false`, `Resample shape: [288, 288], inverse: true`, and `same_as_group: SRC:THAT_GROUP`.
-- A network that takes the whole case: `patch_size: [0, 0, 0]` (one window per case), never `Patch: None`. On a GPU
-  too small, KonfAI re-tiles the first and exits 75 on the second.
+- A network that takes the whole case: `patch_size: [0, 0, 0]` (one window per case) when its result survives a cut into
+  windows, `Patch: None` when it does not (a registration network). On a GPU too small, KonfAI re-tiles the first and
+  exits 75 on the second.
 - `patch_combine`: `Mean`, `Gaussian`, `Cosinus`, `Trim`; `None` is not a mean.
 - Blend precision: KonfAI rounds a float32 output to fp16 before blending. `full_precision_outputs = True` keeps float32
   when the authors do (up to 2e-4 on a float output; many ports pass without it). nnU-Net sums in float16 itself:

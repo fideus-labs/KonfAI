@@ -26,7 +26,6 @@ summary. Nothing falls back silently: a chain that cannot stream says which stag
 import contextlib
 import json
 import os
-import shutil
 import time
 import warnings
 from collections import Counter
@@ -64,7 +63,7 @@ from konfai.utils.budget import (
     set_per_rank_budget,
     sweep_share,
 )
-from konfai.utils.config import apply_config, config, strict_config
+from konfai.utils.config import apply_config, config, snapshot, strict_config
 from konfai.utils.dataset import Attribute, Dataset, refuse_shared_single_file
 from konfai.utils.errors import ConfigError, DatasetManagerError, KonfAIWarning, TransformerError
 from konfai.utils.ome_zarr import CHUNK_CACHE_FLOOR, bound_chunk_cache, chunk_cache_counts
@@ -76,7 +75,6 @@ from konfai.utils.runtime import (
     record,
     run_distributed_app,
 )
-from konfai.utils.runtime.environment import _materialized_config
 
 _PROBE_ENTRY = "__konfai_plan_probe__"
 
@@ -90,8 +88,6 @@ class TransformPlanEntry:
     group_dest: str
     verdict: Verdict
     reason: str | None
-    #: The largest single tensor the case's chain holds (a reduction: its resident regions).
-    case_bytes: int
     #: What this entry holds at its peak, the figure the budget bounds: the engine's whole-volume
     #: working set, or a reduction's regions.
     working_set_bytes: int
@@ -370,6 +366,8 @@ class Transformer(DistributedObject):
         # before prepare(), where the chains are bound and the draws happen.
         self.dataset.manual_seed = self.manual_seed
         # prepare() binds the chains and runs every parse-time refusal before any byte is read.
+        # The budget goes first: a handed Crop reads its case there, whole or by regions as the budget holds it.
+        set_per_rank_budget(self.dataset.resolved_budget().per_rank_bytes(node_local_ranks()))
         self.dataset.prepare()
         self._overwrite = False
         self._budget_bytes: float | None = None
@@ -384,38 +382,15 @@ class Transformer(DistributedObject):
         # Whether a spawned rank hands its failed items to the launcher instead of raising: mp.spawn
         # terminates the other ranks mid-case when one raises. A cluster task keeps raising.
         self._report_to_launcher = False
-        self._reductions: dict[str, CaseReduction | None] = {}
         self._planned: dict[tuple[str, str], Verdict] = {}
-
-    def _group_src_of(self, group_dest: str) -> str:
-        for group_src in self.dataset.groups_src:
-            if group_dest in self.dataset.groups_src[group_src]:
-                return group_src
-        return "?"
 
     @staticmethod
     def _terminal_destination(manager: DatasetManager) -> tuple[Dataset, str]:
-        # Guarded rather than indexed blindly: a bare IndexError would say nothing about why.
-        terminal = manager.transforms[-1] if manager.transforms else None
-        if not isinstance(terminal, Save):
-            raise TransformerError(
-                f"The chain writing '{manager.group_dest}' does not end with a Write, so it has no destination.",
-                "End every chain with Write: {dataset: <path>[:format]}.",
-            )
+        terminal = cast(Save, manager.transforms[-1])  # prepare() refused a chain that ends otherwise
         return save_destination(terminal, manager.dataset, manager.group_dest)
 
-    def _reduction(self, group_dest: str, managers: list[DatasetManager]) -> CaseReduction | None:
-        """The reduction this chain declares, or ``None``. Built once per chain and kept, so the plan,
-        the shards and the run execute the same object; its members hold the pre-reduction stages only."""
-        if group_dest in self._reductions:
-            return self._reductions[group_dest]
-        reduction = self._build_reduction(group_dest, managers)
-        self._reductions[group_dest] = reduction
-        return reduction
-
-    def _build_reduction(self, group_dest: str, managers: list[DatasetManager]) -> CaseReduction | None:
-        if not managers:
-            return None
+    def _reduction(self, managers: list[DatasetManager]) -> CaseReduction | None:
+        """The reduction this chain declares, or ``None``: its members hold the pre-reduction stages only."""
         pre, reduce, post = split_chain(managers[0].transforms)
         if reduce is None:
             return None
@@ -432,14 +407,7 @@ class Transformer(DistributedObject):
             )
             for manager in managers
         ]
-        terminal = post[-1] if post else None
-        if not isinstance(terminal, Save):
-            raise TransformerError(
-                f"The chain reducing into '{reduce.output}' does not end with a Write.",
-                "A reduction writes one entry, so the chain carrying it must say where:"
-                " Write: {dataset: <path>[:format]}.",
-            )
-        destination, group = save_destination(terminal, managers[0].dataset, group_dest)
+        destination, group = save_destination(cast(Save, post[-1]), managers[0].dataset, managers[0].group_dest)
         reduction = CaseReduction(
             managers=cases,
             reduce=reduce,
@@ -459,8 +427,8 @@ class Transformer(DistributedObject):
         for group_dest, managers in self.dataset.managers.items():
             if not managers:
                 continue
-            group_src = self._group_src_of(group_dest)
-            reduction = self._reduction(group_dest, managers)
+            group_src = managers[0].group_src
+            reduction = self._reduction(managers)
             if reduction is not None:
                 items.append(
                     WorkItem(
@@ -579,7 +547,7 @@ class Transformer(DistributedObject):
             destination, group = self._terminal_destination(managers[0])
             destinations.append(
                 {
-                    "group_src": self._group_src_of(group_dest),
+                    "group_src": managers[0].group_src,
                     "group_dest": group_dest,
                     # `dataset` is the root as a config names it (`<dataset>:<format>` reads it back);
                     # `path` is what is on disk: the same directory, or the `.h5` file itself.
@@ -652,7 +620,6 @@ class Transformer(DistributedObject):
             item.group_dest,
             verdict,
             reason,
-            item.engine.peak_case_bytes(),
             item.engine.fallback_working_set_bytes(),
             expanded_from=manager.name if copy_index else "",
             regime=regime,
@@ -704,7 +671,6 @@ class Transformer(DistributedObject):
             group_dest=item.group_dest,
             verdict=verdict,
             reason=reason,
-            case_bytes=reduction_plan.peak_bytes,
             working_set_bytes=reduction_plan.peak_bytes,
             reduced=tuple(reduction_plan.cases),
         )
@@ -766,8 +732,7 @@ class Transformer(DistributedObject):
         dropped = {group: len(held - kept) for group, held in (self.dataset.cohort_names or {}).items()}
         dtype_hypothesis = f"{'/'.join(sorted(planned_dtypes)) or 'float32'} / source channels"
         # The rule run_process applies, asked here so the plan names the ceiling the run will use.
-        resolved = get_device(0)
-        chain_device = torch.device(f"cuda:{resolved}") if isinstance(resolved, int) else resolved
+        chain_device = torch.device(get_device(0))
         return TransformPlan(
             entries,
             per_rank_budget,
@@ -782,7 +747,7 @@ class Transformer(DistributedObject):
         )
 
     #: What a streamed case whose slabs the budget lowered below the default height, and whose chain
-    #: interpolates through per-voxel coordinates, is told: its values differ from a taller-slab run.
+    #: interpolates through per-pixel coordinates, is told: its values differ from a taller-slab run.
     _SUB_CAP_NOTE = (
         "the landing is swept in more than one block, and a stage of the chain interpolates"
         " through per-pixel coordinates (a resample whose map does not factorize, a free"
@@ -809,9 +774,7 @@ class Transformer(DistributedObject):
         for stale in self.transform_path.glob("failed_rank_*.json"):
             stale.unlink()
         self._report_to_launcher = os.environ.get("KONFAI_CLUSTER") != "True"
-        config_copy = self.transform_path / config_file().name
-        if not (config_copy.exists() and config_copy.samefile(config_file())):  # -c may name the copy itself
-            shutil.copyfile(config_file(), config_copy)
+        snapshot(config_file(), self.transform_path / config_file().name)
 
         self._overwrite = os.environ.get("KONFAI_OVERWRITE", "False") == "True"
         plan = self.compute_plan(world_size, self._overwrite)
@@ -827,7 +790,6 @@ class Transformer(DistributedObject):
             json.dumps(self.output_destinations(), indent=2) + "\n", encoding="utf-8"
         )
 
-        self._budget_bytes = plan.budget_bytes
         # The run executes the route the plan priced; the console speaks only when it deviates.
         self._planned = {(entry.group_dest, entry.case): entry.verdict for entry in plan.entries}
         self._shard_work(world_size)
@@ -891,7 +853,7 @@ class Transformer(DistributedObject):
                     "Nothing was written. A remote root is where a cohort is read from: point every"
                     " Write at a local path and upload the result separately.",
                 )
-            reduction = self._reduction(first.group_dest, self.dataset.managers.get(first.group_dest, []))
+            reduction = next(item.reduction for item in self._work_items() if item.group_dest == first.group_dest)
             # A grid disagreement gets its own remedy: a Save changes nothing about the grids.
             remedy = (
                 "The members do not land on one grid: resample them onto a common grid before the"
@@ -966,8 +928,7 @@ class Transformer(DistributedObject):
         del dataloaders
         # The one caller that knows its device: cuda:<rank> when the launch requested GPUs, CPU
         # otherwise. Regions still land on the host for every write.
-        device = get_device(local_rank)
-        chain_device = torch.device(f"cuda:{device}") if isinstance(device, int) else device
+        chain_device = torch.device(get_device(local_rank))
         started = time.monotonic()
         SWEEP_CLOCK.reset()
         cache_counts = chunk_cache_counts()  # the cache outlives the run: its counts are read as a difference
@@ -1027,7 +988,7 @@ class Transformer(DistributedObject):
             if failed and world_size > 1 and self._report_to_launcher:
                 self._failures_file(global_rank).write_text(json.dumps(failed), encoding="utf-8")
             elif failed:
-                raise _failed_items_error(failed, len(shard), f"on {who or 'this rank '}")
+                raise _failed_items_error(failed, len(shard), f"on {(who or 'this rank').rstrip()}")
         finally:
             clear_resident_floor()
 
@@ -1117,13 +1078,11 @@ def build_transform(
 ) -> DistributedObject:
     """Build the configured transform workflow without executing it: ``compute_plan()`` is the
     dry run, ``setup()`` prints and enforces the plan. ``transform_file`` may be the config tree as
-    a dict; it is materialized to a file here.
+    a dict; it is materialized to a file.
 
     The read is strict: a key nothing binds is refused with its path. Everything the workflow reads
     from the file is bound inside ``__init__``, which lets the check close when it returns.
     """
-    if isinstance(transform_file, dict):
-        transform_file = _materialized_config(transform_file, "Transformer")
     configure_workflow_environment(
         config_path=transform_file,
         root="Transformer",

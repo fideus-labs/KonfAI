@@ -26,7 +26,7 @@ import numpy as np
 import psutil
 import pytest
 from konfai.utils.dataset import Attribute, Dataset
-from konfai_apps.check import _run, killed, make_case, stage_training, streaming
+from konfai_apps.check import _run, killed, make_case, stage_training, streaming, unstated
 
 _STREAMED = (
     "[KonfAI] streaming: case 'P000' takes the streamed path: every stage after the reduction runs slab by slab into"
@@ -90,6 +90,15 @@ def test_a_command_out_of_time_takes_what_it_started_with_it(tmp_path: Path) -> 
     pytest.fail("the process the command started outlived it")
 
 
+def test_a_config_that_leaves_defaults_out_says_what_a_run_adds(tmp_path: Path) -> None:
+    config = tmp_path / "Evaluation.yml"
+    config.write_text("Evaluator:\n  train_name: app\n")
+    said = unstated(config, "EVALUATION", tmp_path / "log", timeout=120)
+    assert said.startswith("a run adds ") and "konfai EVALUATION --init" in said
+    assert unstated(config, "EVALUATION", tmp_path / "log", timeout=120) == ""  # completed, it is what a run leaves
+    assert unstated(config, "NO_WORKFLOW", tmp_path / "log", timeout=120)  # what stopped it, never a complete config
+
+
 def test_a_runner_that_is_not_there_fails_its_line(tmp_path: Path) -> None:
     code, said = _run(["no-such-runner"], tmp_path / "log", timeout=3)
     assert code == 127 and "no-such-runner" in said
@@ -107,7 +116,7 @@ def test_a_training_is_staged_from_any_format_konfai_reads(tmp_path: Path) -> No
     config = tmp_path / "Config.yml"
     config.write_text(
         "Trainer:\n  Dataset:\n    dataset_filenames: ['./Dataset:mha']\n    groups_src:\n"
-        "      IMAGE: {groups_dest: {IMAGE: {is_input: true}}}\n      LABEL: {groups_dest: {LABEL: {is_input: false}}}\n"
+        "      IMAGE: {groups_dest: {IMAGE: {}}}\n      LABEL: {groups_dest: {LABEL: {is_input: false}}}\n"
     )
     stage_training(
         config, tmp_path / "given/case/CT.ome.zarr", tmp_path / "given/case/SEG.ome.zarr", tmp_path / "train"

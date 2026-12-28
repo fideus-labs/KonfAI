@@ -15,11 +15,11 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-import importlib
 import itertools
 from typing import cast
 
 import torch
+import torch.nn.functional as F
 from konfai.data.patching import ModelPatch
 from konfai.network import blocks, network
 from konfai.utils.errors import ConfigError
@@ -39,13 +39,10 @@ class MappingNetwork(network.ModuleArgsDict):
 
         self.add_module("Concat_1", blocks.Concat(), in_branch=[0, 1])
 
-        features = [z_dim + embed_features if c_dim > 0 else 0] + [layer_features] * (num_layers - 1) + [w_dim]
-        if c_dim > 0:
-            self.add_module("Linear", torch.nn.Linear(c_dim, embed_features), out_branch=["Embed"])
-
+        features = [z_dim + embed_features] + [layer_features] * (num_layers - 1) + [w_dim]
+        self.add_module("Linear", torch.nn.Linear(c_dim, embed_features), out_branch=["Embed"])
         self.add_module("Noise", blocks.NormalNoise(z_dim), in_branch=["Embed"])
-        if c_dim > 0:
-            self.add_module("Concat", blocks.Concat(), in_branch=[0, "Embed"])
+        self.add_module("Concat", blocks.Concat(), in_branch=[0, "Embed"])
 
         for i, (in_features, out_features) in enumerate(itertools.pairwise(features)):
             self.add_module(f"Linear_{i}", torch.nn.Linear(in_features, out_features))
@@ -100,30 +97,9 @@ class ModulatedConv(torch.nn.Module):
 
             tensor = tensor.reshape(1, -1, *tensor.shape[2:])
 
-            _, _, *ws = weights.shape
-            if not self.isConv:
-                out = getattr(
-                    importlib.import_module("torch.nn.functional"),
-                    f"conv_transpose{self.dim}d",
-                )(
-                    tensor,
-                    weights.reshape(b * self.in_channels, *ws),
-                    stride=self.stride,
-                    padding=self.padding,
-                    groups=b,
-                )
-            else:
-                out = getattr(
-                    importlib.import_module("torch.nn.functional"),
-                    f"conv{self.dim}d",
-                )(
-                    tensor,
-                    weights.reshape(b * self.out_channels, *ws),
-                    padding=self.padding,
-                    groups=b,
-                    stride=self.stride,
-                )
-
+            out = getattr(F, f"conv{'' if self.isConv else '_transpose'}{self.dim}d")(
+                tensor, weights.flatten(0, 1), stride=self.stride, padding=self.padding, groups=b
+            )
             out = out.reshape(-1, self.out_channels, *out.shape[2:])
             return out
 
@@ -144,13 +120,7 @@ class ModulatedConv(torch.nn.Module):
             del module.weight
             module.bias = None
 
-            str_dim = module.__class__.__name__[-2:]
-            dim = 1
-            if str_dim == "2d":
-                dim = 2
-            elif str_dim == "3d":
-                dim = 3
-            self.convs.append(ModulatedConv._ModulatedConv(self.w_dim, module, dim=dim))
+            self.convs.append(ModulatedConv._ModulatedConv(self.w_dim, module, dim=len(module.kernel_size)))
 
 
 class UNetBlock(network.ModuleArgsDict):
@@ -162,7 +132,6 @@ class UNetBlock(network.ModuleArgsDict):
         block_config: blocks.BlockConfig,
         downsample_mode: blocks.DownsampleMode,
         upsample_mode: blocks.UpsampleMode,
-        attention: bool,
         dim: int,
         i: int = 0,
     ) -> None:
@@ -196,7 +165,6 @@ class UNetBlock(network.ModuleArgsDict):
                     block_config,
                     downsample_mode,
                     upsample_mode,
-                    attention,
                     dim,
                     i + 1,
                 ),
@@ -220,13 +188,6 @@ class UNetBlock(network.ModuleArgsDict):
                 in_branch=[0, 1],
             )
         if i > 0:
-            if attention:
-                self.add_module(
-                    "Attention",
-                    blocks.Attention(f_g=channels[1], f_l=channels[0], f_int=channels[0], dim=dim),
-                    in_branch=["Skip", 0],
-                    out_branch=["Skip"],
-                )
             self.add_module(
                 upsample_mode.name,
                 ModulatedConv(
@@ -265,7 +226,7 @@ class Generator(network.Network):
         schedulers: dict[str, network.LRSchedulersLoader] = {
             "default|ReduceLROnPlateau": network.LRSchedulersLoader(0)
         },
-        patch: ModelPatch = ModelPatch(),
+        patch: ModelPatch | None = None,
         outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
         channels: list[int] = [1, 64, 128, 256, 512, 1024],
         nb_batch_per_step: int = 64,
@@ -320,7 +281,6 @@ class Generator(network.Network):
                 block_config,
                 downsample_mode=blocks.DownsampleMode.MAXPOOL,
                 upsample_mode=blocks.UpsampleMode.CONV_TRANSPOSE,
-                attention=False,
                 dim=dim,
             ),
             in_branch=[0, "Style"],

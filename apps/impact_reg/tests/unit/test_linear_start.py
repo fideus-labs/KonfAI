@@ -141,7 +141,7 @@ def test_elastix_returns_the_affine_a_preset_declares_with_its_start_added_back(
     np.testing.assert_allclose(affine.GetMatrix(), rigid.GetMatrix(), atol=1e-12)
     from impact_reg_konfai.models.intensity import displacement_on
 
-    np.testing.assert_allclose(displacement_on(fixed, affine), field, atol=1e-9)
+    np.testing.assert_allclose(displacement_on(fixed, affine), field, atol=1e-5)  # a field is float32
 
 
 def test_elastix_refuses_an_unknown_transform_type(monkeypatch, tmp_path: Path) -> None:

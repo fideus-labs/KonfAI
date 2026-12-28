@@ -24,13 +24,13 @@ import pytest
 import SimpleITK as sitk
 import torch
 from impact_reg_konfai import plane
-from impact_reg_konfai.impact_reg import _is_field, _is_flat_field
+from impact_reg_konfai.impact_reg import _is_field
 from impact_reg_konfai.models.impact_loss import ModelSpec, plane_model
 from impact_reg_konfai.models.intensity import EngineRegistration
 from impact_reg_konfai.models.orientation import world_aligned
-from impact_reg_konfai.plane import is_flat, lift_field, lift_plane, project_field, project_image
+from impact_reg_konfai.plane import is_flat, lift_plane, project_field, project_image
 from konfai.utils.dataset import Attribute
-from konfai.utils.errors import KonfAIError, TransformError
+from konfai.utils.errors import KonfAIError
 from konfai.utils.ome_zarr import is_affine_store, is_displacement_field, write_ome_zarr, write_ome_zarr_affine
 
 
@@ -191,32 +191,48 @@ def test_a_one_plane_field_comes_back_as_the_2d_field_it_is(tmp_path: Path) -> N
     np.testing.assert_allclose(transform.TransformPoint((1.0, 0.5)), (2.5, -1.5))
 
 
-def test_a_2d_field_goes_one_plane_thick_for_the_later_steps(tmp_path: Path) -> None:
-    array = np.stack([np.full((4, 5), 1.5), np.full((4, 5), -2.0)], axis=-1)
-    field = sitk.GetImageFromArray(array, isVector=True)
-    field.SetSpacing((0.5, 0.25))
-    field.SetOrigin((3.0, -2.0))
-    path = tmp_path / "Transform.h5"
-    sitk.WriteTransform(sitk.DisplacementFieldTransform(field), str(path))
+@pytest.mark.parametrize("form", ["mha", "nii.gz"])
+def test_a_one_plane_field_stored_as_an_image_comes_back_as_the_2d_field_it_is(tmp_path: Path, form: str) -> None:
+    array = np.stack([np.full((1, 4, 5), 1.5), np.full((1, 4, 5), -2.0), np.zeros((1, 4, 5))], axis=-1)
+    field = sitk.GetImageFromArray(array.astype(np.float32), isVector=True)
+    field.SetSpacing((0.5, 0.25, 0.25))
+    field.SetOrigin((3.0, -2.0, 0.0))
+    path = tmp_path / f"Transform.{form}"
+    sitk.WriteImage(field, str(path))
 
-    lifted = lift_field(path, tmp_path / "planes")
-    transform = sitk.DisplacementFieldTransform(sitk.ReadTransform(str(lifted)))
-    grid = transform.GetDisplacementField()
-    assert (
-        grid.GetSize() == (5, 4, 1) and grid.GetSpacing() == (0.5, 0.25, 0.25) and grid.GetOrigin() == (3.0, -2.0, 0.0)
-    )
-    np.testing.assert_allclose(transform.TransformPoint((3.5, -1.5, 0.0)), (5.0, -3.5, 0.0))
+    project_field(path)
+    flat = sitk.ReadImage(str(path))
+    assert flat.GetSize() == (5, 4) and flat.GetPixelID() == sitk.sitkVectorFloat32
+    np.testing.assert_allclose(flat.GetSpacing() + flat.GetOrigin(), (0.5, 0.25, 3.0, -2.0))
+    np.testing.assert_allclose(sitk.GetArrayFromImage(flat), array[0, ..., :2])
 
-    project_field(lifted)
-    np.testing.assert_allclose(sitk.ReadTransform(str(lifted)).TransformPoint((3.5, -1.5)), (5.0, -3.5))
 
-    with pytest.raises(KonfAIError, match="ITK transform file or an OME-Zarr store"):
-        project_field(tmp_path / "Field.mha")
+def test_apply_warps_a_2d_store_with_all_its_channels_and_through_a_spline(tmp_path: Path) -> None:
+    pytest.importorskip("ngff_zarr")
+    from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp
+    from konfai.utils.ome_zarr import read_ome_zarr_data_slice
 
-    spline = tmp_path / "Spline.tfm"
-    sitk.WriteTransform(sitk.BSplineTransform(2), str(spline))
-    with pytest.raises(ValueError, match="reads displacement fields and linear transforms"):
-        lift_field(spline, tmp_path / "planes")
+    grid = {"spacing": (1.0, 1.0), "origin": (0.0, 0.0)}
+    y, x = np.mgrid[0:32, 0:40].astype(np.float32)
+    write_ome_zarr(tmp_path / "slide.ome.zarr", np.stack([x, y, x + y]), **grid)
+    write_ome_zarr(tmp_path / "fixed.ome.zarr", np.zeros((1, 32, 40), np.float32), **grid)
+    shift = np.stack([np.full((32, 40), 3.0), np.zeros((32, 40))]).astype(np.float32)
+    write_ome_zarr(tmp_path / "field.ome.zarr", shift, **grid, displacement_field=True)
+    spline = sitk.BSplineTransformInitializer(_flat(x, (1.0, 1.0), (0.0, 0.0)), [2, 2])
+    count = len(spline.GetParameters()) // 2
+    spline.SetParameters([3.0] * count + [0.0] * count)
+    sitk.WriteTransform(spline, str(tmp_path / "spline.tfm"))
+    for name in ("field.ome.zarr", "spline.tfm"):
+        (written,) = ImpactRegKonfAIApp().apply(
+            tmp_path / name,
+            tmp_path / "fixed.ome.zarr",
+            [tmp_path / "slide.ome.zarr"],
+            tmp_path / name.split(".")[0],
+            cpu=1,
+            quiet=True,
+        )
+        moved, _ = read_ome_zarr_data_slice(written, (slice(None), slice(None), slice(0, 36)))
+        np.testing.assert_allclose(moved, np.stack([x + 3, y, x + 3 + y])[..., :36], atol=1e-4)
 
 
 def test_a_2d_field_stored_as_an_image_warps_and_evaluates_as_its_transform_file(tmp_path: Path) -> None:
@@ -251,7 +267,7 @@ def test_a_2d_field_stored_as_an_image_warps_and_evaluates_as_its_transform_file
     assert summaries[0] == summaries[1]
 
 
-def test_a_one_plane_store_comes_back_as_a_2d_rfc5_field_and_goes_one_plane_thick_again(tmp_path: Path) -> None:
+def test_a_one_plane_store_comes_back_as_a_2d_rfc5_field(tmp_path: Path) -> None:
     ngff_zarr = pytest.importorskip("ngff_zarr")
     # KonfAI hands a field in millimetres, (dx, dy, dz): 1.5 and -2 mm, on a grid in micrometres.
     values = np.stack([np.full((1, 4, 5), 1.5), np.full((1, 4, 5), -2.0), np.full((1, 4, 5), 7.0)]).astype(np.float32)
@@ -264,11 +280,10 @@ def test_a_one_plane_store_comes_back_as_a_2d_rfc5_field_and_goes_one_plane_thic
         attributes={"OMEUnits": "micrometer micrometer micrometer"},
         displacement_field=True,
     )
-    assert not _is_flat_field(path)
 
     project_field(path)
 
-    assert _is_flat_field(path) and is_displacement_field(path)
+    assert is_displacement_field(path)
     assert [entry.name for entry in tmp_path.iterdir()] == [path.name]  # nothing left beside it
     field = ngff_zarr.from_ome_zarr(str(path), validate=True).images[0]
     assert list(field.dims) == ["c", "y", "x"] and field.data.dtype == np.float32
@@ -276,20 +291,6 @@ def test_a_one_plane_store_comes_back_as_a_2d_rfc5_field_and_goes_one_plane_thic
     assert field.translation["x"] == pytest.approx(3000.0)
     # RFC-5: the components in the axes' order and unit, the one along z gone.
     np.testing.assert_allclose(np.asarray(field.data), np.stack([np.full((4, 5), -2000.0), np.full((4, 5), 1500.0)]))
-
-    lifted = lift_field(path, tmp_path / "planes")
-    assert lifted.name == "Transform.h5"
-    transform = sitk.DisplacementFieldTransform(sitk.ReadTransform(str(lifted)))
-    assert transform.GetDisplacementField().GetSize() == (5, 4, 1)
-    np.testing.assert_allclose(transform.TransformPoint((3.5, -1.5, 0.0)), (5.0, -3.5, 0.0))
-
-
-def test_an_image_store_is_no_flat_field_to_lift(tmp_path: Path) -> None:
-    path = tmp_path / "Image.ome.zarr"
-    write_ome_zarr(path, np.zeros((1, 4, 5), dtype=np.float32), spacing=(0.5, 0.25), origin=(0.0, 0.0))
-    assert _is_flat_field(path)
-    with pytest.raises(TransformError, match="not a displacement field"):
-        lift_field(path, tmp_path / "planes")
 
 
 def test_a_3d_model_gives_way_to_its_2d_version_or_is_refused() -> None:
@@ -321,40 +322,29 @@ def _one_plane_affine() -> sitk.AffineTransform:
     return affine
 
 
-def test_a_one_plane_affine_comes_back_as_the_2d_affine_it_is_and_goes_one_plane_thick_again(tmp_path: Path) -> None:
+def test_a_one_plane_affine_comes_back_as_the_2d_affine_it_is(tmp_path: Path) -> None:
     path = tmp_path / "Transform.h5"
     sitk.WriteTransform(_one_plane_affine(), str(path))
-    assert not _is_flat_field(path) and not _is_field(path)
+    assert not _is_field(path)
 
     project_field(path)
     flat = sitk.ReadTransform(str(path))
-    assert flat.GetDimension() == 2 and _is_flat_field(path) and not _is_field(path)
+    assert flat.GetDimension() == 2 and not _is_field(path)
     np.testing.assert_allclose(flat.TransformPoint((3.0, -1.0)), _plane_rigid().TransformPoint((3.0, -1.0)))
-
-    lifted = lift_field(path, tmp_path / "planes")
-    volume = sitk.ReadTransform(str(lifted))
-    assert volume.GetDimension() == 3 and volume.IsLinear()
-    want = (*_plane_rigid().TransformPoint((3.0, -1.0)), 0.5)
-    np.testing.assert_allclose(volume.TransformPoint((3.0, -1.0, 0.5)), want)
 
 
 def test_a_one_plane_affine_store_comes_back_as_a_2d_rfc5_affine_in_its_unit(tmp_path: Path) -> None:
     ngff_zarr = pytest.importorskip("ngff_zarr")
     path = tmp_path / "Transform.ome.zarr"
     write_ome_zarr_affine(path, _one_plane_affine(), {"OMEUnits": "micrometer micrometer micrometer"})
-    assert not _is_flat_field(path) and not _is_field(path)
+    assert not _is_field(path)
 
     project_field(path)
 
-    assert _is_flat_field(path) and is_affine_store(path) and not is_displacement_field(path)
+    assert is_affine_store(path) and not is_displacement_field(path)
     assert [entry.name for entry in tmp_path.iterdir()] == [path.name]  # nothing left beside it
     transformation = ngff_zarr.from_ome_zarr(str(path), kind="transformation")
     # RFC-5: over (y, x) in micrometres, the row and column along z gone.
     matrix = np.asarray(transformation.affine)
     np.testing.assert_allclose(matrix[:, :2], np.reshape(_plane_rigid().GetMatrix(), (2, 2))[::-1, ::-1])
     np.testing.assert_allclose(matrix[:, 2], [-2000.0, 1500.0])
-
-    lifted = lift_field(path, tmp_path / "planes")
-    assert lifted.name == "Transform.h5"
-    want = (*_plane_rigid().TransformPoint((3.0, -1.0)), 0.0)
-    np.testing.assert_allclose(sitk.ReadTransform(str(lifted)).TransformPoint((3.0, -1.0, 0.0)), want)

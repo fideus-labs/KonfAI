@@ -28,6 +28,7 @@ import sys
 import time
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -183,7 +184,6 @@ def _loader(
     ]
     mapping = [(case, 0, patch) for case, manager in enumerate(managers) for patch in range(manager.get_size(0))]
     return DatasetIter(
-        rank=0,
         data={"CT": managers},
         mapping=mapping,
         groups_src=groups,
@@ -392,6 +392,20 @@ def test_a_disk_without_room_for_the_twin_leaves_the_read_as_it_was(
     assert dataset.read_granularity("CT", "P0") is None
 
 
+def test_a_twin_already_made_is_served_whatever_room_is_left(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked again once the twin is written, the disk may lack the room for a second one: the answer stays."""
+    _cohort(tmp_path / "Dataset", cases=1)
+    dataset = Dataset(tmp_path / "Dataset", "nii.gz")
+    with decompressed.run_scope():
+        granularity = dataset.read_granularity("CT", "P0")
+        dataset.read_data_slice("CT", "P0", (slice(None), slice(0, 2)) + (slice(None),) * 2)
+        monkeypatch.setattr(decompressed, "_fits", lambda run, needed: False)
+        assert dataset.bounded_region_reads("CT", "P0")
+        assert dataset.read_granularity("CT", "P0") == granularity is not None
+
+
 def test_a_truncated_stream_publishes_nothing_and_itk_answers(tmp_path: Path, cache: Path) -> None:
     source = _write(tmp_path / "Dataset" / "P0" / "CT.mha", _image((12, 10, 8), "float32", 1))
     source.write_bytes(source.read_bytes()[:-64])
@@ -465,3 +479,53 @@ def test_release_removes_every_twin_read_for_the_case_from_any_root(tmp_path: Pa
             Path(decompressed._target(str(root / "P1" / f"{group}.nii.gz"), "P1")[0]).name
             for root, group in ((tmp_path / "Dataset", "CT"), (tmp_path / "Masks" / "A", "MASK"))
         )
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX directory permissions, not as root")
+def test_a_cache_this_process_cannot_enter_is_done_without(tmp_path: Path, cache: Path) -> None:
+    """A container or ``sudo -u``: the case is read from its compressed file, and left, as any other."""
+    _cohort(tmp_path / "Dataset", cases=1)
+    cache.mkdir()
+    cache.chmod(0)
+    try:
+        with decompressed.run_scope():
+            region = (slice(None), slice(0, 2), slice(0, 2), slice(0, 2))
+            data, _ = Dataset(tmp_path / "Dataset", "nii.gz").read_data_slice("CT", "P0", region)
+            decompressed.release("P0")
+    finally:
+        cache.chmod(0o700)
+    assert data.shape == (1, 2, 2, 2)
+    assert not _twins(cache)
+
+
+def test_a_twin_a_plan_read_is_kept_for_the_read_within_the_memory_budget(tmp_path: Path, cache: Path) -> None:
+    _cohort(tmp_path / "Dataset", cases=2)
+    dataset = Dataset(tmp_path / "Dataset", "nii.gz")
+    with decompressed.run_scope():
+        for name in ("P0", "P1"):
+            dataset.read_data_slice("CT", name, (slice(None), slice(0, 2), slice(0, 2), slice(0, 2)))
+        held = sum(path.stat().st_size for path in _twins(cache))
+        decompressed.release("P0", held)
+        assert len(_twins(cache)) == 2
+        decompressed.release("P0", held - 1)
+        assert len(_twins(cache)) == 1
+
+
+def test_twins_kept_for_their_read_leave_the_disk_s_room_to_the_next_case(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a disk whose share holds three twins, every case planned one after the other is read by region."""
+    _cohort(tmp_path / "Dataset", cases=5)
+    dataset = Dataset(tmp_path / "Dataset", "nii.gz")
+    with decompressed.run_scope():
+        _, layout = decompressed._target(str(tmp_path / "Dataset" / "P0" / "CT.nii.gz"), "P0")
+        total = 3 * layout.nbytes / decompressed.FREE_SPACE_SHARE
+
+        def room(_disk: Path) -> SimpleNamespace:
+            return SimpleNamespace(free=total - sum(path.stat().st_size for path in _twins(cache)))
+
+        monkeypatch.setattr(shutil, "disk_usage", room)
+        for name in ("P0", "P1", "P2", "P3", "P4"):
+            assert dataset.bounded_region_reads("CT", name), name
+            dataset.read_data_slice("CT", name, (slice(None), slice(0, 2), slice(0, 2), slice(0, 2)))
+            decompressed.release(name, float("inf"))

@@ -38,21 +38,8 @@ class KonfAIError(Exception):
     def __str__(self) -> str:
         if not self.args:
             return "\n[Error]"
-
-        if isinstance(getattr(self, "TYPE", None), str) and self.TYPE:
-            type_error = self.TYPE
-            messages = [str(m) for m in self.args]
-        else:
-            type_error = str(self.args[0])
-            messages = [str(m) for m in self.args[1:]]
-
-        if not messages:
-            return f"\n[{type_error}]"
-
-        head = f"[{type_error}] {messages[0]}"
-        if len(messages) == 1:
-            return "\n" + head
-        return "\n" + head + "\n→\t" + "\n→\t".join(messages[1:])
+        label, *messages = [str(part) for part in ((self.TYPE, *self.args) if self.TYPE else self.args)]
+        return "\n" + "\n→\t".join([" ".join([f"[{label}]", *messages[:1]]), *messages[1:]])
 
 
 class NamedKonfAIError(KonfAIError):

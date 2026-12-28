@@ -23,6 +23,9 @@ drifted in the last bit would round a continuous index across a voxel boundary a
 map a different label, so tolerance is the one thing these tests must not have.
 """
 
+import itertools
+import math
+
 import numpy as np
 import pytest
 import torch
@@ -136,6 +139,48 @@ def test_a_separable_blend_never_writes_into_its_source(mode: str):
     out = gather_separable(source, axes, [0, 0, 0], [6, 8, 10], mode, 0.0)
     assert out.shape == (1, 6, 5, 7)
     assert torch.equal(source, before)
+
+
+@pytest.mark.parametrize("mode", ["linear", "cubic", "nearest", "nearest_even"])
+@pytest.mark.parametrize("turned", [False, True], ids=["straight", "oblique"])
+@pytest.mark.parametrize(("rank", "cut"), [(2, 0), (2, 1), (3, 0), (3, 1), (3, 2)])
+def test_a_separable_read_by_blocks_is_the_whole_read(monkeypatch, rank, cut, turned, mode):
+    """The host reads a block at a time along the axis it blends first, whatever is left for the last one, and changes
+    no value: over the whole volume and over a region of it, both ends of the target past the source."""
+    from konfai.data import sampling
+
+    angle = 0.2 if turned else 0.0
+    direction = np.eye(rank)
+    direction[:2, :2] = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+    spacing = np.full(rank, 0.75)
+    spacing[rank - 1 - cut] = 1.25  # the axis that shrinks is blended first
+    source = Grid((9, 11, 8)[-rank:], np.zeros(rank), np.ones(rank), direction)
+    target = Grid((14, 15, 13)[-rank:], direction @ np.full(rank, -1.5), spacing, direction)
+    shape, order = list(source.size_zyx), sampling.blend_order(target, source)
+    assert order[0] == cut
+    whole = sampling.separable_source_index(target, source, [], torch.device("cpu"))
+    part = sampling.separable_source_index(target, source, [], torch.device("cpu"), (slice(3, 13),) * rank)
+    assert whole is not None and part is not None
+    late, starts = [*part], [0] * rank  # on a window that starts past the volume's first row
+    late[cut], starts[cut] = part[cut][3:], 1
+    reads = [(whole, [0] * rank), (part, [0] * rank), (late, starts)]
+
+    fills = (0.0, -1, "edge")
+    for dtype, channels, fill in itertools.product((torch.float32, torch.int16, torch.uint16), (1, 3), fills):
+        values = torch.from_numpy(RNG.normal(200, 60, (channels, *shape))).to(dtype)
+        if dtype.is_floating_point:
+            values[0, 4, 5], values[-1, 6, 2] = torch.nan, torch.inf
+        for axes, at in reads:
+            window = values.narrow(cut + 1, at[cut], shape[cut] - at[cut])
+            read = (window, axes, at, shape, mode, fill, order)
+            monkeypatch.setattr(sampling, "_HOST_BLOCK", 1 << 40)
+            want = sampling.gather_separable(*read)
+            row = channels * math.prod(max(shape[axis], len(axes[axis])) for axis in range(rank) if axis != cut)
+            monkeypatch.setattr(sampling, "_HOST_BLOCK", 4 * row)
+            assert len(axes[cut]) % 4 and len(axes[cut]) > 4
+            got = sampling.gather_separable(*read)
+            assert got.dtype == want.dtype and torch.equal(got.isnan(), want.isnan())
+            assert torch.equal(got.nan_to_num(), want.nan_to_num())
 
 
 def test_two_dimensional_slabs_hold_the_same_contract():
@@ -306,3 +351,8 @@ def test_a_map_that_does_not_factorise_is_refused() -> None:
     assert separable_source_index(target, source, [_field((5, 5, 5), 1)], torch.device("cpu")) is None
     quiet = DisplacementStage(_grid((5, 5, 5)), np.zeros((3, 5, 5, 5)), 1)
     assert separable_source_index(target, source, [quiet], torch.device("cpu")) is None
+    # Two oblique grids factorise on one direction, and on no other however close.
+    tilted, onto = _grid((9, 8, 7), oblique=True), _grid((8, 6, 9), oblique=True)
+    assert separable_source_index(onto, tilted, [], torch.device("cpu")) is not None
+    near = Grid(onto.size_zyx, onto.origin_xyz, onto.spacing_xyz, onto.direction_xyz + 1e-12)
+    assert separable_source_index(near, tilted, [], torch.device("cpu")) is None

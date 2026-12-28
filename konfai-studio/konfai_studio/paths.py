@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 
 def _sane_session(name: str) -> str:
-    """Sanitize a session name to a safe workspace dir (mirrors konfai-mcp's own rule)."""
+    """Sanitize a session name to a safe workspace dir, one konfai-mcp's own rule leaves as it is."""
     cleaned = re.sub(r"[^a-zA-Z0-9._-]", "_", (name or "").strip())
     return cleaned if cleaned and cleaned not in {".", ".."} else "default"
 

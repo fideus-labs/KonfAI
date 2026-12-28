@@ -21,7 +21,7 @@ One line a capability: ``ok``, ``FAILED``, or ``n/a`` with why the app has none 
 - **app.json**, each config (``konfai <WORKFLOW> --check``), **weights** (safetensors) and **settings**
   (``konfai-apps show``) are read from the app alone;
 - **infer**, **streaming**, **ensemble** and **test-time copies** run the app on a case: the one ``-i`` gives, or a
-  small grey volume made here from the inputs app.json declares;
+  small gray volume made here from the inputs app.json declares;
 - **eval** and **fine-tune** also take a reference: ``--gt``, or the app's own output, which says that they run, not
   how good the app is.
 
@@ -39,6 +39,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess  # nosec B404
 import sys
@@ -52,7 +53,6 @@ from ruamel.yaml.error import YAMLError
 from .app_repository import (
     WEIGHTS,
     LocalAppRepository,
-    _fetched_with_the_app,
     _resolve_local_app_path,
     get_app_repository_info,
 )
@@ -135,7 +135,7 @@ def _run(
             return 124, f"timed out after {timeout:.0f} s"
     tail = " | ".join(log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:])[-400:]
     why = killed(code)
-    return code, f"{why}: {tail}" if why else tail
+    return code, f"{why}: {tail}" if why else tail or (f"exit code {code}, nothing said" if code else "")
 
 
 def streaming(log: str) -> tuple[str, str]:
@@ -153,28 +153,10 @@ def streaming(log: str) -> tuple[str, str]:
     return level, "; ".join(notes + reads)
 
 
-def volumes(folder: Path) -> dict[str, Path]:
-    """The volumes a run wrote under ``folder``, by their path in it: a store or a series is one volume."""
-    from .app import KonfAIApp
-
-    found: dict[str, Path] = {}
-
-    def walk(path: Path) -> None:
-        if path.is_dir() and KonfAIApp._directory_volume_suffix(path) is None:
-            for child in sorted(path.iterdir()):
-                walk(child)
-        elif path.is_dir() or KonfAIApp._match_supported(path):
-            found[path.relative_to(folder).as_posix()] = path
-
-    if folder.is_dir():
-        walk(folder)
-    return found
-
-
 def _read(path: Path) -> tuple[np.ndarray, Any]:
-    from .ensemble import _entry
+    from .ensemble import entry_of
 
-    dataset, group, case = _entry(path)
+    dataset, group, case = entry_of(path)
     return dataset.read_data(group, case)
 
 
@@ -199,7 +181,7 @@ def unsound(path: Path, terminology: set[int], grid: tuple[tuple[int, ...], np.n
 
 
 def apart(ours: Path, theirs: Path) -> tuple[float, str]:
-    """How far two outputs lie from each other, and in words: the share of voxels apart for a label map, the L2
+    """How far two outputs lie from each other, and in words: the share of pixels apart for a label map, the L2
     distance relative to ``theirs`` otherwise."""
     a, b = _read(ours)[0], _read(theirs)[0]
     if a.shape != b.shape:
@@ -231,7 +213,7 @@ def scores(evaluation: Path) -> dict[str, float | None]:
 
 
 def make_case(inputs: dict[str, dict[str, Any]], folder: Path) -> list[list[Path | str]] | None:
-    """A case for the ``inputs`` app.json declares, up to the last it requires: a ball of grey blocks in air, 64 voxels
+    """A case for the ``inputs`` app.json declares, up to the last it requires: a ball of gray blocks in air, 64 pixels
     a side, moved a little from one volume to the next, and the ball as a mask. None when a required input is neither."""
     from konfai.utils.dataset import Attribute, Dataset
 
@@ -264,7 +246,7 @@ def stage_training(config: Path, image: Path, reference: Path, folder: Path) -> 
     case_image, case_reference = _read(image), _read(reference)
     for case in ("CASE_000", "CASE_001"):
         for group, source in dataset["groups_src"].items():
-            is_input = any((dest or {}).get("is_input") for dest in (source.get("groups_dest") or {}).values())
+            is_input = any((dest or {}).get("is_input", True) for dest in (source.get("groups_dest") or {}).values())
             staged.write(group, case, *(case_image if is_input else case_reference))
 
 
@@ -281,6 +263,8 @@ def check(
     """Check app ``reference`` (``repo:app`` or a local folder), on the case ``inputs`` and ``gt`` name when given;
     whether no line FAILED."""
     import konfai
+
+    from .app import volumes
 
     with contextlib.ExitStack() as stack:
         work = output or Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -302,7 +286,7 @@ def check(
             if not isinstance(info, LocalAppRepository):
                 raise AppRepositoryError(f"'{reference}' is not a local or Hugging Face app.")
             # every file but the weights, those a cache filled by an earlier command lacks included
-            names = [name for name in info._all_repo_filenames() if _fetched_with_the_app(name)]
+            names = info._fetched(info._all_repo_filenames())
             files = {name: info._download(name) for name in names}
             tabs = (*info.get_evaluations_inputs(), *info.get_uncertainties_inputs())
             declared = ["Prediction.yml", *dict.fromkeys(tab.evaluation_file for tab in tabs)]
@@ -315,7 +299,7 @@ def check(
         bare, preset = split_preset(reference)
         if (folder := _resolve_local_app_path(bare)) is not None:
             reference = f"{folder}#{preset}" if preset else str(folder)
-        manifest = json.loads(files["app.json"].read_text(encoding="utf-8"))
+        manifest = info._manifest
         models = info.get_checkpoints_name()
         problems = [f"no {key}" for key in ("inputs", "outputs") if not manifest.get(key)]
         if manifest.get("task") == "segmentation" and not info.get_terminology():
@@ -326,6 +310,10 @@ def check(
             if found[name] is None:
                 report(name, False, "missing")
         known = {"Config.yml", *found.values()}
+        own = work / "configs"  # the app's configs and code, which --init rewrites
+        for name, path in files.items():
+            (own / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, own / name)
         for name, path in sorted(files.items()):
             if name not in known and path.suffix not in (".yml", ".yaml"):
                 continue
@@ -343,7 +331,12 @@ def check(
                 logs / f"{name.replace('/', '_')}.log",
                 timeout,
             )
-            report(name, code == 0, tail.split(" | ")[-1] if code else "")
+            said = (
+                tail.split(" | ")[-1]
+                if code
+                else unstated(own / name, workflow, logs / f"init_{path.name}.log", timeout)
+            )
+            report(name, not said, said)
 
         if not models:
             report("weights", None, "the app has no weights of its own")
@@ -373,9 +366,9 @@ def check(
         terminology = set(info.get_terminology() or {})
         first = inputs[0][0]
         try:
-            from .ensemble import _entry, _geometry
+            from .ensemble import _geometry, entry_of
 
-            dataset, group, case = _entry(Path(first))
+            dataset, group, case = entry_of(Path(first))
             shape, header = dataset.get_infos(group, case)  # the header alone: the case may not fit in memory
             geometry = _geometry(header)
             grid = (tuple(shape[1:]), geometry) if geometry is not None else None
@@ -524,6 +517,27 @@ def check(
                 report("fine-tune", not why, why or "one epoch, then the new app's inference")
 
         return _verdict(report)
+
+
+def unstated(config: Path, workflow: str, log: Path, timeout: float) -> str:
+    """The values a run would add to ``config``, an app's own copy (it is rewritten), or "". A published config states
+    every one: its readers see the whole run, and running it changes nothing in it."""
+    from konfai.utils.config import _load_tree
+
+    def keys(node: Any, under: str = "") -> set[str]:
+        if not isinstance(node, dict):
+            return set()
+        return {f"{under}{key}" for key in node}.union(*(keys(value, f"{under}{key}.") for key, value in node.items()))
+
+    before = _load_tree(config)
+    command = [sys.executable, "-c", _KONFAI, workflow, "--init", "-c", str(config)]
+    code, tail = _run(command, log, timeout, cwd=config.parent)
+    if code:
+        return tail.split(" | ")[-1]
+    added = sorted(keys(_load_tree(config)) - keys(before))
+    if not added:
+        return ""
+    return f"a run adds {len(added)} key(s) ({', '.join(added[:3])}...): konfai {workflow} --init writes them"
 
 
 def weights_faults(info: LocalAppRepository, models: list[str], folder: Path) -> str:

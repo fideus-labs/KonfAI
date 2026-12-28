@@ -10,8 +10,11 @@ from pathlib import Path
 import numpy as np
 import SimpleITK as sitk
 from konfai.data.geometry import Grid
+from konfai.utils.dataset import data_to_image, write_landmarks
+from scipy import ndimage
 
 from .case import InspectionCase
+from .evaluation import _attribute_of
 from .planes import box_of
 
 
@@ -27,17 +30,9 @@ def _direction(oblique: bool) -> tuple[float, ...]:
     return tuple(rotation.ravel())
 
 
-def _image(array: np.ndarray, grid: Grid, vector: bool = False):
-    if vector:
-        image = sitk.GetImageFromArray(
-            np.ascontiguousarray(np.moveaxis(array.astype(np.float32), 0, -1)), isVector=True
-        )
-    else:
-        image = sitk.GetImageFromArray(np.ascontiguousarray(array))
-    image.SetSpacing([float(v) for v in grid.spacing_xyz])
-    image.SetOrigin([float(v) for v in grid.origin_xyz])
-    image.SetDirection([float(v) for v in np.asarray(grid.direction_xyz).ravel()])
-    return image
+def _image(array: np.ndarray, grid: Grid) -> sitk.Image:
+    """``[Z, Y, X]``, or a field ``[3, Z, Y, X]``, on the grid."""
+    return data_to_image(array if array.ndim == 4 else array[None], _attribute_of(grid))
 
 
 def _write(image, path: Path) -> Path:
@@ -156,7 +151,7 @@ def registration_case(
         ],
         axis=0,
     ).astype(np.float32)
-    exact_image = _image(exact, grid, vector=True)
+    exact_image = _image(exact, grid)
     transform = sitk.DisplacementFieldTransform(sitk.Cast(exact_image, sitk.sitkVectorFloat64))
     moving_image = _image(moving, grid)
     fixed_image = sitk.Resample(moving_image, moving_image, transform, sitk.sitkLinear, -100.0, sitk.sitkFloat32)
@@ -181,7 +176,7 @@ def registration_case(
     inputs = {
         "fixed": _write(fixed_image, folder / "fixed.mha"),
         "moving": _write(moving_image, folder / "moving.mha"),
-        "field": _write(_image(inspected, grid, vector=True), folder / "field.mha"),
+        "field": _write(_image(inspected, grid), folder / "field.mha"),
     }
     _write(exact_image, folder / "exact_field.mha")
     if with_references:
@@ -196,12 +191,8 @@ def registration_case(
         )
         moving_points = np.array([transform.TransformPoint([float(v) for v in p]) for p in fixed_points])
         for name, points in (("fixed_landmarks", fixed_points), ("moving_landmarks", moving_points)):
-            rows = "\n".join(f"F-{i + 1},{x:.6f},{y:.6f},{z:.6f}" for i, (x, y, z) in enumerate(points))
-            path = folder / f"{name}.fcsv"
-            path.write_text(
-                f"# Markups fiducial file version = 4.6\n# CoordinateSystem = LPS\n# columns = id,x,y,z\n{rows}\n"
-            )
-            inputs[name] = path
+            inputs[name] = folder / f"{name}.fcsv"
+            write_landmarks(points, inputs[name])
     case = InspectionCase(
         "registration",
         folder.name or "synthetic",
@@ -224,8 +215,6 @@ def synthesis_case(
     """An MR-like source and a CT-like target with a sphere; the synthetic image is the target blurred, with a
     +150 HU bias in a box and a small invented bright structure. ``clean`` makes it the target under fresh noise: a
     negative control."""
-    from scipy import ndimage
-
     folder = Path(folder)
     grid = _grid(shape, spacing, oblique)
     rng = np.random.default_rng(2)
@@ -262,16 +251,3 @@ def synthesis_case(
 
 
 MAKERS = {"segmentation": segmentation_case, "registration": registration_case, "synthesis": synthesis_case}
-
-
-def make_all(root: Path | str, oblique: bool = False, clean: bool = False) -> dict[str, InspectionCase]:
-    root = Path(root)
-    return {task: maker(root / task, oblique=oblique, clean=clean)[0] for task, maker in MAKERS.items()}
-
-
-if __name__ == "__main__":  # pragma: no cover
-    import sys
-
-    cases = make_all(sys.argv[1] if len(sys.argv) > 1 else "fixtures")
-    for task, case in cases.items():
-        print(task, {role: str(path) for role, path in case.inputs.items()})

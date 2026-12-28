@@ -24,15 +24,18 @@ primitive itself runs on a real CUDA device when one is present.
 
 import numpy as np
 import pytest
+from konfai.data.patching import DatasetPatch
 from konfai.data.reduction import Mean, Reduction
 from konfai.predictor import Predictor
+from konfai.utils.errors import DatasetManagerError
 from konfai.utils.utils import concretize_patch_size, get_patch_slices_from_shape
 from konfai.utils.vram import (
     VramAutoPatchMixin,
     balanced_patch,
     measured_batch,
     next_patch_candidate,
-    usable_vram,
+    replan_after_oom,
+    whole_image_out_of_memory,
 )
 
 
@@ -133,20 +136,20 @@ class TestShrinkLoop:
     def test_the_floor_is_reported_as_none_not_a_loop(self):
         assert run_until_fits([0, 0, 0], [64, 64, 64], _linear_probe(1e9), usable=10.0) is None
 
+    def test_no_patch_is_cut_shorter_than_min_size(self):
+        # 300 rounds up to the model's 320: the axes stop there, whatever the card still lacks.
+        def cut(candidate):
+            snap, least = [32, 32], [1, 300, 300]
+            return next_patch_candidate(candidate, [1, 0, 0], [90, 480, 512], 10**9, 1.0, snap, 0.5, least)
+
+        assert cut([1, 480, 512]) == [1, 320, 320]
+        assert cut([1, 320, 320]) is None
+
     def test_no_free_axis_means_nothing_to_shrink(self):
         assert next_patch_candidate([32, 32, 32], [32, 32, 32], [64, 64, 64], None, usable_bytes=1e9) is None
 
     def test_no_usable_vram_at_all_means_none(self):
         assert next_patch_candidate([64, 64, 64], [0, 0, 0], [64, 64, 64], None, usable_bytes=0.0) is None
-
-
-class TestUsableVram:
-    def test_margin_and_resident_come_off_the_free_memory(self):
-        assert usable_vram(1000.0, resident_bytes=300.0) == pytest.approx(1000.0 * 0.8 - 300.0)
-
-    def test_resident_exceeding_the_margin_goes_negative(self):
-        # The kernel then answers None: the caller raises with its own context.
-        assert usable_vram(1000.0, resident_bytes=900.0) < 0
 
 
 class _SpatialReduction(Reduction):
@@ -178,6 +181,8 @@ class _Writer:
 
 
 class _Data:
+    patch = DatasetPatch([0, 0, 0])
+
     def __init__(self, worst):
         self._worst = worst
 
@@ -243,14 +248,19 @@ class TestPresizeFreeAxes:
         assert sizer._presize_free_axes() is False
 
 
-@pytest.mark.parametrize(("visible", "pinned"), [(["0"], [100, 120, 90]), ([], None)], ids=["gpu", "cpu"])
-def test_a_measured_batch_pins_each_free_axis_to_the_largest_case(monkeypatch, visible, pinned):
-    """Where the batch is measured, free axes the cases fill to different extents take the largest, so every
-    patch has one shape and several stack, a smaller case padded up to it. Off a GPU one patch runs per
-    batch, and each case keeps its own extent."""
+@pytest.mark.parametrize(
+    ("visible", "batch", "pinned"),
+    [(["0"], 0, [100, 120, 90]), ([], 0, None), ([], 16, [100, 120, 90]), (["0"], 1, None)],
+    ids=["measured on a gpu", "measured on the cpu", "a batch of 16", "a batch of 1"],
+)
+def test_a_batch_of_several_pins_each_free_axis_to_the_largest_case(monkeypatch, visible, batch, pinned):
+    """Where a batch takes several patches, free axes the cases fill to different extents take the largest, so every
+    patch has one shape and they stack, a smaller case padded up to it. Off a GPU a measured batch is one patch, and
+    each case keeps its own extent."""
 
     class Dataset:
-        measures_batch = True
+        measures_batch = batch == 0
+        batch_size = max(1, batch)
         replanned = None
 
         def worst_case_shape(self):
@@ -270,6 +280,32 @@ def test_a_measured_batch_pins_each_free_axis_to_the_largest_case(monkeypatch, v
     assert predictor.dataset.replanned == pinned
 
 
+@pytest.mark.parametrize(("budget", "coarsened"), [(1000, []), (999, [999])])
+def test_a_pair_is_coarsened_by_its_largest_image_not_by_the_box_around_both(monkeypatch, budget, coarsened):
+    class Patch:
+        mode = "resample"
+
+        def voxel_budget(self, gpu):
+            return budget
+
+    class Dataset:
+        patch = Patch()
+
+        def worst_case_shape(self):
+            return [40, 50, 10]  # an image of 40 x 5 x 5 beside one of 2 x 50 x 10
+
+        def worst_case_voxels(self):
+            return 1000
+
+    predictor = _predictor(1, nb_augmentation=1, reduction=Mean())
+    predictor.dataset, asked = Dataset(), []
+    monkeypatch.setattr(predictor, "_coarsen", asked.append, raising=False)
+    monkeypatch.setattr(predictor, "_presize_free_axes", lambda: False, raising=False)
+
+    assert predictor._presize_patch(None) is bool(coarsened)
+    assert asked == coarsened
+
+
 def test_a_measured_batch_is_the_largest_power_of_two_whose_forward_fits_half_the_memory():
     # A forward holding 300 bytes whatever its batch and 100 per patch: 400 for one, 500 for two.
     # Half of 2200 usable bytes is 1100: eight patches fit (1100 bytes), so eight.
@@ -287,5 +323,66 @@ def test_resident_weights_take_what_a_measured_batch_leaves_of_the_usable_vram(m
     from konfai.utils.vram import BATCH_SHARE, resident_room
 
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1000, 4000))
-    assert resident_room(torch.device("cuda", 0)) == usable_vram(1000) * (1 - BATCH_SHARE)
+    assert resident_room(torch.device("cuda", 0)) == 1000 * 0.8 * (1 - BATCH_SHARE)
     assert resident_room(torch.device("cpu")) == 0.0
+
+
+def test_a_re_plan_the_dataset_refuses_ends_the_run_on_the_memory_error(capsys):
+    """Groups that do not cut together refuse the smaller patch: the run ends on the memory error, the refusal
+    its cause, and no restart is announced."""
+    import torch
+
+    out_of_memory = torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    def refuse() -> None:
+        raise DatasetManagerError("Destination groups 'Input' and 'Prompt' disagree on the patch grid.")
+
+    with pytest.raises(torch.cuda.OutOfMemoryError) as raised:
+        replan_after_oom(refuse, out_of_memory, 1)
+    assert raised.value is out_of_memory
+    assert isinstance(raised.value.__cause__, DatasetManagerError)
+    assert "rank 1 cannot re-plan the free patch axes:" in capsys.readouterr().out
+
+    replan_after_oom(lambda: None, out_of_memory, 1)  # a cut the dataset takes raises nothing
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("asked", "machine", "said"),
+    [
+        (
+            "Tried to allocate 4.43 GiB.",
+            64,
+            "it needs at least 9.8 GiB on the card for this image, where 9.2 GiB were free."
+            " Run it on the processor with --cpu 1, or crop the image to the region of interest.",
+        ),
+        (
+            "Tried to allocate 4.43 GiB.",
+            16,
+            "it needs at least 9.8 GiB on the card for this image, where 9.2 GiB were free."
+            " Crop the image to the region of interest.",
+        ),
+        (
+            "out of device memory",
+            16,
+            "this image does not fit on the card, where 9.2 GiB were free. Crop the image to the region of interest.",
+        ),
+    ],
+)
+def test_a_whole_image_the_card_cannot_hold_says_what_it_needs_and_what_to_do(monkeypatch, asked, machine, said):
+    """SynthSeg on a 10 GB card: 5.33 GiB held, 3.92 free. The processor is offered only where its memory holds the
+    run, and no figure is given when the error names no size."""
+    import torch
+    from konfai.utils import vram
+    from konfai.utils.budget import MemoryBudget
+
+    gib = 2**30
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: int(5.33 * gib))
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (int(3.92 * gib), 10 * gib))
+    monkeypatch.setattr(vram, "resolve_memory_budget", lambda declared: MemoryBudget(machine * gib, "", True))
+    error = whole_image_out_of_memory(torch.cuda.OutOfMemoryError(f"CUDA out of memory. {asked}"), 0)
+    assert str(error) == f"this network reads the whole image at once, and {said}"
+    # one that brings every image to its own size gains nothing from a crop
+    error = whole_image_out_of_memory(torch.cuda.OutOfMemoryError(f"CUDA out of memory. {asked}"), 0, own_size=True)
+    assert str(error).startswith("this network reads the image at a size of its own, and")
+    assert str(error).endswith("ake a card with more memory.") and "crop" not in str(error).lower()

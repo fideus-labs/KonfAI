@@ -22,13 +22,13 @@ SimpleITK-backed PlacedMask."""
 import itertools
 from pathlib import Path
 
-import konfai.data.augmentation as augmentation_module
 import numpy as np
 import pytest
 import torch
 from konfai.data.augmentation import (
     Brightness,
     CutOUT,
+    DataAugmentation,
     Elastix,
     Flip,
     Noise,
@@ -39,7 +39,7 @@ from konfai.data.augmentation import (
 )
 from konfai.data.transform import LocalityKind
 from konfai.utils.dataset import Attribute
-from konfai.utils.errors import AugmentationError
+from konfai.utils.errors import AugmentationError, TransformError
 
 # --------------------------------------------------------------------------------------
 # Per-sample state: draw caching, reset, and inverse slot lookup
@@ -588,9 +588,9 @@ def test_noise_refuses_a_schedule_its_rescale_cannot_hold(steps, beta_start, bet
 def test_simpleitk_augmentations_fail_clearly_when_dependency_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("konfai.data.augmentation.base.sitk", None)
+    monkeypatch.setattr("konfai.utils.ITK.sitk", None)
 
-    with pytest.raises(AugmentationError, match="SimpleITK"):
+    with pytest.raises(TransformError, match="SimpleITK"):
         PlacedMask("mask.mha", 0)
     # Elastix evaluates its lattice with KonfAI's own kernel: no SimpleITK needed.
     Elastix()
@@ -609,7 +609,7 @@ def test_placed_mask_reads_pixels_only_on_first_compute(tmp_path: Path, monkeypa
         read_count += 1
         return original_read_image(path)
 
-    monkeypatch.setattr(augmentation_module.sitk, "ReadImage", counting_read_image)
+    monkeypatch.setattr(sitk, "ReadImage", counting_read_image)
     augmentation = PlacedMask(str(mask_path), 0)
     augmentation._state_init(0, [[2, 2]], [Attribute()])
 
@@ -788,8 +788,7 @@ def test_cutout_refuses_a_size_outside_the_unit_interval() -> None:
 
 
 def test_elastix_resident_state_is_the_control_lattice_not_the_volume() -> None:
-    """A draw's only state is its control-point lattice: O(control points), never O(volume), and
-    reset_state drops the copies' lattices with the draw they belonged to."""
+    """A draw's only state is its control-point lattice: O(control points), never O(volume)."""
     draw = Elastix(grid_spacing=8, max_displacement=4)
     shapes = [[48, 48, 48] for _ in range(3)]
     draw._state_init(0, shapes, [Attribute() for _ in shapes])
@@ -798,11 +797,6 @@ def test_elastix_resident_state_is_the_control_lattice_not_the_volume() -> None:
     # components. The volume itself is 48**3 voxels: the lattice must not scale with it.
     assert kept == 3 * (6 + 3) ** 3 * 3 * 8
     assert kept < 48**3
-    draw.reset_state(0)
-    assert 0 not in draw.draws
-    draw._state_init(1, shapes[:1], [Attribute()])
-    draw.reset_state()
-    assert not draw.draws
 
 
 def test_elastix_displacement_matches_simpleitk_to_double_rounding() -> None:
@@ -992,6 +986,32 @@ def test_a_copy_the_draw_did_not_select_keeps_its_shape_and_reads_its_own_region
     target = (slice(0, 2), slice(1, 3), slice(2, 4))
     assert rotate.stream_shape(0, 1, [4, 6, 6]) == [4, 6, 6]
     assert rotate.stream_region_source(0, 1, target, [4, 6, 6]) == list(target)
+
+
+def test_a_second_group_of_a_case_takes_the_draw_on_its_own_grid() -> None:
+    """An image at 2 mm beside its label at 1 mm: the label's copy was cut to the image's shape."""
+    permute = Permute()
+    permute.load(1.0)
+    image = permute.state_init(0, [[2, 3, 4], [2, 3, 4]], [Attribute(), Attribute()])
+    label = permute.state_init(0, [[4, 6, 8], [4, 6, 8]], [Attribute(), Attribute()])
+    assert label == [[2 * extent for extent in shape] for shape in image]
+
+
+def test_a_draw_that_hides_its_shape_is_refused() -> None:
+    class Halve(DataAugmentation):
+        def _state_init(self, index, shapes, caches_attribute):
+            return [[extent // 2 for extent in shape] for shape in shapes]
+
+        def _compute(self, name, index, a, tensor):
+            return tensor[..., ::2, ::2]
+
+        def _inverse(self, index, a, tensor):
+            return tensor
+
+    halve = Halve()
+    halve.load(1.0)
+    with pytest.raises(AugmentationError, match="_stream_shape"):
+        halve.state_init(0, [[4, 4]], [Attribute()])
 
 
 def test_a_draw_reading_the_header_reads_the_grid_the_chain_lands_on(streaming_dataset_stub) -> None:

@@ -69,10 +69,12 @@ from konfai.utils.config import config
 class ResidualEncoderUNet(network.Network):
     """nnU-Net ResidualEncoderUNet of arbitrary depth as a KonfAI model (2D or 3D).
 
-    ``load`` never re-initialises: a ResEnc nnU-Net checkpoint is meant to be transferred in through
+    ``load`` never re-initializes: a ResEnc nnU-Net checkpoint is meant to be transferred in through
     the execution-order bridge, and the trainer's ``load(init=True)`` would silently destroy those
     weights with ``init_type`` noise. Checkpoint loading is unaffected.
     """
+
+    owns_initialisation = True  # an nnU-Net checkpoint is transferred in
 
     def __init__(
         self,
@@ -95,6 +97,7 @@ class ResidualEncoderUNet(network.Network):
         conv_bias: bool = True,
         negative_slope: float = 1e-2,
         deep_supervision: bool = True,
+        norm_mode: str = "INSTANCE_AFFINE",
     ) -> None:
         validate_topology("ResidualEncoderUNet", dim, n_stages, features_per_stage, strides)
         kernel_list = as_kernel_list(kernel_sizes, n_stages)
@@ -120,7 +123,7 @@ class ResidualEncoderUNet(network.Network):
             blocks.ConvBlock(
                 in_channels=in_channels,
                 out_channels=features_per_stage[0],
-                block_configs=[conv_block_config(1, kernel_list[0], conv_bias, negative_slope)],
+                block_configs=[conv_block_config(1, kernel_list[0], conv_bias, negative_slope, norm_mode)],
                 dim=dim,
             ),
             in_branch=[0],
@@ -149,6 +152,7 @@ class ResidualEncoderUNet(network.Network):
                         stride=block_stride,
                         conv_bias=conv_bias,
                         negative_slope=negative_slope,
+                        norm_mode=norm_mode,
                     ),
                     in_branch=[source],
                     out_branch=[f"enc{k}"],
@@ -169,16 +173,6 @@ class ResidualEncoderUNet(network.Network):
             num_classes=num_classes,
             dim=dim,
             conv_bias=conv_bias,
-            block_config=lambda stride, kernel: conv_block_config(stride, kernel, conv_bias, negative_slope),
+            block_config=lambda stride, kernel: conv_block_config(stride, kernel, conv_bias, negative_slope, norm_mode),
             build_head=lambda j: deep_supervision or j == n_stages - 2,
         )
-
-    def load(
-        self,
-        state_dict: dict,
-        init: bool = True,
-        ema: bool = False,
-        override_lr: float | None = None,
-    ) -> None:
-        del init  # a ResEnc nnU-Net checkpoint is transferred in; never re-initialise loaded weights
-        super().load(state_dict, init=False, ema=ema, override_lr=override_lr)

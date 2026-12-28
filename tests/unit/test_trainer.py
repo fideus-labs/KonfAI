@@ -21,31 +21,25 @@ learning-rate/checkpoint handling."""
 import shutil
 import threading
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest import mock
 
 import konfai.trainer as trainer_module
 import pytest
 import torch
 from konfai.metric.schedulers import PolyLRScheduler
 from konfai.network.network import Network
-from konfai.trainer import EarlyStopping, EarlyStoppingBase, Trainer, _Trainer
+from konfai.trainer import EarlyStopping, Trainer, _Trainer
 from konfai.utils.errors import ConfigError, TrainerError
 from konfai.utils.live_control import parse_answer
-from konfai.utils.runtime import State
+from konfai.utils.runtime import NullSummaryWriter, State
 from torch import nn
 from torch.optim.swa_utils import AveragedModel
 
 # ---- Checkpoints ----
-
-
-class _DummySummaryWriter:
-    def __init__(self, *args, **kwargs) -> None:
-        pass
-
-    def close(self) -> None:
-        pass
 
 
 class _DummyModelModule:
@@ -83,10 +77,11 @@ def _build_trainer(
     checkpoints_dir = tmp_path / "Checkpoints"
     statistics_dir = tmp_path / "Statistics"
     date_iter = _date_sequence(date_values)
+    (tmp_path / "Config.yml").write_text(f"Trainer:\n  it_validation: {it_validation}\n", encoding="utf-8")
 
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: checkpoints_dir)
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: statistics_dir)
-    monkeypatch.setattr(trainer_module, "SummaryWriter", _DummySummaryWriter)
+    monkeypatch.setattr(trainer_module, "summary_writer", lambda *_: NullSummaryWriter())
     monkeypatch.setattr(trainer_module, "current_date", lambda: next(date_iter))
 
     return _Trainer(
@@ -144,7 +139,7 @@ def test_best_checkpoint_keeps_highest_score_when_mode_is_max(tmp_path: Path, mo
         tmp_path,
         monkeypatch,
         ["ckpt_a", "ckpt_b", "ckpt_c"],
-        early_stopping=EarlyStopping(monitor=["Dice"], mode="max"),
+        early_stopping=EarlyStopping(mode="max"),
     )
 
     _save(trainer, 0.60)
@@ -288,6 +283,7 @@ def test_checkpoint_save_returns_before_the_file_lands_and_the_file_equals_the_l
             "Net_optimizer_state_dict": optimizer.state_dict(),
             "Net_it": 4,
             "Net_nb_lr_update": 2,
+            "Interventions": "[]",
         },
         reference,
     )
@@ -327,8 +323,8 @@ def test_a_failed_checkpoint_write_is_raised_at_the_next_save(tmp_path: Path, mo
 def test_broadcast_stop_returns_local_value_without_distributed(tmp_path: Path, monkeypatch) -> None:
     trainer = _build_trainer(tmp_path, monkeypatch, ["stamp"])
 
-    assert trainer._broadcast_stop(True) is True
-    assert trainer._broadcast_stop(False) is False
+    assert trainer._broadcast_from_master(True) is True
+    assert trainer._broadcast_from_master(False) is False
 
 
 class _FakeGroup:
@@ -352,10 +348,10 @@ def test_broadcast_stop_adopts_rank_zero_decision(tmp_path: Path, monkeypatch) -
     trainer.global_rank = 1
 
     _FakeGroup(monkeypatch, True)
-    assert trainer._broadcast_stop(False) is True  # a non-zero rank still stops when rank 0 does
+    assert trainer._broadcast_from_master(False) is True  # a non-zero rank still stops when rank 0 does
 
     _FakeGroup(monkeypatch, False)
-    assert trainer._broadcast_stop(True) is False  # a non-zero rank keeps going when rank 0 does
+    assert trainer._broadcast_from_master(True) is False  # a non-zero rank keeps going when rank 0 does
 
 
 def test_validation_request_and_live_tunables_ride_one_broadcast(tmp_path: Path, monkeypatch) -> None:
@@ -415,6 +411,7 @@ def test_agreed_patch_takes_the_per_axis_min_of_the_proposals() -> None:
     # Ranks at their floor propose None and abstain; the survivors agree on the per-axis MIN so
     # every rank trains the same grid.
     assert trainer_module._agreed_patch([None, [1, 16, 16], [1, 12, 24]], [0, 0, 0]) == [1, 12, 16]
+    assert trainer_module._agreed_patch([[8, 16]], []) == [8, 16]  # an empty patch_size: the case's axes
 
 
 def test_agreed_patch_is_none_when_every_rank_is_at_the_floor() -> None:
@@ -434,26 +431,6 @@ def test_agreed_patch_diagnoses_a_crossed_collective_instead_of_a_type_error() -
 # ---- EarlyStopping ----
 
 
-def test_early_stopping_base_starts_running_and_can_be_stopped() -> None:
-    stopper = EarlyStoppingBase()
-
-    assert stopper.is_stopped() is False
-
-    stopper.stop()
-
-    assert stopper.is_stopped() is True
-
-
-def test_early_stopping_inherits_stop_from_base() -> None:
-    stopper = EarlyStopping(monitor=[], patience=10)
-
-    assert stopper.is_stopped() is False
-
-    stopper.stop()
-
-    assert stopper.is_stopped() is True
-
-
 def test_early_stopping_triggers_after_patience_without_improvement() -> None:
     stopper = EarlyStopping(monitor=[], patience=2, mode="min")
 
@@ -463,30 +440,13 @@ def test_early_stopping_triggers_after_patience_without_improvement() -> None:
     assert stopper.is_stopped() is True
 
 
-def test_get_score_reports_missing_metric_and_available_keys() -> None:
-    stopper = EarlyStopping(monitor=["val_loss"], patience=3)
-
-    with pytest.raises(TrainerError) as exc_info:
-        stopper.get_score({"train_loss": 1.0, "dice": 0.5})
-
-    message = str(exc_info.value)
-    assert "val_loss" in message  # the missing monitored metric is named
-    assert "train_loss" in message  # the keys actually available are listed
-    assert "dice" in message
-    assert "{}" not in message  # the placeholder is interpolated, not left raw
-
-
 # ---- EMA ----
 
 
 def test_ema_runs_torchs_fused_rule_and_matches_the_per_tensor_one() -> None:
     # multi_avg_fn is the EMA formula as one _foreach_lerp_ per device and dtype.
-    stub = SimpleNamespace(ema_decay=0.9)
-    rule = Trainer._ema_update(cast(Any, stub))
-    assert set(rule) == {"multi_avg_fn"}
-
     net = nn.Linear(4, 4)
-    fused = AveragedModel(net, **rule)
+    fused = AveragedModel(net, multi_avg_fn=partial(trainer_module._ema_rule, 0.9))
     per_tensor = AveragedModel(net, avg_fn=lambda averaged, current, _n: 0.9 * averaged + 0.1 * current)
     for _ in range(3):
         with torch.no_grad():
@@ -499,26 +459,22 @@ def test_ema_runs_torchs_fused_rule_and_matches_the_per_tensor_one() -> None:
     assert int(fused.n_averaged) == int(per_tensor.n_averaged) == 3
 
 
-def test_restoring_the_ema_weights_is_charged_to_the_checkpoint_phase(tmp_path: Path, monkeypatch) -> None:
+def test_the_ema_copy_is_restored_in_the_checkpoint_phase_and_evaluates(tmp_path: Path, monkeypatch) -> None:
     """The EMA copy is restored from the same checkpoint as the model, and the startup line
-    accounts for it there: reported under ``setup`` it would read as the loaders' cost."""
+    accounts for it there: reported under ``setup`` it would read as the loaders' cost. The copy never trains: its
+    dropout and its batch statistics are the ones of an evaluation, from the first image logged."""
     import time
 
     from konfai.utils.clock import restart_startup_clock
 
-    class _SlowLoad:
-        def load(self, state_dict: dict, **kwargs) -> None:
+    class _SlowCopy(nn.Linear):
+        def load(self, state_dict: dict, *, ema: bool = False, **kwargs) -> None:
             del state_dict, kwargs
-            time.sleep(0.05)
+            time.sleep(0.05 if ema else 0)
 
     monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
     monkeypatch.setattr(trainer_module, "statistics_directory", lambda: tmp_path / "Statistics")
     monkeypatch.setattr(trainer_module, "konfai_state", lambda: "TRAIN")
-    monkeypatch.setattr(
-        trainer_module,
-        "AveragedModel",
-        lambda model, **kwargs: SimpleNamespace(module=_SlowLoad(), n_averaged=torch.zeros(1, dtype=torch.long)),
-    )
     (tmp_path / "Statistics").mkdir()
     config_path = tmp_path / "Config.yml"
     config_path.write_text("Trainer:\n", encoding="utf-8")
@@ -531,7 +487,7 @@ def test_restoring_the_ema_weights_is_charged_to_the_checkpoint_phase(tmp_path: 
     trainer.ema_decay = 0.999
     trainer.model_ema = None
     trainer.override_lr = None
-    trainer.model = cast(Any, SimpleNamespace(load=lambda *args, **kwargs: None))
+    trainer.model = _SlowCopy(1, 1)
     trainer.dataset = cast(Any, SimpleNamespace(get_data=lambda world_size: ([], [], [])))
     trainer.config_path_src = config_path
     trainer.config_namefile = tmp_path / "Statistics" / "RUN" / "Config_0.yml"
@@ -540,7 +496,7 @@ def test_restoring_the_ema_weights_is_charged_to_the_checkpoint_phase(tmp_path: 
     with clock.phase("setup"):
         trainer.setup(1)
 
-    assert trainer.model_ema is not None
+    assert trainer.model.training and not trainer.model_ema.module.training
     # A sleep can return a hair short of what it asked for (0.04977 on a Windows runner), so the
     # bound is the sleep less the platform's timer granularity. Charged to setup it would be 0.
     assert clock.spent("checkpoint") >= 0.04
@@ -583,6 +539,7 @@ def test_resume_refuses_another_rank_count_before_writing_its_statistics(
         return {}
 
     trainer._load = load
+    trainer.path_to_model = "resume_latest.pt"
 
     if refused:
         with pytest.raises(TrainerError, match="written by 1, this run has 2"):
@@ -592,6 +549,42 @@ def test_resume_refuses_another_rank_count_before_writing_its_statistics(
     else:
         trainer.setup(processes)
         assert (statistics / "Train_4.txt").is_file()
+
+
+@pytest.mark.parametrize("entry", ["Model", "Weights"], ids=["another-architecture", "no-weights-entry"])
+def test_a_resume_refuses_the_checkpoint_a_prediction_refuses(tmp_path: Path, monkeypatch, entry: str) -> None:
+    """Weights of another architecture ended on a bare RuntimeError, and a file without a ``Model`` entry trained from
+    new weights without a word."""
+    from konfai.data.reduction import Mean
+    from konfai.predictor import ModelComposite
+    from konfai.utils.errors import PredictorError
+
+    class _Net(Network):
+        def __init__(self, layer: str) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module(layer, nn.Conv2d(1, 1, 1))
+            self._config_block = "Net"  # a YAML model's file
+
+    monkeypatch.setattr(trainer_module, "checkpoints_directory", lambda: tmp_path / "Checkpoints")
+    monkeypatch.setattr(trainer_module, "konfai_state", lambda: "RESUME")
+    checkpoint = tmp_path / "old.pt"
+    torch.save({entry: _Net("Old").network_states()}, checkpoint)
+
+    trainer = cast(Any, Trainer.__new__(Trainer))
+    trainer.name = "RUN"
+    trainer.override_lr = None
+    trainer.model = _Net("New")
+    trainer.set_model(checkpoint)
+    composite = ModelComposite(_Net("New"), Mean())
+
+    with pytest.raises(TrainerError) as resumed:
+        trainer.setup(1)
+    with pytest.raises(PredictorError) as predicted:
+        composite.load([checkpoint])
+    message = str(resumed.value)
+    named = ('"New.weight"', '"Old.weight"', "Trainer.Model.Net ") if entry == "Model" else ("['Weights']", "'_Net'")
+    assert all(name in message for name in ("old.pt", *named))
+    assert message == str(predicted.value).replace("Predictor", "Trainer")
 
 
 # ---- RESUME LR override ----
@@ -656,6 +649,17 @@ def test_resume_without_override_keeps_decayed_lr_and_restores_scheduler() -> No
     assert scheduler.last_epoch == _NB_LR_UPDATE
 
 
+def test_a_checkpoint_of_a_training_says_its_optimizer_is_missing_and_weights_alone_do_not(caplog) -> None:
+    net, _, ctx = _make_net(lambda opt: torch.optim.lr_scheduler.StepLR(opt, step_size=1, gamma=_GAMMA))
+    del ctx["state_dict"][f"{net.get_name()}_optimizer_state_dict"]
+
+    net.load({}, init=False)
+    assert "optimizer" not in caplog.text
+
+    net.load({**ctx["state_dict"], f"{net.get_name()}_it": 4}, init=False)
+    assert "holds no optimizer state" in caplog.text
+
+
 def test_resume_with_override_restarts_lr_and_scheduler() -> None:
     override = 0.02
     net, scheduler, ctx = _make_net(lambda opt: torch.optim.lr_scheduler.StepLR(opt, step_size=1, gamma=_GAMMA))
@@ -687,6 +691,16 @@ def test_rebase_lr_makes_a_live_change_stick_past_the_scheduler() -> None:
     assert net.optimizer.param_groups[0]["lr"] == new_lr * _GAMMA
 
 
+def test_rebase_lr_starts_the_decay_of_a_scheduler_that_began_past_zero() -> None:
+    # `current_step` places the first step in the decay; a rebased rate is the start of a decay of its own.
+    net, scheduler, _ = _make_net(lambda opt: PolyLRScheduler(opt, 0.01, max_steps=100, current_step=40))
+
+    net.rebase_lr(0.05)
+    scheduler.step()
+
+    assert net.optimizer.param_groups[0]["lr"] == pytest.approx(0.05 * 0.99**0.9)
+
+
 def test_apply_tunables_changes_it_validation_and_audits(tmp_path: Path, monkeypatch) -> None:
     trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
     trainer.it = 40
@@ -694,16 +708,18 @@ def test_apply_tunables_changes_it_validation_and_audits(tmp_path: Path, monkeyp
     applied = trainer._apply_tunables({"it_validation": 5})
 
     assert trainer.it_validation == 5
-    assert applied == [{"it": 40, "key": "it_validation", "from": 1, "to": 5}]
+    assert applied == [{"it": 40, "key": "Trainer.it_validation", "from": 1, "to": 5, "revision": 0}]
 
 
 def test_trainer_bounds_each_criterions_history_to_the_widest_window_it_reads(tmp_path: Path, monkeypatch) -> None:
     from konfai.network.network import Measure
 
-    record = Measure.Loss("l", "out", "tgt", 0, is_loss=True, accumulation=False)
+    record = Measure.Loss("l", is_loss=True, accumulation=False)
     measure = Measure.__new__(Measure)
     measure._loss = {0: {"l": record}}
-    model = SimpleNamespace(module=SimpleNamespace(get_networks=lambda: {"Net": SimpleNamespace(measure=measure)}))
+    measure.outputs_criterions = {}
+    network = SimpleNamespace(measure=measure, optimizer=None)
+    model = SimpleNamespace(module=SimpleNamespace(get_networks=lambda: {"Net": network}))
 
     trainer = _build_trainer(
         tmp_path, monkeypatch, ["stamp"], model=model, it_validation=7, dataloader_validation=[object()] * 3
@@ -714,12 +730,23 @@ def test_trainer_bounds_each_criterions_history_to_the_widest_window_it_reads(tm
     assert record._values.maxlen == 12
 
 
-def test_apply_tunables_clamps_it_validation_to_at_least_one(tmp_path: Path, monkeypatch) -> None:
-    trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
+def test_the_zero_learning_rate_stop_waits_for_the_optimizer_of_every_network(tmp_path: Path, monkeypatch) -> None:
+    """A composite's root owns no optimizer, and a network may keep one of its own beside the root's: the stop fires
+    once every learning rate is at zero, never while one network still trains."""
+    networks: dict[str, SimpleNamespace] = {}
+    model = SimpleNamespace(module=SimpleNamespace(get_networks=lambda: networks))
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"], model=model)
 
-    trainer._apply_tunables({"it_validation": 0})
+    def spent(**rates: float | None) -> bool:
+        networks.clear()
+        for name, lr in rates.items():
+            optimizer = None if lr is None else torch.optim.SGD([nn.Parameter(torch.zeros(1))], lr=lr)
+            networks[name] = SimpleNamespace(optimizer=optimizer, measure=None)
+        return trainer._learning_rates_spent()
 
-    assert trainer.it_validation == 1  # a 0 interval would ZeroDivisionError the loop's modulo check
+    assert spent(Gan=None, Generator=0.0, Discriminator=0.0)  # a composite: its root owns no optimizer
+    assert not spent(Gan=None, Generator=0.0, Discriminator=0.1)
+    assert not spent(Root=0.0, Nested=0.1)  # the root at zero, a nested network still training
 
 
 def test_a_live_request_is_answered_in_the_log_applied_refused_or_unchanged(
@@ -731,22 +758,22 @@ def test_a_live_request_is_answered_in_the_log_applied_refused_or_unchanged(
     trainer._live_control.revision = 1
     sent = ["studio-panel", "2026-12-06T16:21:27+01:00"]
     trainer._apply_live_tunables({"it_validation": 5, "source": sent})
-    # A value that cannot be one changes nothing, the other key of its request included.
+    # A value that cannot be one (the loop's modulo check would divide by it) changes nothing.
     trainer._live_control.revision = 2
-    trainer._apply_live_tunables({"lr": 0, "it_validation": 9})
+    trainer._apply_live_tunables({"it_validation": 0})
     trainer._live_control.revision = 3
     trainer._apply_live_tunables({"stop_after_epoch": True})  # the only epoch is already the last
 
     told = [parse_answer(line) for line in capsys.readouterr().out.splitlines()]
     assert [(t["revision"], t["source"], t["sent"], t["changes"], t["refused"]) for t in told] == [
-        (1, *sent, [{"key": "it_validation", "from": 1, "to": 5}], None),
-        (2, None, None, [], "lr must be positive, not 0.0"),
+        (1, *sent, [{"key": "Trainer.it_validation", "from": 1, "to": 5}], None),
+        (2, None, None, [], "[Config] 'Trainer.it_validation' must be positive, not 0."),
         (3, None, None, [], None),  # nothing to change
     ]
     assert trainer.it_validation == 5
     # The record names the request that caused the change and who sent it.
-    assert trainer._interventions == [
-        {"it": 40, "key": "it_validation", "from": 1, "to": 5, "revision": 1, "source": sent}
+    assert trainer._config["Interventions"] == [
+        {"it": 40, "key": "Trainer.it_validation", "from": 1, "to": 5, "revision": 1, "source": sent}
     ]
 
 
@@ -770,7 +797,41 @@ def test_a_live_stop_ends_the_run_at_the_end_of_the_epoch_under_way(tmp_path: Pa
 
     assert epochs == [0, -1, 1, -1]  # the epoch it was asked in ends on its own boundary save
     assert not trainer.early_stopping.is_stopped()  # a RESUME goes on from there
-    assert trainer._interventions == [{"it": 0, "key": "epochs", "from": 5, "to": 2, "revision": 0}]
+    assert trainer._config["Interventions"] == [{"it": 0, "key": "epochs", "from": 5, "to": 2, "revision": 0}]
+
+
+def test_the_validation_before_a_fine_tuning_runs_under_autocast(tmp_path: Path, monkeypatch) -> None:
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
+    dataset = SimpleNamespace(load=lambda *_: None)
+    trainer.dataloader_training = trainer.dataloader_validation = cast(Any, SimpleNamespace(dataset=dataset))
+    trainer.epochs, trainer.autocast = 0, True
+    monkeypatch.setattr(trainer_module, "konfai_state", lambda: "RESUME")
+    monkeypatch.setattr(torch.cuda.amp.common, "amp_definitely_not_available", lambda: False)
+    seen: list[bool] = []
+    monkeypatch.setattr(trainer, "_validate", lambda: seen.append(torch.is_autocast_enabled("cuda")))
+
+    trainer.run()
+
+    assert seen == [True]
+
+
+def test_the_training_bar_shows_the_training_loss_at_a_validation(tmp_path: Path, monkeypatch) -> None:
+    network = mock.MagicMock()
+    network.module.get_networks.return_value = {}
+    trainer = _build_trainer(tmp_path, monkeypatch, ["run"], model=network, dataloader_validation=[object()])
+    trainer.it = trainer._LIVE_POLL_INTERVAL - 1
+    last = ["training"]  # what the network's measure recorded last
+    monkeypatch.setattr(trainer_module, "description", lambda *_: last[-1])
+    monkeypatch.setattr(trainer, "_validate", lambda: last.append("validation") or {})
+    monkeypatch.setattr(trainer, "_log", lambda *_: {})
+    monkeypatch.setattr(trainer, "checkpoint_save", lambda _: None)
+    shown: list[str] = []
+    monkeypatch.setattr(trainer_module.ProgressBar, "set_description", lambda _, text, **__: shown.append(text))
+
+    trainer.train()
+
+    assert last[-1] == "validation"
+    assert shown == ["Training : training"]
 
 
 def test_resume_with_override_restarts_polylr_from_value() -> None:
@@ -787,10 +848,20 @@ def test_resume_with_override_restarts_polylr_from_value() -> None:
     assert scheduler.initial_lr == override
     assert scheduler.last_epoch == 0
 
-    scheduler.step()
-    assert net.optimizer.param_groups[0]["lr"] == override * (1 - 0 / max_steps) ** exponent
-    scheduler.step()
-    assert net.optimizer.param_groups[0]["lr"] == override * (1 - 1 / max_steps) ** exponent
+    for epoch in (1, 2):
+        scheduler.step()
+        assert net.optimizer.param_groups[0]["lr"] == override * (1 - epoch / max_steps) ** exponent
+
+
+@pytest.mark.parametrize("first", [None, 40])
+def test_a_new_training_follows_polylr_from_its_second_epoch(first: int | None) -> None:
+    net, _, _ = _make_net(lambda opt: PolyLRScheduler(opt, initial_lr=0.1, max_steps=100, current_step=first))
+
+    net.load({}, init=False)  # what TRAIN calls
+
+    for epoch in range(4):
+        assert net.optimizer.param_groups[0]["lr"] == 0.1 * (1 - ((first or 0) + epoch) / 100) ** 0.9
+        net.update_lr()
 
 
 # ---- RESUME checkpoint URL ----
@@ -1125,6 +1196,22 @@ def test_a_seeded_train_starts_from_the_same_weights_whatever_the_process_state(
     assert torch.equal(tables[0], tables[1])
 
 
+def test_a_model_split_over_more_devices_than_the_run_has_is_refused(tmp_path: Path, monkeypatch) -> None:
+    from konfai import api
+
+    sitk = pytest.importorskip("SimpleITK")
+    (tmp_path / "EmbeddingSeedNet.py").write_text(_EMBEDDING_NET, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    dataset = tmp_path / "Dataset"
+    (dataset / "P000").mkdir(parents=True)
+    for group in ("MR", "CT"):
+        sitk.WriteImage(sitk.Image([8, 8, 2], sitk.sitkFloat32), str(dataset / "P000" / f"{group}.mha"))
+    config = _embedding_train_config(dataset)
+    config["Trainer"]["gpu_checkpoints"] = ["Head"]
+    with pytest.raises(ConfigError, match="more parts than this run has devices"):
+        api.train(config, cpu=1, quiet=True, checkpoints_dir=tmp_path / "C", statistics_dir=tmp_path / "S")
+
+
 def test_a_seeded_train_draws_the_same_order_whatever_the_worker_regime(tmp_path: Path, monkeypatch) -> None:
     """A persistent worker pool draws the loader's base seed once, a fresh iterator (no workers, or
     workers that do not persist, or a RESUME) draws it every epoch. Drawn from the global generator,
@@ -1264,25 +1351,6 @@ def test_a_resume_without_a_checkpoint_or_with_one_that_is_not_there_is_refused(
         )
     with pytest.raises(TrainerError, match=r"nope\.pt"):
         run(resume=tmp_path / "nope.pt")
-
-
-def test_a_resume_keeps_the_live_changes_its_run_recorded(tmp_path: Path, monkeypatch) -> None:
-    """RESUME copies the config it is given over the run's snapshot, where the live changes of the run
-    are traced under ``Interventions``: the trace outlives the copy."""
-    from ruamel.yaml import YAML
-
-    _add_case, run = _split_cohort(tmp_path, monkeypatch)
-    run()
-    (snapshot,) = (tmp_path / "Statistics" / "EMBEDDING").glob("*.yml")
-    trace = [{"it": 2, "key": "lr", "from": 0.01, "to": 0.005}]
-    recorded = YAML().load(snapshot.read_text(encoding="utf-8"))
-    recorded["Interventions"] = trace
-    with snapshot.open("w", encoding="utf-8") as file:
-        YAML().dump(recorded, file)
-
-    run(resume=tmp_path / "Checkpoints" / "EMBEDDING" / "resume_latest.pt")
-
-    assert YAML().load(snapshot.read_text(encoding="utf-8"))["Interventions"] == trace
 
 
 def _read_for_resume(path: Path) -> Trainer:
@@ -1484,12 +1552,20 @@ def test_default_selection_scores_what_the_losses_minimized(tmp_path: Path, monk
     # a Dice of 0.9 as worse than 0.7 plus 0.3.
     from types import SimpleNamespace
 
+    from konfai.network.network import CriterionsAttr
     from konfai.utils.runtime import DistributedObject
+
+    criteria = {"CE": CriterionsAttr(), "Dice": CriterionsAttr(), "MAE": CriterionsAttr(is_loss=False)}
+    for name, attr in criteria.items():
+        attr.name = name
+    measure = SimpleNamespace(
+        set_window=lambda n: None, criteria=lambda: enumerate(criteria.values()), filling=lambda n, it: set()
+    )
 
     class _Module(_DummyModelModule):
         @staticmethod
         def get_networks() -> dict[str, object]:
-            return {"Net": SimpleNamespace(measure=SimpleNamespace(set_window=lambda n: None), optimizer=None)}
+            return {"Net": SimpleNamespace(measure=measure, optimizer=None, _it=1)}
 
     model = _DummyModel()
     model.module = _Module()
@@ -1505,11 +1581,45 @@ def test_default_selection_scores_what_the_losses_minimized(tmp_path: Path, monk
         ),
     )
 
-    reported = trainer._train_log({})
+    reported = trainer._log("Training", {})
 
     assert reported == {"CE": 0.2, "Dice": 0.9, "MAE": 5.0}  # what the boards and the description show
     assert trainer._loss_score == {"CE": 0.2, "Dice": pytest.approx(0.1)}  # what selects the checkpoint
-    assert trainer.early_stopping.get_score(trainer._loss_score) == pytest.approx(0.3)
+    assert trainer._score(reported) == pytest.approx(0.3)
+    trainer._loss_score["Dice"] = float("nan")  # as over windows of background alone: later scores have to beat it
+    assert trainer._score(reported) is None
+
+
+def test_the_data_log_draws_the_groups_once_and_the_layers_of_every_model(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from konfai.utils.runtime import DataLog, DistributedObject
+
+    asked = []
+
+    def model(value: float) -> SimpleNamespace:
+        def get_layers(inputs, names):
+            asked.append(([tuple(tensor.shape) for tensor in inputs], names))
+            yield names[0], torch.full((3, 1, 2, 2), value), None
+
+        return SimpleNamespace(get_networks=dict, get_layers=get_layers)
+
+    trainer = _build_trainer(tmp_path, monkeypatch, ["2026_01_01_00_00_00"])
+    trainer.model.module, trainer.model_ema, trainer.it = model(1.0), object(), 7
+    monkeypatch.setattr(trainer_module, "_ema_network", lambda ema: model(2.0))
+    monkeypatch.setattr(DistributedObject, "get_measure", staticmethod(lambda *args, **kwargs: {}))
+    trainer.data_log = DataLog.parse(["CT/IMAGES/2", "Head:Conv/IMAGES/1"])
+    drawn = []
+    trainer.tb = SimpleNamespace(add_images=lambda name, images, it: drawn.append((name, len(images), it)))
+    batch = {
+        "CT": SimpleNamespace(tensor=torch.rand(3, 1, 2, 2), is_input=True),
+        "SEG": SimpleNamespace(tensor=torch.rand(3, 1, 4, 4), is_input=False),
+    }
+
+    assert trainer._log("Training", batch) == {}
+
+    assert drawn == [("Training/CT", 2, 7), ("Training/Head.Conv", 1, 7), ("Training/Head.Conv_EMA", 1, 7)]
+    assert asked == [([(3, 1, 2, 2)], ["Head.Conv"])] * 2
 
 
 def test_a_resume_model_that_is_no_checkpoint_is_refused_by_name(tmp_path: Path) -> None:

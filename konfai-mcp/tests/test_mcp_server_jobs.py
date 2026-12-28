@@ -23,7 +23,8 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -41,7 +42,7 @@ if str(TESTS_DIR) not in sys.path:
 
 import mcp_test_helpers  # noqa: E402
 from konfai_mcp.server_jobs import Job, JobRegistry, _extract_error_excerpt  # noqa: E402
-from konfai_mcp.server_support import WorkspaceLayout  # noqa: E402
+from konfai_mcp.workspace import WorkspaceLayout  # noqa: E402
 from mcp_test_helpers import install_fake_konfai_runtime, yaml_dump  # noqa: E402
 
 
@@ -69,21 +70,19 @@ def _wait_pid_dead(pid: int, timeout: float) -> bool:
     return not _pid_alive(pid)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="orphan pid signalling is POSIX-only")
-def test_recovered_orphan_after_restart_stays_running_and_is_cancellable(tmp_path: Path) -> None:
-    # A job whose process outlives an MCP restart must NOT be mislabeled "error": it stays "running" (its
-    # live pid is verified against the recorded create-time to rule out pid reuse) so the agent can still
-    # cancel it. Cancel then reaps the whole group (middle + grandchild) even without the proc handle.
+@contextmanager
+def _spawned_tree(tmp_path: Path) -> Iterator[tuple[JobRegistry, str, int, int]]:
+    """A running job that spawned a grandchild, as DDP does: the registry, the job's id and the two pids, both
+    killed on the way out."""
     # Resolve JobRegistry from the live module: another test's load_mcp_server reloads server_jobs, so the
     # module-level import would launch with a stale _run_job that spawn can no longer pickle.
     job_registry_cls = importlib.import_module("konfai_mcp.server_jobs").JobRegistry
     layout = WorkspaceLayout(tmp_path)
     layout.ensure_session_workspace()
-    registry = job_registry_cls({"queued", "running"}, workspace_layout=layout)
+    registry = job_registry_cls(workspace_layout=layout)
     pid_file = tmp_path / "pids.txt"
 
     job = registry.launch(
-        session=layout.current_session or "default",
         kind="train",
         command=["x"],
         cwd=tmp_path,
@@ -93,35 +92,62 @@ def test_recovered_orphan_after_restart_stays_running_and_is_cancellable(tmp_pat
         kwargs={"pid_file": str(pid_file)},
     )
 
-    middle_pid = grandchild_pid = None
+    for _ in range(200):
+        if pid_file.exists() and len(pid_file.read_text().split()) >= 2:
+            break
+        time.sleep(0.05)
+    assert pid_file.exists(), "job target never started"
+    middle_pid, grandchild_pid = (int(value) for value in pid_file.read_text().split())
     try:
-        for _ in range(200):
-            if pid_file.exists() and len(pid_file.read_text().split()) >= 2:
-                break
-            time.sleep(0.05)
-        assert pid_file.exists(), "job target never started"
-        middle_pid, grandchild_pid = (int(value) for value in pid_file.read_text().split())
+        yield registry, job.job_id, middle_pid, grandchild_pid
+    finally:
+        for pid in (middle_pid, grandchild_pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
 
+
+@pytest.mark.skipif(os.name == "nt", reason="orphan pid signalling is POSIX-only")
+def test_recovered_orphan_after_restart_stays_running_and_is_cancellable(tmp_path: Path) -> None:
+    # A job whose process outlives an MCP restart must NOT be mislabeled "error": it stays "running" (its
+    # live pid is verified against the recorded create-time to rule out pid reuse) so the agent can still
+    # cancel it. Cancel then reaps the whole group (middle + grandchild) even without the proc handle.
+    with _spawned_tree(tmp_path) as (registry, job_id, middle_pid, grandchild_pid):
         # Simulate an MCP restart: a fresh registry loading the persisted jobs from the same workspace.
-        restarted = job_registry_cls({"queued", "running"}, workspace_layout=WorkspaceLayout(tmp_path))
-        recovered = restarted.get(job.job_id)
+        restarted = type(registry)(workspace_layout=WorkspaceLayout(tmp_path))
+        recovered = restarted.get(job_id)
         assert recovered.status == "running"  # not force-marked "error"
         assert recovered.recovered is True
         assert recovered.proc is None
 
-        restarted.cancel(job.job_id, lambda value: None, wait_s=3.0)
+        restarted.cancel(job_id, wait_s=3.0)
         assert _wait_pid_dead(middle_pid, 5.0)
         assert _wait_pid_dead(grandchild_pid, 5.0)
-        recovered_after = restarted.get(job.job_id)
+        recovered_after = restarted.get(job_id)
         restarted.refresh(recovered_after)
         assert recovered_after.status == "killed"
-    finally:
-        for pid in (middle_pid, grandchild_pid):
-            if pid is not None:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
+
+
+def test_a_job_that_ended_while_the_server_was_down_is_done(tmp_path: Path) -> None:
+    job_registry_cls = importlib.import_module("konfai_mcp.server_jobs").JobRegistry
+    layout = WorkspaceLayout(tmp_path)
+    layout.ensure_session_workspace()
+    registry = job_registry_cls(workspace_layout=layout)
+    job = registry.launch(
+        kind="train",
+        command=["x"],
+        cwd=tmp_path,
+        log_path=tmp_path / "log.txt",
+        config_path=tmp_path / "cfg.ref",
+        target="os:getpid",
+        kwargs={},
+    )
+    cast(Any, job.proc).join(60)  # this registry is never asked again: its record still says "running"
+
+    restarted = job_registry_cls(workspace_layout=WorkspaceLayout(tmp_path))
+
+    assert restarted.get(job.job_id).status == "done"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process-group reaping (setsid/killpg) is POSIX-only")
@@ -129,45 +155,12 @@ def test_cancel_reaps_the_whole_process_group_including_grandchildren(tmp_path: 
     # A job may fan out mp.spawn DDP grandchildren; cancel must reap the WHOLE process group, not just
     # the middle process, or the grandchildren orphan and keep holding GPU memory. The job here spawns a
     # grandchild (as DDP does); after cancel both the middle process and the grandchild must be dead.
-    # Resolve JobRegistry from the live module (another test reloads server_jobs), so launch pickles the
-    # current _run_job rather than a stale one.
-    job_registry_cls = importlib.import_module("konfai_mcp.server_jobs").JobRegistry
-    layout = WorkspaceLayout(tmp_path)
-    layout.ensure_session_workspace()
-    registry = job_registry_cls({"queued", "running"}, workspace_layout=layout)
-    pid_file = tmp_path / "pids.txt"
-
-    job = registry.launch(
-        session=layout.current_session or "default",
-        kind="train",
-        command=["x"],
-        cwd=tmp_path,
-        log_path=tmp_path / "log.txt",
-        config_path=tmp_path / "cfg.ref",
-        target="mcp_test_helpers:spawn_grandchild_and_idle",
-        kwargs={"pid_file": str(pid_file)},
-    )
-
-    middle_pid = grandchild_pid = None
-    try:
-        for _ in range(200):
-            if pid_file.exists() and len(pid_file.read_text().split()) >= 2:
-                break
-            time.sleep(0.05)
-        assert pid_file.exists(), "job target never started"
-        middle_pid, grandchild_pid = (int(value) for value in pid_file.read_text().split())
+    with _spawned_tree(tmp_path) as (registry, job_id, middle_pid, grandchild_pid):
         assert _pid_alive(middle_pid) and _pid_alive(grandchild_pid)
 
-        registry.cancel(job.job_id, lambda value: None, wait_s=3.0)
+        registry.cancel(job_id, wait_s=3.0)
         assert _wait_pid_dead(middle_pid, 5.0), "middle process survived cancel"
         assert _wait_pid_dead(grandchild_pid, 5.0), "mp.spawn grandchild orphaned (process group not reaped)"
-    finally:
-        for pid in (middle_pid, grandchild_pid):
-            if pid is not None:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
 
 
 class _WindowsView(ModuleType):
@@ -230,7 +223,7 @@ def test_on_windows_a_job_that_died_with_the_server_is_not_recovered_as_running(
     layout.ensure_session_workspace()
     _record_running_job(layout, proc.pid, created)
 
-    registry = jobs.JobRegistry({"queued", "running"}, workspace_layout=layout)
+    registry = jobs.JobRegistry(workspace_layout=layout)
 
     assert registry.get("orphan").status == "error"
 
@@ -249,9 +242,9 @@ def test_on_windows_cancel_answers_when_the_process_outlives_the_stop(
         layout = WorkspaceLayout(tmp_path)
         layout.ensure_session_workspace()
         _record_running_job(layout, proc.pid, created)
-        registry = jobs.JobRegistry({"queued", "running"}, workspace_layout=layout)
+        registry = jobs.JobRegistry(workspace_layout=layout)
 
-        payload = registry.cancel("orphan", lambda value: None, wait_s=0.2)
+        payload = registry.cancel("orphan", wait_s=0.2)
 
         assert payload["status"] == "running"  # it could not be stopped, and says so
     finally:
@@ -328,27 +321,20 @@ def test_error_excerpt_keeps_the_message_body_after_the_header(tmp_path: Path) -
 
 
 class _ProcDone:
-    def __init__(self, returncode: int) -> None:
-        self._returncode = returncode
-        self.pid = 123
+    def __init__(self, exitcode: int) -> None:
+        self.exitcode = exitcode
 
-    def poll(self) -> int:
-        return self._returncode
+    def is_alive(self) -> bool:
+        return False
 
 
 class _ProcRunning:
-    pid = 124
-
-    def poll(self) -> None:
-        return None
+    def is_alive(self) -> bool:
+        return True
 
 
-def _isoformat(value: float | None) -> str | None:
-    return None if value is None else f"ts:{value}"
-
-
-def test_job_registry_refresh_and_payload() -> None:
-    registry = JobRegistry({"queued", "running"})
+def test_job_registry_refresh_and_payload(tmp_path: Path) -> None:
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     job = Job(
         job_id="job1",
         session="default",
@@ -362,7 +348,7 @@ def test_job_registry_refresh_and_payload() -> None:
     job.proc = cast(Any, _ProcDone(0))
     registry.jobs[job.job_id] = job
 
-    payload = registry.payload(job, _isoformat)
+    payload = registry.payload(job)
 
     assert payload["status"] == "done"
     assert "summarize_session" in payload["next_actions"]
@@ -372,7 +358,7 @@ def test_job_registry_refresh_and_payload() -> None:
 def test_a_finished_transform_job_carries_where_its_data_went(tmp_path: Path) -> None:
     # A transform's run directory holds no data: each Write landed in the user's tree, recorded in
     # outputs.json beside the runtime log. The payload surfaces it, so "inspect_dataset" has a path.
-    registry = JobRegistry({"queued", "running"})
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     run_dir = tmp_path / "Transforms" / "PREP"
     run_dir.mkdir(parents=True)
     outputs = [{"group_src": "CT", "group_dest": "CT_out", "dataset": str(tmp_path / "Out"), "format": "h5"}]
@@ -391,7 +377,7 @@ def test_a_finished_transform_job_carries_where_its_data_went(tmp_path: Path) ->
     job.proc = cast(Any, _ProcDone(0))
     registry.jobs[job.job_id] = job
 
-    payload = registry.payload(job, _isoformat)
+    payload = registry.payload(job)
 
     assert payload["status"] == "done"
     assert payload["outputs"] == outputs
@@ -438,7 +424,7 @@ def test_a_client_sees_where_a_finished_transform_wrote(
 def test_a_running_transform_job_does_not_report_a_previous_runs_outputs(tmp_path: Path) -> None:
     # The run directory is reused across runs of one name: while the job is still running, the
     # outputs.json there is a previous run's manifest, not this job's.
-    registry = JobRegistry({"queued", "running"})
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     run_dir = tmp_path / "Transforms" / "PREP"
     run_dir.mkdir(parents=True)
     stale = [{"group_src": "CT", "group_dest": "CT_out", "dataset": str(tmp_path / "Old"), "format": "h5"}]
@@ -457,7 +443,7 @@ def test_a_running_transform_job_does_not_report_a_previous_runs_outputs(tmp_pat
     job.proc = cast(Any, _ProcRunning())
     registry.jobs[job.job_id] = job
 
-    payload = registry.payload(job, _isoformat)
+    payload = registry.payload(job)
 
     assert payload["status"] == "running"
     assert "outputs" not in payload
@@ -466,7 +452,7 @@ def test_a_running_transform_job_does_not_report_a_previous_runs_outputs(tmp_pat
 def test_declared_output_but_empty_result_becomes_error(tmp_path: Path) -> None:
     # Generic (no per-kind logic): a job that declared an output and exited 0 without producing it must
     # NOT report a misleading "done". A job with no declared output (output_path=None) is untouched.
-    registry = JobRegistry({"queued", "running"})
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
 
     def _job(name: str, kind: str, output_path: Path | None) -> Job:
         job = Job(
@@ -506,7 +492,7 @@ def test_declared_output_but_empty_result_becomes_error(tmp_path: Path) -> None:
 
 def test_job_registry_rejects_active_session() -> None:
     layout = WorkspaceLayout(Path("/tmp/workspaces"))
-    registry = JobRegistry({"queued", "running"}, workspace_layout=layout)
+    registry = JobRegistry(workspace_layout=layout)
     job = Job(
         job_id="job2",
         session="default",
@@ -523,8 +509,25 @@ def test_job_registry_rejects_active_session() -> None:
         registry.ensure_no_active_job()
 
 
-def test_job_registry_latest_and_get_unknown() -> None:
-    registry = JobRegistry({"queued", "running"})
+def test_a_session_whose_workspace_goes_takes_its_jobs_and_no_other_session_s(tmp_path: Path) -> None:
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
+    for session in ("default", "other"):
+        registry.jobs[session] = Job(
+            job_id=session,
+            session=session,
+            kind="train",
+            command=["echo"],
+            cwd=tmp_path,
+            log_path=tmp_path / "job.log",
+            config_path=tmp_path / "Config.yml",
+            status="error",
+        )
+    registry.forget_session()
+    assert list(registry.jobs) == ["other"]
+
+
+def test_job_registry_latest_and_get_unknown(tmp_path: Path) -> None:
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     first = Job(
         job_id="job3",
         session="default",
@@ -596,17 +599,17 @@ def test_job_registry_recovers_persisted_active_jobs(tmp_path: Path, monkeypatch
 
     assert workspace == tmp_path / "sessions" / "default"
     jobs = importlib.import_module("konfai_mcp.server_jobs")
-    monkeypatch.setattr(jobs, "_pid_alive", lambda pid: False)  # the recorded pid may be alive on the machine
-    registry = jobs.JobRegistry({"queued", "running"}, workspace_layout=layout)
+    monkeypatch.setattr(jobs, "job_process_alive", lambda *_: False)  # the recorded pid may be alive on the machine
+    registry = jobs.JobRegistry(workspace_layout=layout)
 
-    payload = registry.payload(registry.get("job5"), _isoformat)
+    payload = registry.payload(registry.get("job5"))
 
     assert payload["status"] == "error"
     assert payload["recovered"] is True
     assert "restart" in (payload["error"] or "")
 
 
-def _persisted_job_record(job_id: str, status: str, config_path: Path) -> str:
+def _persisted_job_record(job_id: str, status: str, config_path: Path, run_dir: str = "/tmp/Statistics/RUN_01") -> str:
     return json.dumps(
         {
             "job_id": job_id,
@@ -625,7 +628,7 @@ def _persisted_job_record(job_id: str, status: str, config_path: Path) -> str:
             "cancel_requested": False,
             "error": None,
             "run_name": "RUN_01",
-            "runtime_log_path": "/tmp/Statistics/RUN_01/log_0.txt",
+            "runtime_log_path": f"{run_dir}/log_0.txt",
             "job_dir": None,
             "manifest_path": None,
             "recovered": False,
@@ -633,28 +636,62 @@ def _persisted_job_record(job_id: str, status: str, config_path: Path) -> str:
     )
 
 
+def test_a_job_snapshots_the_config_it_is_launched_with(tmp_path: Path) -> None:
+    job_registry_cls = importlib.import_module("konfai_mcp.server_jobs").JobRegistry
+    layout = WorkspaceLayout(tmp_path)
+    workspace = layout.ensure_session_workspace()
+    (workspace / "Config.yml").write_text("Trainer: {train_name: DEFAULT}\n", encoding="utf-8")
+    (workspace / "Config_GAN.yml").write_text("Trainer: {train_name: GAN}\n", encoding="utf-8")
+
+    job = job_registry_cls(workspace_layout=layout).launch(
+        kind="train",
+        command=["x"],
+        cwd=workspace,
+        log_path=tmp_path / "log.txt",
+        config_path=workspace / "Config_GAN.yml",
+        target="os:getpid",
+        kwargs={},
+    )
+    cast(Any, job.proc).join(60)
+
+    snapshots = json.loads(cast(Path, job.manifest_path).read_text(encoding="utf-8"))["config_snapshots"]
+    assert {name: Path(path).read_text(encoding="utf-8") for name, path in snapshots.items()} == {
+        "Config_GAN.yml": "Trainer: {train_name: GAN}\n"
+    }
+
+
 def test_the_resolved_config_snapshot_is_taken_when_the_job_ends_not_at_every_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A job that was over before this server started keeps the config edited since out of its record."""
+    """The record is the config the run wrote in its own folder: never the session's file, which may have been
+    edited since, nor what an earlier run of that name left there."""
     layout = WorkspaceLayout(tmp_path)
     layout.ensure_session_workspace()
     config_path = tmp_path / "Config.yml"
-    config_path.write_text("Trainer: {}\n", encoding="utf-8")
-    for job_id, status in (("finished_before", "done"), ("died_with_server", "running")):
+    config_path.write_text("Trainer: {epochs: 2}\n", encoding="utf-8")
+    for job_id, status in (("finished_before", "done"), ("died_with_server", "running"), ("died_at_once", "running")):
+        run_dir = tmp_path / "Statistics" / job_id
+        run_dir.mkdir(parents=True)
+        (run_dir / "Config.yml").write_text("Trainer: {epochs: 1}\n", encoding="utf-8")
+        if job_id == "died_at_once":
+            os.utime(run_dir / "Config.yml", (0, 0))  # before the job's created_at
         layout.job_dir(job_id).mkdir(parents=True)
-        layout.job_state_path(job_id).write_text(_persisted_job_record(job_id, status, config_path), encoding="utf-8")
+        layout.job_state_path(job_id).write_text(
+            _persisted_job_record(job_id, status, config_path, str(run_dir)), encoding="utf-8"
+        )
         layout.job_manifest_path(job_id).write_text("{}", encoding="utf-8")
     jobs = importlib.import_module("konfai_mcp.server_jobs")
-    monkeypatch.setattr(jobs, "_pid_alive", lambda pid: False)  # the recorded pid may be alive on the machine
+    monkeypatch.setattr(jobs, "job_process_alive", lambda *_: False)  # the recorded pid may be alive on the machine
 
-    registry = jobs.JobRegistry({"queued", "running"}, workspace_layout=layout)
+    registry = jobs.JobRegistry(workspace_layout=layout)
 
     assert registry.get("finished_before").status == "done"
     assert json.loads(layout.job_manifest_path("finished_before").read_text(encoding="utf-8")) == {}
     assert registry.get("died_with_server").status == "error"
     manifest = json.loads(layout.job_manifest_path("died_with_server").read_text(encoding="utf-8"))
-    assert Path(manifest["resolved_config_snapshot"]).read_text(encoding="utf-8") == "Trainer: {}\n"
+    assert Path(manifest["resolved_config_snapshot"]).read_text(encoding="utf-8") == "Trainer: {epochs: 1}\n"
+    assert registry.get("died_at_once").status == "error"
+    assert json.loads(layout.job_manifest_path("died_at_once").read_text(encoding="utf-8")) == {}
 
 
 def test_corrupt_job_record_does_not_block_server_start(tmp_path: Path) -> None:
@@ -685,10 +722,16 @@ def test_corrupt_job_record_does_not_block_server_start(tmp_path: Path) -> None:
     bad_dir = layout.job_dir("badjob")
     bad_dir.mkdir(parents=True)
     layout.job_state_path("badjob").write_text('{"job_id": "badjob", "kind": "train"', encoding="utf-8")
+    good = json.loads(layout.job_state_path("goodjob").read_text(encoding="utf-8"))
+    layout.job_dir("nopath").mkdir(parents=True)
+    layout.job_state_path("nopath").write_text(
+        json.dumps({**good, "job_id": "nopath", "status": "running", "config_path": None}), encoding="utf-8"
+    )
 
-    registry = JobRegistry({"queued", "running"}, workspace_layout=WorkspaceLayout(tmp_path))
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     assert "goodjob" in registry.jobs  # the intact record still recovers
     assert "badjob" not in registry.jobs  # the truncated record is skipped, not fatal
+    assert "nopath" not in registry.jobs
 
 
 def test_job_state_write_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -698,7 +741,7 @@ def test_job_state_write_is_atomic(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
     layout = WorkspaceLayout(tmp_path)
     layout.ensure_session_workspace()
-    registry = JobRegistry({"queued", "running"}, workspace_layout=layout)
+    registry = JobRegistry(workspace_layout=layout)
     job = Job(
         job_id="atomicjob",
         session="default",
@@ -737,7 +780,7 @@ def test_manifest_failure_marks_job_terminal_not_stuck_queued(tmp_path: Path) ->
     # forever: a queued job counts as active and would block every future launch on its device.
     layout = WorkspaceLayout(tmp_path)
     layout.ensure_session_workspace()
-    registry = JobRegistry({"queued", "running"}, workspace_layout=layout)
+    registry = JobRegistry(workspace_layout=layout)
 
     def _boom(*_args: Any, **_kwargs: Any) -> None:
         raise OSError("disk full while writing manifest")
@@ -746,7 +789,6 @@ def test_manifest_failure_marks_job_terminal_not_stuck_queued(tmp_path: Path) ->
 
     with pytest.raises(RuntimeError, match="Failed to launch"):
         registry.launch(
-            session="default",
             kind="train",
             command=["x"],
             cwd=tmp_path,
@@ -772,7 +814,7 @@ def test_run_resume_and_failed_job_payload(
     monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path / "workspaces"))
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.05")
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
 
     config = yaml_dump({"Trainer": {"train_name": "FAKE_RUN"}})
 
@@ -785,6 +827,12 @@ def test_run_resume_and_failed_job_payload(
                 await client.call_tool("run_resume", {})
 
             workspace = Path(mcp_server.WORKSPACE_LAYOUT.workspace_dir())
+            other = workspace / "Checkpoints" / "OTHER_RUN" / "epoch_0000.pt"
+            other.parent.mkdir(parents=True)
+            other.write_text("another run's", encoding="utf-8")
+            with pytest.raises(Exception, match="No checkpoint found to resume from in run 'FAKE_RUN'"):
+                await client.call_tool("run_resume", {})
+
             checkpoint = workspace / "Checkpoints" / "FAKE_RUN" / "epoch_0000.pt"
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
             checkpoint.write_text("checkpoint", encoding="utf-8")
@@ -845,12 +893,12 @@ def test_run_resume_weights_only_strips_to_model(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
     """weights_only=True warm-starts a fine-tune: it loads ONLY the Model weights into a jailed
-    <stem>_init.pt, so RESUME leaves epoch/iteration at 0 (fresh schedule)."""
+    <stem>_init.safetensors, so RESUME leaves epoch/iteration at 0 (fresh schedule)."""
     torch = pytest.importorskip("torch")
     monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path / "workspaces"))
     monkeypatch.setenv("KONFAI_MCP_FAKE_SLEEP_S", "0.05")
     mcp_server = load_mcp_server()
-    install_fake_konfai_runtime(tmp_path, monkeypatch, mcp_server)
+    install_fake_konfai_runtime(monkeypatch, mcp_server)
 
     config = yaml_dump({"Trainer": {"train_name": "FAKE_RUN"}})
 
@@ -863,8 +911,9 @@ def test_run_resume_weights_only_strips_to_model(
             checkpoint = workspace / "Checkpoints" / "FAKE_RUN" / "epoch_0009.pt"
             checkpoint.parent.mkdir(parents=True, exist_ok=True)
             # A full training checkpoint: Model weights beside the counters/optimizer a plain RESUME restores.
-            torch.save({"Model": {"w": torch.zeros(2)}, "epoch": 9, "it": 900, "optimizer": {"state": {}}}, checkpoint)
-            torch.save({"Model": {"w": torch.ones(2)}, "epoch": 10}, checkpoint.parent / "resume_latest.pt")
+            weights = {"Net": {"w": torch.zeros(2)}}
+            torch.save({"Model": weights, "epoch": 9, "it": 900, "optimizer": {"state": {}}}, checkpoint)
+            torch.save({"Model": {"Net": {"w": torch.ones(2)}}, "epoch": 10}, checkpoint.parent / "resume_latest.pt")
 
             # A URL cannot be stripped to weights: weights_only demands a local checkpoint.
             with pytest.raises(Exception, match="local checkpoint"):
@@ -875,13 +924,13 @@ def test_run_resume_weights_only_strips_to_model(
             resume_from = Path(json.loads(manifest[0].text)["manifest"]["resume_from"])
 
             # The resume points at the stripped copy, jailed in the session root, not the raw checkpoint.
-            assert resume_from.name == "epoch_0009_init.pt"
+            assert resume_from.name == "epoch_0009_init.safetensors"
             assert resume_from.parent == workspace
             from konfai.utils.runtime import safe_torch_load
 
             warm_start = safe_torch_load(resume_from, "cpu")
             assert set(warm_start) == {"Model"}
-            assert torch.equal(warm_start["Model"]["w"], torch.zeros(2))
+            assert torch.equal(warm_start["Model"]["Net"]["w"], torch.zeros(2))
 
     asyncio.run(scenario())
 
@@ -908,7 +957,7 @@ def test_job_native_writes_never_reach_the_inherited_stdio(tmp_path: Path) -> No
     job_registry_cls = importlib.import_module("konfai_mcp.server_jobs").JobRegistry
     layout = WorkspaceLayout(tmp_path)
     layout.ensure_session_workspace()
-    registry = job_registry_cls({"queued", "running"}, workspace_layout=layout)
+    registry = job_registry_cls(workspace_layout=layout)
     marker = "PROTOCOL-CANARY"
     log_path = tmp_path / "log.txt"
     inherited_stdout = tmp_path / "inherited_stdout.bin"
@@ -923,7 +972,6 @@ def test_job_native_writes_never_reach_the_inherited_stdio(tmp_path: Path) -> No
             os.dup2(stderr_sink.fileno(), 2)
             try:
                 job = registry.launch(
-                    session=layout.current_session or "default",
                     kind="train",
                     command=["x"],
                     cwd=tmp_path,
@@ -992,21 +1040,14 @@ def test_a_failing_isolated_api_keeps_what_the_child_printed(tmp_path: Path) -> 
     assert "PROBE-said-this-before-dying" in str(failure.value)
 
 
-def test_a_job_stopped_on_purpose_is_killed_not_broken() -> None:
+def test_a_job_stopped_on_purpose_is_killed_not_broken(tmp_path: Path) -> None:
     """Cancel sends SIGTERM. When the process died before the request was recorded, the flag alone was
     False and Stop reported "read the job log for the traceback" over a job that has none."""
     import signal as _signal
 
     from konfai_mcp.server_jobs import Job, JobRegistry
 
-    class _Exited:
-        def __init__(self, code: int) -> None:
-            self._code = code
-
-        def poll(self) -> int:
-            return self._code
-
-    registry = JobRegistry({"queued", "running"})
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     for code, expected in ((-_signal.SIGTERM, "killed"), (-_signal.SIGINT, "killed"), (-_signal.SIGSEGV, "error")):
         job = Job(
             job_id=f"j{code}",
@@ -1018,7 +1059,7 @@ def test_a_job_stopped_on_purpose_is_killed_not_broken() -> None:
             config_path=None,
             status="running",
         )
-        job.proc = _Exited(code)
+        job.proc = cast(Any, _ProcDone(code))
         registry.jobs[job.job_id] = job
         registry.refresh(job)
         assert job.status == expected, f"returncode {code}"
@@ -1038,6 +1079,7 @@ def test_a_weightless_model_is_not_blocked_for_want_of_a_checkpoint(
 
     assert session.resolve_prediction_models() == []  # nothing to block on
     assert session._workflow_status("prediction")["missing_models"] == ["<checkpoint>"]  # still advised
+    assert session.workflow_blocker("prediction") is None  # check_config asks KonfAI too, as the launch does
     # another run's checkpoint is not this run's: the advice follows the run the config names, as the launch does
     (session.workspace_dir() / "Prediction.yml").write_text("Predictor:\n  train_name: B\n")
     (session.workspace_dir() / "Checkpoints" / "A").mkdir(parents=True)

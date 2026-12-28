@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import glob
 import gzip
 import json
 import os
@@ -51,8 +50,10 @@ from konfai.utils.dataset.attribute import (
     data_to_image,
     image_to_data,
     is_an_image,
+    record_region,
     region_geometry,
 )
+from konfai.utils.dataset.attribute import get_infos as image_infos
 from konfai.utils.dataset.landmarks import read_landmarks, write_landmarks
 from konfai.utils.dataset.raw_block import (
     _mha_header,
@@ -65,7 +66,7 @@ from konfai.utils.dataset.staging import (
     _REPLACED_MARKER,
     _recover_orphaned_backup,
     _retire_dead_debris,
-    is_staging_entry,
+    read_by_another_header,
 )
 from konfai.utils.dataset.stream import (
     _MHA_ELEMENT_TYPES,
@@ -228,7 +229,7 @@ _STREAMS: dict[str, tuple[Callable[..., DataStream], dict[str, Any]]] = {
     "nrrd": (_NrrdDataStream, _NRRD_TYPES),
 }
 #: The formats whose region writer leaves a file that reads back as the one ITK's writer leaves:
-#: voxels, geometry and every attribute. A NIfTI's spells its header otherwise (no qform).
+#: pixels, geometry and every attribute. A NIfTI's spells its header otherwise (no qform).
 _WHOLE_BY_STREAM = ("mha", "nrrd")
 #: The ':mha.gz' tokens, each to the suffix the compressed file carries.
 _COMPRESSED_FORMS = {f"{extension}.gz": extension for extension in COMPRESSED_IN_FILE}
@@ -302,12 +303,7 @@ class SitkFile(AbstractFile):
     def _normalize_slices(slices: tuple[slice, ...], shape: list[int]) -> tuple[slice, ...]:
         if len(slices) != len(shape):
             raise DatasetManagerError(f"Expected {len(shape)} slices, got {len(slices)}.")
-
-        normalized = []
-        for item, size in zip(slices, shape, strict=False):
-            start, stop, step = item.indices(size)
-            normalized.append(slice(start, stop, step))
-        return tuple(normalized)
+        return tuple(slice(*item.indices(size)) for item, size in zip(slices, shape, strict=True))
 
     @staticmethod
     def _supports_direct_slice(slices: tuple[slice, ...]) -> bool:
@@ -362,7 +358,7 @@ class SitkFile(AbstractFile):
         path = self._resolve_data_path(name)
         if path is not None:
             _require_sitk(path)
-        block = (_pixel_block(path) or decompressed.servable(path)) if path is not None else None
+        block = (_pixel_block(path) or decompressed.servable(path, self.case)) if path is not None else None
         if block is None:
             return None
         shape = [int(extent) for extent in block.shape]
@@ -394,20 +390,10 @@ class SitkFile(AbstractFile):
             if os.path.exists(candidate):
                 return candidate
 
-        direct = f"{base}.{self.file_format}"
-        if os.path.exists(direct):
-            return direct
-
-        # Skip a crashed writer's leftover temporary (``.tmp``): it is a header plus a reserved,
-        # zero-filled pixel block that would read back as a plausible partial volume. Deprioritize
-        # sidecar halves of paired formats: .raw/.zraw (detached MetaImage/NRRD data, unreadable
-        # standalone) and .img (readable via its paired .hdr, but prefer the header half). glob order
-        # is unsorted, so a bare matches[0] could hand the .raw half of a .mhd+.raw pair to the reader.
-        matches = sorted(
-            (candidate for candidate in glob.glob(f"{base}.*") if not is_staging_entry(candidate)),
-            key=lambda candidate: candidate.lower().endswith((".raw", ".zraw", ".img")),
-        )
-        return matches[0] if matches else None
+        # What ``is_exist`` knows of an entry: ``CT.mask.nii.gz`` is the entry ``CT.mask``, never ``CT``, a crashed
+        # writer's ``.tmp`` none, and the header of a paired format (``.hdr``) comes before its data (``.img``).
+        candidates = (f"{base}.{extension}" for extension in (self.file_format, *SUPPORTED_EXTENSIONS))
+        return next((candidate for candidate in candidates if os.path.exists(candidate)), None)
 
     @staticmethod
     def _spans(normalized: tuple[slice, ...], shape: Sequence[int]) -> bool:
@@ -463,16 +449,7 @@ class SitkFile(AbstractFile):
             # backend's: the volume's own geometry, then the shifted origin (and, for a step, the
             # step-scaled spacing) of the samples actually returned.
             data, attributes = self.file_to_data("", name)
-            origin, spacing = region_geometry(
-                attributes.get_np_array("Origin"),
-                attributes.get_np_array("Spacing"),
-                attributes.get_np_array("Direction"),
-                normalized[1:],
-            )
-            attributes["Origin"] = origin
-            if any(item.step != 1 for item in normalized[1:]):
-                attributes["Spacing"] = spacing
-            return data[normalized], attributes
+            return data[normalized], record_region(attributes, data.shape, normalized)
 
         # A compressed file that got no twin was reported with the reason (decompressed._warn_untwinned).
         unstreamed = not self._supports_region_read(path) and decompressed.layout(path) is None
@@ -533,13 +510,14 @@ class SitkFile(AbstractFile):
             data = np.load(path)
         else:
             _require_sitk(path)
-            block = _pixel_block(path)
+            # A compressed file is read off the twin the run has already made of it, if any.
+            block = _pixel_block(raw := decompressed.twin(path, self.case, make=False) or path)
             if block is not None:
-                # The volume off the file's raw block, as a region read takes its window: the voxels and
+                # The volume off the file's raw block, as a region read takes its window: the pixels and
                 # the record ITK's reader gives, without its buffer and the copy out of it.
                 with contextlib.suppress(OSError, ValueError):  # replaced under the stat: ITK answers for it
                     whole = tuple(slice(0, extent, 1) for extent in block.shape)
-                    return _pixel_block_region(block, path, whole), _pixel_block_attributes(block, None)
+                    return _pixel_block_region(block, raw, whole), _pixel_block_attributes(block, None)
             image = sitk.ReadImage(path)
             data, attributes_tmp = image_to_data(image)
             attributes.update(attributes_tmp)
@@ -557,13 +535,11 @@ class SitkFile(AbstractFile):
 
         if path.endswith(".npy"):
             data = np.load(path, mmap_mode="r")[slices]
-            return np.asarray(data), Attribute()
+            return np.asarray(data) if held else np.array(data), Attribute()
 
         if path.endswith((".itk.txt", ".fcsv", ".xml", ".vtk")):
             data, attributes = self.file_to_data(group, name)
-            if path.endswith(".fcsv") and slices and "Labels" in attributes:  # a point's label follows its row
-                attributes["Labels"] = json.dumps(json.loads(attributes["Labels"])[slices[0]])
-            return data[slices], attributes
+            return data[slices], record_region(attributes, data.shape, slices)
 
         return self._file_to_image_slice(name, path, slices, held=held)
 
@@ -582,7 +558,7 @@ class SitkFile(AbstractFile):
         if path.endswith((".itk.txt", ".fcsv", ".xml", ".vtk")):
             return False
         # A compressed file is read by region from its uncompressed twin, decompressed once.
-        return self._supports_region_read(path) or decompressed.servable(path) is not None
+        return self._supports_region_read(path) or decompressed.servable(path, self.case) is not None
 
     def is_vtk_polydata(self, obj) -> bool:
         try:
@@ -591,12 +567,6 @@ class SitkFile(AbstractFile):
             return isinstance(obj, vtk.vtkPolyData)
         except ImportError:
             return False
-
-    def __enter__(self):
-        pass
-
-    def __exit__(self, exc_type, value, traceback):
-        pass
 
     def data_to_file(
         self,
@@ -646,7 +616,7 @@ class SitkFile(AbstractFile):
                     raise
                 finally:
                     shutil.rmtree(staging, ignore_errors=True)
-                if old_pixels is not None:
+                if old_pixels is not None and not read_by_another_header(Path(final), old_pixels):
                     with contextlib.suppress(OSError):
                         os.remove(os.path.join(os.path.dirname(final), old_pixels))
             else:
@@ -774,7 +744,6 @@ class SitkFile(AbstractFile):
         return bool(finals) and any(os.path.exists(base + "." + ext) for ext in SUPPORTED_EXTENSIONS)
 
     def get_infos(self, group: str, name: str) -> tuple[list[int], Attribute]:
-        attributes = Attribute()
         # Resolve the actual entry path (any image extension, not only the dataset's file_format):
         # an entry stored with a different extension must still take the header-only read below --
         # the file_to_data fallback decodes the whole volume, a hidden full load on the
@@ -783,25 +752,11 @@ class SitkFile(AbstractFile):
         path = self._resolve_data_path(entry)
         if path is not None and not path.endswith((".itk.txt", ".fcsv", ".xml", ".vtk", ".npy")):
             _require_sitk(path)
-            file_reader = sitk.ImageFileReader()
-            file_reader.SetFileName(path)
-            file_reader.ReadImageInformation()
-            attributes["Origin"] = np.asarray(file_reader.GetOrigin())
-            attributes["Spacing"] = np.asarray(file_reader.GetSpacing())
-            attributes["Direction"] = np.asarray(file_reader.GetDirection())
-            for k in file_reader.GetMetaDataKeys():
-                attributes[k] = file_reader.GetMetaData(k)
-            # Reverse the spatial size for every rank (see the module-level get_infos).
-            size = list(reversed(file_reader.GetSize()))
-            size = [file_reader.GetNumberOfComponents(), *size]
-        else:
-            size = None
-            if path is not None and path.endswith(".npy"):
-                try:
-                    size = list(np.load(path, mmap_mode="r").shape)  # the header alone, no page of the map
-                except ValueError:
-                    size = None  # an object array cannot be mapped: the full read answers for it
-            if size is None:
-                data, attributes = self.file_to_data(group if group is not None else "", name)
-                size = list(data.shape)
-        return size, attributes
+            return image_infos(path)
+        if path is not None and path.endswith(".npy"):
+            try:
+                return list(np.load(path, mmap_mode="r").shape), Attribute()  # the header alone, no page of the map
+            except ValueError:
+                pass  # an object array cannot be mapped: the full read answers for it
+        data, attributes = self.file_to_data(group if group is not None else "", name)
+        return list(data.shape), attributes

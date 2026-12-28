@@ -91,6 +91,6 @@ Most answers include `next_actions`, the valid next calls. What each tool does a
 [generated reference](https://github.com/fideus-labs/KonfAI/blob/main/konfai-mcp/konfai_mcp/skills/konfai-experiments/references/tool-reference.md),
 which the server also answers as `guide://tool-index`.
 
-`session(action='import')` brings in an experiment made outside the server: configs and code are copied, and
-`Checkpoints/`, `Predictions/` and the other outputs are linked (copied where links are not allowed).
-`include_artifacts='copy'` always copies, `'none'` imports configs and code only.
+`session(action='import')` brings in an experiment made outside the server: configs, code, `Checkpoints/`,
+`Predictions/` and the other outputs are copied, and `Dataset/` is linked (copied where links are not allowed).
+`include_artifacts='copy'` copies the dataset too, `'none'` imports configs and code only.

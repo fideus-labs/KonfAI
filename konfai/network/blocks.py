@@ -18,7 +18,6 @@
 """Reusable network blocks and tensor graph helpers for KonfAI models."""
 
 import ast
-import importlib
 import math
 from collections.abc import Callable
 from enum import Enum
@@ -72,10 +71,7 @@ class DownsampleMode(Enum):
 
 def get_torch_module(name_fonction: str, dim: int | None = None) -> torch.nn.Module:
     """Return a dimensional PyTorch module class such as ``Conv2d`` or ``Conv3d``."""
-    return getattr(
-        importlib.import_module("torch.nn"),
-        f"{name_fonction}" + (f"{dim}d" if dim is not None else ""),
-    )
+    return getattr(torch.nn, name_fonction + (f"{dim}d" if dim is not None else ""))
 
 
 @config()
@@ -184,7 +180,7 @@ class ResBlock(network.ModuleArgsDict):
             if activation is not None:
                 self.add_module(f"Activation_{i}", activation, alias=alias[2])
 
-            if in_channels != out_channels:
+            if in_channels != out_channels or block_config.stride != 1:
                 self.add_module(
                     "Conv_skip",
                     get_torch_module("Conv", dim)(
@@ -362,6 +358,31 @@ def same_padding(kernel_size: int | list[int]) -> int | list[int]:
     return (kernel_size - 1) // 2
 
 
+def conv_block_config(
+    stride: int | list[int],
+    kernel_size: int | list[int],
+    bias: bool = True,
+    activation: str = "LeakyReLU;0.01",
+    norm_mode: str | NormMode = "INSTANCE_AFFINE",
+) -> BlockConfig:
+    """One conv block, nnU-Net's by default: Conv -> InstanceNorm(affine) -> LeakyReLU, padded as nnU-Net pads.
+
+    ``stride`` and ``kernel_size`` are each an int (isotropic) or a per-axis list (anisotropic); nnU-Net
+    picks them independently, so both pass straight through to the convolution.
+    """
+    stride_value: Any = stride
+    kernel_value: Any = kernel_size
+    padding_value: Any = same_padding(kernel_size)
+    return BlockConfig(
+        kernel_size=kernel_value,
+        stride=stride_value,
+        padding=padding_value,
+        bias=bias,
+        activation=activation,
+        norm_mode=norm_mode,
+    )
+
+
 class ResidualStage(network.ModuleArgsDict):
     """One encoder resolution stage: a stack of ``n_blocks`` :class:`ResidualBlockD` as a single node.
 
@@ -442,18 +463,8 @@ class DecoderStage(network.ModuleArgsDict):
         )
         # Concatenate the encoder skip (branch 1); transpose output FIRST, then skip: nnU-Net order.
         self.add_module("Skip", Concat(), in_branch=[0, 1], out_branch=[0])
-        # Conv block: 2 * skip_channels -> skip_channels, then skip_channels -> skip_channels; the
-        # ``kernel_size``/``padding`` pass through as Any so a per-axis list is accepted.
-        kernel_value: Any = kernel_size
-        padding_value: Any = same_padding(kernel_size)
-        conv_config = BlockConfig(
-            kernel_size=kernel_value,
-            stride=1,
-            padding=padding_value,
-            bias=conv_bias,
-            activation=f"LeakyReLU;{negative_slope}",
-            norm_mode=norm_mode,
-        )
+        # Conv block: 2 * skip_channels -> skip_channels, then skip_channels -> skip_channels.
+        conv_config = conv_block_config(1, kernel_size, conv_bias, f"LeakyReLU;{negative_slope}", norm_mode)
         self.add_module(
             "Conv",
             ConvBlock(
@@ -549,16 +560,7 @@ class UNetPlusPlusNode(network.ModuleArgsDict):
                 out_branch=[0],
             )
             conv_in = up_channels + sum(skip_channels)
-        kernel_value: Any = kernel_size
-        padding_value: Any = same_padding(kernel_size)
-        conv_config = BlockConfig(
-            kernel_size=kernel_value,
-            stride=1,
-            padding=padding_value,
-            bias=conv_bias,
-            activation="ReLU",
-            norm_mode=norm_mode,
-        )
+        conv_config = conv_block_config(1, kernel_size, conv_bias, "ReLU", norm_mode)
         self.add_module(
             "Conv",
             ConvBlock(
@@ -599,14 +601,8 @@ def upsample(
             stride=stride,
             padding=0,
         )
-    else:
-        if dim == 3:
-            upsample_method = "trilinear"
-        if dim == 2:
-            upsample_method = "bilinear"
-        if dim == 1:
-            upsample_method = "linear"
-        return torch.nn.Upsample(scale_factor=2, mode=upsample_method.lower(), align_corners=False)
+    mode = {1: "linear", 2: "bilinear", 3: "trilinear"}[dim]
+    return torch.nn.Upsample(scale_factor=2, mode=mode, align_corners=False)
 
 
 class Unsqueeze(torch.nn.Module):

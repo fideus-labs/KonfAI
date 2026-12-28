@@ -33,7 +33,6 @@ from konfai_mcp.catalog import COMPONENT_KINDS  # noqa: E402
 
 def test_describe_konfai_capabilities_is_a_router_not_a_workflow() -> None:
     payload = describe_konfai_capabilities()
-    assert "AGENTS.md" in payload["canonical_reference"]
     assert payload["components"]["discover"] == "list_components(kind)"
     assert "monai.losses:DiceLoss" in payload["extension_model"]["external_libraries"]
     # Surfaces the safe vs human-confirmation boundary.
@@ -45,68 +44,52 @@ def test_the_overview_names_every_kind_list_components_accepts() -> None:
     assert describe_konfai_capabilities()["components"]["kinds"] == COMPONENT_KINDS
 
 
-def test_describe_config_schema_is_generated_from_the_reflection_engine() -> None:
-    schema = describe_config_schema("train")
-    assert schema["root_key"] == "Trainer"
-    assert schema["classpath"] == "konfai.trainer:Trainer"
-    names = {field["name"] for field in schema["fields"]}
-    assert {"model", "dataset", "train_name", "epochs"} <= names
-
-    by_name = {field["name"]: field for field in schema["fields"]}
-    # Nested config objects expose a classpath to drill into; their default is not a noisy object repr.
-    assert by_name["model"]["nested_config_classpath"] == "konfai.network.network:ModelLoader"
-    assert by_name["model"]["default"] is None
-    # Scalar defaults are surfaced.
-    assert by_name["train_name"]["default"] == "default|TRAIN_01"
-    # No field default leaks a runtime object repr (volatile memory address).
-    assert all("object at 0x" not in str(field["default"]) for field in schema["fields"])
+def test_describe_config_schema_returns_the_block_a_config_is_validated_against() -> None:
+    root = describe_config_schema("train")
+    assert root["yaml_path"] == ["Trainer"]
+    keys = root["schema"]["properties"]
+    assert {"Model", "Dataset", "EarlyStopping", "train_name"} <= set(keys)
+    assert keys["train_name"]["default"] == "TRAIN_01" and keys["epochs"]["default"] == 100
 
 
-def test_describe_config_schema_drills_into_optional_nested_configs() -> None:
-    # `patch: DatasetPatch | None` and `early_stopping: EarlyStopping | None` are OPTIONAL nested
-    # @config objects; the drill must unwrap the Optional so the advertised `path='Dataset.Patch'` works.
+def test_describe_config_schema_reads_a_nested_block_by_its_yaml_keys() -> None:
     patch = describe_config_schema("train", path="Dataset.Patch")
     assert patch["yaml_path"] == ["Trainer", "Dataset", "Patch"]
-    assert "patch_size" in {field["name"] for field in patch["fields"]}
+    assert "patch_size" in patch["schema"]["properties"]
 
-    es = describe_config_schema("train", path="early_stopping")
-    assert es["yaml_path"] == ["Trainer", "EarlyStopping"]
+    # A name the config chooses (here a source group) is a key like the others.
+    group = describe_config_schema("train", path="Dataset.groups_src.CT")
+    assert "groups_dest" in group["schema"]["properties"]
 
-    # A dict-valued field (augmentations) is legitimately not a single drillable level, and the error
-    # must list the REAL drillable keys (Patch), never a misleading 'none'.
-    with pytest.raises(ValueError, match="Drillable nested config keys here: \\['Patch'\\]"):
-        describe_config_schema("train", path="Dataset.Augmentation")
+    with pytest.raises(ValueError, match="No key 'Nope' under Trainer.Dataset"):
+        describe_config_schema("train", path="Dataset.Nope")
 
 
 def test_describe_config_schema_covers_all_workflows_and_rejects_unknown() -> None:
-    assert describe_config_schema("prediction")["root_key"] == "Predictor"
-    assert describe_config_schema("evaluation")["root_key"] == "Evaluator"
-    assert describe_config_schema("training")["workflow"] == "train"  # alias
+    assert describe_config_schema("prediction")["yaml_path"] == ["Predictor"]
+    assert describe_config_schema("evaluation")["yaml_path"] == ["Evaluator"]
+    assert describe_config_schema("transform")["yaml_path"] == ["Transformer"]
     with pytest.raises(ValueError, match="Unknown workflow"):
         describe_config_schema("inference")
 
 
 @pytest.mark.usefixtures("workspace_root")
-def test_config_schema_yaml_keys_and_drill(
+def test_the_schema_tool_reads_a_block_by_its_yaml_path(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
-    """The describe_config_schema TOOL surfaces literal YAML keys (yaml_key) and drills by YAML path."""
     fastmcp = pytest.importorskip("fastmcp")
     mcp_server = load_mcp_server()
 
     async def scenario() -> None:
         async with fastmcp.Client(mcp_server.mcp) as client:
             root = await client.call_tool("describe_config_schema", {"workflow": "train"})
-            root_data = root.structured_content
-            keys = {field["yaml_key"] for field in root_data["fields"]}
-            assert "Model" in keys and "train_name" in keys
+            assert {"Model", "train_name"} <= set(root.structured_content["schema"]["properties"])
 
             drilled = await client.call_tool("describe_config_schema", {"workflow": "train", "path": "Model"})
-            drilled_data = drilled.structured_content
-            assert drilled_data["yaml_path"] == ["Trainer", "Model"]
-            assert any(field["name"] == "classpath" for field in drilled_data["fields"])
+            assert drilled.structured_content["yaml_path"] == ["Trainer", "Model"]
+            assert "classpath" in drilled.structured_content["schema"]["properties"]
 
-            with pytest.raises(Exception, match="Drillable nested config keys"):
+            with pytest.raises(Exception, match="No key 'Nope' under Trainer"):
                 await client.call_tool("describe_config_schema", {"workflow": "train", "path": "Nope"})
 
     asyncio.run(scenario())

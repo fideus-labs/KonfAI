@@ -99,3 +99,5 @@ def test_malformed_or_non_dict_content_is_nothing_pending(tmp_path: Path) -> Non
     assert live.take() is None
     control.write_text("[1, 2, 3]", encoding="utf-8")
     assert live.take() is None
+    control.write_bytes(b'{"source": "\xe9"}')  # not UTF-8
+    assert live.take() is None

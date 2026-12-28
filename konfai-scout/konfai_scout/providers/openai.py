@@ -20,8 +20,8 @@ from .base import (
     Usage,
     b64,
     content,
-    is_loopback,
     package_version,
+    sends_away,
 )
 
 
@@ -44,9 +44,7 @@ class OpenAIProvider:
     ) -> None:
         self.model = model
         self.base_url = base_url
-        # the official API however the flags read; a server named by base_url is local on a loopback address or
-        # when the caller says so
-        self.remote = not (base_url and (local or is_loopback(base_url)))
+        self.remote = sends_away(base_url, local)
         self.max_tokens = max_tokens
         self.messages: list[dict[str, Any]] = []
         self.tools: list[dict[str, Any]] = []

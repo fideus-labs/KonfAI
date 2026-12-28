@@ -10,7 +10,6 @@ import { PageHead, useTitle } from "./page";
 // "Go to" loads the case's image in the viewer and puts the crosshair on the observation.
 
 type Box = { min: number[]; max: number[] };
-type SecondReading = { answer?: string | null; text?: string | null; views?: string[] } | null;
 type Observation = {
   id: string;
   kind: string;
@@ -23,32 +22,25 @@ type Observation = {
   views: string[];
   measurements: string[];
   notes: string[];
-  second_reading?: SecondReading;
+  second_reading?: { answer?: string | null; text?: string | null } | null;
 };
 type Measurement = {
   id: string;
-  kind: string;
   reference: boolean;
   values: Record<string, number | string | null>;
-  box_measured?: Box | null;
 };
 type ViewMeta = {
   id: string;
   kind: string | null;
   plane: string | null;
-  index: number | null;
   position_mm: number[] | null;
   mode: string | null;
   sent: boolean | null;
-  size_px: number[] | null;
 };
 type ReportSummary = {
   name: string;
   task: string | null;
-  case: string | null;
   verdict: string | null;
-  confidence: number | null;
-  observations: number;
   created_at: string | null;
   mode: string | null;
   model: string | null;
@@ -63,14 +55,12 @@ type Report = {
   conclusion: { verdict: string; summary: string; confidence: number; by: string; reason: string | null } | null;
   observations: Observation[];
   measurements: Measurement[];
-  views: number;
   views_meta?: ViewMeta[];
   usage: {
     images_sent?: number;
     input_tokens?: number;
     output_tokens?: number;
     cost_usd?: number | null;
-    cost_known?: boolean;
   } | null;
   budget: {
     exhausted?: string | null;
@@ -82,7 +72,7 @@ type Report = {
   mode: string | null;
   created_at?: string | null;
   duration_s?: number | null;
-  second_reading?: { model?: string; answers?: Record<string, number> } | null;
+  second_reading?: { model?: string } | null;
   report_md: string;
 };
 
@@ -173,7 +163,7 @@ export default function Scout({
   );
   const [shown, setShown] = useState<string | null>(null); // an evidence image enlarged
   const [wantMd, setWantMd] = useState(false);
-  const { data: md } = useJson<{ content?: string; text?: string }>(
+  const { data: md } = useJson<{ content?: string }>(
     wantMd && selected
       ? `/api/experiment/file?session=${encodeURIComponent(session)}&path=${encodeURIComponent(`Scout/${selected}/report.md`)}`
       : "",
@@ -189,6 +179,18 @@ export default function Scout({
     `/api/scout/evidence?session=${encodeURIComponent(session)}&name=${encodeURIComponent(selected ?? "")}&view=${view}`;
 
   const viewsById = useMemo(() => new Map((report?.views_meta ?? []).map((v) => [v.id, v] as const)), [report]);
+  const thumbnail = (view: string) => (
+    <figure key={view}>
+      <img
+        src={evidence(view)}
+        alt={caption(viewsById.get(view), view)}
+        loading="lazy"
+        decoding="async"
+        onClick={() => setShown(view)}
+      />
+      <figcaption>{caption(viewsById.get(view), view)}</figcaption>
+    </figure>
+  );
   const measurementsById = useMemo(
     () => new Map((report?.measurements ?? []).map((m) => [m.id, m] as const)),
     [report],
@@ -390,18 +392,7 @@ export default function Scout({
                   )}
                   {o.views.length > 0 && (
                     <div className="filmstrip">
-                      {o.views.map((v) => (
-                        <figure key={v}>
-                          <img
-                            src={evidence(v)}
-                            alt={caption(viewsById.get(v), v)}
-                            loading="lazy"
-                            decoding="async"
-                            onClick={() => setShown(v)}
-                          />
-                          <figcaption>{caption(viewsById.get(v), v)}</figcaption>
-                        </figure>
-                      ))}
+                      {o.views.map(thumbnail)}
                     </div>
                   )}
                 </li>
@@ -415,18 +406,7 @@ export default function Scout({
                 {uncited.length} more view{uncited.length === 1 ? "" : "s"} the model looked at, cited by no observation
               </summary>
               <div className="filmstrip">
-                {uncited.map((v) => (
-                  <figure key={v.id}>
-                    <img
-                      src={evidence(v.id)}
-                      alt={caption(v, v.id)}
-                      loading="lazy"
-                      decoding="async"
-                      onClick={() => setShown(v.id)}
-                    />
-                    <figcaption>{caption(v, v.id)}</figcaption>
-                  </figure>
-                ))}
+                {uncited.map((v) => thumbnail(v.id))}
               </div>
             </details>
           )}
@@ -434,7 +414,7 @@ export default function Scout({
           <footer className="sheet-foot">
             <details onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && setWantMd(true)}>
               <summary>The report as written, report.md</summary>
-              {md ? <pre className="sheet-md">{md.content ?? md.text ?? ""}</pre> : <div className="dim">Loading…</div>}
+              {md ? <pre className="sheet-md">{md.content}</pre> : <div className="dim">Loading…</div>}
               <code className="dim">{report.report_md}</code>
             </details>
             {report.usage && (

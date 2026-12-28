@@ -146,7 +146,6 @@ async def experiment(name: str = Query(...)) -> dict[str, Any]:
             dataset: {"measure": measure, "threshold": (thresholds.get(dataset) or {}).get(measure)}
             for dataset, measure in main.items()
         },
-        "pairs": state.get("datasets") or {},
         "submission": _load(folder / "submission.json") or state.get("submission"),
         "documents": documents,
     }

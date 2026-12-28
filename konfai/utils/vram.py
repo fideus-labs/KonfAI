@@ -33,14 +33,21 @@ its second two, and :func:`measured_batch` extrapolates the batch the rest run a
 import contextlib
 import gc
 import math
+import re
 from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import torch
 
-from konfai.utils.budget import host_limited, host_out_of_memory
-from konfai.utils.errors import ConfigError
+from konfai.utils.budget import (
+    AUTO_MEMORY_SAFETY_FRACTION,
+    host_limited,
+    host_out_of_memory,
+    rank_budget_bytes,
+    resolve_memory_budget,
+)
+from konfai.utils.errors import ConfigError, DatasetManagerError
 from konfai.utils.utils import (
     OverlapSpec,
     concretize_patch_size,
@@ -113,12 +120,9 @@ def peak_bytes(run: Callable[[], _T], device: torch.device | str) -> tuple[_T, i
     return result, int(torch.cuda.max_memory_allocated(device) - before)
 
 
-def usable_vram(free_bytes: float, resident_bytes: float = 0.0, margin: float = VRAM_BUDGET_SAFETY_FRACTION) -> float:
-    """The VRAM a step's transient may claim: free memory under the safety margin, minus what must
-    stay resident alongside the step (accumulators and the streamed assembly window for prediction;
-    nothing extra for training, whose resident set is already allocated when ``free_bytes`` is read).
-    """
-    return free_bytes * margin - resident_bytes
+def usable_vram(free_bytes: float) -> float:
+    """The VRAM a step's transient may claim: free memory under the safety margin."""
+    return free_bytes * VRAM_BUDGET_SAFETY_FRACTION
 
 
 def max_voxels(
@@ -127,7 +131,7 @@ def max_voxels(
     gpu: int | None,
     remote_server: "RemoteServer | None" = None,
 ) -> int | None:
-    """The voxels a pass may hold where it runs, at the peak costs per voxel it declares: the tighter of what the
+    """The pixels a pass may hold where it runs, at the peak costs per pixel it declares: the tighter of what the
     free VRAM of GPU ``gpu`` holds (the id ``--gpu`` names, read through NVML so no CUDA context is opened) under
     :func:`usable_vram`'s margin, and what this rank's host budget holds. None when no declared cost bounds it: a
     device whose cost is not declared promises nothing.
@@ -140,8 +144,6 @@ def max_voxels(
         used, total = get_vram([gpu], remote_server)
         caps.append(usable_vram((total - used) * 2**30) / vram_bytes_per_voxel)
     if ram_bytes_per_voxel:
-        from konfai.utils.budget import AUTO_MEMORY_SAFETY_FRACTION, rank_budget_bytes
-
         if remote_server is not None:
             from konfai import get_ram
 
@@ -154,8 +156,8 @@ def max_voxels(
 
 
 #: The share of the usable VRAM a measured batch's forward may claim. The rest stays free for the convolution
-#: workspace and the allocator: at the edge of memory a batch runs slower per patch (ImpactSynth, 64 slices
-#: against 32: 5 % slower), and past the half the throughput has nothing left to gain.
+#: workspace and the allocator: at the edge of memory a batch runs slower per patch (64 slices against 32:
+#: 5 % slower), and past the half the throughput has nothing left to gain.
 BATCH_SHARE = 0.5
 
 
@@ -217,9 +219,49 @@ def usable_after_oom(device: int | None) -> float:
     return usable_vram(free)
 
 
+def replan_after_oom(replan: Callable[[], None], out_of_memory: BaseException, rank: int) -> None:
+    """Run ``replan``, the re-cut an out-of-memory restart asks of the dataset. A dataset that refuses it (groups
+    that do not cut together) ends the run on the memory error, the refusal its cause: no restart follows."""
+    try:
+        replan()
+    except DatasetManagerError as refused:
+        print(f"[KonfAI] VRAM: rank {rank} cannot re-plan the free patch axes: {refused}")
+        raise out_of_memory from refused
+
+
+#: What a network holds on the processor per byte it needs on the card, rounded up: 20.5 GiB for 9.7, measured on
+#: a 3D U-Net that takes the whole image.
+_HOST_BYTES_PER_CARD_BYTE = 2.2
+
+
+def whole_image_out_of_memory(
+    out_of_memory: BaseException, device: int, own_size: bool = False
+) -> torch.cuda.OutOfMemoryError:
+    """The error of a run whose network takes the whole image as one window, once the card is full: nothing is left to
+    shrink, so it says what the image needs and what to do, where PyTorch's own line says neither. What PyTorch held
+    and what it then asked for is the least the network needs; the processor is offered when the machine's memory
+    holds the run. ``own_size``: the network, or a stage before it, brings every image to one size, which no crop
+    lowers. Call it before the failed state is freed."""
+    held = torch.cuda.memory_reserved(device)
+    free = held + torch.cuda.mem_get_info(device)[0]
+    asked = re.search(r"Tried to allocate ([\d.]+) ([KMG])iB", str(out_of_memory))
+    needed = held + float(asked[1]) * 2.0 ** {"K": 10, "M": 20, "G": 30}[asked[2]] if asked else free
+    room = f"{math.floor(free / 2**30 * 10) / 10:.1f} GiB were free"
+    if needed > free:
+        least = math.ceil(needed / 2**30 * 10) / 10
+        why = f"it needs at least {least:.1f} GiB on the card for this image, where {room}"
+    else:  # no size in the error, or one the card held in too many pieces
+        why = f"this image does not fit on the card, where {room}"
+    on_host = resolve_memory_budget(None).total_bytes >= max(needed, free) * _HOST_BYTES_PER_CARD_BYTE
+    read = "the image at a size of its own" if own_size else "the whole image at once"
+    remedy = "take a card with more memory." if own_size else "crop the image to the region of interest."
+    advice = f"Run it on the processor with --cpu 1, or {remedy}" if on_host else remedy.capitalize()
+    return torch.cuda.OutOfMemoryError(f"this network reads {read}, and {why}. {advice}")
+
+
 def balanced_patch(extent: int, count: int, overlap: OverlapSpec) -> int:
     """The shortest patch that covers ``extent`` in ``count`` patches overlapping as ``overlap`` says (20 % when
-    ``None``): the axis cut into equal parts, the fewest voxels that count computes."""
+    ``None``): the axis cut into equal parts, the fewest pixels that count computes."""
 
     def covers(size: int) -> bool:
         try:
@@ -231,13 +273,13 @@ def balanced_patch(extent: int, count: int, overlap: OverlapSpec) -> int:
     return bisect_left(range(extent + 1), True, key=covers)
 
 
-def _split(extent: int, size: int, overlap: OverlapSpec, multiple: int) -> int | None:
+def _split(extent: int, size: int, overlap: OverlapSpec, multiple: int, least: int) -> int | None:
     """The patch an axis takes with one more patch along it: the balanced patch of the next count that is shorter
-    than ``size``, rounded up to the model's ``multiple``; ``None`` at the floor."""
-    if size <= multiple:
+    than ``size``, no shorter than ``least``, rounded up to the model's ``multiple``; ``None`` at the floor."""
+    if size <= max(least, multiple):
         return None
     for count in range(max(2, extent // size + 1), extent + 1):
-        shorter = -(-balanced_patch(extent, count, overlap) // multiple) * multiple
+        shorter = -(-max(least, balanced_patch(extent, count, overlap)) // multiple) * multiple
         if shorter < size:
             return shorter
     return None
@@ -251,21 +293,23 @@ def next_patch_candidate(
     usable_bytes: float,
     snap: list[int] | None = None,
     overlap: OverlapSpec = None,
+    min_size: list[int] | None = None,
 ) -> list[int] | None:
     """One shrink step toward a patch whose step fits ``usable_bytes``; ``None`` = nothing smaller.
 
     ``candidate`` is the size that just failed; ``patch_size`` is the user's per-axis convention
-    (``0`` = free, ``N`` = pinned, ``None`` = all free): only free axes move, and they move by patch
+    (``0`` = free, ``N`` = pinned, ``None`` or empty = all free): only free axes move, and they move by patch
     COUNT. The free axis whose patch is the longest takes one more patch, and each patch of an axis is the
     shortest that covers it in that count with its ``overlap``: the fewest patches, the axis cut into
-    equal parts (two patches of 295 voxels cover 531 overlapping by 59, where two of 392 overlap by 253).
-    With a measured transient the axes split until the patch's voxels fit ``usable / measured`` of the
-    failed one (activations are ~linear in voxels: one restart); without one, or when the measurement
+    equal parts (two patches of 295 pixels cover 531 overlapping by 59, where two of 392 overlap by 253).
+    With a measured transient the axes split until the patch's pixels fit ``usable / measured`` of the
+    failed one (activations are ~linear in pixels: one restart); without one, or when the measurement
     claims the candidate already fits, one split per restart. Sizes round up to the model's valid
-    multiples (``snap``). ``None`` means no smaller candidate exists (every free axis at its floor, or
-    ``usable_bytes`` leaves the step no memory at all): the caller owns the error message.
+    multiples (``snap``) and stop at the patch's ``min_size``. ``None`` means no smaller candidate exists
+    (every free axis at its floor, or ``usable_bytes`` leaves the step no memory at all): the caller owns
+    the error message.
     """
-    free = [d for d, p in enumerate(patch_size) if p == 0] if patch_size is not None else list(range(len(candidate)))
+    free = [d for d, p in enumerate(patch_size) if p == 0] if patch_size else list(range(len(candidate)))
     if not free or usable_bytes <= 0:
         return None
     fits = None
@@ -277,7 +321,8 @@ def next_patch_candidate(
         for axis in free:
             axis_overlap = overlap[axis] if isinstance(overlap, list) else overlap
             multiple = free_axis_rounding(snap, axis, len(candidate))
-            shorter = _split(int(shape[axis]), sizes[axis], axis_overlap, multiple)
+            least = min_size[axis] if min_size else 0
+            shorter = _split(int(shape[axis]), sizes[axis], axis_overlap, multiple, least)
             if shorter is not None:
                 splits[axis] = shorter
         if not splits:
@@ -303,10 +348,12 @@ class VramAutoPatchMixin:
     dataset: Any
 
     def _capture_vram_patch_template(self, patch: Any) -> None:
-        """Capture the user's free-axis convention before any re-plan materialises sizes over it."""
+        """Capture the user's free-axis convention before any re-plan materializes sizes over it."""
         self._vram_patch_template: list[int] | None = (
             [int(size) for size in patch.patch_size]
-            if patch is not None and patch.patch_size is not None and any(size == 0 for size in patch.patch_size)
+            if patch is not None
+            and patch.patch_size is not None
+            and (not patch.patch_size or any(size == 0 for size in patch.patch_size))
             else None
         )
         self._vram_patch_overlap: OverlapSpec = patch.overlap if patch is not None else None
@@ -357,4 +404,5 @@ class VramAutoPatchMixin:
             usable,
             self._downsampling_factor,
             self._vram_patch_overlap,
+            self.dataset.patch.min_size,
         )

@@ -7,13 +7,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 from konfai_scout import InspectionCase, ScoutConfig, inspect
-from konfai_scout.agent import parse_second_reading
+from konfai_scout.agent import Inspector, parse_second_reading
+from konfai_scout.case import CaseError
 from konfai_scout.config import Budget
 from konfai_scout.planes import box_to_dict
 from konfai_scout.prompts import PROMPT_VERSION
 from konfai_scout.providers.base import ProviderError, Turn, Usage
 from konfai_scout.providers.mock import HeuristicProvider, ScriptedProvider, call, turn
-from konfai_scout.synthetic import registration_case, segmentation_case, synthesis_case
+from konfai_scout.synthetic import MAKERS, registration_case, segmentation_case, synthesis_case
+from konfai_scout.views import Renderer
 
 
 @pytest.mark.parametrize("mode", ["active", "fixed"])
@@ -52,7 +54,10 @@ def test_the_model_is_blind_to_the_method_and_the_scores_unless_told(fixtures, t
     for blind in (True, False):
         provider = HeuristicProvider()
         report = inspect(named, ScoutConfig(blind=blind, max_px=200), tmp_path / str(blind), provider=provider)
-        assert all((secret in provider.card) is not blind for secret in ("methodx_case07", "MethodX", "0.912"))
+        assert all(
+            (secret in provider.messages[1]["content"]) is not blind
+            for secret in ("methodx_case07", "MethodX", "0.912")
+        )
         assert report.prior_evaluation == prior and report.config["blind"] is blind  # the report's reader sees all
 
 
@@ -190,10 +195,60 @@ def test_a_case_json_round_trip_and_a_registration_from_a_transform_file(fixture
     from konfai_scout.case import Volume
     from konfai_scout.planes import same_grid
 
-    # the sampled field is written as the image SimpleITK made, on the fixed grid, one copy in memory
+    # the transform sampled on the fixed grid
     field = Volume(Dataset(tmp_path / "affine" / "work" / "derived" / "Dataset", "mha"), "FIELD", "affine", "field")
     assert field.components == 3 and same_grid(field.grid, affine.grid)
     assert np.allclose(field.region((0, 0, 0), (2, 2, 2)).reshape(3, -1).T, [1.5, -2.0, 0.5], atol=1e-5)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_an_inspection_reads_nothing_an_earlier_one_left_in_its_folder(fixtures, tmp_path, linked):
+    import SimpleITK as sitk
+
+    out, inputs = tmp_path / "out", tmp_path / "inputs"
+    inputs.mkdir()
+    if linked:  # the work folder kept on another disk
+        (tmp_path / "scratch").mkdir()
+        out.mkdir()
+        (out / "work").symlink_to(tmp_path / "scratch", target_is_directory=True)
+    registration, segmentation = fixtures["registration_no_ref"][0].inputs, fixtures["segmentation"][0].inputs
+    for x in (1.0, 5.0):
+        sitk.WriteTransform(sitk.TranslationTransform(3, (x, 0.0, 0.0)), str(inputs / f"{x}.tfm"))
+    sitk.WriteImage(sitk.ReadImage(str(segmentation["prediction"])), str(inputs / "a.mha"))
+    sitk.WriteImage(sitk.ReadImage(str(segmentation["prediction"])) * 0 + 1, str(inputs / "b.nii.gz"))
+    sources = [*inputs.iterdir(), *registration.values(), *segmentation.values()]
+    before = [path.read_bytes() for path in sources]
+
+    def corner(task: str, role: str, **given: Path) -> float:
+        case = InspectionCase(task, "again", given)
+        volume = Inspector(case, ScoutConfig(), out).renderer.volume(role)
+        return float(volume.region((0, 0, 0), (1, 1, 1)).flat[0])
+
+    images = {"fixed": registration["fixed"], "moving": registration["moving"]}
+    fields = [corner("registration", "field", **images, transform=inputs / f"{x}.tfm") for x in (1.0, 5.0)]
+    images = {"image": segmentation["image"]}
+    labels = [corner("segmentation", "prediction", **images, prediction=inputs / n) for n in ("a.mha", "b.nii.gz")]
+    assert (fields, labels) == ([1.0, 5.0], [0.0, 1.0])
+    assert [path.read_bytes() for path in sources] == before  # the links went, not what they point at
+
+
+def test_an_input_kept_in_the_work_folder_is_refused_not_erased(fixtures, tmp_path):
+    images = fixtures["registration"][0].inputs
+    left = tmp_path / "work" / "derived" / "field.mha"
+    left.parent.mkdir(parents=True)
+    left.write_bytes(images["field"].read_bytes())
+    case = InspectionCase("registration", "again", {**images, "field": left})
+    with pytest.raises(CaseError, match="another output folder"):
+        Inspector(case, ScoutConfig(), tmp_path)
+    assert left.exists()
+
+
+def test_a_reader_made_from_the_config_passes_the_privacy_gate(fixtures, tmp_path):
+    case, _ = fixtures["segmentation"]
+    config = ScoutConfig(provider="anthropic")
+    with pytest.raises(ProviderError, match="allow_cloud_images"):
+        Inspector(case, config, tmp_path, provider=HeuristicProvider())
+    Inspector(case, config, tmp_path, provider=HeuristicProvider(), reader=HeuristicProvider)  # neither is made from it
 
 
 def test_relative_inputs_are_staged_from_where_they_are(fixtures, tmp_path, monkeypatch):
@@ -252,6 +307,85 @@ def test_the_second_reading_re_reads_each_error_blind(fixtures, tmp_path):
     assert parse_second_reading("VISIBLE.\nx y") == ("visible", "x y")
     assert parse_second_reading("Hmm, maybe") == ("unparsed", "Hmm, maybe")
     assert parse_second_reading("") == ("unparsed", "")
+
+
+def test_a_second_reading_that_stops_leaves_the_report(fixtures, tmp_path):
+    class Full(HeuristicProvider):
+        def start(self, system, tools):
+            if "second reader" in system:
+                raise OSError("No space left on device")
+            super().start(system, tools)
+
+    config = ScoutConfig(provider="mock", max_px=200, second_reading=True)
+    report = inspect(fixtures["segmentation"][0], config, tmp_path, provider=HeuristicProvider(), reader=Full)
+    assert report.error == "second reading: OSError: No space left on device"
+    assert report.conclusion.by == "model" and report.observations and (tmp_path / "report.json").exists()
+
+
+@pytest.mark.parametrize("key", ["segmentation", "registration", "synthesis"])
+def test_the_fixed_mode_says_what_each_view_draws(fixtures, tmp_path, key):
+    provider = HeuristicProvider()
+    config = ScoutConfig(provider="mock", mode="fixed", max_px=200)
+    report = inspect(fixtures[key][0], config, tmp_path, provider=provider, reader=HeuristicProvider)
+    lines = {line[2:6]: line for line in provider.messages[1]["content"].splitlines() if line.startswith("- v")}
+    slices = [view for view in report.views if view.kind == "slice" and view.sent]
+    assert len(slices) >= 3
+    for view in slices:
+        assert (view.extra.get("legend") or view.extra["scale"]["legend"]) in lines[view.id]
+
+
+def test_the_blind_arbiter_is_asked_about_the_label_of_the_lead(tmp_path, monkeypatch):
+    """Two structures side by side: the contours drawn and the slice chosen are those of the one in question."""
+    case, _ = segmentation_case(tmp_path / "two")
+    readers, drawn, render = [], [], Renderer.render
+
+    def reader():
+        readers.append(HeuristicProvider())
+        return readers[-1]
+
+    def recorded(self, plane, mode=None, **options):
+        if mode == "contours":
+            drawn.append(options.get("label"))
+        return render(self, plane, mode, **options)
+
+    monkeypatch.setattr(Renderer, "render", recorded)
+    report = inspect(case, ScoutConfig(provider="mock", max_px=200), tmp_path / "out", reader=reader)
+    asked = [lead for lead in report.leads if lead["kind"] in ("result_only", "reference_only")]
+    assert {lead["label"] for lead in asked} == {1, 2} and len(readers) == len(asked)
+    for lead, session in zip(asked, readers, strict=True):
+        assert session.messages[1]["content"].startswith(f"Structure: {case.labels[lead['label']]}.")
+    assert drawn == [lead["label"] for lead in asked for _ in range(3)]
+
+
+@pytest.mark.parametrize("task", ["segmentation", "registration", "synthesis"])
+def test_a_2d_case_is_inspected_to_its_end(tmp_path, task):
+    """One plane of each synthetic case, through its planted defects."""
+    import SimpleITK as sitk
+
+    case, _ = MAKERS[task](tmp_path / "volume")
+    inputs = {}
+    for role, path in case.inputs.items():
+        if path.suffix != ".mha":
+            continue  # the landmarks lie on other planes
+        plane = sitk.ReadImage(str(path))[:, :, 12]
+        if role == "field":
+            plane = sitk.Compose([sitk.VectorIndexSelectionCast(plane, axis) for axis in (0, 1)])
+        inputs[role] = tmp_path / f"{role}.mha"
+        sitk.WriteImage(plane, str(inputs[role]))
+    flat = InspectionCase(task, "flat", inputs, case.labels)
+    report = inspect(flat, ScoutConfig(provider="mock", mode="fixed", max_px=200), tmp_path / "out")
+    kind = {"segmentation": "reference_only", "registration": "folding", "synthesis": "error_cluster"}[task]
+    assert report.error is None and kind in [lead["kind"] for lead in report.leads]
+    assert [call.error for call in report.tool_calls if not call.ok] == []
+    assert [note for o in report.observations for note in o.notes if "Scout's check of the box" in note] == []
+    if task == "registration":
+        assert report.measurements[0].values["FIELD:None:JacobianFolding"] > 0
+        sitk.WriteTransform(sitk.TranslationTransform(2, (3.0, 0.0)), str(tmp_path / "shift.tfm"))
+        moved = InspectionCase(
+            task, "moved", {**{r: inputs[r] for r in ("fixed", "moving")}, "transform": tmp_path / "shift.tfm"}
+        )
+        field = Inspector(moved, ScoutConfig(), tmp_path / "moved").renderer.volume("field")
+        assert field.region((0, 5, 5), (1, 6, 6)).ravel().tolist() == [3.0, 0.0, 0.0]
 
 
 def test_a_clean_case_is_a_negative_control(tmp_path):

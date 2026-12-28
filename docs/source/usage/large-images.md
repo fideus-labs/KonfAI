@@ -72,6 +72,7 @@ fixed floor.
 
 - **`Dataset.Patch`** cuts what the loader hands the model. Its keys:
   - `patch_size` (default `[128, 128, 128]`).
+  - `min_size`: the least size of a free (`0`) axis, one per axis; a shorter case is padded up to it.
   - `overlap`: voxels, a fraction or a per-axis list; `null` means 20%.
   - `pad_value`: `null` pads with the minimum, `edge` with the edge voxel.
   - `extend_slice`: 2.5-D context when `patch_size[0] == 1`.
@@ -109,18 +110,17 @@ Under `TRANSFORM`, peak memory follows `memory_budget`, not the volume:
 `python benchmarks/bench_streaming.py --gib 16 --budget 1` reports the peak of a 16 GiB volume under a 1 GiB
 budget ([Reproducing the numbers](#reproducing-the-numbers)).
 
-Streaming also makes published models faster and lighter. Same weights, same GPU, against the original tools
-(`benchmarks/perf/bench_apps.py`, 2026-09-09):
+Streaming also makes published models faster and lighter. Same weights, same GPU, against the original tools, on one
+CT of 512 × 512 × 325 pixels (KonfAI 1.9.2, December 2026):
 
-| Model, large case (512 × 512 × 531) | Time | Peak host RAM | Peak VRAM |
+| Model | Time | Peak host RAM | Peak VRAM |
 | --- | --- | --- | --- |
-| MRSegmentator, KonfAI | **86 s** | **6.9 GB** | 20.6 GB |
-| MRSegmentator, original | 143 s | 37.4 GB | 14.9 GB |
-| TotalSegmentator, KonfAI | **212 s** | **17.6 GB** | **10.6 GB** |
-| TotalSegmentator, original | 377 s | 47.9 GB | 23.1 GB |
+| TotalSegmentator, KonfAI | 28 s | 2.6 GiB | 9.4 GiB |
+| TotalSegmentator, original | 121 s | 32.0 GiB | 11.7 GiB |
+| MRSegmentator, five folds, KonfAI | 57 s | 2.6 GiB | 12.3 GiB |
+| MRSegmentator, five folds, original | 428 s | 51.3 GiB | 15.9 GiB |
 
-Across case sizes: 1.1 to 3.9 times faster, with 1.4 to 5.4 times less host RAM. The full tables are on the
-[MRSegmentator](https://github.com/fideus-labs/KonfAI/tree/main/apps/mrsegmentator) and
+How each was measured is on the [MRSegmentator](https://github.com/fideus-labs/KonfAI/tree/main/apps/mrsegmentator) and
 [TotalSegmentator](https://github.com/fideus-labs/KonfAI/tree/main/apps/totalsegmentator) app pages.
 
 ### Which chains stream
@@ -142,15 +142,17 @@ Augmentations declare it per copy: flips, permutations, quarter turns, intensity
 
 A chain loads the whole volume when:
 
-- a stage needs it (percentile `Clip`, `HistogramMatching`, `Canonical` on an oblique volume, a reduction
+- a stage needs it (percentile `Clip` under a mask, `HistogramMatching`, `Canonical` on an oblique volume, a reduction
   over a spatial axis);
 - a statistic comes after a stage that changes values, as in `[Clip, Standardize]`, where the statistic
   stored with the volume is not the one of `Standardize`'s input. Put a `Save` in between: the saved copy is
   written slab by slab once, and the rest of the chain streams from it;
 - a neighbourhood is wider than half the region.
 
-In training, prediction and evaluation, a statistic after a value-changing stage costs one whole read per
-case (the loader says how many), then the case streams.
+In training, prediction and evaluation, a statistic after a value-changing stage is measured once per case, then
+the case streams. Where the case fits the memory budget, it is measured on the whole volume (the loader says how
+many), and a prediction keeps that volume and reads its patches from it. Where it does not, it is measured region by
+region: percentiles then take two passes over the case, a mean or an extremum one.
 
 `transforms` defines case preprocessing, replayed on regions when streaming. `patch_transforms`
 runs on each patch and accepts only same-voxel and statistic stages; a statistic there is the patch's own.
@@ -212,8 +214,8 @@ Every performance number in this documentation can be re-run with the scripts in
 - **Streaming**: `python benchmarks/bench_streaming.py --gib 16 --budget 1` builds a 16 GiB volume, runs a
   TRANSFORM chain on it under a 1 GiB budget, and prints the peak memory and the time. `--gib 4` (the
   default) is faster.
-- **App tables**: `benchmarks/perf/bench_apps.py` produces them from a manifest naming each app, the original
-  tool and the cases (`apps_manifest.example.json`). It needs the weights, the original tools and the cases,
+- **App tables**: `benchmarks/perf/bench_apps.py` measures an app and the original tool on the same cases, from a
+  manifest that names them (`apps_manifest.example.json`). It needs the weights, the original tools and the cases,
   which are not in the repository. These are measurements on given cases, not a general promise: measure on
   yours.
 

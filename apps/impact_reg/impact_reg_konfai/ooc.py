@@ -59,7 +59,7 @@ class RegionSource:
         """Release what the source holds outside the process; nothing for most."""
 
     def gather(self, indices: Sequence[torch.Tensor]) -> torch.Tensor:
-        """The voxels at ``indices`` (sorted, one tensor an axis) of every channel, as ``[1, C, *counts]``: read as the
+        """The pixels at ``indices`` (sorted, one tensor an axis) of every channel, as ``[1, C, *counts]``: read as the
         box they span, then picked, unless the source reads them alone."""
         start, stop = [int(index[0]) for index in indices], [int(index[-1]) + 1 for index in indices]
         region = self.read(start, stop)
@@ -68,12 +68,12 @@ class RegionSource:
         return region
 
     def points(self, flat: torch.Tensor) -> torch.Tensor:
-        """The voxels at the flat indices ``flat`` (C order over ``shape``) of every channel, as ``[1, C, N]``."""
+        """The pixels at the flat indices ``flat`` (C order over ``shape``) of every channel, as ``[1, C, N]``."""
         raise NotImplementedError(f"{type(self).__name__} is read by boxes, not by points")
 
 
 def tiles(shape: Sequence[int], box: int | Sequence[int]) -> list[tuple[tuple[int, ...], tuple[int, ...]]]:
-    """The boxes of ``box`` voxels a side, or a side an axis (the last one along an axis takes what is left), tiling a
+    """The boxes of ``box`` pixels a side, or a side an axis (the last one along an axis takes what is left), tiling a
     grid, in C order."""
     sides = [box] * len(shape) if isinstance(box, int) else list(box)
     return [
@@ -85,7 +85,7 @@ def tiles(shape: Sequence[int], box: int | Sequence[int]) -> list[tuple[tuple[in
 def box_region(
     tile, halo: int | Sequence[int], shape: Sequence[int], least: int = 1, stride: int = 1
 ) -> tuple[list[int], list[int], tuple[slice, ...]]:
-    """``block_region`` of a box ``(start, stop)`` with ``halo`` voxels around (the same along every axis, or one
+    """``block_region`` of a box ``(start, stop)`` with ``halo`` pixels around (the same along every axis, or one
     count an axis)."""
     halos = [halo] * len(shape) if isinstance(halo, int) else list(halo)
     return block_region(*tile, halos, shape, stride, least)
@@ -273,8 +273,8 @@ class RescaledSource(RegionSource):
 
 
 def _lerp(region: torch.Tensor, axis: int, low: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """``region`` linearly interpolated along spatial ``axis`` between voxels ``low`` and ``low + 1``, zero past its
-    last voxel."""
+    """``region`` linearly interpolated along spatial ``axis`` between pixels ``low`` and ``low + 1``, zero past its
+    last pixel."""
     region = torch.nn.functional.pad(region, [0, 0] * (region.dim() - 3 - axis) + [0, 1])
     low = low.to(region.device)
     weight = weight.to(region.device, region.dtype).view([-1 if d == 2 + axis else 1 for d in range(region.dim())])
@@ -283,8 +283,8 @@ def _lerp(region: torch.Tensor, axis: int, low: torch.Tensor, weight: torch.Tens
 
 class ResampledSource(RegionSource):
     """``source`` on a grid of ``size`` over the same extent, box by box, as ``konfai.metric.measure.impact.resampled``
-    resamples an image for a model at its voxel size: voxel ``i`` of an axis at the source's continuous index
-    ``i * old / new``, the first voxels aligned, linearly interpolated, zero past the source's last voxel."""
+    resamples an image for a model at its pixel size: pixel ``i`` of an axis at the source's continuous index
+    ``i * old / new``, the first pixels aligned, linearly interpolated, zero past the source's last pixel."""
 
     def __init__(self, source: RegionSource, size: Sequence[int]) -> None:
         self.source, self.shape = source, tuple(int(extent) for extent in size)
@@ -297,7 +297,7 @@ class ResampledSource(RegionSource):
             lows.append(at.floor().long())
             weights.append(at - lows[-1])
             needed.append(torch.unique(torch.cat([lows[-1], lows[-1] + 1]).clamp(max=old - 1)))
-        # Only the voxels a point interpolates from, along every axis (``gather``), the planes of the first in runs of
+        # Only the pixels a point interpolates from, along every axis (``gather``), the planes of the first in runs of
         # at most 2**dims times the box: downsampling by r would otherwise read r**dims times it, most of it between
         # points.
         across = math.prod(len(index) for index in needed[1:])
@@ -308,7 +308,7 @@ class ResampledSource(RegionSource):
             region = self.source.gather([needed[0][i:j], *needed[1:]])
             for axis in range(
                 1, len(self.shape)
-            ):  # a point's second voxel is the next needed one, or zeros past the last
+            ):  # a point's second pixel is the next needed one, or zeros past the last
                 region = _lerp(region, axis, torch.searchsorted(needed[axis], lows[axis]), weights[axis])
             pieces.append(region)
             i = j
@@ -320,7 +320,7 @@ class ResampledSource(RegionSource):
 
 
 def voxel_frame(geometry) -> tuple[np.ndarray, np.ndarray]:
-    """The affine map of a grid's voxel indices ((x, y, z) order) to physical points, ``p = A i + b``, from the
+    """The affine map of a grid's pixel indices ((x, y, z) order) to physical points, ``p = A i + b``, from the
     SimpleITK image ``geometry`` that carries it."""
     dims = geometry.GetDimension()
     direction = np.reshape(np.asarray(geometry.GetDirection(), dtype=np.float64), (dims, dims))
@@ -429,7 +429,7 @@ def build_level(
     the image channels smoothed by ``gaussians`` (``'same'`` convolution, zero outside the image) then read by
     trilinear interpolation at ``j * (N - 1) / (N_level - 1)`` (``align_corners``), the mask channel (the last one,
     with ``mask_channel``) interpolated without smoothing, as ``_downsample_image_and_mask`` does. Each output block
-    reads the voxels it needs, with the kernels' tails around: the level equals the whole-image one wherever it is
+    reads the pixels it needs, with the kernels' tails around: the level equals the whole-image one wherever it is
     read. Written to a float32 memmap at ``path``, or to a file of its own in ``directory``, deleted with the source
     returned; to an array in memory with ``memory``."""
     dims = len(source.shape)
@@ -438,12 +438,12 @@ def build_level(
     if gaussians is not None:
         tails = [(int(kernel.numel()) - 1) // 2 for kernel in gaussians]
     ratios = [(extent - 1) / (down - 1) if down > 1 else 0.0 for extent, down in zip(source.shape, size, strict=True)]
-    # A block reads ``block * ratio`` source voxels a side, and the kernels' tails: cut so that it reads no more than
-    # 4 * block, down to one output voxel where the level is that much coarser than the source.
+    # A block reads ``block * ratio`` source pixels a side, and the kernels' tails: cut so that it reads no more than
+    # 4 * block, down to one output pixel where the level is that much coarser than the source.
     block = max(1, min(block, int(4 * block / max(*ratios, 1.0))))
     with _level_array((source.channels, *size), path, directory, memory) as (level, owned):
         for starts, stops in tiles(size, block):
-            # The source voxels the block's samples read, with the kernels' tails and one voxel for the interpolation.
+            # The source pixels the block's samples read, with the kernels' tails and one pixel for the interpolation.
             low = [max(0, math.floor(j0 * r) - tail - 1) for j0, r, tail in zip(starts, ratios, tails, strict=True)]
             high = [
                 min(extent, math.ceil((j1 - 1) * r) + tail + 2)

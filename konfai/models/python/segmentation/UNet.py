@@ -15,6 +15,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 from typing import Literal
 
 import torch
@@ -67,14 +68,8 @@ class UNetBlock(network.ModuleArgsDict):
                     ),
                 )
             else:
-                block_config_stride = blocks.BlockConfig(
-                    block_config.kernel_size,
-                    2,
-                    block_config.padding,
-                    block_config.bias,
-                    block_config.activation,
-                    block_config.norm_mode,
-                )
+                block_config_stride = copy.copy(block_config)
+                block_config_stride.stride = 2
         self.add_module(
             "DownConvBlock",
             block(

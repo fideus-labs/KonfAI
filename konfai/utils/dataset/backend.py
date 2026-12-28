@@ -50,38 +50,20 @@ def backend_for(file_format: str) -> type[AbstractFile]:
     return BACKENDS.get(file_format, SitkFile)
 
 
-class File:
-    def __init__(
-        self,
-        filename: str,
-        read: bool,
-        file_format: str,
-        level: int = 0,
-        scale_factors: list[int] | str | None = None,
-        downsample_method: str | None = None,
-    ) -> None:
-        self.filename = filename
-        self.read = read
-        self.file: AbstractFile | None = None
-        self.file_format = file_format
-        self.level = level
-        self.scale_factors = scale_factors
-        self.downsample_method = downsample_method
-
-    def __enter__(self) -> AbstractFile:
-        backend = backend_for(self.file_format)
-        if uri.is_uri(self.filename) and not backend.reads_remote:
-            # OME-Zarr addresses a store; every other backend opens a path.
-            raise DatasetManagerError(
-                f"'{self.filename}' is a remote root, which only ':omezarr' can read.",
-                "Declare the root as ':omezarr', or copy the dataset locally first.",
-            )
-        self.file = backend.open(
-            self.filename, self.read, self.file_format, self.level, self.scale_factors, self.downsample_method
+def File(
+    filename: str,
+    read: bool,
+    file_format: str,
+    level: int = 0,
+    scale_factors: list[int] | str | None = None,
+    downsample_method: str | None = None,
+) -> AbstractFile:
+    """``filename`` through its format's backend, to enter before use."""
+    backend = backend_for(file_format)
+    if uri.is_uri(filename) and not backend.reads_remote:
+        # OME-Zarr addresses a store; every other backend opens a path.
+        raise DatasetManagerError(
+            f"'{filename}' is a remote root, which only ':omezarr' can read.",
+            "Declare the root as ':omezarr', or copy the dataset locally first.",
         )
-        self.file.__enter__()
-        return self.file
-
-    def __exit__(self, exc_type, value, traceback):
-        if self.file is not None:
-            self.file.__exit__(exc_type, value, traceback)
+    return backend.open(filename, read, file_format, level, scale_factors, downsample_method)

@@ -54,17 +54,20 @@ from konfai.data.transform import (
     Dilate,
     LocalityKind,
     Normalize,
+    OneHot,
     Reduce,
     Resample,
     Save,
+    StandardDeviation,
     TensorCast,
     Transform,
     resolve_operator,
 )
-from konfai.utils.budget import BUDGET_SHARES, budget_share
+from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE
+from konfai.utils.budget import BUDGET_SHARES, budget_share, set_per_rank_budget
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import ReductionError, TransformError
-from oracle_support import geometry
+from oracle_support import bound, geometry
 
 CASES = 4  # even on purpose: an even cases is where a lower-median would show
 
@@ -247,7 +250,7 @@ def test_a_non_incremental_operator_holds_the_whole_cohort_per_region(tmp_path: 
     plan = engine.plan()
     assert plan.incremental is False
     assert plan.resident_regions == CASES + 1 + Median().working_multiple_for(CASES) * CASES
-    assert "resident region" in plan.describe() and "CASE_000" in plan.describe()
+    assert "resident region" in plan.body_lines()[0]
 
 
 def test_an_operator_that_folds_in_place_is_budgeted_for_what_it_holds(tmp_path: Path) -> None:
@@ -270,7 +273,7 @@ def test_members_on_an_unbounded_store_are_priced_once_per_region(tmp_path: Path
     assert plan.regions == 3  # 8 rows in slabs of 3
     assert plan.unbounded == {f"CASE_{index:03d}": "gipl" for index in range(CASES)}
     assert plan.read_factor == 3
-    described = plan.describe()
+    described = "\n".join(plan.body_lines())
     assert "sit on gipl" in described and "3 decodes per member (one per region), 12 in all" in described
     assert "put a Save ...:h5 before the Reduce" in described
 
@@ -280,7 +283,7 @@ def test_members_on_an_unbounded_store_are_priced_once_per_region(tmp_path: Path
     engine.post = [Normalize(min_value=0.0, max_value=1.0)]
     seeded = engine.plan()
     assert seeded.stat_pass and seeded.read_factor == 16
-    assert "16 decodes per member (one per region and per pass), 64 in all" in seeded.describe()
+    assert "16 decodes per member (one per region and per pass), 64 in all" in "\n".join(seeded.body_lines())
 
     engine.post = []
     engine.materialize()
@@ -292,7 +295,7 @@ def test_members_on_a_bounded_store_are_read_once(tmp_path: Path) -> None:
     engine, _destination, _volumes = _run(tmp_path, [], Reduce(operator="Mean", output="avg"), [], slab_rows=3)
     plan = engine.plan()
     assert plan.regions == 3 and plan.unbounded == {} and plan.read_factor == 1
-    assert "decodes" not in plan.describe()
+    assert "decodes" not in "\n".join(plan.body_lines())
 
 
 def test_a_save_before_the_reduce_moves_the_members_onto_a_bounded_store(tmp_path: Path) -> None:
@@ -366,6 +369,23 @@ def test_a_statistic_of_the_result_is_seeded_by_a_first_pass(tmp_path: Path) -> 
     reference = volumes.mean(axis=0)
     expected = (reference - reference.min()) / (reference.max() - reference.min())
     np.testing.assert_allclose(written, expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("after", "bounds"),
+    [([], None), ([Clip(10.0, 40.0, save_clip_min=True, save_clip_max=True)], (10.0, 40.0))],
+    ids=["a-members-bounds", "the-results-bounds"],
+)
+def test_a_normalize_after_the_reduction_takes_no_bound_a_member_was_clipped_to(tmp_path, after, bounds) -> None:
+    before, reduce = Clip(0.0, 50.0, save_clip_min=True, save_clip_max=True), Reduce(operator="Mean", output="avg")
+    chain = bound([before, reduce, *after, Normalize(min_value=0.0, max_value=1.0)])
+    engine, destination, volumes = _run(tmp_path, chain[:1], reduce, chain[2:])
+    engine.materialize()
+
+    reference = volumes.clip(0.0, 50.0).mean(axis=0)
+    low, high = bounds or (reference.min(), reference.max())
+    written, _ = destination.read_data("CT", "avg")
+    np.testing.assert_allclose(written, (reference.clip(low, high) - low) / (high - low), rtol=1e-5, atol=1e-6)
 
 
 def _seeded() -> Attribute:
@@ -474,6 +494,39 @@ def test_a_named_reference_still_demands_equal_extents(tmp_path: Path) -> None:
     assert refusal is not None and "CASE_002" in refusal and "CASE_001" in refusal
 
 
+def test_a_cohort_that_disagrees_on_its_channels_is_refused_before_a_byte_is_written(tmp_path: Path) -> None:
+    """torch would add one channel to each of three without a word."""
+    engine, destination, volumes = _run(tmp_path, [], Reduce(operator="Mean", output="avg"), [])
+    engine.managers[2].dataset.write("CT", "CASE_002", np.repeat(volumes[2], 3, axis=0), _attributes())
+    engine.managers = _managers(engine.managers[2].dataset, [])
+
+    with pytest.raises(ReductionError, match=r"'CASE_002' lands on 3 channel\(s\)"):
+        engine.materialize()
+    assert not destination.is_dataset_exist("CT", "avg")
+
+
+def test_stacks_of_different_sizes_are_folded_once_a_stage_brings_them_to_one_channel(tmp_path: Path) -> None:
+    """A stage that narrows the channel axis may not declare it: what counts is what the case lands on."""
+    dataset = Dataset(tmp_path / "cases", "h5")
+    stacks = [np.random.default_rng(index).random((count, 8, 10, 6)) for index, count in enumerate((3, 5))]
+    for index, stack in enumerate(stacks):
+        header = _attributes()
+        header[MEMBERS_ATTRIBUTE] = len(stack)
+        dataset.write("CT", f"CASE_{index:03d}", stack, header)
+    destination = Dataset(tmp_path / "out", "h5")
+    CaseReduction(
+        managers=_managers(dataset, [StandardDeviation()], 2),
+        reduce=Reduce(operator="Mean", output="avg"),
+        post=[],
+        destination=destination,
+        group="CT",
+        slab_rows=3,
+    ).materialize()
+
+    expected = np.mean([stack.std(0, ddof=1) for stack in stacks], axis=0)
+    np.testing.assert_allclose(destination.read_data("CT", "avg")[0][0], expected, rtol=1e-5)
+
+
 def test_concat_plans_the_channel_count_it_will_actually_write(tmp_path: Path) -> None:
     """A ``Concat`` writes ``cases x channels``, and only the operator can say so.
 
@@ -488,6 +541,20 @@ def test_concat_plans_the_channel_count_it_will_actually_write(tmp_path: Path) -
     written, _attribute = destination.read_data("CT", "stacked")
     assert written.shape[0] == CASES
     np.testing.assert_allclose(written, np.concatenate(list(volumes), axis=0), rtol=1e-6)
+
+
+def test_the_plan_counts_the_channels_a_member_chain_lands_on(tmp_path: Path) -> None:
+    """A stage before the ``Reduce`` may change the channel count: the regions folded and the entry written
+    carry what the chain lands on, not what the store holds."""
+    classes = 100  # the cohort's values, cast to labels, lie in [0, 100)
+    engine, destination, _volumes = _run(
+        tmp_path, [OneHot(num_classes=classes)], Reduce(operator="Mean", output="shares"), []
+    )
+
+    plan = engine.plan()
+    assert (plan.source_channels, plan.channels) == (classes, classes)
+    engine.materialize()
+    assert destination.read_data("CT", "shares")[0].shape[0] == plan.channels
 
 
 def test_the_deliverable_carries_its_own_recipe(tmp_path: Path) -> None:
@@ -620,6 +687,18 @@ def test_vote_answers_per_voxel_not_per_volume() -> None:
         torch.tensor([[[[9, 3]]]], dtype=torch.uint8),
     ]
     np.testing.assert_array_equal(Vote()(cases).numpy(), np.array([[[[1, 3]]]], dtype=np.uint8))
+
+
+@pytest.mark.parametrize("dtype", [torch.uint16, torch.uint32, torch.uint64])
+def test_vote_orders_wide_unsigned_labels_as_unsigned(dtype: torch.dtype) -> None:
+    """A tie goes to the smallest label in the unsigned order, past the signed half of the range too."""
+    high = torch.iinfo(dtype).max if dtype is not torch.uint64 else 2**63 + 5
+    cases = [torch.tensor([[[[label, 7]]]], dtype=dtype) for label in (high, 3, high - 1)]
+    cases[1][..., 1] = 9
+    voted = Vote()(cases)
+    assert voted.dtype is dtype
+    assert voted.flatten().tolist() == [3, 7]
+    assert Vote()([cases[0], cases[2]]).flatten().tolist() == [high - 1, 7]
 
 
 def test_a_single_case_is_its_own_vote() -> None:
@@ -1099,51 +1178,36 @@ def test_a_host_chain_gets_a_meter_and_a_kernel_without_one_gets_none(monkeypatc
     assert open_held_meter(None) is None
 
 
-def test_a_host_meter_does_not_charge_the_scope_for_the_chunk_cache_it_filled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The decoded-chunk cache sits inside the process's resident peak and outlives any one scope.
+@pytest.mark.parametrize("cached", ["chunk", "plane"])
+def test_a_host_meter_does_not_charge_the_scope_for_the_cache_it_filled(
+    monkeypatch: pytest.MonkeyPatch, cached: str
+) -> None:
+    """The decoded-chunk cache sits inside the process's resident peak and outlives any one scope, and the DICOM
+    plane cache claims the same budget line.
 
     A fold's probe read VmHWM over its ten members and charged the region 24.4 GiB, 13.2 of which
     was the cache filling from empty -- a budget line with a share of its own -- and cut every
     region after it to 78 % of the height that would have fit. What the cache gained during the
     scope is subtracted; what the scope held on its own is what it is charged.
     """
-    from konfai.data.patching import budget as patching_module
-    from konfai.utils import ome_zarr
+    from konfai.data.patching import budget
+    from konfai.utils import dicom, ome_zarr
 
-    cache = ome_zarr._DecodedChunkCache(1 << 30)
-    monkeypatch.setattr("konfai.data.patching.budget.resident_floor", lambda: None)  # no workflow holds a floor
-    monkeypatch.setattr(ome_zarr, "_CHUNK_CACHE", cache)
-    monkeypatch.setattr(patching_module, "reset_resident_peak", lambda: True)
-    monkeypatch.setattr(patching_module, "resident_bytes", lambda: 1_000_000)
-    peak = {"value": 1_000_000}
-    monkeypatch.setattr(patching_module, "peak_resident_bytes", lambda: peak["value"])
-
-    meter = open_held_meter(None)
-    chunk = np.ones((256, 256), np.float32)  # 256 KiB decoded, kept by the cache past the scope
-    cache.put(("store", 0), chunk)
-    peak["value"] = 1_000_000 + chunk.nbytes + 100_000  # the process grew by the chunk and by the scope's own 100 KB
-    assert meter is not None and meter.held() == 100_000, "the cache's growth is not the scope's cost"
-
-
-def test_a_host_meter_does_not_charge_the_scope_for_the_plane_cache_it_filled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The DICOM plane cache claims the same budget line as the chunk cache, so it comes off the
-    same peak. Only the chunk cache was subtracted, and a DICOM sweep paid for the cache it filled."""
-    from konfai.data.patching import budget as patching_module
-    from konfai.utils import dicom
-
-    monkeypatch.setattr("konfai.data.patching.budget.resident_floor", lambda: None)
+    monkeypatch.setattr(budget, "resident_floor", lambda: None)  # no workflow holds a floor
+    monkeypatch.setattr(ome_zarr, "_CHUNK_CACHE", ome_zarr._DecodedChunkCache(1 << 30))
     monkeypatch.setattr(dicom, "_plane_cache", dicom._DecodedPlaneCache())
-    monkeypatch.setattr(patching_module, "reset_resident_peak", lambda: True)
-    monkeypatch.setattr(patching_module, "resident_bytes", lambda: 1_000_000)
+    monkeypatch.setattr(budget, "reset_resident_peak", lambda: True)
+    monkeypatch.setattr(budget, "resident_bytes", lambda: 1_000_000)
     peak = {"value": 1_000_000}
-    monkeypatch.setattr(patching_module, "peak_resident_bytes", lambda: peak["value"])
+    monkeypatch.setattr(budget, "peak_resident_bytes", lambda: peak["value"])
 
     meter = open_held_meter(None)
-    plane = np.ones((256, 256), np.float32)  # 256 KiB decoded, kept by the cache past the scope
-    dicom._plane_cache.put(("slice", 0, 0), plane, 1.0, 0.0)
-    peak["value"] = 1_000_000 + plane.nbytes + 100_000
+    decoded = np.ones((256, 256), np.float32)  # 256 KiB, kept by the cache past the scope
+    if cached == "chunk":
+        ome_zarr._CHUNK_CACHE.put(("store", 0), decoded)
+    else:
+        dicom._plane_cache.put(("slice", 0, 0), decoded, 1.0, 0.0)
+    peak["value"] = 1_000_000 + decoded.nbytes + 100_000  # the process grew by the cache and by the scope's own 100 KB
     assert meter is not None and meter.held() == 100_000, "the cache's growth is not the scope's cost"
 
 
@@ -1205,6 +1269,37 @@ def test_folds_are_kept_only_beside_one_row_of_the_regions(tmp_path: Path, monke
         monkeypatch.setattr(engine, "_priced_peak", lambda plan, rows, one_row=one_row: int(one_row))
         engine.fit_budget(budget)
         assert engine.keeps_folds(engine.plan()) is kept
+
+
+@pytest.mark.parametrize(
+    ("pre", "budget_mib", "rows"),
+    [([Clip(-500.0, 500.0)], 17.5, 32), ([Clip(-500.0, 500.0)], 10.25, 8), ([], 17.5, 128), ([], 10.25, 128)],
+)
+def test_a_reduction_starts_where_each_member_chunk_is_decoded_the_fewest_times(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pre: list[Transform], budget_mib: float, rows: int
+) -> None:
+    """Started on the tallest region that fits, 5 rows then 2 of a 128-row chunk, a chunk was decoded 26 and 64 times
+    where 4 and 16 do. With no stage before the fold nothing priced the chunks: 140 rows and 82 straddled them."""
+    from konfai.utils import ome_zarr
+
+    monkeypatch.setattr(ome_zarr, "_CHUNK_CACHE", None)
+    dataset = Dataset(tmp_path / "cases", "omezarr")
+    for index in range(CASES):
+        dataset.write("CT", f"CASE_{index:03d}", np.zeros((1, 256, 64, 64), np.int16), _attributes())
+    budget = int(budget_mib * 2**20)
+    set_per_rank_budget(budget)
+    engine = CaseReduction(
+        managers=_managers(dataset, pre),
+        reduce=Reduce(operator="Mean", output="t"),
+        post=[],
+        destination=Dataset(tmp_path / "out", "h5"),
+        group="CT",
+    )
+    engine.fit_budget(budget)
+    assert engine.slab_rows == rows
+    engine._open_meter = lambda: None  # type: ignore[method-assign]  # every region at the starting height
+    engine.materialize()
+    assert ome_zarr.chunk_cache_counts()[1] == CASES * 256 // rows
 
 
 def test_the_write_pass_replays_the_folds_the_stat_pass_kept(tmp_path: Path) -> None:

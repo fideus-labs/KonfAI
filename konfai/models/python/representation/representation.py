@@ -20,44 +20,11 @@ from konfai.network import blocks, network
 from konfai.utils.errors import ConfigError
 
 
-class ConvBlock(torch.nn.Module):
-    def __init__(self, in_channels: int, out_channels: int) -> None:
-        super().__init__()
-        self.Conv_0 = torch.nn.Conv3d(
-            in_channels=in_channels,
-            out_channels=out_channels,
-            kernel_size=3,
-            stride=1,
-            padding=1,
-            bias=True,
-        )
-        self.Norm_0 = torch.nn.InstanceNorm3d(num_features=out_channels, affine=True)
-        self.Activation_0 = torch.nn.LeakyReLU(negative_slope=0.01)
-        self.Conv_1 = torch.nn.Conv3d(
-            in_channels=out_channels,
-            out_channels=out_channels,
-            kernel_size=3,
-            stride=1,
-            padding=1,
-            bias=True,
-        )
-        self.Norm_1 = torch.nn.InstanceNorm3d(num_features=out_channels, affine=True)
-        self.Activation_1 = torch.nn.LeakyReLU(negative_slope=0.01)
-
-    def forward(self, tensor: torch.Tensor) -> torch.Tensor:
-        output = self.Conv_0(tensor)
-        output = self.Norm_0(output)
-        output = self.Activation_0(output)
-        output = self.Conv_1(output)
-        output = self.Norm_1(output)
-        output = self.Activation_1(output)
-        return output
-
-
 class UnetCPP1Layers(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.DownConvBlock_0 = ConvBlock(in_channels=1, out_channels=32)
+        config = blocks.BlockConfig(activation="LeakyReLU;0.01", norm_mode="INSTANCE_AFFINE")
+        self.DownConvBlock_0 = blocks.ConvBlock(1, 32, [config] * 2, dim=3)
 
     def forward(self, tensor: torch.Tensor) -> torch.Tensor:
         return self.DownConvBlock_0(tensor)

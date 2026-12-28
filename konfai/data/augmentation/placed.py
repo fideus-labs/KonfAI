@@ -16,26 +16,24 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-"""Draws that depend on where a voxel sits: noise, cut-outs, a companion mask."""
+"""Draws that depend on where a pixel sits: noise, cut-outs, a companion mask."""
 
 from abc import abstractmethod
 from pathlib import Path
 
 import torch
 
-try:
-    import SimpleITK as sitk
-except ImportError:
-    sitk = None  # type: ignore[assignment]
-from konfai.data.augmentation.base import DataAugmentation, _hashed_normal_field, _require_simpleitk
+from konfai.data.augmentation.base import DataAugmentation, _hashed_normal_field
 from konfai.data.sampling import _where
 from konfai.data.transform import LocalityKind, PatchLocality, RegionContext
 from konfai.utils.dataset import Attribute
+from konfai.utils.dataset.attribute import get_infos
 from konfai.utils.errors import AugmentationError
+from konfai.utils.ITK import _require_simpleitk
 
 
 class PlacedDraw(DataAugmentation):
-    """A per-voxel draw whose value at a voxel is a function of the voxel's place in the volume.
+    """A per-pixel draw whose value at a pixel is a function of the pixel's place in the volume.
 
     A region computes its part from where it sits (``offsets``) and the volume's extent (``full``).
     """
@@ -59,7 +57,7 @@ class PlacedDraw(DataAugmentation):
         return self._apply(index, a, tensor, offsets, tuple(int(extent) for extent in context.source_shape))
 
     def _inverse(self, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
-        # A value draw moves no voxel: the inverse a TTA applies is the tensor itself.
+        # A value draw moves no pixel: the inverse a TTA applies is the tensor itself.
         return tensor
 
 
@@ -135,7 +133,7 @@ class CutOUT(PlacedDraw):
     """Cut a box out of the copy and fill it with ``value``.
 
     ``cutout_size`` is the box's edge as a fraction of the volume's extent per axis, in (0, 1], never
-    a count of voxels: a 0.34 box cuts about ``0.34**rank`` of the volume.
+    a count of pixels: a 0.34 box cuts about ``0.34**rank`` of the volume.
     """
 
     def __init__(
@@ -197,16 +195,15 @@ class PlacedMask(DataAugmentation):
         self.mask_path = Path(mask)
         if not self.mask_path.is_file():
             raise AugmentationError(f"Mask file '{self.mask_path}' does not exist.")
-        reader = sitk.ImageFileReader()
-        reader.SetFileName(str(self.mask_path))
-        reader.ReadImageInformation()
-        self.mask_shape = tuple(reversed(reader.GetSize()))
+        self.mask_shape = tuple(get_infos(self.mask_path)[0][1:])
         self._mask: torch.Tensor | None = None
         self.positions: dict[int, list[torch.Tensor]] = {}
         self.value = value
 
     def _load_mask(self) -> torch.Tensor:
         if self._mask is None:
+            import SimpleITK as sitk
+
             self._mask = torch.from_numpy(sitk.GetArrayFromImage(sitk.ReadImage(str(self.mask_path))))
         return self._mask
 

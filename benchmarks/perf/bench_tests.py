@@ -26,9 +26,8 @@ tree (``RUSAGE_CHILDREN``, which counts the waited-for descendants pytest-xdist 
 failures. Unpinned, every worker runs torch with every core: the audit of 2026-09-06 measured the pin
 at 8.4x on a quiet 24-core machine. ``--with-full`` adds the full suite, pinned.
 
-The pinned run is the median of ``--repeats`` and the metric compared to a baseline. The unpinned
-run takes minutes, so it runs once, and its workers oversubscribe every core, so two of its walls
-differ by a tenth: it is reported in ``unpinned`` and through ``pin_speedup``.
+The pinned run is the median of ``--repeats``. The unpinned run takes minutes, so it runs once: it is
+reported in ``unpinned`` and through ``pin_speedup``.
 """
 
 from __future__ import annotations

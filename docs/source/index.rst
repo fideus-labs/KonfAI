@@ -108,7 +108,6 @@ KonfAI documentation
    Register two images <usage/registration>
    Large images <usage/large-images>
    Package an app <usage/packaging-apps>
-   Run without Python <usage/portable>
 
 .. toctree::
    :maxdepth: 1

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Field from "./Field";
@@ -43,6 +43,13 @@ const PATH_LINKS: Components = {
     );
   },
 };
+
+// The page renders on every event of a run's feed: an answer is parsed again only when its text changed.
+const Markdown = memo(({ text }: { text: string }) => (
+  <ReactMarkdown remarkPlugins={[remarkGfm]} components={PATH_LINKS}>
+    {text}
+  </ReactMarkdown>
+));
 
 export function clearChat(session: string): void {
   try {
@@ -92,7 +99,6 @@ const STEP_LABEL: Record<Step, string> = { data: "Data", model: "Model", predict
 // The step a job of each kind writes.
 const JOB_STEP: Record<string, Step> = {
   train: "model",
-  resume: "model",
   finetune: "model",
   prediction: "predictions",
   infer: "predictions",
@@ -455,6 +461,7 @@ export default function Chat({
   // bar resetting to the generic starters. Re-read on a job starting or ending too: that is the experiment
   // moving stage without a turn, and the bar would otherwise offer the previous stage's actions.
   useEffect(() => {
+    if (!active) return; // every experiment's chat is mounted
     let cancelled = false;
     getJson<{ workflow?: Flow; moves?: Move[]; jobs?: Job[] }>(`/api/experiment?session=${encodeURIComponent(session)}`)
       .then((d) => {
@@ -469,7 +476,7 @@ export default function Chat({
     return () => {
       cancelled = true;
     };
-  }, [session, runStatus]);
+  }, [active, session, runStatus]);
 
   // A dataset chosen for this task injects an "inspect it" message into the conversation.
   useEffect(() => {
@@ -483,9 +490,8 @@ export default function Chat({
     );
   }
 
-  // Stop asks the AGENT to stop, it does not just hang up on it. Aborting the fetch left the turn
-  // running server-side: its tools kept firing, the stream died with a CancelledError the handler
-  // never sees, and the next question was answered by the leftovers of this one.
+  // Stop asks the AGENT to stop, it does not just hang up on it: aborting the fetch leaves its tools
+  // firing until the next message rebuilds the agent.
   function stop() {
     postJson("/api/chat/interrupt", { session }).catch(() => {
       /* a backend without the channel: the turn ends on its own */
@@ -504,15 +510,10 @@ export default function Chat({
       queued.current.push(text);
       if (override === undefined) setInput("");
       setMessages((prev) => [...prev, { id: nextId++, role: "user", text }]);
-      postJson("/api/chat/interrupt", { session }).catch(() => {
-        /* nothing to interrupt, or a backend without the channel: the queue covers it */
-      });
+      stop();
       return;
     }
-    if (onSubmit?.(text)) {
-      if (override === undefined) setInput("");
-      return; // a draft: the parent creates the task and re-sends there
-    }
+    if (onSubmit?.(text)) return; // a draft: the parent creates the task and re-sends there, or fails and the text stays
     if (override === undefined) setInput("");
     busyRef.current = true;
     setBusy(true);
@@ -539,10 +540,13 @@ export default function Chat({
         setInput((v) => v || text);
       }
     } finally {
-      busyRef.current = false;
-      setBusy(false);
-      const next = queued.current.shift();
-      if (next !== undefined) void send(next, true); // whatever was typed while this turn ran
+      // The answer was done before its stream ended (the title came last): the next turn may be under way.
+      if (ctrlRef.current === ctrl) {
+        busyRef.current = false;
+        setBusy(false);
+        const next = queued.current.shift();
+        if (next !== undefined) void send(next, true); // whatever was typed while this turn ran
+      }
     }
   }
 
@@ -831,9 +835,7 @@ export default function Chat({
                         if (path) onOpenPath?.(path);
                       }}
                     >
-                      <ReactMarkdown remarkPlugins={[remarkGfm]} components={PATH_LINKS}>
-                        {p.text}
-                      </ReactMarkdown>
+                      <Markdown text={p.text} />
                     </div>
                   ) : p.kind === "error" ? (
                     <div key={i} className="err">

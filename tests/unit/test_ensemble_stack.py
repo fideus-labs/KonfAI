@@ -26,6 +26,7 @@ import torch
 
 pytest.importorskip("SimpleITK")
 
+from konfai.data.reduction import Vote
 from konfai.data.transform import InferenceStack, Magnitude, SegmentationDisagreement, StandardDeviation
 from konfai.data.transform.ensemble import MEMBERS_ATTRIBUTE, stack_members
 from konfai.utils.dataset import (
@@ -141,6 +142,50 @@ def test_members_that_are_label_maps_vote(tmp_path: Path) -> None:
     assert stage("P000", quantized, _attributes()).flatten().tolist() == [20, 150]
     data, _ = Dataset(str(tmp_path / "classes"), "mha").read_data("InferenceStack", "P000")
     assert data.flatten().tolist() == [1, 1]
+
+
+def test_a_label_past_255_keeps_its_value_in_a_seg_stack(tmp_path: Path) -> None:
+    scores = torch.zeros(2, 300, 1, 1, 1)
+    scores[:, 299] = 1
+    InferenceStack(dataset=f"{tmp_path}:mha", mode="Seg")("P000", scores, _attributes())
+    assert Dataset(str(tmp_path), "mha").read_data("InferenceStack", "P000")[0].flatten().tolist() == [299, 299]
+
+
+def test_labels_mode_votes_every_channel_of_every_member(tmp_path: Path) -> None:
+    """In Labels mode each channel of a member is a label map of its own: the stack holds them member-major and they
+    vote, whole, copy by copy or slab by slab."""
+    copies = torch.tensor([[[3, 1, 2], [3, 2, 0]], [[7, 2, 1], [5, 5, 1]]], dtype=torch.uint8).reshape(2, 2, 3, 1, 1)
+    voted = torch.tensor([3, 2, 1], dtype=torch.uint8).reshape(1, 3, 1, 1)
+    members = copies.flatten(0, 1).numpy()  # member-major, then the channel
+
+    def stacked(name: str, fold) -> None:
+        stage = InferenceStack(dataset=f"{tmp_path / name}:mha", mode="Labels")
+        assert torch.equal(fold(stage), voted)
+        data, header = Dataset(str(tmp_path / name), "mha").read_data("InferenceStack", "P000")
+        assert data.dtype == "uint8" and (data == members).all()
+        assert int(float(header[MEMBERS_ATTRIBUTE])) == 4
+
+    def slabs(stage: InferenceStack) -> torch.Tensor:
+        rows = [slice(z, z + 1) for z in range(3)]
+        return torch.cat([stage.stream_slab("P000", copies[:, :, z], z, [3, 1, 1], _attributes()) for z in rows], dim=1)
+
+    stacked("whole", lambda stage: stage("P000", copies, _attributes()))
+    stacked("copies", lambda stage: stage.fold_copies("P000", copies.split(1), 2, _attributes()))
+    stacked("slabs", slabs)
+    assert InferenceStack(mode="Labels").case_working_multiple("P000") == Vote.working_multiple
+
+
+def test_the_median_of_an_even_count_averages_its_middle_pair_as_the_median_reduction_does(tmp_path: Path) -> None:
+    members = torch.stack([torch.full((1, 2, 3, 4), 1.0), torch.full((1, 2, 3, 4), 3.0)])
+    median = InferenceStack(dataset=f"{tmp_path}:mha", mode="median")("P000", members, _attributes())
+    assert torch.equal(median, torch.full((1, 2, 3, 4), 2.0))
+
+
+def test_an_unknown_mode_is_refused() -> None:
+    from konfai.utils.errors import TransformError
+
+    with pytest.raises(TransformError, match="'Labels'"):
+        InferenceStack(mode="labels")
 
 
 def test_a_stack_of_fields_is_refused_where_its_count_is_lost(tmp_path: Path) -> None:

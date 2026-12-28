@@ -14,10 +14,26 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The notebooks' setup cell (examples/konfai_demo.py) installs what a notebook asks for and is missing."""
+"""What the notebooks share (examples/konfai_demo.py)."""
 
-from __future__ import annotations
-
+import runpy
+import sys
+import types
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[2]
+DEMO = Path(__file__).resolve().parents[2] / "examples" / "konfai_demo.py"
+
+
+def test_the_cases_are_downloaded_once_into_the_dataset_folder(tmp_path, monkeypatch) -> None:
+    calls = []
+
+    def download(repository, *, allow_patterns, local_dir, **_) -> None:
+        calls.append((repository, allow_patterns))
+        for case in ("B", "A"):
+            (local_dir / "Synthesis" / case).mkdir(parents=True)
+            (local_dir / "Synthesis" / case / "MR.mha").touch()
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", types.SimpleNamespace(snapshot_download=download))
+    fetch_cases = runpy.run_path(str(DEMO))["fetch_cases"]
+    assert fetch_cases(tmp_path, "Synthesis") == fetch_cases(tmp_path, "Synthesis") == ["A", "B"]
+    assert calls == [("VBoussot/konfai-demo", "Synthesis/**")]

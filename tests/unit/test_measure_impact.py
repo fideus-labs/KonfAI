@@ -19,7 +19,10 @@
 import itertools
 import json
 import os
+import sys
+from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -27,6 +30,7 @@ import torch
 from konfai.metric.measure import impact
 from konfai.metric.measure.impact import _EPS, ImpactFeatureModel, IMPACTReg, distance, onto_image_grid
 from konfai.utils.errors import MeasureError
+from konfai.utils.hub import MODELS_REVISION
 
 
 class _FeaturesAndHead(torch.nn.Module):
@@ -36,15 +40,57 @@ class _FeaturesAndHead(torch.nn.Module):
         return [x * 2.0, (x > 0).long()]
 
 
-def test_a_ref_is_fetched_at_the_pinned_revision_unless_it_names_one(tmp_path: Path, monkeypatch) -> None:
-    calls: list[dict] = []
-    monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: lambda **kw: calls.append(kw) or str(tmp_path))
-    impact.fetch_model("org/repo:TS/M730.pt")
-    impact.fetch_model("org/repo@abc123:TS/M730.pt")
-    assert [(c["repo_id"], c["revision"], c["filename"]) for c in calls] == [
-        ("org/repo", impact.MODELS_REVISION, "TS/M730.pt"),
-        ("org/repo", "abc123", "TS/M730.pt"),
+@pytest.fixture
+def hub_errors(monkeypatch) -> SimpleNamespace:
+    """The errors of ``huggingface_hub``, which the ``dev`` extra leaves out: a test replaces the download beside them."""
+    missing = type("EntryNotFoundError", (Exception,), {})
+    errors = SimpleNamespace(
+        EntryNotFoundError=missing, LocalEntryNotFoundError=type("LocalEntryNotFoundError", (missing,), {})
+    )
+    monkeypatch.setitem(sys.modules, "huggingface_hub.errors", errors)
+    return errors
+
+
+def test_every_model_is_fetched_at_a_pinned_revision_unless_its_ref_names_one(
+    tmp_path: Path, monkeypatch, hub_errors
+) -> None:
+    calls: list[tuple] = []
+
+    def download(repo_id: str, filename: str, revision: str | None, repo_type: str) -> str:
+        calls.append((repo_id, revision, filename))
+        return str(tmp_path)
+
+    monkeypatch.setattr(impact, "_require_optional", lambda *args, **kwargs: SimpleNamespace(hf_hub_download=download))
+    monkeypatch.setattr(impact, "_check_feature_model", lambda *args: None)
+    ours, pin, old = impact.MODELS_REPO, MODELS_REVISION, "Dino/DinoV2_Small_PatchTokens.pt"
+    impact.fetch_model(f"{ours}:TS/M730.pt")
+    impact.fetch_model(f"{ours}@abc123:TS/M730.pt")
+    impact.fetch_model("org/repo:M.pt")
+    ImpactFeatureModel.download("TS/M291.pt", 1, [1.0], [0, 0])
+    ImpactFeatureModel.download(old, 3, [1.0], [0, 0], repo_id=f"{ours}@main")
+    ImpactFeatureModel.download(f"{ours}@main:{old}", 3, [1.0], [0, 0])
+    impact.SAM_Perceptual()
+    assert calls == [
+        (ours, pin, "TS/M730.pt"),
+        (ours, "abc123", "TS/M730.pt"),
+        ("org/repo", None, "M.pt"),
+        (ours, pin, "TS/M291.pt"),
+        (ours, "main", old),
+        (ours, "main", old),
+        (ours, pin, "SAM2.1/SAM2.1_Small.pt"),
+        ("VBoussot/ImpactSynth", "4da7b7b2a80a4cbafbad55f15b1e30fc949e1f72", "SAM2.1_Small.safetensors"),
     ]
+
+
+def test_a_file_the_pinned_revision_lacks_names_the_revision_and_the_way_to_another(monkeypatch, hub_errors) -> None:
+    def download(**kwargs: object) -> str:
+        raise hub_errors.EntryNotFoundError("404")
+
+    monkeypatch.setattr(impact, "_require_optional", lambda *args, **kwargs: SimpleNamespace(hf_hub_download=download))
+    with pytest.raises(MeasureError) as raised:
+        impact.fetch_model(f"{impact.MODELS_REPO}:Dino/Gone.pt")
+    assert MODELS_REVISION in str(raised.value)
+    assert f"{impact.MODELS_REPO}@main:Dino/Gone.pt" in str(raised.value)
 
 
 def test_a_local_ref_must_exist_and_a_drive_letter_is_a_local_path(tmp_path: Path) -> None:
@@ -60,17 +106,26 @@ def test_a_model_takes_its_shape_from_the_registry_and_a_local_one_the_default(t
     path = tmp_path / "model.pt"
     torch.jit.script(_FeaturesAndHead()).save(str(path))
     registry = tmp_path / "models.json"
-    entry = {"dimension": "2", "numberofchannels": "3", "fov": [5, 11], "multiple": 16}
+    entry = {"dimension": "2", "numberofchannels": "3", "fov": [5, 11], "multiple": 16, "minimum": 32}
     registry.write_text(json.dumps({"VGG/VGG16.pt": entry, str(path): {**entry, "dimension": "3"}}))
     monkeypatch.setattr(impact, "fetch_model", lambda ref: path)
     monkeypatch.setenv("KONFAI_IMPACT_MODELS_REGISTRY", str(registry))
 
     model = ImpactFeatureModel.from_ref("org/repo:VGG/VGG16.pt", [1.0, 0.0])
-    assert (model.dim, model.in_channels, model.fov, model.multiple) == (2, 3, [5, 11], 16)
+    assert (model.dim, model.in_channels, model.fov, model.multiple, model.minimum) == (2, 3, [5, 11], 16, 32)
     assert ImpactFeatureModel.from_ref(str(path), [1.0, 0.0]).dim == 3  # a local model the registry names
     monkeypatch.delenv("KONFAI_IMPACT_MODELS_REGISTRY")
     local = ImpactFeatureModel.from_ref(str(path), [1.0, 0.0])
-    assert (local.dim, local.in_channels, local.fov, local.multiple) == (3, 1, None, 0)
+    assert (local.dim, local.in_channels, local.fov, local.multiple, local.minimum) == (3, 1, None, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("multiple", "minimum", "side"), [(0, 0, 64), (48, 0, 96), (0, 128, 128), (16, 72, 80), (128, 128, 128)]
+)
+def test_a_model_is_probed_at_64_pixels_at_least_its_minimum_on_its_multiple(multiple, minimum, side) -> None:
+    model = ImpactFeatureModel("model.pt", 1, [1.0], None, 3)
+    model.multiple, model.minimum = multiple, minimum
+    assert model._probe_side() == side
 
 
 def test_the_receptive_field_is_the_deepest_weighted_layer_s() -> None:
@@ -232,6 +287,13 @@ def test_the_lncc_reads_the_whole_window_around_a_voxel() -> None:
     torch.testing.assert_close(distance("LNCC", moved, fixed, None, kernel, 0), expected, rtol=1e-4, atol=1e-6)
 
 
+def test_the_lncc_stays_within_its_bounds_where_single_precision_loses_a_variance() -> None:
+    """Far from 0 a window's moments cancel in float32 and its variance falls to the floor, under a covariance
+    that does not: unbounded, the squared correlation of a map with itself came out in the tens of millions."""
+    features = torch.tensor([1000.0, 1000.1, 1000.2, 1000.3, 1000.4, 1000.5, 1000.6, 1000.7]).reshape(1, 1, 1, 8)
+    assert 0.0 <= distance("LNCC", features, features.clone(), None, 5, 0).item() <= 1.0
+
+
 class _TwoLayers(torch.nn.Module):
     """An IMPACT extractor of two layers, the second at half the resolution."""
 
@@ -368,16 +430,13 @@ def _stub_model(network: torch.nn.Module, weights: list[float]) -> ImpactFeature
     return model
 
 
-class _Constant(torch.nn.Module):
-    def forward(self, tile: torch.Tensor, nb_layers: torch.Tensor, stats: torch.Tensor) -> list[torch.Tensor]:
-        return [torch.full((tile.shape[0], 2, *tile.shape[2:]), 3.0)]
-
-
-def test_a_tiled_volume_leaves_no_seam() -> None:
-    # KonfAI's cosine window sums to one over the overlap: constant features come back constant.
-    (volume,) = _stub_model(_Constant(), [1.0]).volume(torch.rand(1, 1, 40, 24, 70), patch=32, overlap=0.25)
-    assert volume.shape == (1, 2, 40, 24, 70)
-    assert torch.allclose(volume, torch.full_like(volume, 3.0), atol=1e-5)
+def _blocks(image: torch.Tensor, block: int, halo: int, stride: int = 1) -> Iterator[tuple[torch.Tensor, tuple]]:
+    """``image``'s blocks of ``block`` pixels a side, each read with ``halo`` around it, and its own pixels in it."""
+    shape = list(image.shape[2:])
+    for start in itertools.product(*(range(0, extent, block) for extent in shape)):
+        stop = [min(at + block, extent) for at, extent in zip(start, shape, strict=True)]
+        low, high, own = impact.block_region(start, stop, [halo] * len(shape), shape, stride)
+        yield image[(..., *(slice(lo, hi) for lo, hi in zip(low, high, strict=True)))], own
 
 
 class _InstanceNormed(torch.nn.Module):
@@ -499,15 +558,16 @@ def test_a_2d_network_samples_a_plane_at_its_voxel_size() -> None:
     assert torch.allclose(sized, native, atol=1e-5)
 
 
-def test_a_padded_image_is_normalised_over_its_own_cells() -> None:
-    # Padded up to its input multiple, the whole image is normalised over its own voxels, as its blocks are: the two
-    # routes give the same features.
+@pytest.mark.parametrize(("multiple", "minimum", "block"), [(4, 0, 8), (0, 16, 32)])
+def test_a_padded_image_is_normalised_over_its_own_cells(multiple: int, minimum: int, block: int) -> None:
+    # Padded up to its input multiple or to the smallest input, the whole image is normalised over its own voxels, as
+    # its blocks are: the two routes give the same features.
     model = _stub_model(_InstanceNormed(), [1.0])
-    model.multiple = 4
+    model.multiple, model.minimum = multiple, minimum
     image = torch.rand(1, 1, 18, 14, 10, generator=torch.Generator().manual_seed(2)) * torch.linspace(1, 3, 10)
     statistics = impact._statistics(image)[0]
     (whole,) = model.volume(image, statistics=statistics)
-    norms = model.norms(lambda: impact._blocks(image, 8, 4, 4), statistics)  # on the multiple, as volume cuts them
+    norms = model.norms(lambda: _blocks(image, block, 4, 4), statistics)  # on the multiple
     (gathered,) = model.volume(image, statistics=statistics, norms=norms)
     assert torch.allclose(whole, gathered, atol=1e-5)
 
@@ -541,28 +601,11 @@ def test_a_half_network_s_blocks_are_normalised_as_the_whole_image(monkeypatch: 
     blocks = []
     for half in (False, True):
         model = _stub_model(_InstanceNormed(), [1.0])
-        model.fov = [3]
         monkeypatch.setattr(model, "_half", lambda device, half=half: half)  # float16 on the CPU: no pooling here
-        assert len(model.norms(lambda model=model: impact._blocks(image, 8, 4), statistics)) == 1
-        blocks.append(model.volume(image, patch=12, statistics=statistics)[0])
+        norms = model.norms(lambda: _blocks(image, 8, 4), statistics)
+        assert len(norms) == 1
+        blocks.append(model.volume(image[..., :12], statistics=statistics, norms=norms)[0])
     assert torch.allclose(blocks[1], blocks[0], atol=1e-2)
-
-
-def test_the_normalisations_of_a_tiled_volume_are_gathered_on_their_stride(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Blocks of 9 would start the second one on an odd voxel, its cells of 2 then not the whole image's: the pass
-    # that gathers the normalisations takes its blocks and halos on their stride.
-    model = _stub_model(_PooledNormed(), [1.0])
-    model.fov = [6]
-    assert model.norm_stride("cpu") == 2
-    seen: list[tuple[int, int, int]] = []
-    blocks = impact._blocks
-    monkeypatch.setattr(
-        impact,
-        "_blocks",
-        lambda image, block, halo, stride: (seen.append((block, halo, stride)), blocks(image, block, halo, stride))[1],
-    )
-    model.volume(torch.rand(1, 1, 20, 18, 22), patch=9)
-    assert seen and all(block % 2 == 0 and halo % 2 == 0 and stride == 2 for block, halo, stride in seen)
 
 
 def test_blocks_normalised_by_the_gathered_statistics_give_the_whole_images_features() -> None:
@@ -571,7 +614,7 @@ def test_blocks_normalised_by_the_gathered_statistics_give_the_whole_images_feat
     model, image = _stub_model(_InstanceNormed(), [1.0]), torch.rand(1, 1, 20, 16, 12) * torch.linspace(1, 3, 12)
     statistics = impact._statistics(image)[0]
     (whole,) = model.volume(image, statistics=statistics)
-    norms = model.norms(lambda: impact._blocks(image, 8, 2), statistics)
+    norms = model.norms(lambda: _blocks(image, 8, 2), statistics)
     errors = {}
     for given in (None, norms):
         tiled = torch.zeros_like(whole)
@@ -603,7 +646,7 @@ def test_the_normalisations_are_gathered_on_blocks_padded_to_the_models_multiple
     torch.manual_seed(0)
     model, image = _stub_model(_NormedOnSixteen(), [1.0]), torch.rand(1, 1, 20, 32, 40)
     model.multiple = 16
-    (mean, var), *_ = model.norms(lambda: impact._blocks(image, 16, 16), impact._statistics(image)[0])
+    (mean, var), *_ = model.norms(lambda: _blocks(image, 16, 16), impact._statistics(image)[0])
     features = model.model.conv(image).double()
     assert torch.allclose(mean.double(), features.mean((0, 2, 3, 4)), atol=1e-5)
     assert torch.allclose(var.double(), features.var((0, 2, 3, 4), unbiased=False), atol=1e-5)
@@ -625,32 +668,29 @@ def test_a_volume_rounds_its_input_up_to_the_models_multiple() -> None:
     assert model.volume(image)[0].shape == (1, 4, 40, 40, 40)
 
 
+def test_a_volume_pads_an_axis_up_to_the_models_smallest_input() -> None:
+    # An image of 10 slices, as a cardiac MR, on a network that takes 16 pixels a side at least.
+    model, image = _stub_model(_NeedsSixteen(), [1.0]), torch.rand(1, 1, 10, 48, 48)
+    model.minimum = 16
+    (features,) = model.volume(image)
+    assert torch.allclose(features, image.expand(1, 4, -1, -1, -1), atol=1e-5)
+
+
 class _TwoResolutions(torch.nn.Module):
     def forward(self, tile: torch.Tensor, nb_layers: torch.Tensor, stats: torch.Tensor) -> list[torch.Tensor]:
         coarse = torch.nn.functional.avg_pool3d(tile, 2)
         return [tile.repeat(1, 3, 1, 1, 1), coarse.repeat(1, 5, 1, 1, 1)]
 
 
-class _HalfConstant(torch.nn.Module):
-    def forward(self, tile: torch.Tensor, nb_layers: torch.Tensor, stats: torch.Tensor) -> list[torch.Tensor]:
-        return [torch.full((tile.shape[0], 5, *(size // 2 for size in tile.shape[2:])), 3.0)]
-
-
-def test_a_volume_blends_each_layer_on_its_own_grid() -> None:
+def test_a_volume_gives_each_layer_on_its_own_grid() -> None:
     # A segmentation network hands back coarser deeper layers (M730: 64/32/16 voxels for a 64-voxel tile). As in
-    # itk-impact, they are blended and normalised on their grid, the tiles scaled to it, and read at the image voxels.
-    layers = _stub_model(_TwoResolutions(), [1.0, 1.0]).volume(torch.rand(1, 1, 16, 16, 16))
-    assert [tuple(layer.shape) for layer in layers] == [(1, 3, 16, 16, 16), (1, 5, 8, 8, 8)]
-    (coarse,) = _stub_model(_HalfConstant(), [1.0]).volume(torch.rand(1, 1, 40, 24, 70), patch=32)
-    assert coarse.shape == (1, 5, 20, 12, 35)
-    assert torch.allclose(coarse, torch.full_like(coarse, 3.0), atol=1e-5)
-    assert onto_image_grid(coarse, (40, 24, 70)).shape == (1, 5, 40, 24, 70)
-
-
-def test_a_coarse_layer_stays_constant_where_tiles_round_to_one_cell() -> None:
-    # Tiles a voxel apart start on the same cell of a layer half the resolution: each still weighs in the blend.
-    (coarse,) = _stub_model(_HalfConstant(), [1.0]).volume(torch.rand(1, 1, 40, 24, 70), patch=32, overlap=0.97)
-    assert torch.allclose(coarse, torch.full_like(coarse, 3.0), atol=1e-5)
+    # itk-impact, they are normalised on their grid, the cells the padding adds left out, and read at the image voxels.
+    model, image = _stub_model(_TwoResolutions(), [1.0, 1.0]), torch.rand(1, 1, 16, 10, 16)
+    model.multiple = 8
+    fine, coarse = model.volume(image)
+    assert tuple(fine.shape) == (1, 3, 16, 10, 16) and tuple(coarse.shape) == (1, 5, 8, 5, 8)
+    assert torch.equal(coarse, torch.nn.functional.avg_pool3d(image, 2).repeat(1, 5, 1, 1, 1))
+    assert onto_image_grid(coarse, (16, 10, 16)).shape == (1, 5, 16, 10, 16)
 
 
 class _WithHead(torch.nn.Module):

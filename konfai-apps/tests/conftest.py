@@ -21,6 +21,9 @@ and the standalone package root to `sys.path` to support local `pytest`
 invocations without requiring a prior editable install.
 """
 
+import codecs
+import locale
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -36,6 +39,22 @@ for path in (REPO_ROOT, KONFAI_APPS_ROOT):
         sys.path.insert(0, str(path))
 
 
+@pytest.fixture
+def ascii_locale():
+    """The locale's encoding set to ASCII: a file opened without an encoding takes it, as it takes the
+    ANSI code page on Windows, and any character outside it fails there the same way."""
+    if sys.flags.utf8_mode:
+        pytest.skip("UTF-8 mode ignores the locale's encoding")
+    previous = locale.setlocale(locale.LC_CTYPE)
+    locale.setlocale(locale.LC_CTYPE, "C")
+    try:
+        if codecs.lookup(locale.getencoding()).name == "utf-8":
+            pytest.skip("this platform's C locale is UTF-8")
+        yield
+    finally:
+        locale.setlocale(locale.LC_CTYPE, previous)
+
+
 class _HubFolder(SimpleNamespace):
     pass
 
@@ -45,7 +64,7 @@ class FakeHub:
     it out: a snapshot per commit, ``refs/main`` naming :attr:`COMMIT`. :attr:`sha256` names the files LFS holds, by
     their content's hash; git holds the others."""
 
-    COMMIT = "0123abcd"
+    COMMIT = "0123abcd" * 5
 
     def __init__(self, root: Path, cache: Path) -> None:
         self.root, self.cache = root, cache
@@ -54,12 +73,24 @@ class FakeHub:
     def snapshot(self, repo_id: str, revision: str | None = None) -> Path:
         return self.cache / f"models--{repo_id.replace('/', '--')}" / "snapshots" / (revision or self.COMMIT)
 
+    def commit(self, revision: str | None) -> str:
+        """The commit ``revision`` names: itself when it is one, :attr:`COMMIT` for a branch or a tag."""
+        return revision if revision and re.fullmatch(r"[0-9a-f]{40}", revision) else self.COMMIT
+
+    def resolve(self, repo_id: str, revision: str | None) -> str:
+        """The commit a download at ``revision`` reads. As huggingface_hub, a branch or a tag records it in ``refs``
+        before any file is there; a commit records nothing."""
+        commit = self.commit(revision)
+        if commit != revision:
+            refs = self.cache / f"models--{repo_id.replace('/', '--')}" / "refs"
+            refs.mkdir(parents=True, exist_ok=True)
+            (refs / (revision or "main")).write_text(commit, encoding="utf-8")
+        return commit
+
     def fetch(self, repo_id: str, filename: str, revision: str | None = None) -> str:
         """``filename`` of ``repo_id`` downloaded at ``revision`` (``main`` by default): its path in the cache."""
-        refs = self.cache / f"models--{repo_id.replace('/', '--')}" / "refs"
-        refs.mkdir(parents=True, exist_ok=True)
-        (refs / "main").write_text(self.COMMIT, encoding="utf-8")
-        path = self.snapshot(repo_id, revision) / filename
+        commit = self.resolve(repo_id, revision)
+        path = self.snapshot(repo_id, commit) / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(self.root / repo_id / filename, path)
         return str(path)
@@ -84,7 +115,7 @@ def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHub:
         base = fake.root / repo_id
         names = [f.relative_to(base).as_posix() for f in base.rglob("*") if f.is_file()]
         return SimpleNamespace(
-            sha=fake.COMMIT,
+            sha=fake.commit(revision),
             siblings=[
                 SimpleNamespace(
                     rfilename=name,
@@ -98,9 +129,10 @@ def hub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHub:
     def snapshot(repo_id, revision=None, allow_patterns=(), local_files_only=False, **kwargs):
         if local_files_only:
             return snapshot_download(repo_id, revision=revision, local_files_only=True, **kwargs)
+        commit = fake.resolve(repo_id, revision)
         for name in allow_patterns:
-            fake.fetch(repo_id, name)
-        return str(fake.snapshot(repo_id))
+            fake.fetch(repo_id, name, commit)
+        return str(fake.snapshot(repo_id, commit))
 
     def download(repo_id, filename, revision=None, local_files_only=False, **kwargs):
         if local_files_only:

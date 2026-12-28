@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from io import StringIO
 from pathlib import Path
@@ -71,6 +72,16 @@ def read_text_range(path: Path, max_chars: int = 20000, offset: int = 0) -> dict
 
 
 _BINARY_SNIFF_BYTES = 4096
+
+
+def is_binary(path: Path) -> bool:
+    """Whether a file's first bytes hold a NUL, which no text does."""
+    if not path.is_file():
+        return False
+    with path.open("rb") as handle:
+        return b"\x00" in handle.read(_BINARY_SNIFF_BYTES)
+
+
 _DELIMITED_SUFFIXES = {".csv": ",", ".tsv": "\t"}
 #: The one binary format read_dataset_sidecar reads structurally (an ITK transform), wherever the file lives.
 HDF5_SUFFIXES = frozenset({".h5", ".hdf5"})
@@ -151,7 +162,8 @@ def _itk_transform_summary(path: Path) -> dict[str, Any] | None:
                     # A dense grid is summarised without ever being loaded whole: [()] on a
                     # displacement field materializes gigabytes before the stats run.
                     entry["parameter_count"] = int(dataset.size)
-                    if dataset.ndim == 1 and dataset.size % 3 == 0:
+                    # (x, y, z) per pixel: a B-spline stores its parameters axis by axis
+                    if re.fullmatch(r"DisplacementFieldTransform_\w+_3_3", entry.get("type", "")):
                         entry["displacement_summary"] = _dense_displacement_summary(dataset)
             transforms.append(entry)
     return {
@@ -217,9 +229,7 @@ def read_dataset_sidecar(path: Path, max_lines: int = 200, max_chars: int = 6553
         transform = _itk_transform_summary(path)
         if transform is not None:
             return transform
-    with path.open("rb") as handle:
-        head = handle.read(_BINARY_SNIFF_BYTES)
-    if b"\x00" in head:
+    if is_binary(path):
         header = _volume_header(path)
         if header is not None:
             return header
@@ -254,14 +264,19 @@ def read_dataset_sidecar(path: Path, max_lines: int = 200, max_chars: int = 6553
     return payload
 
 
-def read_text_tail(path: Path, max_lines: int) -> str:
+#: How many lines a log tail holds when nobody says.
+MAX_LOG_TAIL_LINES = int(os.environ.get("KONFAI_MCP_LOG_TAIL_LINES", "200"))
+
+
+def read_text_tail(path: Path, max_lines: int = MAX_LOG_TAIL_LINES) -> str:
     """Return the last ``max_lines`` lines of a text file efficiently."""
     if not path.exists() or max_lines <= 0:
         return ""
 
     chunk_size = 8192
-    remaining = max_lines
-    chunks: list[str] = []
+    # One line break more than the lines returned: the first line read starts anywhere in its line.
+    remaining = max_lines + 1
+    chunks: list[bytes] = []
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         position = handle.tell()
@@ -269,21 +284,10 @@ def read_text_tail(path: Path, max_lines: int) -> str:
             read_size = min(chunk_size, position)
             position -= read_size
             handle.seek(position)
-            chunk = handle.read(read_size).decode("utf-8", errors="replace")
+            chunk = handle.read(read_size)
             chunks.append(chunk)
-            remaining -= chunk.count("\n")
+            remaining -= chunk.count(b"\n")
 
-    text = "".join(reversed(chunks))
-    lines = text.splitlines()
+    # Decoded once: a chunk boundary falls inside a multi-byte character.
+    lines = b"".join(reversed(chunks)).decode("utf-8", errors="replace").splitlines()
     return "\n".join(lines[-max_lines:])
-
-
-def full_suffix(path: Path) -> str:
-    """Return all suffixes joined together, for example ``.nii.gz``."""
-    return "".join(path.suffixes)
-
-
-def basename_without_suffixes(path: Path) -> str:
-    """Return the basename of ``path`` without compound suffixes."""
-    suffix = full_suffix(path)
-    return path.name[: -len(suffix)] if suffix else path.name

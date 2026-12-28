@@ -189,9 +189,10 @@ standard RFC-5 transformation, which adds the grid's rotation; an axis-aligned g
 The physical axes carry RFC-4 LPS orientation. Reading turns that mapping into
 `Origin`/`Spacing`/`Direction` without resampling the voxels, for crops and pyramid levels too.
 
-Standard NGFF 0.4/0.5 scale/translation stores remain readable. The reader refuses two kinds of store:
+Standard NGFF 0.4/0.5 scale/translation stores remain readable. The reader refuses three kinds of store:
 
 - one with several competing physical mappings, or a nonlinear mapping of its image grid;
+- one whose `t` axis holds more than one time point: write each time point as a store of its own;
 - one from an earlier KonfAI, which kept the grid in the private `konfai` attributes: rewrite it from its
   source.
 

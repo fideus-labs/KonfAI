@@ -16,7 +16,7 @@ test("comparing, a tree click fills the pane last clicked, either one", async ({
   await page.route("**/files/volume**", (route) =>
     route.fulfill({ status: 200, contentType: "application/gzip", body: volume }),
   );
-    await mount(page, "PanelProbe", { stream: idleStream() });
+  await mount(page, "PanelProbe", { stream: idleStream() });
 
   await page.getByText("a.nii.gz").click();
   await page.getByRole("button", { name: "Compare" }).click();
@@ -35,4 +35,18 @@ test("comparing, a tree click fills the pane last clicked, either one", async ({
   await paneB.click();
   await page.getByText("a.nii.gz").click();
   await expect.poll(() => volumes(page)).toEqual({ path: "/workspace/c.nii.gz", compare: "/workspace/a.nii.gz" });
+
+  // On a phone the two views are one above the other.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [a, b] = [await paneA.boundingBox(), await paneB.boundingBox()];
+  expect(b!.y).toBeGreaterThanOrEqual(a!.y + a!.height);
+
+  // Closing Compare lets the second view go: it stops listening to the window, and the first no longer draws it.
+  const views = () => page.evaluate(() => {
+    const [first, second] = (window as any).__views;
+    return { listens: !!second.resizeEventListener, drawn: first.otherNV.length };
+  });
+  expect(await views()).toEqual({ listens: true, drawn: 1 });
+  await page.getByRole("button", { name: "Compare" }).click();
+  await expect.poll(views).toEqual({ listens: false, drawn: 0 });
 });

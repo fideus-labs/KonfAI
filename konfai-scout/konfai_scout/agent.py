@@ -12,16 +12,16 @@ import json
 import platform
 import random
 import re
-import sys
+import shutil
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from .case import InspectionCase
+from .case import CaseError, InspectionCase
 from .config import ScoutConfig
 from .evaluation import RegionEvaluator, load_prior
 from .measure import label_stats
@@ -40,7 +40,7 @@ from .providers import ImageContent, Provider, ProviderError, ToolCall, ToolResu
 from .providers import Usage as TokenUsage
 from .providers.base import package_version
 from .providers.pricing import cost_usd, price_of
-from .report import SCHEMA_VERSION, Conclusion, Observation, Report, Usage
+from .report import SCHEMA_VERSION, Conclusion, Observation, Report, Usage, View
 from .survey import Lead, SurveySkipped, leads_text, survey
 from .tools import Toolbox
 from .views import DEFAULT_MODE, Renderer, ViewError
@@ -90,7 +90,6 @@ class BudgetState:
     started: float
     calls: int = 0
     images: int = 0
-    tokens: int = 0
     #: The most tokens a request held, its question and its answer: a conversation's context only grows, and a limit
     #: once reached stays reached (a final turn's smaller tool list must not reopen the exploration).
     context: int = 0
@@ -126,16 +125,22 @@ class Inspector:
         self.config = config
         self.out = Path(out)
         self.out.mkdir(parents=True, exist_ok=True)
-        if provider is None:
+        if provider is None or reader is None:  # either is made from the config, and is sent images
             check_privacy(config)
         self.provider = provider or make_provider(config)
         #: A fresh session per blind second reading: the same model by default, never the inspecting session.
         self.reader = reader or (lambda: make_provider(config))
         self.second_reading: dict[str, Any] | None = None
         self.lead_views: dict[str, list[str]] = {}
-        case.stage(
-            self.out / "work" / "stage"
-        )  # the case as KonfAI reads it: every read, warp and measure goes through it
+        # what an earlier inspection made in this folder would be read again as this one's
+        made = [self.out / "work" / name for name in ("stage", "derived", "konfai")]
+        for path in case.inputs.values():
+            if any(path.is_relative_to(folder.resolve()) for folder in made):
+                raise CaseError(f"{path} lies in the work folder this inspection empties: give another output folder")
+        for folder in made:
+            if folder.exists():
+                shutil.rmtree(folder)
+        case.stage(made[0])  # the case as KonfAI reads it: every read, warp and measure goes through it
         self.renderer = Renderer(case, self.out / "work", config, self.out / "evidence")
         self.evaluator = RegionEvaluator(case, config, self.out / "work", self.renderer.derived)
         self.toolbox = Toolbox(case, config, self.renderer, self.evaluator)
@@ -179,9 +184,12 @@ class Inspector:
         self.lead_views = {lead.id: self.toolbox.lead_views(lead) for lead in self.toolbox.leads}
         if self.config.second_reading and self.error is None:
             context = self.budget.context  # the reader's fresh session is not the inspection's context
-            self._second_reading()
+            try:
+                self._second_reading()
+            except Exception as error:  # the report must still be written
+                self.error = f"second reading: {type(error).__name__}: {error}"
             self.budget.context = context
-        return self._finish()
+        return self._finish(system, prior)
 
     def _start(self, card: str, images: list[ImageContent]) -> Turn:
         turn = self._request(lambda: self.provider.user(card, images))
@@ -265,7 +273,6 @@ class Inspector:
         self.usage.output_tokens += turn.usage.output_tokens
         self.usage.cache_read_tokens += turn.usage.cache_read_tokens
         self.usage.cache_write_tokens += turn.usage.cache_write_tokens
-        self.budget.tokens = self.usage.input_tokens + self.usage.output_tokens
         self.budget.context = max(self.budget.context, context_of(turn.usage))
         cost = cost_usd(turn.usage, self.price)
         if cost is not None:
@@ -349,10 +356,7 @@ class Inspector:
             png, view = self.renderer.render(plane, mode, index=index, zoom=zoom)
             images.append(ImageContent(png, f"[{view.id}]"))
             ids.append(view.id)
-            legend = view.extra.get("legend")
-            lines.append(
-                f"- {view.id}: {plane} slice through the region, mode {mode}" + (f" ({legend})" if legend else "")
-            )
+            lines.append(_view_line(view, "slice through the region"))
         return images, ids, lines
 
     # ------------------------------------------------------------------ coverage
@@ -374,7 +378,7 @@ class Inspector:
                 for plane in planes:
                     png, view = self.renderer.render(plane, mode)
                     images.append(ImageContent(png, f"[{view.id}]"))
-                    lines.append(f"- {view.id}: {plane} central slice, mode {mode}")
+                    lines.append(_view_line(view, "central slice"))
         return images, "\n".join(lines)
 
     def _survey(self, active: bool) -> tuple[list[Lead], str]:
@@ -406,9 +410,8 @@ class Inspector:
                 # one contour only, and the window of the whole image may leave the structure grey on grey
                 inner = self.case.grid.index_window(box, 0)
                 lo, hi = tuple(s.start for s in inner), tuple(s.stop for s in inner)
-                differ = (
-                    self.renderer.volume("prediction").region(lo, hi)[0]
-                    != self.renderer.volume("truth").region(lo, hi)[0]
+                differ = (self.renderer.volume("prediction").region(lo, hi)[0] == lead.label) != (
+                    self.renderer.volume("truth").region(lo, hi)[0] == lead.label
                 )
                 index = lo[axis] + int(np.argmax(differ.sum(axis=tuple(a for a in range(3) if a != axis))))
                 # the point of that slice where they differ, through which the two other planes are cut
@@ -421,7 +424,7 @@ class Inspector:
                     *(tuple(getattr(s, k) for s in outer) for k in ("start", "stop"))
                 )
                 window = [float(v) for v in np.percentile(region[0], [1, 99])]
-                shown = {"zoom": zoom, "window": window, "sent": False}
+                shown = {"zoom": zoom, "window": window, "label": lead.label, "sent": False}
                 others = [p for p in ("axial", "coronal", "sagittal") if p != plane]
                 views = [  # not sent to the model that inspects: they do not count as its look at the lead
                     self.renderer.render(plane, "image", index=index, **shown),
@@ -436,9 +439,8 @@ class Inspector:
                 self.toolbox.images_sent += len(images)
                 reader = self.reader()
                 reader.start(ARBITER, [])
-                labels = list((self.case.labels or {}).values())
                 card = (
-                    f"Structure: {labels[0] if len(labels) == 1 else 'see the label map'}. The slice alone, then with "
+                    f"Structure: {self.case.labels.get(lead.label, f'label {lead.label}')}. The slice alone, then with "
                     "the two contours, then the two contours on the two other planes through the same point."
                 )
                 turn = self._request(lambda r=reader, c=card, i=images: r.user(c, i))
@@ -469,7 +471,7 @@ class Inspector:
 
     # ------------------------------------------------------------------ the report
 
-    def _finish(self) -> Report:
+    def _finish(self, system: str, prior: dict[str, Any]) -> Report:
         conclusion = self.toolbox.conclusion
         exhausted = self.budget.exhausted()
         if conclusion is None:
@@ -515,8 +517,8 @@ class Inspector:
                 "remote": self.provider.remote,
                 "sdk_version": self.provider.sdk_version(),
             },
-            prompts={"system": system_prompt(self.case, self.config), "version": PROMPT_VERSION},
-            prior_evaluation=load_prior(self.case.evaluation, self.case.name),
+            prompts={"system": system, "version": PROMPT_VERSION},
+            prior_evaluation=prior,
             tool_calls=self.toolbox.calls,
             views=self.renderer.views,
             measurements=self.toolbox.measurements,
@@ -524,20 +526,20 @@ class Inspector:
             conclusion=conclusion,
             usage=self.usage,
             budget={
-                "limits": self.config.budget.to_dict(),
+                "limits": asdict(self.config.budget),
                 "exhausted": exhausted,
                 "not_enforced": self._unenforced(),
                 "spent": {
                     "tool_calls": self.budget.calls,
                     "images": self.budget.images,
-                    "tokens": self.budget.tokens,
+                    "tokens": self.usage.input_tokens + self.usage.output_tokens,
                     "usd": round(self.budget.usd, 6),
                     "seconds": round(time.time() - self.budget.started, 1),
                 },
             },
             error=self.error,
             transcript_path="transcript.json",
-            leads=[{**lead.to_dict(), "views": self.lead_views.get(lead.id, [])} for lead in self.toolbox.leads],
+            leads=[{**asdict(lead), "views": self.lead_views.get(lead.id, [])} for lead in self.toolbox.leads],
             second_reading=self.second_reading,
         )
         report.save(self.out)
@@ -552,6 +554,12 @@ class Inspector:
         if not getattr(self.provider, "running_cost", True):
             return f"max_usd: the {self.provider.name} CLI reports its cost only once its whole loop has run"
         return None
+
+
+def _view_line(view: View, what: str) -> str:
+    """A view as the text beside its image names it, with what its colours say."""
+    legend = view.extra.get("legend") or view.extra.get("scale", {}).get("legend")
+    return f"- {view.id}: {view.plane} {what}, mode {view.mode}" + (f" ({legend})" if legend else "")
 
 
 def parse_second_reading(text: str) -> tuple[str, str]:
@@ -575,7 +583,3 @@ def inspect(
 ) -> Report:
     """Inspect one case; write ``report.json``, ``report.md``, the evidence images and the transcript under ``out``."""
     return Inspector(case, config or ScoutConfig(), Path(out), provider, reader).run()
-
-
-def main_version() -> str:
-    return f"konfai-scout {scout_version()} (python {sys.version.split()[0]})"

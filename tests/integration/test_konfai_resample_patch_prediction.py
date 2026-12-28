@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from harness import prepare_experiment_dir, replace_once, run_workflow
+from harness import case_names, prediction_path, prepare_experiment_dir, replace_once, run_workflow
 
 pytestmark = pytest.mark.integration
 
@@ -42,19 +42,20 @@ import konfai.predictor.loop as predictor_loop
 import konfai.predictor.workflow as predictor_workflow
 import konfai.utils.vram as vram_module
 from konfai.predictor import build_predict, predict
-from konfai.trainer import train
+from konfai.utils.errors import KonfAIError
+from harness import train_once
 
 SHAPES = []
 
 
-def record_shapes(force_oom: bool) -> None:
-    """Record the grid each attempt runs on; with ``force_oom``, the first attempt runs out of memory."""
+def record_shapes(out_of_memory: int) -> None:
+    """Record the grid each attempt runs on; the first ``out_of_memory`` attempts run out of it."""
     original_run = predictor_loop._Predictor.run
 
     def run(self):
         managers = next(iter(self.dataset.data.values()))
         SHAPES.append([list(manager.shapes[0]) for manager in managers])
-        if force_oom and len(SHAPES) == 1:
+        if len(SHAPES) <= out_of_memory:
             raise torch.cuda.OutOfMemoryError("forced OOM")
         return original_run(self)
 
@@ -72,23 +73,32 @@ def run(config: str, out: str, checkpoint: Path) -> None:
 
 def main() -> None:
     root = Path.cwd()
-    train(overwrite=True, gpu=[], cpu=1, quiet=True, tensorboard=False, config=root / "Config.yml",
-          checkpoints_dir=root / "Checkpoints", statistics_dir=root / "Statistics")
-    checkpoint = sorted((root / "Checkpoints" / "__TRAIN_NAME__").glob("*.pt"))[-1]
+    checkpoint = train_once(root, "__TRAIN_NAME__")
     predict(models=[checkpoint], overwrite=True, gpu=[], cpu=1, quiet=True, tensorboard=False,
             prediction_file=root / "Prediction.yml", predictions_dir=root / "Predictions_reference")
     os.environ["KONFAI_OVERWRITE"] = "True"
     os.environ["KONFAI_VERBOSE"] = "False"
     original_run = predictor_loop._Predictor.run
-    record_shapes(force_oom=False)
+    record_shapes(out_of_memory=0)
     run("PredictionBudget.yml", "Predictions_budget", checkpoint)
     budget = SHAPES[:]
     SHAPES.clear()
     predictor_loop._Predictor.run = original_run
     predictor_workflow.RESAMPLE_FLOOR_VOXELS = 64  # the toy cases hold 768 voxels
-    record_shapes(force_oom=True)
+    record_shapes(out_of_memory=1)
     run("PredictionOom.yml", "Predictions_oom", checkpoint)
-    (root / "shapes.txt").write_text(repr({"budget": budget, "oom": SHAPES}))
+    out_of_memory = SHAPES[:]
+    SHAPES.clear()
+    predictor_loop._Predictor.run = original_run
+    record_shapes(out_of_memory=5)
+    refused = ""
+    try:
+        run("PredictionOneSize.yml", "Predictions_one_size", checkpoint)
+    except (KonfAIError, torch.cuda.OutOfMemoryError) as error:  # KonfAI's own under Linux's host memory limit
+        refused = str(error)
+    (root / "shapes.txt").write_text(
+        repr({"budget": budget, "oom": out_of_memory, "one_size": SHAPES, "refused": refused})
+    )
 
 
 if __name__ == "__main__":
@@ -102,9 +112,13 @@ def resample_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
     paths = prepare_experiment_dir(experiment_dir, TRAIN_NAME)
     base = (experiment_dir / "Prediction.yml").read_text(encoding="utf-8")
     resample = replace_once(base, "patch_size: [1, 16, 16]", "patch_size: [1, 0, 0]\n      mode: resample")
+    resample = replace_once(resample, "batch_size: 16", "batch_size: 1")
     budget = replace_once(resample, "extend_slice: 0", "extend_slice: 0\n      max_voxels: 200")
     (experiment_dir / "PredictionBudget.yml").write_text(budget, encoding="utf-8")
     (experiment_dir / "PredictionOom.yml").write_text(resample, encoding="utf-8")
+    stage = "transforms:\n              Resample:\n                shape: [3, 16, 16]\n            patch_transforms"
+    one_size = replace_once(resample, "transforms: None\n            patch_transforms", stage)
+    (experiment_dir / "PredictionOneSize.yml").write_text(one_size, encoding="utf-8")
     runner_path = experiment_dir / "run_resample_prediction.py"
     runner_path.write_text(RUNNER_SOURCE.replace("__TRAIN_NAME__", TRAIN_NAME), encoding="utf-8")
     run_workflow([sys.executable, str(runner_path)], experiment_dir)
@@ -112,9 +126,7 @@ def resample_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
 
 
 def _read(experiment_dir: Path, predictions: str, case: str):
-    path = experiment_dir / predictions / TRAIN_NAME / "Dataset" / case / "sCT.mha"
-    assert path.exists(), f"missing prediction output: {path}"
-    return SimpleITK.ReadImage(str(path))
+    return SimpleITK.ReadImage(str(prediction_path(experiment_dir / predictions, TRAIN_NAME, case)))
 
 
 def test_the_case_runs_coarse_and_whole_and_comes_back_on_its_own_grid(resample_experiment) -> None:
@@ -127,9 +139,8 @@ def test_the_case_runs_coarse_and_whole_and_comes_back_on_its_own_grid(resample_
     # and the plan the run finished on is the one it records, not the one it started with
     plan = json.loads((resample_experiment["dir"] / "Predictions_oom" / TRAIN_NAME / "Plan.json").read_text())
     assert plan["rank"] == 0 and plan["out_of_memory_restarts"] == 1 and plan["resample_voxels"] <= 768 // 2
-    cases = sorted(path.name for path in resample_experiment["dataset_dir"].iterdir() if path.is_dir())
     for predictions in ("Predictions_budget", "Predictions_oom"):
-        for case in cases:
+        for case in case_names(resample_experiment["dataset_dir"]):
             reference = _read(resample_experiment["dir"], "Predictions_reference", case)
             image = _read(resample_experiment["dir"], predictions, case)
             assert image.GetSize() == reference.GetSize(), case
@@ -140,3 +151,9 @@ def test_the_case_runs_coarse_and_whole_and_comes_back_on_its_own_grid(resample_
             np.testing.assert_allclose(
                 SimpleITK.GetArrayFromImage(image), SimpleITK.GetArrayFromImage(reference), atol=0.25, err_msg=case
             )
+
+
+def test_a_chain_that_brings_every_case_to_one_size_ends_on_the_memory_error(resample_experiment) -> None:
+    """Coarsening the case leaves what the network reads as large: another run would ask for as much, for ever."""
+    shapes = eval((resample_experiment["dir"] / "shapes.txt").read_text())
+    assert len(shapes["one_size"]) == 1 and "forced OOM" in shapes["refused"]

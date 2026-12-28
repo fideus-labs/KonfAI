@@ -63,8 +63,10 @@ warning is a key KonfAI ignores, usually a typo: remove it.
 - `read_live_metrics` and `read_training_curves(run_name)` show progress.
 - `get_job_status(job_id, wait=True)` blocks until the end. Pass no `timeout_s` for a long run.
 - `control_training(lr=..., validate_now=True)` steers a running training without restarting it, and
-  `stop_after_epoch=True` ends it cleanly when the epoch under way ends. A request is sent, not applied: call
-  `control_training()` again to read what the trainer did with it, and at which iteration.
+  `stop_after_epoch=True` ends it cleanly when the epoch under way ends. `control_training()` lists in `settings` each
+  loss by its config path: `set_parameters={"<path>.schedulers.Constant.value": 0.5}` weighs one, a new name under the
+  same `criterions_loader` adds one (`{"<criterions_loader>.NCC": {}}`), null removes one. A request is sent, not
+  applied: call `control_training()` again to read what the trainer did with it, and at which iteration.
 - `run_resume` continues an interrupted training from its last checkpoint.
 
 **7. Predict, then evaluate.** `run_prediction` (a checkpoint of the session; `models=[...]` picks one), then

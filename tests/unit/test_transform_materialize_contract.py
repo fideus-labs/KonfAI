@@ -38,6 +38,7 @@ import torch
 from konfai.data.materialize import CaseMaterializer, Verdict
 from konfai.data.patching import DatasetManager
 from konfai.data.transform import Write
+from konfai.utils.budget import sweep_share
 from konfai.utils.dataset import Dataset
 from oracle_support import (
     CASE_NAME,
@@ -139,6 +140,7 @@ def _check(
     # a failed region into a whole-volume write with only a warning, which would pass for a result.
     verdict = CaseMaterializer(streamed).materialize(fallback_budget_bytes=1 << 30, device=dev)
     assert verdict is Verdict.STREAM, streamed.stream_refusal() or streamed._sweep_failure
+    assert streamed._sweep_budget_bytes == sweep_share(1 << 30)  # the plan's
     got, header_got = Dataset(tmp_path / "Streamed", fmt).read_data(case.group, CASE_NAME)
     assert got.shape == expected.shape
     assert got.dtype == expected.dtype

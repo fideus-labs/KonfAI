@@ -71,6 +71,18 @@ ASSET_SHA256 = {
 #: keeps no ABI across minor versions, so a binary loads against the pip torch of that major.minor only.
 ASSET_LIBTORCH = {"cpu": "2.11.0", "cu128": "2.11.0", "cu130": "2.12.1"}
 
+#: The sha256 of each of those LibTorch archives (``libtorch_url``), taken from the files themselves: PyTorch publishes
+#: none for them.
+LIBTORCH_SHA256 = {
+    ("Linux", "cpu"): "ee3f453f6c3e3d934339875d76a2b04d6a1731554c016fc82be1f4b8d1d4ae62",
+    ("Linux", "cu128"): "e4732501926848c1fdec7411bf78952cd60b353ed990439eefacfebd34bc1351",
+    ("Linux", "cu130"): "e666e51fba8dc8903415934977203111b5d2f2a8bddef7e5cf72687e086c43a8",
+    ("Windows", "cpu"): "20846f0c77cf254a820c0260446dfec9f9d6bad1569209edc8cae122d3f88408",
+    ("Windows", "cu128"): "c395b40dc7dc792c37ac11946f0fc6e5d2c904e5c1a5676d2d12bff525c7b1e5",
+    ("Windows", "cu130"): "ac2711bb4c1fe1cce86f23aa924de2b3586b63187dd4dfab8f3ffb7124a80d45",
+    ("Darwin", "cpu"): "0edc138545c84879240cc07994f1e9a0ed35a1102ffe2b99e13f3a7b57b323e9",
+}
+
 
 def libtorch_url(os_name: str, flavor: str) -> str:
     """The official shared LibTorch the ``flavor`` asset was built against, for ``os_name``."""
@@ -89,8 +101,6 @@ CUDA_MIN_DRIVER = {
     "cu128": {"Linux": (570, 26), "Windows": (570, 65)},
     "cu130": {"Linux": (580, 65), "Windows": (580, 88)},
 }
-CUDA128_MIN_DRIVER_LINUX = CUDA_MIN_DRIVER["cu128"]["Linux"]
-CUDA128_MIN_DRIVER_WINDOWS = CUDA_MIN_DRIVER["cu128"]["Windows"]
 
 GITHUB_OWNER = "vboussot"
 GITHUB_REPO = "ImpactElastix"
@@ -122,7 +132,7 @@ def detect_nvidia_driver() -> tuple[bool, tuple[int, int] | None]:
     except Exception:
         return (False, None)
 
-    # Exemple: "575.64"
+    # e.g. "575.64"
     m = re.match(r"([0-9]+)\.([0-9]+)", out)
     if not m:
         return (True, None)
@@ -244,10 +254,21 @@ def _links_this_torch(install_path: Path, flavor: str) -> bool:
     return True
 
 
+def _fetch(url: str, archive: Path, sha256: str) -> None:
+    """``url`` downloaded as ``archive``, refused unless it is the file of that ``sha256``."""
+    download_file(url, archive)
+    with archive.open("rb") as file:
+        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    if digest != sha256:
+        raise RuntimeError(
+            f"{url} does not match the sha256 this version expects ({digest}, expected {sha256}): refusing to install it."
+        )
+
+
 def _install_libtorch(install_path: Path, os_name: str, flavor: str) -> None:
     """The LibTorch the asset was built against, its shared libraries only, under ``libtorch/lib``."""
     archive = install_path / "libtorch.zip"
-    download_file(libtorch_url(os_name, flavor), archive)
+    _fetch(libtorch_url(os_name, flavor), archive, LIBTORCH_SHA256[os_name, flavor])
     extract_archive(
         archive,
         install_path,
@@ -319,14 +340,7 @@ def install_elastix_impact(install_path: Path, force_cuda: bool, force_cpu: bool
     try:
         elx_asset = ELX_ASSET_TEMPLATE[key]
         elx_url = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{GITHUB_TAG}/{elx_asset}"
-        download_file(elx_url, staged / elx_asset)
-        with (staged / elx_asset).open("rb") as archive:
-            digest = hashlib.file_digest(archive, "sha256").hexdigest()
-        if elx_asset in ASSET_SHA256 and digest != ASSET_SHA256[elx_asset]:
-            raise RuntimeError(
-                f"{elx_url} does not match the sha256 of the {GITHUB_TAG} release ({digest}, expected "
-                f"{ASSET_SHA256[elx_asset]}): refusing to install it."
-            )
+        _fetch(elx_url, staged / elx_asset, ASSET_SHA256[elx_asset])
         extract_archive(staged / elx_asset, staged)
 
         # ZIP archives may drop executable permissions.

@@ -4,7 +4,7 @@ Runnable scripts, from a first registration to large images and ensembles. Each 
 fresh environment:
 
 ```bash
-pip install impact-reg-konfai "torch==2.12.*" matplotlib "fsspec[http]"
+pip install impact-reg-konfai "torch==2.14.*" matplotlib "fsspec[http]"
 git clone https://github.com/fideus-labs/KonfAI && cd KonfAI/apps/impact_reg/tutorials
 bash 01_first_registration.sh
 ```

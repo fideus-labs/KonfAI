@@ -20,34 +20,39 @@
 
 import functools
 import hashlib
+import itertools
 import json
 import math
 import multiprocessing
 import os
+import re
 import zipfile
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterator, Sequence
 from multiprocessing.sharedctypes import SynchronizedArray
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
 from konfai import config_file, cuda_visible_devices, konfai_root, predictions_directory
-from konfai.data.data_manager import DataPrediction, GrowingBatchSampler
+from konfai.data.data_manager import DataPrediction, GroupTransform, GrowingBatchSampler
 from konfai.data.geometry import Grid
 from konfai.data.reduction import Concat
+from konfai.data.transform import Clip, Normalize, Standardize, Transform, TransformInverse
 from konfai.data.transform.resample import CoarseLabelDilate, Resample, coarse_spacing
 from konfai.network.network import Model, ModelLoader, Network, place_graph
+from konfai.network.network.base import strip_accumulated
 from konfai.predictor.ensemble import ModelComposite
 from konfai.predictor.loop import _Predictor
-from konfai.predictor.output import OutputDatasetLoader
+from konfai.predictor.output import OutputDatasetLoader, OutputLayerDataset
 from konfai.utils import vram
 from konfai.utils.budget import node_local_ranks, set_per_rank_budget
 from konfai.utils.clock import startup_clock
 from konfai.utils.config import _record_tree, apply_config, config, snapshot, strict_config
-from konfai.utils.dataset import refuse_shared_single_file
+from konfai.utils.dataset import Attribute, refuse_shared_single_file
 from konfai.utils.errors import CaseReadError, ConfigError, PredictorError
 from konfai.utils.ome_zarr import bound_chunk_cache
 from konfai.utils.runtime import (
@@ -61,8 +66,67 @@ from konfai.utils.runtime import (
 )
 from konfai.utils.utils import concretize_patch_size, get_module, module_attribute
 
-#: The fewest voxels a case runs on in ``mode: resample``: an out-of-memory under it ends the run (exit 75).
+#: The fewest pixels a case runs on in ``mode: resample``: an out-of-memory under it ends the run (exit 75).
 RESAMPLE_FLOOR_VOXELS = 32**3
+#: The blocks taken in the order they are written: a chain's stages, a case's copies, the model's inputs.
+_ORDERED_BLOCKS = ("transforms", "augmentations", "groups_src", "groups_dest")
+
+
+def _recipe_changes(was: Any, now: Any, path: str = "") -> Iterator[str]:
+    """What makes ``now`` another recipe than ``was``, two trees of a ``Prediction.yml``: a key, a value, or the order
+    of a block that is taken in order (:data:`_ORDERED_BLOCKS`, or named entries of the model's own); parameters have
+    none."""
+    if not (isinstance(was, dict) and isinstance(now, dict)):
+        if [was] != [now]:  # in a list, a NaN equals itself
+            yield f"'{path}' is {now!r}, was {was!r}"
+        return
+    for key in {**was, **now}:
+        where = f"{path}.{key}" if path else str(key)
+        if key in was and key in now:
+            yield from _recipe_changes(was[key], now[key], where)
+        else:
+            yield f"'{where}' is {'new' if key in now else 'gone'}"
+    named = "Model." in path and all(isinstance(entry, dict) for entry in now.values())
+    if (named or path.endswith(_ORDERED_BLOCKS)) and was.keys() == now.keys() and list(was) != list(now):
+        yield f"'{path}' is in the order {', '.join(map(str, now))}, was {', '.join(map(str, was))}"
+
+
+def _refuse_a_grid_half_undone(output: str, chain: Sequence[Transform]) -> None:
+    """Refuse an ``output`` whose way back undoes a stage of the grid and not the next: the headers are taken back last
+    first, so the stage undone would take the other's, and the output would lie elsewhere."""
+    states = Transform.write_stream_cache_attribute  # what a stage that moves the grid overrides
+    moving = [
+        s for s in chain if isinstance(s, TransformInverse) and type(s).write_stream_cache_attribute is not states
+    ]
+    for undone, kept in itertools.pairwise(moving):
+        if undone.apply_inverse and not kept.apply_inverse:
+            raise PredictorError(
+                f"Output '{output}' undoes '{type(undone).__name__}' and not '{type(kept).__name__}' after it, which has"
+                " 'inverse: false': its header would place it elsewhere.",
+                "Undo both, or give 'inverse: false' to the stages of the grid before it too.",
+            )
+
+
+def _count_buried_statistics(group: GroupTransform) -> None:
+    """Tell each stage of ``group`` that is undone by its statistics how many records of them the stages after it leave
+    on the case's scope that no inverse pops: those of a stage that is not undone, or of a ``Clip`` that saves."""
+
+    def undone(stage: Transform) -> TypeGuard[Normalize | Standardize]:
+        return isinstance(stage, (Normalize, Standardize)) and stage.apply_inverse and not stage.lazy
+
+    first = next(filter(undone, group.transforms), None)
+    if first is None:
+        return
+    over: Counter[str] = Counter()
+    for stages, recorded in ((group.patch_transforms, False), (group.transforms, True)):  # a patch's reach no case
+        for stage in reversed(stages):
+            if undone(stage):
+                for key in stage._keys:
+                    stage.buried[key], over[key] = over[key], -1
+            if stage is first:  # nothing before it is undone, and a stage of the user's may ask for a real header
+                return
+            if recorded and isinstance(stage, (Clip, Normalize, Standardize)):
+                over.update(stage.patch_locality(Attribute()).leaves)
 
 
 @config()
@@ -112,13 +176,13 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.case_names: dict[str, str] = {}
         self.dataset = dataset
         self._capture_vram_patch_template(dataset.patch)
-        #: The voxel budget every case is coarsened to in ``mode: resample``, None while none is.
+        #: The pixel budget every case is coarsened to in ``mode: resample``, None while none is.
         self._resample_voxels: int | None = None
         #: Per OME-Zarr root, the pyramid level its config reads, before ``mode: resample`` read a coarser one.
         self._declared_levels: dict[str, int] = {}
         #: Cases whose every configured output already existed when the run started: frozen at
         #: ``setup`` on the launcher, so every rank (restarts included) shards the same work list.
-        self._done_case_indices: set[int] = set()
+        self._done_cases: set[str] = set()
         #: One flag per case, set by the rank that predicted it, while the launcher waits for the ranks.
         self._predicted_flags: SynchronizedArray[int] | None = None
         module, name = get_module(combine, "konfai.data.reduction")
@@ -136,11 +200,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             self.model = model.get_model(train=False)
         self._composite_sources: tuple | None = None  # what its composite was built and loaded from (a session's)
         self._model_loader = model
-        self.it = 0
-        self.outputs_dataset_loader = outputs_dataset if outputs_dataset else {}
         self.outputs_dataset = {
-            name.replace(":", "."): value.get_output_dataset(name)
-            for name, value in self.outputs_dataset_loader.items()
+            name.replace(":", "."): value.get_output_dataset(name) for name, value in (outputs_dataset or {}).items()
         }
 
         self.datasets_filename = []
@@ -170,23 +231,22 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.gpu_checkpoints = gpu_checkpoints
         # Cut the grids with the model's downsampling multiple known, so each case's free axis rounds up
         # to a valid input size.
-        self.dataset.set_free_axis_multiple(self.model.downsampling_factor())
+        self._downsampling_factor = self.model.downsampling_factor()
+        self.dataset.set_free_axis_multiple(self._downsampling_factor, self.model.convolved_axes())
         # The TTA draws happen in prepare(), before the run seeds anything: keyed by this seed and the
         # case name, a case's copies depend neither on the cases drawn before it nor on the caller's RNG.
         for augmentations in self.dataset.data_augmentations_list.values():
             augmentations.draw_seed = 0 if manual_seed is None else manual_seed
         self.dataset.prepare()
         self._bind_model()
-        # The per-axis multiple a free patch axis rounds up to, read off the model's downsampling graph.
-        self._downsampling_factor = self.model.downsampling_factor()
-        self.output_modules = [name for name, _, _ in self.model.named_module_args_dict()]
+        output_modules = [name for name, _, _ in self.model.named_module_args_dict()]
 
         for output_group in self.outputs_dataset.keys():
-            if output_group.replace(";accu;", "") not in self.output_modules:
+            if strip_accumulated(output_group) not in output_modules:
                 raise PredictorError(
                     f"The output group '{output_group}' under 'outputs_dataset' "
                     "does not correspond to any module in the model.",
-                    f"Available modules: {self.output_modules}",
+                    f"Available modules: {output_modules}",
                     "Please check that the name matches exactly a submodule or output of your model architecture.",
                 )
 
@@ -204,6 +264,10 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         # declared a box of the case on its group would put its own answer back by.
         boxed: dict[str, str] = {}
         for name, output_dataset in self.outputs_dataset.items():
+            if not isinstance(output_dataset, OutputLayerDataset):  # tied to no input group, a layer undoes nothing
+                group = self.dataset.groups_src[output_dataset.group_src][output_dataset.group_dest]
+                _refuse_a_grid_half_undone(name, group.transforms)
+                _count_buried_statistics(group)
             if output_dataset._placed is not None and boxed.setdefault(output_dataset.group_dest, name) != name:
                 raise PredictorError(
                     f"Outputs '{boxed[output_dataset.group_dest]}' and '{name}' are both declared a box of their case"
@@ -232,49 +296,65 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         """
         self.size = len(self.gpu_checkpoints) + 1 if self.gpu_checkpoints else 1
         refuse_shared_single_file(world_size // self.size, self.outputs_dataset.values(), PredictorError)
+        for name, output_dataset in self.outputs_dataset.items():
+            # A Concat leaves the copies (reduction) or the members (combine) stacked ahead of the channels: no image
+            # holds [K, C, ...], so the first after-reduction stage must take that axis.
+            concat = "reduction" if isinstance(output_dataset.reduction, Concat) else None
+            if concat is None and isinstance(self.combine, Concat) and len(self.path_to_models) > 1:
+                concat = "combine"
+            if concat is not None and not output_dataset.after_reduction_transforms:
+                raise PredictorError(
+                    f"Output '{name}' is folded by {concat} Concat with no after_reduction_transforms: Concat stacks"
+                    " the copies ahead of the channels, which no output image holds.",
+                    "Give it a first after_reduction_transforms stage that takes the stack: InferenceStack writes it,"
+                    " 'Sum: {dim: 0}' folds it; or fold with Mean or Median.",
+                )
         for dataset_filename in self.datasets_filename:
-            path = self.predict_path / dataset_filename
-            if not os.path.exists(path):
-                os.makedirs(path)
+            os.makedirs(self.predict_path / dataset_filename, exist_ok=True)
 
         # Per-case resume, the semantics TRANSFORM documents: a case whose every configured output is
         # already on disk is skipped, and --overwrite recomputes everything. The set is frozen here, on
         # the launcher, so every rank (and every OOM-restart re-plan) shards the same work list.
         if os.environ.get("KONFAI_OVERWRITE") != "True" and self.outputs_dataset:
-            self._done_case_indices = {
-                index
-                for index, name in enumerate(self.dataset.case_names)
+            self._done_cases = {
+                name
+                for name in self.dataset.case_names
                 if all(output.is_dataset_exist(output.group, name) for output in self.outputs_dataset.values())
             }
-            if self._done_case_indices:
+            if self._done_cases:
                 print(
-                    f"[KonfAI] prediction: {len(self._done_case_indices)}/{len(self.dataset.case_names)}"
+                    f"[KonfAI] prediction: {len(self._done_cases)}/{len(self.dataset.case_names)}"
                     " case(s) already written -> skipped (--overwrite recomputes)."
                 )
 
         # The kept cases' recipe, config and weights, is the archived one: a changed recipe is not written
         # over it, and the new cases are not computed with it.
         archived, weights = self.predict_path / "Prediction.yml", self.predict_path / "Weights.json"
-        identity = [weights_identity(source) for source in checkpoint_sources(self.path_to_models)]
-        base = config_file().resolve().parent
-        if self._done_case_indices and not (
-            archived.exists()
-            and weights.exists()
-            and _record_tree(archived, base)[0] == _record_tree(config_file(), base)[0]
-            and json.loads(weights.read_text()) == identity
-        ):
-            raise PredictorError(
-                f"{len(self._done_case_indices)} case(s) in '{self.predict_path}' were written by another "
-                "Prediction.yml, model or checkpoints, which this run would no longer describe.",
-                "Run with --overwrite to recompute them with this one, or give this run another train_name.",
-            )
+        checkpoints = checkpoint_sources(self.path_to_models)
+        identity = [weights_identity(source) for source in checkpoints]
+        if self._done_cases:
+            if archived.exists() and weights.exists():
+                recipe = config_file()
+                changes = list(_recipe_changes(_record_tree(archived, recipe)[0], _record_tree(recipe, recipe)[0]))
+                if json.loads(weights.read_text()) != identity:
+                    changes.append("the checkpoints")
+            else:
+                missing = " nor ".join(f"'{path.name}'" for path in (archived, weights) if not path.exists())
+                changes = [f"the run that wrote them left no {missing} to compare with"]
+            if changes:
+                raise PredictorError(
+                    f"{len(self._done_cases)} case(s) in '{self.predict_path}' were written by another "
+                    "Prediction.yml, model or checkpoints, which this run would no longer describe.",
+                    f"What differs: {'; '.join(changes[:5])}{f'; and {len(changes) - 5} more' * (len(changes) > 5)}.",
+                    "Run with --overwrite to recompute them with this one, or give this run another train_name.",
+                )
         # A predictor run again (a session) recorded its config at its first run.
         if self._composite_sources is None or not archived.exists():
             snapshot(config_file(), archived)
         weights.write_text(json.dumps(identity))
 
         # the devices are the run's here, set by the launcher after the predictor was built
-        sources = (identity, self._load(), cuda_visible_devices())
+        sources = (identity, checkpoints, cuda_visible_devices())
         if self._composite_sources != sources:  # else its own, built and loaded by its last run: a session's
             self.model_composite = ModelComposite(
                 self.model, self.combine, checkpoint_cache_gib=self.checkpoint_cache_gib
@@ -289,10 +369,10 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     "Without a checkpoint its weights are random and prediction would silently produce garbage.",
                 )
             with startup_clock().phase("checkpoint"):
-                self.model_composite.load(self._load())
+                self.model_composite.load(checkpoints)
             self._composite_sources = sources
 
-        self._drop_done_cases()
+        self.dataset.leave_out(self._done_cases, ())
         self.dataloader, _, _ = self.dataset.get_data(world_size // self.size)
 
     def _bind_model(self) -> None:
@@ -312,29 +392,12 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             self._uncoarsen()
             self._resample_voxels = None
             for filename, level in self._declared_levels.items():  # a store read coarser goes back to its own level
-                if (store := self.dataset.datasets.get(filename)) is not None and store.level != level:
+                if (store := self.dataset.datasets.get(filename)) is not None:
                     store.level = level
-                    store._infos_cache.clear()
         self.dataset.renew()
-
-    def _drop_done_cases(self) -> None:
-        """Drop the already-written cases' entries from the prepared patch mapping.
-
-        Applied to the mapping rather than the case list so the surviving cases keep their indices, and
-        re-applied after every ``replan_patch``, which rebuilds the mapping from scratch.
-        """
-        if not self._done_case_indices:
-            return
-        self.dataset._prepared_mapping = [
-            entry for entry in self.dataset._prepared_mapping if entry[0] not in self._done_case_indices
-        ]
 
     def set_models(self, path_to_models: list[Path | str]) -> None:
         self.path_to_models = path_to_models
-
-    def _load(self) -> list[dict[str, Any] | Path | str]:
-        """The checkpoint sources for ensemble prediction, one per model (:func:`checkpoint_sources`)."""
-        return [*checkpoint_sources(self.path_to_models)]
 
     def run_process(
         self,
@@ -381,11 +444,11 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         measure_batch_on = device if isinstance(dataloader.batch_sampler, GrowingBatchSampler) else None
         batch_cap: int | None = None
         restarts = 0
+        #: The cases on disk in every output, which a restart that cuts the cases as before leaves as they are.
+        written: set[str] = set()
         while True:
             predictor = _Predictor(
-                world_size,
                 global_rank,
-                local_rank,
                 self.autocast,
                 self.predict_path,
                 self.data_log,
@@ -408,67 +471,65 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     managers = next(iter(predictor.dataset.data.values()))
                     for x in cases - predictor.set_aside.keys():
                         self._predicted_flags[managers[x].index] = 1
+                    for name in written:
+                        self._predicted_flags[self.dataset.case_names.index(name)] = 1
                     return
                 # A rank no launcher waits for (a cluster job) refuses what it set aside itself; rank 0, the cases
                 # whose header no rank could read.
                 set_aside = [name for name, _ in predictor.set_aside.values()]
                 unread = list(self.dataset.unreadable[0]) if global_rank == 0 else []
                 if set_aside or unread:
-                    raise CaseReadError.of_prediction(set_aside + unread, len(cases) + len(unread), self.records)
+                    total = len(cases) + len(written) + len(unread)
+                    raise CaseReadError.of_prediction(set_aside + unread, total, self.records)
                 return
-            except torch.cuda.OutOfMemoryError:
+            except torch.cuda.OutOfMemoryError as out_of_memory:
                 restarts += 1
                 # The restart loop IS the sizing iteration: the run that just OOMed already measured the
                 # step's transient. Read it BEFORE the reset, free the in-flight state (open streamed sinks
                 # abort and remove their partial entries), then read the honest free VRAM.
                 measured = vram.transient_at_oom(device)
+                if self.outputs_dataset:
+                    written |= set.intersection(*(output.written for output in self.outputs_dataset.values()))
                 for output_dataset in self.outputs_dataset.values():
                     output_dataset.reset()
                 moved = [output_dataset.finish_on_host() for output_dataset in self.outputs_dataset.values()]
+                replan: Callable[[], None] | None = None
                 if any(moved):
                     # The error rose after the forward (the blend, the reduction, the inverses back to the case's own
                     # grid): those go to the host, and the forward keeps its batch and its members.
-                    vram.reset_peak(device)
-                    print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> finishing on the host, restarting.")
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                if self.model_composite.release_resident():
+                    change = "finishing on the host, restarting."
+                elif self.model_composite.release_resident():
                     # The resident members give their room back before the batch or the patch shrinks.
-                    vram.reset_peak(device)
-                    print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> checkpoints reload, restarting.")
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                if measure_batch_on is not None and predictor.batch > 1:
-                    # A measured batch over what the device holds halves before any patch shrinks.
-                    batch_cap = predictor.batch // 2
-                    vram.reset_peak(device)
-                    print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> batch {batch_cap}, restarting.")
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                if self._vram_patch_template is None:
+                    change = "checkpoints reload, restarting."
+                elif predictor.batch > 1:
+                    # A batch over what the device holds halves before any patch shrinks: the patches stay whole.
+                    batch_cap = self.dataset.batch_size = predictor.batch // 2
+                    change = f"batch {batch_cap}, restarting."
+                elif self.dataset.patch is None and device is not None and self.size == 1:
+                    raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory
+                elif self._vram_patch_template is None:
                     raise  # no free axis declared: not auto-patched
-                if self.dataset.patch.mode == "resample":
+                elif self.dataset.patch.mode == "resample":
+                    refusal: torch.cuda.OutOfMemoryError = out_of_memory
+                    if device is not None and self.size == 1:
+                        refusal = vram.whole_image_out_of_memory(out_of_memory, device, own_size=True)
                     voxels = self._coarser_voxels(measured, vram.usable_after_oom(device))
                     if voxels < RESAMPLE_FLOOR_VOXELS:
                         raise
-                    vram.reset_peak(device)
-                    print(
-                        f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> "
-                        f"resampling each case to at most {voxels:,} pixels and restarting this rank's cases."
-                    )
-                    self._coarsen(voxels)
-                    dataloader = self._rank_dataloader(world_size, global_rank)
-                    continue
-                candidate = self._shrunken_patch(measured, vram.usable_after_oom(device))
-                if candidate is None:
-                    raise
+                    replan = functools.partial(self._coarsen_or_refuse, voxels, refusal)
+                    change = f"resampling each case to at most {voxels:,} pixels and restarting this rank's cases."
+                else:
+                    candidate = self._shrunken_patch(measured, vram.usable_after_oom(device))
+                    if candidate is None:
+                        raise
+                    replan = functools.partial(self._adopt_patch_candidate, candidate)
+                    change = f"re-planning the free patch axes to {candidate} and restarting this rank's cases."
                 vram.reset_peak(device)
-                print(
-                    f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> "
-                    f"re-planning the free patch axes to {candidate} and restarting this rank's cases."
-                )
-                self._adopt_patch_candidate(candidate)
-                dataloader = self._rank_dataloader(world_size, global_rank)
+                if replan is not None:
+                    vram.replan_after_oom(replan, out_of_memory, global_rank)
+                    written.clear()
+                print(f"[KonfAI] VRAM: rank {global_rank} ran out of memory -> {change}")
+                dataloader = self._rank_dataloader(world_size, global_rank, written)
             except BaseException:
                 # Any other failure ends the run: each sink still open aborts here, its partial entry removed, as a
                 # restart's does; not through the writer, which skips what is queued behind a failed write.
@@ -487,8 +548,8 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             self._predicted_flags = None
         run = [
             (name, flag)
-            for x, (name, flag) in enumerate(zip(self.dataset.case_names, flags, strict=True))
-            if x not in self._done_case_indices
+            for name, flag in zip(self.dataset.case_names, flags, strict=True)
+            if name not in self._done_cases
         ] + [(name, 0) for name in self.dataset.unreadable[0]]
         set_aside = [name for name, flag in run if not flag]
         if set_aside:
@@ -517,40 +578,44 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         name = "Plan.json" if rank == 0 else f"Plan_{rank}.json"
         (self.predict_path / name).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
 
-    def _rank_dataloader(self, world_size: int, global_rank: int) -> DataLoader:
-        """This rank's loader over the re-planned grids, the already-written cases dropped again
-        (a re-plan rebuilds the mapping from scratch)."""
-        self._drop_done_cases()
-        return self.dataset.get_data(world_size)[0][global_rank][0]
+    def _rank_dataloader(self, world_size: int, global_rank: int, written: Collection[str] = ()) -> DataLoader:
+        """This rank's loader again, over the grids as they are now cut, without the cases an earlier run finished (a
+        re-plan rebuilds the mapping from scratch) nor those this rank has ``written``."""
+        self.dataset.leave_out(self._done_cases, ())
+        return self.dataset.get_data(world_size, written)[0][global_rank][0]
 
     def _presize_patch(self, gpu: int | None) -> bool:
-        """Size the free patch axes before the first step: to the patch's voxel budget on ``gpu`` (None: the CPU)
+        """Size the free patch axes before the first step: to the patch's pixel budget on ``gpu`` (None: the CPU)
         when the worst case holds more (cut into patches in ``tile`` mode, every case coarsened in ``resample`` mode),
         then rounded up to the model's valid input multiple (``_presize_free_axes``). True when the grids were re-cut."""
         patch, worst = self.dataset.patch, self.dataset.worst_case_shape()
         budget = patch.voxel_budget(gpu) if patch is not None else None
-        if self._vram_patch_template is None or worst is None or not budget or math.prod(worst) <= budget:
-            return self._presize_free_axes()
-        if patch.mode == "resample":
-            self._coarsen(budget)
-            return True
-        candidate = concretize_patch_size(self._vram_patch_template, worst, self._downsampling_factor)
-        shrunk = vram.next_patch_candidate(
-            candidate,
-            self._vram_patch_template,
-            worst,
-            math.prod(candidate),
-            budget,
-            self._downsampling_factor,
-            self._vram_patch_overlap,
-        )
-        if shrunk is None:
-            return self._presize_free_axes()
-        self._adopt_patch_candidate(shrunk)
-        return True
+        if self._vram_patch_template is not None and worst is not None and budget:
+            if patch.mode == "resample":
+                # A case taken whole holds its own grid, not the box around every case's: two images of a pair often
+                # differ.
+                if self.dataset.worst_case_voxels() > budget:
+                    self._coarsen(budget)
+                    return True
+            elif math.prod(worst) > budget:
+                candidate = concretize_patch_size(self._vram_patch_template, worst, self._downsampling_factor)
+                shrunk = vram.next_patch_candidate(
+                    candidate,
+                    self._vram_patch_template,
+                    worst,
+                    math.prod(candidate),
+                    budget,
+                    self._downsampling_factor,
+                    self._vram_patch_overlap,
+                    patch.min_size,
+                )
+                if shrunk is not None:
+                    self._adopt_patch_candidate(shrunk)
+                    return True
+        return self._presize_free_axes()
 
     def _coarser_voxels(self, measured: int | None, usable: float) -> int:
-        """The voxel budget a ``resample`` run takes after running out of memory: at most half the largest case it ran
+        """The pixel budget a ``resample`` run takes after running out of memory: at most half the largest case it ran
         at, less when the measured step says the card holds less."""
         current = self.dataset.worst_case_voxels()
         voxels = current // 2
@@ -586,22 +651,30 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.dataset.replan_patch(list(self._vram_patch_template or ()))
         self._presize_free_axes()
 
+    def _coarsen_or_refuse(self, voxels: int, refusal: torch.cuda.OutOfMemoryError) -> None:
+        """:meth:`_coarsen`, or ``refusal`` when the largest case holds as much as before: a chain that brings every
+        case to one size asks for the same memory at every restart."""
+        held = self.dataset.worst_case_voxels()
+        self._coarsen(voxels)
+        if self.dataset.worst_case_voxels() >= held:
+            raise refusal
+
     def _read_coarse_levels(self, voxels: int) -> dict[tuple[str, str], Grid]:
         """Point every OME-Zarr root read at level 0 to its coarsest pyramid level still at least as fine as the
-        coarse grid of each of its cases, so that ``mode: resample`` reads a fraction of the voxels (a whole-brain
-        light-sheet store is hundreds of gigabytes at level 0). Returns the level-0 grid of each ``(group, case)``
-        read from a coarser level: the grid its outputs go back onto. A root whose config names a level keeps it.
+        coarse grid of each case of the run it holds, so that ``mode: resample`` reads a fraction of the pixels (a
+        whole-brain light-sheet store is hundreds of gigabytes at level 0). Returns the level-0 grid of each
+        ``(group, case)`` read from a coarser level: the grid its outputs go back onto. A root whose config names a
+        level keeps it.
         """
         natives: dict[tuple[str, str], Grid] = {}
         for filename, dataset in self.dataset.datasets.items():
             if dataset.file_format != "omezarr" or self._declared_levels.setdefault(filename, dataset.level):
                 continue
             dataset.level = 0
-            dataset._infos_cache.clear()
             headers: dict[tuple[str, str], Grid] = {}
             for group in self.dataset.groups_src:
                 try:
-                    names = dataset.get_names(group)
+                    names = dataset.select_names(group, set(self.dataset.case_names))
                 except Exception:  # nosec B112 - a group this root does not hold
                     continue
                 for name in names:
@@ -618,7 +691,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             # A store of one level answers every level with it, and never comes to one too coarse: its count ends this.
             for level in range(1, max(dataset.level_count(*key) for key in goals)):
                 dataset.level = level
-                dataset._infos_cache.clear()
                 try:
                     fine_enough = all(
                         step <= goal * (1 + 1e-6)
@@ -633,23 +705,18 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     break
                 chosen = level
             dataset.level = chosen
-            dataset._infos_cache.clear()
             if chosen:
                 natives.update(headers)
         return natives
 
     def _presize_free_axes(self) -> bool:
-        """The shared pre-sizing, and where the batch is measured, every free axis pinned to the largest extent
-        among the cases: the patches then share one shape, a smaller case padded up to it, and the batch grows
-        over all of them. Measured on a GPU only; one patch per batch needs no common shape."""
+        """The shared pre-sizing, and where a batch takes several patches, every free axis pinned to the largest
+        extent among the cases: the patches then share one shape, a smaller case padded up to it, and stack. A
+        measured batch takes one off a GPU, and one patch per batch needs no common shape."""
         if super()._presize_free_axes():
             return True
-        if (
-            self._vram_patch_template is None
-            or not self.dataset.measures_batch
-            or not cuda_visible_devices()
-            or self.dataset.patches_stack()
-        ):
+        batched = cuda_visible_devices() if self.dataset.measures_batch else self.dataset.batch_size > 1
+        if self._vram_patch_template is None or not batched or self.dataset.patches_stack():
             return False
         worst = self.dataset.worst_case_shape()
         if worst is None:
@@ -688,7 +755,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         elem = 4 if getattr(self.model, "full_precision_outputs", False) else 2
         reserve = 0.0
         for name, writer in self.outputs_dataset.items():
-            out_channels = trace.get(name.replace(";accu;", ""))
+            out_channels = trace.get(strip_accumulated(name))
             if not out_channels:
                 return None
             if isinstance(self.combine, Concat):
@@ -698,23 +765,6 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
             voxels = candidate[0] * np.prod(worst[1:], dtype=np.int64) if streams else np.prod(worst, dtype=np.int64)
             reserve += float((out_channels + 1) * voxels * elem * nb_augmentation)
         return reserve
-
-    def __str__(self) -> str:
-        params = {
-            "model": self.model,
-            "dataset": self.dataset,
-            "combine": self.combine,
-            "train_name": self.name,
-            "manual_seed": self.manual_seed,
-            "gpu_checkpoints": self.gpu_checkpoints,
-            "autocast": self.autocast,
-            "outputs_dataset": self.outputs_dataset,
-            "data_log": self.data_log,
-        }
-        return str(params)
-
-    def __repr__(self) -> str:
-        return str(self)
 
 
 def checkpoint_sources(path_to_models: Sequence[Path | str]) -> list[Path | str]:
@@ -729,20 +779,23 @@ def checkpoint_sources(path_to_models: Sequence[Path | str]) -> list[Path | str]
 def weights_identity(source: Path | str) -> str:
     """What a checkpoint holds, read cheaply. A URL is its address. A torch checkpoint is a zip whose
     directory lists each tensor's CRC-32 and size, read without the weights; its top folder is named
-    after the file, so a copy under another name holds the same weights. Another file is its SHA-256, computed
-    once in a process while the file keeps its device, inode, size and times."""
+    after the file, so a copy under another name holds the same weights. Another file is its SHA-256: the name the
+    Hugging Face cache gives it, or computed once in a process while the file keeps its device, inode, size and
+    modification time."""
     if isinstance(source, str):
         return source
     return _file_identity(os.path.realpath(source), ModelComposite._source_stamp(source))
 
 
 @functools.lru_cache(maxsize=64)
-def _file_identity(source: str, stamp: tuple[int, int, int, int, int] | None) -> str:
+def _file_identity(source: str, stamp: tuple[int, int, int, int] | None) -> str:
     try:
         with zipfile.ZipFile(source) as archive:
             members = sorted((info.filename.split("/", 1)[-1], info.CRC, info.file_size) for info in archive.infolist())
         return hashlib.sha256(repr(members).encode()).hexdigest()
     except zipfile.BadZipFile:
+        if blob := re.search(r"[/\\]blobs[/\\]([0-9a-f]{64})$", source):
+            return blob[1]
         with open(source, "rb") as file:
             return hashlib.file_digest(file, "sha256").hexdigest()
 

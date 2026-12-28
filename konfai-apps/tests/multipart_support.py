@@ -19,6 +19,7 @@
 
 import io
 import re
+import types
 from typing import Any
 
 _DISPOSITION = re.compile(rb'name="([^"]*)"(?:; filename="([^"]*)")?')
@@ -42,3 +43,42 @@ def decode_multipart(body: Any) -> tuple[list[tuple[str, tuple[str, io.BytesIO]]
             handle.name = filename.decode()  # type: ignore[attr-defined]
             files.append((field, (filename.decode(), handle)))
     return files, data
+
+
+class _Posted:
+    status_code = 200
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def json(self) -> dict:
+        return {"job_id": "job-1"}
+
+    def __enter__(self) -> "_Posted":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+
+def stub_remote_submission(monkeypatch: Any) -> dict[str, Any]:
+    """A ``client`` whose submission is read back instead of sent: its ``files`` and ``data`` join it in the dict."""
+    import konfai_apps.app as app_module
+
+    captured: dict[str, Any] = {}
+
+    def fake_post(url: str, data: Any, headers: dict, timeout: float, verify: bool = True) -> _Posted:
+        captured["files"], captured["data"] = decode_multipart(data)
+        return _Posted()
+
+    monkeypatch.setattr(app_module.requests, "post", fake_post)
+    monkeypatch.setattr(app_module.KonfAIAppClient, "stream_logs", lambda self, job_id: None)
+    monkeypatch.setattr(app_module.KonfAIAppClient, "download_result", lambda self, job_id, output: None)
+
+    client = app_module.KonfAIAppClient.__new__(app_module.KonfAIAppClient)
+    client.app = "demo"  # type: ignore[attr-defined]
+    client.remote_server = types.SimpleNamespace(  # type: ignore[attr-defined]
+        get_url=lambda: "http://server", get_headers=lambda: {}, verify=True
+    )
+    captured["client"] = client
+    return captured

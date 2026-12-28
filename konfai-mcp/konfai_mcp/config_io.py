@@ -55,11 +55,6 @@ def yaml_dump_content(data: dict[str, Any]) -> str:
     return stream.getvalue()
 
 
-def _lint_config_data(data: Any) -> list[dict[str, str]]:
-    """Static lint for silent-failure traps an agent cannot see from the schema alone."""
-    return _lint_prediction_default_outputs_criterions(data)
-
-
 _DEFAULT_OUTPUTS_CRITERIONS_GROUP = "Labels"
 
 
@@ -101,7 +96,7 @@ def _classpath_targets_yaml_model(model: dict[str, Any]) -> bool:
     return raw.rsplit(".", maxsplit=1)[-1].lower() in {"yml", "yaml"}
 
 
-def _lint_prediction_default_outputs_criterions(data: Any) -> list[dict[str, str]]:
+def _lint_config_data(data: Any) -> list[dict[str, str]]:
     """Prediction Model without an explicit outputs_criterions may bind a default referencing 'Labels'.
 
     When the Predictor Model block omits ``outputs_criterions``, KonfAI's reflection binds the model

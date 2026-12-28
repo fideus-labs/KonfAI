@@ -11,13 +11,12 @@ export type Progress = {
   percent: number;
   step: number;
   total: number;
-  elapsed: string;
   remaining: string;
   rate: number;
   rate_unit: string;
 };
 
-// One metric's continuous curve across the whole run, on the global-iteration axis: the TensorBoard
+// One metric's continuous curve across the whole run, one point per line of its log: the TensorBoard
 // shape. `label` is the line's identity within its chart (Training vs Validation vs Metric TRAIN…). `at`
 // is the wall-clock of the last point (when it was produced, for the feed timestamps).
 export type Series = { label: string; stage: string; points: Point[]; at: number };
@@ -56,7 +55,7 @@ export type Control = {
   revision: number;
   source: string | null;
   it: number;
-  changes: { key: string; from: number | null; to: number | null }[];
+  changes: { key: string; from: unknown; to: unknown }[]; // key: a path of the run's config
   refused: string | null;
   x: number;
   at: number;
@@ -73,7 +72,6 @@ export type RunFeed = {
   data: string; // where the run's DATA is, when that is not its run dir (a transform writes elsewhere); "" otherwise
   outputs: RunOutput[]; // a transform's chains, one destination each (`data` is the first); [] for every other kind
   status: string;
-  startedAt: number;
   series: Record<string, Series>; // keyed `${label}/${metric}`
   controls: Control[]; // the live requests the trainer answered, oldest first
   live: LiveStatus | null;
@@ -94,7 +92,6 @@ export type JobStream = {
 };
 
 const POINT_CAP = 1200; // per series; the full history lives in TensorBoard (CurveModal), this is the live tail
-const RUN_CAP = 8;
 
 // Append a point, replacing the last one when it shares the x (a validation pass logs several lines at the
 // same training iteration: keep the converged value, one marker per pass).
@@ -116,7 +113,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
   const [doneNonce, setDoneNonce] = useState(0);
   const sawMetric = useRef(false);
   const activeKeyRef = useRef(""); // key of the latest job's run: keeps the header status fresh when it ends
-  const itCount = useRef<Record<string, number>>({}); // per run: monotonic training-iteration counter (the curve x-axis)
+  const itCount = useRef<Record<string, number>>({}); // per run: the training lines read so far (the curve x-axis)
   const ramTick = useRef<Record<string, number>>({}); // per run: monotonic x for the caching RAM trace
   const alive = useRef<Set<string>>(new Set()); // runs that have actually produced progress or metrics
 
@@ -156,7 +153,7 @@ export function useJobStream(session: string, runNonce: number): JobStream {
         const next = prev.slice();
         let i = next.findIndex((feed) => feed.key === key);
         if (i < 0) {
-          next.push({
+          i = next.push({
             key,
             run: r,
             kind: k,
@@ -164,13 +161,10 @@ export function useJobStream(session: string, runNonce: number): JobStream {
             data: "",
             outputs: [],
             status: "running",
-            startedAt: Date.now(),
             series: {},
             controls: [],
             live: null,
-          });
-          if (next.length > RUN_CAP) next.shift();
-          i = next.findIndex((feed) => feed.key === key);
+          }) - 1;
         }
         next[i] = mutate({ ...next[i] });
         return next;
@@ -269,9 +263,9 @@ export function useJobStream(session: string, runNonce: number): JobStream {
           cameAlive(key);
           const p: Progress | null = ev.progress ?? null;
           if (p) {
-            // The x-axis depends on the stage. Training: a monotonic iteration counter (the tqdm step
-            // resets each epoch, so we count training lines instead). Validation of a training: pinned to
-            // that training iteration, so its pass collapses to one point on the training axis. Evaluation
+            // The x-axis depends on the stage. Training: the lines read so far, which are not its iterations
+            // (the tqdm step resets each epoch, and a line may skip some). Validation of a training: pinned to
+            // the last training line, so its pass collapses to one point on the training axis. Evaluation
             // / prediction: the case index (progress.step): a running curve over cases, one point each.
             let x: number;
             if (stage === "training") {

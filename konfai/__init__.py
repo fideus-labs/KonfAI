@@ -21,6 +21,7 @@ import datetime
 import os
 import ssl
 from importlib import metadata
+from itertools import takewhile
 from pathlib import Path
 
 # ``torch``, ``psutil`` and ``pynvml`` are imported at their point of use so that ``import konfai``
@@ -136,12 +137,13 @@ def cuda_visible_devices() -> list[int]:
     Returns
     -------
     list[int]
-        GPU ids exposed through ``CUDA_VISIBLE_DEVICES`` or detected by PyTorch.
+        GPU ids exposed through ``CUDA_VISIBLE_DEVICES``, up to its first negative one as CUDA reads it, or counted
+        without a call that would make this process keep them (``torch.cuda.is_available`` does).
     """
     if "CUDA_VISIBLE_DEVICES" in os.environ:
         value = os.environ["CUDA_VISIBLE_DEVICES"]
         try:
-            return [int(gpu) for gpu in value.split(",") if gpu != ""]
+            return list(takewhile(lambda gpu: gpu >= 0, (int(gpu) for gpu in value.split(",") if gpu != "")))
         except ValueError:
             # --gpu names these indices and the launcher writes the chosen ones back: a UUID fits neither.
             raise ConfigError(
@@ -152,10 +154,7 @@ def cuda_visible_devices() -> list[int]:
     else:
         import torch
 
-        devices = []
-        if torch.cuda.is_available():
-            devices = list(range(torch.cuda.device_count()))
-    return devices
+        return list(range(torch.cuda.device_count()))
 
 
 def get_available_devices(
@@ -180,8 +179,10 @@ def get_available_devices(
         data = remote_server.get_json("available_devices", timeout_s)
         return data["devices_index"], data["devices_name"]
     else:
-        from torch.cuda import get_device_name
+        from torch.cuda import get_device_name, is_available
 
+        if not is_available():  # NVML counts a card this torch's CUDA cannot use (a driver too old)
+            return [], []
         devices_index = cuda_visible_devices()
         # Torch reindexes devices after CUDA_VISIBLE_DEVICES masking: the names are resolved
         # through local ordinals (0..N-1), the returned ids stay the user-facing ones.

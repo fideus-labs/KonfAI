@@ -18,7 +18,7 @@
 import numpy as np
 import pytest
 import SimpleITK as sitk
-from impact_reg_konfai.models.orientation import world_aligned, world_aligned_pair
+from impact_reg_konfai.models.orientation import as_it_came, world_aligned, world_aligned_pair
 
 
 def _image(direction, size=(20, 16, 12), spacing=(1.0, 1.5, 2.0)) -> sitk.Image:
@@ -63,17 +63,24 @@ def test_an_oblique_permuted_image_is_reordered_without_resampling_and_keeps_its
     assert np.array_equal(sitk.GetArrayFromImage(image), after)  # the same voxels, only reordered
 
 
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_a_field_comes_back_to_the_image_s_own_pixel_order(dimension: int) -> None:
+    image = _image([[0, 0, -1], [-1, 0, 0], [0, 1, 0]])
+    if dimension == 2:
+        image = image[:, :, 0]
+        image.SetDirection((0.0, -1.0, 1.0, 0.0))
+    positions = sitk.PhysicalPointImageSource()
+    positions.SetOutputPixelType(sitk.sitkVectorFloat32)
+    positions.SetReferenceImage(world_aligned(image))
+    back = as_it_came(positions.Execute(), image)
+    assert back.GetSize() == image.GetSize()
+    for index in ((0,) * dimension, tuple(n - 1 for n in image.GetSize()), (3, 5, 2)[:dimension]):
+        np.testing.assert_allclose(back.GetPixel(index), image.TransformIndexToPhysicalPoint(index), atol=1e-5)
+
+
 def test_a_mask_gets_the_same_voxel_order_as_its_image_despite_a_rounded_header() -> None:
     image = _image([[0, 0, -1], [-1, 0, 0], [0, 1, 0]])
     mask = sitk.Cast(image > 1.0, sitk.sitkUInt8)
     mask.SetDirection([v + 1e-7 for v in mask.GetDirection()])  # the rounding of KonfAI's Attribute round-trip
     fixed, _, fixed_mask, moving_mask = world_aligned_pair(image, image, mask, None)
     assert fixed_mask.GetSize() == fixed.GetSize() and moving_mask is None
-
-
-@pytest.mark.parametrize("module_name", ["elastix_engine", "fireants"])
-def test_the_feature_engines_use_it(module_name: str) -> None:
-    import importlib
-
-    module = importlib.import_module(f"impact_reg_konfai.models.{module_name}")
-    assert module.world_aligned_pair is world_aligned_pair

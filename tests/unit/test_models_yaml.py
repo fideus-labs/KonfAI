@@ -302,7 +302,7 @@ def _monai_to_konfai(key: str) -> str:
 def _build_segresnet(dim: int, upsample_mode: str) -> Network:
     return build_model_from_yaml(
         yaml_path=str(SEGRESNET_YML),
-        parameters={"dim": dim, "upsample_mode": upsample_mode, "nb_class": SEGRESNET_NB_CLASS},
+        parameters={"dim": dim, "upsample_mode": upsample_mode, "nb_class": SEGRESNET_NB_CLASS, "dropout": 0.5},
     )
 
 
@@ -358,6 +358,7 @@ def test_weight_exact_vs_monai_segresnet(dim, upsample_mode, input_shape, param_
         out_channels=SEGRESNET_NB_CLASS,
         blocks_down=(1, 2, 2, 4),
         blocks_up=(1, 1, 1),
+        dropout_prob=0.5,
     )
     assert sum(p.numel() for p in reference.parameters()) == param_count, monai.__version__
 
@@ -373,14 +374,16 @@ def test_weight_exact_vs_monai_segresnet(dim, upsample_mode, input_shape, param_
     assert set(remapped) == set(target), "the MONAI -> KonfAI key map is not a bijection"
     net.load_state_dict(remapped)
 
-    reference.eval()
     inputs = seeded_input(*input_shape)
-    with torch.no_grad():
-        expected = reference(inputs)
-    logits = capture_output(net, inputs, "Head.Conv")
-
-    assert logits.shape == expected.shape
-    assert torch.allclose(logits, expected, atol=1e-5)
+    for training in (False, True):  # with the same seed, both drop the same channels
+        reference.train(training)
+        with torch.no_grad():
+            torch.manual_seed(0)
+            expected = reference(inputs)
+            torch.manual_seed(0)
+            logits = dict(net.train(training).named_forward(inputs))["Head.Conv"]
+        assert logits.shape == expected.shape
+        assert torch.allclose(logits, expected, atol=1e-5)
 
 
 # =========================================================================================== #
@@ -483,7 +486,7 @@ def _build_resnet_pair() -> tuple[Network, Network]:
         yaml_path=str(RESNET_YML),
         parameters={"dim": 2, "in_channels": 1, "widths": RESNET_WIDTHS, "num_classes": 5},
     )
-    python_net = ResNet(patch=None, dim=2, in_channels=1, widths=RESNET_WIDTHS, num_classes=5)
+    python_net = ResNet(dim=2, in_channels=1, widths=RESNET_WIDTHS, num_classes=5)
     return yaml_net, python_net
 
 
@@ -917,7 +920,18 @@ def test_defaults_reproduce_the_torchvision_resnet18_parameter_count() -> None:
     assert total == TORCHVISION_RESNET18_PARAMS, total
 
 
-def test_resnet18_pretrained_weights_drive_the_konfai_graph() -> None:
+@pytest.mark.parametrize(
+    "build",
+    [
+        _resnet18_yaml,
+        lambda: build_model_from_yaml(
+            yaml_path=str(RESNET_YML), parameters={"dim": 2, "in_channels": 3, "num_classes": 1000}
+        ),
+        lambda: ResNet(dim=2, in_channels=3, num_classes=1000),
+    ],
+    ids=["ResNet18.yml", "ResNet.yml", "ResNet"],
+)
+def test_resnet18_pretrained_weights_drive_the_konfai_graph(build) -> None:
     torchvision = pytest.importorskip("torchvision")
 
     # weights=None keeps the ImageNet download out of CI; the point is graph-exactness, not the
@@ -926,7 +940,7 @@ def test_resnet18_pretrained_weights_drive_the_konfai_graph() -> None:
     reference = torchvision.models.resnet18(weights=None)
     reference.eval()
 
-    net = _resnet18_yaml()
+    net = build()
 
     inputs = seeded_input(1, 3, 64, 64, seed=1)
 
@@ -942,9 +956,8 @@ def test_resnet18_pretrained_weights_drive_the_konfai_graph() -> None:
     net.eval()
     with torch.no_grad():
         expected = reference(inputs)
-        logits = net.forward_tensor(inputs)
+        logits = list(net.named_forward(inputs))[-1][1].reshape(expected.shape)
 
-    assert logits.shape == expected.shape == (1, 1000)
     max_diff = (logits - expected).abs().max().item()
     assert torch.allclose(logits, expected, atol=1e-4), max_diff
 
@@ -1108,6 +1121,14 @@ def test_unetr_hidden_size_is_tunable() -> None:
     with torch.no_grad():
         logits = net.forward_tensor(torch.randn(2, 1, IMG, IMG, IMG))
     assert logits.shape == (2, OUT_CHANNELS, IMG, IMG, IMG)
+
+
+def test_unetr_widths_are_tunable_one_by_one() -> None:
+    net = _build_unetr({"f1": 6, "f2": 20, "f4": 40, "f8": 24})
+    net.eval()
+    with torch.no_grad():
+        logits = net.forward_tensor(torch.randn(1, 1, IMG, IMG, IMG))
+    assert logits.shape == (1, OUT_CHANNELS, IMG, IMG, IMG)
 
 
 # =========================================================================================== #
@@ -1486,6 +1507,12 @@ def test_vnet_weight_exact_vs_monai() -> None:
         monai_shapes = [tuple(p.shape) for p in monai_leaf.parameters(recurse=False)]
         assert yaml_shapes == monai_shapes, index
 
+    yaml_drops, monai_drops = (
+        [type(module) for module in net.modules() if type(module).__name__.startswith("Dropout")]
+        for net in (yaml_net, monai_net)
+    )
+    assert yaml_drops == monai_drops and len(yaml_drops) == 8  # whole channels, as MONAI drops them
+
     # Transfer MONAI's weights (params + BatchNorm buffers) leaf-by-leaf.
     with torch.no_grad():
         for yaml_leaf, monai_leaf in zip(yaml_leaves, monai_leaves, strict=True):
@@ -1574,40 +1601,45 @@ def _build_resenc_reference() -> ResidualEncoderUNet:
     )
 
 
-def test_residualencoderunet_yaml_is_forward_exact() -> None:
-    """Transfer the parametric ResidualEncoderUNet into the YAML graph; the logits must match."""
-    yaml_net = _build_resenc()
-    reference = _build_resenc_reference()
-
-    x = seeded_input(1, RESENC_IN_CHANNELS, 128, 128)
-
+def _assert_same_forward(
+    yaml_net: Network, reference: Network, x: torch.Tensor, leaves: int, heads: tuple[str, str], classes: int
+) -> None:
+    """``reference``'s weights carried into the YAML graph, the head ``heads`` names in each gives the same logits."""
     # The bridge pairs weighted leaves in forward-execution order and raises if the two graphs are not
     # weight-exact (different leaf count or a shape mismatch), so a green transfer already proves the
-    # YAML stages line up with the parametric model leaf-for-leaf.
+    # YAML blocks line up with the parametric model leaf-for-leaf.
     transferred = transfer_weights_by_execution_order(
         yaml_net,
         reference,
         target_forward=lambda: list(yaml_net.named_forward(x)),
         source_forward=lambda: list(reference.named_forward(x)),
     )
-    assert transferred == RESENC_EXPECTED_WEIGHTED_LEAVES
+    assert transferred == leaves
 
-    # Equal weighted-leaf count AND equal total parameter count (the parametric deep_supervision=False
-    # model builds exactly the single head the YAML carries).
+    # Equal weighted-leaf count AND equal total parameter count (no built-but-unused module gap).
     assert sum(1 for _ in yaml_net.parameters()) == sum(1 for _ in reference.parameters())
     assert sum(p.numel() for p in yaml_net.parameters()) == sum(p.numel() for p in reference.parameters())
 
     yaml_net.eval()
     reference.eval()
     with torch.no_grad():
-        yaml_trace = dict(yaml_net.named_forward(x))
-        reference_trace = dict(reference.named_forward(x))
-
-    yaml_logits = yaml_trace["SegHead"]
-    reference_logits = reference_trace[f"SegHead_{RESENC_N_STAGES - 2}"]
-    assert yaml_logits.shape == reference_logits.shape == (1, RESENC_NUM_CLASSES, 128, 128)
+        yaml_logits = dict(yaml_net.named_forward(x))[heads[0]]
+        reference_logits = dict(reference.named_forward(x))[heads[1]]
+    assert yaml_logits.shape == reference_logits.shape == (1, classes, *x.shape[2:])
     max_diff = (yaml_logits - reference_logits).abs().max().item()
     assert max_diff < 1e-4, f"YAML diverges from the parametric model: maxdiff={max_diff:.2e}"
+
+
+def test_residualencoderunet_yaml_is_forward_exact() -> None:
+    """Transfer the parametric ResidualEncoderUNet into the YAML graph; the logits must match."""
+    _assert_same_forward(
+        _build_resenc(),
+        _build_resenc_reference(),
+        seeded_input(1, RESENC_IN_CHANNELS, 128, 128),
+        leaves=RESENC_EXPECTED_WEIGHTED_LEAVES,
+        heads=("SegHead", f"SegHead_{RESENC_N_STAGES - 2}"),
+        classes=RESENC_NUM_CLASSES,
+    )
 
 
 def test_residualencoderunet_yaml_builds_and_forwards() -> None:
@@ -1741,63 +1773,25 @@ def _build_unetpp_reference(encoder_name: str = "resnet34") -> UNetPlusPlus:
     )
 
 
-def test_unetplusplus_yaml_is_forward_exact() -> None:
+@pytest.mark.parametrize(
+    ("encoder", "blocks", "seed", "leaves"),
+    [
+        ("resnet34", {}, 0, UNETPP_EXPECTED_WEIGHTED_LEAVES),
+        # BasicBlock layers [2, 2, 2, 2]: 40 encoder + 44 decoder + 1 head = 85 weighted leaves.
+        ("resnet18", {"n_blocks_per_stage": [2, 2, 2, 2]}, 1, 85),
+    ],
+    ids=["resnet34", "resnet18"],
+)
+def test_unetplusplus_yaml_is_forward_exact(encoder: str, blocks: dict, seed: int, leaves: int) -> None:
     """Transfer the parametric UNetPlusPlus into the YAML graph; the logits must match."""
-    yaml_net = _build_unetpp()
-    reference = _build_unetpp_reference()
-
-    x = seeded_input(1, UNETPP_IN_CHANNELS, 64, 64)
-
-    # The bridge pairs weighted leaves in forward-execution order and raises if the two graphs are not
-    # weight-exact (different leaf count or a shape mismatch), so a green transfer already proves the
-    # YAML blocks line up with the parametric model leaf-for-leaf.
-    transferred = transfer_weights_by_execution_order(
-        yaml_net,
-        reference,
-        target_forward=lambda: list(yaml_net.named_forward(x)),
-        source_forward=lambda: list(reference.named_forward(x)),
+    _assert_same_forward(
+        _build_unetpp(**blocks),
+        _build_unetpp_reference(encoder),
+        seeded_input(1, UNETPP_IN_CHANNELS, 64, 64, seed=seed),
+        leaves=leaves,
+        heads=("SegmentationHead", "SegmentationHead"),
+        classes=UNETPP_NUM_CLASSES,
     )
-    assert transferred == UNETPP_EXPECTED_WEIGHTED_LEAVES
-
-    # Equal weighted-leaf count AND equal total parameter count (no built-but-unused module gap).
-    assert sum(1 for _ in yaml_net.parameters()) == sum(1 for _ in reference.parameters())
-    assert sum(p.numel() for p in yaml_net.parameters()) == sum(p.numel() for p in reference.parameters())
-
-    yaml_net.eval()
-    reference.eval()
-    with torch.no_grad():
-        yaml_trace = dict(yaml_net.named_forward(x))
-        reference_trace = dict(reference.named_forward(x))
-
-    yaml_logits = yaml_trace["SegmentationHead"]
-    reference_logits = reference_trace["SegmentationHead"]
-    assert yaml_logits.shape == reference_logits.shape == (1, UNETPP_NUM_CLASSES, 64, 64)
-    max_diff = (yaml_logits - reference_logits).abs().max().item()
-    assert max_diff < 1e-4, f"YAML diverges from the parametric model: maxdiff={max_diff:.2e}"
-
-
-def test_unetplusplus_yaml_is_forward_exact_resnet18() -> None:
-    """The block-count parameter scales the encoder down to resnet18 (BasicBlock layers [2, 2, 2, 2])."""
-    yaml_net = _build_unetpp(n_blocks_per_stage=[2, 2, 2, 2])
-    reference = _build_unetpp_reference(encoder_name="resnet18")
-
-    x = seeded_input(1, UNETPP_IN_CHANNELS, 64, 64, seed=1)
-
-    # resnet18 = 40 encoder + 44 decoder + 1 head = 85 weighted leaves.
-    transferred = transfer_weights_by_execution_order(
-        yaml_net,
-        reference,
-        target_forward=lambda: list(yaml_net.named_forward(x)),
-        source_forward=lambda: list(reference.named_forward(x)),
-    )
-    assert transferred == 85
-
-    yaml_net.eval()
-    reference.eval()
-    with torch.no_grad():
-        yaml_logits = dict(yaml_net.named_forward(x))["SegmentationHead"]
-        reference_logits = dict(reference.named_forward(x))["SegmentationHead"]
-    assert (yaml_logits - reference_logits).abs().max().item() < 1e-4
 
 
 def test_unetplusplus_yaml_builds_and_forwards() -> None:

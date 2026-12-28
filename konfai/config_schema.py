@@ -27,10 +27,12 @@ binder accepts.
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import functools
 import importlib
 import inspect
+import json
 import re
 import types
 from collections.abc import Sequence
@@ -38,8 +40,8 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Union, get_args, get_origin
 
-from konfai.utils.config import Config, Range, _admits_none, _resolve_annotation, _unwrap_optional
-from konfai.utils.errors import ConfigError
+from konfai.utils.config import Choices, Config, Range, _admits_none, _resolve_annotation, _unwrap
+from konfai.utils.errors import ConfigError, KonfAIError
 
 #: Each workflow's config file, root key and root class.
 WORKFLOWS: dict[str, tuple[str, str]] = {
@@ -119,6 +121,8 @@ class _SchemaBuilder:
             (MetricsLoader, "criterions_loader"): ("criterion",),
         }
         self.model_loader = ModelLoader
+        # Classes whose block is named and left open: what it holds is not described.
+        self.opaque: set[type] = set()
         # Blocks that also hold keys their class does not declare: a torch optimizer's arguments, a custom sink's.
         self.open_blocks = {OptimizerLoader, OutputDatasetLoader}
         # The classes bound in the same block as the key's own (the sink ``name_class`` names).
@@ -128,16 +132,24 @@ class _SchemaBuilder:
 
     def value(self, annotation: object) -> dict[str, Any]:
         """The schema of a value the binder coerces (never a nested config object)."""
-        metadata: tuple = ()
-        if hasattr(annotation, "__metadata__"):
-            annotation, *rest = get_args(annotation)
-            metadata = tuple(rest)
-        annotation, optional = _unwrap_optional(annotation)
+        annotation, optional, metadata = _unwrap(annotation)
         schema = self._value(annotation)
+        hints: dict[str, Any] = {}
         for hint in metadata:
             if isinstance(hint, Range):
                 schema = {**schema, "minimum": hint.min, "maximum": hint.max}
-        return _nullable(schema) if optional else schema
+            elif isinstance(hint, Choices):  # suggested, never refused: the binder takes any value
+                try:
+                    choices = hint.resolve()
+                except (OSError, KonfAIError):  # a registry out of reach (offline): no suggestions, the export goes on
+                    continue
+                hints["examples"] = [
+                    choice if choice is None or isinstance(choice, bool | int | float | str) else str(choice)
+                    for choice in choices
+                ]  # written as JSON: a Path as the text a config holds
+            elif isinstance(hint, str) and hint.strip():
+                hints["description"] = hint.strip()
+        return {**(_nullable(schema) if optional else schema), **hints}
 
     def _value(self, annotation: object) -> dict[str, Any]:
         origin, args = get_origin(annotation), get_args(annotation)
@@ -161,6 +173,8 @@ class _SchemaBuilder:
             }
         if origin is dict:
             return {"anyOf": [{"type": "object", "additionalProperties": self.value(args[1])}, _NONE]}
+        if dataclasses.is_dataclass(annotation) and isinstance(annotation, type):  # bound field by field
+            return self.reference(annotation)
         return {}  # Any, a tensor, or a type the binder passes through
 
     def parameters(
@@ -185,8 +199,7 @@ class _SchemaBuilder:
                 annotation = _resolve_annotation(owner, parameter.annotation, owner.__name__, parameter.name)
             except Exception:
                 annotation = Any
-            bare = get_args(annotation)[0] if hasattr(annotation, "__metadata__") else annotation
-            bare, optional = _unwrap_optional(bare)
+            bare, optional, _ = _unwrap(annotation)
             if self._is_object(bare):
                 key = getattr(bare, "_key", None)
                 if key is None:  # bound at this same level
@@ -237,6 +250,8 @@ class _SchemaBuilder:
         return None
 
     def reference(self, cls: type) -> dict[str, Any]:
+        if cls in self.opaque:
+            return _OPEN
         name = f"{cls.__module__}.{cls.__qualname__}"
         if name not in self.definitions:
             self.definitions[name] = {}  # reserved first: a class may reach itself
@@ -266,7 +281,7 @@ class _SchemaBuilder:
         network's (a YAML model's ``parameters``, its optimizer, schedulers and criteria)."""
         properties, required, _ = self.parameters(self.model_loader)
         network_properties, _, _ = self.parameters(
-            _class("konfai.utils.model_builder:YamlNetwork"), exclude=("name", "module_specs")
+            _class("konfai.utils.model_builder:YamlNetwork"), exclude=("name", "module_specs", "networks")
         )
         schema = self._object(properties, required, True, self.model_loader)
         schema["additionalProperties"] = _nullable({"type": "object", "properties": network_properties})
@@ -274,6 +289,8 @@ class _SchemaBuilder:
 
     def mapping(self, value_type: type) -> dict[str, Any]:
         """A ``dict[str, X]`` of objects: free keys (group names) or, for a chain, component names."""
+        if value_type in self.opaque:
+            return _OPEN
         if value_type in self.chains:
             kinds, base = self.chains[value_type]
             return self.chain(kinds, base, lists=True)
@@ -344,6 +361,36 @@ class _SchemaBuilder:
                 if component.module is not None:
                     classes.append((getattr(importlib.import_module(component.module), component.name), 0))
         return list(dict.fromkeys(classes))  # a module may re-export a class another one defines
+
+
+def class_schema(cls: type) -> dict[str, Any]:
+    """The schema of the block ``cls`` binds (a model's arguments), the classes it nests in its own ``definitions``:
+    what KonfAI Edge, which imports no class, reads a model's types, defaults and hints from. Its optimizer, schedulers,
+    criteria and patch are named only: the exported graph was trained, and KonfAI's own config schema describes them."""
+    from konfai.data.patching import ModelPatch
+    from konfai.network.network.loaders import LRSchedulersLoader, OptimizerLoader, TargetCriterionsLoader
+
+    builder = _SchemaBuilder()
+    builder.opaque = {ModelPatch, OptimizerLoader, LRSchedulersLoader, TargetCriterionsLoader}
+    properties, required, open_ = builder.parameters(cls)
+    return {**builder._object(properties, required, open_, cls), "definitions": builder.definitions}
+
+
+def declared_defaults(cls: type) -> dict[str, Any]:
+    """The arguments ``cls`` declares a default for, each a value a JSON file holds (a YAML ``None`` in either
+    spelling as ``None``), as konfai binds the ones a config leaves out."""
+    defaults = {}
+    for name, parameter in inspect.signature(cls.__init__).parameters.items():  # type: ignore[misc]
+        if parameter.default is inspect.Parameter.empty:
+            continue
+        default = None if parameter.default in (None, "None") else Config._default_value(parameter.default)
+        if isinstance(default, (list, tuple)):
+            default = [Config._default_value(item) for item in default]
+        try:
+            defaults[name] = json.loads(json.dumps(default, allow_nan=False))
+        except (TypeError, ValueError):
+            continue
+    return defaults
 
 
 def config_schema(filename: str) -> dict[str, Any]:

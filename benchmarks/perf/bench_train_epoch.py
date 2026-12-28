@@ -32,9 +32,8 @@ of the criteria in host time.
 run's first epoch carries its compilation (on an inductor cache of its own, so it always compiles), and
 its last epoch is the steady state to compare.
 
-The run's wall, each epoch's wall and the peaks are the metrics compared to a baseline. The clock
-prints an epoch's phases to a tenth of a second and the startup only past one second, which is the
-size of most of them here: they are in ``epoch_lines`` and ``startup``.
+The clock prints an epoch's phases to a tenth of a second and the startup only past one second, which
+is the size of most of them here: they are in ``epoch_lines`` and ``startup``.
 """
 
 from __future__ import annotations

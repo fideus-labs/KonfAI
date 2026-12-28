@@ -8,7 +8,6 @@ export type StudioApp = {
   source?: string;
   repo?: string;
   app_name?: string;
-  display_name?: string;
   short_description?: string;
   task?: string;
   preview?: string; // a picture of its result, and of the scan it came from
@@ -26,13 +25,11 @@ function Card({
   apps,
   hue,
   onUse,
-  onDeploy,
   onRemove,
 }: {
   apps: StudioApp[];
   hue: string;
   onUse: (ref: string) => void;
-  onDeploy: (app: StudioApp) => void;
   onRemove?: () => void;
 }) {
   const first = apps[0];
@@ -96,9 +93,6 @@ function Card({
         <button className="zoo-use" onClick={() => onUse(app.ref)} title={app.ref}>
           Use →
         </button>
-        <button className="zoo-deploy" onClick={() => onDeploy(app)} title="Run it in this tab: the images stay here">
-          Deploy
-        </button>
         {onRemove && (
           <button className="zoo-remove" onClick={onRemove}>
             Remove
@@ -120,7 +114,6 @@ export default function AppZoo({
   onUse,
   onAdd,
   onRemove,
-  onDeploy,
   onClose,
 }: {
   apps: StudioApp[];
@@ -131,7 +124,6 @@ export default function AppZoo({
   onUse: (ref: string) => void;
   onAdd: (ref: string) => void;
   onRemove: (ref: string) => void;
-  onDeploy: (app: StudioApp) => void;
   onClose: () => void;
 }) {
   const [q, setQ] = useState("");
@@ -208,7 +200,6 @@ export default function AppZoo({
                   apps={left}
                   hue={hue}
                   onUse={onUse}
-                  onDeploy={onDeploy}
                   onRemove={own ? () => onRemove(own) : undefined}
                 />
               );

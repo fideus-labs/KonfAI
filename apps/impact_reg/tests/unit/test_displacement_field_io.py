@@ -92,6 +92,16 @@ def test_find_outputs_locates_either_form(tmp_path: Path, suffix: str) -> None:
     assert _find_outputs(tmp_path, "DVF")["P000"].name == f"DVF{suffix}"
 
 
+def test_find_outputs_keeps_the_header_of_a_two_file_output(tmp_path: Path) -> None:
+    """A MetaImage written as a header and its pixel file is one output: the header, which names the other."""
+    produced = tmp_path / "P000"
+    produced.mkdir()
+    for name in ("DVF.mhd", "DVF.raw"):
+        (produced / name).write_bytes(b"")
+
+    assert _find_outputs(tmp_path, "DVF")["P000"].name == "DVF.mhd"
+
+
 def test_find_outputs_keys_every_case_the_run_produced(tmp_path: Path) -> None:
     """One run yields one entry per case, so none is silently dropped."""
     for case in ("P000", "P001", "P002"):
@@ -274,7 +284,7 @@ def test_a_moved_file_stands_beside_a_field_in_a_store(tmp_path: Path) -> None:
     sitk.WriteImage(moving, str(tmp_path / "moving.mha"))
 
     moving_path = {"P000": tmp_path / "moving.mha"}  # the fixed image is lent to an affine alone: a field has a grid
-    ImpactRegKonfAIApp()._derive_moved(moving_path, moving_path, set(), "Transform", output, work, [], 1, True)
+    ImpactRegKonfAIApp()._derive_moved(moving_path, moving_path, set(), "Transform", output, work, [], 1, True, 0.0)
 
     assert sorted(path.name for path in (output / "P000").iterdir()) == ["Moved.mha", "Transform.ome.zarr"]
     assert sitk.ReadImage(str(output / "P000" / "Moved.mha")).GetSize() == (6, 5, 4)

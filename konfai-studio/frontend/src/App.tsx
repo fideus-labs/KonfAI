@@ -14,9 +14,8 @@ import { useJson } from "./useJson";
 import { jobState } from "./status";
 import { ChevronIcon, FileIcon, FlaskIcon, MenuIcon, TerminalIcon } from "./icons";
 
-// The deployment pane (ONNX Runtime) and the terminal (xterm) load when first shown: their bundles
-// are not part of what a chat session pays to start.
-const Deploy = lazyWithRetry(() => import("./Deploy"));
+// The terminal (xterm) and the other panes load when first shown: their bundles are not part of what a
+// chat session pays to start.
 const Console = lazyWithRetry(() => import("./Console"));
 const FidLab = lazyWithRetry(() => import("./FidLab"));
 const ScoutPage = lazyWithRetry(() => import("./Scout").then((m) => ({ default: m.ScoutPage })));
@@ -264,7 +263,7 @@ function Studio({ remote }: { remote: boolean }) {
     sessionsRef.current = sessions;
   }, [sessions]);
 
-  function refreshSessions() {
+  function refreshSessions(then?: (sessions: string[]) => void) {
     // The rail's list, refetched without touching `active`: catching up on another browser's work must
     // never yank this one off the experiment it is reading.
     getJson("/api/sessions")
@@ -272,6 +271,7 @@ function Studio({ remote }: { remote: boolean }) {
         setSessions(d.sessions ?? []);
         setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
         setUi((u) => replaceSessionField(u, "dataset", d.datasets ?? {}));
+        then?.(d.sessions ?? []);
       })
       .catch(() => {});
   }
@@ -297,7 +297,7 @@ function Studio({ remote }: { remote: boolean }) {
   const [defaultDevice, setDefaultDevice] = useState("auto"); // what a fresh experiment starts on
   const [menu, setMenu] = useState<{ session: string; x: number; y: number } | null>(null);
   // What the right-clicked experiment contains: greys out actions that would just fail (fails open to null).
-  const { data: menuCaps } = useJson<{ bundlable?: boolean; exportable?: boolean }>(
+  const { data: menuCaps } = useJson<{ bundlable?: boolean }>(
     menu ? `/api/experiment?session=${encodeURIComponent(menu.session)}` : "",
     [menu?.session],
   );
@@ -309,7 +309,6 @@ function Studio({ remote }: { remote: boolean }) {
   const [appsLoading, setAppsLoading] = useState(true);
   const [appsError, setAppsError] = useState(""); // a failed read of the catalogue, not an empty one
   const [zooOpen, setZooOpen] = useState(false);
-  const [deployApp, setDeployApp] = useState<StudioApp | null>(null);
   const [terminalRequested, setTerminalRequested] = useState(false);
 
   const appsSeq = useRef(0); // only the latest catalogue read answers
@@ -386,20 +385,14 @@ function Studio({ remote }: { remote: boolean }) {
   useEffect(() => {
     getJson("/api/health")
       .then((d) => {
-        setStatus(d.agent === "ready" ? "ready" : "starting…");
+        setStatus("ready");
         setTools(d.tools ?? 0);
       })
       .catch(() => setStatus("offline"));
-    getJson("/api/sessions")
-      .then((d) => {
-        if (d.sessions?.length) {
-          setSessions(d.sessions);
-          if (!asked) setActive(d.sessions[0]); // land on the most recent experiment (its Live), not an empty draft
-        }
-        setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
-        setUi((u) => replaceSessionField(u, "dataset", d.datasets ?? {}));
-      })
-      .catch(() => {});
+    refreshSessions((list) => {
+      // land on the most recent experiment (its Live), not an empty draft; one being written stays
+      if (list.length && !document.querySelector<HTMLTextAreaElement>(".chat-stack > :last-child textarea")?.value) setActive(list[0]);
+    });
     getJson("/api/datasets")
       .then((d) => setRecent(d.datasets ?? []))
       .catch(() => {});
@@ -408,19 +401,10 @@ function Studio({ remote }: { remote: boolean }) {
       .catch(() => {});
     refreshApps();
     getJson("/api/llm")
-      .then((d) => {
-        setBrains(d.options ?? []);
-        setBrain(d.current ?? "");
-        setModel(d.model ?? "");
-        setModelText(d.model ?? "");
-        setEffort(d.effort ?? "");
-      })
+      .then(applyLlm)
       .catch(() => {});
     getJson("/api/device")
-      .then((d) => {
-        setUi((u) => replaceSessionField(u, "device", d.devices ?? {}));
-        setDefaultDevice(d.default ?? "auto");
-      })
+      .then((d) => setUi((u) => replaceSessionField(u, "device", d.devices ?? {})))
       .catch(() => {});
   }, []);
 
@@ -654,7 +638,7 @@ function Studio({ remote }: { remote: boolean }) {
         setActive(id);
         inject(id, text);
       })
-      .catch(() => {})
+      .catch((e) => setToast(`Experiment not created: ${e?.message ?? e}`))
       .finally(() => {
         creating.current = false;
       });
@@ -703,16 +687,16 @@ function Studio({ remote }: { remote: boolean }) {
 
   function deleteExperiment(s: string) {
     setMenu(null);
-    if (!window.confirm(`Delete “${ui[s]?.title ?? s}” and its workspace (jobs, checkpoints)? This cannot be undone.`))
+    if (!window.confirm(`Delete “${ui[s]?.title ?? s}” and its workspace (jobs, checkpoints)? A job still running is stopped. This cannot be undone.`))
       return;
-    clearChat(s); // drop its stored chat so a reused id starts clean
     postJson("/api/sessions/delete", { name: s })
       .then((d) => {
+        clearChat(s); // drop its stored chat so a reused id starts clean
         setSessions(d.sessions);
         setUi((u) => replaceSessionField(u, "title", d.titles ?? {}));
         if (!d.sessions.includes(active)) setActive(NEW);
       })
-      .catch(() => setToast("Delete failed."));
+      .catch((e) => setToast(`Not deleted: ${e?.message ?? e}`));
   }
 
   // Bundle/export are deterministic MCP actions (no LLM): they only need a destination folder.
@@ -1190,17 +1174,7 @@ function Studio({ remote }: { remote: boolean }) {
           onAdd={addApp}
           onRemove={removeApp}
           onClose={() => setZooOpen(false)}
-          onDeploy={(app) => {
-            setZooOpen(false);
-            setDeployApp(app);
-          }}
         />
-      )}
-
-      {deployApp && (
-        <Suspense fallback={null}>
-          <Deploy app={deployApp} onClose={() => setDeployApp(null)} />
-        </Suspense>
       )}
 
       {toast && (
