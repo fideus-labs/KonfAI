@@ -26,6 +26,7 @@ import math
 import multiprocessing
 import os
 import re
+import traceback
 import zipfile
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Sequence
@@ -487,6 +488,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                 # The restart loop IS the sizing iteration: the run that just OOMed already measured the
                 # step's transient. Read it BEFORE the reset, free the in-flight state (open streamed sinks
                 # abort and remove their partial entries), then read the honest free VRAM.
+                traceback.clear_frames(out_of_memory.__traceback__)  # they hold the failed step's tensors
                 measured = vram.transient_at_oom(device)
                 if self.outputs_dataset:
                     written |= set.intersection(*(output.written for output in self.outputs_dataset.values()))

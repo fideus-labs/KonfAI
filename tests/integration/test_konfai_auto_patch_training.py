@@ -32,6 +32,7 @@ TRAIN_NAME = "AUTOPATCHTRAIN"
 
 RUNNER_SOURCE = '''
 import os
+import weakref
 from pathlib import Path
 
 import torch
@@ -41,6 +42,7 @@ import konfai.utils.vram as vram_module
 from konfai.trainer import build_train
 
 ATTEMPTS = []
+HELD = []
 
 
 def install_auto_patch_probes() -> None:
@@ -50,11 +52,17 @@ def install_auto_patch_probes() -> None:
     def run_with_forced_oom(self):
         ATTEMPTS.append(list(self.dataloader_training.dataset.get_patch_config()[0]))
         if len(ATTEMPTS) == 1:
+            activations = torch.ones(1)
+            HELD.append(weakref.ref(activations))
             raise torch.cuda.OutOfMemoryError("forced OOM: pretend the full-slice step does not fit")
         return original_run(self)
 
     trainer_module._Trainer.run = run_with_forced_oom
-    vram_module.transient_at_oom = lambda device: None
+
+    def transient_at_oom(device):
+        assert HELD[-1]() is None, "the failed step's tensors are still held when its memory is read"
+
+    vram_module.transient_at_oom = transient_at_oom
     vram_module.usable_after_oom = lambda device: 1.0
 
 
