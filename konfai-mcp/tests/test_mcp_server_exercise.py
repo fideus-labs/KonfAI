@@ -89,6 +89,8 @@ def test_a_delete_naming_another_session_removes_nothing(load_mcp_server: Callab
     with pytest.raises(ValueError, match="delete acts on the current session, 'current': switch to 'kept' first"):
         server.session(action="delete", name="kept")
     assert {"kept", "current"} <= set(server.WORKSPACE_LAYOUT.available_sessions())
+    server.session(action="create", name="Lung Seg!")
+    assert server.session(action="delete", name="Lung Seg!")["deleted"] == "Lung_Seg_"
 
 
 @pytest.mark.usefixtures("workspace_root")

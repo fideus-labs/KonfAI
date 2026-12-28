@@ -3530,7 +3530,8 @@ def session(
         return created
     if action == "switch":
         return _tool_switch_session(_required(name, "name", action))
-    if name not in (None, current := WORKSPACE_LAYOUT.current_session):  # never another session than the one named
+    current = WORKSPACE_LAYOUT.current_session
+    if name and WORKSPACE_LAYOUT.sanitize_name(name) != current:  # never another session than the one named
         raise ValueError(f"{action} acts on the current session, '{current}': switch to '{name}' first.")
     if action == "delete":
         return _tool_delete_session(force=force)
