@@ -606,6 +606,34 @@ document.addEventListener("click", function (e) {
   else window.open(a.href, "_blank", "noopener"); // not a page of the site
 });
 
+// ---- an app's images saved in the format the reader picks: KonfAI writes them again in this tab, what the page shows stays as it is ----
+var saveAs = function (page) {
+  var row = el("div", "tabs"), says = el("small"), kind = function (ext) { return ext === "ome.zarr" ? "omezarr" : ext; }; page.dataset.formats = "";
+  var write = async function (ext) {
+    var ran = page.ran.inference, { call } = await import(EDGE), folder = ext === "ome.zarr" ? await showDirectoryPicker({ mode: "readwrite" }) : null; // a store is a folder
+    says.textContent = "Writing…";
+    for (var path of Object.values(ran.outputs).flat()) {
+      var at = path.split("/").slice(5).join("/"), of = Object.values(ran.outputs).some(function (all) { return all.length > 1; }) ? at.split("/").slice(-2)[0] + "_" : "", // several images: the case in each name
+        [name, stem, had] = /([^/]+?)\.(mha|nii|nii\.gz|nrrd|ome\.zarr)$/.exec(at) || []; if (!name) continue; // a transform has one format
+      var files = {}, chain = { Write: { dataset: "./Saved:" + kind(ext) } };
+      for (var [file, blob] of Object.entries(ran.files)) if (file === at || file.startsWith(at + "/")) files["Dataset/P000/" + file.slice(at.length - name.length)] = blob;
+      var config = { Transformer: { Dataset: { dataset_filenames: ["./Dataset:" + kind(had)], groups_src: { [stem]: { groups_dest: { [stem]: { transforms: chain } } } } } } };
+      if (had !== ext) files = (await call("workflow", { files: { ...files, "Transform.yml": new Blob([JSON.stringify(config)]) }, config: "Transform.yml", models: [] })).files;
+      files = Object.fromEntries(Object.entries(files).filter(function (one) { return /^(Dataset|Saved)\/P000\//.test(one[0]); }).map(function (one) { return [of + one[0].split("/").slice(2).join("/"), one[1]]; }));
+      if (folder) await (await import(EDGE.replace("konfai-elements", "folder"))).saved(folder, files);
+      else { var a = el("a"); a.download = of + stem + "." + ext; a.href = URL.createObjectURL(files[a.download]); a.click(); setTimeout(URL.revokeObjectURL, 6e4, a.href); }
+    }
+    says.textContent = "";
+  };
+  says.setAttribute("role", "status"); row.style.alignItems = "center"; row.hidden = true; row.append(el("small", "", "Save as"));
+  ["mha", "nii.gz"].concat(window.showDirectoryPicker ? "ome.zarr" : []).forEach(function (ext) {
+    var b = el("button", "", "." + ext); b.type = "button"; row.append(b);
+    b.onclick = function () { row.inert = true; write(ext).catch(function (error) { says.textContent = error.name === "AbortError" ? "" : error.message; }).finally(function () { row.inert = false; }); };
+  });
+  row.append(says); page.saving.after(row);
+  new MutationObserver(function () { row.hidden = !page.ran; }).observe(page.saving, { attributes: true }); // set with each result
+};
+
 // ---- an app at work, in a window over the gallery: apps.html?app=owner/repository:app#evaluation. Its images and Run on the left, what they give on the right; apps.html#training is a training of one's own ----
 var desk = document.getElementById("app");
 if (desk) (function () {
@@ -646,6 +674,7 @@ if (desk) (function () {
   };
   var here = function () { // KonfAI Edge's elements, loaded once: the app keeps its image and what it made from a task to the next
     loaded = loaded || import(EDGE).then(watch).catch(function (error) { blocked = true; q(".needs").textContent = "KonfAI Edge could not be loaded in this page. Elsewhere:"; show(); throw error; });
+    loaded.then(function () { desk.querySelectorAll("konfai-app:not([data-formats])").forEach(saveAs); }).catch(function () {});
     var now = app; if (now === OWN) { given = given || loaded.then(example).catch(function () {}); return; }
     loaded.then(function () {
       if (now !== app) return;
