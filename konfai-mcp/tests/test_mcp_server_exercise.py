@@ -82,6 +82,16 @@ def test_case_names_follow_the_staging_order(load_mcp_server: Callable[[], Modul
 
 
 @pytest.mark.usefixtures("workspace_root")
+def test_a_delete_naming_another_session_removes_nothing(load_mcp_server: Callable[[], ModuleType]) -> None:
+    server = load_mcp_server()
+    for name in ("kept", "current"):
+        server.session(action="create", name=name)
+    with pytest.raises(ValueError, match="delete acts on the current session, 'current': switch to 'kept' first"):
+        server.session(action="delete", name="kept")
+    assert {"kept", "current"} <= set(server.WORKSPACE_LAYOUT.available_sessions())
+
+
+@pytest.mark.usefixtures("workspace_root")
 def test_the_scout_service_follows_the_session(load_mcp_server: Callable[[], ModuleType]) -> None:
     mcp_server = load_mcp_server()
 

@@ -3492,7 +3492,9 @@ def run_transform(
 @_tool(description=(TOOL_DESCRIPTIONS["session"]))
 def session(
     action: Annotated[Literal["list", "create", "switch", "delete", "import"], Field(description="What to do.")],
-    name: Annotated[str | None, Field(description="create, switch: the session name.")] = None,
+    name: Annotated[
+        str | None, Field(description="create, switch: the session name (delete, import: the current session).")
+    ] = None,
     source_dir: Annotated[str | None, Field(description="import: the experiment directory to adopt.")] = None,
     include_artifacts: Annotated[
         Literal["link", "copy", "none"],
@@ -3528,6 +3530,8 @@ def session(
         return created
     if action == "switch":
         return _tool_switch_session(_required(name, "name", action))
+    if name not in (None, current := WORKSPACE_LAYOUT.current_session):  # never another session than the one named
+        raise ValueError(f"{action} acts on the current session, '{current}': switch to '{name}' first.")
     if action == "delete":
         return _tool_delete_session(force=force)
     return _tool_import_experiment(
