@@ -1384,7 +1384,7 @@ class LocalAppRepository(AppRepositoryInfo):
 
         dataset = data["Predictor"]["Dataset"]
         augmentations = dataset.get("augmentations")
-        if not augmentations:
+        if not augmentations or augmentations == "None":  # a config states what it leaves unset
             return  # no copy to remove, and none to count
         if new_value > 0:
             # The mapping form, or the list of one-group entries the binder reads the same way.

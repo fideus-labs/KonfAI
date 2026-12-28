@@ -2781,6 +2781,14 @@ def test_the_copy_count_is_set_on_a_list_of_augmentation_groups(
     assert augmentations[0]["DataAugmentation_0"]["nb"] == 3
 
 
+def test_a_config_that_states_no_augmentations_runs_as_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = "Predictor:\n  Dataset:\n    augmentations: None\n"
+    workspace = _installed(tmp_path, monkeypatch, {"Prediction.yml": config}, number_of_augmentation=0)
+    assert (workspace / "Prediction.yml").read_text(encoding="utf-8") == config
+
+
 def test_an_included_dataset_without_augmentations_runs_without_copies(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
