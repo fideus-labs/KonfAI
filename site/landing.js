@@ -743,7 +743,7 @@ if (desk) (function () {
   // a training of one's own: the example's folder on Hugging Face, or the reader's, then the app its App/ makes of the checkpoint, run on the scan held out
   var files = {}, example = function () {
     var before = workflow.files;
-    return fetch(HUB + "api/" + EXAMPLE + "/tree/main/" + FOLDER + "?recursive=true", quiet).then(answer).then(function (found) {
+    return fetch(HUB + "api/" + EXAMPLE + "/tree/main/" + FOLDER.slice(0, -1) + "?recursive=true", quiet).then(answer).then(function (found) {
       found.forEach(function (f) { if (f.type === "file") files[f.path.slice(FOLDER.length)] = HUB + EXAMPLE + "/resolve/main/" + f.path; });
       if (workflow.files === before) workflow.files = files; // not over a folder chosen meanwhile
     }).catch(function () {}); // without it, the reader chooses a folder
