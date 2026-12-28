@@ -719,7 +719,7 @@ if (desk) (function () {
   });
   var fav = star(function () { return app && app !== OWN ? [app].concat(card) : []; }); which.after(fav);
   var put = function (next) { // an app: its name, its picture
-    app = next; fav.hidden = app === OWN; if (app !== OWN) fav.say(); from = "weights"; if (app !== OWN) take(app.ref); alone = Boolean(kept(score) && !kept(page)); desk.className = HUES[app.task]; q("h2").textContent = app.title; q(".says").textContent = q(".says").title = app.line; q(".wait").hidden = true; q(".desk").hidden = false;
+    app = next; fav.hidden = app === OWN; if (app !== OWN) fav.say(); from = "weights"; if (app !== OWN) take(app.ref); alone = Boolean(kept(score) && !kept(page)); desk.className = HUES[app.task]; q("h2").textContent = app.title; q(".says").textContent = app.said && app.said.short_description || app.line; // whole, where a card cuts it q(".wait").hidden = true; q(".desk").hidden = false;
     which.hidden = card.length < 2; which.replaceChildren(...card.map(function (one) { return new Option(one.pick, one.ref, false, one === app); }));
     if (app !== OWN) { q(".face").replaceChildren(draw(app.preview ? app : card.filter(function (one) { return one.preview; })[0] || app)); q(".hub").href = HUB + app.ref.replace(":", "/tree/main/"); }
     q(".hub").hidden = app === OWN; show();
